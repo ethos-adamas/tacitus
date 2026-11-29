@@ -1,6 +1,7 @@
 import { albumReducer } from '../../store/albumSlice';
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
   bozzaAggiornata,
@@ -9,10 +10,16 @@ import {
 } from '../../store/conversazioniSlice';
 import {
   contattoAssociato,
+  gruppoSelezionato,
   messaggioRicevuto,
   ricevutaRiconnessioneSalvata,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
+import {
+  bozzaGruppoAggiornata,
+  gruppiReducer,
+  gruppoCreato,
+} from '../../store/gruppiSlice';
 import {
   identitaLocaleDisponibile,
   identitaLocaleReducer,
@@ -186,6 +193,69 @@ describe('persistenza della Messaggistica', () => {
       signature: 'sig-alice',
     });
     expect('peerFeatures' in saved.relazioni).toBe(false);
+  });
+
+  it('persiste gruppi.perGruppo con debounce sulla bozza e senza campi volatili', async () => {
+    // Given
+    vi.useFakeTimers();
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(gruppoSelezionato(groupId));
+    vi.mocked(enqueueStateSave).mockClear();
+
+    // When
+    store.dispatch(bozzaGruppoAggiornata({ groupId, bozza: 'ciao' }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(enqueueStateSave).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(600);
+
+    // Then
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    const saved = vi.mocked(enqueueStateSave).mock.calls[0][1];
+    expect(saved.gruppi?.perGruppo[groupId].bozza).toBe('ciao');
+    expect('idGruppoAttivo' in (saved.gruppi ?? {})).toBe(false);
+    expect('presenzePerGruppo' in (saved.gruppi ?? {})).toBe(false);
+    expect('prontiPerGruppo' in (saved.gruppi ?? {})).toBe(false);
   });
 });
 

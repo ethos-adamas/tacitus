@@ -1,10 +1,14 @@
 import { isTauri } from '@tauri-apps/api/core';
+import { parseGroupId, type GroupId } from '../../domain/gruppi';
 import type { PermessoNotifiche } from '../../domain/preferenze';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 
 const DENIED_KEY = 'tacitus.v3.notifications.denied';
 const ENABLED_KEY = 'tacitus.v3.notifications.enabled';
-const notificationTargets = new Map<number, TacitusId>();
+type NotificationTarget =
+  | { tipo: 'contatto'; tacitusId: TacitusId }
+  | { tipo: 'gruppo'; groupId: GroupId };
+const notificationTargets = new Map<number, NotificationTarget>();
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -48,27 +52,28 @@ export const shouldNotify = (
   focused: boolean,
 ): boolean => enabled && (visibility !== 'visible' || !focused);
 
-export const showMessageNotification = async (
-  tacitusId: TacitusId,
+const dispatchDesktopNotification = async (
+  title: string,
+  body: string,
+  target: NotificationTarget,
+  extra: Record<string, string>,
   onClick: () => void,
 ): Promise<void> => {
   if (isTauri()) {
     const { sendNotification } =
       await import('@tauri-apps/plugin-notification');
     const id = crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fff_ffff;
-    notificationTargets.set(id, tacitusId);
+    notificationTargets.set(id, target);
     sendNotification({
       id,
-      title: 'Tacitus',
-      body: 'Hai ricevuto un nuovo messaggio',
-      extra: { tacitusId },
+      title,
+      body,
+      extra,
       autoCancel: true,
     });
     return;
   }
-  const notification = new Notification('Tacitus', {
-    body: 'Hai ricevuto un nuovo messaggio',
-  });
+  const notification = new Notification(title, { body });
   notification.onclick = () => {
     window.focus();
     onClick();
@@ -76,8 +81,36 @@ export const showMessageNotification = async (
   };
 };
 
+export const showMessageNotification = async (
+  tacitusId: TacitusId,
+  onClick: () => void,
+): Promise<void> =>
+  dispatchDesktopNotification(
+    'Tacitus',
+    'Hai ricevuto un nuovo messaggio',
+    { tipo: 'contatto', tacitusId },
+    { tacitusId },
+    onClick,
+  );
+
+export const showGroupNotification = async (
+  groupId: GroupId,
+  onClick: () => void,
+  groupName?: string,
+): Promise<void> =>
+  dispatchDesktopNotification(
+    groupName ? `Tacitus · ${groupName}` : 'Tacitus',
+    groupName
+      ? `Nuovo messaggio in ${groupName}`
+      : 'Hai ricevuto un nuovo messaggio di gruppo',
+    { tipo: 'gruppo', groupId },
+    { groupId },
+    onClick,
+  );
+
 export const listenForNotificationClicks = async (
   onClick: (tacitusId: TacitusId) => void,
+  onGroupClick?: (groupId: GroupId) => void,
 ): Promise<() => void> => {
   if (!isTauri()) return () => undefined;
   const { onAction } = await import('@tauri-apps/plugin-notification');
@@ -92,11 +125,23 @@ export const listenForNotificationClicks = async (
     const eventExtra = isRecord(event.extra) ? event.extra : {};
     const rawId = notification.id ?? event.id;
     const id = typeof rawId === 'number' ? rawId : undefined;
+    const savedTarget =
+      id === undefined ? undefined : notificationTargets.get(id);
+    const rawGroupId =
+      notificationExtra.groupId ??
+      eventExtra.groupId ??
+      (savedTarget?.tipo === 'gruppo' ? savedTarget.groupId : undefined);
     const rawTacitusId =
       notificationExtra.tacitusId ??
       eventExtra.tacitusId ??
-      (id === undefined ? undefined : notificationTargets.get(id));
-    if (typeof rawTacitusId === 'string') {
+      (savedTarget?.tipo === 'contatto' ? savedTarget.tacitusId : undefined);
+    if (typeof rawGroupId === 'string') {
+      try {
+        onGroupClick?.(parseGroupId(rawGroupId));
+      } catch {
+        // Gli eventi nativi sono input esterno: un target non valido va ignorato.
+      }
+    } else if (typeof rawTacitusId === 'string') {
       try {
         onClick(parseTacitusId(rawTacitusId));
       } catch {

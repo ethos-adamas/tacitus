@@ -5,8 +5,20 @@ import type {
 import { validAlbumId, validateWebP } from '../album/album';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { ConversazioniState } from '../../application/store/conversazioniSlice';
+import type { GruppiState } from '../../application/store/gruppiSlice';
 import type { RelazioniState } from '../../application/store/relazioniSlice';
 import type { Conversazione } from '../../domain/conversazioni';
+import {
+  parseGroupId,
+  parseNomeGruppo,
+  type CertificatoMembroGruppo,
+  type GroupId,
+  type Gruppo,
+  type InvitoGruppoInviato,
+  type MembroGruppo,
+  type MessaggioGruppo,
+  type RevocaGruppo,
+} from '../../domain/gruppi';
 import type { Messaggio } from '../../domain/messaggi';
 import type {
   Blocco,
@@ -33,6 +45,7 @@ const SNAPSHOT_AAD = new TextEncoder().encode('tacitus/local-snapshot/v3');
 export type PersistedState = {
   album?: PreferenzeAlbum;
   conversazioni: Pick<ConversazioniState, 'perContatto'>;
+  gruppi?: Pick<GruppiState, 'perGruppo'>;
   relazioni: Omit<RelazioniState, 'peerFeatures'>;
 };
 
@@ -168,11 +181,16 @@ const parseAlbumPreferences = (value: unknown): PreferenzeAlbum => {
 
 const BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
 
-const parseBase64UrlFixed = (value: unknown, expectedBytes: number): string => {
+const parseBase64UrlLengths = (
+  value: unknown,
+  expectedLengths: readonly number[],
+): string => {
   const encoded = string(value);
   if (!BASE64URL.test(encoded)) return invalidData();
   try {
-    if (fromBase64Url(encoded).length !== expectedBytes) return invalidData();
+    if (!expectedLengths.includes(fromBase64Url(encoded).length)) {
+      return invalidData();
+    }
   } catch {
     return invalidData();
   }
@@ -185,9 +203,149 @@ const parseReconnectReceipt = (value: unknown): RicevutaRiconnessione => {
   if (!nickname.trim()) return invalidData();
   return {
     nickname,
-    publicKey: parseBase64UrlFixed(item.publicKey, 65),
-    signature: parseBase64UrlFixed(item.signature, 64),
+    publicKey: parseBase64UrlLengths(item.publicKey, [65]),
+    signature: parseBase64UrlLengths(item.signature, [64]),
   };
+};
+
+const positiveInteger = (value: unknown): number => {
+  const parsed = number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return invalidData();
+  return parsed;
+};
+
+const nonEmptyString = (value: unknown): string => {
+  const parsed = string(value);
+  if (!parsed.trim()) return invalidData();
+  return parsed;
+};
+
+const parseGroupIdStrict = (value: unknown): GroupId => {
+  try {
+    return parseGroupId(string(value));
+  } catch {
+    return invalidData();
+  }
+};
+
+const parseGroupNameStrict = (value: unknown): string => {
+  try {
+    return parseNomeGruppo(string(value));
+  } catch {
+    return invalidData();
+  }
+};
+
+const parseGroupCertificate = (value: unknown): CertificatoMembroGruppo => {
+  const item = record(value);
+  return {
+    creatoreNickname: nonEmptyString(item.creatoreNickname),
+    creatorePublicKey: parseBase64UrlLengths(item.creatorePublicKey, [33, 65]),
+    epoca: positiveInteger(item.epoca),
+    firma: parseBase64UrlLengths(item.firma, [64]),
+  };
+};
+
+const parseGroupMember = (
+  value: Record<string, unknown>,
+  tacitusId: TacitusId,
+): MembroGruppo => {
+  if (parseTacitusId(string(value.tacitusId)) !== tacitusId) {
+    return invalidData();
+  }
+  return {
+    tacitusId,
+    nickname: nonEmptyString(value.nickname),
+    epoca: positiveInteger(value.epoca),
+  };
+};
+
+const parseGroupPendingInvite = (
+  value: Record<string, unknown>,
+  tacitusId: TacitusId,
+): InvitoGruppoInviato => {
+  if (parseTacitusId(string(value.tacitusId)) !== tacitusId) {
+    return invalidData();
+  }
+  return {
+    tacitusId,
+    nickname: nonEmptyString(value.nickname),
+    epoca: positiveInteger(value.epoca),
+    firma: parseBase64UrlLengths(value.firma, [64]),
+  };
+};
+
+const parseGroupRevocation = (
+  value: Record<string, unknown>,
+  targetId: TacitusId,
+): RevocaGruppo => {
+  if (parseTacitusId(string(value.targetId)) !== targetId) {
+    return invalidData();
+  }
+  return {
+    targetId,
+    epoca: positiveInteger(value.epoca),
+    firma: parseBase64UrlLengths(value.firma, [64]),
+  };
+};
+
+const parseGroupMessage = (value: unknown): MessaggioGruppo => {
+  const item = record(value);
+  const direzione = item.direzione;
+  if (direzione !== 'ricevuto' && direzione !== 'inviato') {
+    return invalidData();
+  }
+  return {
+    id: string(item.id),
+    mittenteId: parseTacitusId(string(item.mittenteId)),
+    mittenteNickname: nonEmptyString(item.mittenteNickname),
+    direzione,
+    testo: string(item.testo),
+    creatoIl: number(item.creatoIl),
+  };
+};
+
+const parseGroup = (
+  value: Record<string, unknown>,
+  groupId: GroupId,
+): Gruppo => {
+  if (parseGroupIdStrict(value.groupId) !== groupId) return invalidData();
+  const stato = value.stato;
+  if (stato !== 'attivo' && stato !== 'rimosso' && stato !== 'eliminato') {
+    return invalidData();
+  }
+  if (!Array.isArray(value.messaggi)) return invalidData();
+  const nonLetti = number(value.nonLetti);
+  if (!Number.isInteger(nonLetti) || nonLetti < 0) return invalidData();
+  return {
+    groupId,
+    nome: parseGroupNameStrict(value.nome),
+    creatoreId: parseTacitusId(string(value.creatoreId)),
+    stato,
+    epocaCorrente: positiveInteger(value.epocaCorrente),
+    certificatoMembro: parseGroupCertificate(value.certificatoMembro),
+    membri: entriesByTacitusId(value.membri, parseGroupMember),
+    invitatiInAttesa: entriesByTacitusId(
+      value.invitatiInAttesa ?? {},
+      parseGroupPendingInvite,
+    ),
+    revoche: entriesByTacitusId(value.revoche ?? {}, parseGroupRevocation),
+    messaggi: value.messaggi.map(parseGroupMessage),
+    bozza: string(value.bozza),
+    nonLetti,
+  };
+};
+
+const parsePersistedGroups = (
+  value: unknown,
+): Pick<GruppiState, 'perGruppo'> => {
+  const groups = record(value);
+  const perGruppo: Record<GroupId, Gruppo> = {};
+  Object.entries(record(groups.perGruppo ?? {})).forEach(([key, item]) => {
+    const groupId = parseGroupIdStrict(key);
+    perGruppo[groupId] = parseGroup(record(item), groupId);
+  });
+  return { perGruppo };
 };
 
 export const parsePersistedState = (value: unknown): PersistedState => {
@@ -204,6 +362,9 @@ export const parsePersistedState = (value: unknown): PersistedState => {
         parseConversation,
       ),
     },
+    ...(snapshot.gruppi !== undefined
+      ? { gruppi: parsePersistedGroups(snapshot.gruppi) }
+      : {}),
     relazioni: {
       blocchi: entriesByTacitusId<Blocco>(
         relazioni.blocchi ?? {},

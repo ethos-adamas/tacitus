@@ -2,14 +2,17 @@ import { registerAlbumListeners } from '../album/trasferimentiAlbum';
 import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
 import { albumReducer } from './albumSlice';
 import { configureStore } from '@reduxjs/toolkit';
+import { registerGruppiListeners } from '../listeners/gruppiListeners';
 import { registerMessaggiListeners } from '../listeners/messaggiListeners';
 import { registerNotificheListeners } from '../listeners/notificheListeners';
 import { registerPersistenzaListeners } from '../listeners/persistenzaListeners';
 import { registerSessioniSicureListeners } from '../listeners/sessioniSicureListeners';
+import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 import { connessioneRelayReducer } from './connessioneRelaySlice';
 import { conversazioniReducer } from './conversazioniSlice';
 import { feedbackReducer } from './feedbackSlice';
+import { gruppiReducer } from './gruppiSlice';
 import { identitaLocaleReducer } from './identitaLocaleSlice';
 import { notificheReducer } from './notificheSlice';
 import { navigazioneReducer } from './navigazioneSlice';
@@ -24,6 +27,7 @@ const reducers = {
   connessioneRelay: connessioneRelayReducer,
   conversazioni: conversazioniReducer,
   feedback: feedbackReducer,
+  gruppi: gruppiReducer,
   identitaLocale: identitaLocaleReducer,
   notifiche: notificheReducer,
   navigazione: navigazioneReducer,
@@ -45,6 +49,10 @@ registerSessioniSicureListeners(
 registerMessaggiListeners(
   listenerMiddleware.startListening,
   sessioniSicureAttive,
+);
+registerGruppiListeners(
+  listenerMiddleware.startListening,
+  sessioniGruppoAttive,
 );
 registerNotificheListeners(listenerMiddleware.startListening);
 registerPersistenzaListeners(listenerMiddleware.startListening);

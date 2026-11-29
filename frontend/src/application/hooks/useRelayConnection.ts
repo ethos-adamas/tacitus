@@ -3,14 +3,27 @@ import type { TacitusId } from '../../domain/tacitusId';
 import {
   contattoAssociato,
   contattoRimosso,
+  erroreGruppoRelayRicevuto,
+  gruppoScioltoDaVerificare,
   handshakeRicevuto,
   intentoDiContattoCreato,
+  invitoGruppoAccettatoRicevuto,
+  invitoGruppoAnnullatoRicevuto,
+  invitoGruppoDaVerificare,
+  invitoGruppoRifiutatoRicevuto,
+  membroGruppoOfflineRicevuto,
+  membroGruppoOnlineRicevuto,
+  membroGruppoRimossoDaVerificare,
+  membroGruppoUscitoRicevuto,
   messaggioCifratoRicevuto,
+  messaggioGruppoCifratoRicevuto,
+  pairwiseGruppoRicevuto,
   presenzaContattoCambiata,
   relazioneDisattivata,
   relayConnesso,
   relayDisconnesso,
   relayInConnessione,
+  statoGruppoRicevuto,
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
@@ -33,6 +46,7 @@ export const useRelayConnection = (): void => {
         Object.keys(store.getState().relazioni.blocchi) as TacitusId[],
       onDisconnected: () => dispatch(relayDisconnesso()),
       onError: message => dispatch(erroreMostrato(message)),
+      onGroupError: error => dispatch(erroreGruppoRelayRicevuto(error)),
       onFrame: frame => {
         switch (frame.tipo) {
           case 'intento-confermato':
@@ -62,6 +76,118 @@ export const useRelayConnection = (): void => {
             break;
           case 'messaggio-ricevuto':
             dispatch(messaggioCifratoRicevuto(frame));
+            break;
+          case 'gruppo-stato':
+            dispatch(
+              statoGruppoRicevuto({
+                groupId: frame.groupId,
+                nome: frame.nome,
+                creatoreId: frame.creatoreId,
+                membri: frame.membri,
+                revoche: frame.revoche,
+              }),
+            );
+            break;
+          case 'membro-gruppo-online':
+            dispatch(
+              membroGruppoOnlineRicevuto({
+                groupId: frame.groupId,
+                membro: frame.membro,
+              }),
+            );
+            break;
+          case 'membro-gruppo-offline':
+            dispatch(
+              membroGruppoOfflineRicevuto({
+                groupId: frame.groupId,
+                tacitusId: frame.tacitusId,
+              }),
+            );
+            break;
+          case 'membro-gruppo-uscito':
+            dispatch(
+              membroGruppoUscitoRicevuto({
+                groupId: frame.groupId,
+                tacitusId: frame.tacitusId,
+              }),
+            );
+            break;
+          case 'membro-gruppo-rimosso':
+            dispatch(
+              membroGruppoRimossoDaVerificare({
+                groupId: frame.groupId,
+                targetId: frame.targetId,
+                epoca: frame.epoca,
+                firma: frame.firma,
+              }),
+            );
+            break;
+          case 'gruppo-sciolto':
+            dispatch(
+              gruppoScioltoDaVerificare({
+                groupId: frame.groupId,
+                firma: frame.firma,
+              }),
+            );
+            break;
+          case 'invito-gruppo-ricevuto':
+            dispatch(
+              invitoGruppoDaVerificare({
+                groupId: frame.groupId,
+                nome: frame.nome,
+                creatoreId: frame.creatoreId,
+                creatoreNickname: frame.creatoreNickname,
+                creatorePublicKey: frame.creatorePublicKey,
+                epoca: frame.epoca,
+                firma: frame.firma,
+              }),
+            );
+            break;
+          case 'invito-gruppo-annullato':
+            dispatch(
+              invitoGruppoAnnullatoRicevuto({
+                groupId: frame.groupId,
+                targetId: frame.targetId,
+                richiesta: frame.richiesta,
+              }),
+            );
+            break;
+          case 'invito-gruppo-accettato':
+            dispatch(
+              invitoGruppoAccettatoRicevuto({
+                groupId: frame.groupId,
+                targetId: frame.targetId,
+                epoca: frame.epoca,
+              }),
+            );
+            break;
+          case 'invito-gruppo-rifiutato':
+            dispatch(
+              invitoGruppoRifiutatoRicevuto({
+                groupId: frame.groupId,
+                targetId: frame.targetId,
+                richiesta: frame.richiesta,
+              }),
+            );
+            break;
+          case 'pairwise-gruppo-ricevuto':
+            dispatch(
+              pairwiseGruppoRicevuto({
+                groupId: frame.groupId,
+                fromId: frame.fromId,
+                kind: frame.kind,
+                body: frame.body,
+              }),
+            );
+            break;
+          case 'messaggio-gruppo-ricevuto':
+            dispatch(
+              messaggioGruppoCifratoRicevuto({
+                groupId: frame.groupId,
+                fromId: frame.fromId,
+                body: frame.body,
+              }),
+            );
             break;
           case 'autenticazione-richiesta':
           case 'autenticazione-completata':

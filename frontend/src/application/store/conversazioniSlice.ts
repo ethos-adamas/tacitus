@@ -8,6 +8,7 @@ import {
   contattoAssociato,
   contattoBloccato,
   contattoRimosso,
+  gruppoSelezionato,
   messaggioInviato,
   messaggioRicevuto,
 } from './eventi';
@@ -80,6 +81,11 @@ const conversazioniSlice = createSlice({
           conversazione.messaggi.push(payload.messaggio);
         }
         if (!payload.messaggio.album) conversazione.bozza = '';
+      })
+      .addCase(gruppoSelezionato, (state, { payload }) => {
+        if (payload !== undefined) {
+          state.idConversazioneAttiva = undefined;
+        }
       });
   },
 });

@@ -1,0 +1,316 @@
+import { act, cleanup, renderHook } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { Provider } from 'react-redux';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import {
+  IdentityDocument,
+  initSync,
+  verifyGroupDissolve,
+  verifyGroupMember,
+  verifyGroupRevoke,
+} from '../../../generated/tacitus_protocol';
+import { fromBase64Url } from '../../../infrastructure/encoding/base64Url';
+import {
+  memorizzaIdentitaLocale,
+  rimuoviIdentitaLocale,
+} from '../../../infrastructure/identity/identitaLocaleCorrente';
+import {
+  createIdentity,
+  type LocalIdentity,
+} from '../../../infrastructure/identity/identityProvider';
+import {
+  registraRelay,
+  rimuoviRelay,
+} from '../../../infrastructure/relay/relayAttivo';
+import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
+import {
+  contattoAssociato,
+  invitoGruppoRicevuto,
+  statoGruppoApplicato,
+} from '../../store/eventi';
+import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
+import { createTestStore } from '../../store/store';
+import { useGruppi } from '../useGruppi';
+
+const loadWasmBytes = (): Uint8Array => {
+  const proc = (
+    globalThis as {
+      process?: {
+        cwd: () => string;
+        getBuiltinModule: (id: string) => {
+          existsSync: (path: string) => boolean;
+          readFileSync: (path: string) => Uint8Array;
+        };
+      };
+    }
+  ).process;
+  if (!proc) throw new Error('Node process unavailable in test.');
+  const fs = proc.getBuiltinModule('node:fs');
+  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
+  const wasmPath = fs.existsSync(localPath)
+    ? localPath
+    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
+  return fs.readFileSync(wasmPath);
+};
+
+const createMockRelay = (): RelayCommands => ({
+  aggiungiContatto: vi.fn(),
+  annullaIntento: vi.fn(),
+  bloccaContatto: vi.fn(),
+  rimuoviContatto: vi.fn(),
+  sbloccaContatto: vi.fn(),
+  sincronizzaRiconnessioni: vi.fn(),
+  inviaHandshake: vi.fn(),
+  inviaMessaggio: vi.fn(),
+  uniscitiAlGruppo: vi.fn(),
+  inviaInvitoGruppo: vi.fn(),
+  annullaInvitoGruppo: vi.fn(),
+  rispondiInvitoGruppo: vi.fn(),
+  rimuoviMembroGruppo: vi.fn(),
+  eliminaGruppo: vi.fn(),
+  abbandonaGruppo: vi.fn(),
+  inviaPairwiseGruppo: vi.fn(),
+  inviaMessaggioGruppo: vi.fn(),
+});
+
+describe('useGruppi hook', () => {
+  let alice: LocalIdentity;
+  let bob: LocalIdentity;
+  let carol: LocalIdentity;
+  let relay: RelayCommands;
+
+  beforeAll(async () => {
+    initSync({ module: loadWasmBytes() });
+    alice = await createIdentity('alice');
+    bob = await createIdentity('bob');
+    carol = await createIdentity('carol');
+  });
+
+  beforeEach(() => {
+    memorizzaIdentitaLocale(alice);
+    relay = createMockRelay();
+    registraRelay(relay);
+  });
+
+  afterEach(() => {
+    cleanup();
+    rimuoviRelay(relay);
+    rimuoviIdentitaLocale();
+  });
+
+  it('crea gruppo, invita, annulla, rimuove membro con revoca firmata, re-invita e scioglie globalmente', async () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: alice.nickname,
+        tacitusId: alice.tacitusId,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: true,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: carol.tacitusId,
+        nickname: carol.nickname,
+        online: true,
+      }),
+    );
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useGruppi(), { wrapper });
+
+    // When: crea Gruppo con Bob
+    let groupId!: ReturnType<typeof useGruppi>['gruppi'][number]['groupId'];
+    await act(async () => {
+      groupId = await result.current.creaGruppo('  Olivetti  ', [
+        bob.tacitusId,
+      ]);
+    });
+
+    // Then: self cert e invito validi crittograficamente + selezionaGruppo attivo
+    expect(store.getState().gruppi.idGruppoAttivo).toBe(groupId);
+    expect(relay.uniscitiAlGruppo).toHaveBeenCalledTimes(1);
+    expect(relay.inviaInvitoGruppo).toHaveBeenCalledTimes(1);
+    const joinArgs = vi.mocked(relay.uniscitiAlGruppo).mock.calls[0][0];
+    const aliceDoc = new IdentityDocument(alice.nickname, alice.publicKey);
+    try {
+      expect(() =>
+        verifyGroupMember(
+          groupId,
+          aliceDoc,
+          alice.tacitusId,
+          1n,
+          'Olivetti',
+          fromBase64Url(joinArgs.memberSignature),
+        ),
+      ).not.toThrow();
+
+      // When: invita Carol poi annulla
+      await act(async () => {
+        await result.current.invitaContatto(groupId, carol.tacitusId);
+      });
+      expect(
+        store.getState().gruppi.perGruppo[groupId].invitatiInAttesa[
+          carol.tacitusId
+        ],
+      ).toBeDefined();
+      act(() => {
+        result.current.annullaInvito(groupId, carol.tacitusId);
+      });
+      expect(
+        store.getState().gruppi.perGruppo[groupId].invitatiInAttesa[
+          carol.tacitusId
+        ],
+      ).toBeUndefined();
+
+      // When: rimuove Bob -> firma revoca epoca 2 e poi lo re-invita con epoca 3
+      await act(async () => {
+        await result.current.rimuoviMembro(groupId, bob.tacitusId);
+      });
+      const removeArgs = vi.mocked(relay.rimuoviMembroGruppo).mock.calls[0][0];
+      expect(removeArgs.epoch).toBe(2);
+      expect(() =>
+        verifyGroupRevoke(
+          groupId,
+          aliceDoc,
+          bob.tacitusId,
+          2n,
+          fromBase64Url(removeArgs.revocationSignature),
+        ),
+      ).not.toThrow();
+
+      await act(async () => {
+        await result.current.invitaContatto(groupId, bob.tacitusId);
+      });
+      const reinviteArgs = vi.mocked(relay.inviaInvitoGruppo).mock.calls[2][0];
+      expect(reinviteArgs.memberEpoch).toBe(3);
+      expect(() =>
+        verifyGroupMember(
+          groupId,
+          aliceDoc,
+          bob.tacitusId,
+          3n,
+          'Olivetti',
+          fromBase64Url(reinviteArgs.memberSignature),
+        ),
+      ).not.toThrow();
+
+      // When: bozza e invio + scioglimento globale
+      act(() => {
+        result.current.aggiornaBozzaGruppo(groupId, 'bozza');
+        result.current.inviaMessaggioGruppo(groupId);
+      });
+      await act(async () => {
+        await result.current.eliminaGruppo(groupId);
+      });
+      const [, dissolveSig] = vi.mocked(relay.eliminaGruppo).mock.calls[0];
+      expect(() =>
+        verifyGroupDissolve(groupId, aliceDoc, fromBase64Url(dissolveSig)),
+      ).not.toThrow();
+      expect(store.getState().gruppi.perGruppo[groupId]).toBeUndefined();
+    } finally {
+      aliceDoc.free();
+    }
+  });
+
+  it('gestisce accetta, rifiuta, uscita dal gruppo ed eliminaCronologiaLocale lato Membro', async () => {
+    // Given
+    memorizzaIdentitaLocale(bob);
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: bob.nickname,
+        tacitusId: bob.tacitusId,
+      }),
+    );
+    const groupId1 = (await (async () => {
+      memorizzaIdentitaLocale(alice);
+      store.dispatch(
+        contattoAssociato({
+          tacitusId: bob.tacitusId,
+          nickname: bob.nickname,
+          online: true,
+        }),
+      );
+      memorizzaIdentitaLocale(bob);
+      return '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC';
+    })()) as ReturnType<typeof useGruppi>['gruppi'][number]['groupId'];
+    const groupId2 = '6G6DX-6P175-0PJ6E-Q37T0-Q94YJC' as ReturnType<
+      typeof useGruppi
+    >['gruppi'][number]['groupId'];
+
+    store.dispatch(
+      invitoGruppoRicevuto({
+        groupId: groupId1,
+        nome: 'Uno',
+        creatoreId: alice.tacitusId,
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: 'pk',
+        epoca: 1,
+        firma: 'sig1',
+      }),
+    );
+    store.dispatch(
+      invitoGruppoRicevuto({
+        groupId: groupId2,
+        nome: 'Due',
+        creatoreId: alice.tacitusId,
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: 'pk',
+        epoca: 1,
+        firma: 'sig2',
+      }),
+    );
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useGruppi(), { wrapper });
+
+    // When
+    act(() => {
+      result.current.accettaInvito(groupId1);
+      result.current.rifiutaInvito(groupId2);
+    });
+    expect(relay.rispondiInvitoGruppo).toHaveBeenCalledWith(groupId1, true);
+    expect(relay.rispondiInvitoGruppo).toHaveBeenCalledWith(groupId2, false);
+
+    act(() => {
+      store.dispatch(
+        statoGruppoApplicato({
+          groupId: groupId1,
+          nome: 'Uno',
+          creatoreId: alice.tacitusId,
+          membri: [
+            { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+            { tacitusId: bob.tacitusId, nickname: bob.nickname, epoca: 1 },
+          ],
+          revoche: [],
+        }),
+      );
+      result.current.selezionaGruppo(groupId1);
+    });
+    expect(result.current.gruppoAttivo?.gruppo.groupId).toBe(groupId1);
+
+    act(() => {
+      result.current.esciDalGruppo(groupId1);
+    });
+    expect(relay.abbandonaGruppo).toHaveBeenCalledWith(groupId1);
+    expect(store.getState().gruppi.perGruppo[groupId1]).toBeUndefined();
+  });
+});

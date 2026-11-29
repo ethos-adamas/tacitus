@@ -1,4 +1,5 @@
 import { isTauri } from '@tauri-apps/api/core';
+import type { GroupId } from '../../domain/gruppi';
 import {
   MAX_RECONNECT_RECEIPTS,
   RECONNECT_RECEIPT_FEATURE,
@@ -20,10 +21,61 @@ export type VoceRiconnessione = RicevutaRiconnessione & {
   tacitusId: TacitusId;
 };
 
+export type AzioneGruppoRelay =
+  | 'join'
+  | 'invite-send'
+  | 'invite-cancel'
+  | 'invite-respond'
+  | 'member-remove'
+  | 'delete'
+  | 'leave'
+  | 'pairwise-send'
+  | 'message-send';
+
+export type ErroreGruppoRelay = {
+  codice: string;
+  groupId: GroupId;
+  azione: AzioneGruppoRelay;
+  targetId?: TacitusId;
+};
+
+export type UniscitiAlGruppoPayload = {
+  groupId: GroupId;
+  groupName: string;
+  creatorId: TacitusId;
+  creatorNickname: string;
+  creatorPublicKey: string;
+  memberEpoch: number;
+  memberSignature: string;
+  revocations: Array<{
+    targetId: TacitusId;
+    epoch: number;
+    revocationSignature: string;
+  }>;
+};
+
+export type InviaInvitoGruppoPayload = {
+  groupId: GroupId;
+  groupName: string;
+  targetId: TacitusId;
+  creatorNickname: string;
+  creatorPublicKey: string;
+  memberEpoch: number;
+  memberSignature: string;
+};
+
+export type RimuoviMembroGruppoPayload = {
+  groupId: GroupId;
+  targetId: TacitusId;
+  epoch: number;
+  revocationSignature: string;
+};
+
 type RelayConnectionOptions = {
   leggiBlocchi: () => TacitusId[];
   onDisconnected: () => void;
   onError: (message: string) => void;
+  onGroupError?: (error: ErroreGruppoRelay) => void;
   onFrame: (frame: Exclude<RelayFrame, { tipo: 'conferma' }>) => void;
   onStateChanged: (state: RelayState) => void;
 };
@@ -37,6 +89,20 @@ export type RelayCommands = {
   sincronizzaRiconnessioni: (contacts: readonly VoceRiconnessione[]) => void;
   inviaHandshake: (tacitusId: TacitusId, body: string) => void;
   inviaMessaggio: (tacitusId: TacitusId, body: string) => void;
+  uniscitiAlGruppo: (params: UniscitiAlGruppoPayload) => void;
+  inviaInvitoGruppo: (params: InviaInvitoGruppoPayload) => void;
+  annullaInvitoGruppo: (groupId: GroupId, targetId: TacitusId) => void;
+  rispondiInvitoGruppo: (groupId: GroupId, accepted: boolean) => void;
+  rimuoviMembroGruppo: (params: RimuoviMembroGruppoPayload) => void;
+  eliminaGruppo: (groupId: GroupId, dissolutionSignature: string) => void;
+  abbandonaGruppo: (groupId: GroupId) => void;
+  inviaPairwiseGruppo: (
+    groupId: GroupId,
+    toId: TacitusId,
+    kind: 'handshake' | 'sender_key',
+    body: string,
+  ) => void;
+  inviaMessaggioGruppo: (groupId: GroupId, body: string) => void;
 };
 
 export type RelayConnection = RelayCommands & {
@@ -47,6 +113,9 @@ export type RelayConnection = RelayCommands & {
 const errorLabels: Record<string, string> = {
   authentication_failed: 'Autenticazione fallita.',
   contact_unavailable: 'Il contatto non è disponibile.',
+  group_dissolved: 'Questo Gruppo è stato eliminato dal Creatore.',
+  group_member_revoked: 'Sei stato rimosso da questo Gruppo.',
+  group_unavailable: 'Il Gruppo non è disponibile.',
   identity_collision: 'Collisione del Tacitus ID: crea una nuova Identità.',
   invalid_request: 'Richiesta non valida.',
   payload_too_large: 'Dati inviati troppo grandi.',
@@ -54,6 +123,7 @@ const errorLabels: Record<string, string> = {
   server_unavailable: 'Server temporaneamente non disponibile.',
   too_many_contacts:
     'Puoi avere al massimo 5 Intenti in attesa. Annullane uno prima di aggiungerne un altro.',
+  too_many_groups: 'Hai raggiunto il limite massimo di Gruppi o inviti.',
 };
 
 const socketUrl = () =>
@@ -66,12 +136,17 @@ export const createRelayConnection = ({
   leggiBlocchi,
   onDisconnected,
   onError,
+  onGroupError,
   onFrame,
   onStateChanged,
 }: RelayConnectionOptions): RelayConnection => {
   let currentIdentity: LocalIdentity | undefined;
   let reconnectTimer: number | undefined;
   const richiesteModificaBlocchiPendenti = new Set<string>();
+  const richiesteGruppoPendenti = new Map<
+    string,
+    Omit<ErroreGruppoRelay, 'codice'>
+  >();
   let socket: WebSocket | undefined;
 
   const send = (type: string, fields: Record<string, unknown>) => {
@@ -87,6 +162,16 @@ export const createRelayConnection = ({
         ...fields,
       }),
     );
+    return requestId;
+  };
+
+  const sendGroup = (
+    type: string,
+    fields: Record<string, unknown>,
+    pending: Omit<ErroreGruppoRelay, 'codice'>,
+  ) => {
+    const requestId = send(type, fields);
+    richiesteGruppoPendenti.set(requestId, pending);
     return requestId;
   };
 
@@ -129,9 +214,24 @@ export const createRelayConnection = ({
       return;
     }
     if (frame.tipo === 'errore') {
-      onError(
-        errorLabels[frame.codice] ?? 'Il server ha rifiutato la richiesta.',
-      );
+      const pendente = frame.richiesta
+        ? richiesteGruppoPendenti.get(frame.richiesta)
+        : undefined;
+      if (frame.richiesta) {
+        richiesteGruppoPendenti.delete(frame.richiesta);
+      }
+      if (pendente) {
+        onGroupError?.({ codice: frame.codice, ...pendente });
+      }
+      const suppressRaceToast =
+        (pendente?.azione === 'pairwise-send' &&
+          frame.codice === 'contact_unavailable') ||
+        (pendente?.azione === 'leave' && frame.codice === 'group_unavailable');
+      if (!suppressRaceToast) {
+        onError(
+          errorLabels[frame.codice] ?? 'Il server ha rifiutato la richiesta.',
+        );
+      }
       if (
         frame.richiesta &&
         richiesteModificaBlocchiPendenti.delete(frame.richiesta)
@@ -142,7 +242,11 @@ export const createRelayConnection = ({
     }
     if (frame.tipo === 'conferma') {
       richiesteModificaBlocchiPendenti.delete(frame.richiesta);
+      richiesteGruppoPendenti.delete(frame.richiesta);
       return;
+    }
+    if ('richiesta' in frame && frame.richiesta) {
+      richiesteGruppoPendenti.delete(frame.richiesta);
     }
     onFrame(frame);
   };
@@ -150,6 +254,7 @@ export const createRelayConnection = ({
   const connect = (identity: LocalIdentity) => {
     currentIdentity = identity;
     richiesteModificaBlocchiPendenti.clear();
+    richiesteGruppoPendenti.clear();
     clearTimeout(reconnectTimer);
     socket?.close();
     onDisconnected();
@@ -171,6 +276,7 @@ export const createRelayConnection = ({
     nextSocket.onclose = () => {
       if (socket !== nextSocket) return;
       socket = undefined;
+      richiesteGruppoPendenti.clear();
       onDisconnected();
       if (currentIdentity === identity) {
         reconnectTimer = window.setTimeout(() => connect(identity), 2_000);
@@ -181,6 +287,7 @@ export const createRelayConnection = ({
   const close = () => {
     currentIdentity = undefined;
     clearTimeout(reconnectTimer);
+    richiesteGruppoPendenti.clear();
     const currentSocket = socket;
     socket = undefined;
     currentSocket?.close();
@@ -188,10 +295,24 @@ export const createRelayConnection = ({
   };
 
   return {
+    abbandonaGruppo: groupId => {
+      sendGroup(
+        'group.leave',
+        { group_id: groupId },
+        { groupId, azione: 'leave' },
+      );
+    },
     aggiungiContatto: tacitusId =>
       send('contact.add', { tacitus_id: tacitusId }),
     annullaIntento: tacitusId =>
       send('contact.cancel', { tacitus_id: tacitusId }),
+    annullaInvitoGruppo: (groupId, targetId) => {
+      sendGroup(
+        'group.invite.cancel',
+        { group_id: groupId, target_id: targetId },
+        { groupId, azione: 'invite-cancel', targetId },
+      );
+    },
     bloccaContatto: tacitusId => {
       richiesteModificaBlocchiPendenti.add(
         send('contact.block', { tacitus_id: tacitusId }),
@@ -199,12 +320,78 @@ export const createRelayConnection = ({
     },
     close,
     connect,
+    eliminaGruppo: (groupId, dissolutionSignature) => {
+      sendGroup(
+        'group.delete',
+        {
+          group_id: groupId,
+          dissolution_signature: dissolutionSignature,
+        },
+        { groupId, azione: 'delete' },
+      );
+    },
     inviaHandshake: (tacitusId, body) =>
       send('handshake.send', { to_id: tacitusId, body }),
+    inviaInvitoGruppo: params => {
+      sendGroup(
+        'group.invite.send',
+        {
+          group_id: params.groupId,
+          group_name: params.groupName,
+          target_id: params.targetId,
+          creator_nickname: params.creatorNickname,
+          creator_public_key: params.creatorPublicKey,
+          member_epoch: params.memberEpoch,
+          member_signature: params.memberSignature,
+        },
+        {
+          groupId: params.groupId,
+          azione: 'invite-send',
+          targetId: params.targetId,
+        },
+      );
+    },
     inviaMessaggio: (tacitusId, body) =>
       send('message.send', { to_id: tacitusId, body }),
+    inviaMessaggioGruppo: (groupId, body) => {
+      sendGroup(
+        'group.message.send',
+        { group_id: groupId, body },
+        { groupId, azione: 'message-send' },
+      );
+    },
+    inviaPairwiseGruppo: (groupId, toId, kind, body) => {
+      sendGroup(
+        'group.pairwise.send',
+        { group_id: groupId, to_id: toId, kind, body },
+        { groupId, azione: 'pairwise-send', targetId: toId },
+      );
+    },
     rimuoviContatto: tacitusId =>
       send('contact.remove', { tacitus_id: tacitusId }),
+    rimuoviMembroGruppo: params => {
+      sendGroup(
+        'group.member.remove',
+        {
+          group_id: params.groupId,
+          target_id: params.targetId,
+          epoch: params.epoch,
+          revocation_signature: params.revocationSignature,
+        },
+        {
+          groupId: params.groupId,
+          azione: 'member-remove',
+          targetId: params.targetId,
+        },
+      );
+    },
+    rispondiInvitoGruppo: (groupId, accepted) => {
+      sendGroup(
+        'group.invite.respond',
+        { group_id: groupId, accepted },
+        { groupId, azione: 'invite-respond' },
+      );
+    },
     sbloccaContatto: tacitusId => {
       richiesteModificaBlocchiPendenti.add(
         send('contact.unblock', { tacitus_id: tacitusId }),
@@ -220,6 +407,26 @@ export const createRelayConnection = ({
           signature: contact.signature,
         })),
       });
+    },
+    uniscitiAlGruppo: params => {
+      sendGroup(
+        'group.join',
+        {
+          group_id: params.groupId,
+          group_name: params.groupName,
+          creator_id: params.creatorId,
+          creator_nickname: params.creatorNickname,
+          creator_public_key: params.creatorPublicKey,
+          member_epoch: params.memberEpoch,
+          member_signature: params.memberSignature,
+          revocations: params.revocations.map(rev => ({
+            target_id: rev.targetId,
+            epoch: rev.epoch,
+            revocation_signature: rev.revocationSignature,
+          })),
+        },
+        { groupId: params.groupId, azione: 'join' },
+      );
     },
   };
 };

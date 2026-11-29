@@ -33,7 +33,7 @@ export type GestoreSessioniSicure = {
   avvia: (identita: LocalIdentity, tacitusId: TacitusId) => void;
 };
 
-const parseMessaggioDecifrato = (value: string): MessaggioDecifrato => {
+export const parseMessaggioDecifrato = (value: string): MessaggioDecifrato => {
   const parsed: unknown = JSON.parse(value);
   if (
     typeof parsed !== 'object' ||

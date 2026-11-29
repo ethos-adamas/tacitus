@@ -91,4 +91,71 @@ describe('frame del Relay', () => {
     // Then
     expect(parse).toThrow('Frame ricevuto non valido.');
   });
+
+  it('parsa tutti i frame group.* dal relay e rifiuta quelli con campi non validi', () => {
+    // Given
+    const groupState = JSON.stringify({
+      v: 3,
+      type: 'group.state',
+      request_id: 'req-g1',
+      group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      group_name: 'Radio Team',
+      creator_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      members: [
+        {
+          tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+          nickname: 'alice',
+          member_epoch: 1,
+        },
+      ],
+      revocations: [],
+    });
+    const inviteReceived = JSON.stringify({
+      v: 3,
+      type: 'group.invite.received',
+      group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      group_name: 'Radio Team',
+      creator_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      creator_nickname: 'alice',
+      creator_public_key:
+        'BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      member_epoch: 1,
+      member_signature:
+        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    });
+    const groupSent = JSON.stringify({
+      v: 3,
+      type: 'group.message.sent',
+      request_id: 'req-msg',
+      group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    const badEpoch = JSON.stringify({
+      v: 3,
+      type: 'group.member.online',
+      group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'alice',
+      member_epoch: 0,
+    });
+
+    // When / Then
+    expect(parseRelayFrame(groupState)).toMatchObject({
+      tipo: 'gruppo-stato',
+      richiesta: 'req-g1',
+      groupId: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nome: 'Radio Team',
+    });
+    expect(parseRelayFrame(inviteReceived)).toMatchObject({
+      tipo: 'invito-gruppo-ricevuto',
+      groupId: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      epoca: 1,
+    });
+    expect(parseRelayFrame(groupSent)).toEqual({
+      tipo: 'conferma',
+      richiesta: 'req-msg',
+    });
+    expect(() => parseRelayFrame(badEpoch)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+  });
 });

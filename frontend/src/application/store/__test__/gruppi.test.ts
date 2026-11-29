@@ -1,0 +1,425 @@
+import { describe, expect, it } from 'vitest';
+import {
+  parseGroupId,
+  type Gruppo,
+  type InvitoGruppoRicevuto,
+} from '../../../domain/gruppi';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import { conversazioneSelezionata } from '../conversazioniSlice';
+import {
+  contattoAssociato,
+  contattoBloccato,
+  erroreGruppoRelayRicevuto,
+  gruppoSciolto,
+  invitoGruppoAccettatoRicevuto,
+  invitoGruppoAnnullatoRicevuto,
+  invitoGruppoRicevuto,
+  invitoGruppoRifiutatoRicevuto,
+  membroGruppoOfflineRicevuto,
+  membroGruppoOnlineRicevuto,
+  membroGruppoRimosso,
+  membroGruppoUscitoRicevuto,
+  messaggioGruppoInviato,
+  messaggioGruppoRicevuto,
+  relayConnesso,
+  relayDisconnesso,
+  statoGruppoApplicato,
+} from '../eventi';
+import {
+  bozzaGruppoAggiornata,
+  gruppiCaricati,
+  gruppoCreato,
+  gruppoEliminatoLocalmente,
+  gruppoSelezionato,
+  gruppoStatoCambiato,
+  invitoGruppoAccettazioneInviata,
+  invitoGruppoAnnullatoLocalmente,
+  invitoGruppoInviatoLocale,
+  membroGruppoRimossoLocalmente,
+  prontezzaGruppoCambiata,
+} from '../gruppiSlice';
+import { createTestStore } from '../store';
+
+const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const BOB_ID = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const CAROL_ID = parseTacitusId('4G4DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const GROUP_ID = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+const createCreatorGroup = (): Gruppo => ({
+  groupId: GROUP_ID,
+  nome: 'Squadra',
+  creatoreId: ALICE_ID,
+  stato: 'attivo',
+  epocaCorrente: 1,
+  certificatoMembro: {
+    creatoreNickname: 'alice',
+    creatorePublicKey: 'pk-alice',
+    epoca: 1,
+    firma: 'sig-self',
+  },
+  membri: {
+    [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+  },
+  invitatiInAttesa: {
+    [BOB_ID]: {
+      tacitusId: BOB_ID,
+      nickname: 'bob',
+      epoca: 1,
+      firma: 'sig-bob-1',
+    },
+  },
+  revoche: {},
+  messaggi: [],
+  bozza: '',
+  nonLetti: 0,
+});
+
+describe('Store Gruppi', () => {
+  it('traccia Aggiunti vs In attesa del Creatore e aggiorna epoch su rimozione e re-invito', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(gruppoCreato(createCreatorGroup()));
+
+    // When: Bob accetta l'invito ed entra online
+    store.dispatch(
+      invitoGruppoAccettatoRicevuto({
+        groupId: GROUP_ID,
+        targetId: BOB_ID,
+        epoca: 1,
+      }),
+    );
+    store.dispatch(
+      membroGruppoOnlineRicevuto({
+        groupId: GROUP_ID,
+        membro: { tacitusId: BOB_ID, nickname: 'bob', epoca: 1 },
+      }),
+    );
+
+    // Then: Bob passa da In attesa ad Aggiunti ed è online
+    let gruppo = store.getState().gruppi.perGruppo[GROUP_ID];
+    expect(gruppo.invitatiInAttesa[BOB_ID]).toBeUndefined();
+    expect(gruppo.membri[BOB_ID]).toEqual({
+      tacitusId: BOB_ID,
+      nickname: 'bob',
+      epoca: 1,
+    });
+    expect(store.getState().gruppi.presenzePerGruppo[GROUP_ID]?.[BOB_ID]).toBe(
+      true,
+    );
+
+    // When: il Creatore rimuove Bob con epoca 2 e poi lo re-invita con epoca 3
+    store.dispatch(
+      membroGruppoRimossoLocalmente({
+        groupId: GROUP_ID,
+        targetId: BOB_ID,
+        epoca: 2,
+        firma: 'sig-revoke-2',
+      }),
+    );
+
+    // Then
+    gruppo = store.getState().gruppi.perGruppo[GROUP_ID];
+    expect(gruppo.epocaCorrente).toBe(2);
+    expect(gruppo.membri[BOB_ID]).toBeUndefined();
+    expect(gruppo.revoche[BOB_ID]).toEqual({
+      targetId: BOB_ID,
+      epoca: 2,
+      firma: 'sig-revoke-2',
+    });
+    expect(
+      store.getState().gruppi.presenzePerGruppo[GROUP_ID]?.[BOB_ID],
+    ).toBeUndefined();
+
+    // When: Creatore re-invita Bob con epoca 3
+    store.dispatch(
+      invitoGruppoInviatoLocale({
+        groupId: GROUP_ID,
+        epocaCorrente: 3,
+        invito: {
+          tacitusId: BOB_ID,
+          nickname: 'bob',
+          epoca: 3,
+          firma: 'sig-bob-3',
+        },
+      }),
+    );
+
+    // Then
+    gruppo = store.getState().gruppi.perGruppo[GROUP_ID];
+    expect(gruppo.epocaCorrente).toBe(3);
+    expect(gruppo.invitatiInAttesa[BOB_ID]).toEqual({
+      tacitusId: BOB_ID,
+      nickname: 'bob',
+      epoca: 3,
+      firma: 'sig-bob-3',
+    });
+  });
+
+  it('mantiene mutua esclusione tra Chat di Gruppo attiva e Conversazione 1-a-1 attiva', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({ tacitusId: BOB_ID, nickname: 'bob', online: true }),
+    );
+    store.dispatch(gruppoCreato(createCreatorGroup()));
+
+    // When
+    store.dispatch(conversazioneSelezionata(BOB_ID));
+    expect(store.getState().conversazioni.idConversazioneAttiva).toBe(BOB_ID);
+    expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
+
+    store.dispatch(gruppoSelezionato(GROUP_ID));
+
+    // Then
+    expect(store.getState().gruppi.idGruppoAttivo).toBe(GROUP_ID);
+    expect(
+      store.getState().conversazioni.idConversazioneAttiva,
+    ).toBeUndefined();
+
+    // When
+    store.dispatch(conversazioneSelezionata(BOB_ID));
+
+    // Then
+    expect(store.getState().conversazioni.idConversazioneAttiva).toBe(BOB_ID);
+    expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
+  });
+
+  it('passa a sola lettura rimosso preservando la cronologia e si riattiva su re-invito con epoca superiore', () => {
+    // Given: Bob è membro del Gruppo di Alice e ha ricevuto un messaggio
+    const store = createTestStore();
+    const invito1: InvitoGruppoRicevuto = {
+      groupId: GROUP_ID,
+      nome: 'Squadra',
+      creatoreId: ALICE_ID,
+      creatoreNickname: 'alice',
+      creatorePublicKey: 'pk-alice',
+      epoca: 1,
+      firma: 'sig-bob-1',
+    };
+    store.dispatch(invitoGruppoRicevuto(invito1));
+    store.dispatch(invitoGruppoAccettazioneInviata(GROUP_ID));
+    store.dispatch(
+      statoGruppoApplicato({
+        groupId: GROUP_ID,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        membri: [
+          { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+          { tacitusId: BOB_ID, nickname: 'bob', epoca: 1 },
+        ],
+        revoche: [],
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoRicevuto({
+        groupId: GROUP_ID,
+        messaggio: {
+          id: 'm-1',
+          mittenteId: ALICE_ID,
+          mittenteNickname: 'alice',
+          direzione: 'ricevuto',
+          testo: 'ciao gruppo',
+          creatoIl: 100,
+        },
+      }),
+    );
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].nonLetti).toBe(1);
+
+    // When: Bob viene rimosso dal Creatore
+    store.dispatch(
+      membroGruppoRimosso({
+        groupId: GROUP_ID,
+        targetId: BOB_ID,
+        epoca: 2,
+        firma: 'sig-rev-2',
+        proprioTacitusId: BOB_ID,
+      }),
+    );
+
+    // Then: stato rimosso e cronologia locale preservata
+    let gruppo = store.getState().gruppi.perGruppo[GROUP_ID];
+    expect(gruppo.stato).toBe('rimosso');
+    expect(gruppo.messaggi).toHaveLength(1);
+    expect(gruppo.messaggi[0].testo).toBe('ciao gruppo');
+
+    // When: Bob viene re-invitato con epoca 3 e accetta
+    const invito3: InvitoGruppoRicevuto = {
+      ...invito1,
+      epoca: 3,
+      firma: 'sig-bob-3',
+    };
+    store.dispatch(invitoGruppoRicevuto(invito3));
+    store.dispatch(invitoGruppoAccettazioneInviata(GROUP_ID));
+    store.dispatch(
+      statoGruppoApplicato({
+        groupId: GROUP_ID,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        membri: [
+          { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+          { tacitusId: BOB_ID, nickname: 'bob', epoca: 3 },
+        ],
+        revoche: [{ targetId: BOB_ID, epoca: 2, firma: 'sig-rev-2' }],
+      }),
+    );
+
+    // Then: torna attivo con la vecchia cronologia intatta
+    gruppo = store.getState().gruppi.perGruppo[GROUP_ID];
+    expect(gruppo.stato).toBe('attivo');
+    expect(gruppo.certificatoMembro.epoca).toBe(3);
+    expect(gruppo.messaggi).toHaveLength(1);
+    expect(gruppo.membri[BOB_ID]?.epoca).toBe(3);
+  });
+
+  it('passa a sola lettura eliminato su gruppoSciolto o errore group_dissolved e pulisce su eliminazione locale', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(gruppoCreato(createCreatorGroup()));
+    store.dispatch(
+      prontezzaGruppoCambiata({ groupId: GROUP_ID, pronto: true }),
+    );
+    store.dispatch(
+      messaggioGruppoInviato({
+        groupId: GROUP_ID,
+        messaggio: {
+          id: 'm-sent',
+          mittenteId: ALICE_ID,
+          mittenteNickname: 'alice',
+          direzione: 'inviato',
+          testo: 'ultimo messaggio',
+          creatoIl: 200,
+        },
+      }),
+    );
+
+    // When
+    store.dispatch(gruppoSciolto(GROUP_ID));
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].stato).toBe('eliminato');
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].messaggi).toHaveLength(
+      1,
+    );
+    expect(store.getState().gruppi.prontiPerGruppo[GROUP_ID]).toBeUndefined();
+
+    // When: eliminazione cronologia locale
+    store.dispatch(gruppoEliminatoLocalmente(GROUP_ID));
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[GROUP_ID]).toBeUndefined();
+  });
+
+  it('gestisce errore group_member_revoked / group_dissolved su join e annullamento/rifiuto inviti', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(gruppoCreato(createCreatorGroup()));
+    store.dispatch(
+      invitoGruppoInviatoLocale({
+        groupId: GROUP_ID,
+        epocaCorrente: 1,
+        invito: {
+          tacitusId: CAROL_ID,
+          nickname: 'carol',
+          epoca: 1,
+          firma: 'sig-carol',
+        },
+      }),
+    );
+
+    // When: Carol rifiuta, Creatore annulla Bob, poi join fallisce con group_member_revoked
+    store.dispatch(
+      invitoGruppoRifiutatoRicevuto({ groupId: GROUP_ID, targetId: CAROL_ID }),
+    );
+    store.dispatch(
+      invitoGruppoAnnullatoLocalmente({ groupId: GROUP_ID, targetId: BOB_ID }),
+    );
+
+    // Then
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].invitatiInAttesa,
+    ).toEqual({});
+
+    // When: errore group_member_revoked su join
+    store.dispatch(
+      erroreGruppoRelayRicevuto({
+        codice: 'group_member_revoked',
+        groupId: GROUP_ID,
+        azione: 'join',
+      }),
+    );
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].stato).toBe('rimosso');
+
+    // When: errore group_dissolved su join
+    store.dispatch(gruppoStatoCambiato({ groupId: GROUP_ID, stato: 'attivo' }));
+    store.dispatch(
+      erroreGruppoRelayRicevuto({
+        codice: 'group_dissolved',
+        groupId: GROUP_ID,
+        azione: 'join',
+      }),
+    );
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].stato).toBe('eliminato');
+  });
+
+  it('azzera presenze, pronti e inviti volatili su disconnect/reconnect mantenendo perGruppo', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      gruppiCaricati({ perGruppo: { [GROUP_ID]: createCreatorGroup() } }),
+    );
+    store.dispatch(
+      membroGruppoOnlineRicevuto({
+        groupId: GROUP_ID,
+        membro: { tacitusId: BOB_ID, nickname: 'bob', epoca: 1 },
+      }),
+    );
+    store.dispatch(
+      prontezzaGruppoCambiata({ groupId: GROUP_ID, pronto: true }),
+    );
+    store.dispatch(
+      bozzaGruppoAggiornata({ groupId: GROUP_ID, bozza: 'bozza' }),
+    );
+    store.dispatch(
+      invitoGruppoRicevuto({
+        groupId: parseGroupId('6G6DX-6P175-0PJ6E-Q37T0-Q94YJC'),
+        nome: 'Altro',
+        creatoreId: BOB_ID,
+        creatoreNickname: 'bob',
+        creatorePublicKey: 'pk-bob',
+        epoca: 1,
+        firma: 'sig',
+      }),
+    );
+
+    // When
+    store.dispatch(
+      membroGruppoOfflineRicevuto({ groupId: GROUP_ID, tacitusId: BOB_ID }),
+    );
+    expect(
+      store.getState().gruppi.presenzePerGruppo[GROUP_ID]?.[BOB_ID],
+    ).toBeUndefined();
+
+    store.dispatch(
+      membroGruppoUscitoRicevuto({ groupId: GROUP_ID, tacitusId: BOB_ID }),
+    );
+    store.dispatch(contattoBloccato(BOB_ID));
+    store.dispatch(relayDisconnesso());
+    store.dispatch(relayConnesso());
+    store.dispatch(
+      invitoGruppoAnnullatoRicevuto({
+        groupId: parseGroupId('6G6DX-6P175-0PJ6E-Q37T0-Q94YJC'),
+        targetId: ALICE_ID,
+      }),
+    );
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].bozza).toBe('bozza');
+    expect(store.getState().gruppi.presenzePerGruppo).toEqual({});
+    expect(store.getState().gruppi.prontiPerGruppo).toEqual({});
+    expect(store.getState().gruppi.invitiRicevuti).toEqual({});
+  });
+});

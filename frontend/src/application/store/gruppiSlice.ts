@@ -1,0 +1,547 @@
+import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import type {
+  GroupId,
+  Gruppo,
+  InvitoGruppoInviato,
+  InvitoGruppoRicevuto,
+  MembroGruppo,
+  RevocaGruppo,
+  StatoGruppo,
+} from '../../domain/gruppi';
+import type { TacitusId } from '../../domain/tacitusId';
+import { conversazioneSelezionata } from './conversazioniSlice';
+import {
+  contattoBloccato,
+  erroreGruppoRelayRicevuto,
+  gruppoSciolto,
+  gruppoSelezionato,
+  invitoGruppoAccettatoRicevuto,
+  invitoGruppoAnnullatoRicevuto,
+  invitoGruppoRicevuto,
+  invitoGruppoRifiutatoRicevuto,
+  membroGruppoOfflineRicevuto,
+  membroGruppoOnlineRicevuto,
+  membroGruppoRimosso,
+  membroGruppoUscitoRicevuto,
+  messaggioGruppoInviato,
+  messaggioGruppoRicevuto,
+  relayConnesso,
+  relayDisconnesso,
+  statoGruppoApplicato,
+} from './eventi';
+
+export type GruppiState = {
+  perGruppo: Record<GroupId, Gruppo>;
+  invitiRicevuti: Record<GroupId, InvitoGruppoRicevuto>;
+  invitiInAccettazione: Record<GroupId, InvitoGruppoRicevuto>;
+  idGruppoAttivo?: GroupId;
+  presenzePerGruppo: Record<GroupId, Record<TacitusId, boolean>>;
+  prontiPerGruppo: Record<GroupId, boolean>;
+};
+
+const initialState: GruppiState = {
+  perGruppo: {},
+  invitiRicevuti: {},
+  invitiInAccettazione: {},
+  presenzePerGruppo: {},
+  prontiPerGruppo: {},
+};
+
+const resetVolatileState = (state: GruppiState) => {
+  state.presenzePerGruppo = {};
+  state.prontiPerGruppo = {};
+  state.invitiRicevuti = {};
+  state.invitiInAccettazione = {};
+};
+
+const isRevokedMember = (
+  revoche: Record<TacitusId, RevocaGruppo>,
+  tacitusId: TacitusId,
+  epoca: number,
+): boolean => {
+  const revoca = revoche[tacitusId];
+  return revoca !== undefined && revoca.epoca >= epoca;
+};
+
+const clearActiveSessionState = (state: GruppiState, groupId: GroupId) => {
+  delete state.presenzePerGruppo[groupId];
+  delete state.prontiPerGruppo[groupId];
+};
+
+const gruppiSlice = createSlice({
+  name: 'gruppi',
+  initialState,
+  reducers: {
+    gruppiCaricati: (
+      _state,
+      { payload }: PayloadAction<Pick<GruppiState, 'perGruppo'>>,
+    ): GruppiState => ({
+      perGruppo: payload.perGruppo,
+      invitiRicevuti: {},
+      invitiInAccettazione: {},
+      idGruppoAttivo: undefined,
+      presenzePerGruppo: {},
+      prontiPerGruppo: {},
+    }),
+    bozzaGruppoAggiornata: (
+      state,
+      { payload }: PayloadAction<{ groupId: GroupId; bozza: string }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo || gruppo.stato !== 'attivo') return;
+      gruppo.bozza = payload.bozza;
+    },
+    gruppoCreato: (state, { payload }: PayloadAction<Gruppo>) => {
+      state.perGruppo[payload.groupId] = payload;
+    },
+    invitoGruppoInviatoLocale: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        invito: InvitoGruppoInviato;
+        epocaCorrente: number;
+      }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo || gruppo.stato !== 'attivo') return;
+      gruppo.invitatiInAttesa[payload.invito.tacitusId] = payload.invito;
+      gruppo.epocaCorrente = Math.max(
+        gruppo.epocaCorrente,
+        payload.epocaCorrente,
+      );
+    },
+    invitoGruppoAnnullatoLocalmente: (
+      state,
+      { payload }: PayloadAction<{ groupId: GroupId; targetId: TacitusId }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) return;
+      delete gruppo.invitatiInAttesa[payload.targetId];
+    },
+    invitoGruppoAccettazioneInviata: (
+      state,
+      { payload: groupId }: PayloadAction<GroupId>,
+    ) => {
+      const invito = state.invitiRicevuti[groupId];
+      if (!invito) return;
+      state.invitiInAccettazione[groupId] = invito;
+      delete state.invitiRicevuti[groupId];
+    },
+    invitoGruppoRifiutatoLocalmente: (
+      state,
+      { payload: groupId }: PayloadAction<GroupId>,
+    ) => {
+      delete state.invitiRicevuti[groupId];
+      delete state.invitiInAccettazione[groupId];
+    },
+    membroGruppoRimossoLocalmente: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        targetId: TacitusId;
+        epoca: number;
+        firma: string;
+      }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) return;
+      gruppo.epocaCorrente = Math.max(gruppo.epocaCorrente, payload.epoca);
+      gruppo.revoche[payload.targetId] = {
+        targetId: payload.targetId,
+        epoca: payload.epoca,
+        firma: payload.firma,
+      };
+      if (
+        gruppo.membri[payload.targetId] &&
+        gruppo.membri[payload.targetId].epoca <= payload.epoca
+      ) {
+        delete gruppo.membri[payload.targetId];
+      }
+      if (
+        gruppo.invitatiInAttesa[payload.targetId] &&
+        gruppo.invitatiInAttesa[payload.targetId].epoca <= payload.epoca
+      ) {
+        delete gruppo.invitatiInAttesa[payload.targetId];
+      }
+      if (state.presenzePerGruppo[payload.groupId]) {
+        delete state.presenzePerGruppo[payload.groupId][payload.targetId];
+      }
+    },
+    gruppoEliminatoLocalmente: (
+      state,
+      { payload: groupId }: PayloadAction<GroupId>,
+    ) => {
+      delete state.perGruppo[groupId];
+      clearActiveSessionState(state, groupId);
+      if (state.idGruppoAttivo === groupId) {
+        state.idGruppoAttivo = undefined;
+      }
+    },
+    gruppoStatoCambiato: (
+      state,
+      { payload }: PayloadAction<{ groupId: GroupId; stato: StatoGruppo }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) return;
+      gruppo.stato = payload.stato;
+      if (payload.stato !== 'attivo') {
+        clearActiveSessionState(state, payload.groupId);
+      }
+    },
+    prontezzaGruppoCambiata: (
+      state,
+      { payload }: PayloadAction<{ groupId: GroupId; pronto: boolean }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo || gruppo.stato !== 'attivo') {
+        delete state.prontiPerGruppo[payload.groupId];
+        return;
+      }
+      state.prontiPerGruppo[payload.groupId] = payload.pronto;
+    },
+  },
+  extraReducers: builder => {
+    builder
+      .addCase(gruppoSelezionato, (state, { payload }) => {
+        if (payload && !state.perGruppo[payload]) return;
+        state.idGruppoAttivo = payload;
+        if (payload) state.perGruppo[payload].nonLetti = 0;
+      })
+      .addCase(conversazioneSelezionata, (state, { payload }) => {
+        if (payload !== undefined) {
+          state.idGruppoAttivo = undefined;
+        }
+      })
+      .addCase(invitoGruppoRicevuto, (state, { payload }) => {
+        const existing = state.perGruppo[payload.groupId];
+        if (existing?.stato === 'eliminato') return;
+        if (existing && existing.certificatoMembro.epoca >= payload.epoca) {
+          return;
+        }
+        state.invitiRicevuti[payload.groupId] = payload;
+      })
+      .addCase(invitoGruppoAnnullatoRicevuto, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (gruppo?.invitatiInAttesa[payload.targetId]) {
+          delete gruppo.invitatiInAttesa[payload.targetId];
+          return;
+        }
+        delete state.invitiRicevuti[payload.groupId];
+        delete state.invitiInAccettazione[payload.groupId];
+      })
+      .addCase(invitoGruppoAccettatoRicevuto, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo || gruppo.stato !== 'attivo') return;
+        if (isRevokedMember(gruppo.revoche, payload.targetId, payload.epoca)) {
+          return;
+        }
+        const pending = gruppo.invitatiInAttesa[payload.targetId];
+        const nickname =
+          pending?.nickname ?? gruppo.membri[payload.targetId]?.nickname;
+        if (pending && pending.epoca <= payload.epoca) {
+          delete gruppo.invitatiInAttesa[payload.targetId];
+        }
+        if (nickname) {
+          gruppo.membri[payload.targetId] = {
+            tacitusId: payload.targetId,
+            nickname,
+            epoca: Math.max(
+              gruppo.membri[payload.targetId]?.epoca ?? 0,
+              payload.epoca,
+            ),
+          };
+        }
+      })
+      .addCase(invitoGruppoRifiutatoRicevuto, (state, { payload }) => {
+        if (payload.richiesta) {
+          delete state.invitiRicevuti[payload.groupId];
+          delete state.invitiInAccettazione[payload.groupId];
+        }
+        const gruppo = state.perGruppo[payload.groupId];
+        if (gruppo) {
+          delete gruppo.invitatiInAttesa[payload.targetId];
+        }
+      })
+      .addCase(statoGruppoApplicato, (state, { payload }) => {
+        const pendingInvite = state.invitiInAccettazione[payload.groupId];
+        delete state.invitiInAccettazione[payload.groupId];
+        delete state.invitiRicevuti[payload.groupId];
+        const existing = state.perGruppo[payload.groupId];
+        if (!existing && !pendingInvite) return;
+
+        const certificatoMembro = pendingInvite
+          ? {
+              creatoreNickname: pendingInvite.creatoreNickname,
+              creatorePublicKey: pendingInvite.creatorePublicKey,
+              epoca: pendingInvite.epoca,
+              firma: pendingInvite.firma,
+            }
+          : existing!.certificatoMembro;
+
+        const mergedRevoche: Record<TacitusId, RevocaGruppo> = {
+          ...(existing?.revoche ?? {}),
+        };
+        for (const revoca of payload.revoche) {
+          const prev = mergedRevoche[revoca.targetId];
+          if (!prev || revoca.epoca > prev.epoca) {
+            mergedRevoche[revoca.targetId] = revoca;
+          }
+        }
+
+        const nextMembri: Record<TacitusId, MembroGruppo> = {};
+        if (existing) {
+          Object.values(existing.membri).forEach(membro => {
+            if (
+              !isRevokedMember(mergedRevoche, membro.tacitusId, membro.epoca)
+            ) {
+              nextMembri[membro.tacitusId] = membro;
+            }
+          });
+        }
+        const presenze: Record<TacitusId, boolean> = {};
+        for (const membro of payload.membri) {
+          if (isRevokedMember(mergedRevoche, membro.tacitusId, membro.epoca)) {
+            continue;
+          }
+          nextMembri[membro.tacitusId] = {
+            tacitusId: membro.tacitusId,
+            nickname: membro.nickname,
+            epoca: Math.max(
+              nextMembri[membro.tacitusId]?.epoca ?? 0,
+              membro.epoca,
+            ),
+          };
+          presenze[membro.tacitusId] = true;
+        }
+
+        const nextInvitati: Record<TacitusId, InvitoGruppoInviato> = {};
+        if (existing) {
+          Object.values(existing.invitatiInAttesa).forEach(invito => {
+            const added = nextMembri[invito.tacitusId];
+            if (added && added.epoca >= invito.epoca) return;
+            if (
+              isRevokedMember(mergedRevoche, invito.tacitusId, invito.epoca)
+            ) {
+              return;
+            }
+            nextInvitati[invito.tacitusId] = invito;
+          });
+        }
+
+        const maxRevokedEpoch = Object.values(mergedRevoche).reduce(
+          (max, rev) => Math.max(max, rev.epoca),
+          0,
+        );
+
+        state.perGruppo[payload.groupId] = {
+          groupId: payload.groupId,
+          nome: payload.nome,
+          creatoreId: payload.creatoreId,
+          stato: 'attivo',
+          epocaCorrente: Math.max(
+            existing?.epocaCorrente ?? 1,
+            certificatoMembro.epoca,
+            maxRevokedEpoch,
+          ),
+          certificatoMembro,
+          membri: nextMembri,
+          invitatiInAttesa: nextInvitati,
+          revoche: mergedRevoche,
+          messaggi: existing?.messaggi ?? [],
+          bozza: existing?.bozza ?? '',
+          nonLetti: existing?.nonLetti ?? 0,
+        };
+        state.presenzePerGruppo[payload.groupId] = presenze;
+      })
+      .addCase(membroGruppoOnlineRicevuto, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo || gruppo.stato !== 'attivo') return;
+        if (
+          isRevokedMember(
+            gruppo.revoche,
+            payload.membro.tacitusId,
+            payload.membro.epoca,
+          )
+        ) {
+          return;
+        }
+        gruppo.membri[payload.membro.tacitusId] = {
+          tacitusId: payload.membro.tacitusId,
+          nickname: payload.membro.nickname,
+          epoca: Math.max(
+            gruppo.membri[payload.membro.tacitusId]?.epoca ?? 0,
+            payload.membro.epoca,
+          ),
+        };
+        const pending = gruppo.invitatiInAttesa[payload.membro.tacitusId];
+        if (pending && pending.epoca <= payload.membro.epoca) {
+          delete gruppo.invitatiInAttesa[payload.membro.tacitusId];
+        }
+        state.presenzePerGruppo[payload.groupId] ??= {};
+        state.presenzePerGruppo[payload.groupId][payload.membro.tacitusId] =
+          true;
+      })
+      .addCase(membroGruppoOfflineRicevuto, (state, { payload }) => {
+        if (state.presenzePerGruppo[payload.groupId]) {
+          delete state.presenzePerGruppo[payload.groupId][payload.tacitusId];
+        }
+      })
+      .addCase(membroGruppoUscitoRicevuto, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo) return;
+        delete gruppo.membri[payload.tacitusId];
+        if (state.presenzePerGruppo[payload.groupId]) {
+          delete state.presenzePerGruppo[payload.groupId][payload.tacitusId];
+        }
+      })
+      .addCase(membroGruppoRimosso, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo) return;
+        const existingRev = gruppo.revoche[payload.targetId];
+        if (!existingRev || payload.epoca > existingRev.epoca) {
+          gruppo.revoche[payload.targetId] = {
+            targetId: payload.targetId,
+            epoca: payload.epoca,
+            firma: payload.firma,
+          };
+        }
+        gruppo.epocaCorrente = Math.max(gruppo.epocaCorrente, payload.epoca);
+        if (
+          gruppo.membri[payload.targetId] &&
+          gruppo.membri[payload.targetId].epoca <= payload.epoca
+        ) {
+          delete gruppo.membri[payload.targetId];
+        }
+        if (
+          gruppo.invitatiInAttesa[payload.targetId] &&
+          gruppo.invitatiInAttesa[payload.targetId].epoca <= payload.epoca
+        ) {
+          delete gruppo.invitatiInAttesa[payload.targetId];
+        }
+        if (state.presenzePerGruppo[payload.groupId]) {
+          delete state.presenzePerGruppo[payload.groupId][payload.targetId];
+        }
+        if (
+          payload.targetId === payload.proprioTacitusId &&
+          gruppo.certificatoMembro.epoca <= payload.epoca
+        ) {
+          gruppo.stato = 'rimosso';
+          clearActiveSessionState(state, payload.groupId);
+        }
+      })
+      .addCase(gruppoSciolto, (state, { payload: groupId }) => {
+        const gruppo = state.perGruppo[groupId];
+        if (!gruppo) return;
+        gruppo.stato = 'eliminato';
+        clearActiveSessionState(state, groupId);
+      })
+      .addCase(messaggioGruppoRicevuto, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo || gruppo.stato !== 'attivo') return;
+        if (gruppo.messaggi.some(({ id }) => id === payload.messaggio.id)) {
+          return;
+        }
+        gruppo.messaggi.push(payload.messaggio);
+        if (state.idGruppoAttivo !== payload.groupId) {
+          gruppo.nonLetti += 1;
+        }
+      })
+      .addCase(messaggioGruppoInviato, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo || gruppo.stato !== 'attivo') return;
+        if (!gruppo.messaggi.some(({ id }) => id === payload.messaggio.id)) {
+          gruppo.messaggi.push(payload.messaggio);
+        }
+        gruppo.bozza = '';
+      })
+      .addCase(erroreGruppoRelayRicevuto, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (payload.codice === 'group_member_revoked') {
+          if (
+            payload.azione === 'join' ||
+            payload.azione === 'invite-respond'
+          ) {
+            if (gruppo) {
+              gruppo.stato = 'rimosso';
+              clearActiveSessionState(state, payload.groupId);
+            }
+            delete state.invitiInAccettazione[payload.groupId];
+            delete state.invitiRicevuti[payload.groupId];
+          } else if (
+            payload.azione === 'invite-send' &&
+            payload.targetId &&
+            gruppo
+          ) {
+            delete gruppo.invitatiInAttesa[payload.targetId];
+          }
+          return;
+        }
+        if (payload.codice === 'group_dissolved') {
+          if (gruppo) {
+            gruppo.stato = 'eliminato';
+            clearActiveSessionState(state, payload.groupId);
+          }
+          delete state.invitiInAccettazione[payload.groupId];
+          delete state.invitiRicevuti[payload.groupId];
+          return;
+        }
+        if (payload.azione === 'invite-respond') {
+          const pending = state.invitiInAccettazione[payload.groupId];
+          delete state.invitiInAccettazione[payload.groupId];
+          if (payload.codice === 'too_many_groups' && pending) {
+            state.invitiRicevuti[payload.groupId] = pending;
+          } else if (payload.codice === 'group_unavailable') {
+            delete state.invitiRicevuti[payload.groupId];
+          }
+          return;
+        }
+        if (
+          payload.azione === 'invite-send' &&
+          payload.targetId &&
+          gruppo &&
+          (payload.codice === 'contact_unavailable' ||
+            payload.codice === 'too_many_groups' ||
+            payload.codice === 'invalid_request')
+        ) {
+          delete gruppo.invitatiInAttesa[payload.targetId];
+        }
+      })
+      .addCase(contattoBloccato, (state, { payload: targetId }) => {
+        Object.values(state.invitiRicevuti).forEach(invito => {
+          if (invito.creatoreId === targetId) {
+            delete state.invitiRicevuti[invito.groupId];
+          }
+        });
+        Object.values(state.invitiInAccettazione).forEach(invito => {
+          if (invito.creatoreId === targetId) {
+            delete state.invitiInAccettazione[invito.groupId];
+          }
+        });
+        Object.values(state.perGruppo).forEach(gruppo => {
+          delete gruppo.invitatiInAttesa[targetId];
+        });
+      })
+      .addCase(relayDisconnesso, resetVolatileState)
+      .addCase(relayConnesso, resetVolatileState);
+  },
+});
+
+export { gruppoSelezionato };
+export const {
+  bozzaGruppoAggiornata,
+  gruppiCaricati,
+  gruppoCreato,
+  gruppoEliminatoLocalmente,
+  gruppoStatoCambiato,
+  invitoGruppoAccettazioneInviata,
+  invitoGruppoAnnullatoLocalmente,
+  invitoGruppoInviatoLocale,
+  invitoGruppoRifiutatoLocalmente,
+  membroGruppoRimossoLocalmente,
+  prontezzaGruppoCambiata,
+} = gruppiSlice.actions;
+export const gruppiReducer = gruppiSlice.reducer;

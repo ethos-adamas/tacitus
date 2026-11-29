@@ -1,0 +1,249 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { generateGroupId, initSync } from '../../../generated/tacitus_protocol';
+import { parseGroupId, type GroupId } from '../../../domain/gruppi';
+import type { TacitusId } from '../../../domain/tacitusId';
+import {
+  createIdentity,
+  type LocalIdentity,
+} from '../../identity/identityProvider';
+import {
+  createSessioniGruppo,
+  type GestoreSessioniGruppo,
+} from '../sessioniGruppo';
+
+const loadWasmBytes = (): Uint8Array => {
+  const proc = (
+    globalThis as {
+      process?: {
+        cwd: () => string;
+        getBuiltinModule: (id: string) => {
+          existsSync: (path: string) => boolean;
+          readFileSync: (path: string) => Uint8Array;
+        };
+      };
+    }
+  ).process;
+  if (!proc) throw new Error('Node process unavailable in test.');
+  const fs = proc.getBuiltinModule('node:fs');
+  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
+  const wasmPath = fs.existsSync(localPath)
+    ? localPath
+    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
+  return fs.readFileSync(wasmPath);
+};
+
+describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
+  let alice: LocalIdentity;
+  let bob: LocalIdentity;
+  let carol: LocalIdentity;
+
+  beforeAll(async () => {
+    initSync({ module: loadWasmBytes() });
+    const raw = await Promise.all([
+      createIdentity('alice'),
+      createIdentity('bob'),
+      createIdentity('carol'),
+    ]);
+    raw.sort((a, b) => (a.tacitusId < b.tacitusId ? -1 : 1));
+    [alice, bob, carol] = raw;
+  });
+
+  const setupNetwork = (identities: LocalIdentity[]) => {
+    const queue: Array<{
+      groupId: GroupId;
+      fromId: TacitusId;
+      toId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    const managers = new Map<TacitusId, GestoreSessioniGruppo>();
+    const identityById = new Map<TacitusId, LocalIdentity>();
+
+    for (const id of identities) {
+      identityById.set(id.tacitusId, id);
+      managers.set(
+        id.tacitusId,
+        createSessioniGruppo((groupId, toId, kind, body) => {
+          queue.push({ groupId, fromId: id.tacitusId, toId, kind, body });
+        }),
+      );
+    }
+
+    const drain = async () => {
+      while (queue.length > 0) {
+        const packet = queue.shift()!;
+        const target = managers.get(packet.toId);
+        const targetIdentity = identityById.get(packet.toId);
+        if (!target || !targetIdentity) continue;
+        await target.riceviPairwise(
+          targetIdentity,
+          packet.groupId,
+          packet.fromId,
+          packet.kind,
+          packet.body,
+        );
+      }
+    };
+
+    return { managers, drain };
+  };
+
+  it('stabilisce sessioni pairwise di gruppo, distribuisce SenderKey, cifra una volta e decifra su più destinatari', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob, carol]);
+    const aliceMgr = managers.get(alice.tacitusId)!;
+    const bobMgr = managers.get(bob.tacitusId)!;
+    const carolMgr = managers.get(carol.tacitusId)!;
+
+    // When
+    aliceMgr.sincronizzaMembri(alice, groupId, [
+      bob.tacitusId,
+      carol.tacitusId,
+    ]);
+    bobMgr.sincronizzaMembri(bob, groupId, [alice.tacitusId, carol.tacitusId]);
+    carolMgr.sincronizzaMembri(carol, groupId, [
+      alice.tacitusId,
+      bob.tacitusId,
+    ]);
+    await drain();
+
+    // Then
+    expect(aliceMgr.pronto(groupId)).toBe(true);
+    expect(bobMgr.pronto(groupId)).toBe(true);
+    expect(carolMgr.pronto(groupId)).toBe(true);
+
+    // When: Alice cifra una sola volta
+    const ciphertext = aliceMgr.cifraMessaggio(groupId, 'ciao a tutti', 1_000);
+    const decBob = bobMgr.decifraMessaggio(
+      groupId,
+      alice.tacitusId,
+      ciphertext,
+    );
+    const decCarol = carolMgr.decifraMessaggio(
+      groupId,
+      alice.tacitusId,
+      ciphertext,
+    );
+
+    // Then
+    expect(decBob.text).toBe('ciao a tutti');
+    expect(decCarol.text).toBe('ciao a tutti');
+    expect(decBob.message_id).toBe(decCarol.message_id);
+
+    aliceMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+    carolMgr.eliminaTutti();
+  });
+
+  it('ruota la SenderKey quando un membro esce o entra e impedisce al membro escluso di decifrare nuovi messaggi', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob, carol]);
+    const aliceMgr = managers.get(alice.tacitusId)!;
+    const bobMgr = managers.get(bob.tacitusId)!;
+    const carolMgr = managers.get(carol.tacitusId)!;
+
+    aliceMgr.sincronizzaMembri(alice, groupId, [
+      bob.tacitusId,
+      carol.tacitusId,
+    ]);
+    bobMgr.sincronizzaMembri(bob, groupId, [alice.tacitusId, carol.tacitusId]);
+    carolMgr.sincronizzaMembri(carol, groupId, [
+      alice.tacitusId,
+      bob.tacitusId,
+    ]);
+    await drain();
+    const initialKeyId = aliceMgr.chiaveMittenteId(groupId);
+
+    // When: Carol esce/si disconnette -> Alice & Bob rimangono online
+    aliceMgr.sincronizzaMembri(alice, groupId, [bob.tacitusId]);
+    bobMgr.sincronizzaMembri(bob, groupId, [alice.tacitusId]);
+    await drain();
+    const rotatedKeyId = aliceMgr.chiaveMittenteId(groupId);
+    const newCiphertext = aliceMgr.cifraMessaggio(
+      groupId,
+      'solo per noi due',
+      2_000,
+    );
+
+    // Then
+    expect(rotatedKeyId).toBeDefined();
+    expect(rotatedKeyId).not.toBe(initialKeyId);
+    expect(
+      bobMgr.decifraMessaggio(groupId, alice.tacitusId, newCiphertext).text,
+    ).toBe('solo per noi due');
+    expect(() =>
+      carolMgr.decifraMessaggio(groupId, alice.tacitusId, newCiphertext),
+    ).toThrow();
+
+    // When: Carol rientra -> Alice ruota di nuovo la SenderKey
+    aliceMgr.sincronizzaMembri(alice, groupId, [
+      bob.tacitusId,
+      carol.tacitusId,
+    ]);
+    bobMgr.sincronizzaMembri(bob, groupId, [alice.tacitusId, carol.tacitusId]);
+    carolMgr.sincronizzaMembri(carol, groupId, [
+      alice.tacitusId,
+      bob.tacitusId,
+    ]);
+    await drain();
+    const rejoinedKeyId = aliceMgr.chiaveMittenteId(groupId);
+    const postRejoinCipher = aliceMgr.cifraMessaggio(
+      groupId,
+      'bentornata',
+      3_000,
+    );
+
+    // Then
+    expect(rejoinedKeyId).toBeDefined();
+    expect(rejoinedKeyId).not.toBe(rotatedKeyId);
+    expect(
+      carolMgr.decifraMessaggio(groupId, alice.tacitusId, postRejoinCipher)
+        .text,
+    ).toBe('bentornata');
+
+    // When: Alice resta sola online -> pronto diventa false
+    aliceMgr.sincronizzaMembri(alice, groupId, []);
+
+    // Then
+    expect(aliceMgr.pronto(groupId)).toBe(false);
+    expect(aliceMgr.chiaveMittenteId(groupId)).toBeUndefined();
+    expect(() => aliceMgr.cifraMessaggio(groupId, 'nessuno', 4_000)).toThrow();
+
+    aliceMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+    carolMgr.eliminaTutti();
+  });
+
+  it('rifiuta frame pairwise da peer non ammessi nel Gruppo', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const { managers } = setupNetwork([alice, bob]);
+    const aliceMgr = managers.get(alice.tacitusId)!;
+    const bobMgr = managers.get(bob.tacitusId)!;
+    const sent: string[] = [];
+    const rogueMgr = createSessioniGruppo((_g, _to, _kind, body) =>
+      sent.push(body),
+    );
+    rogueMgr.sincronizzaMembri(alice, groupId, [bob.tacitusId]);
+
+    // When: Bob non ha Alice tra i membri online ammessi
+    bobMgr.sincronizzaMembri(bob, groupId, []);
+
+    // Then
+    await expect(
+      bobMgr.riceviPairwise(
+        bob,
+        groupId,
+        alice.tacitusId,
+        'handshake',
+        sent[0],
+      ),
+    ).rejects.toThrow();
+
+    aliceMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+    rogueMgr.eliminaTutti();
+  });
+});

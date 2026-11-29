@@ -89,6 +89,15 @@ const createMockRelay = (): RelayCommands => ({
   sincronizzaRiconnessioni: vi.fn(),
   inviaHandshake: vi.fn(),
   inviaMessaggio: vi.fn(),
+  uniscitiAlGruppo: vi.fn(),
+  inviaInvitoGruppo: vi.fn(),
+  annullaInvitoGruppo: vi.fn(),
+  rispondiInvitoGruppo: vi.fn(),
+  rimuoviMembroGruppo: vi.fn(),
+  eliminaGruppo: vi.fn(),
+  abbandonaGruppo: vi.fn(),
+  inviaPairwiseGruppo: vi.fn(),
+  inviaMessaggioGruppo: vi.fn(),
 });
 
 describe('Messaggistica privata', () => {

@@ -1,4 +1,5 @@
 import { createSelector } from '@reduxjs/toolkit';
+import type { GroupId, StatoGruppo } from '../../domain/gruppi';
 import type { StatoContatto } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import type { RootState } from './store';
@@ -109,6 +110,68 @@ export const selectConversazioneAttiva = createSelector(
       presenza: presenzeContatti[tacitusId],
       relazione: relazioni.relazioni[tacitusId],
       sessioneSicura: sessioniSicure[tacitusId],
+    };
+  },
+);
+
+export type VoceElencoGruppo = {
+  groupId: GroupId;
+  nome: string;
+  creatoreId: TacitusId;
+  stato: StatoGruppo;
+  nonLetti: number;
+  attiva: boolean;
+  onlineCount: number;
+  pronto: boolean;
+};
+
+export const selectGruppo = (state: RootState, groupId: GroupId) =>
+  state.gruppi.perGruppo[groupId];
+
+export const selectInvitiGruppoRicevuti = createSelector(
+  [(state: RootState) => state.gruppi.invitiRicevuti],
+  inviti => Object.values(inviti),
+);
+
+export const selectElencoGruppi = createSelector(
+  [(state: RootState) => state.gruppi],
+  (gruppi): VoceElencoGruppo[] =>
+    Object.values(gruppi.perGruppo).map(gruppo => ({
+      groupId: gruppo.groupId,
+      nome: gruppo.nome,
+      creatoreId: gruppo.creatoreId,
+      stato: gruppo.stato,
+      nonLetti: gruppo.nonLetti,
+      attiva: gruppi.idGruppoAttivo === gruppo.groupId,
+      onlineCount: Object.values(
+        gruppi.presenzePerGruppo[gruppo.groupId] ?? {},
+      ).filter(Boolean).length,
+      pronto: gruppi.prontiPerGruppo[gruppo.groupId] === true,
+    })),
+);
+
+export const selectGruppoAttivo = createSelector(
+  [
+    (state: RootState) => state.gruppi,
+    (state: RootState) => state.identitaLocale,
+  ],
+  (gruppi, identitaLocale) => {
+    const groupId = gruppi.idGruppoAttivo;
+    if (!groupId) return undefined;
+    const gruppo = gruppi.perGruppo[groupId];
+    if (!gruppo) return undefined;
+    const presenze = gruppi.presenzePerGruppo[groupId] ?? {};
+    const onlineCount = Object.values(presenze).filter(Boolean).length;
+    const ownId =
+      identitaLocale.stato === 'pronta'
+        ? identitaLocale.identita.tacitusId
+        : undefined;
+    return {
+      gruppo,
+      presenze,
+      onlineCount,
+      pronto: gruppi.prontiPerGruppo[groupId] === true,
+      sonoCreatore: ownId !== undefined && gruppo.creatoreId === ownId,
     };
   },
 );

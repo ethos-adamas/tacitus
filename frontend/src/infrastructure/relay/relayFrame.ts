@@ -1,5 +1,13 @@
+import {
+  parseGroupId,
+  parseNomeGruppo,
+  type GroupId,
+  type MembroGruppo,
+  type RevocaGruppo,
+} from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { parseTacitusId } from '../../domain/tacitusId';
+import { fromBase64Url } from '../encoding/base64Url';
 
 export type RelayFrame =
   | { tipo: 'autenticazione-richiesta'; nonce: string }
@@ -22,7 +30,87 @@ export type RelayFrame =
   | { tipo: 'contatto-rimosso'; tacitusId: TacitusId }
   | { tipo: 'presenza-cambiata'; tacitusId: TacitusId; online: boolean }
   | { tipo: 'handshake-ricevuto'; tacitusId: TacitusId; body: string }
-  | { tipo: 'messaggio-ricevuto'; tacitusId: TacitusId; body: string };
+  | { tipo: 'messaggio-ricevuto'; tacitusId: TacitusId; body: string }
+  | {
+      tipo: 'gruppo-stato';
+      richiesta: string;
+      groupId: GroupId;
+      nome: string;
+      creatoreId: TacitusId;
+      membri: MembroGruppo[];
+      revoche: RevocaGruppo[];
+    }
+  | {
+      tipo: 'membro-gruppo-online';
+      groupId: GroupId;
+      membro: MembroGruppo;
+    }
+  | {
+      tipo: 'membro-gruppo-offline';
+      groupId: GroupId;
+      tacitusId: TacitusId;
+    }
+  | {
+      tipo: 'membro-gruppo-uscito';
+      groupId: GroupId;
+      tacitusId: TacitusId;
+    }
+  | {
+      tipo: 'membro-gruppo-rimosso';
+      richiesta?: string;
+      groupId: GroupId;
+      targetId: TacitusId;
+      epoca: number;
+      firma: string;
+    }
+  | {
+      tipo: 'gruppo-sciolto';
+      groupId: GroupId;
+      firma: string;
+    }
+  | {
+      tipo: 'invito-gruppo-ricevuto';
+      groupId: GroupId;
+      nome: string;
+      creatoreId: TacitusId;
+      creatoreNickname: string;
+      creatorePublicKey: string;
+      epoca: number;
+      firma: string;
+    }
+  | {
+      tipo: 'invito-gruppo-annullato';
+      richiesta?: string;
+      groupId: GroupId;
+      targetId: TacitusId;
+    }
+  | {
+      tipo: 'invito-gruppo-accettato';
+      groupId: GroupId;
+      targetId: TacitusId;
+      epoca: number;
+    }
+  | {
+      tipo: 'invito-gruppo-rifiutato';
+      richiesta?: string;
+      groupId: GroupId;
+      targetId: TacitusId;
+    }
+  | {
+      tipo: 'pairwise-gruppo-ricevuto';
+      groupId: GroupId;
+      fromId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }
+  | {
+      tipo: 'messaggio-gruppo-ricevuto';
+      groupId: GroupId;
+      fromId: TacitusId;
+      body: string;
+    };
+
+const BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
 
 const invalidFrame = () => new Error('Frame ricevuto non valido.');
 
@@ -40,9 +128,29 @@ const stringOf = (record: Record<string, unknown>, field: string): string => {
   return value;
 };
 
+const nonEmptyStringOf = (
+  record: Record<string, unknown>,
+  field: string,
+): string => {
+  const value = stringOf(record, field);
+  if (!value.trim()) throw invalidFrame();
+  return value;
+};
+
 const booleanOf = (record: Record<string, unknown>, field: string): boolean => {
   const value = record[field];
   if (typeof value !== 'boolean') throw invalidFrame();
+  return value;
+};
+
+const positiveEpochOf = (
+  record: Record<string, unknown>,
+  field: string,
+): number => {
+  const value = record[field];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw invalidFrame();
+  }
   return value;
 };
 
@@ -68,10 +176,69 @@ const optionalStringArrayOf = (
   return value;
 };
 
+const base64UrlOf = (
+  record: Record<string, unknown>,
+  field: string,
+  expectedLengths: readonly number[],
+): string => {
+  const encoded = stringOf(record, field);
+  if (!BASE64URL.test(encoded)) throw invalidFrame();
+  const decoded = fromBase64Url(encoded);
+  if (!expectedLengths.includes(decoded.length)) throw invalidFrame();
+  return encoded;
+};
+
 const tacitusIdOf = (
   record: Record<string, unknown>,
   field: string,
 ): TacitusId => parseTacitusId(stringOf(record, field));
+
+const groupIdOf = (record: Record<string, unknown>, field: string): GroupId =>
+  parseGroupId(stringOf(record, field));
+
+const groupNameOf = (record: Record<string, unknown>, field: string): string =>
+  parseNomeGruppo(stringOf(record, field));
+
+const pairwiseKindOf = (
+  record: Record<string, unknown>,
+  field: string,
+): 'handshake' | 'sender_key' => {
+  const value = record[field];
+  if (value !== 'handshake' && value !== 'sender_key') throw invalidFrame();
+  return value;
+};
+
+const groupMembersOf = (
+  record: Record<string, unknown>,
+  field: string,
+): MembroGruppo[] => {
+  const raw = record[field];
+  if (!Array.isArray(raw)) throw invalidFrame();
+  return raw.map(item => {
+    const entry = recordOf(item);
+    return {
+      tacitusId: tacitusIdOf(entry, 'tacitus_id'),
+      nickname: nonEmptyStringOf(entry, 'nickname'),
+      epoca: positiveEpochOf(entry, 'member_epoch'),
+    };
+  });
+};
+
+const groupRevocationsOf = (
+  record: Record<string, unknown>,
+  field: string,
+): RevocaGruppo[] => {
+  const raw = record[field];
+  if (!Array.isArray(raw)) throw invalidFrame();
+  return raw.map(item => {
+    const entry = recordOf(item);
+    return {
+      targetId: tacitusIdOf(entry, 'target_id'),
+      epoca: positiveEpochOf(entry, 'epoch'),
+      firma: base64UrlOf(entry, 'revocation_signature', [64]),
+    };
+  });
+};
 
 const parseRecord = (record: Record<string, unknown>): RelayFrame => {
   if (record.v !== 3) throw invalidFrame();
@@ -152,6 +319,124 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         tacitusId: tacitusIdOf(record, 'from_id'),
         body: stringOf(record, 'body'),
       };
+    case 'group.state':
+      return {
+        tipo: 'gruppo-stato',
+        richiesta: stringOf(record, 'request_id'),
+        groupId: groupIdOf(record, 'group_id'),
+        nome: groupNameOf(record, 'group_name'),
+        creatoreId: tacitusIdOf(record, 'creator_id'),
+        membri: groupMembersOf(record, 'members'),
+        revoche: groupRevocationsOf(record, 'revocations'),
+      };
+    case 'group.member.online':
+      return {
+        tipo: 'membro-gruppo-online',
+        groupId: groupIdOf(record, 'group_id'),
+        membro: {
+          tacitusId: tacitusIdOf(record, 'tacitus_id'),
+          nickname: nonEmptyStringOf(record, 'nickname'),
+          epoca: positiveEpochOf(record, 'member_epoch'),
+        },
+      };
+    case 'group.member.offline':
+      return {
+        tipo: 'membro-gruppo-offline',
+        groupId: groupIdOf(record, 'group_id'),
+        tacitusId: tacitusIdOf(record, 'tacitus_id'),
+      };
+    case 'group.member.left':
+      return {
+        tipo: 'membro-gruppo-uscito',
+        groupId: groupIdOf(record, 'group_id'),
+        tacitusId: tacitusIdOf(record, 'tacitus_id'),
+      };
+    case 'group.member.removed':
+      return {
+        tipo: 'membro-gruppo-rimosso',
+        richiesta: optionalStringOf(record, 'request_id'),
+        groupId: groupIdOf(record, 'group_id'),
+        targetId: tacitusIdOf(record, 'target_id'),
+        epoca: positiveEpochOf(record, 'epoch'),
+        firma: base64UrlOf(record, 'revocation_signature', [64]),
+      };
+    case 'group.dissolved':
+      return {
+        tipo: 'gruppo-sciolto',
+        groupId: groupIdOf(record, 'group_id'),
+        firma: base64UrlOf(record, 'dissolution_signature', [64]),
+      };
+    case 'group.invite.received':
+      return {
+        tipo: 'invito-gruppo-ricevuto',
+        groupId: groupIdOf(record, 'group_id'),
+        nome: groupNameOf(record, 'group_name'),
+        creatoreId: tacitusIdOf(record, 'creator_id'),
+        creatoreNickname: nonEmptyStringOf(record, 'creator_nickname'),
+        creatorePublicKey: base64UrlOf(record, 'creator_public_key', [33, 65]),
+        epoca: positiveEpochOf(record, 'member_epoch'),
+        firma: base64UrlOf(record, 'member_signature', [64]),
+      };
+    case 'group.invite.sent': {
+      const richiesta = stringOf(record, 'request_id');
+      groupIdOf(record, 'group_id');
+      tacitusIdOf(record, 'target_id');
+      return { tipo: 'conferma', richiesta };
+    }
+    case 'group.invite.cancelled':
+      return {
+        tipo: 'invito-gruppo-annullato',
+        richiesta: optionalStringOf(record, 'request_id'),
+        groupId: groupIdOf(record, 'group_id'),
+        targetId: tacitusIdOf(record, 'target_id'),
+      };
+    case 'group.invite.accepted':
+      return {
+        tipo: 'invito-gruppo-accettato',
+        groupId: groupIdOf(record, 'group_id'),
+        targetId: tacitusIdOf(record, 'target_id'),
+        epoca: positiveEpochOf(record, 'member_epoch'),
+      };
+    case 'group.invite.declined':
+      return {
+        tipo: 'invito-gruppo-rifiutato',
+        richiesta: optionalStringOf(record, 'request_id'),
+        groupId: groupIdOf(record, 'group_id'),
+        targetId: tacitusIdOf(record, 'target_id'),
+      };
+    case 'group.pairwise.sent': {
+      const richiesta = stringOf(record, 'request_id');
+      groupIdOf(record, 'group_id');
+      tacitusIdOf(record, 'to_id');
+      pairwiseKindOf(record, 'kind');
+      return { tipo: 'conferma', richiesta };
+    }
+    case 'group.pairwise.received':
+      return {
+        tipo: 'pairwise-gruppo-ricevuto',
+        groupId: groupIdOf(record, 'group_id'),
+        fromId: tacitusIdOf(record, 'from_id'),
+        kind: pairwiseKindOf(record, 'kind'),
+        body: stringOf(record, 'body'),
+      };
+    case 'group.message.sent': {
+      const richiesta = stringOf(record, 'request_id');
+      groupIdOf(record, 'group_id');
+      return { tipo: 'conferma', richiesta };
+    }
+    case 'group.message.received':
+      return {
+        tipo: 'messaggio-gruppo-ricevuto',
+        groupId: groupIdOf(record, 'group_id'),
+        fromId: tacitusIdOf(record, 'from_id'),
+        body: stringOf(record, 'body'),
+      };
+    case 'group.left':
+    case 'group.deleted': {
+      const richiesta = stringOf(record, 'request_id');
+      groupIdOf(record, 'group_id');
+      return { tipo: 'conferma', richiesta };
+    }
     default:
       throw invalidFrame();
   }

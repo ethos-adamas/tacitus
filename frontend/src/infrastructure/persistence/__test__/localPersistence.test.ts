@@ -205,4 +205,78 @@ describe('snapshot locale cifrato', () => {
     expect(storage.get('tacitus.v3.sidebar.width')).toBeUndefined();
     vi.unstubAllGlobals();
   });
+
+  it('persiste gruppi.perGruppo nello snapshot cifrato escludendo campi volatili e validando i dati', async () => {
+    // Given
+    const key = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const groupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC';
+    const snapshot = {
+      conversazioni: { perContatto: {} },
+      relazioni: { blocchi: {}, intenti: {}, contatti: {}, relazioni: {} },
+      gruppi: {
+        idGruppoAttivo: groupId,
+        presenzePerGruppo: { [groupId]: { [ALICE_ID]: true } },
+        prontiPerGruppo: { [groupId]: true },
+        invitiRicevuti: {},
+        perGruppo: {
+          [groupId]: {
+            groupId,
+            nome: 'Squadra',
+            creatoreId: ALICE_ID,
+            stato: 'attivo',
+            epocaCorrente: 2,
+            certificatoMembro: {
+              creatoreNickname: 'alice',
+              creatorePublicKey: VALID_PUBLIC_KEY,
+              epoca: 1,
+              firma: VALID_SIGNATURE,
+            },
+            membri: {
+              [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+            },
+            invitatiInAttesa: {},
+            revoche: {},
+            messaggi: [
+              {
+                id: 'msg-1',
+                mittenteId: ALICE_ID,
+                mittenteNickname: 'alice',
+                direzione: 'inviato',
+                testo: 'salve',
+                creatoIl: 42,
+              },
+            ],
+            bozza: 'in corso',
+            nonLetti: 1,
+          },
+        },
+      },
+    };
+
+    // When
+    const encrypted = await encryptSnapshot(key, snapshot);
+    const parsed = parsePersistedState(await decryptSnapshot(key, encrypted));
+    const parseBadEpoch = () =>
+      parsePersistedState({
+        ...snapshot,
+        gruppi: {
+          perGruppo: {
+            [groupId]: {
+              ...snapshot.gruppi.perGruppo[groupId],
+              epocaCorrente: 0,
+            },
+          },
+        },
+      });
+
+    // Then
+    expect(parsed.gruppi).toEqual({
+      perGruppo: snapshot.gruppi.perGruppo,
+    });
+    expect(parseBadEpoch).toThrow('Dati locali non validi.');
+  });
 });

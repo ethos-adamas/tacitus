@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { conversazioneSelezionata } from '../store/conversazioniSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
+import { gruppoSelezionato } from '../store/gruppiSlice';
 import { useDispatch, useSelector } from '../store/hooks';
 import {
   notificheConfigurate,
@@ -50,8 +51,9 @@ export const useNotifications = (): void => {
           );
         }
       });
-    void listenForNotificationClicks(tacitusId =>
-      dispatch(conversazioneSelezionata(tacitusId)),
+    void listenForNotificationClicks(
+      tacitusId => dispatch(conversazioneSelezionata(tacitusId)),
+      groupId => dispatch(gruppoSelezionato(groupId)),
     )
       .then(stop => {
         if (active) stopListening = stop;

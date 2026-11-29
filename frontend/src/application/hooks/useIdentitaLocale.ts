@@ -4,6 +4,7 @@ import { preferenzeAlbumCaricate } from '../store/albumSlice';
 import { useEffect } from 'react';
 import { conversazioniCaricate } from '../store/conversazioniSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
+import { gruppiCaricati } from '../store/gruppiSlice';
 import {
   identitaLocaleAssente,
   identitaLocaleDisponibile,
@@ -23,6 +24,8 @@ import {
   resetLegacyData,
   saveIdentity,
 } from '../../infrastructure/persistence/localPersistence';
+import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
+import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 
 export const useIdentitaLocale = (): void => {
   const dispatch = useDispatch();
@@ -46,6 +49,7 @@ export const useIdentitaLocale = (): void => {
             dispatch(preferenzeAlbumCaricate(persisted.album));
           dispatch(relazioniCaricate(persisted.relazioni));
           dispatch(conversazioniCaricate(persisted.conversazioni));
+          if (persisted.gruppi) dispatch(gruppiCaricati(persisted.gruppi));
         }
         dispatch(
           identitaLocaleDisponibile({
@@ -89,6 +93,8 @@ export const useGestioneIdentitaLocale = () => {
     leggiIdentitaLocale();
     annullaAlbum();
     svuotaAnteprime();
+    sessioniSicureAttive.eliminaTutte();
+    sessioniGruppoAttive.eliminaTutti();
     await clearLocalData();
     rimuoviIdentitaLocale();
     location.reload();

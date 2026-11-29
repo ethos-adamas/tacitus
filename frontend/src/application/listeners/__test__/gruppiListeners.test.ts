@@ -1,0 +1,749 @@
+import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import {
+  generateGroupId,
+  groupDissolvePayload,
+  groupMemberPayload,
+  groupRevokePayload,
+  initSync,
+} from '../../../generated/tacitus_protocol';
+import { parseGroupId, type Gruppo } from '../../../domain/gruppi';
+import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
+import {
+  memorizzaIdentitaLocale,
+  rimuoviIdentitaLocale,
+} from '../../../infrastructure/identity/identitaLocaleCorrente';
+import {
+  createIdentity,
+  sign,
+  type LocalIdentity,
+} from '../../../infrastructure/identity/identityProvider';
+import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
+import {
+  createSessioniGruppo,
+  type GestoreSessioniGruppo,
+} from '../../../infrastructure/secure-session/sessioniGruppo';
+import {
+  contattoBloccato,
+  erroreGruppoRelayRicevuto,
+  gruppoScioltoDaVerificare,
+  invioMessaggioGruppoRichiesto,
+  invitoGruppoDaVerificare,
+  membroGruppoRimossoDaVerificare,
+  messaggioGruppoCifratoRicevuto,
+  notificaGruppoRichiesta,
+  pairwiseGruppoRicevuto,
+  relayConnesso,
+  statoGruppoRicevuto,
+} from '../../store/eventi';
+import { feedbackReducer } from '../../store/feedbackSlice';
+import {
+  bozzaGruppoAggiornata,
+  gruppiReducer,
+  gruppoCreato,
+  gruppoStatoCambiato,
+  invitoGruppoAccettazioneInviata,
+} from '../../store/gruppiSlice';
+import {
+  identitaLocaleDisponibile,
+  identitaLocaleReducer,
+} from '../../store/identitaLocaleSlice';
+import type { StartListening } from '../../store/listenerMiddleware';
+import {
+  notificheConfigurate,
+  notificheReducer,
+} from '../../store/notificheSlice';
+import { relazioniReducer } from '../../store/relazioniSlice';
+import { registerGruppiListeners } from '../gruppiListeners';
+import { registerNotificheListeners } from '../notificheListeners';
+
+const { playNotificationSoundMock, showGroupNotificationMock } = vi.hoisted(
+  () => ({
+    playNotificationSoundMock: vi.fn(),
+    showGroupNotificationMock: vi.fn(),
+  }),
+);
+
+vi.mock('@tauri-apps/api/core', () => ({
+  isTauri: () => false,
+}));
+
+vi.mock('../../../infrastructure/notifications/notificationSound', () => ({
+  playNotificationSound: playNotificationSoundMock,
+}));
+
+vi.mock('../../../infrastructure/notifications/notifications', async () => {
+  const actual = await vi.importActual<
+    typeof import('../../../infrastructure/notifications/notifications')
+  >('../../../infrastructure/notifications/notifications');
+  return {
+    ...actual,
+    showGroupNotification: showGroupNotificationMock,
+  };
+});
+
+const loadWasmBytes = (): Uint8Array => {
+  const proc = (
+    globalThis as {
+      process?: {
+        cwd: () => string;
+        getBuiltinModule: (id: string) => {
+          existsSync: (path: string) => boolean;
+          readFileSync: (path: string) => Uint8Array;
+        };
+      };
+    }
+  ).process;
+  if (!proc) throw new Error('Node process unavailable in test.');
+  const fs = proc.getBuiltinModule('node:fs');
+  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
+  const wasmPath = fs.existsSync(localPath)
+    ? localPath
+    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
+  return fs.readFileSync(wasmPath);
+};
+
+const createMockRelay = (): RelayCommands => ({
+  aggiungiContatto: vi.fn(),
+  annullaIntento: vi.fn(),
+  bloccaContatto: vi.fn(),
+  rimuoviContatto: vi.fn(),
+  sbloccaContatto: vi.fn(),
+  sincronizzaRiconnessioni: vi.fn(),
+  inviaHandshake: vi.fn(),
+  inviaMessaggio: vi.fn(),
+  uniscitiAlGruppo: vi.fn(),
+  inviaInvitoGruppo: vi.fn(),
+  annullaInvitoGruppo: vi.fn(),
+  rispondiInvitoGruppo: vi.fn(),
+  rimuoviMembroGruppo: vi.fn(),
+  eliminaGruppo: vi.fn(),
+  abbandonaGruppo: vi.fn(),
+  inviaPairwiseGruppo: vi.fn(),
+  inviaMessaggioGruppo: vi.fn(),
+});
+
+const flushAsync = () => new Promise(resolve => setTimeout(resolve));
+
+describe('Listener dei Gruppi', () => {
+  let alice: LocalIdentity;
+  let bob: LocalIdentity;
+  let mallory: LocalIdentity;
+
+  beforeAll(async () => {
+    initSync({ module: loadWasmBytes() });
+    const identities = await Promise.all([
+      createIdentity('alice'),
+      createIdentity('bob'),
+      createIdentity('mallory'),
+    ]);
+    identities.sort((a, b) => (a.tacitusId < b.tacitusId ? -1 : 1));
+    [alice, bob, mallory] = identities;
+  });
+
+  beforeEach(() => {
+    playNotificationSoundMock.mockReset();
+    showGroupNotificationMock.mockReset();
+    showGroupNotificationMock.mockResolvedValue(undefined);
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden',
+    });
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    rimuoviIdentitaLocale();
+    vi.restoreAllMocks();
+  });
+
+  const setupStore = (
+    identity: LocalIdentity,
+    relay = createMockRelay(),
+    sessioni?: GestoreSessioniGruppo,
+  ) => {
+    memorizzaIdentitaLocale(identity);
+    const middleware = createListenerMiddleware();
+    const sessioniGruppo =
+      sessioni ??
+      createSessioniGruppo((groupId, toId, kind, body) =>
+        relay.inviaPairwiseGruppo(groupId, toId, kind, body),
+      );
+    registerGruppiListeners(
+      middleware.startListening as StartListening,
+      sessioniGruppo,
+      () => relay,
+    );
+    registerNotificheListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        notifiche: notificheReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: identity.nickname,
+        tacitusId: identity.tacitusId,
+      }),
+    );
+    return { store, relay, sessioniGruppo };
+  };
+
+  it('auto-rejoina i Gruppi attivi su relayConnesso, ri-sincronizza gli inviti pendenti del Creatore dopo group.state e salta rimossi/eliminati', async () => {
+    // Given
+    const activeGroupId = parseGroupId(generateGroupId());
+    const removedGroupId = parseGroupId(generateGroupId());
+    const dissolvedGroupId = parseGroupId(generateGroupId());
+    const selfSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          activeGroupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'Gruppo Attivo',
+        ),
+      ),
+    );
+    const bobInviteSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          activeGroupId,
+          alice.tacitusId,
+          bob.tacitusId,
+          1n,
+          'Gruppo Attivo',
+        ),
+      ),
+    );
+    const malloryInviteSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          activeGroupId,
+          alice.tacitusId,
+          mallory.tacitusId,
+          1n,
+          'Gruppo Attivo',
+        ),
+      ),
+    );
+    const activeGroup: Gruppo = {
+      groupId: activeGroupId,
+      nome: 'Gruppo Attivo',
+      creatoreId: alice.tacitusId,
+      stato: 'attivo',
+      epocaCorrente: 1,
+      certificatoMembro: {
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: toBase64Url(alice.publicKey),
+        epoca: 1,
+        firma: selfSig,
+      },
+      membri: {
+        [alice.tacitusId]: {
+          tacitusId: alice.tacitusId,
+          nickname: alice.nickname,
+          epoca: 1,
+        },
+      },
+      invitatiInAttesa: {
+        [bob.tacitusId]: {
+          tacitusId: bob.tacitusId,
+          nickname: bob.nickname,
+          epoca: 1,
+          firma: bobInviteSig,
+        },
+        [mallory.tacitusId]: {
+          tacitusId: mallory.tacitusId,
+          nickname: mallory.nickname,
+          epoca: 1,
+          firma: malloryInviteSig,
+        },
+      },
+      revoche: {},
+      messaggi: [],
+      bozza: '',
+      nonLetti: 0,
+    };
+    const { store, relay } = setupStore(alice);
+    store.dispatch(gruppoCreato(activeGroup));
+    store.dispatch(
+      gruppoCreato({
+        ...activeGroup,
+        groupId: removedGroupId,
+        stato: 'rimosso',
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        ...activeGroup,
+        groupId: dissolvedGroupId,
+        stato: 'eliminato',
+      }),
+    );
+
+    // When: reconnect
+    store.dispatch(relayConnesso());
+    await flushAsync();
+
+    // Then: solo il Gruppo attivo invia group.join
+    expect(relay.uniscitiAlGruppo).toHaveBeenCalledTimes(1);
+    expect(relay.uniscitiAlGruppo).toHaveBeenCalledWith(
+      expect.objectContaining({ groupId: activeGroupId }),
+    );
+    expect(relay.inviaInvitoGruppo).not.toHaveBeenCalled();
+
+    // When: group.state arriva indicando che Mallory ha già accettato mentre Bob è ancora in attesa
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId: activeGroupId,
+        nome: 'Gruppo Attivo',
+        creatoreId: alice.tacitusId,
+        membri: [
+          { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    await flushAsync();
+
+    // Then: ri-sincronizza solo l'invito ancora pendente per Bob
+    expect(relay.inviaInvitoGruppo).toHaveBeenCalledTimes(1);
+    expect(relay.inviaInvitoGruppo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupId: activeGroupId,
+        targetId: bob.tacitusId,
+        memberEpoch: 1,
+        memberSignature: bobInviteSig,
+      }),
+    );
+
+    // When: stato passa a rimosso -> futuro relayConnesso non invia più group.join
+    vi.mocked(relay.uniscitiAlGruppo).mockClear();
+    store.dispatch(
+      gruppoStatoCambiato({ groupId: activeGroupId, stato: 'rimosso' }),
+    );
+    store.dispatch(relayConnesso());
+
+    // Then
+    expect(relay.uniscitiAlGruppo).not.toHaveBeenCalled();
+  });
+
+  it('verifica firme crittografiche su inviti, revoche e scioglimenti e scarta pacchetti falsificati', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const { store } = setupStore(bob);
+    const validInviteSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(groupId, alice.tacitusId, bob.tacitusId, 1n, 'Team'),
+      ),
+    );
+    const forgedInviteSig = toBase64Url(
+      await sign(
+        mallory,
+        groupMemberPayload(groupId, alice.tacitusId, bob.tacitusId, 1n, 'Team'),
+      ),
+    );
+
+    // When: invito falsificato viene scartato
+    store.dispatch(
+      invitoGruppoDaVerificare({
+        groupId,
+        nome: 'Team',
+        creatoreId: alice.tacitusId,
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: toBase64Url(alice.publicKey),
+        epoca: 1,
+        firma: forgedInviteSig,
+      }),
+    );
+
+    // Then
+    expect(store.getState().gruppi.invitiRicevuti[groupId]).toBeUndefined();
+
+    // When: invito valido viene accettato
+    store.dispatch(
+      invitoGruppoDaVerificare({
+        groupId,
+        nome: 'Team',
+        creatoreId: alice.tacitusId,
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: toBase64Url(alice.publicKey),
+        epoca: 1,
+        firma: validInviteSig,
+      }),
+    );
+    expect(store.getState().gruppi.invitiRicevuti[groupId]).toBeDefined();
+
+    store.dispatch(invitoGruppoAccettazioneInviata(groupId));
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Team',
+        creatoreId: alice.tacitusId,
+        membri: [
+          { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+          { tacitusId: bob.tacitusId, nickname: bob.nickname, epoca: 1 },
+        ],
+        revoche: [],
+      }),
+    );
+
+    // When: revoca falsificata viene ignorata, poi scioglimento valido viene accettato
+    const forgedRevokeSig = toBase64Url(
+      await sign(
+        mallory,
+        groupRevokePayload(groupId, alice.tacitusId, bob.tacitusId, 2n),
+      ),
+    );
+    store.dispatch(
+      membroGruppoRimossoDaVerificare({
+        groupId,
+        targetId: bob.tacitusId,
+        epoca: 2,
+        firma: forgedRevokeSig,
+      }),
+    );
+    expect(store.getState().gruppi.perGruppo[groupId].stato).toBe('attivo');
+
+    const validDissolveSig = toBase64Url(
+      await sign(alice, groupDissolvePayload(groupId, alice.tacitusId)),
+    );
+    store.dispatch(
+      gruppoScioltoDaVerificare({ groupId, firma: validDissolveSig }),
+    );
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[groupId].stato).toBe('eliminato');
+  });
+
+  it('cifra e decifra messaggi di gruppo end-to-end tra listener e attiva notifica + suono', async () => {
+    // Given: due istanze client complete collegate via mock relay
+    const groupId = parseGroupId(generateGroupId());
+    const aliceRelay = createMockRelay();
+    const bobRelay = createMockRelay();
+    const { store: aliceStore, sessioniGruppo: aliceSessioni } = setupStore(
+      alice,
+      aliceRelay,
+    );
+    const { store: bobStore, sessioniGruppo: bobSessioni } = setupStore(
+      bob,
+      bobRelay,
+    );
+
+    aliceStore.dispatch(
+      notificheConfigurate({
+        abilitate: true,
+        permesso: 'granted',
+        suonoAbilitato: true,
+      }),
+    );
+    bobStore.dispatch(
+      notificheConfigurate({
+        abilitate: true,
+        permesso: 'granted',
+        suonoAbilitato: true,
+      }),
+    );
+
+    const aliceCert = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'Radio',
+        ),
+      ),
+    );
+    const bobCert = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          bob.tacitusId,
+          1n,
+          'Radio',
+        ),
+      ),
+    );
+
+    const pairwiseQueue: Array<{
+      to: LocalIdentity;
+      from: LocalIdentity;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    vi.mocked(aliceRelay.inviaPairwiseGruppo).mockImplementation(
+      (_gid, toId, kind, body) => {
+        const target = toId === bob.tacitusId ? bob : alice;
+        pairwiseQueue.push({ to: target, from: alice, kind, body });
+      },
+    );
+    vi.mocked(bobRelay.inviaPairwiseGruppo).mockImplementation(
+      (_gid, toId, kind, body) => {
+        const target = toId === alice.tacitusId ? alice : bob;
+        pairwiseQueue.push({ to: target, from: bob, kind, body });
+      },
+    );
+
+    aliceStore.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Radio',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: aliceCert,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    bobStore.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Radio',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: bobCert,
+        },
+        membri: {},
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Radio',
+        creatoreId: alice.tacitusId,
+        membri: [
+          { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+          { tacitusId: bob.tacitusId, nickname: bob.nickname, epoca: 1 },
+        ],
+        revoche: [],
+      }),
+    );
+    memorizzaIdentitaLocale(bob);
+    bobStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Radio',
+        creatoreId: alice.tacitusId,
+        membri: [
+          { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+          { tacitusId: bob.tacitusId, nickname: bob.nickname, epoca: 1 },
+        ],
+        revoche: [],
+      }),
+    );
+
+    await vi.waitFor(() => {
+      while (pairwiseQueue.length > 0) {
+        const next = pairwiseQueue.shift()!;
+        memorizzaIdentitaLocale(next.to);
+        const targetStore = next.to === alice ? aliceStore : bobStore;
+        targetStore.dispatch(
+          pairwiseGruppoRicevuto({
+            groupId,
+            fromId: next.from.tacitusId,
+            kind: next.kind,
+            body: next.body,
+          }),
+        );
+      }
+      expect(aliceStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      expect(bobStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      expect(pairwiseQueue).toHaveLength(0);
+    });
+
+    // When: Alice invia un messaggio di gruppo
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: '  salve!  ' }),
+    );
+    aliceStore.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    await vi.waitFor(() =>
+      expect(aliceRelay.inviaMessaggioGruppo).toHaveBeenCalledTimes(1),
+    );
+    const [, sentCiphertext] = vi.mocked(aliceRelay.inviaMessaggioGruppo).mock
+      .calls[0];
+
+    // When: Bob riceve il messaggio cifrato
+    memorizzaIdentitaLocale(bob);
+    bobStore.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        body: sentCiphertext,
+      }),
+    );
+
+    // Then: Bob legge il messaggio in chiaro e partono notifica + suono
+    await vi.waitFor(() => {
+      expect(
+        bobStore.getState().gruppi.perGruppo[groupId].messaggi,
+      ).toHaveLength(1);
+      expect(showGroupNotificationMock).toHaveBeenCalledTimes(1);
+      expect(playNotificationSoundMock).toHaveBeenCalledTimes(1);
+    });
+    const bobMessages = bobStore.getState().gruppi.perGruppo[groupId].messaggi;
+    expect(bobMessages[0]).toMatchObject({
+      mittenteId: alice.tacitusId,
+      mittenteNickname: alice.nickname,
+      direzione: 'ricevuto',
+      testo: 'salve!',
+    });
+
+    // When: Bob blocca Alice
+    bobStore.dispatch(contattoBloccato(alice.tacitusId));
+    expect(bobStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(false);
+
+    // Cleanup
+    aliceSessioni.eliminaTutti();
+    bobSessioni.eliminaTutti();
+
+    // Ensure notificaGruppoRichiesta action creator is exercised cleanly
+    expect(notificaGruppoRichiesta.type).toBe(
+      'notifiche/notificaGruppoRichiesta',
+    );
+  });
+
+  it('ferma auto-rejoin e libera sessioni quando group.join riceve errore group_member_revoked o group_dissolved', async () => {
+    // Given
+    const revokedGroupId = parseGroupId(generateGroupId());
+    const dissolvedGroupId = parseGroupId(generateGroupId());
+    const { store, relay, sessioniGruppo } = setupStore(bob);
+    const eliminaSpy = vi.spyOn(sessioniGruppo, 'eliminaGruppo');
+    const baseCert = {
+      creatoreNickname: alice.nickname,
+      creatorePublicKey: toBase64Url(alice.publicKey),
+      epoca: 1,
+      firma: 'sig',
+    };
+    store.dispatch(
+      gruppoCreato({
+        groupId: revokedGroupId,
+        nome: 'Revocato',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: baseCert,
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId: dissolvedGroupId,
+        nome: 'Sciolto',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: baseCert,
+        membri: {},
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    // When
+    store.dispatch(
+      erroreGruppoRelayRicevuto({
+        codice: 'group_member_revoked',
+        groupId: revokedGroupId,
+        azione: 'join',
+      }),
+    );
+    store.dispatch(
+      erroreGruppoRelayRicevuto({
+        codice: 'group_dissolved',
+        groupId: dissolvedGroupId,
+        azione: 'join',
+      }),
+    );
+    vi.mocked(relay.uniscitiAlGruppo).mockClear();
+    store.dispatch(relayConnesso());
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[revokedGroupId].stato).toBe(
+      'rimosso',
+    );
+    expect(store.getState().gruppi.perGruppo[dissolvedGroupId].stato).toBe(
+      'eliminato',
+    );
+    expect(eliminaSpy).toHaveBeenCalledWith(revokedGroupId);
+    expect(eliminaSpy).toHaveBeenCalledWith(dissolvedGroupId);
+    expect(relay.uniscitiAlGruppo).not.toHaveBeenCalled();
+  });
+});
