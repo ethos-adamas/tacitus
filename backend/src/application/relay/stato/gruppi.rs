@@ -48,7 +48,10 @@ impl Relay {
                 return Err(ErroreRelay::RichiestaNonValida);
             }
         }
-        if self.gruppi_sciolti.contains_key(&group_id) {
+        if self
+            .gruppi_sciolti
+            .contains_key(&(group_id.clone(), creatore_id.clone()))
+        {
             return Err(ErroreRelay::GruppoSciolto);
         }
 
@@ -253,10 +256,10 @@ impl Relay {
             return Err(ErroreRelay::RichiestaNonValida);
         }
 
-        if let Some(tombstone) = self.gruppi_sciolti.get(&group_id) {
-            if tombstone.creatore_id != mittente {
-                return Err(ErroreRelay::RichiestaNonValida);
-            }
+        if self
+            .gruppi_sciolti
+            .contains_key(&(group_id.clone(), mittente.clone()))
+        {
             return Err(ErroreRelay::GruppoSciolto);
         }
 
@@ -364,10 +367,10 @@ impl Relay {
         destinatario: TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
-        if let Some(tombstone) = self.gruppi_sciolti.get(&group_id) {
-            if tombstone.creatore_id != mittente {
-                return Err(ErroreRelay::RichiestaNonValida);
-            }
+        if self
+            .gruppi_sciolti
+            .contains_key(&(group_id.clone(), mittente.clone()))
+        {
             return Err(ErroreRelay::GruppoSciolto);
         }
         let stanza = self
@@ -411,15 +414,9 @@ impl Relay {
         accettato: bool,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
-        if self.gruppi_sciolti.contains_key(&group_id) {
-            return Err(ErroreRelay::GruppoSciolto);
-        }
 
         let (creatore_id, invito) = {
-            let stanza = self
-                .gruppi
-                .get(&group_id)
-                .ok_or(ErroreRelay::GruppoNonDisponibile)?;
+            let stanza = self.stanza_attiva(&group_id)?;
             let invito = stanza
                 .inviti_pendenti
                 .get(&mittente)
@@ -585,10 +582,10 @@ impl Relay {
         let revoca = RevocaGruppo::new(destinatario.clone(), epoca, firma)
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
 
-        if let Some(tombstone) = self.gruppi_sciolti.get(&group_id) {
-            if tombstone.creatore_id != mittente {
-                return Err(ErroreRelay::RichiestaNonValida);
-            }
+        if self
+            .gruppi_sciolti
+            .contains_key(&(group_id.clone(), mittente.clone()))
+        {
             return Err(ErroreRelay::GruppoSciolto);
         }
 
@@ -689,15 +686,20 @@ impl Relay {
         if firma.len() != 64 {
             return Err(ErroreRelay::RichiestaNonValida);
         }
-        if let Some(tombstone) = self.gruppi_sciolti.get(&group_id) {
-            if tombstone.creatore_id != mittente {
-                return Err(ErroreRelay::RichiestaNonValida);
-            }
+        if self
+            .gruppi_sciolti
+            .contains_key(&(group_id.clone(), mittente.clone()))
+        {
             return Err(ErroreRelay::GruppoSciolto);
         }
-        if let Some(stanza) = self.gruppi.get(&group_id)
-            && stanza.creatore_id != mittente
-        {
+        let stanza_creatore = match self.gruppi.get(&group_id) {
+            Some(stanza) => stanza.creatore_id.clone(),
+            None if self.gruppi_sciolti.keys().any(|(gid, _)| gid == &group_id) => {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            None => return Err(ErroreRelay::GruppoNonDisponibile),
+        };
+        if stanza_creatore != mittente {
             return Err(ErroreRelay::RichiestaNonValida);
         }
         let identita_mittente = self
@@ -715,8 +717,9 @@ impl Relay {
         let stanza = self.gruppi.remove(&group_id);
         self.registra_tombstone(
             group_id.clone(),
+            mittente.clone(),
             GruppoScioltoTombstone {
-                creatore_id: mittente.clone(),
+                firma: firma.clone(),
             },
         );
 
@@ -767,13 +770,7 @@ impl Relay {
         group_id: GroupId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
-        if self.gruppi_sciolti.contains_key(&group_id) {
-            return Err(ErroreRelay::GruppoSciolto);
-        }
-        let stanza = self
-            .gruppi
-            .get_mut(&group_id)
-            .ok_or(ErroreRelay::GruppoNonDisponibile)?;
+        let stanza = self.stanza_attiva_mut(&group_id)?;
         if stanza.creatore_id == mittente {
             return Err(ErroreRelay::RichiestaNonValida);
         }
@@ -817,13 +814,7 @@ impl Relay {
         if destinatario == mittente {
             return Err(ErroreRelay::RichiestaNonValida);
         }
-        if self.gruppi_sciolti.contains_key(&group_id) {
-            return Err(ErroreRelay::GruppoSciolto);
-        }
-        let stanza = self
-            .gruppi
-            .get(&group_id)
-            .ok_or(ErroreRelay::GruppoNonDisponibile)?;
+        let stanza = self.stanza_attiva(&group_id)?;
         if !stanza.membri_online.contains_key(&mittente) {
             return Err(ErroreRelay::GruppoNonDisponibile);
         }
@@ -859,13 +850,7 @@ impl Relay {
         corpo: CorpoCifrato,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(&sessione)?.clone();
-        if self.gruppi_sciolti.contains_key(&group_id) {
-            return Err(ErroreRelay::GruppoSciolto);
-        }
-        let stanza = self
-            .gruppi
-            .get(&group_id)
-            .ok_or(ErroreRelay::GruppoNonDisponibile)?;
+        let stanza = self.stanza_attiva(&group_id)?;
         if !stanza.membri_online.contains_key(&mittente) {
             return Err(ErroreRelay::GruppoNonDisponibile);
         }
@@ -1049,9 +1034,36 @@ impl Relay {
             .collect()
     }
 
+    pub fn firma_scioglimento(&self, group_id: &GroupId, creatore_id: &TacitusId) -> Option<&[u8]> {
+        self.gruppi_sciolti
+            .get(&(group_id.clone(), creatore_id.clone()))
+            .map(|t| t.firma.as_slice())
+    }
+
+    fn stanza_attiva(&self, group_id: &GroupId) -> Result<&StanzaGruppo, ErroreRelay> {
+        if let Some(stanza) = self.gruppi.get(group_id) {
+            return Ok(stanza);
+        }
+        if self.gruppi_sciolti.keys().any(|(gid, _)| gid == group_id) {
+            return Err(ErroreRelay::GruppoSciolto);
+        }
+        Err(ErroreRelay::GruppoNonDisponibile)
+    }
+
+    fn stanza_attiva_mut(&mut self, group_id: &GroupId) -> Result<&mut StanzaGruppo, ErroreRelay> {
+        if let Some(stanza) = self.gruppi.get_mut(group_id) {
+            return Ok(stanza);
+        }
+        if self.gruppi_sciolti.keys().any(|(gid, _)| gid == group_id) {
+            return Err(ErroreRelay::GruppoSciolto);
+        }
+        Err(ErroreRelay::GruppoNonDisponibile)
+    }
+
     fn identita_partecipa_al_gruppo(stanza: &StanzaGruppo, identita: &TacitusId) -> bool {
         stanza.membri_online.contains_key(identita)
-            || (stanza.creatore_id == *identita && !stanza.inviti_pendenti.is_empty())
+            || (stanza.creatore_id == *identita
+                && (!stanza.inviti_pendenti.is_empty() || !stanza.revoche.is_empty()))
     }
 
     fn conteggio_gruppi_attivi(&self, identita: &TacitusId) -> usize {
@@ -1072,17 +1084,50 @@ impl Relay {
         }
     }
 
-    fn registra_tombstone(&mut self, group_id: GroupId, tombstone: GruppoScioltoTombstone) {
-        use crate::domain::gruppi::MASSIMI_GRUPPI_SCIOLTI;
-        if !self.gruppi_sciolti.contains_key(&group_id) {
-            if self.ordine_gruppi_sciolti.len() >= MASSIMI_GRUPPI_SCIOLTI
-                && let Some(vecchio) = self.ordine_gruppi_sciolti.pop_front()
+    fn registra_tombstone(
+        &mut self,
+        group_id: GroupId,
+        creatore_id: TacitusId,
+        tombstone: GruppoScioltoTombstone,
+    ) {
+        use crate::domain::gruppi::{MASSIMI_GRUPPI_SCIOLTI, MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA};
+        let chiave = (group_id.clone(), creatore_id.clone());
+        if !self.gruppi_sciolti.contains_key(&chiave) {
+            let coda_creatore = self
+                .ordine_tombstone_per_identita
+                .entry(creatore_id.clone())
+                .or_default();
+            if coda_creatore.len() >= MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA
+                && let Some(vecchio_gid) = coda_creatore.pop_front()
             {
-                self.gruppi_sciolti.remove(&vecchio);
+                let vecchia_chiave = (vecchio_gid, creatore_id.clone());
+                self.gruppi_sciolti.remove(&vecchia_chiave);
+                self.ordine_gruppi_sciolti
+                    .retain(|entry| entry != &vecchia_chiave);
             }
-            self.ordine_gruppi_sciolti.push_back(group_id.clone());
+            if self.ordine_gruppi_sciolti.len() >= MASSIMI_GRUPPI_SCIOLTI
+                && let Some((vecchio_gid, vecchio_creatore)) =
+                    self.ordine_gruppi_sciolti.pop_front()
+            {
+                self.gruppi_sciolti
+                    .remove(&(vecchio_gid.clone(), vecchio_creatore.clone()));
+                if let Some(coda) = self
+                    .ordine_tombstone_per_identita
+                    .get_mut(&vecchio_creatore)
+                {
+                    coda.retain(|gid| gid != &vecchio_gid);
+                    if coda.is_empty() {
+                        self.ordine_tombstone_per_identita.remove(&vecchio_creatore);
+                    }
+                }
+            }
+            self.ordine_tombstone_per_identita
+                .entry(creatore_id)
+                .or_default()
+                .push_back(group_id);
+            self.ordine_gruppi_sciolti.push_back(chiave.clone());
         }
-        self.gruppi_sciolti.insert(group_id, tombstone);
+        self.gruppi_sciolti.insert(chiave, tombstone);
     }
 
     fn membri_ordinati(stanza: &StanzaGruppo) -> Vec<MembroGruppoOnline> {

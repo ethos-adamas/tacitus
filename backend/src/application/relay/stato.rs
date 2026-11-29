@@ -43,7 +43,7 @@ struct StanzaGruppo {
 
 #[derive(Clone, Debug)]
 struct GruppoScioltoTombstone {
-    creatore_id: TacitusId,
+    firma: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -55,8 +55,9 @@ pub struct Relay {
     relazioni: HashSet<Relazione>,
     blocchi: HashSet<Blocco>,
     gruppi: HashMap<GroupId, StanzaGruppo>,
-    gruppi_sciolti: HashMap<GroupId, GruppoScioltoTombstone>,
-    ordine_gruppi_sciolti: VecDeque<GroupId>,
+    gruppi_sciolti: HashMap<(GroupId, TacitusId), GruppoScioltoTombstone>,
+    ordine_gruppi_sciolti: VecDeque<(GroupId, TacitusId)>,
+    ordine_tombstone_per_identita: HashMap<TacitusId, VecDeque<GroupId>>,
 }
 
 impl Relay {

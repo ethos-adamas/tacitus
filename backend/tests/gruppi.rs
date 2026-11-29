@@ -1735,3 +1735,348 @@ fn parse_frame_client_valida_campi_dei_frame_gruppo() {
     .to_string();
     assert!(parse_frame_client(&ok_pw).is_ok());
 }
+
+#[tokio::test]
+async fn non_creatore_non_puo_avvelenare_o_sciogliere_gruppo_sconosciuto_o_offline() {
+    // Given
+    let server = TestServer::start().await;
+    let (mut alice_ws, alice_key, alice_doc) =
+        connect_auth(server.address, "alice", 231, vec![]).await;
+    let (mut bob_ws, bob_key, bob_doc) = connect_auth(server.address, "bob", 232, vec![]).await;
+
+    let gid_bytes = [0xE1_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "Stanza Sicura";
+
+    // When: Attacker Bob attempts group.delete on Alice's group_id BEFORE Alice joins (room absent in RAM)
+    let bob_forged_dissolve = sign_dissolve(&bob_key, &gid_bytes, &bob_doc);
+    send_json(
+        &mut bob_ws,
+        json!({
+            "v": 3,
+            "type": "group.delete",
+            "request_id": "poison-1",
+            "group_id": gid,
+            "dissolution_signature": bob_forged_dissolve,
+        }),
+    )
+    .await;
+    let bob_err = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_err["type"], "error");
+    assert_eq!(bob_err["code"], "group_unavailable");
+
+    // Then: Real creator Alice can still join cleanly without group_dissolved
+    let alice_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, gname);
+    send_json(
+        &mut alice_ws,
+        group_join_frame("alice-j", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    let state = read_frame(&mut alice_ws).await;
+    assert_eq!(state["type"], "group.state");
+    assert_eq!(state["group_id"], gid);
+
+    // And after Alice dissolves, Bob attempting group.delete gets invalid_request (cannot overwrite tombstone)
+    let alice_dis = sign_dissolve(&alice_key, &gid_bytes, &alice_doc);
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 3,
+            "type": "group.delete",
+            "request_id": "alice-del",
+            "group_id": gid,
+            "dissolution_signature": alice_dis,
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.deleted");
+    send_json(
+        &mut bob_ws,
+        json!({
+            "v": 3,
+            "type": "group.delete",
+            "request_id": "poison-2",
+            "group_id": gid,
+            "dissolution_signature": bob_forged_dissolve,
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["code"], "invalid_request");
+
+    server.stop().await;
+}
+
+#[test]
+fn una_identita_non_puo_evictare_il_tombstone_di_un_altra_identita() {
+    use tacitus_backend::application::relay::{ErroreRelay, Relay};
+    use tacitus_backend::domain::gruppi::NomeGruppo;
+
+    // Given
+    let mut relay = Relay::default();
+    let (alice_key, alice_doc) = identity_for(241, "alice");
+    let (bob_key, bob_doc) = identity_for(242, "bob");
+    let alice_id = TacitusId::from_bytes(*alice_doc.id());
+    let bob_id = TacitusId::from_bytes(*bob_doc.id());
+    let s_alice = SessionId::new("s-alice-tomb").unwrap();
+    let s_bob = SessionId::new("s-bob-tomb").unwrap();
+
+    relay
+        .registra(
+            IdentitaAutenticata::new(
+                alice_id.clone(),
+                alice_doc.nickname().to_owned(),
+                alice_doc.public_key().to_vec(),
+            )
+            .unwrap(),
+            s_alice.clone(),
+            vec![],
+            vec![],
+        )
+        .unwrap();
+    relay
+        .registra(
+            IdentitaAutenticata::new(
+                bob_id.clone(),
+                bob_doc.nickname().to_owned(),
+                bob_doc.public_key().to_vec(),
+            )
+            .unwrap(),
+            s_bob.clone(),
+            vec![],
+            vec![],
+        )
+        .unwrap();
+
+    // Alice creates and dissolves G_A
+    let gid_a_bytes = [0xF0_u8; 16];
+    let gid_a = GroupId::from_bytes(gid_a_bytes);
+    let sig_a_join = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_a_bytes,
+            &alice_doc,
+            &alice_doc,
+            1,
+            "AliceRoom",
+        ))
+        .unwrap();
+    let sig_a_dis = URL_SAFE_NO_PAD
+        .decode(sign_dissolve(&alice_key, &gid_a_bytes, &alice_doc))
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::UniscitiAlGruppo {
+            sessione: s_alice.clone(),
+            richiesta: RichiestaId::new("ja").unwrap(),
+            group_id: gid_a.clone(),
+            nome: NomeGruppo::parse("AliceRoom").unwrap(),
+            creatore_id: alice_id.clone(),
+            creatore_nickname: alice_doc.nickname().to_owned(),
+            creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+            epoca: 1,
+            firma: sig_a_join.clone(),
+            revoche: vec![],
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::EliminaGruppo {
+            sessione: s_alice.clone(),
+            richiesta: RichiestaId::new("da").unwrap(),
+            group_id: gid_a.clone(),
+            firma: sig_a_dis.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        relay.firma_scioglimento(&gid_a, &alice_id),
+        Some(sig_a_dis.as_slice())
+    );
+
+    // When: Attacker Bob creates and dissolves 1,100 groups (far exceeding 64 per-identity and 1,024)
+    for i in 0_u32..1_100 {
+        let mut gid_b_bytes = [0_u8; 16];
+        gid_b_bytes[0..4].copy_from_slice(&i.to_be_bytes());
+        gid_b_bytes[15] = 0x5A;
+        let gid_b = GroupId::from_bytes(gid_b_bytes);
+        let sig_b_join = URL_SAFE_NO_PAD
+            .decode(sign_member(
+                &bob_key,
+                &gid_b_bytes,
+                &bob_doc,
+                &bob_doc,
+                1,
+                "SpamRoom",
+            ))
+            .unwrap();
+        let sig_b_dis = URL_SAFE_NO_PAD
+            .decode(sign_dissolve(&bob_key, &gid_b_bytes, &bob_doc))
+            .unwrap();
+        relay
+            .esegui(ComandoRelay::UniscitiAlGruppo {
+                sessione: s_bob.clone(),
+                richiesta: RichiestaId::new(format!("jb-{i}")).unwrap(),
+                group_id: gid_b.clone(),
+                nome: NomeGruppo::parse("SpamRoom").unwrap(),
+                creatore_id: bob_id.clone(),
+                creatore_nickname: bob_doc.nickname().to_owned(),
+                creatore_chiave_pubblica: bob_doc.public_key().to_vec(),
+                epoca: 1,
+                firma: sig_b_join,
+                revoche: vec![],
+            })
+            .unwrap();
+        relay
+            .esegui(ComandoRelay::EliminaGruppo {
+                sessione: s_bob.clone(),
+                richiesta: RichiestaId::new(format!("db-{i}")).unwrap(),
+                group_id: gid_b,
+                firma: sig_b_dis,
+            })
+            .unwrap();
+    }
+
+    // Then: Alice's tombstone and signature are still intact, and Bob's earliest tombstones were evicted
+    assert_eq!(
+        relay.firma_scioglimento(&gid_a, &alice_id),
+        Some(sig_a_dis.as_slice())
+    );
+    let mut first_bob_gid = [0_u8; 16];
+    first_bob_gid[15] = 0x5A;
+    assert_eq!(
+        relay.firma_scioglimento(&GroupId::from_bytes(first_bob_gid), &bob_id),
+        None
+    );
+    let rejoin_a = relay.esegui(ComandoRelay::UniscitiAlGruppo {
+        sessione: s_alice,
+        richiesta: RichiestaId::new("ja-re").unwrap(),
+        group_id: gid_a,
+        nome: NomeGruppo::parse("AliceRoom").unwrap(),
+        creatore_id: alice_id,
+        creatore_nickname: alice_doc.nickname().to_owned(),
+        creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+        epoca: 1,
+        firma: sig_a_join,
+        revoche: vec![],
+    });
+    assert_eq!(rejoin_a, Err(ErroreRelay::GruppoSciolto));
+}
+
+#[test]
+fn sostituzione_sessione_con_stanze_con_revoche_mantiene_limite_16_gruppi() {
+    use tacitus_backend::application::relay::{ErroreRelay, Relay};
+    use tacitus_backend::domain::gruppi::NomeGruppo;
+
+    // Given
+    let mut relay = Relay::default();
+    let (alice_key, alice_doc) = identity_for(251, "alice");
+    let (_bob_key, bob_doc) = identity_for(252, "bob");
+    let alice_id = TacitusId::from_bytes(*alice_doc.id());
+    let bob_id = TacitusId::from_bytes(*bob_doc.id());
+    let alice_auth = IdentitaAutenticata::new(
+        alice_id.clone(),
+        alice_doc.nickname().to_owned(),
+        alice_doc.public_key().to_vec(),
+    )
+    .unwrap();
+    let s1 = SessionId::new("alice-rev-s1").unwrap();
+    relay
+        .registra(alice_auth.clone(), s1.clone(), vec![], vec![])
+        .unwrap();
+
+    // Alice joins 16 groups and records 1 revocation in each
+    for i in 0_u8..16 {
+        let gid_bytes = [0x10 + i; 16];
+        let gid = GroupId::from_bytes(gid_bytes);
+        let sig_join = URL_SAFE_NO_PAD
+            .decode(sign_member(
+                &alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, "RevCap",
+            ))
+            .unwrap();
+        let sig_rev = URL_SAFE_NO_PAD
+            .decode(sign_revoke(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 2))
+            .unwrap();
+        relay
+            .esegui(ComandoRelay::UniscitiAlGruppo {
+                sessione: s1.clone(),
+                richiesta: RichiestaId::new(format!("j-{i}")).unwrap(),
+                group_id: gid.clone(),
+                nome: NomeGruppo::parse("RevCap").unwrap(),
+                creatore_id: alice_id.clone(),
+                creatore_nickname: alice_doc.nickname().to_owned(),
+                creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+                epoca: 1,
+                firma: sig_join,
+                revoche: vec![],
+            })
+            .unwrap();
+        relay
+            .esegui(ComandoRelay::RimuoviMembroGruppo {
+                sessione: s1.clone(),
+                richiesta: RichiestaId::new(format!("r-{i}")).unwrap(),
+                group_id: gid,
+                destinatario: bob_id.clone(),
+                epoca: 2,
+                firma: sig_rev,
+            })
+            .unwrap();
+    }
+
+    // When: Alice replaces active session (rooms stay in RAM holding revocations)
+    let s2 = SessionId::new("alice-rev-s2").unwrap();
+    relay
+        .registra(alice_auth, s2.clone(), vec![], vec![])
+        .unwrap();
+
+    // Then: Joining a 17th group is still rejected with too_many_groups
+    let gid_17_bytes = [0xFE_u8; 16];
+    let sig_17 = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_17_bytes,
+            &alice_doc,
+            &alice_doc,
+            1,
+            "RevCap",
+        ))
+        .unwrap();
+    let res_17 = relay.esegui(ComandoRelay::UniscitiAlGruppo {
+        sessione: s2.clone(),
+        richiesta: RichiestaId::new("j-17").unwrap(),
+        group_id: GroupId::from_bytes(gid_17_bytes),
+        nome: NomeGruppo::parse("RevCap").unwrap(),
+        creatore_id: alice_id.clone(),
+        creatore_nickname: alice_doc.nickname().to_owned(),
+        creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+        epoca: 1,
+        firma: sig_17,
+        revoche: vec![],
+    });
+    assert_eq!(res_17, Err(ErroreRelay::TroppiGruppi));
+
+    // And Alice can still rejoin her existing 16 groups on s2
+    let gid_0_bytes = [0x10_u8; 16];
+    let sig_0 = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_0_bytes,
+            &alice_doc,
+            &alice_doc,
+            1,
+            "RevCap",
+        ))
+        .unwrap();
+    assert!(
+        relay
+            .esegui(ComandoRelay::UniscitiAlGruppo {
+                sessione: s2,
+                richiesta: RichiestaId::new("rejoin-0").unwrap(),
+                group_id: GroupId::from_bytes(gid_0_bytes),
+                nome: NomeGruppo::parse("RevCap").unwrap(),
+                creatore_id: alice_id,
+                creatore_nickname: alice_doc.nickname().to_owned(),
+                creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+                epoca: 1,
+                firma: sig_0,
+                revoche: vec![],
+            })
+            .is_ok()
+    );
+}

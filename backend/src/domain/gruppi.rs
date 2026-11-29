@@ -12,7 +12,8 @@ pub const MASSIMO_GRUPPI_PER_IDENTITA: usize = 16;
 pub const MASSIMO_MEMBRI_PER_GRUPPO: usize = 32;
 pub const MASSIMO_INVITI_PER_GRUPPO: usize = 32;
 pub const MASSIME_REVOCHE_PER_GRUPPO: usize = 256;
-pub const MASSIMI_GRUPPI_SCIOLTI: usize = 1_024;
+pub const MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA: usize = 64;
+pub const MASSIMI_GRUPPI_SCIOLTI: usize = 4_096;
 pub const MASSIMI_GRUPPI_IN_MEMORIA: usize = 4_096;
 const MASSIMA_LUNGHEZZA_BASE64_GRUPPO: usize = 128;
 
