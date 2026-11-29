@@ -29,8 +29,10 @@ impl Relay {
                 return Err(ErroreRelay::CollisioneIdentita);
             }
             let precedente = esistente.sessione.id().clone();
+            let era_attiva = esistente.sessione.attiva();
             self.identita_per_sessione.remove(&precedente);
-            if esistente.sessione.attiva() {
+            if era_attiva {
+                self.rimuovi_intenti_uscenti(&tacitus_id);
                 eventi.push(EventoRelay::ChiudiSessione {
                     sessione: precedente,
                     motivo: MotivoChiusura::SessioneSostituita,

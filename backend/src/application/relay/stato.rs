@@ -124,6 +124,12 @@ impl Relay {
         self.intenti_riconnessione.retain(conserva);
     }
 
+    pub(super) fn rimuovi_intenti_uscenti(&mut self, identita: &TacitusId) {
+        self.intenti.retain(|intento| &intento.da != identita);
+        self.intenti_riconnessione
+            .retain(|intento| &intento.da != identita);
+    }
+
     fn esiste_blocco(&self, prima: &TacitusId, seconda: &TacitusId) -> bool {
         self.blocchi
             .contains(&Blocco::new(prima.clone(), seconda.clone()))

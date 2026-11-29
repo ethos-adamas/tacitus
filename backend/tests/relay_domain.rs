@@ -790,3 +790,145 @@ fn intenti_riconnessione_vengono_puliti_in_tutti_i_percorsi_di_ciclo_vita() {
     // Then
     assert!(!relay.ha_intento_riconnessione(&alice_s2, &dave_id));
 }
+
+#[test]
+fn sostituzione_sessione_attiva_pulisce_intenti_e_intenti_riconnessione() {
+    // Given
+    let mut relay = Relay::default();
+    let (alice, alice_key) = identita_reale(60, "alice");
+    let (carol, _) = identita_reale(61, "carol");
+    let (stale_peer, stale_key) = identita_reale(62, "stale");
+    let alice_id = alice.tacitus_id().clone();
+    let carol_id = carol.tacitus_id().clone();
+    let stale_id = stale_peer.tacitus_id().clone();
+    let stale_manual_id = TacitusId::from_bytes([210; 16]);
+    let alice_s1 = sessione("alice-s1");
+    let carol_s = sessione("carol-s");
+    relay
+        .registra(alice.clone(), alice_s1.clone(), vec![], vec![])
+        .unwrap();
+    relay
+        .registra(carol, carol_s.clone(), vec![], vec![])
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: carol_s.clone(),
+            richiesta: richiesta("carol-to-alice"),
+            destinatario: alice_id.clone(),
+        })
+        .unwrap();
+
+    let mut old_receipts = vec![ricevuta_firmata(&alice_id, &stale_peer, &stale_key)];
+    for i in 1_u8..=63 {
+        let (peer, peer_key) = identita_reale(62 + i, &format!("old_{i}"));
+        old_receipts.push(ricevuta_firmata(&alice_id, &peer, &peer_key));
+    }
+    relay
+        .esegui(ComandoRelay::SincronizzaRiconnessioni {
+            sessione: alice_s1.clone(),
+            richiesta: richiesta("sync-1"),
+            contatti: old_receipts,
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: alice_s1.clone(),
+            richiesta: richiesta("manual-stale"),
+            destinatario: stale_manual_id.clone(),
+        })
+        .unwrap();
+    for i in 1_u8..=4 {
+        relay
+            .esegui(ComandoRelay::CreaIntento {
+                sessione: alice_s1.clone(),
+                richiesta: richiesta("manual-old"),
+                destinatario: TacitusId::from_bytes([210 + i; 16]),
+            })
+            .unwrap();
+    }
+
+    // When: Alice connects with a new active session replacing alice_s1 before Disconnetti runs
+    let alice_s2 = sessione("alice-s2");
+    let reg_events = relay
+        .registra(alice.clone(), alice_s2.clone(), vec![], vec![])
+        .unwrap();
+    let old_disconnect = relay.esegui(ComandoRelay::Disconnetti {
+        sessione: alice_s1.clone(),
+    });
+
+    // Then: replaced session's outgoing intents are cleared (both reconnect and manual), while Carol's incoming intent remains
+    assert!(reg_events.iter().any(|e| matches!(
+        e,
+        EventoRelay::ChiudiSessione {
+            sessione,
+            motivo: tacitus_backend::application::relay::MotivoChiusura::SessioneSostituita
+        } if sessione == &alice_s1
+    )));
+    assert_eq!(old_disconnect, Err(ErroreRelay::AutenticazioneFallita));
+    assert!(!relay.ha_intento_riconnessione(&alice_s2, &stale_id));
+    assert!(!relay.ha_intento(&alice_s2, &stale_manual_id));
+    assert!(relay.ha_intento(&carol_s, &alice_id));
+
+    // And: Alice's new session can sync a fresh 64-contact batch and create 5 fresh manual intents
+    let mut new_receipts = Vec::new();
+    for i in 1_u8..=64 {
+        let (peer, peer_key) = identita_reale(130 + i, &format!("new_{i}"));
+        new_receipts.push(ricevuta_firmata(&alice_id, &peer, &peer_key));
+    }
+    assert!(
+        relay
+            .esegui(ComandoRelay::SincronizzaRiconnessioni {
+                sessione: alice_s2.clone(),
+                richiesta: richiesta("sync-2"),
+                contatti: new_receipts,
+            })
+            .is_ok()
+    );
+    for i in 1_u8..=5 {
+        assert!(
+            relay
+                .esegui(ComandoRelay::CreaIntento {
+                    sessione: alice_s2.clone(),
+                    richiesta: richiesta("manual-new"),
+                    destinatario: TacitusId::from_bytes([220 + i; 16]),
+                })
+                .is_ok()
+        );
+    }
+
+    // And: stale_peer syncing later does NOT unexpectedly match Alice
+    let stale_s = sessione("stale-s");
+    relay
+        .registra(stale_peer, stale_s.clone(), vec![], vec![])
+        .unwrap();
+    let stale_sync = relay
+        .esegui(ComandoRelay::SincronizzaRiconnessioni {
+            sessione: stale_s,
+            richiesta: richiesta("stale-sync"),
+            contatti: vec![ricevuta_firmata(&stale_id, &alice, &alice_key)],
+        })
+        .unwrap();
+    assert!(!stale_sync.iter().any(|e| matches!(
+        e,
+        EventoRelay::Consegna {
+            evento: EventoSessione::RelazioneStabilita { .. },
+            ..
+        }
+    )));
+
+    // And: Carol's incoming intent still matches when Alice manually adds Carol
+    let carol_match = relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: alice_s2,
+            richiesta: richiesta("match-carol"),
+            destinatario: carol_id,
+        })
+        .unwrap();
+    assert!(carol_match.iter().any(|e| matches!(
+        e,
+        EventoRelay::Consegna {
+            evento: EventoSessione::RelazioneStabilita { .. },
+            ..
+        }
+    )));
+}

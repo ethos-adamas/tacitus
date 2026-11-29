@@ -125,6 +125,12 @@ struct RelayActor {
     ricevitore: mpsc::Receiver<MessaggioActor>,
 }
 
+enum ModalitaConsegna<'a> {
+    TutteCritiche,
+    SoloSessione(&'a SessionId),
+    MigliorSforzo,
+}
+
 impl RelayActor {
     async fn esegui(mut self) {
         while let Some(messaggio) = self.ricevitore.recv().await {
@@ -158,6 +164,17 @@ impl RelayActor {
             ComandoRelay::Disconnetti { sessione } => Some(sessione.clone()),
             _ => None,
         };
+        let sessione_critica = match &comando {
+            ComandoRelay::CreaIntento { sessione, .. }
+            | ComandoRelay::SincronizzaRiconnessioni { sessione, .. }
+            | ComandoRelay::AnnullaIntento { sessione, .. }
+            | ComandoRelay::RimuoviRelazione { sessione, .. }
+            | ComandoRelay::Blocca { sessione, .. }
+            | ComandoRelay::Sblocca { sessione, .. } => Some(sessione.clone()),
+            ComandoRelay::Disconnetti { .. }
+            | ComandoRelay::ScadenzaSessione { .. }
+            | ComandoRelay::Instrada { .. } => None,
+        };
         let eventi = self
             .relay
             .esegui(comando)
@@ -165,7 +182,11 @@ impl RelayActor {
         if let Some(sessione) = sessione_disconnessa {
             self.destinatari.remove(&sessione);
         }
-        self.processa_eventi(eventi)
+        let modalita = match sessione_critica.as_ref() {
+            Some(sessione) => ModalitaConsegna::SoloSessione(sessione),
+            None => ModalitaConsegna::MigliorSforzo,
+        };
+        self.processa_eventi(eventi, modalita)
             .map_err(ErroreCoordinatore::Relay)
     }
 
@@ -189,20 +210,31 @@ impl RelayActor {
                 return Err(ErroreCoordinatore::Relay(errore));
             }
         };
-        if let Err(errore) = self.processa_eventi(eventi) {
+        if let Err(errore) = self.processa_eventi(eventi, ModalitaConsegna::TutteCritiche) {
             self.sessione_non_disponibile(&sessione);
             return Err(ErroreCoordinatore::Relay(errore));
         }
         Ok(())
     }
 
-    fn processa_eventi(&mut self, eventi: Vec<EventoRelay>) -> Result<(), ErroreRelay> {
+    fn processa_eventi(
+        &mut self,
+        eventi: Vec<EventoRelay>,
+        modalita: ModalitaConsegna<'_>,
+    ) -> Result<(), ErroreRelay> {
         for evento in eventi {
             match evento {
                 EventoRelay::Consegna { sessione, evento } => {
                     if self.consegna(&sessione, evento).is_err() {
                         self.sessione_non_disponibile(&sessione);
-                        return Err(ErroreRelay::ContattoNonDisponibile);
+                        let consegna_critica = match modalita {
+                            ModalitaConsegna::TutteCritiche => true,
+                            ModalitaConsegna::SoloSessione(critica) => &sessione == critica,
+                            ModalitaConsegna::MigliorSforzo => false,
+                        };
+                        if consegna_critica {
+                            return Err(ErroreRelay::ContattoNonDisponibile);
+                        }
                     }
                 }
                 EventoRelay::Instradamento {
