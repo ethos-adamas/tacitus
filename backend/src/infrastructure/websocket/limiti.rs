@@ -10,6 +10,7 @@ pub(super) struct LimitiConnessione {
     byte_messaggi: usize,
     contatti: VecDeque<Instant>,
     gruppi: VecDeque<Instant>,
+    push: VecDeque<Instant>,
 }
 
 impl LimitiConnessione {
@@ -37,6 +38,10 @@ impl LimitiConnessione {
 
     pub(super) fn gruppo(&mut self, ora: Instant) -> Result<(), ErroreRelay> {
         limita(&mut self.gruppi, ora, Duration::from_secs(60), 128)
+    }
+
+    pub(super) fn push(&mut self, ora: Instant) -> Result<(), ErroreRelay> {
+        limita(&mut self.push, ora, Duration::from_secs(60), 30)
     }
 }
 

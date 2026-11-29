@@ -12,7 +12,7 @@ use crate::{
             ComandoRelay, ErroreRelay, EventoSessione, EventoSessioneAccodabile, MotivoChiusura,
         },
     },
-    domain::{relazioni::Blocco, sessioni::SessionId},
+    domain::{identita::TacitusId, relazioni::Blocco, sessioni::SessionId},
     infrastructure::{
         actors::{RelayHandle, RicevitoreSessioneTracciato, nuovo_canale_sessione_tracciato},
         osservabilita::{CodiceErrore, EsitoAuth, Metriche},
@@ -48,6 +48,7 @@ pub(super) async fn gestisci_connessione(
     autenticatore: AutenticatoreProtocolloV3,
     mut permesso: super::limiti::PermessoIngresso,
     metriche: Metriche,
+    vapid_public_key: Option<String>,
 ) {
     let Some(esito) = autentica(&mut socket, &autenticatore, &metriche).await else {
         metriche.registra_auth(EsitoAuth::Failed);
@@ -56,10 +57,12 @@ pub(super) async fn gestisci_connessione(
     };
     permesso.autenticata();
     let sessione = nuova_sessione();
+    let tacitus_id = esito.identita.tacitus_id().clone();
+    let vapid_abilitato = vapid_public_key.is_some();
     let blocchi = esito
         .blocchi
         .into_iter()
-        .map(|destinatario| Blocco::new(esito.identita.tacitus_id().clone(), destinatario))
+        .map(|destinatario| Blocco::new(tacitus_id.clone(), destinatario))
         .collect();
     let (destinatario, ricevitore) =
         nuovo_canale_sessione_tracciato(sessione.clone(), CAPACITA_MAILBOX_SESSIONE);
@@ -84,11 +87,13 @@ pub(super) async fn gestisci_connessione(
         metriche: metriche.clone(),
         inizio: Instant::now(),
     };
-    if invia_iniziali(&mut socket, &relay, &iniziali).await {
+    if invia_iniziali(&mut socket, &relay, &iniziali, vapid_public_key.as_deref()).await {
         esegui_actor_sessione(
             socket,
             relay.clone(),
             sessione.clone(),
+            tacitus_id,
+            vapid_abilitato,
             ricevitore,
             metriche,
         )
@@ -106,6 +111,7 @@ async fn invia_iniziali(
     socket: &mut WebSocket,
     relay: &RelayHandle,
     iniziali: &[EventoSessioneAccodabile],
+    vapid_public_key: Option<&str>,
 ) -> bool {
     let mut consegnati = Vec::new();
     for item in iniziali {
@@ -115,10 +121,19 @@ async fn invia_iniziali(
                 .conferma_consegne_coda(std::mem::take(&mut consegnati))
                 .await;
         }
-        if invia_frame(socket, &FrameServer::from(item.evento.clone()))
-            .await
-            .is_err()
-        {
+        let frame = match item.evento.clone() {
+            EventoSessione::AutenticazioneCompletata {
+                nickname,
+                tacitus_id,
+            } => FrameServer::AutenticazioneCompletata {
+                v: 3,
+                nickname,
+                tacitus_id: tacitus_id.to_string(),
+                vapid_public_key: vapid_public_key.map(str::to_owned),
+            },
+            altro => FrameServer::from(altro),
+        };
+        if invia_frame(socket, &frame).await.is_err() {
             if !consegnati.is_empty() {
                 relay.conferma_consegne_coda(consegnati).await;
             }
@@ -143,6 +158,8 @@ async fn esegui_actor_sessione(
     mut socket: WebSocket,
     relay: RelayHandle,
     sessione: SessionId,
+    tacitus_id: TacitusId,
+    vapid_abilitato: bool,
     mut ricevitore: RicevitoreSessioneTracciato,
     metriche: Metriche,
 ) {
@@ -202,24 +219,119 @@ async fn esegui_actor_sessione(
                                 continue;
                             }
                         };
-                        let scartate_riconnessioni = match &frame {
-                            FrameClient::SincronizzaRiconnessioni { scartate, .. } => *scartate,
-                            _ => 0,
-                        };
-                        let richiesta = frame.richiesta().map(|id| id.as_str().to_owned());
-                        let comando = match comando(frame, &sessione, &mut limiti, &mut riconnessione_sincronizzata) {
-                            Ok(comando) => comando,
-                            Err(errore) => {
-                                metriche.registra_errore(CodiceErrore::from(errore));
-                                let _ = invia_errore(&mut socket, richiesta.as_deref(), codice_errore(ErroreCoordinatore::Relay(errore))).await;
+                        match frame {
+                            FrameClient::IscriviPush {
+                                richiesta,
+                                endpoint,
+                                p256dh,
+                                auth,
+                            } => {
+                                if let Err(errore) = limiti.push(Instant::now()) {
+                                    metriche.registra_errore(CodiceErrore::from(errore));
+                                    let _ = invia_errore(
+                                        &mut socket,
+                                        Some(richiesta.as_str()),
+                                        codice_errore(ErroreCoordinatore::Relay(errore)),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                                match relay
+                                    .iscrivi_push(
+                                        tacitus_id.clone(),
+                                        endpoint,
+                                        p256dh,
+                                        auth,
+                                        vapid_abilitato,
+                                    )
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        if invia_frame(
+                                            &mut socket,
+                                            &FrameServer::PushIscritto {
+                                                v: 3,
+                                                request_id: richiesta.as_str().to_owned(),
+                                            },
+                                        )
+                                        .await
+                                        .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Err(errore) => {
+                                        let _ = invia_errore(
+                                            &mut socket,
+                                            Some(richiesta.as_str()),
+                                            codice_errore(errore),
+                                        )
+                                        .await;
+                                    }
+                                }
                                 continue;
                             }
-                        };
-                        if scartate_riconnessioni > 0 {
-                            metriche.registra_riconnessioni(0, 0, scartate_riconnessioni as u64);
-                        }
-                        if let Err(errore) = relay.esegui(comando).await {
-                            let _ = invia_errore(&mut socket, richiesta.as_deref(), codice_errore(errore)).await;
+                            FrameClient::DisiscriviPush {
+                                richiesta,
+                                endpoint,
+                            } => {
+                                if let Err(errore) = limiti.push(Instant::now()) {
+                                    metriche.registra_errore(CodiceErrore::from(errore));
+                                    let _ = invia_errore(
+                                        &mut socket,
+                                        Some(richiesta.as_str()),
+                                        codice_errore(ErroreCoordinatore::Relay(errore)),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                                match relay.disiscrivi_push(tacitus_id.clone(), endpoint).await {
+                                    Ok(()) => {
+                                        if invia_frame(
+                                            &mut socket,
+                                            &FrameServer::PushDisiscritto {
+                                                v: 3,
+                                                request_id: richiesta.as_str().to_owned(),
+                                            },
+                                        )
+                                        .await
+                                        .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Err(errore) => {
+                                        let _ = invia_errore(
+                                            &mut socket,
+                                            Some(richiesta.as_str()),
+                                            codice_errore(errore),
+                                        )
+                                        .await;
+                                    }
+                                }
+                                continue;
+                            }
+                            other => {
+                                let scartate_riconnessioni = match &other {
+                                    FrameClient::SincronizzaRiconnessioni { scartate, .. } => *scartate,
+                                    _ => 0,
+                                };
+                                let richiesta = other.richiesta().map(|id| id.as_str().to_owned());
+                                let comando = match comando(other, &sessione, &mut limiti, &mut riconnessione_sincronizzata) {
+                                    Ok(comando) => comando,
+                                    Err(errore) => {
+                                        metriche.registra_errore(CodiceErrore::from(errore));
+                                        let _ = invia_errore(&mut socket, richiesta.as_deref(), codice_errore(ErroreCoordinatore::Relay(errore))).await;
+                                        continue;
+                                    }
+                                };
+                                if scartate_riconnessioni > 0 {
+                                    metriche.registra_riconnessioni(0, 0, scartate_riconnessioni as u64);
+                                }
+                                if let Err(errore) = relay.esegui(comando).await {
+                                    let _ = invia_errore(&mut socket, richiesta.as_deref(), codice_errore(errore)).await;
+                                }
+                            }
                         }
                     }
                     Message::Ping(bytes) => {
@@ -472,9 +584,10 @@ fn comando(
                 corpo,
             })
         }
-        FrameClient::RispostaAutenticazione { .. } | FrameClient::SincronizzaBlocchi { .. } => {
-            Err(ErroreRelay::RichiestaNonValida)
-        }
+        FrameClient::RispostaAutenticazione { .. }
+        | FrameClient::SincronizzaBlocchi { .. }
+        | FrameClient::IscriviPush { .. }
+        | FrameClient::DisiscriviPush { .. } => Err(ErroreRelay::RichiestaNonValida),
     }
 }
 

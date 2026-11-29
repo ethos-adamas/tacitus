@@ -188,6 +188,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
             origini_pubbliche: vec!["http://localhost".to_owned()],
             proxy_fidati: vec![],
             database_path: None,
+            vapid: None,
         },
         metriche.clone(),
     );
@@ -943,6 +944,7 @@ async fn traccia_rejected_limit_capacity_e_scadenza_sessione() {
             origini_pubbliche: vec!["http://localhost".to_owned()],
             proxy_fidati: vec![],
             database_path: None,
+            vapid: None,
         },
         metriche.clone(),
     );

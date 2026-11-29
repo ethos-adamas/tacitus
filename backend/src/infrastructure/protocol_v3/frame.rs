@@ -122,6 +122,16 @@ pub enum FrameClient {
         group_id: GroupId,
         corpo: CorpoCifrato,
     },
+    IscriviPush {
+        richiesta: RichiestaId,
+        endpoint: String,
+        p256dh: String,
+        auth: String,
+    },
+    DisiscriviPush {
+        richiesta: RichiestaId,
+        endpoint: String,
+    },
 }
 
 impl FrameClient {
@@ -142,7 +152,9 @@ impl FrameClient {
             | Self::EliminaGruppo { richiesta, .. }
             | Self::AbbandonaGruppo { richiesta, .. }
             | Self::InstradaPairwiseGruppo { richiesta, .. }
-            | Self::InstradaMessaggioGruppo { richiesta, .. } => Some(richiesta),
+            | Self::InstradaMessaggioGruppo { richiesta, .. }
+            | Self::IscriviPush { richiesta, .. }
+            | Self::DisiscriviPush { richiesta, .. } => Some(richiesta),
             Self::RispostaAutenticazione { .. } | Self::SincronizzaBlocchi { .. } => None,
         }
     }
@@ -179,6 +191,13 @@ impl From<TipoPayloadPairwiseGruppoWire> for TipoPayloadPairwiseGruppo {
             TipoPayloadPairwiseGruppoWire::SenderKey => Self::SenderKey,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushKeysWire {
+    p256dh: String,
+    auth: String,
 }
 
 #[derive(Deserialize)]
@@ -323,6 +342,24 @@ enum FrameClientWire {
         group_id: String,
         body: String,
     },
+    #[serde(rename = "push.subscribe")]
+    IscriviPush {
+        v: u8,
+        request_id: String,
+        endpoint: String,
+        #[serde(default)]
+        p256dh: Option<String>,
+        #[serde(default)]
+        auth: Option<String>,
+        #[serde(default)]
+        keys: Option<PushKeysWire>,
+    },
+    #[serde(rename = "push.unsubscribe")]
+    DisiscriviPush {
+        v: u8,
+        request_id: String,
+        endpoint: String,
+    },
 }
 
 impl FrameClientWire {
@@ -346,7 +383,9 @@ impl FrameClientWire {
             | Self::EliminaGruppo { v, .. }
             | Self::AbbandonaGruppo { v, .. }
             | Self::InstradaPairwiseGruppo { v, .. }
-            | Self::InstradaMessaggioGruppo { v, .. } => *v,
+            | Self::InstradaMessaggioGruppo { v, .. }
+            | Self::IscriviPush { v, .. }
+            | Self::DisiscriviPush { v, .. } => *v,
         }
     }
 }
@@ -601,6 +640,34 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             richiesta: parse_richiesta(request_id)?,
             group_id: parse_group_id(group_id)?,
             corpo: parse_corpo(body)?,
+        }),
+        FrameClientWire::IscriviPush {
+            request_id,
+            endpoint,
+            p256dh,
+            auth,
+            keys,
+            ..
+        } => {
+            let (p256dh, auth) = match (keys, p256dh, auth) {
+                (Some(k), None, None) => (k.p256dh, k.auth),
+                (None, Some(p), Some(a)) => (p, a),
+                _ => return Err(ErroreFrame::NonValido),
+            };
+            Ok(FrameClient::IscriviPush {
+                richiesta: parse_richiesta(request_id)?,
+                endpoint,
+                p256dh,
+                auth,
+            })
+        }
+        FrameClientWire::DisiscriviPush {
+            request_id,
+            endpoint,
+            ..
+        } => Ok(FrameClient::DisiscriviPush {
+            richiesta: parse_richiesta(request_id)?,
+            endpoint,
         }),
     }
 }

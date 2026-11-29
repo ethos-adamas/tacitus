@@ -33,6 +33,8 @@ pub enum FrameServer {
         v: u8,
         nickname: String,
         tacitus_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        vapid_public_key: Option<String>,
     },
     #[serde(rename = "queue.drained")]
     CodaOfflineDrenata { v: u8 },
@@ -235,6 +237,10 @@ pub enum FrameServer {
         request_id: String,
         group_id: String,
     },
+    #[serde(rename = "push.subscribed")]
+    PushIscritto { v: u8, request_id: String },
+    #[serde(rename = "push.unsubscribed")]
+    PushDisiscritto { v: u8, request_id: String },
     #[serde(rename = "error")]
     Errore {
         v: u8,
@@ -261,6 +267,7 @@ impl From<EventoSessione> for FrameServer {
                 v: VERSIONE_PROTOCOLLO,
                 nickname,
                 tacitus_id: tacitus_id.to_string(),
+                vapid_public_key: None,
             },
             EventoSessione::CodaOfflineDrenata => Self::CodaOfflineDrenata {
                 v: VERSIONE_PROTOCOLLO,

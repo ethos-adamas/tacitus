@@ -160,6 +160,90 @@ impl RelayHandle {
         }
     }
 
+    /// Validates and persists a Web Push subscription off the actor thread without blocking `RelayActor`.
+    pub async fn iscrivi_push(
+        &self,
+        tacitus_id: TacitusId,
+        endpoint: String,
+        p256dh: String,
+        auth: String,
+        vapid_abilitato: bool,
+    ) -> Result<(), ErroreCoordinatore> {
+        if self.mailbox.is_closed() {
+            self.metriche
+                .registra_errore(CodiceErrore::ServerUnavailable);
+            return Err(ErroreCoordinatore::ActorTerminato);
+        }
+        if crate::infrastructure::push::valida_sottoscrizione_push(&endpoint, &p256dh, &auth)
+            .is_err()
+        {
+            self.metriche.registra_errore(CodiceErrore::InvalidRequest);
+            return Err(ErroreCoordinatore::Relay(ErroreRelay::RichiestaNonValida));
+        }
+        if !vapid_abilitato {
+            self.metriche
+                .registra_errore(CodiceErrore::ServerUnavailable);
+            return Err(ErroreCoordinatore::Relay(
+                ErroreRelay::ServizioNonDisponibile,
+            ));
+        }
+        let store = self.store.clone();
+        let risultato = tokio::task::spawn_blocking(move || {
+            store.upsert_push_subscription(&tacitus_id, &endpoint, &p256dh, &auth)
+        })
+        .await;
+        match risultato {
+            Ok(Ok(total)) => {
+                self.metriche.aggiorna_web_push_subscriptions(total);
+                Ok(())
+            }
+            Ok(Err(_)) | Err(_) => {
+                tracing::warn!(evento = "errore_salvataggio_push_subscription");
+                self.metriche
+                    .registra_errore(CodiceErrore::ServerUnavailable);
+                Err(ErroreCoordinatore::Relay(
+                    ErroreRelay::ServizioNonDisponibile,
+                ))
+            }
+        }
+    }
+
+    /// Removes a Web Push subscription scoped to `(tacitus_id, endpoint)` off the actor thread.
+    pub async fn disiscrivi_push(
+        &self,
+        tacitus_id: TacitusId,
+        endpoint: String,
+    ) -> Result<(), ErroreCoordinatore> {
+        if self.mailbox.is_closed() {
+            self.metriche
+                .registra_errore(CodiceErrore::ServerUnavailable);
+            return Err(ErroreCoordinatore::ActorTerminato);
+        }
+        if crate::infrastructure::push::valida_endpoint_push(&endpoint).is_err() {
+            self.metriche.registra_errore(CodiceErrore::InvalidRequest);
+            return Err(ErroreCoordinatore::Relay(ErroreRelay::RichiestaNonValida));
+        }
+        let store = self.store.clone();
+        let risultato = tokio::task::spawn_blocking(move || {
+            store.delete_push_subscription(&tacitus_id, &endpoint)
+        })
+        .await;
+        match risultato {
+            Ok(Ok((_, total))) => {
+                self.metriche.aggiorna_web_push_subscriptions(total);
+                Ok(())
+            }
+            Ok(Err(_)) | Err(_) => {
+                tracing::warn!(evento = "errore_rimozione_push_subscription");
+                self.metriche
+                    .registra_errore(CodiceErrore::ServerUnavailable);
+                Err(ErroreCoordinatore::Relay(
+                    ErroreRelay::ServizioNonDisponibile,
+                ))
+            }
+        }
+    }
+
     fn invia(
         &self,
         comando: ComandoRelay,

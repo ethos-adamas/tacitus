@@ -104,6 +104,11 @@ async fn websocket(
     stato
         .metriche
         .registra_connessione_ws(EsitoConnessioneWs::Accepted);
+    let vapid_public_key = stato
+        .configurazione
+        .vapid
+        .as_ref()
+        .map(|vapid| vapid.public_key_b64().to_owned());
     socket
         .max_frame_size(super::connessione::MASSIMA_DIMENSIONE_FRAME)
         .max_message_size(super::connessione::MASSIMA_DIMENSIONE_FRAME)
@@ -114,6 +119,7 @@ async fn websocket(
                 AutenticatoreProtocolloV3,
                 permesso,
                 stato.metriche,
+                vapid_public_key,
             )
         })
 }

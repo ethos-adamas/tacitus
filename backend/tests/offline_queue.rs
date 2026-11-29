@@ -124,6 +124,7 @@ impl TestServer {
                 origini_pubbliche: vec!["http://localhost".to_owned()],
                 proxy_fidati: vec![],
                 database_path: db_path,
+                vapid: None,
             },
             metriche.clone(),
         );

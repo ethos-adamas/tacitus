@@ -6,11 +6,16 @@ use tacitus_backend::{
         actors::avvia_relay_actor_con_persistenza,
         configurazione::Configurazione,
         osservabilita::{self, Metriche},
+        push::{PUSH_CHANNEL_CAPACITY, avvia_web_push_worker},
         storage::SqliteStore,
         websocket::crea_router_con_metriche,
     },
 };
-use tokio::{net::TcpListener, sync::watch, time::timeout};
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, watch},
+    time::timeout,
+};
 use tracing::{error, info};
 
 const CAPACITA_MAILBOX_RELAY: usize = 1_024;
@@ -34,8 +39,17 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
     let indirizzo_metriche = configurazione.indirizzo_metriche;
     let store = SqliteStore::open(configurazione.database_path.as_deref())?;
     let metriche = Metriche::new();
+    let (push_tx, push_worker) = if let Some(vapid) = configurazione.vapid.clone() {
+        let (push_tx, push_rx) = mpsc::channel(PUSH_CHANNEL_CAPACITY);
+        let worker = avvia_web_push_worker(push_rx, store.clone(), metriche.clone(), vapid);
+        info!(evento = "web_push_abilitato");
+        (Some(push_tx), Some(worker))
+    } else {
+        info!(evento = "web_push_disabilitato");
+        (None, None)
+    };
     let (relay, mut actor) =
-        avvia_relay_actor_con_persistenza(CAPACITA_MAILBOX_RELAY, metriche.clone(), store, None);
+        avvia_relay_actor_con_persistenza(CAPACITA_MAILBOX_RELAY, metriche.clone(), store, push_tx);
     let router = crea_router_con_metriche(relay.clone(), configurazione, metriche.clone());
     let listener = TcpListener::bind(indirizzo).await?;
     let (arresto, mut arresto_ricevuto) = watch::channel(false);
@@ -77,6 +91,9 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
             timeout(TIMEOUT_ARRESTO, &mut server).await???;
             timeout(TIMEOUT_ARRESTO, &mut metrics_server).await???;
             actor.await?;
+            if let Some(worker) = push_worker {
+                let _ = timeout(TIMEOUT_ARRESTO, worker).await;
+            }
             Ok(())
         }
         risultato = &mut actor => {
@@ -84,6 +101,9 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
             let _ = timeout(TIMEOUT_ARRESTO, &mut server).await;
             let _ = timeout(TIMEOUT_ARRESTO, &mut metrics_server).await;
             risultato?;
+            if let Some(worker) = push_worker {
+                let _ = timeout(TIMEOUT_ARRESTO, worker).await;
+            }
             Err("RelayActor terminato inaspettatamente".into())
         }
         risultato = &mut server => {
@@ -92,6 +112,9 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
             relay.arresta().await.map_err(|errore| format!("arresto relay fallito: {errore:?}"))?;
             timeout(TIMEOUT_ARRESTO, &mut metrics_server).await???;
             actor.await?;
+            if let Some(worker) = push_worker {
+                let _ = timeout(TIMEOUT_ARRESTO, worker).await;
+            }
             Ok(())
         }
         risultato = &mut metrics_server => {
@@ -100,6 +123,9 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
             relay.arresta().await.map_err(|errore| format!("arresto relay fallito: {errore:?}"))?;
             timeout(TIMEOUT_ARRESTO, &mut server).await???;
             actor.await?;
+            if let Some(worker) = push_worker {
+                let _ = timeout(TIMEOUT_ARRESTO, worker).await;
+            }
             Err("Server metriche terminato inaspettatamente".into())
         }
     }
