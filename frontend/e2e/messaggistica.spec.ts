@@ -1214,6 +1214,47 @@ test('dopo la chiusura di entrambi i client Riattiva recupera la stessa Conversa
   await alice.page.getByRole('button', { name: /bob_resume/ }).click();
   await alice.page.getByLabel('Messaggio').fill('prima della chiusura');
   await alice.page.getByRole('button', { name: 'Invia', exact: true }).click();
+  await bob.page.getByRole('button', { name: /alice_resume/ }).click();
+  await expect(
+    bob.page.getByText('prima della chiusura', { exact: true }),
+  ).toBeVisible();
+  // Simulate pre-2.0.0 Contatti without reconnect receipts so manual Riattiva remains covered.
+  const waitAndStripReceipts = async (page: Page, peerId: string) => {
+    await expect
+      .poll(() =>
+        page.evaluate(async targetId => {
+          const path = '/src/infrastructure/persistence/localPersistence.ts';
+          const { loadIdentity, loadState } = await import(path);
+          const identity = await loadIdentity();
+          if (!identity) return false;
+          const state = await loadState(identity);
+          return (
+            state?.relazioni.contatti[
+              targetId as keyof typeof state.relazioni.contatti
+            ]?.ricevutaRiconnessione !== undefined
+          );
+        }, peerId),
+      )
+      .toBe(true);
+    await page.evaluate(async targetId => {
+      const path = '/src/infrastructure/persistence/localPersistence.ts';
+      const { loadIdentity, loadState, enqueueStateSave } = await import(path);
+      const identity = await loadIdentity();
+      if (!identity) return;
+      const state = await loadState(identity);
+      if (!state) return;
+      const contatto =
+        state.relazioni.contatti[
+          targetId as keyof typeof state.relazioni.contatti
+        ];
+      if (contatto) delete contatto.ricevutaRiconnessione;
+      await enqueueStateSave(identity, state);
+    }, peerId);
+  };
+  await Promise.all([
+    waitAndStripReceipts(alice.page, bob.tacitusId),
+    waitAndStripReceipts(bob.page, alice.tacitusId),
+  ]);
   // When
   await Promise.all([
     alice.page.goto('about:blank'),

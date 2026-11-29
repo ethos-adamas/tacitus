@@ -1,6 +1,6 @@
 # Messaggistica privata
 
-Tacitus consente a due persone contemporaneamente online di stabilire un contatto consensuale e scambiarsi testo cifrato senza affidare i contenuti al server.
+Tacitus consente a persone contemporaneamente online di stabilire un contatto consensuale per Conversazioni 1-a-1 (testo e Album) o partecipare a Gruppi testuali stile IRC con Sender Key senza affidare i contenuti al server.
 
 ## Language
 
@@ -59,3 +59,31 @@ _Avoid_: Album inviato, coda di invio
 **Evento locale**:
 Una voce della Conversazione generata dal client, non inviata, che registra un cambiamento rilevante della Relazione.
 _Avoid_: Messaggio di sistema
+
+**Ricevuta di riconnessione**:
+La firma ECDSA P-256 emessa da un Contatto in una Sessione sicura che autorizza il dispositivo beneficiario a inviare al relay un intento automatico di riconnessione all'accesso senza richiedere `Riattiva`. Viene conservata nello snapshot locale cifrato associato al Contatto ed eliminata alla rimozione o al Blocco.
+_Avoid_: Token di sessione, credenziale permanente, cookie
+
+**Gruppo**:
+Una chat testuale multi-partecipante online-only ed end-to-end cifrata tra Membri del Gruppo tramite Sender Key, identificata da un Group ID e governata dal Creatore tramite certificati firmati; la cronologia locale resta cifrata sul dispositivo e passa in sola lettura se il Membro del Gruppo viene rimosso o il Gruppo viene eliminato.
+_Avoid_: Stanza pubblica, canale persistente, chat salvata sul server
+
+**Group ID**:
+L'identificatore casuale a 128 bit di un Gruppo formattato come 26 caratteri Crockford Base32 (`5-5-5-5-6`), distinto dal Tacitus ID di un'Identità locale.
+_Avoid_: Tacitus ID, nome stanza, URL stanza
+
+**Creatore**:
+L'Identità locale che crea un Gruppo ed emette con la propria chiave privata i certificati di appartenenza, le revoche e il certificato di scioglimento; è l'unico ruolo che può invitare Contatti dalla rubrica, annullare Inviti al Gruppo in attesa, rimuovere Membri del Gruppo ed eliminare il Gruppo.
+_Avoid_: Admin, moderatore, proprietario dell'account
+
+**Invito al Gruppo**:
+La proposta esplicita emessa dal Creatore verso un Contatto in rubrica, corredata dal certificato firmato per quello specifico Gruppo ed epoca; resta in attesa finché il Contatto invitato non accetta o rifiuta oppure finché il Creatore non annulla o esce dalla finestra di tolleranza.
+_Avoid_: Intento di contatto, richiesta di amicizia, link pubblico
+
+**Membro del Gruppo**:
+Un'Identità locale autorizzata da un certificato firmato dal Creatore a partecipare a un Gruppo online; i Membri del Gruppo non Creatore scambiano Messaggi cifrati mentre sono online, osservano i partecipanti e possono uscire volontariamente dal Gruppo, senza poter invitare o rimuovere altri partecipanti.
+_Avoid_: Follower, iscritto, partecipante anonimo
+
+**Sender Key**:
+La chiave simmetrica a catena HMAC-SHA-256 con coppia di firma effimera ECDSA P-256 che ciascun Membro del Gruppo online genera in memoria, distribuisce tramite Sessioni sicure pairwise dedicate agli altri Membri del Gruppo attualmente online e ruota a ogni cambio di presenza o rimozione per proteggere i Messaggi cifrati del Gruppo.
+_Avoid_: Chiave condivisa sul server, chiave di gruppo statica
