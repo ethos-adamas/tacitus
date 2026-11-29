@@ -1,6 +1,12 @@
 //! Protocollo crittografico Tacitus V2 condiviso da Web, mobile e test nativi.
 
+mod groups;
 mod images;
+pub use groups::{
+    GroupReceiverKey, GroupSenderKey, format_group_id, generate_group_id, group_dissolve_payload,
+    group_member_payload, group_revoke_payload, normalize_group_name, parse_group_id,
+    verify_group_dissolve, verify_group_member, verify_group_revoke,
+};
 pub use images::encode_webp;
 
 use aes_gcm_siv::{
@@ -27,6 +33,7 @@ const MAX_CONTENT_BYTES: usize = 32_000;
 const PADDING_BUCKETS: [usize; 8] = [256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768];
 const ID_DOMAIN: &[u8] = b"tacitus/id/v2\0";
 const AUTH_DOMAIN: &[u8] = b"tacitus/auth/v2\0";
+const RECONNECT_DOMAIN: &[u8] = b"tacitus/reconnect/v1\0";
 const HANDSHAKE_DOMAIN: &[u8] = b"tacitus/handshake/v2\0";
 const MESSAGE_DOMAIN: &[u8] = b"tacitus/message/v2\0";
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -223,6 +230,33 @@ pub fn verify_authentication(
         &authentication_payload(identity, nonce)?,
         signature,
     )
+}
+
+/// Builds the canonical payload signed by a contact to authorize automatic reconnection.
+pub fn reconnect_receipt_payload(
+    beneficiary_id: &[u8],
+    signer_id: &[u8],
+) -> Result<Vec<u8>, ProtocolError> {
+    let beneficiary_id = fixed::<16>(beneficiary_id, "invalid beneficiary identity")?;
+    let signer_id = fixed::<16>(signer_id, "invalid signer identity")?;
+    if beneficiary_id == signer_id {
+        return Err(error("cannot issue reconnect receipt to itself"));
+    }
+    let mut payload = Vec::with_capacity(RECONNECT_DOMAIN.len() + 32);
+    payload.extend_from_slice(RECONNECT_DOMAIN);
+    payload.extend_from_slice(&beneficiary_id);
+    payload.extend_from_slice(&signer_id);
+    Ok(payload)
+}
+
+/// Verifies a signed reconnect receipt against the signer's identity document.
+pub fn verify_reconnect_receipt(
+    beneficiary_id: &[u8],
+    signer: &IdentityDocument,
+    signature: &[u8],
+) -> Result<(), ProtocolError> {
+    let payload = reconnect_receipt_payload(beneficiary_id, signer.id())?;
+    verify_signature(signer, &payload, signature)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -630,6 +664,14 @@ impl PeerSession {
         }
     }
 
+    /// Returns the authenticated peer's raw SEC1 public key once the session is ready.
+    pub fn peer_public_key(&self) -> Option<Vec<u8>> {
+        match &self.state {
+            SessionState::Ready(state) => Some(state.peer.public_key().to_vec()),
+            _ => None,
+        }
+    }
+
     pub fn encrypt(&mut self, text: &str, created_at: u64) -> Result<String, ProtocolError> {
         if text.chars().count() > MAX_TEXT_CHARACTERS
             || text.len() > MAX_TEXT_BYTES
@@ -822,6 +864,11 @@ impl PeerSession {
         self.peer_nickname().map(str::to_owned)
     }
 
+    #[wasm_bindgen(getter, js_name = peerPublicKey)]
+    pub fn wasm_peer_public_key(&self) -> Option<Vec<u8>> {
+        self.peer_public_key()
+    }
+
     #[wasm_bindgen(js_name = encrypt)]
     pub fn wasm_encrypt(&mut self, text: &str, created_at: u64) -> Result<String, JsValue> {
         self.encrypt(text, created_at).map_err(js_error)
@@ -852,6 +899,26 @@ pub fn wasm_authentication_payload(
     let identity = IdentityDocument::new(nickname, public_key).map_err(js_error)?;
     let nonce = decode_fixed::<32>(nonce, "invalid authentication challenge").map_err(js_error)?;
     authentication_payload(&identity, &nonce).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = reconnectReceiptPayload)]
+pub fn wasm_reconnect_receipt_payload(
+    beneficiary_id: &str,
+    signer_id: &str,
+) -> Result<Vec<u8>, JsValue> {
+    let beneficiary = parse_tacitus_id(beneficiary_id).map_err(js_error)?;
+    let signer = parse_tacitus_id(signer_id).map_err(js_error)?;
+    reconnect_receipt_payload(&beneficiary, &signer).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = verifyReconnectReceipt)]
+pub fn wasm_verify_reconnect_receipt(
+    beneficiary_id: &str,
+    signer: &IdentityDocument,
+    signature: &[u8],
+) -> Result<(), JsValue> {
+    let beneficiary = parse_tacitus_id(beneficiary_id).map_err(js_error)?;
+    verify_reconnect_receipt(&beneficiary, signer, signature).map_err(js_error)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
