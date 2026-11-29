@@ -18,4 +18,6 @@ pub enum ErroreRelay {
     GruppoSciolto,
     GruppoNonDisponibile,
     TroppiGruppi,
+    CodaOfflinePiena,
+    PayloadTroppoGrande,
 }

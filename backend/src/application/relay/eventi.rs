@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use crate::domain::{
-    gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
+    gruppi::{
+        GroupId, MembroGruppoOnline, MembroStatoGruppo, NomeGruppo, RevocaGruppo,
+        TipoPayloadPairwiseGruppo,
+    },
     identita::TacitusId,
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
     sessioni::{Presenza, SessionId},
@@ -13,6 +16,7 @@ pub enum EventoSessione {
         nickname: String,
         tacitus_id: TacitusId,
     },
+    CodaOfflineDrenata,
     IntentoConfermato {
         richiesta: Option<RichiestaId>,
         tacitus_id: TacitusId,
@@ -48,6 +52,7 @@ pub enum EventoSessione {
     PayloadInviato {
         richiesta: RichiestaId,
         tipo: TipoPayload,
+        accodato: bool,
     },
     PayloadRicevuto {
         mittente: TacitusId,
@@ -59,7 +64,7 @@ pub enum EventoSessione {
         group_id: GroupId,
         nome: NomeGruppo,
         creatore_id: TacitusId,
-        membri: Vec<MembroGruppoOnline>,
+        membri: Vec<MembroStatoGruppo>,
         revoche: Vec<RevocaGruppo>,
     },
     MembroGruppoOnline {
@@ -127,6 +132,7 @@ pub enum EventoSessione {
     MessaggioGruppoInviato {
         richiesta: RichiestaId,
         group_id: GroupId,
+        accodati: u32,
     },
     MessaggioGruppoRicevuto {
         group_id: GroupId,
@@ -155,6 +161,18 @@ pub enum EventoRelay {
     Consegna {
         sessione: SessionId,
         evento: EventoSessione,
+    },
+    ConsegnaAccodata {
+        sessione: SessionId,
+        queue_id: i64,
+        evento: EventoSessione,
+    },
+    ElementoAccodatoOffline {
+        destinatario: TacitusId,
+    },
+    CodaOfflineRifiutataPiena,
+    ScadutiOffline {
+        conteggio: usize,
     },
     Instradamento {
         mittente: SessionId,

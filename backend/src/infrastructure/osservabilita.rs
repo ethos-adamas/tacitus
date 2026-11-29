@@ -94,6 +94,40 @@ impl TipoFrameInstradato {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EsitoCodaOffline {
+    Enqueued = 0,
+    Delivered = 1,
+    Expired = 2,
+    RejectedFull = 3,
+}
+
+impl EsitoCodaOffline {
+    const TUTTI: [(Self, &'static str); 4] = [
+        (Self::Enqueued, "enqueued"),
+        (Self::Delivered, "delivered"),
+        (Self::Expired, "expired"),
+        (Self::RejectedFull, "rejected_full"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EsitoWebPush {
+    Sent = 0,
+    Gone = 1,
+    Failed = 2,
+    Coalesced = 3,
+}
+
+impl EsitoWebPush {
+    const TUTTI: [(Self, &'static str); 4] = [
+        (Self::Sent, "sent"),
+        (Self::Gone, "gone"),
+        (Self::Failed, "failed"),
+        (Self::Coalesced, "coalesced"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodiceErrore {
     ServerBusy = 0,
     ServerUnavailable = 1,
@@ -107,10 +141,11 @@ pub enum CodiceErrore {
     GroupUnavailable = 9,
     TooManyGroups = 10,
     PayloadTooLarge = 11,
+    OfflineQueueFull = 12,
 }
 
 impl CodiceErrore {
-    const TUTTI: [(Self, &'static str); 12] = [
+    const TUTTI: [(Self, &'static str); 13] = [
         (Self::ServerBusy, "server_busy"),
         (Self::ServerUnavailable, "server_unavailable"),
         (Self::AuthenticationFailed, "authentication_failed"),
@@ -123,6 +158,7 @@ impl CodiceErrore {
         (Self::GroupUnavailable, "group_unavailable"),
         (Self::TooManyGroups, "too_many_groups"),
         (Self::PayloadTooLarge, "payload_too_large"),
+        (Self::OfflineQueueFull, "offline_queue_full"),
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -143,6 +179,8 @@ impl From<ErroreRelay> for CodiceErrore {
             ErroreRelay::GruppoSciolto => Self::GroupDissolved,
             ErroreRelay::GruppoNonDisponibile => Self::GroupUnavailable,
             ErroreRelay::TroppiGruppi => Self::TooManyGroups,
+            ErroreRelay::CodaOfflinePiena => Self::OfflineQueueFull,
+            ErroreRelay::PayloadTroppoGrande => Self::PayloadTooLarge,
         }
     }
 }
@@ -245,8 +283,12 @@ struct RegistroMetriche {
     group_messages_total: AtomicU64,
     frames_routed_total: [AtomicU64; 5],
     payload_bytes: Istogramma,
-    relay_errors_total: [AtomicU64; 12],
+    relay_errors_total: [AtomicU64; 13],
     mailbox_dropped_total: AtomicU64,
+    offline_queue_depth: AtomicU64,
+    offline_queue_total: [AtomicU64; 4],
+    web_push_subscriptions: AtomicU64,
+    web_push_total: [AtomicU64; 4],
 }
 
 impl Default for RegistroMetriche {
@@ -273,6 +315,10 @@ impl Default for RegistroMetriche {
             payload_bytes: Istogramma::new(SOGLIE_PAYLOAD_BYTE, ETICHETTE_PAYLOAD_BYTE),
             relay_errors_total: std::array::from_fn(|_| AtomicU64::new(0)),
             mailbox_dropped_total: AtomicU64::new(0),
+            offline_queue_depth: AtomicU64::new(0),
+            offline_queue_total: std::array::from_fn(|_| AtomicU64::new(0)),
+            web_push_subscriptions: AtomicU64::new(0),
+            web_push_total: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 }
@@ -354,6 +400,28 @@ impl Metriche {
 
     pub fn incrementa_mailbox_droppate(&self) {
         self.0.mailbox_dropped_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn aggiorna_offline_queue_depth(&self, depth: usize) {
+        self.0
+            .offline_queue_depth
+            .store(depth as u64, Ordering::Relaxed);
+    }
+
+    pub fn registra_coda_offline(&self, esito: EsitoCodaOffline, delta: u64) {
+        if delta > 0 {
+            self.0.offline_queue_total[esito as usize].fetch_add(delta, Ordering::Relaxed);
+        }
+    }
+
+    pub fn aggiorna_web_push_subscriptions(&self, count: usize) {
+        self.0
+            .web_push_subscriptions
+            .store(count as u64, Ordering::Relaxed);
+    }
+
+    pub fn registra_web_push(&self, esito: EsitoWebPush) {
+        self.0.web_push_total[esito as usize].fetch_add(1, Ordering::Relaxed);
     }
 
     /// Renders all metrics in Prometheus text exposition format 0.0.4.
@@ -517,6 +585,44 @@ impl Metriche {
             "counter",
             "Messages dropped due to full relay or session mailboxes.",
             self.0.mailbox_dropped_total.load(Ordering::Relaxed),
+        );
+        scrivi_scalare(
+            &mut out,
+            "tacitus_offline_queue_depth",
+            "gauge",
+            "Number of encrypted items currently waiting in the offline queue.",
+            self.0.offline_queue_depth.load(Ordering::Relaxed),
+        );
+        scrivi_contatore_etichettato(
+            &mut out,
+            "tacitus_offline_queue_total",
+            "Offline queue operations partitioned by result.",
+            "result",
+            EsitoCodaOffline::TUTTI.iter().map(|(variant, label)| {
+                (
+                    *label,
+                    self.0.offline_queue_total[*variant as usize].load(Ordering::Relaxed),
+                )
+            }),
+        );
+        scrivi_scalare(
+            &mut out,
+            "tacitus_web_push_subscriptions",
+            "gauge",
+            "Number of active Web Push subscriptions stored.",
+            self.0.web_push_subscriptions.load(Ordering::Relaxed),
+        );
+        scrivi_contatore_etichettato(
+            &mut out,
+            "tacitus_web_push_total",
+            "Web Push delivery attempts partitioned by result.",
+            "result",
+            EsitoWebPush::TUTTI.iter().map(|(variant, label)| {
+                (
+                    *label,
+                    self.0.web_push_total[*variant as usize].load(Ordering::Relaxed),
+                )
+            }),
         );
 
         let version = escape_label_value(env!("CARGO_PKG_VERSION"));

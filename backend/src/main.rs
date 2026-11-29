@@ -3,9 +3,10 @@ use std::{process::ExitCode, time::Duration};
 use tacitus_backend::{
     application::ports::coordinatore_relay::CoordinatoreRelay,
     infrastructure::{
-        actors::avvia_relay_actor_con_metriche,
+        actors::avvia_relay_actor_con_persistenza,
         configurazione::Configurazione,
         osservabilita::{self, Metriche},
+        storage::SqliteStore,
         websocket::crea_router_con_metriche,
     },
 };
@@ -31,9 +32,10 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
     let configurazione = Configurazione::da_ambiente()?;
     let indirizzo = configurazione.indirizzo;
     let indirizzo_metriche = configurazione.indirizzo_metriche;
+    let store = SqliteStore::open(configurazione.database_path.as_deref())?;
     let metriche = Metriche::new();
     let (relay, mut actor) =
-        avvia_relay_actor_con_metriche(CAPACITA_MAILBOX_RELAY, metriche.clone());
+        avvia_relay_actor_con_persistenza(CAPACITA_MAILBOX_RELAY, metriche.clone(), store, None);
     let router = crea_router_con_metriche(relay.clone(), configurazione, metriche.clone());
     let listener = TcpListener::bind(indirizzo).await?;
     let (arresto, mut arresto_ricevuto) = watch::channel(false);

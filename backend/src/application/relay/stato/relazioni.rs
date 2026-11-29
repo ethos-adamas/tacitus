@@ -9,7 +9,7 @@ use crate::{
             Blocco, IntentoDiContatto, MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE,
             Relazione, RicevutaRiconnessione,
         },
-        sessioni::{Presenza, SessionId},
+        sessioni::{Presenza, SessionId, has_offline_delivery},
     },
 };
 
@@ -212,8 +212,12 @@ impl Relay {
         destinatario: TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
-        self.relazioni
-            .remove(&Relazione::new(mittente.clone(), destinatario.clone()));
+        let relazione = Relazione::new(mittente.clone(), destinatario.clone());
+        self.relazioni.remove(&relazione);
+        self.relazioni_offline_capable.remove(&relazione);
+        if let Some(archivio) = self.archivio.as_ref() {
+            let _ = archivio.rimuovi_relazione(&mittente, &destinatario);
+        }
         self.rimuovi_intenti_reciproci(&mittente, &destinatario);
         let mut eventi = vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
@@ -250,9 +254,15 @@ impl Relay {
         {
             return Err(ErroreRelay::CapacitaEsaurita);
         }
+        if let Some(archivio) = self.archivio.as_ref() {
+            let _ = archivio.aggiungi_blocco(&blocco);
+            let _ = archivio.rimuovi_relazione(&mittente, &destinatario);
+            let _ = archivio.rimuovi_coda_per_blocco(&mittente, &destinatario);
+        }
         self.blocchi.insert(blocco);
-        self.relazioni
-            .remove(&Relazione::new(mittente.clone(), destinatario.clone()));
+        let relazione = Relazione::new(mittente.clone(), destinatario.clone());
+        self.relazioni.remove(&relazione);
+        self.relazioni_offline_capable.remove(&relazione);
         self.rimuovi_intenti_reciproci(&mittente, &destinatario);
         let mut eventi = vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
@@ -280,8 +290,11 @@ impl Relay {
         destinatario: TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
-        self.blocchi
-            .remove(&Blocco::new(mittente, destinatario.clone()));
+        let blocco = Blocco::new(mittente, destinatario.clone());
+        self.blocchi.remove(&blocco);
+        if let Some(archivio) = self.archivio.as_ref() {
+            let _ = archivio.rimuovi_blocco(&blocco);
+        }
         Ok(vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
             evento: EventoSessione::SbloccoConfermato {
@@ -300,24 +313,53 @@ impl Relay {
         corpo: CorpoCifrato,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(&sessione)?.clone();
-        if !self
-            .relazioni
-            .contains(&Relazione::new(mittente.clone(), destinatario.clone()))
-            || self.esiste_blocco(&mittente, &destinatario)
+        let relazione = Relazione::new(mittente.clone(), destinatario.clone());
+        if !self.relazioni.contains(&relazione) || self.esiste_blocco(&mittente, &destinatario) {
+            return Err(ErroreRelay::ContattoNonDisponibile);
+        }
+        if let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario) {
+            return Ok(vec![EventoRelay::Instradamento {
+                mittente: sessione,
+                destinatario: sessione_destinatario.clone(),
+                ricevuto: EventoSessione::PayloadRicevuto {
+                    mittente,
+                    tipo,
+                    corpo,
+                },
+                conferma: EventoSessione::PayloadInviato {
+                    richiesta,
+                    tipo,
+                    accodato: false,
+                },
+            }]);
+        }
+        if tipo != TipoPayload::Messaggio
+            || !self.relazioni_offline_capable.contains(&relazione)
+            || !self.puo_accodare_tra(&mittente, &destinatario)
         {
             return Err(ErroreRelay::ContattoNonDisponibile);
         }
-        let sessione_destinatario = self.sessione_attiva(&destinatario)?.clone();
-        Ok(vec![EventoRelay::Instradamento {
-            mittente: sessione,
-            destinatario: sessione_destinatario,
-            ricevuto: EventoSessione::PayloadRicevuto {
-                mittente,
+        let mut eventi = Vec::new();
+        let ricevuto = EventoSessione::PayloadRicevuto {
+            mittente,
+            tipo,
+            corpo,
+        };
+        self.accoda_evento_offline(
+            &destinatario,
+            &ricevuto,
+            Self::ora_unix_corrente(),
+            &mut eventi,
+        )?;
+        eventi.push(EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::PayloadInviato {
+                richiesta,
                 tipo,
-                corpo,
+                accodato: true,
             },
-            conferma: EventoSessione::PayloadInviato { richiesta, tipo },
-        }])
+        });
+        Ok(eventi)
     }
 
     fn ha_intento_reciproco_attivo(&self, da: &TacitusId, verso: &TacitusId) -> bool {
@@ -331,9 +373,6 @@ impl Relay {
         mittente: &TacitusId,
         destinatario: &TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        self.relazioni
-            .insert(Relazione::new(mittente.clone(), destinatario.clone()));
-        self.rimuovi_intenti_reciproci(mittente, destinatario);
         let destinatario_runtime = self
             .identita
             .get(destinatario)
@@ -342,23 +381,47 @@ impl Relay {
             .identita
             .get(mittente)
             .ok_or(ErroreRelay::ContattoNonDisponibile)?;
+        let offline_capable = has_offline_delivery(&mittente_runtime.features)
+            && has_offline_delivery(&destinatario_runtime.features);
+        let relazione = Relazione::new(mittente.clone(), destinatario.clone());
+        self.relazioni.insert(relazione.clone());
+        if offline_capable {
+            self.relazioni_offline_capable.insert(relazione);
+        } else {
+            self.relazioni_offline_capable.remove(&relazione);
+        }
+        if let Some(archivio) = self.archivio.as_ref() {
+            let _ = archivio.salva_relazione(
+                mittente,
+                destinatario,
+                offline_capable,
+                Self::ora_unix_corrente(),
+            );
+        }
+        let mittente_sessione = mittente_runtime.sessione.id().clone();
+        let mittente_nickname = mittente_runtime.identita.nickname().to_owned();
+        let mittente_features = mittente_runtime.features.clone();
+        let destinatario_sessione = destinatario_runtime.sessione.id().clone();
+        let destinatario_nickname = destinatario_runtime.identita.nickname().to_owned();
+        let destinatario_features = destinatario_runtime.features.clone();
+        self.rimuovi_intenti_reciproci(mittente, destinatario);
         Ok(vec![
             EventoRelay::Consegna {
-                sessione: mittente_runtime.sessione.id().clone(),
+                sessione: mittente_sessione,
                 evento: EventoSessione::RelazioneStabilita {
                     tacitus_id: destinatario.clone(),
-                    nickname: destinatario_runtime.identita.nickname().to_owned(),
+                    nickname: destinatario_nickname,
                     presenza: Presenza::Online,
-                    peer_features: destinatario_runtime.features.clone(),
+                    peer_features: destinatario_features,
                 },
             },
             EventoRelay::Consegna {
-                sessione: destinatario_runtime.sessione.id().clone(),
+                sessione: destinatario_sessione,
                 evento: EventoSessione::RelazioneStabilita {
                     tacitus_id: mittente.clone(),
-                    nickname: mittente_runtime.identita.nickname().to_owned(),
+                    nickname: mittente_nickname,
                     presenza: Presenza::Online,
-                    peer_features: mittente_runtime.features.clone(),
+                    peer_features: mittente_features,
                 },
             },
         ])
@@ -369,18 +432,32 @@ impl Relay {
         sessione: &SessionId,
         destinatario: &TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let runtime = self
-            .identita
-            .get(destinatario)
-            .ok_or(ErroreRelay::ContattoNonDisponibile)?;
-        Ok(vec![EventoRelay::Consegna {
-            sessione: sessione.clone(),
-            evento: EventoSessione::RelazioneStabilita {
-                tacitus_id: destinatario.clone(),
-                nickname: runtime.identita.nickname().to_owned(),
-                presenza: runtime.sessione.presenza(),
-                peer_features: runtime.features.clone(),
-            },
-        }])
+        if let Some(runtime) = self.identita.get(destinatario) {
+            return Ok(vec![EventoRelay::Consegna {
+                sessione: sessione.clone(),
+                evento: EventoSessione::RelazioneStabilita {
+                    tacitus_id: destinatario.clone(),
+                    nickname: runtime.identita.nickname().to_owned(),
+                    presenza: runtime.sessione.presenza(),
+                    peer_features: runtime.features.clone(),
+                },
+            }]);
+        }
+        let mittente = self.identita_della_sessione(sessione)?;
+        let rel = Relazione::new(mittente.clone(), destinatario.clone());
+        if self.relazioni_offline_capable.contains(&rel)
+            && let Some((nickname, peer_features)) = self.meta_identita(destinatario)
+        {
+            return Ok(vec![EventoRelay::Consegna {
+                sessione: sessione.clone(),
+                evento: EventoSessione::RelazioneStabilita {
+                    tacitus_id: destinatario.clone(),
+                    nickname,
+                    presenza: Presenza::Offline,
+                    peer_features,
+                },
+            }]);
+        }
+        Err(ErroreRelay::ContattoNonDisponibile)
     }
 }

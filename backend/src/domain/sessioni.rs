@@ -1,5 +1,14 @@
 use std::fmt;
 
+pub const FEATURE_OFFLINE_DELIVERY: &str = "offline_delivery";
+
+/// Returns whether a session capability list advertises `"offline_delivery"`.
+pub fn has_offline_delivery(features: &[String]) -> bool {
+    features
+        .iter()
+        .any(|feature| feature == FEATURE_OFFLINE_DELIVERY)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SessionId(String);
 

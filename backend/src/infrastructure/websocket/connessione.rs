@@ -25,7 +25,7 @@ use super::{autenticazione::autentica, limiti::LimitiConnessione};
 
 pub const MASSIMA_DIMENSIONE_FRAME: usize = 64 * 1024;
 const TIMEOUT_SCRITTURA: Duration = Duration::from_secs(5);
-const CAPACITA_MAILBOX_SESSIONE: usize = 128;
+const CAPACITA_MAILBOX_SESSIONE: usize = 512;
 
 struct GuardiaDurataSessione {
     metriche: Metriche,

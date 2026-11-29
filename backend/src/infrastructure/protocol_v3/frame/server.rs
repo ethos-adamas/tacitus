@@ -13,6 +13,7 @@ pub struct MembroGruppoWire {
     pub tacitus_id: String,
     pub nickname: String,
     pub member_epoch: u64,
+    pub online: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -33,6 +34,8 @@ pub enum FrameServer {
         nickname: String,
         tacitus_id: String,
     },
+    #[serde(rename = "queue.drained")]
+    CodaOfflineDrenata { v: u8 },
     #[serde(rename = "contact.pending")]
     IntentoConfermato {
         v: u8,
@@ -90,7 +93,12 @@ pub enum FrameServer {
         body: String,
     },
     #[serde(rename = "message.sent")]
-    MessaggioInviato { v: u8, request_id: String },
+    MessaggioInviato {
+        v: u8,
+        request_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        queued: Option<bool>,
+    },
     #[serde(rename = "message.received")]
     MessaggioRicevuto {
         v: u8,
@@ -205,6 +213,8 @@ pub enum FrameServer {
         v: u8,
         request_id: String,
         group_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        queued_count: Option<u32>,
     },
     #[serde(rename = "group.message.received")]
     MessaggioGruppoRicevuto {
@@ -251,6 +261,9 @@ impl From<EventoSessione> for FrameServer {
                 v: VERSIONE_PROTOCOLLO,
                 nickname,
                 tacitus_id: tacitus_id.to_string(),
+            },
+            EventoSessione::CodaOfflineDrenata => Self::CodaOfflineDrenata {
+                v: VERSIONE_PROTOCOLLO,
             },
             EventoSessione::IntentoConfermato {
                 richiesta,
@@ -315,7 +328,11 @@ impl From<EventoSessione> for FrameServer {
                 tacitus_id: tacitus_id.to_string(),
                 online: presenza.online(),
             },
-            EventoSessione::PayloadInviato { richiesta, tipo } => match tipo {
+            EventoSessione::PayloadInviato {
+                richiesta,
+                tipo,
+                accodato,
+            } => match tipo {
                 TipoPayload::Handshake => Self::HandshakeInviato {
                     v: VERSIONE_PROTOCOLLO,
                     request_id: richiesta.as_str().to_owned(),
@@ -323,6 +340,7 @@ impl From<EventoSessione> for FrameServer {
                 TipoPayload::Messaggio => Self::MessaggioInviato {
                     v: VERSIONE_PROTOCOLLO,
                     request_id: richiesta.as_str().to_owned(),
+                    queued: accodato.then_some(true),
                 },
             },
             EventoSessione::PayloadRicevuto {
@@ -360,6 +378,7 @@ impl From<EventoSessione> for FrameServer {
                         tacitus_id: m.tacitus_id.to_string(),
                         nickname: m.nickname,
                         member_epoch: m.epoca,
+                        online: m.online,
                     })
                     .collect(),
                 revocations: revoche
@@ -496,10 +515,12 @@ impl From<EventoSessione> for FrameServer {
             EventoSessione::MessaggioGruppoInviato {
                 richiesta,
                 group_id,
+                accodati,
             } => Self::MessaggioGruppoInviato {
                 v: VERSIONE_PROTOCOLLO,
                 request_id: richiesta.as_str().to_owned(),
                 group_id: group_id.to_string(),
+                queued_count: (accodati > 0).then_some(accodati),
             },
             EventoSessione::MessaggioGruppoRicevuto {
                 group_id,

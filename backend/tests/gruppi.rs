@@ -54,6 +54,7 @@ impl TestServer {
                 indirizzo_metriche: None,
                 origini_pubbliche: vec!["http://localhost".to_owned()],
                 proxy_fidati: vec![],
+                database_path: None,
             },
         );
         let (arresto, arresto_ricevuto) = oneshot::channel::<()>();

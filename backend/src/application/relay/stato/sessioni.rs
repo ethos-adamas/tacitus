@@ -4,7 +4,7 @@ use crate::{
     application::relay::{ErroreRelay, EventoRelay, EventoSessione},
     domain::{
         identita::TacitusId,
-        sessioni::{Presenza, SessionId, StatoSessione},
+        sessioni::{Presenza, SessionId, StatoSessione, has_offline_delivery},
     },
 };
 
@@ -41,15 +41,17 @@ impl Relay {
         identita: &TacitusId,
         sessione: &SessionId,
     ) -> Vec<EventoRelay> {
-        let scadenza_corrente = self.identita.get(identita).is_some_and(|runtime| {
-            matches!(
-                &runtime.sessione,
-                StatoSessione::InAttesaDiRiconnessione(corrente) if corrente == sessione
-            )
-        });
+        let Some(runtime) = self.identita.get(identita) else {
+            return Vec::new();
+        };
+        let scadenza_corrente = matches!(
+            &runtime.sessione,
+            StatoSessione::InAttesaDiRiconnessione(corrente) if corrente == sessione
+        );
         if !scadenza_corrente {
             return Vec::new();
         }
+        let ha_offline = has_offline_delivery(&runtime.features);
         let relazioni: Vec<_> = self
             .relazioni
             .iter()
@@ -58,10 +60,16 @@ impl Relay {
             .collect();
         let mut eventi = Vec::new();
         for relazione in relazioni {
+            if self.relazioni_offline_capable.contains(&relazione) {
+                continue;
+            }
             let Some(altra) = relazione.altra(identita).cloned() else {
                 continue;
             };
             self.relazioni.remove(&relazione);
+            if let Some(archivio) = self.archivio.as_ref() {
+                let _ = archivio.rimuovi_relazione(identita, &altra);
+            }
             if let Ok(sessione_altra) = self.sessione_attiva(&altra).cloned() {
                 let _ = self.conserva_intento(altra.clone(), identita.clone());
                 eventi.push(EventoRelay::Consegna {
@@ -73,8 +81,13 @@ impl Relay {
             }
         }
         self.rimuovi_intenti_uscenti(identita);
-        eventi.extend(self.rimuovi_inviti_gruppo_creatore(identita));
-        self.blocchi.retain(|blocco| blocco.da != *identita);
+        if !ha_offline {
+            eventi.extend(self.rimuovi_inviti_gruppo_creatore(identita));
+            self.rimuovi_membro_non_offline_da_gruppi(identita);
+        }
+        if self.archivio.is_none() {
+            self.blocchi.retain(|blocco| blocco.da != *identita);
+        }
         self.identita.remove(identita);
         self.pulisci_stanze_gruppo_dopo_scadenza();
         eventi

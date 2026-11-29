@@ -138,6 +138,14 @@ pub struct MembroGruppoOnline {
     pub epoca: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MembroStatoGruppo {
+    pub tacitus_id: TacitusId,
+    pub nickname: String,
+    pub epoca: u64,
+    pub online: bool,
+}
+
 /// Decodes a base64url-encoded SEC1 public key within wire bounds.
 pub fn decodifica_chiave_pubblica(chiave_b64: &str) -> Result<Vec<u8>, GruppoNonValido> {
     if chiave_b64.len() > MASSIMA_LUNGHEZZA_BASE64_GRUPPO {

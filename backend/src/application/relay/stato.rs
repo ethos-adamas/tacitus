@@ -3,16 +3,23 @@ mod registrazione;
 mod relazioni;
 mod sessioni;
 
-use std::collections::{HashMap, HashSet, VecDeque};
-
-use crate::domain::{
-    gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo},
-    identita::{IdentitaAutenticata, TacitusId},
-    relazioni::{Blocco, IntentoDiContatto, Relazione},
-    sessioni::{SessionId, StatoSessione},
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use super::{ComandoRelay, ErroreRelay, EventoRelay};
+use crate::{
+    application::ports::archivio_relay::{ArchivioRelay, ErroreArchivio, EsitoAccodamentoOffline},
+    domain::{
+        gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo},
+        identita::{IdentitaAutenticata, TacitusId},
+        relazioni::{Blocco, IntentoDiContatto, Relazione},
+        sessioni::{SessionId, StatoSessione, has_offline_delivery},
+    },
+};
+
+use super::{ComandoRelay, ErroreRelay, EventoRelay, EventoSessione};
 
 #[derive(Clone, Debug)]
 struct IdentitaRegistrata {
@@ -37,6 +44,7 @@ struct StanzaGruppo {
     nome: NomeGruppo,
     creatore_id: TacitusId,
     membri_online: HashMap<TacitusId, MembroGruppoOnline>,
+    membri_verificati: HashMap<TacitusId, MembroGruppoOnline>,
     inviti_pendenti: HashMap<TacitusId, InvitoGruppoPendente>,
     revoche: HashMap<TacitusId, RevocaGruppo>,
 }
@@ -73,14 +81,200 @@ pub struct Relay {
     intenti: HashSet<IntentoDiContatto>,
     intenti_riconnessione: HashSet<IntentoDiContatto>,
     relazioni: HashSet<Relazione>,
+    relazioni_offline_capable: HashSet<Relazione>,
     blocchi: HashSet<Blocco>,
     gruppi: HashMap<GroupId, StanzaGruppo>,
     gruppi_sciolti: HashMap<(GroupId, TacitusId), GruppoScioltoTombstone>,
     ordine_gruppi_sciolti: VecDeque<(GroupId, TacitusId)>,
     ordine_tombstone_per_identita: HashMap<TacitusId, VecDeque<GroupId>>,
+    archivio: Option<Arc<dyn ArchivioRelay>>,
 }
 
 impl Relay {
+    /// Initializes a `Relay` hydrated from persistent storage, purging expired entries first.
+    pub fn con_archivio(archivio: Arc<dyn ArchivioRelay>) -> Result<(Self, usize), ErroreArchivio> {
+        let (stato, scaduti_coda) = archivio.carica_stato(Self::ora_unix_corrente())?;
+        let mut relay = Self {
+            archivio: Some(archivio),
+            ..Self::default()
+        };
+        for blocco in stato.blocchi {
+            relay.blocchi.insert(blocco);
+        }
+        for rel in stato.relazioni {
+            let relazione = Relazione::new(rel.id_a, rel.id_b);
+            relay.relazioni.insert(relazione.clone());
+            if rel.offline_capable {
+                relay.relazioni_offline_capable.insert(relazione);
+            }
+        }
+        for stanza in stato.gruppi {
+            let mut membri_verificati = HashMap::with_capacity(stanza.membri.len());
+            for membro in stanza.membri {
+                membri_verificati.insert(
+                    membro.tacitus_id.clone(),
+                    MembroGruppoOnline {
+                        tacitus_id: membro.tacitus_id,
+                        nickname: membro.nickname,
+                        epoca: membro.epoca,
+                    },
+                );
+            }
+            let mut inviti_pendenti = HashMap::with_capacity(stanza.inviti.len());
+            for invito in stanza.inviti {
+                inviti_pendenti.insert(
+                    invito.destinatario,
+                    InvitoGruppoPendente {
+                        nome: invito.nome,
+                        creatore_id: invito.creatore_id,
+                        creatore_nickname: invito.creatore_nickname,
+                        creatore_chiave_pubblica: invito.creatore_chiave_pubblica,
+                        epoca: invito.epoca,
+                        firma: invito.firma,
+                    },
+                );
+            }
+            let mut revoche = HashMap::with_capacity(stanza.revoche.len());
+            for revoca in stanza.revoche {
+                revoche.insert(revoca.destinatario.clone(), revoca);
+            }
+            relay.gruppi.insert(
+                stanza.group_id.clone(),
+                StanzaGruppo {
+                    group_id: stanza.group_id,
+                    nome: stanza.nome,
+                    creatore_id: stanza.creatore_id,
+                    membri_online: HashMap::new(),
+                    membri_verificati,
+                    inviti_pendenti,
+                    revoche,
+                },
+            );
+        }
+        for scioglimento in stato.scioglimenti {
+            relay.registra_tombstone_locale(
+                scioglimento.group_id,
+                scioglimento.creatore_id,
+                GruppoScioltoTombstone {
+                    firma: scioglimento.firma,
+                },
+            );
+        }
+        Ok((relay, scaduti_coda))
+    }
+
+    pub(super) fn ora_unix_corrente() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64
+    }
+
+    pub fn conferma_consegna_coda(&self, queue_id: i64) -> bool {
+        self.archivio
+            .as_ref()
+            .is_some_and(|archivio| archivio.conferma_consegna_coda(queue_id))
+    }
+
+    pub fn pulisci_scadenze_a(&mut self, ora: i64) -> usize {
+        let Some(archivio) = self.archivio.as_ref() else {
+            return 0;
+        };
+        let (scaduti_coda, inviti_scaduti) = archivio.pulisci_scadenze(ora);
+        for (gid, target_id) in inviti_scaduti {
+            if let Some(stanza) = self.gruppi.get_mut(&gid) {
+                stanza.inviti_pendenti.remove(&target_id);
+            }
+            self.rimuovi_stanza_se_inattiva(&gid);
+        }
+        scaduti_coda
+    }
+
+    pub fn conteggio_coda_offline(&self) -> usize {
+        self.archivio
+            .as_ref()
+            .map_or(0, |archivio| archivio.conteggio_coda_offline())
+    }
+
+    pub(super) fn meta_identita(&self, identita: &TacitusId) -> Option<(String, Vec<String>)> {
+        if let Some(runtime) = self.identita.get(identita) {
+            return Some((
+                runtime.identita.nickname().to_owned(),
+                runtime.features.clone(),
+            ));
+        }
+        let archivio = self.archivio.as_ref()?;
+        archivio
+            .leggi_meta_identita(identita)
+            .ok()?
+            .map(|meta| (meta.nickname, meta.features))
+    }
+
+    pub(super) fn identita_ha_offline_delivery(&self, identita: &TacitusId) -> bool {
+        self.meta_identita(identita)
+            .is_some_and(|(_, features)| has_offline_delivery(&features))
+    }
+
+    pub(super) fn puo_accodare_tra(&self, mittente: &TacitusId, destinatario: &TacitusId) -> bool {
+        self.archivio.is_some()
+            && !self.esiste_blocco(mittente, destinatario)
+            && self.identita_ha_offline_delivery(mittente)
+            && self.identita_ha_offline_delivery(destinatario)
+    }
+
+    pub(super) fn puo_accodare_invito_offline(
+        &self,
+        creatore: &TacitusId,
+        destinatario: &TacitusId,
+    ) -> bool {
+        if self.archivio.is_none()
+            || self.esiste_blocco(creatore, destinatario)
+            || !self.identita_ha_offline_delivery(creatore)
+        {
+            return false;
+        }
+        match self.meta_identita(destinatario) {
+            Some((_, features)) => has_offline_delivery(&features),
+            None => true,
+        }
+    }
+
+    pub(super) fn accoda_evento_offline(
+        &self,
+        destinatario: &TacitusId,
+        evento: &EventoSessione,
+        ora: i64,
+        eventi: &mut Vec<EventoRelay>,
+    ) -> Result<(), ErroreRelay> {
+        let Some(archivio) = self.archivio.as_ref() else {
+            return Err(ErroreRelay::ContattoNonDisponibile);
+        };
+        match archivio.accoda_offline(destinatario, evento, ora) {
+            EsitoAccodamentoOffline::Accodato {
+                scaduti_rimossi, ..
+            } => {
+                if scaduti_rimossi > 0 {
+                    eventi.push(EventoRelay::ScadutiOffline {
+                        conteggio: scaduti_rimossi,
+                    });
+                }
+                eventi.push(EventoRelay::ElementoAccodatoOffline {
+                    destinatario: destinatario.clone(),
+                });
+                Ok(())
+            }
+            EsitoAccodamentoOffline::CodaPiena { scaduti_rimossi } => {
+                if scaduti_rimossi > 0 {
+                    eventi.push(EventoRelay::ScadutiOffline {
+                        conteggio: scaduti_rimossi,
+                    });
+                }
+                Err(ErroreRelay::CodaOfflinePiena)
+            }
+            EsitoAccodamentoOffline::PayloadTroppoGrande => Err(ErroreRelay::PayloadTroppoGrande),
+        }
+    }
+
     fn conserva_intento(&mut self, da: TacitusId, verso: TacitusId) -> Result<(), ErroreRelay> {
         let intento = IntentoDiContatto::new(da.clone(), verso);
         if !self.intenti.contains(&intento)
