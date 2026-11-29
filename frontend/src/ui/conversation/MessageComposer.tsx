@@ -88,8 +88,8 @@ const PhotoMessageComposer = ({
           disabled={disabled}
           theme={theme}
           attachment={attachment}
-          onFiles={onFiles}
-          onFilesError={onFilesError}
+          onFiles={photosDisabled ? undefined : onFiles}
+          onFilesError={photosDisabled ? undefined : onFilesError}
           onChange={onChange}
           onSend={onSend}
         />

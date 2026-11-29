@@ -345,6 +345,18 @@ export const registerGruppiListeners = (
       }
 
       syncGroupSessions(payload.groupId, nextState, dispatch);
+      Object.entries(
+        nextState.gruppi.presenzePerGruppo[payload.groupId] ?? {},
+      ).forEach(([rawPeerId, online]) => {
+        const peerId = rawPeerId as TacitusId;
+        if (online && peerId !== ownId) {
+          sessioniGruppo.riparaPairwise(
+            leggiIdentitaLocale(),
+            payload.groupId,
+            peerId,
+          );
+        }
+      });
       dispatch(statoCrittograficoAggiornato());
     },
   });
@@ -353,11 +365,18 @@ export const registerGruppiListeners = (
     matcher: isMembershipChangeEvent,
     effect: (action, { dispatch, getState }) => {
       if (!isMembershipChangeEvent(action)) return;
-      syncGroupSessions(
-        action.payload.groupId,
-        getState() as RootState,
-        dispatch,
-      );
+      const state = getState() as RootState;
+      syncGroupSessions(action.payload.groupId, state, dispatch);
+      if (membroGruppoOnlineRicevuto.match(action)) {
+        const identita = leggiIdentitaLocale();
+        if (action.payload.membro.tacitusId !== identita.tacitusId) {
+          sessioniGruppo.riparaPairwise(
+            identita,
+            action.payload.groupId,
+            action.payload.membro.tacitusId,
+          );
+        }
+      }
       dispatch(statoCrittograficoAggiornato());
     },
   });
@@ -366,6 +385,7 @@ export const registerGruppiListeners = (
     actionCreator: membroGruppoRimossoLocalmente,
     effect: ({ payload }, { dispatch, getState }) => {
       syncGroupSessions(payload.groupId, getState() as RootState, dispatch);
+      dispatch(statoCrittograficoAggiornato());
     },
   });
 
@@ -465,11 +485,16 @@ export const registerGruppiListeners = (
     matcher: isAnyOf(contattoBloccato, contattoSbloccato),
     effect: (_action, { dispatch, getState }) => {
       const state = getState() as RootState;
+      let syncedActiveGroup = false;
       Object.values(state.gruppi.perGruppo).forEach(gruppo => {
         if (gruppo.stato === 'attivo') {
           syncGroupSessions(gruppo.groupId, state, dispatch);
+          syncedActiveGroup = true;
         }
       });
+      if (syncedActiveGroup) {
+        dispatch(statoCrittograficoAggiornato());
+      }
     },
   });
 

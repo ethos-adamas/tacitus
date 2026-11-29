@@ -14,8 +14,13 @@ import {
   contattoRimosso,
   gruppoSciolto,
   gruppoSelezionato,
+  messaggioGruppoInviato,
+  messaggioGruppoNonInviato,
+  messaggioInviato,
+  messaggioNonInviato,
   messaggioRicevuto,
   ricevutaRiconnessioneSalvata,
+  sessioneSicuraAzzerata,
   sessioneSicuraStabilita,
   statoCrittograficoAggiornato,
 } from '../../store/eventi';
@@ -379,6 +384,110 @@ describe('persistenza della Messaggistica', () => {
       ][1];
     expect(lastSaved.sessioniSicure).toBeUndefined();
     expect(lastSaved.sessioniGruppo).toBeUndefined();
+  });
+
+  it('persiste il rollback su messaggioNonInviato, messaggioGruppoNonInviato e sessioneSicuraAzzerata', async () => {
+    // Given
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'local' }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+    store.dispatch(
+      messaggioInviato({
+        tacitusId: ALICE_ID,
+        messaggio: {
+          id: 'm-opt',
+          direzione: 'inviato',
+          testo: 'riprova',
+          creatoIl: 1000,
+        },
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoInviato({
+        groupId,
+        messaggio: {
+          id: 'gm-opt',
+          mittenteId: ALICE_ID,
+          mittenteNickname: 'alice',
+          direzione: 'inviato',
+          testo: 'gruppo riprova',
+          creatoIl: 1000,
+        },
+      }),
+    );
+    vi.mocked(enqueueStateSave).mockClear();
+
+    // When
+    store.dispatch(
+      messaggioNonInviato({
+        tacitusId: ALICE_ID,
+        messageId: 'm-opt',
+        testo: 'riprova',
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoNonInviato({
+        groupId,
+        messageId: 'gm-opt',
+        testo: 'gruppo riprova',
+      }),
+    );
+    store.dispatch(sessioneSicuraAzzerata(ALICE_ID));
+    await Promise.resolve();
+
+    // Then
+    expect(enqueueStateSave).toHaveBeenCalledTimes(3);
+    const saved = vi.mocked(enqueueStateSave).mock.calls[2][1];
+    expect(saved.conversazioni.perContatto[ALICE_ID].messaggi).toEqual([]);
+    expect(saved.conversazioni.perContatto[ALICE_ID].bozza).toBe('riprova');
+    expect(saved.gruppi?.perGruppo[groupId].messaggi).toEqual([]);
+    expect(saved.gruppi?.perGruppo[groupId].bozza).toBe('gruppo riprova');
   });
 });
 

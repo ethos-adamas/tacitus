@@ -942,4 +942,112 @@ describe('consegna offline 1-a-1, persistenza ratchet e queue.drained', () => {
     bobRestored.eliminaTutte();
     aliceFresh.eliminaTutte();
   });
+
+  it('pulisce la sessione in negoziazione quando un contatto offlineCapable va offline e completa handshake dopo drain bufferizzato', async () => {
+    // Given: Alice avvia handshake verso Bob (offlineCapable), ma Bob va offline prima del completamento
+    const aliceRelay = createMockRelay();
+    const bobRelay = createMockRelay();
+    const { store: aliceStore, sessioni: aliceSessioni } = setupFullStore(
+      alice,
+      aliceRelay,
+    );
+    const { store: bobStore, sessioni: bobSessioni } = setupFullStore(
+      bob,
+      bobRelay,
+    );
+    const hq: Array<{ to: LocalIdentity; fromId: string; body: string }> = [];
+    vi.mocked(aliceRelay.inviaHandshake).mockImplementation((_to, body) =>
+      hq.push({ to: bob, fromId: alice.tacitusId, body }),
+    );
+    vi.mocked(bobRelay.inviaHandshake).mockImplementation((_to, body) =>
+      hq.push({ to: alice, fromId: bob.tacitusId, body }),
+    );
+
+    aliceStore.dispatch(relayConnesso());
+    aliceStore.dispatch(codaDrenata());
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+    expect(aliceSessioni.inNegoziazione(bob.tacitusId)).toBe(true);
+    expect(aliceStore.getState().sessioniSicure[bob.tacitusId]).toBe(
+      'negoziazione',
+    );
+
+    // When: Bob va offline prima che l'handshake sia pronto -> la sessione in sospeso viene eliminata
+    aliceStore.dispatch(
+      presenzaContattoCambiata({
+        tacitusId: bob.tacitusId,
+        online: false,
+        offlineCapable: true,
+      }),
+    );
+
+    // Then
+    expect(aliceSessioni.inNegoziazione(bob.tacitusId)).toBe(false);
+    expect(aliceSessioni.pronta(bob.tacitusId)).toBe(false);
+    expect(aliceStore.getState().sessioniSicure[bob.tacitusId]).toBe('assente');
+
+    // Also: contattoAssociato con online: false pulisce una sessione in negoziazione
+    aliceStore.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+    expect(aliceSessioni.inNegoziazione(bob.tacitusId)).toBe(true);
+    aliceStore.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: false,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+    expect(aliceSessioni.inNegoziazione(bob.tacitusId)).toBe(false);
+
+    // When: Bob torna online e riconnette con handshake pre-drain + drain bufferizzato
+    vi.mocked(aliceRelay.inviaHandshake).mockClear();
+    hq.length = 0;
+    memorizzaIdentitaLocale(bob);
+    bobStore.dispatch(relayConnesso());
+    bobStore.dispatch(
+      contattoAssociato({
+        tacitusId: alice.tacitusId,
+        nickname: alice.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+    bobStore.dispatch(codaDrenata());
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      presenzaContattoCambiata({
+        tacitusId: bob.tacitusId,
+        online: true,
+        offlineCapable: true,
+      }),
+    );
+    await vi.waitFor(async () => {
+      await drainHandshakes(hq, aliceStore, bobStore);
+      expect(aliceStore.getState().sessioniSicure[bob.tacitusId]).toBe(
+        'pronta',
+      );
+      expect(bobStore.getState().sessioniSicure[alice.tacitusId]).toBe(
+        'pronta',
+      );
+    });
+
+    aliceSessioni.eliminaTutte();
+    bobSessioni.eliminaTutte();
+  });
 });

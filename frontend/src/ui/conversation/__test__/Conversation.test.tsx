@@ -93,6 +93,16 @@ describe('Conversation offline UX', () => {
     expect(store.getState().conversazioni.perContatto[bobId].bozza).toBe(
       'ciao offline',
     );
+
+    // When: incolla un'immagine mentre il Contatto è offline -> ignorata senza errore né anteprima
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [new File(['webp'], 'foto.webp', { type: 'image/webp' })],
+        items: [],
+      },
+    });
+    expect(store.getState().album.anteprime[bobId]).toBeUndefined();
+    expect(store.getState().feedback.errore).toBeUndefined();
   });
 
   it('mantiene disabilitato il compositore per un peer 1.4.0 offline e quando il relay non è online', () => {

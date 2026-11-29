@@ -34,10 +34,12 @@ import {
 import {
   contattoBloccato,
   erroreGruppoRelayRicevuto,
+  erroreMessaggioGruppoRelayRicevuto,
   gruppoScioltoDaVerificare,
   invioMessaggioGruppoRichiesto,
   invitoGruppoDaVerificare,
   membroGruppoOfflineRicevuto,
+  membroGruppoOnlineRicevuto,
   membroGruppoRimossoDaVerificare,
   membroGruppoUscitoRicevuto,
   messaggioGruppoCifratoRicevuto,
@@ -596,8 +598,8 @@ describe('Listener dei Gruppi', () => {
       }),
     );
 
-    await vi.waitFor(() => {
-      while (pairwiseQueue.length > 0) {
+    await vi.waitFor(async () => {
+      for (let step = 0; step < 20 && pairwiseQueue.length > 0; step += 1) {
         const next = pairwiseQueue.shift()!;
         memorizzaIdentitaLocale(next.to);
         const targetStore = next.to === alice ? aliceStore : bobStore;
@@ -609,6 +611,7 @@ describe('Listener dei Gruppi', () => {
             body: next.body,
           }),
         );
+        await flushAsync();
       }
       expect(aliceStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
       expect(bobStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
@@ -1111,8 +1114,8 @@ describe('Listener dei Gruppi', () => {
       }),
     );
 
-    await vi.waitFor(() => {
-      while (pairwiseQueue.length > 0) {
+    await vi.waitFor(async () => {
+      for (let step = 0; step < 20 && pairwiseQueue.length > 0; step += 1) {
         const next = pairwiseQueue.shift()!;
         memorizzaIdentitaLocale(next.to);
         (next.to === alice ? aliceStore : bobStore).dispatch(
@@ -1123,10 +1126,14 @@ describe('Listener dei Gruppi', () => {
             body: next.body,
           }),
         );
+        await flushAsync();
       }
       expect(aliceStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
       expect(bobStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      expect(pairwiseQueue).toHaveLength(0);
     });
+    expect(aliceStore.getState().feedback.errore).toBeUndefined();
+    expect(bobStore.getState().feedback.errore).toBeUndefined();
 
     const keyBeforeOffline = aliceSessioni.chiaveMittenteId(groupId);
     vi.mocked(aliceRelay.inviaPairwiseGruppo).mockClear();
@@ -1273,6 +1280,252 @@ describe('Listener dei Gruppi', () => {
       membroGruppoUscitoRicevuto({ groupId, tacitusId: mallory.tacitusId }),
     );
     expect(aliceSessioni.chiaveMittenteId(groupId)).not.toBe(keyAfterJoin);
+
+    // When: Alice invia con errore offline_queue_full -> rollback ottimistico e ripristino bozza
+    vi.mocked(aliceRelay.inviaMessaggioGruppo).mockReturnValue('grp-req-full');
+    aliceStore.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'non inviato in gruppo' }),
+    );
+    aliceStore.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    expect(
+      aliceStore.getState().gruppi.perGruppo[groupId].messaggi,
+    ).toHaveLength(2);
+    aliceStore.dispatch(
+      erroreMessaggioGruppoRelayRicevuto({
+        richiesta: 'grp-req-full',
+        codice: 'offline_queue_full',
+      }),
+    );
+    expect(
+      aliceStore.getState().gruppi.perGruppo[groupId].messaggi,
+    ).toHaveLength(1);
+    expect(aliceStore.getState().gruppi.perGruppo[groupId].bozza).toBe(
+      'non inviato in gruppo',
+    );
+
+    aliceSessioni.eliminaTutti();
+    bobSessioni.eliminaTutti();
+  });
+
+  it('recupera pairwise asimmetrico per ownId > peerId su membroGruppoOnlineRicevuto e su ChiaveRicezioneGruppoAssenteError senza toast', async () => {
+    // Given: Alice (id minore) e Bob (id maggiore) nel Gruppo; Bob perde lo stato locale
+    const groupId = parseGroupId(generateGroupId());
+    const aliceRelay = createMockRelay();
+    const bobRelay = createMockRelay();
+    const { store: aliceStore, sessioniGruppo: aliceSessioni } = setupStore(
+      alice,
+      aliceRelay,
+    );
+    const { store: bobStore, sessioniGruppo: bobSessioni } = setupStore(
+      bob,
+      bobRelay,
+    );
+    const aliceCert = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'Recovery',
+        ),
+      ),
+    );
+    const bobCert = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          bob.tacitusId,
+          1n,
+          'Recovery',
+        ),
+      ),
+    );
+    const pq: Array<{
+      to: LocalIdentity;
+      from: LocalIdentity;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    vi.mocked(aliceRelay.inviaPairwiseGruppo).mockImplementation(
+      (_gid, toId, kind, body) =>
+        pq.push({
+          to: toId === bob.tacitusId ? bob : alice,
+          from: alice,
+          kind,
+          body,
+        }),
+    );
+    vi.mocked(bobRelay.inviaPairwiseGruppo).mockImplementation(
+      (_gid, toId, kind, body) =>
+        pq.push({
+          to: toId === alice.tacitusId ? alice : bob,
+          from: bob,
+          kind,
+          body,
+        }),
+    );
+    const baseGroup = (certSig: string, own: LocalIdentity): Gruppo => ({
+      groupId,
+      nome: 'Recovery',
+      creatoreId: alice.tacitusId,
+      stato: 'attivo',
+      epocaCorrente: 1,
+      certificatoMembro: {
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: toBase64Url(alice.publicKey),
+        epoca: 1,
+        firma: certSig,
+      },
+      membri: {
+        [own.tacitusId]: {
+          tacitusId: own.tacitusId,
+          nickname: own.nickname,
+          epoca: 1,
+        },
+      },
+      invitatiInAttesa: {},
+      revoche: {},
+      messaggi: [],
+      bozza: '',
+      nonLetti: 0,
+    });
+
+    aliceStore.dispatch(gruppoCreato(baseGroup(aliceCert, alice)));
+    bobStore.dispatch(gruppoCreato(baseGroup(bobCert, bob)));
+
+    // Alice crea la sessione mentre Bob è offline (offline: false)
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Recovery',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: false,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+
+    // Bob si riconnette con Alice offline, poi Alice riceve i vecchi pacchetti -> Bob non ha pairwise con Alice
+    memorizzaIdentitaLocale(bob);
+    bobStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Recovery',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: false,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    expect(bobSessioni.prontaPairwise(groupId, alice.tacitusId)).toBe(false);
+
+    // Primo completa il pairwise su Alice, poi Bob resetta il proprio store simulando ripristino asimmetrico
+    await vi.waitFor(async () => {
+      for (let step = 0; step < 20 && pq.length > 0; step += 1) {
+        const next = pq.shift()!;
+        memorizzaIdentitaLocale(next.to);
+        (next.to === alice ? aliceStore : bobStore).dispatch(
+          pairwiseGruppoRicevuto({
+            groupId,
+            fromId: next.from.tacitusId,
+            kind: next.kind,
+            body: next.body,
+          }),
+        );
+        await flushAsync();
+      }
+      expect(aliceStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+    });
+    bobSessioni.eliminaTutti();
+    bobSessioni.sincronizzaMembri(bob, groupId, [alice.tacitusId]);
+    vi.mocked(bobRelay.inviaPairwiseGruppo).mockClear();
+
+    // When: Alice invia messaggio con ChiaveRicezioneGruppoAssenteError mentre Alice risulta online su Bob senza pairwise -> riparaPairwise si attiva senza toast
+    memorizzaIdentitaLocale(bob);
+    bobStore.dispatch(
+      membroGruppoOnlineRicevuto({
+        groupId,
+        membro: {
+          tacitusId: alice.tacitusId,
+          nickname: alice.nickname,
+          epoca: 1,
+        },
+      }),
+    );
+    expect(bobRelay.inviaPairwiseGruppo).toHaveBeenCalledWith(
+      groupId,
+      alice.tacitusId,
+      'handshake',
+      expect.any(String),
+    );
+    expect(bobStore.getState().feedback.errore).toBeUndefined();
+
+    await vi.waitFor(async () => {
+      for (let step = 0; step < 20 && pq.length > 0; step += 1) {
+        const next = pq.shift()!;
+        memorizzaIdentitaLocale(next.to);
+        (next.to === alice ? aliceStore : bobStore).dispatch(
+          pairwiseGruppoRicevuto({
+            groupId,
+            fromId: next.from.tacitusId,
+            kind: next.kind,
+            body: next.body,
+          }),
+        );
+        await flushAsync();
+      }
+      expect(bobSessioni.prontaPairwise(groupId, alice.tacitusId)).toBe(true);
+      expect(bobStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+    });
+
+    // When: in più verifica trigger diretto riparaPairwise da ChiaveRicezioneGruppoAssenteError
+    bobSessioni.eliminaTutti();
+    bobSessioni.sincronizzaMembri(bob, groupId, [alice.tacitusId]);
+    vi.mocked(bobRelay.inviaPairwiseGruppo).mockClear();
+    bobStore.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        body: JSON.stringify({ header: { key_id: 'missing-k' } }),
+      }),
+    );
+    await flushAsync();
+    expect(bobStore.getState().feedback.errore).toBeUndefined();
+    expect(bobRelay.inviaPairwiseGruppo).toHaveBeenCalledWith(
+      groupId,
+      alice.tacitusId,
+      'handshake',
+      expect.any(String),
+    );
 
     aliceSessioni.eliminaTutti();
     bobSessioni.eliminaTutti();

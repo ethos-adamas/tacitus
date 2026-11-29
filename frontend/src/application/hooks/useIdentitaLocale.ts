@@ -69,11 +69,12 @@ export const useIdentitaLocale = (): void => {
                 [TacitusId, string]
               >
             ).forEach(([tacitusId, json]) => {
+              const rel = persisted.relazioni.relazioni[tacitusId];
               if (
                 persisted.relazioni.contatti[tacitusId] &&
                 !persisted.relazioni.blocchi[tacitusId] &&
-                persisted.relazioni.relazioni[tacitusId]?.offlineCapable ===
-                  true
+                rel?.stato === 'attiva' &&
+                rel.offlineCapable === true
               ) {
                 eligibleSecure[tacitusId] = json;
               }

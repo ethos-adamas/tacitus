@@ -109,6 +109,8 @@ describe('useGestioneIdentitaLocale', () => {
 
     try {
       // When
+      const clearSecureSpy = vi.spyOn(sessioniSicureAttive, 'eliminaTutte');
+      const clearGroupSpy = vi.spyOn(sessioniGruppoAttive, 'eliminaTutti');
       await result.current.cancella();
 
       // Then
@@ -116,8 +118,12 @@ describe('useGestioneIdentitaLocale', () => {
       expect(disiscriviPush).toHaveBeenCalledWith(
         'https://push.example.test/wipe',
       );
+      expect(clearSecureSpy).toHaveBeenCalledTimes(1);
+      expect(clearGroupSpy).toHaveBeenCalledTimes(1);
       expect(clearLocalDataMock).toHaveBeenCalledTimes(1);
       expect(reloadMock).toHaveBeenCalledTimes(1);
+      clearSecureSpy.mockRestore();
+      clearGroupSpy.mockRestore();
     } finally {
       rimuoviRelay(relay);
     }
@@ -126,6 +132,7 @@ describe('useGestioneIdentitaLocale', () => {
   it('ripristina sessioniSicure e sessioniGruppo da loadState prima che identitaLocale diventi pronta', async () => {
     // Given
     const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const reactivateId = parseTacitusId('4G4DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const groupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC' as GroupId;
     const identity = {
       provider: 'native' as const,
@@ -138,14 +145,28 @@ describe('useGestioneIdentitaLocale', () => {
       conversazioni: {
         perContatto: {
           [bobId]: { tacitusId: bobId, bozza: '', messaggi: [], nonLetti: 0 },
+          [reactivateId]: {
+            tacitusId: reactivateId,
+            bozza: '',
+            messaggi: [],
+            nonLetti: 0,
+          },
         },
       },
       relazioni: {
         blocchi: {},
         intenti: {},
-        contatti: { [bobId]: { tacitusId: bobId, nickname: 'bob' } },
+        contatti: {
+          [bobId]: { tacitusId: bobId, nickname: 'bob' },
+          [reactivateId]: { tacitusId: reactivateId, nickname: 'stale' },
+        },
         relazioni: {
           [bobId]: { tacitusId: bobId, stato: 'attiva', offlineCapable: true },
+          [reactivateId]: {
+            tacitusId: reactivateId,
+            stato: 'da-riattivare',
+            offlineCapable: true,
+          },
         },
       },
       gruppi: {
@@ -176,6 +197,7 @@ describe('useGestioneIdentitaLocale', () => {
       },
       sessioniSicure: {
         [bobId]: '{"version":1}',
+        [reactivateId]: '{"version":1}',
       },
       sessioniGruppo: {
         [groupId]: {
@@ -205,9 +227,12 @@ describe('useGestioneIdentitaLocale', () => {
     await waitFor(() => {
       expect(store.getState().identitaLocale.stato).toBe('pronta');
     });
-    expect(secureRestoreSpy).toHaveBeenCalledTimes(1);
+    expect(secureRestoreSpy).toHaveBeenCalledWith(identity, {
+      [bobId]: '{"version":1}',
+    });
     expect(groupRestoreSpy).toHaveBeenCalledTimes(1);
     expect(store.getState().sessioniSicure[bobId]).toBe('pronta');
+    expect(store.getState().sessioniSicure[reactivateId]).toBe('assente');
     expect(store.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
     secureRestoreSpy.mockRestore();
     groupRestoreSpy.mockRestore();

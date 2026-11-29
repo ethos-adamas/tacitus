@@ -256,7 +256,7 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
     aliceMgr.sincronizzaMembri(alice, groupId, [bob.tacitusId]);
     bobMgr.sincronizzaMembri(bob, groupId, [alice.tacitusId]);
 
-    // When: Alice in attesa riceve JSON malformato e una offer dal peer con ID maggiore
+    // When: Alice in attesa riceve JSON malformato e una offer simultanea dal peer con ID maggiore
     await expect(
       aliceMgr.riceviPairwise(alice, groupId, bob.tacitusId, 'handshake', '{'),
     ).rejects.toThrow();
@@ -268,7 +268,7 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
         'handshake',
         JSON.stringify({ type: 'offer' }),
       ),
-    ).rejects.toThrow();
+    ).resolves.toEqual({ prontaPairwise: false, pronto: false });
 
     // Then: l'handshake pendente prosegue e diventa pronto
     await drain();
@@ -392,5 +392,44 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
     aliceMgr.eliminaTutti();
     managers.get(bob.tacitusId)!.eliminaTutti();
     carolMgr.eliminaTutti();
+  });
+
+  it('risolve offer pairwise simultanee senza errore e filtra membri esclusi in ripristinaStati', async () => {
+    // Given: Alice e Bob avviano entrambi un handshake pairwise nello stesso gruppo
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob]);
+    const aCol = managers.get(alice.tacitusId)!;
+    const bCol = managers.get(bob.tacitusId)!;
+    aCol.sincronizzaMembri(alice, groupId, [bob.tacitusId]);
+    bCol.sincronizzaMembri(bob, groupId, [alice.tacitusId]);
+    expect(bCol.riparaPairwise(bob, groupId, alice.tacitusId)).toBe(true);
+
+    // When
+    await drain();
+
+    // Then: entrambi completano pairwise e SenderKey nonostante le offer simultanee
+    expect(aCol.prontaPairwise(groupId, bob.tacitusId)).toBe(true);
+    expect(bCol.prontaPairwise(groupId, alice.tacitusId)).toBe(true);
+    expect(aCol.pronto(groupId)).toBe(true);
+    expect(bCol.pronto(groupId)).toBe(true);
+
+    // When: snapshot contiene una chiave pairwise per un peer non più in lastSyncedPeers
+    const exportedWithExtra = { ...aCol.esportaStati()[groupId] };
+    exportedWithExtra.pairwise = {
+      ...exportedWithExtra.pairwise,
+      [carol.tacitusId]: Object.values(exportedWithExtra.pairwise)[0],
+    };
+    const filteredRestore = createSessioniGruppo(() => undefined);
+    filteredRestore.ripristinaStati(alice, { [groupId]: exportedWithExtra });
+
+    // Then
+    expect(filteredRestore.prontaPairwise(groupId, bob.tacitusId)).toBe(true);
+    expect(filteredRestore.prontaPairwise(groupId, carol.tacitusId)).toBe(
+      false,
+    );
+
+    aCol.eliminaTutti();
+    bCol.eliminaTutti();
+    filteredRestore.eliminaTutti();
   });
 });

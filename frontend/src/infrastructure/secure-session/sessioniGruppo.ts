@@ -246,8 +246,9 @@ export const createSessioniGruppo = (
 
     if (membershipChanged || !state.senderKey) {
       state.senderKey?.free();
-      state.senderKey = new GroupSenderKey(groupId, identita.tacitusId);
+      state.senderKey = undefined;
       state.distributedKeyIds.clear();
+      state.senderKey = new GroupSenderKey(groupId, identita.tacitusId);
     }
 
     for (const peerId of nextSet) {
@@ -313,7 +314,7 @@ export const createSessioniGruppo = (
         parsed.type === 'offer';
       if (isOffer) {
         if (existing && !wasReady && fromId >= identita.tacitusId) {
-          throw new Error('Offerta di handshake inattesa.');
+          return { prontaPairwise: false, pronto: isReady(state) };
         }
         const nextSessione = PeerSession.answer(
           identityDocument(identita),
@@ -466,6 +467,7 @@ export const createSessioniGruppo = (
       };
       Object.entries(entry.pairwise).forEach(([rawPeerId, json]) => {
         const peerId = rawPeerId as TacitusId;
+        if (!state.lastSyncedPeers.has(peerId)) return;
         try {
           const sessione = PeerSession.importStateJson(
             identityDocument(identita),
@@ -505,6 +507,7 @@ export const createSessioniGruppo = (
       }
       Object.entries(entry.receiverKeys).forEach(([rawSenderId, keyMap]) => {
         const senderId = rawSenderId as TacitusId;
+        if (!state.lastSyncedPeers.has(senderId)) return;
         Object.values(keyMap).forEach(json => {
           try {
             const receiverKey = GroupReceiverKey.importStateJson(

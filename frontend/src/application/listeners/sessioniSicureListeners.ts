@@ -24,7 +24,9 @@ export const registerSessioniSicureListeners = (
   startListening: StartListening,
   sessioni: GestoreSessioniSicure,
 ): void => {
-  let drained = false;
+  type DrainPhase = 'pre-drain' | 'draining-buffer' | 'ready';
+  let phase: DrainPhase = 'pre-drain';
+  let drainGeneration = 0;
   const pendingHandshakes: Array<{ tacitusId: TacitusId; body: string }> = [];
   let handshakeQueue = Promise.resolve();
 
@@ -56,6 +58,47 @@ export const registerSessioniSicureListeners = (
       state.sessioniSicure?.[tacitusId] !== 'negoziazione'
     ) {
       dispatch(sessioneSicuraInNegoziazione(tacitusId));
+    }
+  };
+
+  const runPostDrainInitiation = (
+    getState: () => unknown,
+    dispatch: (action: { type: string; payload?: unknown }) => unknown,
+  ) => {
+    const state = getState() as RootState;
+    for (const tacitusId of Object.keys(
+      state.relazioni?.contatti ?? {},
+    ) as TacitusId[]) {
+      const rel = state.relazioni.relazioni[tacitusId];
+      if (rel?.stato === 'da-riattivare') {
+        if (sessioni.pronta(tacitusId) || sessioni.inNegoziazione(tacitusId)) {
+          sessioni.elimina(tacitusId);
+          dispatch(sessioneSicuraAzzerata(tacitusId));
+        }
+        continue;
+      }
+      initiateIfNeeded(state, tacitusId, dispatch);
+    }
+  };
+
+  const scheduleOnlineInitiation = (
+    tacitusId: TacitusId,
+    dispatch: (
+      action: ReturnType<typeof sessioneSicuraInNegoziazione>,
+    ) => unknown,
+    getState: () => unknown,
+  ) => {
+    if (phase === 'ready') {
+      initiateIfNeeded(getState() as RootState, tacitusId, dispatch);
+      return;
+    }
+    if (phase === 'draining-buffer') {
+      const myGen = drainGeneration;
+      handshakeQueue = handshakeQueue.then(() => {
+        if (drainGeneration === myGen && phase === 'ready') {
+          initiateIfNeeded(getState() as RootState, tacitusId, dispatch);
+        }
+      });
     }
   };
 
@@ -97,7 +140,8 @@ export const registerSessioniSicureListeners = (
   startListening({
     actionCreator: relayConnesso,
     effect: () => {
-      drained = false;
+      drainGeneration += 1;
+      phase = 'pre-drain';
       pendingHandshakes.length = 0;
     },
   });
@@ -105,31 +149,22 @@ export const registerSessioniSicureListeners = (
   startListening({
     actionCreator: codaDrenata,
     effect: (_action, { dispatch, getState }) => {
-      drained = true;
+      const myGen = drainGeneration;
+      if (pendingHandshakes.length === 0) {
+        phase = 'ready';
+        runPostDrainInitiation(getState, dispatch);
+        return;
+      }
+      phase = 'draining-buffer';
       const buffered = pendingHandshakes.splice(0, pendingHandshakes.length);
       handshakeQueue = handshakeQueue.then(async () => {
         for (const item of buffered) {
-          if (!drained) return;
+          if (drainGeneration !== myGen) return;
           await processHandshake(item.tacitusId, item.body, dispatch, getState);
         }
-        if (!drained) return;
-        const state = getState() as RootState;
-        for (const tacitusId of Object.keys(
-          state.relazioni?.contatti ?? {},
-        ) as TacitusId[]) {
-          const rel = state.relazioni.relazioni[tacitusId];
-          if (rel?.stato === 'da-riattivare') {
-            if (
-              sessioni.pronta(tacitusId) ||
-              sessioni.inNegoziazione(tacitusId)
-            ) {
-              sessioni.elimina(tacitusId);
-              dispatch(sessioneSicuraAzzerata(tacitusId));
-            }
-            continue;
-          }
-          initiateIfNeeded(state, tacitusId, dispatch);
-        }
+        if (drainGeneration !== myGen) return;
+        phase = 'ready';
+        runPostDrainInitiation(getState, dispatch);
       });
     },
   });
@@ -140,14 +175,18 @@ export const registerSessioniSicureListeners = (
       const offlineCapable =
         payload.peerFeatures?.includes(OFFLINE_DELIVERY_FEATURE) === true;
       if (!payload.online) {
-        if (!offlineCapable) {
+        if (!offlineCapable || !sessioni.pronta(payload.tacitusId)) {
           sessioni.elimina(payload.tacitusId);
+          if (
+            (getState() as RootState).sessioniSicure?.[payload.tacitusId] !==
+            'assente'
+          ) {
+            dispatch(sessioneSicuraAzzerata(payload.tacitusId));
+          }
         }
         return;
       }
-      if (drained) {
-        initiateIfNeeded(getState() as RootState, payload.tacitusId, dispatch);
-      }
+      scheduleOnlineInitiation(payload.tacitusId, dispatch, getState);
     },
   });
 
@@ -159,7 +198,7 @@ export const registerSessioniSicureListeners = (
         state.relazioni?.relazioni?.[payload.tacitusId]?.offlineCapable ===
         true;
       if (!payload.online) {
-        if (!offlineCapable) {
+        if (!offlineCapable || !sessioni.pronta(payload.tacitusId)) {
           sessioni.elimina(payload.tacitusId);
           if (state.sessioniSicure?.[payload.tacitusId] !== 'assente') {
             dispatch(sessioneSicuraAzzerata(payload.tacitusId));
@@ -167,16 +206,14 @@ export const registerSessioniSicureListeners = (
         }
         return;
       }
-      if (drained) {
-        initiateIfNeeded(state, payload.tacitusId, dispatch);
-      }
+      scheduleOnlineInitiation(payload.tacitusId, dispatch, getState);
     },
   });
 
   startListening({
     actionCreator: handshakeRicevuto,
     effect: ({ payload }, { dispatch, getState }) => {
-      if (!drained) {
+      if (phase === 'pre-drain') {
         pendingHandshakes.push(payload);
         return;
       }
@@ -213,7 +250,8 @@ export const registerSessioniSicureListeners = (
   startListening({
     actionCreator: relayDisconnesso,
     effect: (_action, { dispatch, getState }) => {
-      drained = false;
+      drainGeneration += 1;
+      phase = 'pre-drain';
       pendingHandshakes.length = 0;
       const state = getState() as RootState;
       const ids = new Set<TacitusId>([
