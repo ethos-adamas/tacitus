@@ -1,6 +1,7 @@
 use crate::domain::{
     identita::TacitusId,
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
+    relazioni::RicevutaRiconnessione,
     sessioni::SessionId,
 };
 
@@ -17,6 +18,11 @@ pub enum ComandoRelay {
         sessione: SessionId,
         richiesta: RichiestaId,
         destinatario: TacitusId,
+    },
+    SincronizzaRiconnessioni {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        contatti: Vec<RicevutaRiconnessione>,
     },
     AnnullaIntento {
         sessione: SessionId,

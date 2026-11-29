@@ -15,10 +15,16 @@ use super::connessione::{invia_errore, invia_frame};
 
 const TIMEOUT_AUTENTICAZIONE: Duration = Duration::from_secs(30);
 
+pub(super) struct EsitoAutenticazione {
+    pub identita: IdentitaAutenticata,
+    pub features: Vec<String>,
+    pub blocchi: Vec<TacitusId>,
+}
+
 pub(super) async fn autentica(
     socket: &mut WebSocket,
     autenticatore: &AutenticatoreProtocolloV3,
-) -> Option<(IdentitaAutenticata, Vec<TacitusId>)> {
+) -> Option<EsitoAutenticazione> {
     let sfida = autenticatore.nuova_sfida();
     invia_frame(socket, &frame_sfida(&sfida)).await.ok()?;
     let risposta = ricevi_frame(socket).await?;
@@ -26,6 +32,7 @@ pub(super) async fn autentica(
         nickname,
         chiave_pubblica,
         firma,
+        features,
     } = risposta
     else {
         let _ = invia_errore(socket, None, "authentication_failed").await;
@@ -50,7 +57,11 @@ pub(super) async fn autentica(
         let _ = invia_errore(socket, None, "invalid_request").await;
         return None;
     };
-    Some((identita, blocchi))
+    Some(EsitoAutenticazione {
+        identita,
+        features,
+        blocchi,
+    })
 }
 
 async fn ricevi_frame(socket: &mut WebSocket) -> Option<FrameClient> {

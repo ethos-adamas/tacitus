@@ -9,6 +9,7 @@ pub struct RegistrazioneSessione {
     pub identita: IdentitaAutenticata,
     pub sessione: SessionId,
     pub blocchi: Vec<Blocco>,
+    pub features: Vec<String>,
     pub destinatario: Arc<dyn DestinatarioSessione>,
 }
 

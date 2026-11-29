@@ -5,13 +5,17 @@ use serde::Deserialize;
 use crate::domain::{
     identita::TacitusId,
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
-    relazioni::MASSIMO_BLOCCHI_PER_IDENTITA,
+    relazioni::{
+        MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE, RicevutaRiconnessione,
+    },
 };
 
 mod server;
 pub use server::{FrameServer, codice_errore};
 
 const VERSIONE_PROTOCOLLO: u8 = 3;
+const MASSIME_FEATURE_PER_SESSIONE: usize = 16;
+const MASSIMA_LUNGHEZZA_FEATURE: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameClient {
@@ -19,9 +23,14 @@ pub enum FrameClient {
         nickname: String,
         chiave_pubblica: String,
         firma: String,
+        features: Vec<String>,
     },
     SincronizzaBlocchi {
         blocchi: Vec<TacitusId>,
+    },
+    SincronizzaRiconnessioni {
+        richiesta: RichiestaId,
+        contatti: Vec<RicevutaRiconnessione>,
     },
     CreaIntento {
         richiesta: RichiestaId,
@@ -54,7 +63,8 @@ pub enum FrameClient {
 impl FrameClient {
     pub fn richiesta(&self) -> Option<&RichiestaId> {
         match self {
-            Self::CreaIntento { richiesta, .. }
+            Self::SincronizzaRiconnessioni { richiesta, .. }
+            | Self::CreaIntento { richiesta, .. }
             | Self::AnnullaIntento { richiesta, .. }
             | Self::RimuoviContatto { richiesta, .. }
             | Self::Blocca { richiesta, .. }
@@ -66,6 +76,15 @@ impl FrameClient {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoceRiconnessioneWire {
+    tacitus_id: String,
+    nickname: String,
+    public_key: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 enum FrameClientWire {
     #[serde(rename = "auth.respond")]
@@ -74,9 +93,17 @@ enum FrameClientWire {
         nickname: String,
         public_key: String,
         signature: String,
+        #[serde(default)]
+        features: Vec<String>,
     },
     #[serde(rename = "contact.blocks.sync")]
     SincronizzaBlocchi { v: u8, tacitus_ids: Vec<String> },
+    #[serde(rename = "contact.reconnect.sync")]
+    SincronizzaRiconnessioni {
+        v: u8,
+        request_id: String,
+        contacts: Vec<VoceRiconnessioneWire>,
+    },
     #[serde(rename = "contact.add")]
     CreaIntento {
         v: u8,
@@ -128,6 +155,7 @@ impl FrameClientWire {
         match self {
             Self::RispostaAutenticazione { v, .. }
             | Self::SincronizzaBlocchi { v, .. }
+            | Self::SincronizzaRiconnessioni { v, .. }
             | Self::CreaIntento { v, .. }
             | Self::AnnullaIntento { v, .. }
             | Self::RimuoviContatto { v, .. }
@@ -149,11 +177,13 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             nickname,
             public_key,
             signature,
+            features,
             ..
         } => Ok(FrameClient::RispostaAutenticazione {
             nickname,
             chiave_pubblica: public_key,
             firma: signature,
+            features: valida_features(features)?,
         }),
         FrameClientWire::SincronizzaBlocchi { tacitus_ids, .. } => {
             if tacitus_ids.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
@@ -164,6 +194,32 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                 .map(|id| TacitusId::from_str(&id).map_err(|_| ErroreFrame::NonValido))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(FrameClient::SincronizzaBlocchi { blocchi })
+        }
+        FrameClientWire::SincronizzaRiconnessioni {
+            request_id,
+            contacts,
+            ..
+        } => {
+            let richiesta = parse_richiesta(request_id)?;
+            if contacts.len() > MASSIMO_INTENTI_RICONNESSIONE {
+                return Err(ErroreFrame::NonValido);
+            }
+            let contatti = contacts
+                .into_iter()
+                .filter_map(|voce| {
+                    RicevutaRiconnessione::parse(
+                        &voce.tacitus_id,
+                        &voce.nickname,
+                        &voce.public_key,
+                        &voce.signature,
+                    )
+                    .ok()
+                })
+                .collect();
+            Ok(FrameClient::SincronizzaRiconnessioni {
+                richiesta,
+                contatti,
+            })
         }
         FrameClientWire::CreaIntento {
             request_id,
@@ -218,6 +274,27 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             ..
         } => parse_payload(request_id, to_id, body, TipoPayload::Messaggio),
     }
+}
+
+fn valida_features(features: Vec<String>) -> Result<Vec<String>, ErroreFrame> {
+    if features.len() > MASSIME_FEATURE_PER_SESSIONE {
+        return Err(ErroreFrame::NonValido);
+    }
+    let mut deduplicate = Vec::with_capacity(features.len());
+    for feature in features {
+        if feature.is_empty()
+            || feature.len() > MASSIMA_LUNGHEZZA_FEATURE
+            || !feature
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(ErroreFrame::NonValido);
+        }
+        if !deduplicate.contains(&feature) {
+            deduplicate.push(feature);
+        }
+    }
+    Ok(deduplicate)
 }
 
 fn parse_richiesta(value: String) -> Result<RichiestaId, ErroreFrame> {

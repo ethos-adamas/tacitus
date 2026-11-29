@@ -32,7 +32,11 @@ pub enum FrameServer {
         tacitus_id: String,
         nickname: String,
         online: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        peer_features: Vec<String>,
     },
+    #[serde(rename = "contact.reconnect.synced")]
+    RiconnessioneSincronizzata { v: u8, request_id: String },
     #[serde(rename = "contact.state")]
     RelazioneCambiata {
         v: u8,
@@ -111,12 +115,20 @@ impl From<EventoSessione> for FrameServer {
                 tacitus_id,
                 nickname,
                 presenza,
+                peer_features,
             } => Self::ContattoAssociato {
                 v: VERSIONE_PROTOCOLLO,
                 tacitus_id: tacitus_id.to_string(),
                 nickname,
                 online: presenza.online(),
+                peer_features,
             },
+            EventoSessione::RiconnessioneSincronizzata { richiesta } => {
+                Self::RiconnessioneSincronizzata {
+                    v: VERSIONE_PROTOCOLLO,
+                    request_id: richiesta.as_str().to_owned(),
+                }
+            }
             EventoSessione::RelazioneTerminata { tacitus_id } => Self::RelazioneCambiata {
                 v: VERSIONE_PROTOCOLLO,
                 tacitus_id: tacitus_id.to_string(),

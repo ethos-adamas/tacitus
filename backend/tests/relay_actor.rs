@@ -64,6 +64,7 @@ async fn una_sessione_destinataria_chiusa_non_riceve_conferme_false() {
             identita: alice,
             sessione: alice_sessione.clone(),
             blocchi: vec![],
+            features: vec![],
             destinatario: alice_destinatario,
         })
         .await
@@ -73,6 +74,7 @@ async fn una_sessione_destinataria_chiusa_non_riceve_conferme_false() {
             identita: bob,
             sessione: bob_sessione.clone(),
             blocchi: vec![],
+            features: vec![],
             destinatario: bob_destinatario,
         })
         .await
@@ -138,6 +140,7 @@ async fn lo_shutdown_chiude_le_sessioni_con_service_restart() {
             identita: alice,
             sessione: alice_sessione,
             blocchi: vec![],
+            features: vec![],
             destinatario,
         })
         .await
@@ -173,6 +176,7 @@ async fn una_registrazione_fallita_non_lascia_una_sessione_fantasma() {
             identita: alice,
             sessione: alice_sessione.clone(),
             blocchi: vec![],
+            features: vec![],
             destinatario: alice_destinatario,
         })
         .await
@@ -182,6 +186,7 @@ async fn una_registrazione_fallita_non_lascia_una_sessione_fantasma() {
             identita: bob.clone(),
             sessione: bob_sessione.clone(),
             blocchi: vec![],
+            features: vec![],
             destinatario: bob_destinatario,
         })
         .await
@@ -222,6 +227,7 @@ async fn una_registrazione_fallita_non_lascia_una_sessione_fantasma() {
             identita: bob,
             sessione: nuova_sessione.clone(),
             blocchi: vec![],
+            features: vec![],
             destinatario: nuovo_destinatario,
         })
         .await;

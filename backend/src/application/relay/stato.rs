@@ -16,6 +16,7 @@ use super::{ComandoRelay, ErroreRelay, EventoRelay};
 struct IdentitaRegistrata {
     identita: IdentitaAutenticata,
     sessione: StatoSessione,
+    features: Vec<String>,
 }
 
 #[derive(Default)]
@@ -23,6 +24,7 @@ pub struct Relay {
     identita: HashMap<TacitusId, IdentitaRegistrata>,
     identita_per_sessione: HashMap<SessionId, TacitusId>,
     intenti: HashSet<IntentoDiContatto>,
+    intenti_riconnessione: HashSet<IntentoDiContatto>,
     relazioni: HashSet<Relazione>,
     blocchi: HashSet<Blocco>,
 }
@@ -50,6 +52,11 @@ impl Relay {
                 richiesta,
                 destinatario,
             } => self.crea_intento(&sessione, richiesta, destinatario),
+            ComandoRelay::SincronizzaRiconnessioni {
+                sessione,
+                richiesta,
+                contatti,
+            } => self.sincronizza_riconnessioni(&sessione, richiesta, contatti),
             ComandoRelay::AnnullaIntento {
                 sessione,
                 richiesta,
@@ -81,10 +88,23 @@ impl Relay {
     }
 
     pub fn ha_intento(&self, sessione: &SessionId, destinatario: &TacitusId) -> bool {
+        self.contiene_intento(&self.intenti, sessione, destinatario)
+    }
+
+    pub fn ha_intento_riconnessione(&self, sessione: &SessionId, destinatario: &TacitusId) -> bool {
+        self.contiene_intento(&self.intenti_riconnessione, sessione, destinatario)
+    }
+
+    fn contiene_intento(
+        &self,
+        set: &HashSet<IntentoDiContatto>,
+        sessione: &SessionId,
+        destinatario: &TacitusId,
+    ) -> bool {
         self.identita_per_sessione
             .get(sessione)
             .is_some_and(|identita| {
-                self.intenti.contains(&IntentoDiContatto::new(
+                set.contains(&IntentoDiContatto::new(
                     identita.clone(),
                     destinatario.clone(),
                 ))
@@ -96,10 +116,12 @@ impl Relay {
     }
 
     fn rimuovi_intenti_reciproci(&mut self, prima: &TacitusId, seconda: &TacitusId) {
-        self.intenti.retain(|intento| {
+        let conserva = |intento: &IntentoDiContatto| {
             !((&intento.da == prima && &intento.verso == seconda)
                 || (&intento.da == seconda && &intento.verso == prima))
-        });
+        };
+        self.intenti.retain(conserva);
+        self.intenti_riconnessione.retain(conserva);
     }
 
     fn esiste_blocco(&self, prima: &TacitusId, seconda: &TacitusId) -> bool {

@@ -1,14 +1,24 @@
+use std::collections::HashSet;
+
 use crate::{
     application::relay::{ErroreRelay, EventoRelay, EventoSessione},
     domain::{
         identita::TacitusId,
         relay::{CorpoCifrato, RichiestaId, TipoPayload},
-        relazioni::{Blocco, IntentoDiContatto, MASSIMO_BLOCCHI_PER_IDENTITA, Relazione},
+        relazioni::{
+            Blocco, IntentoDiContatto, MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE,
+            Relazione, RicevutaRiconnessione,
+        },
         sessioni::{Presenza, SessionId},
     },
 };
 
 use super::Relay;
+
+enum AzioneRiconnessione {
+    Associa(TacitusId),
+    Accoda(TacitusId),
+}
 
 impl Relay {
     pub(super) fn crea_intento(
@@ -28,12 +38,8 @@ impl Relay {
         if self.relazioni.contains(&relazione) {
             return self.snapshot_relazione(sessione, &destinatario);
         }
-        let reciproco = self.intenti.contains(&IntentoDiContatto::new(
-            destinatario.clone(),
-            mittente.clone(),
-        )) && self.sessione_attiva(&destinatario).is_ok();
-        if !reciproco {
-            self.conserva_intento(mittente.clone(), destinatario.clone())?;
+        if !self.ha_intento_reciproco_attivo(&destinatario, &mittente) {
+            self.conserva_intento(mittente, destinatario.clone())?;
             return Ok(vec![EventoRelay::Consegna {
                 sessione: sessione.clone(),
                 evento: EventoSessione::IntentoConfermato {
@@ -42,34 +48,83 @@ impl Relay {
                 },
             }]);
         }
-        self.relazioni.insert(relazione);
-        self.rimuovi_intenti_reciproci(&mittente, &destinatario);
-        let destinatario_runtime = self
-            .identita
-            .get(&destinatario)
-            .ok_or(ErroreRelay::ContattoNonDisponibile)?;
-        let mittente_runtime = self
-            .identita
-            .get(&mittente)
-            .ok_or(ErroreRelay::ContattoNonDisponibile)?;
-        Ok(vec![
-            EventoRelay::Consegna {
-                sessione: sessione.clone(),
-                evento: EventoSessione::RelazioneStabilita {
-                    tacitus_id: destinatario.clone(),
-                    nickname: destinatario_runtime.identita.nickname().to_owned(),
-                    presenza: Presenza::Online,
-                },
-            },
-            EventoRelay::Consegna {
-                sessione: destinatario_runtime.sessione.id().clone(),
-                evento: EventoSessione::RelazioneStabilita {
-                    tacitus_id: mittente,
-                    nickname: mittente_runtime.identita.nickname().to_owned(),
-                    presenza: Presenza::Online,
-                },
-            },
-        ])
+        self.stabilisci_relazione(&mittente, &destinatario)
+    }
+
+    pub(super) fn sincronizza_riconnessioni(
+        &mut self,
+        sessione: &SessionId,
+        richiesta: RichiestaId,
+        contatti: Vec<RicevutaRiconnessione>,
+    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        let mittente = self.identita_della_sessione(sessione)?.clone();
+        if contatti.len() > MASSIMO_INTENTI_RICONNESSIONE {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+        let mut visti = HashSet::new();
+        let mut azioni = Vec::new();
+        for voce in contatti {
+            let destinatario = voce.firmatario().clone();
+            if destinatario == mittente
+                || self.esiste_blocco(&mittente, &destinatario)
+                || self
+                    .relazioni
+                    .contains(&Relazione::new(mittente.clone(), destinatario.clone()))
+                || !voce.verifica_beneficiario(&mittente)
+                || !visti.insert(destinatario.clone())
+            {
+                continue;
+            }
+            if self.ha_intento_reciproco_attivo(&destinatario, &mittente) {
+                azioni.push(AzioneRiconnessione::Associa(destinatario));
+            } else {
+                azioni.push(AzioneRiconnessione::Accoda(destinatario));
+            }
+        }
+        let gia_presenti = self
+            .intenti_riconnessione
+            .iter()
+            .filter(|i| i.da == mittente)
+            .count();
+        let nuovi = azioni
+            .iter()
+            .filter(|azione| match azione {
+                AzioneRiconnessione::Accoda(destinatario) => !self.intenti_riconnessione.contains(
+                    &IntentoDiContatto::new(mittente.clone(), destinatario.clone()),
+                ),
+                AzioneRiconnessione::Associa(_) => false,
+            })
+            .count();
+        if gia_presenti + nuovi > MASSIMO_INTENTI_RICONNESSIONE {
+            return Err(ErroreRelay::TroppiIntenti);
+        }
+
+        let mut eventi = Vec::new();
+        for azione in azioni {
+            match azione {
+                AzioneRiconnessione::Associa(destinatario) => {
+                    eventi.extend(self.stabilisci_relazione(&mittente, &destinatario)?);
+                }
+                AzioneRiconnessione::Accoda(destinatario) => {
+                    self.intenti_riconnessione.insert(IntentoDiContatto::new(
+                        mittente.clone(),
+                        destinatario.clone(),
+                    ));
+                    eventi.push(EventoRelay::Consegna {
+                        sessione: sessione.clone(),
+                        evento: EventoSessione::IntentoConfermato {
+                            richiesta: None,
+                            tacitus_id: destinatario,
+                        },
+                    });
+                }
+            }
+        }
+        eventi.push(EventoRelay::Consegna {
+            sessione: sessione.clone(),
+            evento: EventoSessione::RiconnessioneSincronizzata { richiesta },
+        });
+        Ok(eventi)
     }
 
     pub(super) fn annulla_intento(
@@ -79,8 +134,9 @@ impl Relay {
         destinatario: TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
-        self.intenti
-            .remove(&IntentoDiContatto::new(mittente, destinatario.clone()));
+        let intento = IntentoDiContatto::new(mittente, destinatario.clone());
+        self.intenti.remove(&intento);
+        self.intenti_riconnessione.remove(&intento);
         Ok(vec![
             EventoRelay::Consegna {
                 sessione: sessione.clone(),
@@ -212,6 +268,50 @@ impl Relay {
         }])
     }
 
+    fn ha_intento_reciproco_attivo(&self, da: &TacitusId, verso: &TacitusId) -> bool {
+        let intento = IntentoDiContatto::new(da.clone(), verso.clone());
+        (self.intenti.contains(&intento) || self.intenti_riconnessione.contains(&intento))
+            && self.sessione_attiva(da).is_ok()
+    }
+
+    fn stabilisci_relazione(
+        &mut self,
+        mittente: &TacitusId,
+        destinatario: &TacitusId,
+    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        self.relazioni
+            .insert(Relazione::new(mittente.clone(), destinatario.clone()));
+        self.rimuovi_intenti_reciproci(mittente, destinatario);
+        let destinatario_runtime = self
+            .identita
+            .get(destinatario)
+            .ok_or(ErroreRelay::ContattoNonDisponibile)?;
+        let mittente_runtime = self
+            .identita
+            .get(mittente)
+            .ok_or(ErroreRelay::ContattoNonDisponibile)?;
+        Ok(vec![
+            EventoRelay::Consegna {
+                sessione: mittente_runtime.sessione.id().clone(),
+                evento: EventoSessione::RelazioneStabilita {
+                    tacitus_id: destinatario.clone(),
+                    nickname: destinatario_runtime.identita.nickname().to_owned(),
+                    presenza: Presenza::Online,
+                    peer_features: destinatario_runtime.features.clone(),
+                },
+            },
+            EventoRelay::Consegna {
+                sessione: destinatario_runtime.sessione.id().clone(),
+                evento: EventoSessione::RelazioneStabilita {
+                    tacitus_id: mittente.clone(),
+                    nickname: mittente_runtime.identita.nickname().to_owned(),
+                    presenza: Presenza::Online,
+                    peer_features: mittente_runtime.features.clone(),
+                },
+            },
+        ])
+    }
+
     fn snapshot_relazione(
         &self,
         sessione: &SessionId,
@@ -227,6 +327,7 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
                 nickname: runtime.identita.nickname().to_owned(),
                 presenza: runtime.sessione.presenza(),
+                peer_features: runtime.features.clone(),
             },
         }])
     }

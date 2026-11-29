@@ -31,7 +31,7 @@ fn registra(
     sessione: SessionId,
     blocchi: Vec<Blocco>,
 ) {
-    relay.registra(identita, sessione, blocchi).unwrap();
+    relay.registra(identita, sessione, blocchi, vec![]).unwrap();
 }
 
 #[test]
@@ -288,14 +288,14 @@ fn il_registry_e_finito_e_riserva_la_riconnessione_alle_identita_note() {
         vec![1; 65],
     )
     .unwrap();
-    let rejected = relay.registra(extra, sessione("extra"), vec![]);
+    let rejected = relay.registra(extra, sessione("extra"), vec![], vec![]);
     let known = IdentitaAutenticata::new(
         TacitusId::from_bytes(0_u128.to_be_bytes()),
         "alice".into(),
         vec![1; 65],
     )
     .unwrap();
-    let reconnect = relay.registra(known, sessione("reconnect"), vec![]);
+    let reconnect = relay.registra(known, sessione("reconnect"), vec![], vec![]);
     // Then
     assert!(rejected.is_err());
     assert!(reconnect.is_ok());
@@ -316,7 +316,7 @@ fn il_registry_e_finito_e_riserva_la_riconnessione_alle_identita_note() {
         vec![1; 65],
     )
     .unwrap();
-    assert!(relay.registra(new, sessione("new"), vec![]).is_ok());
+    assert!(relay.registra(new, sessione("new"), vec![], vec![]).is_ok());
 }
 
 #[test]
@@ -419,4 +419,374 @@ fn cinque_intenti_non_impediscono_un_match_immediato() {
     // Then
     assert!(result.is_ok());
     assert!(!relay.ha_intento(&sessione("alice"), &TacitusId::from_bytes([2; 16])));
+}
+
+fn identita_reale(seed: u8, nickname: &str) -> (IdentitaAutenticata, p256::ecdsa::SigningKey) {
+    let key = p256::ecdsa::SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
+    let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+    let doc = tacitus_protocol::IdentityDocument::new(nickname, pk.clone()).unwrap();
+    let id = TacitusId::from_bytes(*doc.id());
+    (
+        IdentitaAutenticata::new(id, doc.nickname().to_owned(), pk).unwrap(),
+        key,
+    )
+}
+
+fn ricevuta_firmata(
+    beneficiario: &TacitusId,
+    firmatario: &IdentitaAutenticata,
+    chiave: &p256::ecdsa::SigningKey,
+) -> tacitus_backend::domain::relazioni::RicevutaRiconnessione {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use p256::ecdsa::{Signature, signature::Signer};
+    use tacitus_protocol::{parse_tacitus_id, reconnect_receipt_payload};
+
+    let beneficiary_bytes = parse_tacitus_id(beneficiario.as_str()).unwrap();
+    let signer_bytes = parse_tacitus_id(firmatario.tacitus_id().as_str()).unwrap();
+    let payload = reconnect_receipt_payload(&beneficiary_bytes, &signer_bytes).unwrap();
+    let sig: Signature = chiave.sign(&payload);
+    tacitus_backend::domain::relazioni::RicevutaRiconnessione::parse(
+        firmatario.tacitus_id().as_str(),
+        firmatario.nickname(),
+        &URL_SAFE_NO_PAD.encode(firmatario.documento_pubblico()),
+        &URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn ricevuta_riconnessione_matcha_across_sets_e_propaga_peer_features() {
+    // Given
+    let mut relay = Relay::default();
+    let (alice, alice_key) = identita_reale(10, "alice");
+    let (bob, bob_key) = identita_reale(11, "bob");
+    let (carol, carol_key) = identita_reale(12, "carol");
+    let alice_id = alice.tacitus_id().clone();
+    let bob_id = bob.tacitus_id().clone();
+    let carol_id = carol.tacitus_id().clone();
+    let alice_s = sessione("alice-s");
+    let bob_s = sessione("bob-s");
+    let carol_s = sessione("carol-s");
+    relay
+        .registra(
+            alice.clone(),
+            alice_s.clone(),
+            vec![],
+            vec!["reconnect_receipt".into(), "groups".into()],
+        )
+        .unwrap();
+    relay
+        .registra(bob.clone(), bob_s.clone(), vec![], vec![])
+        .unwrap();
+    relay
+        .registra(
+            carol.clone(),
+            carol_s.clone(),
+            vec![],
+            vec!["reconnect_receipt".into()],
+        )
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: bob_s.clone(),
+            richiesta: richiesta("bob-manual"),
+            destinatario: alice_id.clone(),
+        })
+        .unwrap();
+    let receipt_carol_for_alice = ricevuta_firmata(&alice_id, &carol, &carol_key);
+    let receipt_bob_for_alice = ricevuta_firmata(&alice_id, &bob, &bob_key);
+
+    // When: Alice syncs Carol (queued) and Bob (matches Bob's manual intent)
+    let sync_alice = relay
+        .esegui(ComandoRelay::SincronizzaRiconnessioni {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("sync-alice"),
+            contatti: vec![receipt_carol_for_alice, receipt_bob_for_alice],
+        })
+        .unwrap();
+    // And Carol uses manual CreaIntento toward Alice (matches Alice's reconnect intent)
+    let match_carol = relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: carol_s.clone(),
+            richiesta: richiesta("carol-manual"),
+            destinatario: alice_id.clone(),
+        })
+        .unwrap();
+
+    // Then
+    assert!(sync_alice.iter().any(|e| matches!(
+        e,
+        EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::IntentoConfermato { richiesta: None, tacitus_id }
+        } if sessione == &alice_s && tacitus_id == &carol_id
+    )));
+    assert!(sync_alice.iter().any(|e| matches!(
+        e,
+        EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::RelazioneStabilita { tacitus_id, peer_features, .. }
+        } if sessione == &alice_s && tacitus_id == &bob_id && peer_features.is_empty()
+    )));
+    assert!(sync_alice.iter().any(|e| matches!(
+        e,
+        EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::RelazioneStabilita { tacitus_id, peer_features, .. }
+        } if sessione == &bob_s && tacitus_id == &alice_id && peer_features == &vec!["reconnect_receipt".to_owned(), "groups".to_owned()]
+    )));
+    assert!(sync_alice.iter().any(|e| matches!(
+        e,
+        EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::RiconnessioneSincronizzata { richiesta: req }
+        } if sessione == &alice_s && req == &richiesta("sync-alice")
+    )));
+    assert!(match_carol.iter().any(|e| matches!(
+        e,
+        EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::RelazioneStabilita { tacitus_id, peer_features, .. }
+        } if sessione == &carol_s && tacitus_id == &alice_id && peer_features == &vec!["reconnect_receipt".to_owned(), "groups".to_owned()]
+    )));
+    assert!(!relay.ha_intento_riconnessione(&alice_s, &carol_id));
+    assert!(!relay.ha_intento(&carol_s, &alice_id));
+    drop(alice_key);
+}
+
+#[test]
+fn budget_riconnessioni_64_e_separato_da_5_intenti_manuali() {
+    // Given
+    let mut relay = Relay::default();
+    let (alice, _) = identita_reale(20, "alice");
+    let alice_id = alice.tacitus_id().clone();
+    let alice_s = sessione("alice-s");
+    relay
+        .registra(alice, alice_s.clone(), vec![], vec![])
+        .unwrap();
+    let mut receipts = Vec::new();
+    for i in 1_u8..=64 {
+        let (peer, peer_key) = identita_reale(30 + i, &format!("peer_{i}"));
+        receipts.push(ricevuta_firmata(&alice_id, &peer, &peer_key));
+    }
+
+    // When
+    relay
+        .esegui(ComandoRelay::SincronizzaRiconnessioni {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("sync-64"),
+            contatti: receipts,
+        })
+        .unwrap();
+    for i in 1_u8..=5 {
+        relay
+            .esegui(ComandoRelay::CreaIntento {
+                sessione: alice_s.clone(),
+                richiesta: richiesta("manual"),
+                destinatario: TacitusId::from_bytes([150 + i; 16]),
+            })
+            .unwrap();
+    }
+    let sixth_manual = relay.esegui(ComandoRelay::CreaIntento {
+        sessione: alice_s.clone(),
+        richiesta: richiesta("manual-6"),
+        destinatario: TacitusId::from_bytes([200; 16]),
+    });
+    let (peer_65, peer_65_key) = identita_reale(201, "peer_65");
+    let overflow_reconnect = relay.esegui(ComandoRelay::SincronizzaRiconnessioni {
+        sessione: alice_s.clone(),
+        richiesta: richiesta("sync-65"),
+        contatti: vec![ricevuta_firmata(&alice_id, &peer_65, &peer_65_key)],
+    });
+
+    // Then
+    assert_eq!(
+        tacitus_backend::domain::relazioni::MASSIMO_INTENTI_RICONNESSIONE,
+        64
+    );
+    assert_eq!(sixth_manual, Err(ErroreRelay::TroppiIntenti));
+    assert_eq!(overflow_reconnect, Err(ErroreRelay::TroppiIntenti));
+}
+
+#[test]
+fn sincronizza_riconnessioni_salta_silenziosamente_firma_invalida_self_blocco_e_relazione_attiva() {
+    // Given
+    let mut relay = Relay::default();
+    let (alice, alice_key) = identita_reale(40, "alice");
+    let (bob_wrong_beneficiary, bob_key) = identita_reale(41, "bob");
+    let (carol_blocked, carol_key) = identita_reale(42, "carol");
+    let (dave_active, dave_key) = identita_reale(43, "dave");
+    let (eve_valid, eve_key) = identita_reale(44, "eve");
+    let alice_id = alice.tacitus_id().clone();
+    let carol_id = carol_blocked.tacitus_id().clone();
+    let dave_id = dave_active.tacitus_id().clone();
+    let eve_id = eve_valid.tacitus_id().clone();
+    let alice_s = sessione("alice-s");
+    let carol_s = sessione("carol-s");
+    let dave_s = sessione("dave-s");
+    relay
+        .registra(alice.clone(), alice_s.clone(), vec![], vec![])
+        .unwrap();
+    relay
+        .registra(
+            carol_blocked.clone(),
+            carol_s.clone(),
+            vec![Blocco::new(carol_id.clone(), alice_id.clone())],
+            vec![],
+        )
+        .unwrap();
+    relay
+        .registra(dave_active.clone(), dave_s.clone(), vec![], vec![])
+        .unwrap();
+    // Establish active relation with Dave
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("a-d"),
+            destinatario: dave_id.clone(),
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: dave_s,
+            richiesta: richiesta("d-a"),
+            destinatario: alice_id.clone(),
+        })
+        .unwrap();
+
+    // When
+    let eventi = relay
+        .esegui(ComandoRelay::SincronizzaRiconnessioni {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("sync-skip"),
+            contatti: vec![
+                // Signed for Carol instead of Alice -> invalid signature for Alice
+                ricevuta_firmata(&carol_id, &bob_wrong_beneficiary, &bob_key),
+                // Self-id (even if signed for someone else, or self)
+                ricevuta_firmata(&eve_id, &alice, &alice_key),
+                // Blocked by Carol
+                ricevuta_firmata(&alice_id, &carol_blocked, &carol_key),
+                // Already active relationship with Dave
+                ricevuta_firmata(&alice_id, &dave_active, &dave_key),
+                // Valid Eve
+                ricevuta_firmata(&alice_id, &eve_valid, &eve_key),
+            ],
+        })
+        .unwrap();
+
+    // Then
+    assert_eq!(eventi.len(), 2);
+    assert!(relay.ha_intento_riconnessione(&alice_s, &eve_id));
+    assert!(!relay.ha_intento_riconnessione(&alice_s, bob_wrong_beneficiary.tacitus_id()));
+    assert!(!relay.ha_intento_riconnessione(&alice_s, &carol_id));
+    assert!(!relay.ha_intento_riconnessione(&alice_s, &dave_id));
+    assert!(!relay.ha_intento_riconnessione(&alice_s, &alice_id));
+}
+
+#[test]
+fn intenti_riconnessione_vengono_puliti_in_tutti_i_percorsi_di_ciclo_vita() {
+    // Given
+    let mut relay = Relay::default();
+    let (alice, alice_key) = identita_reale(50, "alice");
+    let (bob, bob_key) = identita_reale(51, "bob");
+    let (carol, carol_key) = identita_reale(52, "carol");
+    let (dave, dave_key) = identita_reale(53, "dave");
+    let (eve, eve_key) = identita_reale(54, "eve");
+    let (frank, frank_key) = identita_reale(55, "frank");
+    let alice_id = alice.tacitus_id().clone();
+    let bob_id = bob.tacitus_id().clone();
+    let carol_id = carol.tacitus_id().clone();
+    let dave_id = dave.tacitus_id().clone();
+    let eve_id = eve.tacitus_id().clone();
+    let frank_id = frank.tacitus_id().clone();
+    let alice_s = sessione("alice-s");
+    let eve_s = sessione("eve-s");
+    relay
+        .registra(alice.clone(), alice_s.clone(), vec![], vec![])
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::SincronizzaRiconnessioni {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("sync"),
+            contatti: vec![
+                ricevuta_firmata(&alice_id, &bob, &bob_key),
+                ricevuta_firmata(&alice_id, &carol, &carol_key),
+                ricevuta_firmata(&alice_id, &dave, &dave_key),
+                ricevuta_firmata(&alice_id, &eve, &eve_key),
+                ricevuta_firmata(&alice_id, &frank, &frank_key),
+                // Duplicate valid entry in the same batch should deduplicate cleanly
+                ricevuta_firmata(&alice_id, &frank, &frank_key),
+            ],
+        })
+        .unwrap();
+
+    // When 1: cancel Bob, block Carol, Eve logs in blocking Alice (sincronizza_blocchi)
+    relay
+        .esegui(ComandoRelay::AnnullaIntento {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("cancel-bob"),
+            destinatario: bob_id.clone(),
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::Blocca {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("block-carol"),
+            destinatario: carol_id.clone(),
+        })
+        .unwrap();
+    relay
+        .registra(
+            eve.clone(),
+            eve_s,
+            vec![Blocco::new(eve_id.clone(), alice_id.clone())],
+            vec![],
+        )
+        .unwrap();
+    assert!(!relay.ha_intento_riconnessione(&alice_s, &bob_id));
+    assert!(!relay.ha_intento_riconnessione(&alice_s, &carol_id));
+    assert!(!relay.ha_intento_riconnessione(&alice_s, &eve_id));
+    assert!(relay.ha_intento_riconnessione(&alice_s, &dave_id));
+
+    // When 2: Frank matches via reconnect sync and then Alice calls RimuoviRelazione
+    let frank_s = sessione("frank-s");
+    relay
+        .registra(frank, frank_s.clone(), vec![], vec![])
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::SincronizzaRiconnessioni {
+            sessione: frank_s,
+            richiesta: richiesta("sync-frank"),
+            contatti: vec![ricevuta_firmata(&frank_id, &alice, &alice_key)],
+        })
+        .unwrap();
+    assert!(!relay.ha_intento_riconnessione(&alice_s, &frank_id));
+    relay
+        .esegui(ComandoRelay::RimuoviRelazione {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("remove-frank"),
+            destinatario: frank_id.clone(),
+        })
+        .unwrap();
+    assert!(!relay.ha_intento_riconnessione(&alice_s, &frank_id));
+
+    // When 3: Disconnetti and ScadenzaSessione clear outgoing reconnect intents
+    relay
+        .esegui(ComandoRelay::Disconnetti {
+            sessione: alice_s.clone(),
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::ScadenzaSessione {
+            identita: alice_id,
+            sessione: alice_s,
+        })
+        .unwrap();
+    let alice_s2 = sessione("alice-s2");
+    relay
+        .registra(alice, alice_s2.clone(), vec![], vec![])
+        .unwrap();
+
+    // Then
+    assert!(!relay.ha_intento_riconnessione(&alice_s2, &dave_id));
 }

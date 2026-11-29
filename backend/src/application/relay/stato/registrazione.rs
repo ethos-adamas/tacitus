@@ -13,6 +13,7 @@ impl Relay {
         identita: IdentitaAutenticata,
         sessione: SessionId,
         blocchi: Vec<Blocco>,
+        features: Vec<String>,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let tacitus_id = identita.tacitus_id().clone();
         self.valida_blocchi(&tacitus_id, &blocchi)?;
@@ -42,6 +43,7 @@ impl Relay {
             IdentitaRegistrata {
                 identita: identita.clone(),
                 sessione: StatoSessione::Attiva(sessione.clone()),
+                features,
             },
         );
         self.identita_per_sessione
@@ -127,6 +129,7 @@ impl Relay {
                     tacitus_id: altra_id.clone(),
                     nickname: altra.identita.nickname().to_owned(),
                     presenza: altra.sessione.presenza(),
+                    peer_features: altra.features.clone(),
                 },
             });
             if let StatoSessione::Attiva(altra_sessione) = &altra.sessione {

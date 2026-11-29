@@ -20,6 +20,10 @@ pub enum EventoSessione {
         tacitus_id: TacitusId,
         nickname: String,
         presenza: Presenza,
+        peer_features: Vec<String>,
+    },
+    RiconnessioneSincronizzata {
+        richiesta: RichiestaId,
     },
     RelazioneTerminata {
         tacitus_id: TacitusId,

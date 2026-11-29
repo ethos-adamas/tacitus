@@ -20,6 +20,8 @@ impl Relay {
         let identita = self.identita_della_sessione(sessione)?.clone();
         self.identita_per_sessione.remove(sessione);
         self.intenti.retain(|intento| intento.da != identita);
+        self.intenti_riconnessione
+            .retain(|intento| intento.da != identita);
         let runtime = self
             .identita
             .get_mut(&identita)
@@ -72,6 +74,8 @@ impl Relay {
             }
         }
         self.intenti.retain(|intento| intento.da != *identita);
+        self.intenti_riconnessione
+            .retain(|intento| intento.da != *identita);
         self.blocchi.retain(|blocco| blocco.da != *identita);
         self.identita.remove(identita);
         eventi

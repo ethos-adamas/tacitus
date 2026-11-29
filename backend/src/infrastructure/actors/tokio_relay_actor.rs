@@ -174,11 +174,15 @@ impl RelayActor {
             identita,
             sessione,
             blocchi,
+            features,
             destinatario,
         } = registrazione;
         self.destinatari
             .insert(sessione.clone(), Arc::clone(&destinatario));
-        let eventi = match self.relay.registra(identita, sessione.clone(), blocchi) {
+        let eventi = match self
+            .relay
+            .registra(identita, sessione.clone(), blocchi, features)
+        {
             Ok(eventi) => eventi,
             Err(errore) => {
                 self.destinatari.remove(&sessione);

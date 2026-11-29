@@ -32,23 +32,25 @@ pub(super) async fn gestisci_connessione(
     autenticatore: AutenticatoreProtocolloV3,
     mut permesso: super::limiti::PermessoIngresso,
 ) {
-    let Some((identita, blocchi)) = autentica(&mut socket, &autenticatore).await else {
+    let Some(esito) = autentica(&mut socket, &autenticatore).await else {
         warn!(evento = "autenticazione_rifiutata");
         return;
     };
     permesso.autenticata();
     let sessione = nuova_sessione();
-    let blocchi = blocchi
+    let blocchi = esito
+        .blocchi
         .into_iter()
-        .map(|destinatario| Blocco::new(identita.tacitus_id().clone(), destinatario))
+        .map(|destinatario| Blocco::new(esito.identita.tacitus_id().clone(), destinatario))
         .collect();
     let (destinatario, ricevitore) =
         nuovo_canale_sessione(sessione.clone(), CAPACITA_MAILBOX_SESSIONE);
     let registrazione = relay
         .registra(RegistrazioneSessione {
-            identita,
+            identita: esito.identita,
             sessione: sessione.clone(),
             blocchi,
+            features: esito.features,
             destinatario,
         })
         .await;
@@ -73,6 +75,7 @@ async fn esegui_actor_sessione(
     mut ricevitore: RicevitoreSessione,
 ) {
     let mut limiti = LimitiConnessione::default();
+    let mut riconnessione_sincronizzata = false;
     loop {
         tokio::select! {
             cambiata = ricevitore.chiusura.changed() => {
@@ -99,7 +102,7 @@ async fn esegui_actor_sessione(
                             }
                         };
                         let richiesta = frame.richiesta().map(|id| id.as_str().to_owned());
-                        let comando = match comando(frame, &sessione, &mut limiti) {
+                        let comando = match comando(frame, &sessione, &mut limiti, &mut riconnessione_sincronizzata) {
                             Ok(comando) => comando,
                             Err(errore) => {
                                 let _ = invia_errore(&mut socket, richiesta.as_deref(), codice_errore(ErroreCoordinatore::Relay(errore))).await;
@@ -125,9 +128,25 @@ fn comando(
     frame: FrameClient,
     sessione: &SessionId,
     limiti: &mut LimitiConnessione,
+    riconnessione_sincronizzata: &mut bool,
 ) -> Result<ComandoRelay, ErroreRelay> {
     let ora = Instant::now();
     match frame {
+        FrameClient::SincronizzaRiconnessioni {
+            richiesta,
+            contatti,
+        } => {
+            if *riconnessione_sincronizzata {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            limiti.contatto(ora)?;
+            *riconnessione_sincronizzata = true;
+            Ok(ComandoRelay::SincronizzaRiconnessioni {
+                sessione: sessione.clone(),
+                richiesta,
+                contatti,
+            })
+        }
         FrameClient::CreaIntento {
             richiesta,
             destinatario,
