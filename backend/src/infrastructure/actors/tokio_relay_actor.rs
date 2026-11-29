@@ -12,10 +12,15 @@ use crate::{
             ConsegnaFallita, CoordinatoreRelay, DestinatarioSessione, ErroreCoordinatore,
             RegistrazioneSessione,
         },
-        relay::{ComandoRelay, ErroreRelay, EventoRelay, EventoSessione, MotivoChiusura, Relay},
+        relay::{
+            ComandoRelay, ErroreRelay, EsitoCodaRelay, EventoRelay, EventoSessione,
+            EventoSessioneAccodabile, MotivoChiusura, Relay,
+        },
     },
     domain::{
-        gruppi::TipoPayloadPairwiseGruppo, identita::TacitusId, relay::TipoPayload,
+        gruppi::{GroupId, TipoPayloadPairwiseGruppo},
+        identita::TacitusId,
+        relay::TipoPayload,
         sessioni::SessionId,
     },
     infrastructure::{
@@ -33,12 +38,21 @@ enum MessaggioActor {
     },
     Registra {
         registrazione: RegistrazioneSessione,
-        risposta: oneshot::Sender<Result<(), ErroreCoordinatore>>,
+        separa_iniziali: bool,
+        risposta: oneshot::Sender<Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>>,
     },
     Scadenza(ComandoRelay),
     PulisciScadenze {
         ora: i64,
         risposta: oneshot::Sender<usize>,
+    },
+    ApplicaScadenze {
+        scaduti_coda: usize,
+        inviti_scaduti: Vec<(GroupId, TacitusId)>,
+        risposta: Option<oneshot::Sender<usize>>,
+    },
+    RegistraConsegnaCoda {
+        deleted: usize,
     },
     Arresta(oneshot::Sender<()>),
 }
@@ -57,6 +71,75 @@ impl RelayHandle {
 
     pub fn store(&self) -> &SqliteStore {
         &self.store
+    }
+
+    /// Registers a WebSocket session and returns all initial startup/offline-drain frames for sequential socket transmission.
+    pub fn registra_con_drenaggio(
+        &self,
+        registrazione: RegistrazioneSessione,
+    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
+    {
+        let mailbox = self.mailbox.clone();
+        let metriche = self.metriche.clone();
+        async move {
+            let (risposta, ricevitore) = oneshot::channel();
+            if let Err(errore) = mailbox.try_send(MessaggioActor::Registra {
+                registrazione,
+                separa_iniziali: true,
+                risposta,
+            }) {
+                metriche.registra_auth(EsitoAuth::Capacity);
+                return Err(match errore {
+                    mpsc::error::TrySendError::Full(_) => {
+                        metriche.incrementa_mailbox_droppate();
+                        metriche.registra_errore(CodiceErrore::ServerBusy);
+                        ErroreCoordinatore::ServerOccupato
+                    }
+                    mpsc::error::TrySendError::Closed(_) => {
+                        metriche.registra_errore(CodiceErrore::ServerUnavailable);
+                        ErroreCoordinatore::ActorTerminato
+                    }
+                });
+            }
+            match ricevitore.await {
+                Ok(risultato) => risultato,
+                Err(_) => {
+                    metriche.registra_auth(EsitoAuth::Capacity);
+                    metriche.registra_errore(CodiceErrore::ServerUnavailable);
+                    Err(ErroreCoordinatore::ActorTerminato)
+                }
+            }
+        }
+    }
+
+    /// Deletes a batch of delivered `offline_queue` row IDs off the actor thread and updates delivery metrics.
+    pub async fn conferma_consegne_coda(&self, ids: Vec<i64>) -> usize {
+        if ids.is_empty() {
+            return 0;
+        }
+        let store = self.store.clone();
+        let risultato =
+            tokio::task::spawn_blocking(move || store.delete_offline_items_batch(&ids)).await;
+        let (deleted, depth) = match risultato {
+            Ok(Ok(val)) => val,
+            Ok(Err(_)) | Err(_) => {
+                tracing::warn!(evento = "errore_conferma_consegne_coda");
+                return 0;
+            }
+        };
+        if self
+            .mailbox
+            .send(MessaggioActor::RegistraConsegnaCoda { deleted })
+            .await
+            .is_err()
+        {
+            if deleted > 0 {
+                self.metriche
+                    .registra_coda_offline(EsitoCodaOffline::Delivered, deleted as u64);
+            }
+            self.metriche.aggiorna_offline_queue_depth(depth);
+        }
+        deleted
     }
 
     /// Triggers an immediate TTL expiry sweep at `ora` Unix seconds and returns expired queue count.
@@ -136,6 +219,7 @@ impl CoordinatoreRelay for RelayHandle {
             let (risposta, ricevitore) = oneshot::channel();
             if let Err(errore) = mailbox.try_send(MessaggioActor::Registra {
                 registrazione,
+                separa_iniziali: false,
                 risposta,
             }) {
                 metriche.registra_auth(EsitoAuth::Capacity);
@@ -152,7 +236,7 @@ impl CoordinatoreRelay for RelayHandle {
                 });
             }
             match ricevitore.await {
-                Ok(risultato) => risultato,
+                Ok(risultato) => risultato.map(|_| ()),
                 Err(_) => {
                     metriche.registra_auth(EsitoAuth::Capacity);
                     metriche.registra_errore(CodiceErrore::ServerUnavailable);
@@ -201,7 +285,7 @@ pub fn avvia_relay_actor_con_persistenza(
     if scaduti_iniziali > 0 {
         metriche.registra_coda_offline(EsitoCodaOffline::Expired, scaduti_iniziali as u64);
     }
-    metriche.aggiorna_offline_queue_depth(relay.conteggio_coda_offline());
+    metriche.aggiorna_offline_queue_depth(store.cached_offline_queue_depth());
     metriche.aggiorna_web_push_subscriptions(store.count_push_subscriptions().unwrap_or(0));
     metriche.aggiorna_stato_relay(relay.snapshot_stato());
 
@@ -209,7 +293,7 @@ pub fn avvia_relay_actor_con_persistenza(
     let handle = RelayHandle {
         mailbox: mailbox.clone(),
         metriche: metriche.clone(),
-        store,
+        store: store.clone(),
     };
     let actor = RelayActor {
         relay,
@@ -217,6 +301,7 @@ pub fn avvia_relay_actor_con_persistenza(
         mailbox,
         ricevitore,
         metriche,
+        store,
         push_tx,
     };
     (handle, tokio::spawn(actor.esegui()))
@@ -228,6 +313,7 @@ struct RelayActor {
     mailbox: mpsc::Sender<MessaggioActor>,
     ricevitore: mpsc::Receiver<MessaggioActor>,
     metriche: Metriche,
+    store: SqliteStore,
     push_tx: Option<mpsc::Sender<TacitusId>>,
 }
 
@@ -252,17 +338,34 @@ impl RelayActor {
                         }
                         MessaggioActor::Registra {
                             registrazione,
+                            separa_iniziali,
                             risposta,
                         } => {
-                            let risultato = self.registra(registrazione);
+                            let risultato = self.registra(registrazione, separa_iniziali);
                             let _ = risposta.send(risultato);
                         }
                         MessaggioActor::Scadenza(comando) => {
                             let _ = self.processa(comando);
                         }
                         MessaggioActor::PulisciScadenze { ora, risposta } => {
-                            let scaduti = self.esegui_pulizia_scadenze(ora);
-                            let _ = risposta.send(scaduti);
+                            self.avvia_pulizia_scadenze(ora, Some(risposta));
+                        }
+                        MessaggioActor::ApplicaScadenze {
+                            scaduti_coda,
+                            inviti_scaduti,
+                            risposta,
+                        } => {
+                            let applicati = self.applica_pulizia_scadenze(scaduti_coda, inviti_scaduti);
+                            if let Some(tx) = risposta {
+                                let _ = tx.send(applicati);
+                            }
+                        }
+                        MessaggioActor::RegistraConsegnaCoda { deleted } => {
+                            if deleted > 0 {
+                                self.metriche
+                                    .registra_coda_offline(EsitoCodaOffline::Delivered, deleted as u64);
+                                self.aggiorna_metriche_coda_offline();
+                            }
                         }
                         MessaggioActor::Arresta(risposta) => {
                             self.chiudi_tutte(MotivoChiusura::RiavvioServizio);
@@ -272,22 +375,70 @@ impl RelayActor {
                     }
                 }
                 _ = pulizia_interval.tick() => {
-                    self.esegui_pulizia_scadenze(SqliteStore::now_unix_secs());
+                    self.avvia_pulizia_scadenze(SqliteStore::now_unix_secs(), None);
                 }
             }
         }
         self.chiudi_tutte(MotivoChiusura::RiavvioServizio);
     }
 
-    fn esegui_pulizia_scadenze(&mut self, ora: i64) -> usize {
-        let scaduti = self.relay.pulisci_scadenze_a(ora);
-        if scaduti > 0 {
+    fn avvia_pulizia_scadenze(&self, ora: i64, risposta: Option<oneshot::Sender<usize>>) {
+        let store = self.store.clone();
+        let mailbox = self.mailbox.clone();
+        tokio::spawn(async move {
+            let risultato =
+                tokio::task::spawn_blocking(move || store.purge_expired_detailed(ora)).await;
+            match risultato {
+                Ok(Ok((scaduti_coda, inviti_scaduti))) => {
+                    let _ = mailbox
+                        .send(MessaggioActor::ApplicaScadenze {
+                            scaduti_coda,
+                            inviti_scaduti,
+                            risposta,
+                        })
+                        .await;
+                }
+                Ok(Err(_)) | Err(_) => {
+                    tracing::warn!(evento = "errore_pulizia_scadenze_sqlite");
+                    if let Some(tx) = risposta {
+                        let _ = tx.send(0);
+                    }
+                }
+            }
+        });
+    }
+
+    fn applica_pulizia_scadenze(
+        &mut self,
+        scaduti_coda: usize,
+        inviti_scaduti: Vec<(GroupId, TacitusId)>,
+    ) -> usize {
+        self.relay.applica_inviti_scaduti(inviti_scaduti);
+        if scaduti_coda > 0 {
             self.metriche
-                .registra_coda_offline(EsitoCodaOffline::Expired, scaduti as u64);
+                .registra_coda_offline(EsitoCodaOffline::Expired, scaduti_coda as u64);
         }
         self.aggiorna_metriche_coda_offline();
         self.aggiorna_metriche_stato();
-        scaduti
+        scaduti_coda
+    }
+
+    fn registra_esito_coda(&self, esito: EsitoCodaRelay) {
+        if esito.enqueued > 0 {
+            self.metriche
+                .registra_coda_offline(EsitoCodaOffline::Enqueued, esito.enqueued);
+        }
+        if esito.expired > 0 {
+            self.metriche
+                .registra_coda_offline(EsitoCodaOffline::Expired, esito.expired);
+        }
+        if esito.rejected_full > 0 {
+            self.metriche
+                .registra_coda_offline(EsitoCodaOffline::RejectedFull, esito.rejected_full);
+        }
+        if esito.queue_changed {
+            self.aggiorna_metriche_coda_offline();
+        }
     }
 
     fn processa(&mut self, comando: ComandoRelay) -> Result<(), ErroreCoordinatore> {
@@ -322,20 +473,17 @@ impl RelayActor {
             | ComandoRelay::InstradaPairwiseGruppo { .. }
             | ComandoRelay::InstradaMessaggioGruppo { .. } => None,
         };
-        let (risultato, esito_riconnessioni) = self.relay.esegui_con_esito(comando);
+        let (risultato, esito_riconnessioni, esito_coda) = self.relay.esegui_con_dettagli(comando);
         if let Some(esito) = esito_riconnessioni {
             self.metriche
                 .registra_riconnessioni(esito.associate, esito.accodate, esito.rifiutate);
         }
+        self.registra_esito_coda(esito_coda);
         let eventi = match risultato {
             Ok(eventi) => eventi,
             Err(errore) => {
                 if !is_disconnetti {
                     self.metriche.registra_errore(CodiceErrore::from(errore));
-                    if errore == ErroreRelay::CodaOfflinePiena {
-                        self.metriche
-                            .registra_coda_offline(EsitoCodaOffline::RejectedFull, 1);
-                    }
                 }
                 return Err(ErroreCoordinatore::Relay(errore));
             }
@@ -351,9 +499,6 @@ impl RelayActor {
         if !is_routing_only || esito_eventi.is_err() {
             self.aggiorna_metriche_stato();
         }
-        if !is_disconnetti {
-            self.aggiorna_metriche_coda_offline();
-        }
         esito_eventi.map_err(|errore| {
             if !is_disconnetti {
                 self.metriche.registra_errore(CodiceErrore::from(errore));
@@ -362,7 +507,11 @@ impl RelayActor {
         })
     }
 
-    fn registra(&mut self, registrazione: RegistrazioneSessione) -> Result<(), ErroreCoordinatore> {
+    fn registra(
+        &mut self,
+        registrazione: RegistrazioneSessione,
+        separa_iniziali: bool,
+    ) -> Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore> {
         let RegistrazioneSessione {
             identita,
             sessione,
@@ -372,10 +521,11 @@ impl RelayActor {
         } = registrazione;
         self.destinatari
             .insert(sessione.clone(), Arc::clone(&destinatario));
-        let eventi = match self
-            .relay
-            .registra(identita, sessione.clone(), blocchi, features)
-        {
+        let (risultato, esito_coda) =
+            self.relay
+                .registra_con_dettagli(identita, sessione.clone(), blocchi, features);
+        self.registra_esito_coda(esito_coda);
+        let eventi = match risultato {
             Ok(eventi) => eventi,
             Err(errore) => {
                 self.destinatari.remove(&sessione);
@@ -384,18 +534,48 @@ impl RelayActor {
                 return Err(ErroreCoordinatore::Relay(errore));
             }
         };
-        if let Err(errore) = self.processa_eventi(eventi, ModalitaConsegna::SoloSessione(&sessione))
+        let (iniziali, restanti) = if separa_iniziali {
+            let mut iniziali = Vec::new();
+            let mut restanti = Vec::with_capacity(eventi.len());
+            for evento in eventi {
+                match evento {
+                    EventoRelay::Consegna {
+                        sessione: target,
+                        evento,
+                    } if target == sessione => {
+                        iniziali.push(EventoSessioneAccodabile {
+                            queue_id: None,
+                            evento,
+                        });
+                    }
+                    EventoRelay::ConsegnaAccodata {
+                        sessione: target,
+                        queue_id,
+                        evento,
+                    } if target == sessione => {
+                        iniziali.push(EventoSessioneAccodabile {
+                            queue_id: Some(queue_id),
+                            evento,
+                        });
+                    }
+                    altro => restanti.push(altro),
+                }
+            }
+            (iniziali, restanti)
+        } else {
+            (Vec::new(), eventi)
+        };
+        if let Err(errore) =
+            self.processa_eventi(restanti, ModalitaConsegna::SoloSessione(&sessione))
         {
             self.sessione_non_disponibile(&sessione);
             self.aggiorna_metriche_stato();
-            self.aggiorna_metriche_coda_offline();
             self.registra_errore_registrazione(errore);
             return Err(ErroreCoordinatore::Relay(errore));
         }
         self.aggiorna_metriche_stato();
-        self.aggiorna_metriche_coda_offline();
         self.metriche.registra_auth(EsitoAuth::Ok);
-        Ok(())
+        Ok(iniziali)
     }
 
     fn registra_errore_registrazione(&self, errore: ErroreRelay) {
@@ -415,7 +595,7 @@ impl RelayActor {
 
     fn aggiorna_metriche_coda_offline(&self) {
         self.metriche
-            .aggiorna_offline_queue_depth(self.relay.conteggio_coda_offline());
+            .aggiorna_offline_queue_depth(self.store.cached_offline_queue_depth());
     }
 
     fn processa_eventi(
@@ -423,6 +603,8 @@ impl RelayActor {
         eventi: Vec<EventoRelay>,
         modalita: ModalitaConsegna<'_>,
     ) -> Result<(), ErroreRelay> {
+        let mut da_confermare_diretto = Vec::new();
+        let mut errore_finale = None;
         for evento in eventi {
             match evento {
                 EventoRelay::Consegna { sessione, evento } => {
@@ -433,7 +615,8 @@ impl RelayActor {
                             ModalitaConsegna::MigliorSforzo => false,
                         };
                         if consegna_critica {
-                            return Err(ErroreRelay::ContattoNonDisponibile);
+                            errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
+                            break;
                         }
                     }
                 }
@@ -441,40 +624,34 @@ impl RelayActor {
                     sessione,
                     queue_id,
                     evento,
-                } => {
-                    if self.consegna(&sessione, evento).is_ok() {
-                        if self.relay.conferma_consegna_coda(queue_id) {
-                            self.metriche
-                                .registra_coda_offline(EsitoCodaOffline::Delivered, 1);
-                            self.aggiorna_metriche_coda_offline();
-                        }
-                    } else {
+                } => match self.consegna_accodata(&sessione, queue_id, evento) {
+                    Ok(true) => {}
+                    Ok(false) => da_confermare_diretto.push(queue_id),
+                    Err(()) => {
                         self.sessione_non_disponibile(&sessione);
                         let consegna_critica = match modalita {
                             ModalitaConsegna::SoloSessione(critica) => &sessione == critica,
                             ModalitaConsegna::MigliorSforzo => false,
                         };
                         if consegna_critica {
-                            return Err(ErroreRelay::ContattoNonDisponibile);
+                            errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
+                            break;
                         }
                     }
-                }
+                },
                 EventoRelay::ElementoAccodatoOffline { destinatario } => {
-                    self.metriche
-                        .registra_coda_offline(EsitoCodaOffline::Enqueued, 1);
-                    self.aggiorna_metriche_coda_offline();
-                    if let Some(push_tx) = &self.push_tx {
-                        let _ = push_tx.try_send(destinatario);
+                    if let Some(push_tx) = &self.push_tx
+                        && let Err(errore) = push_tx.try_send(destinatario)
+                    {
+                        match errore {
+                            mpsc::error::TrySendError::Full(_) => {
+                                tracing::warn!(evento = "coda_notifiche_push_piena");
+                            }
+                            mpsc::error::TrySendError::Closed(_) => {
+                                tracing::warn!(evento = "canale_notifiche_push_chiuso");
+                            }
+                        }
                     }
-                }
-                EventoRelay::CodaOfflineRifiutataPiena => {
-                    self.metriche
-                        .registra_coda_offline(EsitoCodaOffline::RejectedFull, 1);
-                }
-                EventoRelay::ScadutiOffline { conteggio } => {
-                    self.metriche
-                        .registra_coda_offline(EsitoCodaOffline::Expired, conteggio as u64);
-                    self.aggiorna_metriche_coda_offline();
                 }
                 EventoRelay::Instradamento {
                     mittente,
@@ -485,11 +662,13 @@ impl RelayActor {
                     let meta = metadati_frame_instradato(&ricevuto);
                     if self.consegna(&destinatario, ricevuto).is_err() {
                         self.sessione_non_disponibile(&destinatario);
-                        return Err(ErroreRelay::ContattoNonDisponibile);
+                        errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
+                        break;
                     }
                     if self.consegna(&mittente, conferma).is_err() {
                         self.sessione_non_disponibile(&mittente);
-                        return Err(ErroreRelay::ContattoNonDisponibile);
+                        errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
+                        break;
                     }
                     if let Some((tipo, byte)) = meta {
                         self.metriche.registra_frame_instradato(tipo, byte);
@@ -509,7 +688,8 @@ impl RelayActor {
                     }
                     if self.consegna(&mittente, conferma).is_err() {
                         self.sessione_non_disponibile(&mittente);
-                        return Err(ErroreRelay::ContattoNonDisponibile);
+                        errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
+                        break;
                     }
                     if let Some((tipo, byte)) = meta {
                         self.metriche.registra_frame_instradato(tipo, byte);
@@ -527,7 +707,18 @@ impl RelayActor {
                 }
             }
         }
-        Ok(())
+        if !da_confermare_diretto.is_empty() {
+            let rimossi = self.relay.conferma_consegne_coda(&da_confermare_diretto);
+            if rimossi > 0 {
+                self.metriche
+                    .registra_coda_offline(EsitoCodaOffline::Delivered, rimossi as u64);
+                self.aggiorna_metriche_coda_offline();
+            }
+        }
+        match errore_finale {
+            Some(errore) => Err(errore),
+            None => Ok(()),
+        }
     }
 
     fn consegna(&self, sessione: &SessionId, evento: EventoSessione) -> Result<(), ()> {
@@ -536,6 +727,25 @@ impl RelayActor {
         };
         match destinatario.consegna(evento) {
             Ok(()) => Ok(()),
+            Err(ConsegnaFallita::MailboxPiena) => {
+                self.metriche.incrementa_mailbox_droppate();
+                Err(())
+            }
+            Err(ConsegnaFallita::SessioneChiusa) => Err(()),
+        }
+    }
+
+    fn consegna_accodata(
+        &self,
+        sessione: &SessionId,
+        queue_id: i64,
+        evento: EventoSessione,
+    ) -> Result<bool, ()> {
+        let Some(destinatario) = self.destinatari.get(sessione) else {
+            return Err(());
+        };
+        match destinatario.consegna_accodata(queue_id, evento) {
+            Ok(conferma_asincrona) => Ok(conferma_asincrona),
             Err(ConsegnaFallita::MailboxPiena) => {
                 self.metriche.incrementa_mailbox_droppate();
                 Err(())
@@ -567,8 +777,6 @@ impl RelayActor {
                 | EventoRelay::InstradamentoMultiplo { .. }
                 | EventoRelay::ConsegnaAccodata { .. }
                 | EventoRelay::ElementoAccodatoOffline { .. }
-                | EventoRelay::CodaOfflineRifiutataPiena
-                | EventoRelay::ScadutiOffline { .. }
                 | EventoRelay::ChiudiSessione { .. } => {}
             }
         }

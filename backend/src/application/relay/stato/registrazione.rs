@@ -7,7 +7,7 @@ use crate::domain::{
     sessioni::{Presenza, SessionId, StatoSessione, has_offline_delivery},
 };
 
-use super::{ErroreRelay, EventoRelay, IdentitaRegistrata, Relay};
+use super::{ErroreRelay, EsitoCodaRelay, EventoRelay, IdentitaRegistrata, Relay};
 use crate::application::relay::{EventoSessione, MotivoChiusura};
 
 impl Relay {
@@ -18,20 +18,76 @@ impl Relay {
         blocchi: Vec<Blocco>,
         features: Vec<String>,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let tacitus_id = identita.tacitus_id().clone();
-        self.valida_blocchi(&tacitus_id, &blocchi)?;
-        if !self.identita.contains_key(&tacitus_id) && self.identita.len() >= 1024 {
-            return Err(ErroreRelay::CapacitaEsaurita);
-        }
-        let mut eventi = Vec::new();
-        let ora = Self::ora_unix_corrente();
+        self.registra_con_dettagli(identita, sessione, blocchi, features)
+            .0
+    }
 
-        if let Some(esistente) = self.identita.get(&tacitus_id) {
-            if esistente.identita.nickname() != identita.nickname()
-                || esistente.identita.documento_pubblico() != identita.documento_pubblico()
+    pub fn registra_con_dettagli(
+        &mut self,
+        identita: IdentitaAutenticata,
+        sessione: SessionId,
+        blocchi: Vec<Blocco>,
+        features: Vec<String>,
+    ) -> (Result<Vec<EventoRelay>, ErroreRelay>, EsitoCodaRelay) {
+        let mut esito_coda = EsitoCodaRelay::default();
+        let tacitus_id = identita.tacitus_id().clone();
+        if let Err(errore) = self.valida_blocchi(&tacitus_id, &blocchi) {
+            return (Err(errore), esito_coda);
+        }
+        if !self.identita.contains_key(&tacitus_id) && self.identita.len() >= 1024 {
+            return (Err(ErroreRelay::CapacitaEsaurita), esito_coda);
+        }
+        if let Some(esistente) = self.identita.get(&tacitus_id)
+            && (esistente.identita.nickname() != identita.nickname()
+                || esistente.identita.documento_pubblico() != identita.documento_pubblico())
+        {
+            return (Err(ErroreRelay::CollisioneIdentita), esito_coda);
+        }
+
+        let ora = Self::ora_unix_corrente();
+        let ha_offline = has_offline_delivery(&features);
+
+        let relazioni_da_rimuovere_su_downgrade: Vec<TacitusId> = if !ha_offline {
+            self.relazioni
+                .iter()
+                .filter_map(|rel| {
+                    rel.altra(&tacitus_id)
+                        .filter(|altra| !self.identita.contains_key(*altra))
+                        .cloned()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        if let Some(archivio) = self.archivio.as_ref() {
+            if archivio
+                .salva_meta_identita(&tacitus_id, identita.nickname(), &features, ora)
+                .is_err()
+                || archivio.sostituisci_blocchi(&tacitus_id, &blocchi).is_err()
             {
-                return Err(ErroreRelay::CollisioneIdentita);
+                tracing::warn!(evento = "errore_archivio_registrazione");
+                return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
             }
+            if !ha_offline {
+                for altra in &relazioni_da_rimuovere_su_downgrade {
+                    if archivio.rimuovi_relazione(&tacitus_id, altra).is_err() {
+                        tracing::warn!(evento = "errore_archivio_rimuovi_relazione_downgrade");
+                        return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
+                    }
+                }
+                if archivio
+                    .declassa_relazioni_offline(&tacitus_id, ora)
+                    .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_declassa_relazioni");
+                    return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
+                }
+            }
+        }
+
+        let mut eventi = Vec::new();
+        if let Some(esistente) = self.identita.get(&tacitus_id) {
             let precedente = esistente.sessione.id().clone();
             let era_attiva = esistente.sessione.attiva();
             self.identita_per_sessione.remove(&precedente);
@@ -45,13 +101,15 @@ impl Relay {
             }
         }
 
-        let ha_offline = has_offline_delivery(&features);
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.salva_meta_identita(&tacitus_id, identita.nickname(), &features, ora);
-            if !ha_offline {
-                self.relazioni_offline_capable
-                    .retain(|rel| !rel.contiene(&tacitus_id));
-                let _ = archivio.declassa_relazioni_offline(&tacitus_id, ora);
+        if !ha_offline {
+            self.relazioni_offline_capable
+                .retain(|rel| !rel.contiene(&tacitus_id));
+            for altra in relazioni_da_rimuovere_su_downgrade {
+                self.relazioni
+                    .remove(&crate::domain::relazioni::Relazione::new(
+                        tacitus_id.clone(),
+                        altra,
+                    ));
             }
         }
 
@@ -65,7 +123,7 @@ impl Relay {
         );
         self.identita_per_sessione
             .insert(sessione.clone(), tacitus_id.clone());
-        eventi.extend(self.sincronizza_blocchi(&tacitus_id, blocchi));
+        eventi.extend(self.sincronizza_blocchi(&tacitus_id, blocchi, &mut esito_coda));
         eventi.push(EventoRelay::Consegna {
             sessione: sessione.clone(),
             evento: EventoSessione::AutenticazioneCompletata {
@@ -77,24 +135,34 @@ impl Relay {
         if ha_offline {
             let mut inviti_gia_drenati = HashSet::new();
             if let Some(archivio) = self.archivio.as_ref() {
-                let (voci, scaduti) = archivio.drena_coda_offline(&tacitus_id, ora);
-                if scaduti > 0 {
-                    eventi.push(EventoRelay::ScadutiOffline { conteggio: scaduti });
-                }
-                for voce in voci {
-                    if let EventoSessione::InvitoGruppoRicevuto {
-                        ref group_id,
-                        epoca,
-                        ..
-                    } = voce.evento
-                    {
-                        inviti_gia_drenati.insert((group_id.clone(), epoca));
+                match archivio.drena_coda_offline(&tacitus_id, ora) {
+                    Ok((voci, scaduti)) => {
+                        if scaduti > 0 {
+                            esito_coda.expired += scaduti as u64;
+                            esito_coda.queue_changed = true;
+                        }
+                        for voce in voci {
+                            if let EventoSessione::InvitoGruppoRicevuto {
+                                ref group_id,
+                                epoca,
+                                ..
+                            } = voce.evento
+                            {
+                                inviti_gia_drenati.insert((group_id.clone(), epoca));
+                            }
+                            eventi.push(EventoRelay::ConsegnaAccodata {
+                                sessione: sessione.clone(),
+                                queue_id: voce.id,
+                                evento: voce.evento,
+                            });
+                        }
                     }
-                    eventi.push(EventoRelay::ConsegnaAccodata {
-                        sessione: sessione.clone(),
-                        queue_id: voce.id,
-                        evento: voce.evento,
-                    });
+                    Err(_) => {
+                        tracing::warn!(evento = "errore_archivio_drena_coda");
+                        self.identita_per_sessione.remove(&sessione);
+                        self.identita.remove(&tacitus_id);
+                        return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
+                    }
                 }
             }
             eventi.extend(self.snapshot_inviti_gruppo_escludendo(
@@ -108,7 +176,11 @@ impl Relay {
             });
         } else {
             if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_coda_destinatario(&tacitus_id);
+                match archivio.rimuovi_coda_destinatario(&tacitus_id) {
+                    Ok(rimossi) if rimossi > 0 => esito_coda.queue_changed = true,
+                    Ok(_) => {}
+                    Err(_) => tracing::warn!(evento = "errore_archivio_pulizia_coda_legacy"),
+                }
             }
             eventi.extend(self.snapshot_inviti_gruppo_escludendo(
                 &tacitus_id,
@@ -116,7 +188,7 @@ impl Relay {
                 &HashSet::<(GroupId, u64)>::new(),
             ));
         }
-        Ok(eventi)
+        (Ok(eventi), esito_coda)
     }
 
     fn valida_blocchi(&self, identita: &TacitusId, blocchi: &[Blocco]) -> Result<(), ErroreRelay> {
@@ -134,10 +206,8 @@ impl Relay {
         &mut self,
         identita: &TacitusId,
         nuovi_blocchi: Vec<Blocco>,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Vec<EventoRelay> {
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.sostituisci_blocchi(identita, &nuovi_blocchi);
-        }
         let identita_bloccate: Vec<_> = nuovi_blocchi
             .iter()
             .map(|blocco| blocco.verso.clone())
@@ -162,7 +232,11 @@ impl Relay {
                 })
                 .collect();
             for altra in coppie_bloccate {
-                let _ = archivio.rimuovi_coda_per_blocco(identita, &altra);
+                match archivio.rimuovi_coda_per_blocco(identita, &altra) {
+                    Ok(rimossi) if rimossi > 0 => esito_coda.queue_changed = true,
+                    Ok(_) => {}
+                    Err(_) => tracing::warn!(evento = "errore_archivio_rimuovi_coda_blocco"),
+                }
             }
         }
         let da_rimuovere: Vec<_> = self
@@ -176,15 +250,17 @@ impl Relay {
             .cloned()
             .collect();
         let mut eventi = Vec::new();
-        eventi.extend(self.rimuovi_inviti_gruppo_bloccati_per_identita(identita));
+        eventi.extend(self.rimuovi_inviti_gruppo_bloccati_per_identita(identita, esito_coda));
         for relazione in da_rimuovere {
             let Some(altra) = relazione.altra(identita).cloned() else {
                 continue;
             };
             self.relazioni.remove(&relazione);
             self.relazioni_offline_capable.remove(&relazione);
-            if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_relazione(identita, &altra);
+            if let Some(archivio) = self.archivio.as_ref()
+                && archivio.rimuovi_relazione(identita, &altra).is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_relazione_blocco");
             }
             self.rimuovi_intenti_reciproci(identita, &altra);
             if let Ok(sessione) = self.sessione_attiva(&altra) {

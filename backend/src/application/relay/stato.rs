@@ -74,6 +74,14 @@ pub struct EsitoRiconnessioni {
     pub rifiutate: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EsitoCodaRelay {
+    pub enqueued: u64,
+    pub expired: u64,
+    pub rejected_full: u64,
+    pub queue_changed: bool,
+}
+
 #[derive(Default)]
 pub struct Relay {
     identita: HashMap<TacitusId, IdentitaRegistrata>,
@@ -160,6 +168,7 @@ impl Relay {
                 },
             );
         }
+        relay.pulisci_stanze_gruppo_dopo_scadenza();
         Ok((relay, scaduti_coda))
     }
 
@@ -170,30 +179,50 @@ impl Relay {
             .as_secs() as i64
     }
 
-    pub fn conferma_consegna_coda(&self, queue_id: i64) -> bool {
-        self.archivio
-            .as_ref()
-            .is_some_and(|archivio| archivio.conferma_consegna_coda(queue_id))
-    }
-
-    pub fn pulisci_scadenze_a(&mut self, ora: i64) -> usize {
+    pub fn conferma_consegne_coda(&self, queue_ids: &[i64]) -> usize {
         let Some(archivio) = self.archivio.as_ref() else {
             return 0;
         };
-        let (scaduti_coda, inviti_scaduti) = archivio.pulisci_scadenze(ora);
+        match archivio.conferma_consegne_coda(queue_ids) {
+            Ok(deleted) => deleted,
+            Err(_) => {
+                tracing::warn!(evento = "errore_archivio_conferma_coda");
+                0
+            }
+        }
+    }
+
+    /// Applies expired group invite cleanup to in-memory rooms after storage expiry completes.
+    pub fn applica_inviti_scaduti(&mut self, inviti_scaduti: Vec<(GroupId, TacitusId)>) {
         for (gid, target_id) in inviti_scaduti {
             if let Some(stanza) = self.gruppi.get_mut(&gid) {
                 stanza.inviti_pendenti.remove(&target_id);
             }
             self.rimuovi_stanza_se_inattiva(&gid);
         }
-        scaduti_coda
+    }
+
+    pub fn pulisci_scadenze_a(&mut self, ora: i64) -> usize {
+        let Some(archivio) = self.archivio.as_ref() else {
+            return 0;
+        };
+        match archivio.pulisci_scadenze(ora) {
+            Ok((scaduti_coda, inviti_scaduti)) => {
+                self.applica_inviti_scaduti(inviti_scaduti);
+                scaduti_coda
+            }
+            Err(_) => {
+                tracing::warn!(evento = "errore_archivio_pulizia_scadenze");
+                0
+            }
+        }
     }
 
     pub fn conteggio_coda_offline(&self) -> usize {
         self.archivio
             .as_ref()
-            .map_or(0, |archivio| archivio.conteggio_coda_offline())
+            .and_then(|archivio| archivio.conteggio_coda_offline().ok())
+            .unwrap_or(0)
     }
 
     pub(super) fn meta_identita(&self, identita: &TacitusId) -> Option<(String, Vec<String>)> {
@@ -204,10 +233,13 @@ impl Relay {
             ));
         }
         let archivio = self.archivio.as_ref()?;
-        archivio
-            .leggi_meta_identita(identita)
-            .ok()?
-            .map(|meta| (meta.nickname, meta.features))
+        match archivio.leggi_meta_identita(identita) {
+            Ok(meta) => meta.map(|m| (m.nickname, m.features)),
+            Err(_) => {
+                tracing::warn!(evento = "errore_archivio_leggi_meta_identita");
+                None
+            }
+        }
     }
 
     pub(super) fn identita_ha_offline_delivery(&self, identita: &TacitusId) -> bool {
@@ -244,34 +276,44 @@ impl Relay {
         destinatario: &TacitusId,
         evento: &EventoSessione,
         ora: i64,
+        notifica_push: bool,
         eventi: &mut Vec<EventoRelay>,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<(), ErroreRelay> {
         let Some(archivio) = self.archivio.as_ref() else {
             return Err(ErroreRelay::ContattoNonDisponibile);
         };
         match archivio.accoda_offline(destinatario, evento, ora) {
-            EsitoAccodamentoOffline::Accodato {
+            Ok(EsitoAccodamentoOffline::Accodato {
                 scaduti_rimossi, ..
-            } => {
+            }) => {
                 if scaduti_rimossi > 0 {
-                    eventi.push(EventoRelay::ScadutiOffline {
-                        conteggio: scaduti_rimossi,
+                    esito_coda.expired += scaduti_rimossi as u64;
+                }
+                esito_coda.enqueued += 1;
+                esito_coda.queue_changed = true;
+                if notifica_push {
+                    eventi.push(EventoRelay::ElementoAccodatoOffline {
+                        destinatario: destinatario.clone(),
                     });
                 }
-                eventi.push(EventoRelay::ElementoAccodatoOffline {
-                    destinatario: destinatario.clone(),
-                });
                 Ok(())
             }
-            EsitoAccodamentoOffline::CodaPiena { scaduti_rimossi } => {
+            Ok(EsitoAccodamentoOffline::CodaPiena { scaduti_rimossi }) => {
                 if scaduti_rimossi > 0 {
-                    eventi.push(EventoRelay::ScadutiOffline {
-                        conteggio: scaduti_rimossi,
-                    });
+                    esito_coda.expired += scaduti_rimossi as u64;
+                    esito_coda.queue_changed = true;
                 }
+                esito_coda.rejected_full += 1;
                 Err(ErroreRelay::CodaOfflinePiena)
             }
-            EsitoAccodamentoOffline::PayloadTroppoGrande => Err(ErroreRelay::PayloadTroppoGrande),
+            Ok(EsitoAccodamentoOffline::PayloadTroppoGrande) => {
+                Err(ErroreRelay::PayloadTroppoGrande)
+            }
+            Err(_) => {
+                tracing::warn!(evento = "errore_archivio_accoda_offline");
+                Err(ErroreRelay::ServizioNonDisponibile)
+            }
         }
     }
 
@@ -287,7 +329,7 @@ impl Relay {
     }
 
     pub fn esegui(&mut self, comando: ComandoRelay) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        self.esegui_con_esito(comando).0
+        self.esegui_con_dettagli(comando).0
     }
 
     pub fn esegui_con_esito(
@@ -297,18 +339,33 @@ impl Relay {
         Result<Vec<EventoRelay>, ErroreRelay>,
         Option<EsitoRiconnessioni>,
     ) {
+        let (risultato, riconnessioni, _) = self.esegui_con_dettagli(comando);
+        (risultato, riconnessioni)
+    }
+
+    pub fn esegui_con_dettagli(
+        &mut self,
+        comando: ComandoRelay,
+    ) -> (
+        Result<Vec<EventoRelay>, ErroreRelay>,
+        Option<EsitoRiconnessioni>,
+        EsitoCodaRelay,
+    ) {
+        let mut esito_coda = EsitoCodaRelay::default();
         if let ComandoRelay::SincronizzaRiconnessioni {
             sessione,
             richiesta,
             contatti,
         } = comando
         {
-            return self.sincronizza_riconnessioni_con_esito(&sessione, richiesta, contatti);
+            let (risultato, riconnessioni) =
+                self.sincronizza_riconnessioni_con_esito(&sessione, richiesta, contatti);
+            return (risultato, riconnessioni, esito_coda);
         }
         let risultato = match comando {
             ComandoRelay::Disconnetti { sessione } => self.disconnetti(&sessione),
             ComandoRelay::ScadenzaSessione { identita, sessione } => {
-                Ok(self.scadenza_sessione(&identita, &sessione))
+                Ok(self.scadenza_sessione(&identita, &sessione, &mut esito_coda))
             }
             ComandoRelay::CreaIntento {
                 sessione,
@@ -330,7 +387,7 @@ impl Relay {
                 sessione,
                 richiesta,
                 destinatario,
-            } => self.blocca(&sessione, richiesta, destinatario),
+            } => self.blocca(&sessione, richiesta, destinatario, &mut esito_coda),
             ComandoRelay::Sblocca {
                 sessione,
                 richiesta,
@@ -342,7 +399,14 @@ impl Relay {
                 destinatario,
                 tipo,
                 corpo,
-            } => self.instrada(sessione, richiesta, destinatario, tipo, corpo),
+            } => self.instrada(
+                sessione,
+                richiesta,
+                destinatario,
+                tipo,
+                corpo,
+                &mut esito_coda,
+            ),
             ComandoRelay::UniscitiAlGruppo {
                 sessione,
                 richiesta,
@@ -365,6 +429,7 @@ impl Relay {
                 epoca,
                 firma,
                 revoche,
+                &mut esito_coda,
             ),
             ComandoRelay::InviaInvitoGruppo {
                 sessione,
@@ -386,19 +451,32 @@ impl Relay {
                 creatore_chiave_pubblica,
                 epoca,
                 firma,
+                &mut esito_coda,
             ),
             ComandoRelay::AnnullaInvitoGruppo {
                 sessione,
                 richiesta,
                 group_id,
                 destinatario,
-            } => self.annulla_invito_gruppo(&sessione, richiesta, group_id, destinatario),
+            } => self.annulla_invito_gruppo(
+                &sessione,
+                richiesta,
+                group_id,
+                destinatario,
+                &mut esito_coda,
+            ),
             ComandoRelay::RispondiInvitoGruppo {
                 sessione,
                 richiesta,
                 group_id,
                 accettato,
-            } => self.rispondi_invito_gruppo(&sessione, richiesta, group_id, accettato),
+            } => self.rispondi_invito_gruppo(
+                &sessione,
+                richiesta,
+                group_id,
+                accettato,
+                &mut esito_coda,
+            ),
             ComandoRelay::RimuoviMembroGruppo {
                 sessione,
                 richiesta,
@@ -413,18 +491,19 @@ impl Relay {
                 destinatario,
                 epoca,
                 firma,
+                &mut esito_coda,
             ),
             ComandoRelay::EliminaGruppo {
                 sessione,
                 richiesta,
                 group_id,
                 firma,
-            } => self.elimina_gruppo(&sessione, richiesta, group_id, firma),
+            } => self.elimina_gruppo(&sessione, richiesta, group_id, firma, &mut esito_coda),
             ComandoRelay::AbbandonaGruppo {
                 sessione,
                 richiesta,
                 group_id,
-            } => self.abbandona_gruppo(&sessione, richiesta, group_id),
+            } => self.abbandona_gruppo(&sessione, richiesta, group_id, &mut esito_coda),
             ComandoRelay::InstradaPairwiseGruppo {
                 sessione,
                 richiesta,
@@ -439,15 +518,22 @@ impl Relay {
                 destinatario,
                 tipo,
                 corpo,
+                &mut esito_coda,
             ),
             ComandoRelay::InstradaMessaggioGruppo {
                 sessione,
                 richiesta,
                 group_id,
                 corpo,
-            } => self.instrada_messaggio_gruppo(sessione, richiesta, group_id, corpo),
+            } => self.instrada_messaggio_gruppo(
+                sessione,
+                richiesta,
+                group_id,
+                corpo,
+                &mut esito_coda,
+            ),
         };
-        (risultato, None)
+        (risultato, None, esito_coda)
     }
 
     pub fn snapshot_stato(&self) -> SnapshotStatoRelay {

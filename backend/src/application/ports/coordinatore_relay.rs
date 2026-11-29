@@ -15,6 +15,15 @@ pub struct RegistrazioneSessione {
 
 pub trait DestinatarioSessione: Send + Sync + 'static {
     fn consegna(&self, evento: EventoSessione) -> Result<(), ConsegnaFallita>;
+    /// Delivers a queued offline item; returns `Ok(true)` when deletion is confirmed asynchronously after transport write.
+    fn consegna_accodata(
+        &self,
+        _queue_id: i64,
+        evento: EventoSessione,
+    ) -> Result<bool, ConsegnaFallita> {
+        self.consegna(evento)?;
+        Ok(false)
+    }
     fn chiudi(&self, motivo: MotivoChiusura);
 }
 

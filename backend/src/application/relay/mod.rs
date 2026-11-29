@@ -3,8 +3,8 @@ mod eventi;
 mod stato;
 
 pub use comandi::ComandoRelay;
-pub use eventi::{EventoRelay, EventoSessione, MotivoChiusura};
-pub use stato::{EsitoRiconnessioni, Relay, SnapshotStatoRelay};
+pub use eventi::{EventoRelay, EventoSessione, EventoSessioneAccodabile, MotivoChiusura};
+pub use stato::{EsitoCodaRelay, EsitoRiconnessioni, Relay, SnapshotStatoRelay};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErroreRelay {
@@ -20,4 +20,5 @@ pub enum ErroreRelay {
     TroppiGruppi,
     CodaOfflinePiena,
     PayloadTroppoGrande,
+    ServizioNonDisponibile,
 }

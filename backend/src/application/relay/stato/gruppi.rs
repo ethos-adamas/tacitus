@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-use super::{GruppoScioltoTombstone, InvitoGruppoPendente, Relay, StanzaGruppo};
+use super::{EsitoCodaRelay, GruppoScioltoTombstone, InvitoGruppoPendente, Relay, StanzaGruppo};
 
 impl Relay {
     #[allow(clippy::too_many_arguments)]
@@ -35,6 +35,7 @@ impl Relay {
         epoca: u64,
         firma: Vec<u8>,
         revoche: Vec<RevocaGruppo>,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
         if epoca == 0 || revoche.len() > MASSIME_REVOCHE_PER_GRUPPO {
@@ -104,7 +105,99 @@ impl Relay {
             .to_owned();
 
         let ora = Self::ora_unix_corrente();
-        let stanza_nuova = !self.gruppi.contains_key(&group_id);
+        let ha_offline_mittente = self.identita_ha_offline_delivery(&mittente);
+        let persisti_stanza = ha_offline_mittente
+            || self.identita_ha_offline_delivery(&creatore_id)
+            || self
+                .gruppi
+                .get(&group_id)
+                .is_some_and(|stanza| self.stanza_ha_persistenza_attiva(stanza));
+        let epoca_effettiva = self
+            .gruppi
+            .get(&group_id)
+            .and_then(|stanza| stanza.membri_verificati.get(&mittente))
+            .map_or(epoca, |esistente| esistente.epoca.max(epoca));
+
+        let mut revoche_da_applicare = Vec::new();
+        {
+            let existing_revocations = self.gruppi.get(&group_id).map(|s| &s.revoche);
+            let existing_count = existing_revocations.map_or(0, HashMap::len);
+            let mut inserted_new = 0_usize;
+            for revoca in &revoche {
+                let aggiorna = match existing_revocations.and_then(|r| r.get(&revoca.destinatario))
+                {
+                    Some(esistente) => revoca.epoca > esistente.epoca,
+                    None => {
+                        if existing_count + inserted_new < MASSIME_REVOCHE_PER_GRUPPO {
+                            inserted_new += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if aggiorna {
+                    revoche_da_applicare.push(revoca.clone());
+                }
+            }
+        }
+
+        let voci_coda = if ha_offline_mittente && let Some(archivio) = self.archivio.as_ref() {
+            match archivio.drena_coda_gruppo(&mittente, &group_id, ora) {
+                Ok((voci, scaduti)) => {
+                    if scaduti > 0 {
+                        esito_coda.expired += scaduti as u64;
+                        esito_coda.queue_changed = true;
+                    }
+                    voci
+                }
+                Err(_) => {
+                    tracing::warn!(evento = "errore_archivio_drena_coda_gruppo");
+                    return Err(ErroreRelay::ServizioNonDisponibile);
+                }
+            }
+        } else {
+            Vec::new()
+        };
+
+        if let Some(archivio) = self.archivio.as_ref() {
+            if persisti_stanza {
+                if archivio
+                    .salva_stanza_gruppo(&group_id, &nome, &creatore_id, ora)
+                    .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_salva_stanza_gruppo");
+                    return Err(ErroreRelay::ServizioNonDisponibile);
+                }
+                for revoca in &revoche_da_applicare {
+                    if archivio
+                        .salva_revoca_gruppo(&group_id, revoca, ora)
+                        .is_err()
+                    {
+                        tracing::warn!(evento = "errore_archivio_salva_revoca_gruppo");
+                        return Err(ErroreRelay::ServizioNonDisponibile);
+                    }
+                }
+            }
+            if ha_offline_mittente
+                && archivio
+                    .salva_membro_gruppo(
+                        &group_id,
+                        &MembroGruppoPersistito {
+                            tacitus_id: mittente.clone(),
+                            nickname: nickname.clone(),
+                            epoca: epoca_effettiva,
+                            firma: firma.clone(),
+                        },
+                        ora,
+                    )
+                    .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_salva_membro_gruppo");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
+        }
+
         let stanza = self
             .gruppi
             .entry(group_id.clone())
@@ -118,46 +211,46 @@ impl Relay {
                 revoche: HashMap::new(),
             });
 
-        if stanza_nuova && let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.salva_stanza_gruppo(&group_id, &nome, &creatore_id, ora);
-        }
-
         let mut revoche_espulse = Vec::new();
-        for revoca in revoche {
-            let aggiorna = match stanza.revoche.get(&revoca.destinatario) {
-                Some(esistente) => revoca.epoca > esistente.epoca,
-                None => stanza.revoche.len() < MASSIME_REVOCHE_PER_GRUPPO,
-            };
-            if aggiorna {
-                let target_id = revoca.destinatario.clone();
-                let target_epoca = revoca.epoca;
-                stanza.revoche.insert(target_id.clone(), revoca.clone());
+        for revoca in revoche_da_applicare {
+            let target_id = revoca.destinatario.clone();
+            let target_epoca = revoca.epoca;
+            stanza.revoche.insert(target_id.clone(), revoca.clone());
+            if stanza
+                .inviti_pendenti
+                .get(&target_id)
+                .is_some_and(|inv| inv.epoca <= target_epoca)
+            {
+                stanza.inviti_pendenti.remove(&target_id);
                 if let Some(archivio) = self.archivio.as_ref() {
-                    let _ = archivio.salva_revoca_gruppo(&group_id, &revoca, ora);
+                    if archivio
+                        .rimuovi_invito_gruppo(&group_id, &target_id)
+                        .is_err()
+                    {
+                        tracing::warn!(evento = "errore_archivio_rimuovi_invito_gruppo");
+                    }
+                    match archivio.rimuovi_invito_accodato(&target_id, &group_id) {
+                        Ok(rimossi) if rimossi > 0 => esito_coda.queue_changed = true,
+                        Ok(_) => {}
+                        Err(_) => tracing::warn!(evento = "errore_archivio_rimuovi_invito_coda"),
+                    }
                 }
-                if stanza
-                    .inviti_pendenti
-                    .get(&target_id)
-                    .is_some_and(|inv| inv.epoca <= target_epoca)
+            }
+            let era_membro = stanza
+                .membri_verificati
+                .get(&target_id)
+                .is_some_and(|m| m.epoca <= target_epoca);
+            stanza.membri_online.remove(&target_id);
+            if era_membro {
+                stanza.membri_verificati.remove(&target_id);
+                if let Some(archivio) = self.archivio.as_ref()
+                    && archivio
+                        .rimuovi_membro_gruppo(&group_id, &target_id)
+                        .is_err()
                 {
-                    stanza.inviti_pendenti.remove(&target_id);
-                    if let Some(archivio) = self.archivio.as_ref() {
-                        let _ = archivio.rimuovi_invito_gruppo(&group_id, &target_id);
-                        let _ = archivio.rimuovi_invito_accodato(&target_id, &group_id);
-                    }
+                    tracing::warn!(evento = "errore_archivio_rimuovi_membro_gruppo");
                 }
-                let era_membro = stanza
-                    .membri_verificati
-                    .get(&target_id)
-                    .is_some_and(|m| m.epoca <= target_epoca);
-                stanza.membri_online.remove(&target_id);
-                if era_membro {
-                    stanza.membri_verificati.remove(&target_id);
-                    if let Some(archivio) = self.archivio.as_ref() {
-                        let _ = archivio.rimuovi_membro_gruppo(&group_id, &target_id);
-                    }
-                    revoche_espulse.push(revoca);
-                }
+                revoche_espulse.push(revoca);
             }
         }
 
@@ -167,19 +260,19 @@ impl Relay {
             .is_some_and(|inv| inv.epoca <= epoca)
         {
             stanza.inviti_pendenti.remove(&mittente);
-            if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_invito_gruppo(&group_id, &mittente);
+            if let Some(archivio) = self.archivio.as_ref()
+                && archivio
+                    .rimuovi_invito_gruppo(&group_id, &mittente)
+                    .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_invito_gruppo");
             }
         }
 
         let gia_online = stanza.membri_online.contains_key(&mittente);
-        let epoca_effettiva = stanza
-            .membri_verificati
-            .get(&mittente)
-            .map_or(epoca, |esistente| esistente.epoca.max(epoca));
         let membro = MembroGruppoOnline {
             tacitus_id: mittente.clone(),
-            nickname: nickname.clone(),
+            nickname,
             epoca: epoca_effettiva,
         };
         stanza
@@ -188,18 +281,6 @@ impl Relay {
         stanza
             .membri_verificati
             .insert(mittente.clone(), membro.clone());
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.salva_membro_gruppo(
-                &group_id,
-                &MembroGruppoPersistito {
-                    tacitus_id: mittente.clone(),
-                    nickname,
-                    epoca: epoca_effettiva,
-                    firma,
-                },
-                ora,
-            );
-        }
 
         let stato_membri = Self::membri_stato_ordinati(stanza);
         let stato_revoche = Self::revoche_ordinate(stanza);
@@ -228,20 +309,12 @@ impl Relay {
             },
         }];
 
-        if self.identita_ha_offline_delivery(&mittente)
-            && let Some(archivio) = self.archivio.as_ref()
-        {
-            let (voci, scaduti) = archivio.drena_coda_gruppo(&mittente, &group_id, ora);
-            if scaduti > 0 {
-                eventi.push(EventoRelay::ScadutiOffline { conteggio: scaduti });
-            }
-            for voce in voci {
-                eventi.push(EventoRelay::ConsegnaAccodata {
-                    sessione: sessione.clone(),
-                    queue_id: voce.id,
-                    evento: voce.evento,
-                });
-            }
+        for voce in voci_coda {
+            eventi.push(EventoRelay::ConsegnaAccodata {
+                sessione: sessione.clone(),
+                queue_id: voce.id,
+                evento: voce.evento,
+            });
         }
 
         if !gia_online {
@@ -273,6 +346,7 @@ impl Relay {
                     },
                     ora,
                     &mut eventi,
+                    esito_coda,
                 );
             }
             if revoca.destinatario != mittente {
@@ -287,6 +361,7 @@ impl Relay {
                     },
                     ora,
                     &mut eventi,
+                    esito_coda,
                 );
             }
         }
@@ -306,6 +381,7 @@ impl Relay {
         creatore_chiave_pubblica: Vec<u8>,
         epoca: u64,
         firma: Vec<u8>,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
         if destinatario == mittente || epoca == 0 {
@@ -390,58 +466,71 @@ impl Relay {
             firma: firma.clone(),
         };
 
+        let persisti_invito = self.puo_accodare_invito_offline(&mittente, &destinatario);
         let mut eventi_consegna = Vec::new();
         if let Ok(sessione_target) = self.sessione_attiva(&destinatario) {
             eventi_consegna.push(EventoRelay::Consegna {
                 sessione: sessione_target.clone(),
                 evento: evento_invito,
             });
-        } else if self.puo_accodare_invito_offline(&mittente, &destinatario) {
-            self.accoda_evento_offline(&destinatario, &evento_invito, ora, &mut eventi_consegna)?;
+        } else if persisti_invito {
+            self.accoda_evento_offline(
+                &destinatario,
+                &evento_invito,
+                ora,
+                true,
+                &mut eventi_consegna,
+                esito_coda,
+            )?;
+        }
+
+        if persisti_invito
+            && let Some(archivio) = self.archivio.as_ref()
+            && (archivio
+                .salva_stanza_gruppo(&group_id, &nome, &mittente, ora)
+                .is_err()
+                || archivio
+                    .salva_invito_gruppo(
+                        &InvitoGruppoPersistito {
+                            group_id: group_id.clone(),
+                            nome: nome.clone(),
+                            creatore_id: mittente.clone(),
+                            creatore_nickname: nickname_canonico.clone(),
+                            creatore_chiave_pubblica: creatore_chiave_pubblica.clone(),
+                            destinatario: destinatario.clone(),
+                            epoca,
+                            firma: firma.clone(),
+                        },
+                        ora,
+                    )
+                    .is_err())
+        {
+            tracing::warn!(evento = "errore_archivio_salva_invito_gruppo");
+            return Err(ErroreRelay::ServizioNonDisponibile);
         }
 
         let invito = InvitoGruppoPendente {
             nome: nome.clone(),
             creatore_id: mittente.clone(),
-            creatore_nickname: nickname_canonico.clone(),
-            creatore_chiave_pubblica: creatore_chiave_pubblica.clone(),
+            creatore_nickname: nickname_canonico,
+            creatore_chiave_pubblica,
             epoca,
-            firma: firma.clone(),
+            firma,
         };
 
-        let stanza_nuova = !self.gruppi.contains_key(&group_id);
         let stanza = self
             .gruppi
             .entry(group_id.clone())
             .or_insert_with(|| StanzaGruppo {
                 group_id: group_id.clone(),
-                nome: nome.clone(),
-                creatore_id: mittente.clone(),
+                nome,
+                creatore_id: mittente,
                 membri_online: HashMap::new(),
                 membri_verificati: HashMap::new(),
                 inviti_pendenti: HashMap::new(),
                 revoche: HashMap::new(),
             });
         stanza.inviti_pendenti.insert(destinatario.clone(), invito);
-
-        if let Some(archivio) = self.archivio.as_ref() {
-            if stanza_nuova {
-                let _ = archivio.salva_stanza_gruppo(&group_id, &nome, &mittente, ora);
-            }
-            let _ = archivio.salva_invito_gruppo(
-                &InvitoGruppoPersistito {
-                    group_id: group_id.clone(),
-                    nome,
-                    creatore_id: mittente,
-                    creatore_nickname: nickname_canonico,
-                    creatore_chiave_pubblica,
-                    destinatario: destinatario.clone(),
-                    epoca,
-                    firma,
-                },
-                ora,
-            );
-        }
 
         let mut eventi = vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
@@ -461,6 +550,7 @@ impl Relay {
         richiesta: RichiestaId,
         group_id: GroupId,
         destinatario: TacitusId,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
         if self
@@ -469,18 +559,28 @@ impl Relay {
         {
             return Err(ErroreRelay::GruppoSciolto);
         }
-        let stanza = self
-            .gruppi
-            .get_mut(&group_id)
-            .ok_or(ErroreRelay::GruppoNonDisponibile)?;
-        if stanza.creatore_id != mittente {
-            return Err(ErroreRelay::RichiestaNonValida);
+        {
+            let stanza = self
+                .gruppi
+                .get(&group_id)
+                .ok_or(ErroreRelay::GruppoNonDisponibile)?;
+            if stanza.creatore_id != mittente {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            if !stanza.inviti_pendenti.contains_key(&destinatario) {
+                return Err(ErroreRelay::GruppoNonDisponibile);
+            }
         }
-        if stanza.inviti_pendenti.remove(&destinatario).is_none() {
-            return Err(ErroreRelay::GruppoNonDisponibile);
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio
+                .rimuovi_invito_gruppo(&group_id, &destinatario)
+                .is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_rimuovi_invito_gruppo");
+            return Err(ErroreRelay::ServizioNonDisponibile);
         }
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.rimuovi_invito_gruppo(&group_id, &destinatario);
+        if let Some(stanza) = self.gruppi.get_mut(&group_id) {
+            stanza.inviti_pendenti.remove(&destinatario);
         }
         self.rimuovi_stanza_se_inattiva(&group_id);
 
@@ -503,18 +603,33 @@ impl Relay {
                 evento: evento_annullato,
             });
         } else if self.puo_accodare_invito_offline(&mittente, &destinatario) {
-            let rimossi = self
+            let rimossi = match self
                 .archivio
                 .as_ref()
-                .map_or(0, |a| a.rimuovi_invito_accodato(&destinatario, &group_id));
+                .map(|a| a.rimuovi_invito_accodato(&destinatario, &group_id))
+            {
+                Some(Ok(n)) => {
+                    if n > 0 {
+                        esito_coda.queue_changed = true;
+                    }
+                    n
+                }
+                Some(Err(_)) => {
+                    tracing::warn!(evento = "errore_archivio_rimuovi_invito_coda");
+                    0
+                }
+                None => 0,
+            };
             if rimossi == 0 {
                 let ora = Self::ora_unix_corrente();
-                if matches!(
-                    self.accoda_evento_offline(&destinatario, &evento_annullato, ora, &mut eventi),
-                    Err(ErroreRelay::CodaOfflinePiena)
-                ) {
-                    eventi.push(EventoRelay::CodaOfflineRifiutataPiena);
-                }
+                let _ = self.accoda_evento_offline(
+                    &destinatario,
+                    &evento_annullato,
+                    ora,
+                    true,
+                    &mut eventi,
+                    esito_coda,
+                );
             }
         }
         Ok(eventi)
@@ -526,6 +641,7 @@ impl Relay {
         richiesta: RichiestaId,
         group_id: GroupId,
         accettato: bool,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
 
@@ -543,8 +659,12 @@ impl Relay {
             if let Some(stanza) = self.gruppi.get_mut(&group_id) {
                 stanza.inviti_pendenti.remove(&mittente);
             }
-            if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_invito_gruppo(&group_id, &mittente);
+            if let Some(archivio) = self.archivio.as_ref()
+                && archivio
+                    .rimuovi_invito_gruppo(&group_id, &mittente)
+                    .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_invito_bloccato");
             }
             self.rimuovi_stanza_se_inattiva(&group_id);
             return Err(ErroreRelay::ContattoNonDisponibile);
@@ -553,11 +673,16 @@ impl Relay {
         let ora = Self::ora_unix_corrente();
 
         if !accettato {
+            if let Some(archivio) = self.archivio.as_ref()
+                && archivio
+                    .rimuovi_invito_gruppo(&group_id, &mittente)
+                    .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_invito_rifiuto");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
             if let Some(stanza) = self.gruppi.get_mut(&group_id) {
                 stanza.inviti_pendenti.remove(&mittente);
-            }
-            if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_invito_gruppo(&group_id, &mittente);
             }
             self.rimuovi_stanza_se_inattiva(&group_id);
 
@@ -579,38 +704,50 @@ impl Relay {
                 },
                 ora,
                 &mut eventi,
+                esito_coda,
             );
             return Ok(eventi);
         }
 
-        let stanza = self
-            .gruppi
-            .get(&group_id)
-            .ok_or(ErroreRelay::GruppoNonDisponibile)?;
-        if stanza
-            .revoche
-            .get(&mittente)
-            .is_some_and(|r| r.epoca >= invito.epoca)
-        {
-            if let Some(stanza) = self.gruppi.get_mut(&group_id) {
-                stanza.inviti_pendenti.remove(&mittente);
+        let (epoca_effettiva, stanza_nome) = {
+            let stanza = self
+                .gruppi
+                .get(&group_id)
+                .ok_or(ErroreRelay::GruppoNonDisponibile)?;
+            if stanza
+                .revoche
+                .get(&mittente)
+                .is_some_and(|r| r.epoca >= invito.epoca)
+            {
+                if let Some(archivio) = self.archivio.as_ref()
+                    && archivio
+                        .rimuovi_invito_gruppo(&group_id, &mittente)
+                        .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_rimuovi_invito_revocato");
+                }
+                if let Some(stanza) = self.gruppi.get_mut(&group_id) {
+                    stanza.inviti_pendenti.remove(&mittente);
+                }
+                self.rimuovi_stanza_se_inattiva(&group_id);
+                return Err(ErroreRelay::MembroGruppoRevocato);
             }
-            if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_invito_gruppo(&group_id, &mittente);
+            if !Self::identita_partecipa_al_gruppo(stanza, &mittente)
+                && self.conteggio_gruppi_attivi(&mittente) >= MASSIMO_GRUPPI_PER_IDENTITA
+            {
+                return Err(ErroreRelay::TroppiGruppi);
             }
-            self.rimuovi_stanza_se_inattiva(&group_id);
-            return Err(ErroreRelay::MembroGruppoRevocato);
-        }
-        if !Self::identita_partecipa_al_gruppo(stanza, &mittente)
-            && self.conteggio_gruppi_attivi(&mittente) >= MASSIMO_GRUPPI_PER_IDENTITA
-        {
-            return Err(ErroreRelay::TroppiGruppi);
-        }
-        if !stanza.membri_verificati.contains_key(&mittente)
-            && stanza.membri_verificati.len() >= MASSIMO_MEMBRI_PER_GRUPPO
-        {
-            return Err(ErroreRelay::GruppoNonDisponibile);
-        }
+            if !stanza.membri_verificati.contains_key(&mittente)
+                && stanza.membri_verificati.len() >= MASSIMO_MEMBRI_PER_GRUPPO
+            {
+                return Err(ErroreRelay::GruppoNonDisponibile);
+            }
+            let epoca_effettiva = stanza
+                .membri_verificati
+                .get(&mittente)
+                .map_or(invito.epoca, |esistente| esistente.epoca.max(invito.epoca));
+            (epoca_effettiva, stanza.nome.clone())
+        };
 
         let nickname = self
             .identita
@@ -619,6 +756,37 @@ impl Relay {
             .identita
             .nickname()
             .to_owned();
+        let ha_offline = self.identita_ha_offline_delivery(&mittente);
+
+        if let Some(archivio) = self.archivio.as_ref() {
+            if archivio
+                .rimuovi_invito_gruppo(&group_id, &mittente)
+                .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_invito_accettato");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
+            if ha_offline
+                && (archivio
+                    .salva_stanza_gruppo(&group_id, &stanza_nome, &creatore_id, ora)
+                    .is_err()
+                    || archivio
+                        .salva_membro_gruppo(
+                            &group_id,
+                            &MembroGruppoPersistito {
+                                tacitus_id: mittente.clone(),
+                                nickname: nickname.clone(),
+                                epoca: epoca_effettiva,
+                                firma: invito.firma,
+                            },
+                            ora,
+                        )
+                        .is_err())
+            {
+                tracing::warn!(evento = "errore_archivio_salva_membro_accettato");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
+        }
 
         let stanza = self
             .gruppi
@@ -626,13 +794,9 @@ impl Relay {
             .ok_or(ErroreRelay::GruppoNonDisponibile)?;
         stanza.inviti_pendenti.remove(&mittente);
         let gia_online = stanza.membri_online.contains_key(&mittente);
-        let epoca_effettiva = stanza
-            .membri_verificati
-            .get(&mittente)
-            .map_or(invito.epoca, |esistente| esistente.epoca.max(invito.epoca));
         let membro = MembroGruppoOnline {
             tacitus_id: mittente.clone(),
-            nickname: nickname.clone(),
+            nickname,
             epoca: epoca_effettiva,
         };
         stanza
@@ -641,20 +805,6 @@ impl Relay {
         stanza
             .membri_verificati
             .insert(mittente.clone(), membro.clone());
-
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.rimuovi_invito_gruppo(&group_id, &mittente);
-            let _ = archivio.salva_membro_gruppo(
-                &group_id,
-                &MembroGruppoPersistito {
-                    tacitus_id: mittente.clone(),
-                    nickname,
-                    epoca: epoca_effettiva,
-                    firma: invito.firma,
-                },
-                ora,
-            );
-        }
 
         let nome = stanza.nome.clone();
         let stato_membri = Self::membri_stato_ordinati(stanza);
@@ -688,6 +838,7 @@ impl Relay {
             },
             ora,
             &mut eventi,
+            esito_coda,
         );
 
         if !gia_online {
@@ -707,6 +858,7 @@ impl Relay {
         Ok(eventi)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn rimuovi_membro_gruppo(
         &mut self,
         sessione: &SessionId,
@@ -715,6 +867,7 @@ impl Relay {
         destinatario: TacitusId,
         epoca: u64,
         firma: Vec<u8>,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
         let identita_mittente = self
@@ -735,55 +888,98 @@ impl Relay {
 
         let creatore_doc = documento_da_identita(&identita_mittente)
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
+        let (stanza_nome, aggiorna_revoca, rimuovi_invito, persisti_revoca) = {
+            let stanza = self
+                .gruppi
+                .get(&group_id)
+                .ok_or(ErroreRelay::GruppoNonDisponibile)?;
+            if stanza.creatore_id != mittente {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            if !revoca.verifica(&group_id, &creatore_doc) {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            if stanza
+                .membri_verificati
+                .get(&destinatario)
+                .is_some_and(|m| m.epoca > epoca)
+            {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            if !stanza.revoche.contains_key(&destinatario)
+                && stanza.revoche.len() >= MASSIME_REVOCHE_PER_GRUPPO
+            {
+                return Err(ErroreRelay::CapacitaEsaurita);
+            }
+            let aggiorna = stanza
+                .revoche
+                .get(&destinatario)
+                .is_none_or(|esistente| epoca > esistente.epoca);
+            let rimuovi_inv = stanza
+                .inviti_pendenti
+                .get(&destinatario)
+                .is_some_and(|inv| inv.epoca <= epoca);
+            let persisti = self.identita_ha_offline_delivery(&mittente)
+                || stanza
+                    .membri_verificati
+                    .keys()
+                    .any(|id| id != &destinatario && self.identita_ha_offline_delivery(id))
+                || stanza.inviti_pendenti.iter().any(|(target_id, inv)| {
+                    target_id != &destinatario
+                        && self.puo_accodare_invito_offline(&inv.creatore_id, target_id)
+                });
+            (stanza.nome.clone(), aggiorna, rimuovi_inv, persisti)
+        };
+
+        let ora = Self::ora_unix_corrente();
+        if let Some(archivio) = self.archivio.as_ref() {
+            if rimuovi_invito
+                && archivio
+                    .rimuovi_invito_gruppo(&group_id, &destinatario)
+                    .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_invito_revoca");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
+            if aggiorna_revoca
+                && persisti_revoca
+                && (archivio
+                    .salva_stanza_gruppo(&group_id, &stanza_nome, &mittente, ora)
+                    .is_err()
+                    || archivio
+                        .salva_revoca_gruppo(&group_id, &revoca, ora)
+                        .is_err())
+            {
+                tracing::warn!(evento = "errore_archivio_salva_revoca_gruppo");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
+            if archivio
+                .rimuovi_membro_gruppo(&group_id, &destinatario)
+                .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_membro_gruppo");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
+        }
+
         let stanza = self
             .gruppi
             .get_mut(&group_id)
             .ok_or(ErroreRelay::GruppoNonDisponibile)?;
-        if stanza.creatore_id != mittente {
-            return Err(ErroreRelay::RichiestaNonValida);
-        }
-        if !revoca.verifica(&group_id, &creatore_doc) {
-            return Err(ErroreRelay::RichiestaNonValida);
-        }
-        if stanza
-            .membri_verificati
-            .get(&destinatario)
-            .is_some_and(|m| m.epoca > epoca)
-        {
-            return Err(ErroreRelay::RichiestaNonValida);
-        }
-        if !stanza.revoche.contains_key(&destinatario)
-            && stanza.revoche.len() >= MASSIME_REVOCHE_PER_GRUPPO
-        {
-            return Err(ErroreRelay::CapacitaEsaurita);
-        }
-
-        let ora = Self::ora_unix_corrente();
         stanza.membri_online.remove(&destinatario);
         stanza.membri_verificati.remove(&destinatario);
-        if stanza
-            .inviti_pendenti
-            .get(&destinatario)
-            .is_some_and(|inv| inv.epoca <= epoca)
-        {
+        if rimuovi_invito {
             stanza.inviti_pendenti.remove(&destinatario);
             if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_invito_gruppo(&group_id, &destinatario);
-                let _ = archivio.rimuovi_invito_accodato(&destinatario, &group_id);
+                match archivio.rimuovi_invito_accodato(&destinatario, &group_id) {
+                    Ok(rimossi) if rimossi > 0 => esito_coda.queue_changed = true,
+                    Ok(_) => {}
+                    Err(_) => tracing::warn!(evento = "errore_archivio_rimuovi_invito_coda"),
+                }
             }
         }
-        let aggiorna = stanza
-            .revoche
-            .get(&destinatario)
-            .is_none_or(|esistente| epoca > esistente.epoca);
-        if aggiorna {
+        if aggiorna_revoca {
             stanza.revoche.insert(destinatario.clone(), revoca.clone());
-            if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.salva_revoca_gruppo(&group_id, &revoca, ora);
-            }
-        }
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.rimuovi_membro_gruppo(&group_id, &destinatario);
         }
 
         let mut altri_verificati: Vec<TacitusId> = stanza
@@ -814,6 +1010,7 @@ impl Relay {
                 },
                 ora,
                 &mut eventi,
+                esito_coda,
             );
         }
 
@@ -828,6 +1025,7 @@ impl Relay {
                 },
                 ora,
                 &mut eventi,
+                esito_coda,
             );
         }
 
@@ -840,6 +1038,7 @@ impl Relay {
         richiesta: RichiestaId,
         group_id: GroupId,
         firma: Vec<u8>,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
         if firma.len() != 64 {
@@ -874,10 +1073,18 @@ impl Relay {
         }
 
         let ora = Self::ora_unix_corrente();
-        let stanza = self.gruppi.remove(&group_id);
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.rimuovi_stanza_gruppo(&group_id);
+        let persisti_tombstone = self.identita_ha_offline_delivery(&mittente)
+            || self
+                .gruppi
+                .get(&group_id)
+                .is_some_and(|s| self.stanza_ha_persistenza_attiva(s));
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio.rimuovi_stanza_gruppo(&group_id).is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_rimuovi_stanza_elimina");
+            return Err(ErroreRelay::ServizioNonDisponibile);
         }
+        let stanza = self.gruppi.remove(&group_id);
         self.registra_tombstone(
             group_id.clone(),
             mittente.clone(),
@@ -885,6 +1092,7 @@ impl Relay {
                 firma: firma.clone(),
             },
             ora,
+            persisti_tombstone,
         );
 
         let mut eventi = vec![EventoRelay::Consegna {
@@ -913,6 +1121,7 @@ impl Relay {
                     },
                     ora,
                     &mut eventi,
+                    esito_coda,
                 );
             }
             let mut invitees: Vec<TacitusId> = stanza.inviti_pendenti.keys().cloned().collect();
@@ -929,22 +1138,32 @@ impl Relay {
                         evento: evento_annullato,
                     });
                 } else if self.puo_accodare_invito_offline(&mittente, &target_id) {
-                    let rimossi = self
+                    let rimossi = match self
                         .archivio
                         .as_ref()
-                        .map_or(0, |a| a.rimuovi_invito_accodato(&target_id, &group_id));
-                    if rimossi == 0
-                        && matches!(
-                            self.accoda_evento_offline(
-                                &target_id,
-                                &evento_annullato,
-                                ora,
-                                &mut eventi
-                            ),
-                            Err(ErroreRelay::CodaOfflinePiena)
-                        )
+                        .map(|a| a.rimuovi_invito_accodato(&target_id, &group_id))
                     {
-                        eventi.push(EventoRelay::CodaOfflineRifiutataPiena);
+                        Some(Ok(n)) => {
+                            if n > 0 {
+                                esito_coda.queue_changed = true;
+                            }
+                            n
+                        }
+                        Some(Err(_)) => {
+                            tracing::warn!(evento = "errore_archivio_rimuovi_invito_coda");
+                            0
+                        }
+                        None => 0,
+                    };
+                    if rimossi == 0 {
+                        let _ = self.accoda_evento_offline(
+                            &target_id,
+                            &evento_annullato,
+                            ora,
+                            true,
+                            &mut eventi,
+                            esito_coda,
+                        );
                     }
                 }
             }
@@ -958,22 +1177,32 @@ impl Relay {
         sessione: &SessionId,
         richiesta: RichiestaId,
         group_id: GroupId,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
+        {
+            let stanza = self.stanza_attiva(&group_id)?;
+            if stanza.creatore_id == mittente {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            if !stanza.membri_verificati.contains_key(&mittente) {
+                return Err(ErroreRelay::GruppoNonDisponibile);
+            }
+        }
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio
+                .rimuovi_membro_gruppo(&group_id, &mittente)
+                .is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_abbandona_gruppo");
+            return Err(ErroreRelay::ServizioNonDisponibile);
+        }
         let stanza = self.stanza_attiva_mut(&group_id)?;
-        if stanza.creatore_id == mittente {
-            return Err(ErroreRelay::RichiestaNonValida);
-        }
         stanza.membri_online.remove(&mittente);
-        if stanza.membri_verificati.remove(&mittente).is_none() {
-            return Err(ErroreRelay::GruppoNonDisponibile);
-        }
+        stanza.membri_verificati.remove(&mittente);
         let mut altri_verificati: Vec<TacitusId> =
             stanza.membri_verificati.keys().cloned().collect();
         altri_verificati.sort();
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.rimuovi_membro_gruppo(&group_id, &mittente);
-        }
         self.rimuovi_stanza_se_inattiva(&group_id);
 
         let ora = Self::ora_unix_corrente();
@@ -994,11 +1223,13 @@ impl Relay {
                 },
                 ora,
                 &mut eventi,
+                esito_coda,
             );
         }
         Ok(eventi)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn instrada_pairwise_gruppo(
         &self,
         sessione: SessionId,
@@ -1007,6 +1238,7 @@ impl Relay {
         destinatario: TacitusId,
         tipo: TipoPayloadPairwiseGruppo,
         corpo: CorpoCifrato,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(&sessione)?.clone();
         if destinatario == mittente {
@@ -1044,6 +1276,7 @@ impl Relay {
         if !self.puo_accodare_tra(&mittente, &destinatario) {
             return Err(ErroreRelay::ContattoNonDisponibile);
         }
+        let notifica_push = self.sessione_attiva(&destinatario).is_err();
         let mut eventi = Vec::new();
         let ricevuto = EventoSessione::PayloadPairwiseGruppoRicevuto {
             group_id: group_id.clone(),
@@ -1055,7 +1288,9 @@ impl Relay {
             &destinatario,
             &ricevuto,
             Self::ora_unix_corrente(),
+            notifica_push,
             &mut eventi,
+            esito_coda,
         )?;
         eventi.push(EventoRelay::Consegna {
             sessione,
@@ -1075,6 +1310,7 @@ impl Relay {
         richiesta: RichiestaId,
         group_id: GroupId,
         corpo: CorpoCifrato,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(&sessione)?.clone();
         let stanza = self.stanza_attiva(&group_id)?;
@@ -1110,17 +1346,28 @@ impl Relay {
             if !self.puo_accodare_tra(&mittente, peer_id) {
                 continue;
             }
-            match self.accoda_evento_offline(peer_id, &ricevuto, ora, &mut eventi_coda) {
+            // Active WebSocket sessions that have not sent group.join yet still drain via group.join without Web Push.
+            let notifica_push = self.sessione_attiva(peer_id).is_err();
+            match self.accoda_evento_offline(
+                peer_id,
+                &ricevuto,
+                ora,
+                notifica_push,
+                &mut eventi_coda,
+                esito_coda,
+            ) {
                 Ok(()) => {
                     accodati += 1;
                 }
                 Err(ErroreRelay::CodaOfflinePiena) => {
                     rifiutati_pieni += 1;
-                    eventi_coda.push(EventoRelay::CodaOfflineRifiutataPiena);
                 }
                 Err(ErroreRelay::PayloadTroppoGrande) => {
+                    return Err(ErroreRelay::PayloadTroppoGrande);
+                }
+                Err(ErroreRelay::ServizioNonDisponibile) => {
                     if destinatari_online.is_empty() && accodati == 0 {
-                        return Err(ErroreRelay::PayloadTroppoGrande);
+                        return Err(ErroreRelay::ServizioNonDisponibile);
                     }
                 }
                 Err(_) => {}
@@ -1181,8 +1428,9 @@ impl Relay {
             if let Some(stanza) = self.gruppi.get_mut(&group_id)
                 && stanza.membri_verificati.remove(identita).is_some()
                 && let Some(archivio) = self.archivio.as_ref()
+                && archivio.rimuovi_membro_gruppo(&group_id, identita).is_err()
             {
-                let _ = archivio.rimuovi_membro_gruppo(&group_id, identita);
+                tracing::warn!(evento = "errore_archivio_rimuovi_membro_scadenza");
             }
         }
     }
@@ -1190,6 +1438,7 @@ impl Relay {
     pub(super) fn rimuovi_inviti_gruppo_creatore(
         &mut self,
         creatore: &TacitusId,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Vec<EventoRelay> {
         let mut annullamenti = Vec::new();
         for stanza in self.gruppi.values_mut() {
@@ -1198,8 +1447,17 @@ impl Relay {
             }
             for (target_id, _) in stanza.inviti_pendenti.drain() {
                 if let Some(archivio) = self.archivio.as_ref() {
-                    let _ = archivio.rimuovi_invito_gruppo(&stanza.group_id, &target_id);
-                    let _ = archivio.rimuovi_invito_accodato(&target_id, &stanza.group_id);
+                    if archivio
+                        .rimuovi_invito_gruppo(&stanza.group_id, &target_id)
+                        .is_err()
+                    {
+                        tracing::warn!(evento = "errore_archivio_rimuovi_invito_scadenza");
+                    }
+                    match archivio.rimuovi_invito_accodato(&target_id, &stanza.group_id) {
+                        Ok(rimossi) if rimossi > 0 => esito_coda.queue_changed = true,
+                        Ok(_) => {}
+                        Err(_) => tracing::warn!(evento = "errore_archivio_rimuovi_invito_coda"),
+                    }
                 }
                 annullamenti.push((stanza.group_id.clone(), target_id));
             }
@@ -1230,8 +1488,10 @@ impl Relay {
             .collect();
         for gid in da_rimuovere {
             self.gruppi.remove(&gid);
-            if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_stanza_gruppo(&gid);
+            if let Some(archivio) = self.archivio.as_ref()
+                && archivio.rimuovi_stanza_gruppo(&gid).is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_stanza_scadenza");
             }
         }
     }
@@ -1239,6 +1499,7 @@ impl Relay {
     pub(super) fn rimuovi_inviti_gruppo_bloccati_per_identita(
         &mut self,
         identita: &TacitusId,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Vec<EventoRelay> {
         let blocchi = &self.blocchi;
         let esiste_blocco = |a: &TacitusId, b: &TacitusId| {
@@ -1262,8 +1523,19 @@ impl Relay {
                 for target_id in da_rimuovere {
                     stanza.inviti_pendenti.remove(&target_id);
                     if let Some(archivio) = self.archivio.as_ref() {
-                        let _ = archivio.rimuovi_invito_gruppo(&stanza.group_id, &target_id);
-                        let _ = archivio.rimuovi_invito_accodato(&target_id, &stanza.group_id);
+                        if archivio
+                            .rimuovi_invito_gruppo(&stanza.group_id, &target_id)
+                            .is_err()
+                        {
+                            tracing::warn!(evento = "errore_archivio_rimuovi_invito_blocco");
+                        }
+                        match archivio.rimuovi_invito_accodato(&target_id, &stanza.group_id) {
+                            Ok(rimossi) if rimossi > 0 => esito_coda.queue_changed = true,
+                            Ok(_) => {}
+                            Err(_) => {
+                                tracing::warn!(evento = "errore_archivio_rimuovi_invito_coda");
+                            }
+                        }
                     }
                     if &creatore == identita {
                         annullati_per_target.push((stanza.group_id.clone(), target_id));
@@ -1342,20 +1614,27 @@ impl Relay {
         evento: EventoSessione,
         ora: i64,
         eventi: &mut Vec<EventoRelay>,
+        esito_coda: &mut EsitoCodaRelay,
     ) {
         if let Ok(sessione_peer) = self.sessione_attiva(destinatario) {
             eventi.push(EventoRelay::Consegna {
                 sessione: sessione_peer.clone(),
                 evento,
             });
-        } else if self.puo_accodare_tra(mittente, destinatario)
-            && matches!(
-                self.accoda_evento_offline(destinatario, &evento, ora, eventi),
-                Err(ErroreRelay::CodaOfflinePiena)
-            )
-        {
-            eventi.push(EventoRelay::CodaOfflineRifiutataPiena);
+        } else if self.puo_accodare_tra(mittente, destinatario) {
+            let _ =
+                self.accoda_evento_offline(destinatario, &evento, ora, true, eventi, esito_coda);
         }
+    }
+
+    fn stanza_ha_persistenza_attiva(&self, stanza: &StanzaGruppo) -> bool {
+        stanza
+            .membri_verificati
+            .keys()
+            .any(|id| self.identita_ha_offline_delivery(id))
+            || stanza.inviti_pendenti.iter().any(|(target_id, inv)| {
+                self.puo_accodare_invito_offline(&inv.creatore_id, target_id)
+            })
     }
 
     fn stanza_attiva(&self, group_id: &GroupId) -> Result<&StanzaGruppo, ErroreRelay> {
@@ -1406,8 +1685,10 @@ impl Relay {
             .is_some_and(|stanza| self.stanza_inattiva(stanza));
         if rimuovi {
             self.gruppi.remove(group_id);
-            if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_stanza_gruppo(group_id);
+            if let Some(archivio) = self.archivio.as_ref()
+                && archivio.rimuovi_stanza_gruppo(group_id).is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_stanza_inattiva");
             }
         }
     }
@@ -1418,15 +1699,26 @@ impl Relay {
         creatore_id: TacitusId,
         tombstone: GruppoScioltoTombstone,
         ora: i64,
+        persisti: bool,
     ) {
         let firma = tombstone.firma.clone();
         let evicted =
             self.registra_tombstone_locale(group_id.clone(), creatore_id.clone(), tombstone);
-        if let Some(archivio) = self.archivio.as_ref() {
+        if persisti && let Some(archivio) = self.archivio.as_ref() {
             for (ev_gid, ev_creator) in evicted {
-                let _ = archivio.rimuovi_scioglimento_gruppo(&ev_gid, &ev_creator);
+                if archivio
+                    .rimuovi_scioglimento_gruppo(&ev_gid, &ev_creator)
+                    .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_rimuovi_scioglimento");
+                }
             }
-            let _ = archivio.salva_scioglimento_gruppo(&group_id, &creatore_id, &firma, ora);
+            if archivio
+                .salva_scioglimento_gruppo(&group_id, &creatore_id, &firma, ora)
+                .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_salva_scioglimento");
+            }
         }
     }
 

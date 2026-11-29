@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-use super::Relay;
+use super::{EsitoCodaRelay, Relay};
 
 enum AzioneRiconnessione {
     Associa(TacitusId),
@@ -212,12 +212,17 @@ impl Relay {
         destinatario: TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio
+                .rimuovi_relazione(&mittente, &destinatario)
+                .is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_rimuovi_relazione");
+            return Err(ErroreRelay::ServizioNonDisponibile);
+        }
         let relazione = Relazione::new(mittente.clone(), destinatario.clone());
         self.relazioni.remove(&relazione);
         self.relazioni_offline_capable.remove(&relazione);
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.rimuovi_relazione(&mittente, &destinatario);
-        }
         self.rimuovi_intenti_reciproci(&mittente, &destinatario);
         let mut eventi = vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
@@ -242,6 +247,7 @@ impl Relay {
         sessione: &SessionId,
         richiesta: RichiestaId,
         destinatario: TacitusId,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
         if mittente == destinatario {
@@ -255,9 +261,19 @@ impl Relay {
             return Err(ErroreRelay::CapacitaEsaurita);
         }
         if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.aggiungi_blocco(&blocco);
-            let _ = archivio.rimuovi_relazione(&mittente, &destinatario);
-            let _ = archivio.rimuovi_coda_per_blocco(&mittente, &destinatario);
+            if archivio.aggiungi_blocco(&blocco).is_err()
+                || archivio
+                    .rimuovi_relazione(&mittente, &destinatario)
+                    .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_blocco");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
+            match archivio.rimuovi_coda_per_blocco(&mittente, &destinatario) {
+                Ok(rimossi) if rimossi > 0 => esito_coda.queue_changed = true,
+                Ok(_) => {}
+                Err(_) => tracing::warn!(evento = "errore_archivio_rimuovi_coda_blocco"),
+            }
         }
         self.blocchi.insert(blocco);
         let relazione = Relazione::new(mittente.clone(), destinatario.clone());
@@ -271,7 +287,7 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
-        eventi.extend(self.rimuovi_inviti_gruppo_bloccati_per_identita(&mittente));
+        eventi.extend(self.rimuovi_inviti_gruppo_bloccati_per_identita(&mittente, esito_coda));
         if let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario) {
             eventi.push(EventoRelay::Consegna {
                 sessione: sessione_destinatario.clone(),
@@ -291,10 +307,13 @@ impl Relay {
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
         let blocco = Blocco::new(mittente, destinatario.clone());
-        self.blocchi.remove(&blocco);
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.rimuovi_blocco(&blocco);
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio.rimuovi_blocco(&blocco).is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_sblocco");
+            return Err(ErroreRelay::ServizioNonDisponibile);
         }
+        self.blocchi.remove(&blocco);
         Ok(vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
             evento: EventoSessione::SbloccoConfermato {
@@ -311,6 +330,7 @@ impl Relay {
         destinatario: TacitusId,
         tipo: TipoPayload,
         corpo: CorpoCifrato,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(&sessione)?.clone();
         let relazione = Relazione::new(mittente.clone(), destinatario.clone());
@@ -349,7 +369,9 @@ impl Relay {
             &destinatario,
             &ricevuto,
             Self::ora_unix_corrente(),
+            true,
             &mut eventi,
+            esito_coda,
         )?;
         eventi.push(EventoRelay::Consegna {
             sessione,
@@ -383,6 +405,25 @@ impl Relay {
             .ok_or(ErroreRelay::ContattoNonDisponibile)?;
         let offline_capable = has_offline_delivery(&mittente_runtime.features)
             && has_offline_delivery(&destinatario_runtime.features);
+        let mittente_sessione = mittente_runtime.sessione.id().clone();
+        let mittente_nickname = mittente_runtime.identita.nickname().to_owned();
+        let mittente_features = mittente_runtime.features.clone();
+        let destinatario_sessione = destinatario_runtime.sessione.id().clone();
+        let destinatario_nickname = destinatario_runtime.identita.nickname().to_owned();
+        let destinatario_features = destinatario_runtime.features.clone();
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio
+                .salva_relazione(
+                    mittente,
+                    destinatario,
+                    offline_capable,
+                    Self::ora_unix_corrente(),
+                )
+                .is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_salva_relazione");
+            return Err(ErroreRelay::ServizioNonDisponibile);
+        }
         let relazione = Relazione::new(mittente.clone(), destinatario.clone());
         self.relazioni.insert(relazione.clone());
         if offline_capable {
@@ -390,20 +431,6 @@ impl Relay {
         } else {
             self.relazioni_offline_capable.remove(&relazione);
         }
-        if let Some(archivio) = self.archivio.as_ref() {
-            let _ = archivio.salva_relazione(
-                mittente,
-                destinatario,
-                offline_capable,
-                Self::ora_unix_corrente(),
-            );
-        }
-        let mittente_sessione = mittente_runtime.sessione.id().clone();
-        let mittente_nickname = mittente_runtime.identita.nickname().to_owned();
-        let mittente_features = mittente_runtime.features.clone();
-        let destinatario_sessione = destinatario_runtime.sessione.id().clone();
-        let destinatario_nickname = destinatario_runtime.identita.nickname().to_owned();
-        let destinatario_features = destinatario_runtime.features.clone();
         self.rimuovi_intenti_reciproci(mittente, destinatario);
         Ok(vec![
             EventoRelay::Consegna {

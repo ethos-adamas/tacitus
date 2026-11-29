@@ -1,7 +1,10 @@
 use std::{
     net::SocketAddr,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -11,15 +14,27 @@ use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use serde_json::{Value, json};
 use tacitus_backend::{
     application::{
-        ports::coordinatore_relay::{CoordinatoreRelay, RegistrazioneSessione},
-        relay::ComandoRelay,
+        ports::{
+            archivio_relay::{
+                ArchivioRelay, ErroreArchivio, EsitoAccodamentoOffline, InvitoGruppoPersistito,
+                MembroGruppoPersistito, MetaIdentita, StatoPersistitoRelay, VoceCodaOffline,
+            },
+            coordinatore_relay::{CoordinatoreRelay, ErroreCoordinatore, RegistrazioneSessione},
+        },
+        relay::{ComandoRelay, ErroreRelay, EventoSessione, Relay},
     },
     domain::{
+        gruppi::{GroupId, NomeGruppo, RevocaGruppo},
         identita::{IdentitaAutenticata, TacitusId},
+        relay::{CorpoCifrato, RichiestaId, TipoPayload},
+        relazioni::Blocco,
         sessioni::SessionId,
     },
     infrastructure::{
-        actors::{RelayHandle, avvia_relay_actor_con_persistenza, nuovo_canale_sessione},
+        actors::{
+            RelayHandle, avvia_relay_actor_con_persistenza, nuovo_canale_sessione,
+            nuovo_canale_sessione_tracciato,
+        },
         configurazione::Configurazione,
         osservabilita::{EsitoWebPush, Metriche, crea_router_metriche},
         storage::{
@@ -442,15 +457,11 @@ async fn uno_a_uno_offline_consegna_fifo_dopo_scadenza_30s_e_riavvio_con_queue_d
         complete_pairwise_handshake(&alice_key, alice_doc.clone(), &bob_key, bob_doc.clone());
     let bob_state_json = bob_ratchet.export_state_json().unwrap();
 
-    // Bob disconnects; simulate >30s grace-period expiry via ScadenzaSessione
+    // Bob disconnects while Alice stays connected -> verify Alice only receives presence offline.
     bob_ws.close(None).await.unwrap();
     let presence_off = read_frame(&mut alice_ws).await;
     assert_eq!(presence_off["type"], "presence.changed");
     assert_eq!(presence_off["online"], false);
-
-    // Wait briefly so Disconnetti processes, then force ScadenzaSessione directly?
-    // Even better: verify via a dedicated RelayActor test OR full server restart (which destroys all RAM).
-    // Verify Alice does NOT get contact.state { active: false } on server1 before restart.
     assert_no_frame(&mut alice_ws).await;
 
     // When: full backend restart on the same SQLite file (all RAM wiped, past any 30s session state)
@@ -1835,4 +1846,1217 @@ async fn gruppo_1_4_0_e_coda_piena_unico_destinatario_e_push_gauge_su_riavvio() 
         Some(200.0)
     );
     server2.stop().await;
+}
+
+#[tokio::test]
+async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_non_perde_messaggi() {
+    // Part A: >512 initial frames (320 pre-seeded contacts + 1 matched contact + 200 offline messages + auth.ready + queue.drained)
+    let db = TempDb::new("drain_over_512_and_mid_disconnect");
+    let features = Some(vec!["reconnect_receipt", "groups", "offline_delivery"]);
+
+    let (_alice_key, alice_doc) = identity_for(71, "alice");
+    let (bob_key, bob_doc) = identity_for(72, "bob");
+    let alice_tid = TacitusId::from_bytes(*alice_doc.id());
+    let bob_tid = TacitusId::from_bytes(*bob_doc.id());
+    let alice_id = format_tacitus_id(alice_doc.id());
+    let bob_id = format_tacitus_id(bob_doc.id());
+
+    {
+        let seed_store = SqliteStore::open(Some(&db.path)).unwrap();
+        let now = SqliteStore::now_unix_secs();
+        let feat_vec = vec![
+            "reconnect_receipt".to_owned(),
+            "groups".to_owned(),
+            "offline_delivery".to_owned(),
+        ];
+        seed_store
+            .salva_meta_identita(&bob_tid, "bob", &feat_vec, now)
+            .unwrap();
+        for idx in 0_u16..320 {
+            let mut raw = [0_u8; 16];
+            raw[0] = 0xFE;
+            raw[1] = 0x01;
+            raw[14..16].copy_from_slice(&idx.to_be_bytes());
+            let peer_tid = TacitusId::from_bytes(raw);
+            seed_store
+                .salva_meta_identita(&peer_tid, &format!("peer-{idx}"), &feat_vec, now)
+                .unwrap();
+            seed_store
+                .salva_relazione(&bob_tid, &peer_tid, true, now)
+                .unwrap();
+        }
+    }
+
+    let server1 = TestServer::start(Some(db.path.clone())).await;
+    let (mut alice_ws, _, _, _) =
+        connect_auth_with_features(server1.address, "alice", 71, features.clone(), vec![]).await;
+    let _ = read_until_queue_drained(&mut alice_ws).await;
+    let (mut bob_ws, _, _, _) =
+        connect_auth_with_features(server1.address, "bob", 72, features.clone(), vec![]).await;
+    let bob_seed_init = read_until_queue_drained(&mut bob_ws).await;
+    assert_eq!(bob_seed_init.len(), 321); // 320 seeded contact.matched + queue.drained
+
+    // Alice & Bob match
+    send_json(
+        &mut alice_ws,
+        json!({ "v": 3, "type": "contact.add", "request_id": "m-a", "tacitus_id": bob_id }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
+    send_json(
+        &mut bob_ws,
+        json!({ "v": 3, "type": "contact.add", "request_id": "m-b", "tacitus_id": alice_id }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "contact.matched");
+
+    // Bob goes offline; Alice queues 200 messages + 20 control? Wait: 321 contacts + 200 messages + queue.drained = 522 > 512!
+    bob_ws.close(None).await.unwrap();
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "presence.changed");
+
+    for idx in 0..MAX_OFFLINE_MESSAGES_PER_RECIPIENT {
+        send_json(
+            &mut alice_ws,
+            json!({
+                "v": 3,
+                "type": "message.send",
+                "request_id": format!("bulk-{idx}"),
+                "to_id": bob_id,
+                "body": format!("bulk-body-{idx:03}"),
+            }),
+        )
+        .await;
+        assert_eq!(read_frame(&mut alice_ws).await["type"], "message.sent");
+    }
+
+    // Bob reconnects -> >512 initial frames (auth.ready + 321 contact.matched + 200 message.received + queue.drained = 523 frames!) drain without MailboxPiena
+    let (mut bob_ws2, _, _, _) =
+        connect_auth_with_features(server1.address, "bob", 72, features.clone(), vec![]).await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "presence.changed");
+    let bob_bulk_frames = read_until_queue_drained(&mut bob_ws2).await;
+    let matched_count = bob_bulk_frames
+        .iter()
+        .filter(|f| f["type"] == "contact.matched")
+        .count();
+    let msg_frames: Vec<&Value> = bob_bulk_frames
+        .iter()
+        .filter(|f| f["type"] == "message.received")
+        .collect();
+    assert_eq!(matched_count, 321);
+    assert_eq!(msg_frames.len(), 200);
+    for (idx, frame) in msg_frames.iter().enumerate() {
+        assert_eq!(frame["body"], format!("bulk-body-{idx:03}"));
+    }
+    assert_eq!(bob_bulk_frames.last().unwrap()["type"], "queue.drained");
+    assert_eq!(server1.relay.store().count_offline_queue().unwrap(), 0);
+    let metrics_over_512 = server1.metrics_body().await;
+    assert_eq!(
+        metric_value(&metrics_over_512, "tacitus_mailbox_dropped_total"),
+        Some(0.0)
+    );
+    assert_eq!(
+        metric_value(
+            &metrics_over_512,
+            r#"tacitus_offline_queue_total{result="delivered"}"#
+        ),
+        Some(200.0)
+    );
+
+    // Part B (1): Mid-drain WebSocket disconnect with large frames preserves undelivered SQLite rows & drains remaining on reconnect
+    bob_ws2.close(None).await.unwrap();
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "presence.changed");
+
+    let large_filler = "X".repeat(44_000);
+    for idx in 0..180 {
+        send_json(
+            &mut alice_ws,
+            json!({
+                "v": 3,
+                "type": "message.send",
+                "request_id": format!("mid-{idx}"),
+                "to_id": bob_id,
+                "body": format!("mid-{idx:03}:{large_filler}"),
+            }),
+        )
+        .await;
+        assert_eq!(read_frame(&mut alice_ws).await["type"], "message.sent");
+    }
+    assert_eq!(server1.relay.store().count_offline_queue().unwrap(), 180);
+
+    // Bob opens WebSocket, reads auth.ready + contact.matcheds, and drops the socket before finishing the drain
+    let mut req = format!("ws://{}/ws", server1.address)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("origin", HeaderValue::from_static("http://localhost"));
+    let (mut raw_bob, _) = connect_async(req).await.unwrap();
+    let ch = read_frame(&mut raw_bob).await;
+    let nonce = URL_SAFE_NO_PAD
+        .decode(ch["nonce"].as_str().unwrap())
+        .unwrap();
+    let sig: Signature = bob_key.sign(&authentication_payload(&bob_doc, &nonce).unwrap());
+    send_json(
+        &mut raw_bob,
+        json!({
+            "v": 3,
+            "type": "auth.respond",
+            "nickname": "bob",
+            "public_key": URL_SAFE_NO_PAD.encode(bob_doc.public_key()),
+            "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            "features": ["reconnect_receipt", "groups", "offline_delivery"],
+        }),
+    )
+    .await;
+    send_json(
+        &mut raw_bob,
+        json!({ "v": 3, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut raw_bob).await["type"], "auth.ready");
+    let mut seen_msgs = 0_usize;
+    while seen_msgs < 2 {
+        let frame = read_frame(&mut raw_bob).await;
+        if frame["type"] == "message.received" {
+            seen_msgs += 1;
+        }
+    }
+    // Drop TCP socket immediately mid-drain so remaining socket writes fail
+    drop(raw_bob);
+
+    // Alice observes presence.changed online=true then online=false once server finishes invia_iniziali + Disconnetti
+    let p_on = read_frame(&mut alice_ws).await;
+    assert_eq!(p_on["type"], "presence.changed");
+    assert_eq!(p_on["online"], true);
+    let p_off = read_frame(&mut alice_ws).await;
+    assert_eq!(p_off["type"], "presence.changed");
+    assert_eq!(p_off["online"], false);
+
+    let remaining_after_drop = server1.relay.store().count_offline_queue().unwrap();
+    assert!(
+        remaining_after_drop > 0 && remaining_after_drop < 180,
+        "expected partial SQLite persistence after mid-drain disconnect, got {remaining_after_drop}"
+    );
+    let body_mid = server1.metrics_body().await;
+    assert_eq!(
+        metric_value(&body_mid, "tacitus_offline_queue_depth"),
+        Some(remaining_after_drop as f64)
+    );
+
+    // Bob reconnects and drains ALL remaining rows in strict FIFO order without loss
+    let (mut bob_ws3, _, _, _) =
+        connect_auth_with_features(server1.address, "bob", 72, features.clone(), vec![]).await;
+    let p_on2 = read_frame(&mut alice_ws).await;
+    assert_eq!(p_on2["type"], "presence.changed");
+    assert_eq!(p_on2["online"], true);
+    let recovered = read_until_queue_drained(&mut bob_ws3).await;
+    let recovered_msgs: Vec<&str> = recovered
+        .iter()
+        .filter(|f| f["type"] == "message.received")
+        .map(|f| f["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(recovered_msgs.len(), remaining_after_drop);
+    let start_idx = 180 - remaining_after_drop;
+    for (offset, body) in recovered_msgs.iter().enumerate() {
+        let expected_prefix = format!("mid-{:03}:", start_idx + offset);
+        assert!(
+            body.starts_with(&expected_prefix),
+            "expected FIFO suffix starting at {expected_prefix}, got {}",
+            &body[..12]
+        );
+    }
+    assert_eq!(server1.relay.store().count_offline_queue().unwrap(), 0);
+
+    // Part B (2): Live group.join active-session queue does NOT trigger Web Push AND uses write-before-delete
+    let _ = bob_ws3.close(None).await;
+    let _ = alice_ws.close(None).await;
+    server1.stop().await;
+
+    let mut server_live_group = TestServer::start(None).await;
+    let (mut a_ws, a_key, a_doc, _) = connect_auth_with_features(
+        server_live_group.address,
+        "alice",
+        74,
+        features.clone(),
+        vec![],
+    )
+    .await;
+    let _ = read_until_queue_drained(&mut a_ws).await;
+    // Bob is online (active WebSocket), receives a group invite/message BEFORE sending group.join
+    let (mut b_ws, _, b_doc, _) = connect_auth_with_features(
+        server_live_group.address,
+        "bob",
+        75,
+        features.clone(),
+        vec![],
+    )
+    .await;
+    let _ = read_until_queue_drained(&mut b_ws).await;
+
+    let gid_bytes = [0x88_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "LiveGroupNoPush";
+    let a_sig = sign_member(&a_key, &gid_bytes, &a_doc, &a_doc, 1, gname);
+    let b_sig = sign_member(&a_key, &gid_bytes, &a_doc, &b_doc, 1, gname);
+    send_json(
+        &mut a_ws,
+        group_join_frame("ja", &gid, gname, &a_doc, 1, &a_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut a_ws).await["type"], "group.state");
+    send_json(
+        &mut a_ws,
+        group_invite_frame("ia", &gid, gname, &a_doc, &b_doc, 1, &b_sig),
+    )
+    .await;
+    assert_eq!(read_frame(&mut a_ws).await["type"], "group.invite.sent");
+    assert_eq!(read_frame(&mut b_ws).await["type"], "group.invite.received");
+    send_json(
+        &mut b_ws,
+        json!({ "v": 3, "type": "group.invite.respond", "request_id": "acc", "group_id": gid, "accepted": true }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut b_ws).await["type"], "group.state");
+    assert_eq!(read_frame(&mut a_ws).await["type"], "group.invite.accepted");
+    assert_eq!(read_frame(&mut a_ws).await["type"], "group.member.online");
+
+    // Simulate Bob reconnecting (active WS session, has NOT called group.join yet!)
+    b_ws.close(None).await.unwrap();
+    assert_eq!(read_frame(&mut a_ws).await["type"], "group.member.offline");
+    let (mut b_ws2, _, _, _) =
+        connect_auth_with_features(server_live_group.address, "bob", 75, features, vec![]).await;
+    let _ = read_until_queue_drained(&mut b_ws2).await;
+    let _ = server_live_group.drain_push_notifications();
+
+    // Alice sends a group message while Bob is online on WS but before Bob calls group.join
+    send_json(
+        &mut a_ws,
+        json!({
+            "v": 3,
+            "type": "group.message.send",
+            "request_id": "gm-active-no-push",
+            "group_id": gid,
+            "body": "waiting-for-group-join",
+        }),
+    )
+    .await;
+    let gm_ack = read_frame(&mut a_ws).await;
+    assert_eq!(gm_ack["type"], "group.message.sent");
+    assert_eq!(gm_ack["queued_count"], 1);
+    // Active session waiting on group.join must NOT trigger Web Push
+    assert!(server_live_group.drain_push_notifications().is_empty());
+    assert_eq!(
+        server_live_group
+            .relay
+            .store()
+            .count_offline_queue()
+            .unwrap(),
+        1
+    );
+
+    // Bob calls group.join -> receives group.state + group.message.received, and SQLite clears after write
+    send_json(
+        &mut b_ws2,
+        group_join_frame("jb", &gid, gname, &a_doc, 1, &b_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut b_ws2).await["type"], "group.state");
+    let drained_gm = read_frame(&mut b_ws2).await;
+    assert_eq!(drained_gm["type"], "group.message.received");
+    assert_eq!(drained_gm["body"], "waiting-for-group-join");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        server_live_group
+            .relay
+            .store()
+            .count_offline_queue()
+            .unwrap(),
+        0
+    );
+
+    // Direct store-level check: `registra_con_drenaggio` deletes 0 SQLite rows until `conferma_consegne_coda`
+    let _ = a_ws.close(None).await;
+    let _ = b_ws2.close(None).await;
+    server_live_group.stop().await;
+
+    let store_direct = SqliteStore::open(None).unwrap();
+    let now = SqliteStore::now_unix_secs();
+    for i in 0..5 {
+        store_direct
+            .enqueue_offline_raw(
+                &alice_tid,
+                QueueKind::Message,
+                &json!({
+                    "type": "message.received",
+                    "v": 3,
+                    "from_id": bob_id,
+                    "body": format!("keep-{i}"),
+                })
+                .to_string(),
+                now,
+            )
+            .unwrap();
+    }
+    let (relay_direct, actor_direct) =
+        avvia_relay_actor_con_persistenza(32, Metriche::new(), store_direct.clone(), None);
+    let sid = SessionId::new("direct-drain-check").unwrap();
+    let (dest, _rx) = nuovo_canale_sessione_tracciato(sid.clone(), 16);
+    let alice_auth = IdentitaAutenticata::new(
+        alice_tid,
+        alice_doc.nickname().to_owned(),
+        alice_doc.public_key().to_vec(),
+    )
+    .unwrap();
+    let iniziali = relay_direct
+        .registra_con_drenaggio(RegistrazioneSessione {
+            identita: alice_auth,
+            sessione: sid.clone(),
+            blocchi: vec![],
+            features: vec!["offline_delivery".to_owned()],
+            destinatario: dest,
+        })
+        .await
+        .unwrap();
+    let qids: Vec<i64> = iniziali.iter().filter_map(|v| v.queue_id).collect();
+    assert_eq!(qids.len(), 5);
+    assert_eq!(store_direct.count_offline_queue().unwrap(), 5);
+    let deleted = relay_direct
+        .conferma_consegne_coda(qids[..2].to_vec())
+        .await;
+    assert_eq!(deleted, 2);
+    assert_eq!(store_direct.count_offline_queue().unwrap(), 3);
+    relay_direct.arresta().await.unwrap();
+    actor_direct.await.unwrap();
+}
+
+#[tokio::test]
+async fn downgrade_da_2_0_a_1_4_0_con_peer_offline_rimuove_relazione_zombie() {
+    // Given: 2.0.0 Alice and 2.0.0 Bob matched on persistent SQLite; both go offline and server restarts
+    let db = TempDb::new("downgrade_zombie");
+    let modern = Some(vec!["reconnect_receipt", "groups", "offline_delivery"]);
+    let legacy = Some(vec!["reconnect_receipt", "groups"]);
+
+    let server1 = TestServer::start(Some(db.path.clone())).await;
+    let (mut alice_ws, _, alice_doc, _) =
+        connect_auth_with_features(server1.address, "alice", 81, modern.clone(), vec![]).await;
+    let _ = read_until_queue_drained(&mut alice_ws).await;
+    let (mut bob_ws, _, bob_doc, _) =
+        connect_auth_with_features(server1.address, "bob", 82, modern.clone(), vec![]).await;
+    let _ = read_until_queue_drained(&mut bob_ws).await;
+    let alice_id = format_tacitus_id(alice_doc.id());
+    let bob_id = format_tacitus_id(bob_doc.id());
+
+    send_json(
+        &mut alice_ws,
+        json!({ "v": 3, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
+    send_json(
+        &mut bob_ws,
+        json!({ "v": 3, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "contact.matched");
+
+    let _ = alice_ws.close(None).await;
+    let _ = bob_ws.close(None).await;
+    server1.stop().await;
+
+    // When: server restarts and Alice downgrades to 1.4.0 while Bob is offline
+    let server2 = TestServer::start(Some(db.path.clone())).await;
+    let (mut alice_legacy_ws, _, _, _) =
+        connect_auth_with_features(server2.address, "alice", 81, legacy, vec![]).await;
+    assert_no_frame(&mut alice_legacy_ws).await;
+
+    // Alice tries contact.add toward Bob -> must accept cleanly as contact.pending (no stale zombie rejection)
+    send_json(
+        &mut alice_legacy_ws,
+        json!({ "v": 3, "type": "contact.add", "request_id": "a2", "tacitus_id": bob_id }),
+    )
+    .await;
+    let pending = read_frame(&mut alice_legacy_ws).await;
+    assert_eq!(pending["type"], "contact.pending");
+    assert_eq!(pending["tacitus_id"], bob_id);
+
+    // Then: when Bob reconnects, Bob does NOT receive a spurious contact.matched until reciprocating contact.add
+    let (mut bob_ws2, _, _, _) =
+        connect_auth_with_features(server2.address, "bob", 82, modern, vec![]).await;
+    let bob_init = read_until_queue_drained(&mut bob_ws2).await;
+    assert_eq!(bob_init.len(), 1);
+    assert_eq!(bob_init[0]["type"], "queue.drained");
+
+    send_json(
+        &mut bob_ws2,
+        json!({ "v": 3, "type": "contact.add", "request_id": "b2", "tacitus_id": alice_id }),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut alice_legacy_ws).await["type"],
+        "contact.matched"
+    );
+    assert_eq!(read_frame(&mut bob_ws2).await["type"], "contact.matched");
+
+    let _ = alice_legacy_ws.close(None).await;
+    let _ = bob_ws2.close(None).await;
+    server2.stop().await;
+}
+
+#[tokio::test]
+async fn payload_48_kib_esatto_accodato_offline_via_websocket_e_consegnato() {
+    // Given: 2.0.0 Alice & Bob matched + in a group; Bob is offline
+    let db = TempDb::new("exact_48kib_payload");
+    let features = Some(vec!["reconnect_receipt", "groups", "offline_delivery"]);
+    let server = TestServer::start(Some(db.path.clone())).await;
+
+    let (mut alice_ws, alice_key, alice_doc, _) =
+        connect_auth_with_features(server.address, "alice", 91, features.clone(), vec![]).await;
+    let _ = read_until_queue_drained(&mut alice_ws).await;
+    let (mut bob_ws, _, bob_doc, _) =
+        connect_auth_with_features(server.address, "bob", 92, features.clone(), vec![]).await;
+    let _ = read_until_queue_drained(&mut bob_ws).await;
+    let alice_id = format_tacitus_id(alice_doc.id());
+    let bob_id = format_tacitus_id(bob_doc.id());
+
+    send_json(
+        &mut alice_ws,
+        json!({ "v": 3, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
+    send_json(
+        &mut bob_ws,
+        json!({ "v": 3, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "contact.matched");
+
+    let gid_bytes = [0xC4_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "BigPayload";
+    for (ws, req, doc) in [
+        (&mut alice_ws, "ja", &alice_doc),
+        (&mut bob_ws, "jb", &bob_doc),
+    ] {
+        let sig = sign_member(&alice_key, &gid_bytes, &alice_doc, doc, 1, gname);
+        send_json(
+            ws,
+            group_join_frame(req, &gid, gname, &alice_doc, 1, &sig, vec![]),
+        )
+        .await;
+        assert_eq!(read_frame(ws).await["type"], "group.state");
+    }
+    let _ = read_frame(&mut alice_ws).await;
+
+    bob_ws.close(None).await.unwrap();
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "presence.changed");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.offline"
+    );
+
+    // Exact 48 * 1024 byte ciphertext bodies (including JSON quote escaping overhead)
+    let mut quoted_48k = "\"".repeat(512);
+    quoted_48k.push_str(&"a".repeat(48 * 1024 - 512));
+    assert_eq!(quoted_48k.len(), 48 * 1024);
+    let solid_48k = "b".repeat(48 * 1024);
+
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 3,
+            "type": "message.send",
+            "request_id": "m-48k",
+            "to_id": bob_id,
+            "body": quoted_48k,
+        }),
+    )
+    .await;
+    let dm_sent = read_frame(&mut alice_ws).await;
+    assert_eq!(dm_sent["type"], "message.sent");
+    assert_eq!(dm_sent["queued"], true);
+
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 3,
+            "type": "group.message.send",
+            "request_id": "gm-48k",
+            "group_id": gid,
+            "body": solid_48k,
+        }),
+    )
+    .await;
+    let gm_sent = read_frame(&mut alice_ws).await;
+    assert_eq!(gm_sent["type"], "group.message.sent");
+    assert_eq!(gm_sent["queued_count"], 1);
+
+    // 48 * 1024 + 1 fails cleanly with payload_too_large
+    let over_48k = "c".repeat(48 * 1024 + 1);
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 3,
+            "type": "message.send",
+            "request_id": "m-over",
+            "to_id": bob_id,
+            "body": over_48k,
+        }),
+    )
+    .await;
+    let err_over = read_frame(&mut alice_ws).await;
+    assert_eq!(err_over["type"], "error");
+    assert_eq!(err_over["code"], "payload_too_large");
+
+    // Bob reconnects and drains both 48 KiB offline messages cleanly
+    let (mut bob_ws2, _, _, _) =
+        connect_auth_with_features(server.address, "bob", 92, features, vec![]).await;
+    let drained = read_until_queue_drained(&mut bob_ws2).await;
+    assert_eq!(drained.len(), 4);
+    assert_eq!(drained[0]["type"], "contact.matched");
+    assert_eq!(drained[1]["type"], "message.received");
+    assert_eq!(drained[1]["body"], quoted_48k);
+    assert_eq!(drained[2]["type"], "group.message.received");
+    assert_eq!(drained[2]["body"], solid_48k);
+    assert_eq!(drained[3]["type"], "queue.drained");
+
+    let _ = alice_ws.close(None).await;
+    let _ = bob_ws2.close(None).await;
+    server.stop().await;
+}
+
+#[derive(Clone, Default)]
+struct FailingArchivio {
+    fail_writes: Arc<AtomicBool>,
+    fail_queue: Arc<AtomicBool>,
+    coda_piena_con_scaduti: Option<usize>,
+}
+
+impl ArchivioRelay for FailingArchivio {
+    fn carica_stato(&self, _ora: i64) -> Result<(StatoPersistitoRelay, usize), ErroreArchivio> {
+        Ok((StatoPersistitoRelay::default(), 0))
+    }
+
+    fn salva_meta_identita(
+        &self,
+        _tacitus_id: &TacitusId,
+        _nickname: &str,
+        _features: &[String],
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn leggi_meta_identita(
+        &self,
+        _tacitus_id: &TacitusId,
+    ) -> Result<Option<MetaIdentita>, ErroreArchivio> {
+        Ok(Some(MetaIdentita {
+            tacitus_id: TacitusId::from_bytes([1; 16]),
+            nickname: "peer".to_owned(),
+            features: vec!["offline_delivery".to_owned()],
+        }))
+    }
+
+    fn sostituisci_blocchi(
+        &self,
+        _da: &TacitusId,
+        _blocchi: &[Blocco],
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn aggiungi_blocco(&self, _blocco: &Blocco) -> Result<(), ErroreArchivio> {
+        if self.fail_writes.load(Ordering::Relaxed) {
+            Err(ErroreArchivio)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn rimuovi_blocco(&self, _blocco: &Blocco) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_relazione(
+        &self,
+        _prima: &TacitusId,
+        _seconda: &TacitusId,
+        _offline_capable: bool,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        if self.fail_writes.load(Ordering::Relaxed) {
+            Err(ErroreArchivio)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn declassa_relazioni_offline(
+        &self,
+        _identita: &TacitusId,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn rimuovi_relazione(
+        &self,
+        _prima: &TacitusId,
+        _seconda: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_stanza_gruppo(
+        &self,
+        _group_id: &GroupId,
+        _nome: &NomeGruppo,
+        _creatore_id: &TacitusId,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_membro_gruppo(
+        &self,
+        _group_id: &GroupId,
+        _membro: &MembroGruppoPersistito,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn rimuovi_membro_gruppo(
+        &self,
+        _group_id: &GroupId,
+        _tacitus_id: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_invito_gruppo(
+        &self,
+        _invito: &InvitoGruppoPersistito,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn rimuovi_invito_gruppo(
+        &self,
+        _group_id: &GroupId,
+        _destinatario: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_revoca_gruppo(
+        &self,
+        _group_id: &GroupId,
+        _revoca: &RevocaGruppo,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn rimuovi_stanza_gruppo(&self, _group_id: &GroupId) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_scioglimento_gruppo(
+        &self,
+        _group_id: &GroupId,
+        _creatore_id: &TacitusId,
+        _firma: &[u8],
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn rimuovi_scioglimento_gruppo(
+        &self,
+        _group_id: &GroupId,
+        _creatore_id: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn accoda_offline(
+        &self,
+        _destinatario: &TacitusId,
+        _evento: &EventoSessione,
+        _ora: i64,
+    ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
+        if self.fail_queue.load(Ordering::Relaxed) {
+            return Err(ErroreArchivio);
+        }
+        if let Some(scaduti) = self.coda_piena_con_scaduti {
+            return Ok(EsitoAccodamentoOffline::CodaPiena {
+                scaduti_rimossi: scaduti,
+            });
+        }
+        Ok(EsitoAccodamentoOffline::Accodato {
+            id: 1,
+            scaduti_rimossi: 0,
+        })
+    }
+
+    fn drena_coda_offline(
+        &self,
+        _destinatario: &TacitusId,
+        _ora: i64,
+    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
+        Ok((Vec::new(), 0))
+    }
+
+    fn drena_coda_gruppo(
+        &self,
+        _destinatario: &TacitusId,
+        _group_id: &GroupId,
+        _ora: i64,
+    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
+        Ok((Vec::new(), 0))
+    }
+
+    fn conferma_consegne_coda(&self, _ids: &[i64]) -> Result<usize, ErroreArchivio> {
+        Ok(0)
+    }
+
+    fn rimuovi_coda_per_blocco(
+        &self,
+        _prima: &TacitusId,
+        _seconda: &TacitusId,
+    ) -> Result<usize, ErroreArchivio> {
+        Ok(0)
+    }
+
+    fn rimuovi_coda_destinatario(
+        &self,
+        _destinatario: &TacitusId,
+    ) -> Result<usize, ErroreArchivio> {
+        Ok(0)
+    }
+
+    fn rimuovi_invito_accodato(
+        &self,
+        _destinatario: &TacitusId,
+        _group_id: &GroupId,
+    ) -> Result<usize, ErroreArchivio> {
+        Ok(0)
+    }
+
+    fn pulisci_scadenze(
+        &self,
+        _ora: i64,
+    ) -> Result<(usize, Vec<(GroupId, TacitusId)>), ErroreArchivio> {
+        Ok((0, Vec::new()))
+    }
+
+    fn conteggio_coda_offline(&self) -> Result<usize, ErroreArchivio> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn errore_storage_non_classificato_come_offline_queue_full_e_non_diverge_ram() {
+    let archivio = Arc::new(FailingArchivio {
+        fail_writes: Arc::new(AtomicBool::new(false)),
+        fail_queue: Arc::new(AtomicBool::new(true)),
+        coda_piena_con_scaduti: None,
+    });
+    let (mut relay, _) = Relay::con_archivio(archivio.clone()).unwrap();
+    let feat = vec!["offline_delivery".to_owned()];
+    let alice =
+        IdentitaAutenticata::new(TacitusId::from_bytes([1; 16]), "alice".into(), vec![1; 65])
+            .unwrap();
+    let bob = IdentitaAutenticata::new(TacitusId::from_bytes([2; 16]), "bob".into(), vec![2; 65])
+        .unwrap();
+    let alice_tid = alice.tacitus_id().clone();
+    let bob_tid = bob.tacitus_id().clone();
+    let sa = SessionId::new("sa").unwrap();
+    let sb = SessionId::new("sb").unwrap();
+
+    relay
+        .registra(alice, sa.clone(), vec![], feat.clone())
+        .unwrap();
+    relay.registra(bob, sb.clone(), vec![], feat).unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: sa.clone(),
+            richiesta: RichiestaId::new("c1").unwrap(),
+            destinatario: bob_tid.clone(),
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: sb.clone(),
+            richiesta: RichiestaId::new("c2").unwrap(),
+            destinatario: alice_tid,
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::Disconnetti { sessione: sb })
+        .unwrap();
+
+    // When 1: accoda_offline fails with storage error -> MUST return ServizioNonDisponibile, NOT CodaOfflinePiena
+    let (res, _, esito_coda) = relay.esegui_con_dettagli(ComandoRelay::Instrada {
+        sessione: sa.clone(),
+        richiesta: RichiestaId::new("m1").unwrap(),
+        destinatario: bob_tid.clone(),
+        tipo: TipoPayload::Messaggio,
+        corpo: CorpoCifrato::new("cipher").unwrap(),
+    });
+    assert_eq!(res, Err(ErroreRelay::ServizioNonDisponibile));
+    assert_eq!(esito_coda.rejected_full, 0);
+
+    // When 2: blocca fails persistence -> MUST NOT mutate RAM relationship/blocks
+    archivio.fail_writes.store(true, Ordering::Relaxed);
+    let blk_res = relay.esegui(ComandoRelay::Blocca {
+        sessione: sa.clone(),
+        richiesta: RichiestaId::new("blk").unwrap(),
+        destinatario: bob_tid.clone(),
+    });
+    assert_eq!(blk_res, Err(ErroreRelay::ServizioNonDisponibile));
+
+    // Relationship still intact in RAM because storage write failed
+    archivio.fail_queue.store(false, Ordering::Relaxed);
+    let retry = relay.esegui(ComandoRelay::Instrada {
+        sessione: sa,
+        richiesta: RichiestaId::new("m2").unwrap(),
+        destinatario: bob_tid,
+        tipo: TipoPayload::Messaggio,
+        corpo: CorpoCifrato::new("cipher2").unwrap(),
+    });
+    assert!(retry.is_ok());
+
+    // When 3: lazy expiry on QueueFull reports exact expired + rejected_full counts (1-to-1 and group via RelayActor + Metriche)
+    let archivio_full = Arc::new(FailingArchivio {
+        fail_writes: Arc::new(AtomicBool::new(false)),
+        fail_queue: Arc::new(AtomicBool::new(false)),
+        coda_piena_con_scaduti: Some(3),
+    });
+    let (mut relay_full, _) = Relay::con_archivio(archivio_full).unwrap();
+    let feat2 = vec!["offline_delivery".to_owned()];
+    let a2 =
+        IdentitaAutenticata::new(TacitusId::from_bytes([3; 16]), "a".into(), vec![3; 65]).unwrap();
+    let b2 =
+        IdentitaAutenticata::new(TacitusId::from_bytes([4; 16]), "b".into(), vec![4; 65]).unwrap();
+    let a2_tid = a2.tacitus_id().clone();
+    let b2_tid = b2.tacitus_id().clone();
+    let sa2 = SessionId::new("sa2").unwrap();
+    let sb2 = SessionId::new("sb2").unwrap();
+    relay_full
+        .registra(a2, sa2.clone(), vec![], feat2.clone())
+        .unwrap();
+    relay_full.registra(b2, sb2.clone(), vec![], feat2).unwrap();
+    relay_full
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: sa2.clone(),
+            richiesta: RichiestaId::new("c1").unwrap(),
+            destinatario: b2_tid.clone(),
+        })
+        .unwrap();
+    relay_full
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: sb2.clone(),
+            richiesta: RichiestaId::new("c2").unwrap(),
+            destinatario: a2_tid,
+        })
+        .unwrap();
+    relay_full
+        .esegui(ComandoRelay::Disconnetti { sessione: sb2 })
+        .unwrap();
+    let (full_res, _, esito_full) = relay_full.esegui_con_dettagli(ComandoRelay::Instrada {
+        sessione: sa2,
+        richiesta: RichiestaId::new("mf").unwrap(),
+        destinatario: b2_tid,
+        tipo: TipoPayload::Messaggio,
+        corpo: CorpoCifrato::new("c").unwrap(),
+    });
+    assert_eq!(full_res, Err(ErroreRelay::CodaOfflinePiena));
+    assert_eq!(esito_full.expired, 3);
+    assert_eq!(esito_full.rejected_full, 1);
+    assert!(esito_full.queue_changed);
+}
+
+#[tokio::test]
+async fn relay_actor_aggiorna_metriche_expired_e_depth_su_queue_full_gruppo_e_singolo() {
+    let db = TempDb::new("lazy_expiry_metrics_actor");
+    let store = SqliteStore::open(Some(&db.path)).unwrap();
+    let metriche = Metriche::new();
+    let (relay, actor) =
+        avvia_relay_actor_con_persistenza(64, metriche.clone(), store.clone(), None);
+
+    let (alice_key, alice_doc) = identity_for(111, "alice");
+    let (_, bob_doc) = identity_for(112, "bob");
+    let (_, carol_doc) = identity_for(113, "carol");
+    let alice_tid = TacitusId::from_bytes(*alice_doc.id());
+    let bob_tid = TacitusId::from_bytes(*bob_doc.id());
+    let carol_tid = TacitusId::from_bytes(*carol_doc.id());
+
+    let feat = vec!["groups".to_owned(), "offline_delivery".to_owned()];
+    let (d_a, mut rx_a) = nuovo_canale_sessione(SessionId::new("sa-m").unwrap(), 64);
+    let (d_b, _rx_b) = nuovo_canale_sessione(SessionId::new("sb-m").unwrap(), 64);
+    let (d_c, _rx_c) = nuovo_canale_sessione(SessionId::new("sc-m").unwrap(), 64);
+    for (doc, tid, sid, d) in [
+        (&alice_doc, &alice_tid, "sa-m", d_a),
+        (&bob_doc, &bob_tid, "sb-m", d_b),
+        (&carol_doc, &carol_tid, "sc-m", d_c),
+    ] {
+        relay
+            .registra(RegistrazioneSessione {
+                identita: IdentitaAutenticata::new(
+                    tid.clone(),
+                    doc.nickname().to_owned(),
+                    doc.public_key().to_vec(),
+                )
+                .unwrap(),
+                sessione: SessionId::new(sid).unwrap(),
+                blocchi: vec![],
+                features: feat.clone(),
+                destinatario: d,
+            })
+            .await
+            .unwrap();
+    }
+    while rx_a.eventi.try_recv().is_ok() {}
+
+    let gid_bytes = [0xE3_u8; 16];
+    let gid = GroupId::from_bytes(gid_bytes);
+    let gname = NomeGruppo::parse("FullGroup").unwrap();
+    for (sid, doc) in [
+        ("sa-m", &alice_doc),
+        ("sb-m", &bob_doc),
+        ("sc-m", &carol_doc),
+    ] {
+        let sig = URL_SAFE_NO_PAD
+            .decode(sign_member(
+                &alice_key,
+                &gid_bytes,
+                &alice_doc,
+                doc,
+                1,
+                "FullGroup",
+            ))
+            .unwrap();
+        relay
+            .esegui(ComandoRelay::UniscitiAlGruppo {
+                sessione: SessionId::new(sid).unwrap(),
+                richiesta: RichiestaId::new("j").unwrap(),
+                group_id: gid.clone(),
+                nome: gname.clone(),
+                creatore_id: alice_tid.clone(),
+                creatore_nickname: alice_doc.nickname().to_owned(),
+                creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+                epoca: 1,
+                firma: sig,
+                revoche: vec![],
+            })
+            .await
+            .unwrap();
+    }
+    relay
+        .esegui(ComandoRelay::Disconnetti {
+            sessione: SessionId::new("sb-m").unwrap(),
+        })
+        .await
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::Disconnetti {
+            sessione: SessionId::new("sc-m").unwrap(),
+        })
+        .await
+        .unwrap();
+
+    // Fill BOTH Bob (200) and Carol (200); draining sa-m confirmations so its 64-slot channel stays clear.
+    for i in 0..MAX_OFFLINE_MESSAGES_PER_RECIPIENT {
+        relay
+            .esegui(ComandoRelay::InstradaMessaggioGruppo {
+                sessione: SessionId::new("sa-m").unwrap(),
+                richiesta: RichiestaId::new(format!("g-{i}")).unwrap(),
+                group_id: gid.clone(),
+                corpo: CorpoCifrato::new("cipher").unwrap(),
+            })
+            .await
+            .unwrap();
+        while rx_a.eventi.try_recv().is_ok() {}
+    }
+    let full_err = relay
+        .esegui(ComandoRelay::InstradaMessaggioGruppo {
+            sessione: SessionId::new("sa-m").unwrap(),
+            richiesta: RichiestaId::new("g-full-all").unwrap(),
+            group_id: gid,
+            corpo: CorpoCifrato::new("overflow").unwrap(),
+        })
+        .await;
+    assert_eq!(
+        full_err,
+        Err(ErroreCoordinatore::Relay(ErroreRelay::CodaOfflinePiena))
+    );
+    let metrics_text = metriche.esporta();
+    assert_eq!(
+        metric_value(
+            &metrics_text,
+            r#"tacitus_offline_queue_total{result="rejected_full"}"#
+        ),
+        Some(2.0)
+    );
+    assert_eq!(
+        metric_value(
+            &metrics_text,
+            r#"tacitus_relay_errors_total{code="offline_queue_full"}"#
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        metric_value(&metrics_text, "tacitus_offline_queue_depth"),
+        Some(400.0)
+    );
+
+    relay.arresta().await.unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+async fn gruppi_1_4_0_e_stanze_solo_invito_scadute_non_sopravvivono_al_riavvio() {
+    // Part A: 1.4.0 group memberships & invites do NOT survive restart
+    let db = TempDb::new("legacy_groups_and_invite_orphan");
+    let legacy = Some(vec!["reconnect_receipt", "groups"]);
+    let modern = Some(vec!["reconnect_receipt", "groups", "offline_delivery"]);
+
+    let server1 = TestServer::start(Some(db.path.clone())).await;
+    let (mut alice_ws, alice_key, alice_doc, _) =
+        connect_auth_with_features(server1.address, "alice", 101, legacy.clone(), vec![]).await;
+    let (mut bob_ws, _, bob_doc, _) =
+        connect_auth_with_features(server1.address, "bob", 102, legacy.clone(), vec![]).await;
+    let (mut carol_ws, _, carol_doc, _) =
+        connect_auth_with_features(server1.address, "carol", 103, legacy.clone(), vec![]).await;
+
+    let gid_leg_bytes = [0xD1_u8; 16];
+    let gid_leg = format_group_id(&gid_leg_bytes);
+    let gname_leg = "LegacyRoom";
+    for (ws, req, doc) in [
+        (&mut alice_ws, "ja", &alice_doc),
+        (&mut bob_ws, "jb", &bob_doc),
+    ] {
+        let sig = sign_member(&alice_key, &gid_leg_bytes, &alice_doc, doc, 1, gname_leg);
+        send_json(
+            ws,
+            group_join_frame(req, &gid_leg, gname_leg, &alice_doc, 1, &sig, vec![]),
+        )
+        .await;
+        assert_eq!(read_frame(ws).await["type"], "group.state");
+    }
+    let _ = read_frame(&mut alice_ws).await;
+
+    let carol_sig = sign_member(
+        &alice_key,
+        &gid_leg_bytes,
+        &alice_doc,
+        &carol_doc,
+        1,
+        gname_leg,
+    );
+    send_json(
+        &mut alice_ws,
+        group_invite_frame(
+            "ic", &gid_leg, gname_leg, &alice_doc, &carol_doc, 1, &carol_sig,
+        ),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+    assert_eq!(
+        read_frame(&mut carol_ws).await["type"],
+        "group.invite.received"
+    );
+
+    let _ = alice_ws.close(None).await;
+    let _ = bob_ws.close(None).await;
+    let _ = carol_ws.close(None).await;
+    server1.stop().await;
+
+    // Restart: 1.4.0 Alice & Carol reconnect -> no group_rooms/members/invites survive
+    let server2 = TestServer::start(Some(db.path.clone())).await;
+    let (mut alice_ws2, _, _, _) =
+        connect_auth_with_features(server2.address, "alice", 101, legacy.clone(), vec![]).await;
+    let (mut carol_ws2, _, _, _) =
+        connect_auth_with_features(server2.address, "carol", 103, legacy.clone(), vec![]).await;
+    assert_no_frame(&mut carol_ws2).await;
+
+    let alice_sig = sign_member(
+        &alice_key,
+        &gid_leg_bytes,
+        &alice_doc,
+        &alice_doc,
+        1,
+        gname_leg,
+    );
+    send_json(
+        &mut alice_ws2,
+        group_join_frame(
+            "ja2",
+            &gid_leg,
+            gname_leg,
+            &alice_doc,
+            1,
+            &alice_sig,
+            vec![],
+        ),
+    )
+    .await;
+    let state2 = read_frame(&mut alice_ws2).await;
+    assert_eq!(state2["type"], "group.state");
+    assert_eq!(state2["members"].as_array().unwrap().len(), 1);
+
+    let _ = alice_ws2.close(None).await;
+    let _ = carol_ws2.close(None).await;
+    server2.stop().await;
+
+    // Part B: 2.0.0 invite-only room whose invite expires across restart is pruned from RAM & SQLite group_rooms
+    let db_orphan = TempDb::new("orphan_invite_room");
+    let server_inv = TestServer::start(Some(db_orphan.path.clone())).await;
+    let (mut dave_ws, dave_key, dave_doc, _) =
+        connect_auth_with_features(server_inv.address, "dave", 104, modern, vec![]).await;
+    let _ = read_until_queue_drained(&mut dave_ws).await;
+    let (_, eve_doc) = identity_for(105, "eve");
+
+    let gid_inv_bytes = [0xD2_u8; 16];
+    let gid_inv = format_group_id(&gid_inv_bytes);
+    let eve_sig = sign_member(
+        &dave_key,
+        &gid_inv_bytes,
+        &dave_doc,
+        &eve_doc,
+        1,
+        "OrphanInv",
+    );
+    send_json(
+        &mut dave_ws,
+        group_invite_frame(
+            "inv-eve",
+            &gid_inv,
+            "OrphanInv",
+            &dave_doc,
+            &eve_doc,
+            1,
+            &eve_sig,
+        ),
+    )
+    .await;
+    assert_eq!(read_frame(&mut dave_ws).await["type"], "group.invite.sent");
+    let _ = dave_ws.close(None).await;
+    server_inv.stop().await;
+
+    let reopen = SqliteStore::open(Some(&db_orphan.path)).unwrap();
+    let future_now = SqliteStore::now_unix_secs() + OFFLINE_QUEUE_TTL_SECS + 10;
+    let (hydrated, _) = reopen.carica_stato(future_now).unwrap();
+    assert!(hydrated.gruppi.is_empty());
+    let (relay_after, _) = Relay::con_archivio(Arc::new(reopen.clone())).unwrap();
+    // Subsequent restart or query confirms room row was deleted from SQLite too
+    let (hydrated_again, _) = reopen.carica_stato(SqliteStore::now_unix_secs()).unwrap();
+    assert!(hydrated_again.gruppi.is_empty());
+    assert_eq!(relay_after.snapshot_stato().active_groups, 0);
 }

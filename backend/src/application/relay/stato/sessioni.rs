@@ -8,7 +8,7 @@ use crate::{
     },
 };
 
-use super::Relay;
+use super::{EsitoCodaRelay, Relay};
 
 const TOLLERANZA_DISCONNESSIONE: Duration = Duration::from_secs(30);
 
@@ -40,6 +40,7 @@ impl Relay {
         &mut self,
         identita: &TacitusId,
         sessione: &SessionId,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Vec<EventoRelay> {
         let Some(runtime) = self.identita.get(identita) else {
             return Vec::new();
@@ -67,8 +68,10 @@ impl Relay {
                 continue;
             };
             self.relazioni.remove(&relazione);
-            if let Some(archivio) = self.archivio.as_ref() {
-                let _ = archivio.rimuovi_relazione(identita, &altra);
+            if let Some(archivio) = self.archivio.as_ref()
+                && archivio.rimuovi_relazione(identita, &altra).is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_relazione_scadenza");
             }
             if let Ok(sessione_altra) = self.sessione_attiva(&altra).cloned() {
                 let _ = self.conserva_intento(altra.clone(), identita.clone());
@@ -82,7 +85,7 @@ impl Relay {
         }
         self.rimuovi_intenti_uscenti(identita);
         if !ha_offline {
-            eventi.extend(self.rimuovi_inviti_gruppo_creatore(identita));
+            eventi.extend(self.rimuovi_inviti_gruppo_creatore(identita, esito_coda));
             self.rimuovi_membro_non_offline_da_gruppi(identita);
         }
         if self.archivio.is_none() {

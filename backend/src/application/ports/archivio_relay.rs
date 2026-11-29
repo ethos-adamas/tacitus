@@ -196,30 +196,41 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         destinatario: &TacitusId,
         evento: &EventoSessione,
         ora: i64,
-    ) -> EsitoAccodamentoOffline;
+    ) -> Result<EsitoAccodamentoOffline, ErroreArchivio>;
 
     fn drena_coda_offline(
         &self,
         destinatario: &TacitusId,
         ora: i64,
-    ) -> (Vec<VoceCodaOffline>, usize);
+    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio>;
 
     fn drena_coda_gruppo(
         &self,
         destinatario: &TacitusId,
         group_id: &GroupId,
         ora: i64,
-    ) -> (Vec<VoceCodaOffline>, usize);
+    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio>;
 
-    fn conferma_consegna_coda(&self, id: i64) -> bool;
+    fn conferma_consegne_coda(&self, ids: &[i64]) -> Result<usize, ErroreArchivio>;
 
-    fn rimuovi_coda_per_blocco(&self, prima: &TacitusId, seconda: &TacitusId) -> usize;
+    fn rimuovi_coda_per_blocco(
+        &self,
+        prima: &TacitusId,
+        seconda: &TacitusId,
+    ) -> Result<usize, ErroreArchivio>;
 
-    fn rimuovi_coda_destinatario(&self, destinatario: &TacitusId) -> usize;
+    fn rimuovi_coda_destinatario(&self, destinatario: &TacitusId) -> Result<usize, ErroreArchivio>;
 
-    fn rimuovi_invito_accodato(&self, destinatario: &TacitusId, group_id: &GroupId) -> usize;
+    fn rimuovi_invito_accodato(
+        &self,
+        destinatario: &TacitusId,
+        group_id: &GroupId,
+    ) -> Result<usize, ErroreArchivio>;
 
-    fn pulisci_scadenze(&self, ora: i64) -> (usize, Vec<(GroupId, TacitusId)>);
+    fn pulisci_scadenze(
+        &self,
+        ora: i64,
+    ) -> Result<(usize, Vec<(GroupId, TacitusId)>), ErroreArchivio>;
 
-    fn conteggio_coda_offline(&self) -> usize;
+    fn conteggio_coda_offline(&self) -> Result<usize, ErroreArchivio>;
 }

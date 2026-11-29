@@ -181,6 +181,7 @@ impl From<ErroreRelay> for CodiceErrore {
             ErroreRelay::TroppiGruppi => Self::TooManyGroups,
             ErroreRelay::CodaOfflinePiena => Self::OfflineQueueFull,
             ErroreRelay::PayloadTroppoGrande => Self::PayloadTooLarge,
+            ErroreRelay::ServizioNonDisponibile => Self::ServerUnavailable,
         }
     }
 }

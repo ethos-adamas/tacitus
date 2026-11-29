@@ -8,11 +8,13 @@ use tracing::{info, warn};
 use crate::{
     application::{
         ports::coordinatore_relay::{CoordinatoreRelay, ErroreCoordinatore, RegistrazioneSessione},
-        relay::{ComandoRelay, ErroreRelay, MotivoChiusura},
+        relay::{
+            ComandoRelay, ErroreRelay, EventoSessione, EventoSessioneAccodabile, MotivoChiusura,
+        },
     },
     domain::{relazioni::Blocco, sessioni::SessionId},
     infrastructure::{
-        actors::{RelayHandle, RicevitoreSessione, nuovo_canale_sessione},
+        actors::{RelayHandle, RicevitoreSessioneTracciato, nuovo_canale_sessione_tracciato},
         osservabilita::{CodiceErrore, EsitoAuth, Metriche},
         protocol_v3::{
             AutenticatoreProtocolloV3, ErroreFrame, FrameClient, FrameServer, codice_errore,
@@ -26,6 +28,7 @@ use super::{autenticazione::autentica, limiti::LimitiConnessione};
 pub const MASSIMA_DIMENSIONE_FRAME: usize = 64 * 1024;
 const TIMEOUT_SCRITTURA: Duration = Duration::from_secs(5);
 const CAPACITA_MAILBOX_SESSIONE: usize = 512;
+const BATCH_CONFERMA_CODA: usize = 64;
 
 struct GuardiaDurataSessione {
     metriche: Metriche,
@@ -59,33 +62,38 @@ pub(super) async fn gestisci_connessione(
         .map(|destinatario| Blocco::new(esito.identita.tacitus_id().clone(), destinatario))
         .collect();
     let (destinatario, ricevitore) =
-        nuovo_canale_sessione(sessione.clone(), CAPACITA_MAILBOX_SESSIONE);
-    let registrazione = relay
-        .registra(RegistrazioneSessione {
+        nuovo_canale_sessione_tracciato(sessione.clone(), CAPACITA_MAILBOX_SESSIONE);
+    let iniziali = match relay
+        .registra_con_drenaggio(RegistrazioneSessione {
             identita: esito.identita,
             sessione: sessione.clone(),
             blocchi,
             features: esito.features,
             destinatario,
         })
-        .await;
-    if let Err(errore) = registrazione {
-        let _ = invia_errore(&mut socket, None, codice_errore(errore)).await;
-        return;
-    }
+        .await
+    {
+        Ok(iniziali) => iniziali,
+        Err(errore) => {
+            let _ = invia_errore(&mut socket, None, codice_errore(errore)).await;
+            return;
+        }
+    };
     info!(evento = "sessione_aperta");
     let _guardia_durata = GuardiaDurataSessione {
         metriche: metriche.clone(),
         inizio: Instant::now(),
     };
-    esegui_actor_sessione(
-        socket,
-        relay.clone(),
-        sessione.clone(),
-        ricevitore,
-        metriche,
-    )
-    .await;
+    if invia_iniziali(&mut socket, &relay, &iniziali).await {
+        esegui_actor_sessione(
+            socket,
+            relay.clone(),
+            sessione.clone(),
+            ricevitore,
+            metriche,
+        )
+        .await;
+    }
     let _ = relay
         .esegui(ComandoRelay::Disconnetti {
             sessione: sessione.clone(),
@@ -94,11 +102,48 @@ pub(super) async fn gestisci_connessione(
     info!(evento = "sessione_chiusa");
 }
 
+async fn invia_iniziali(
+    socket: &mut WebSocket,
+    relay: &RelayHandle,
+    iniziali: &[EventoSessioneAccodabile],
+) -> bool {
+    let mut consegnati = Vec::new();
+    for item in iniziali {
+        // Flush confirmed deletions before emitting queue.drained so SQLite reflects the drained state cleanly.
+        if matches!(item.evento, EventoSessione::CodaOfflineDrenata) && !consegnati.is_empty() {
+            relay
+                .conferma_consegne_coda(std::mem::take(&mut consegnati))
+                .await;
+        }
+        if invia_frame(socket, &FrameServer::from(item.evento.clone()))
+            .await
+            .is_err()
+        {
+            if !consegnati.is_empty() {
+                relay.conferma_consegne_coda(consegnati).await;
+            }
+            return false;
+        }
+        if let Some(queue_id) = item.queue_id {
+            consegnati.push(queue_id);
+            if consegnati.len() >= BATCH_CONFERMA_CODA {
+                relay
+                    .conferma_consegne_coda(std::mem::take(&mut consegnati))
+                    .await;
+            }
+        }
+    }
+    if !consegnati.is_empty() {
+        relay.conferma_consegne_coda(consegnati).await;
+    }
+    true
+}
+
 async fn esegui_actor_sessione(
     mut socket: WebSocket,
     relay: RelayHandle,
     sessione: SessionId,
-    mut ricevitore: RicevitoreSessione,
+    mut ricevitore: RicevitoreSessioneTracciato,
     metriche: Metriche,
 ) {
     let mut limiti = LimitiConnessione::default();
@@ -113,9 +158,37 @@ async fn esegui_actor_sessione(
                     break;
                 }
             }
-            evento = ricevitore.eventi.recv() => {
-                let Some(evento) = evento else { break; };
-                if invia_frame(&mut socket, &FrameServer::from(evento)).await.is_err() { break; }
+            item = ricevitore.eventi.recv() => {
+                let Some(item) = item else { break; };
+                if invia_frame(&mut socket, &FrameServer::from(item.evento)).await.is_err() {
+                    break;
+                }
+                let mut consegnati = Vec::new();
+                if let Some(queue_id) = item.queue_id {
+                    consegnati.push(queue_id);
+                }
+                for _ in 1..BATCH_CONFERMA_CODA {
+                    if ricevitore.chiusura.has_changed().unwrap_or(false) {
+                        break;
+                    }
+                    match ricevitore.eventi.try_recv() {
+                        Ok(prossimo) => {
+                            if invia_frame(&mut socket, &FrameServer::from(prossimo.evento)).await.is_err() {
+                                if !consegnati.is_empty() {
+                                    relay.conferma_consegne_coda(consegnati).await;
+                                }
+                                return;
+                            }
+                            if let Some(queue_id) = prossimo.queue_id {
+                                consegnati.push(queue_id);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if !consegnati.is_empty() {
+                    relay.conferma_consegne_coda(consegnati).await;
+                }
             }
             messaggio = socket.recv() => {
                 let Some(Ok(messaggio)) = messaggio else { break; };

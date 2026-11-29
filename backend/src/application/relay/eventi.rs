@@ -150,6 +150,12 @@ pub enum EventoSessione {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventoSessioneAccodabile {
+    pub queue_id: Option<i64>,
+    pub evento: EventoSessione,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MotivoChiusura {
     SessioneSostituita,
     SessioneLenta,
@@ -169,10 +175,6 @@ pub enum EventoRelay {
     },
     ElementoAccodatoOffline {
         destinatario: TacitusId,
-    },
-    CodaOfflineRifiutataPiena,
-    ScadutiOffline {
-        conteggio: usize,
     },
     Instradamento {
         mittente: SessionId,
