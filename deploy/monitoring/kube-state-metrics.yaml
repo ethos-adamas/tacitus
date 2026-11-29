@@ -79,8 +79,8 @@ spec:
               containerPort: 8081
           readinessProbe:
             httpGet:
-              path: /readyz
-              port: http-metrics
+              path: /
+              port: telemetry
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:

@@ -9,7 +9,7 @@ Stack di osservabilità leggero per K3s single-node composto da:
   4. `kube-state-metrics.tacitus-monitoring.svc.cluster.local:8080/metrics`
 - **node-exporter** (`prom/node-exporter:v1.9.1`): metriche CPU, RAM, load average, file descriptor, disco e rete del nodo host.
 - **kube-state-metrics** (`registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.15.0`): limiti CPU/RAM dei container e conteggio restart pod.
-- **Grafana** (`grafana/grafana:11.6.0`) + sidecar **Tailscale** (`tailscale/tailscale:v1.86.0`):
+- **Grafana** (`grafana/grafana:11.6.0`) + sidecar **Tailscale** (`tailscale/tailscale:v1.104.7`):
   - Nessun `Ingress` pubblico su Internet.
   - Accesso esclusivamente sulla tua tailnet privata via HTTPS automatico (`https://tacitus-metrics.<tua-tailnet>.ts.net`), protetto dalle chiavi crittografiche di Tailscale (`GF_AUTH_ANONYMOUS_ENABLED=true`, `GF_AUTH_ANONYMOUS_ORG_ROLE=Admin`, nessun form di login).
   - Due dashboard già provisionate al boot:

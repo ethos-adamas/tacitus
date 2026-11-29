@@ -171,7 +171,7 @@ spec:
             - name: tmp
               mountPath: /tmp
         - name: tailscale
-          image: tailscale/tailscale:v1.86.0
+          image: tailscale/tailscale:v1.104.7
           env:
             - name: TS_HOSTNAME
               value: tacitus-metrics
