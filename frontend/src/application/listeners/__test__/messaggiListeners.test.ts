@@ -309,11 +309,12 @@ describe('ricevuta di riconnessione crittografica', () => {
 
     // When
     store.dispatch(sessioneSicuraStabilita(aliceIdentity.tacitusId));
-    await flushAsync();
 
     // Then
-    expect(sessioni.cifraContenuto).toHaveBeenCalledTimes(1);
-    expect(relay.inviaMessaggio).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(sessioni.cifraContenuto).toHaveBeenCalledTimes(1);
+      expect(relay.inviaMessaggio).toHaveBeenCalledTimes(1);
+    });
     const [, sealedBody] = vi.mocked(relay.inviaMessaggio).mock.calls[0];
     expect(sealedBody.startsWith('sealed:')).toBe(true);
     const frame = JSON.parse(sealedBody.slice('sealed:'.length));
@@ -500,13 +501,14 @@ describe('ricevuta di riconnessione crittografica', () => {
         body: 'ciphertext',
       }),
     );
-    await flushAsync();
 
     // Then
-    expect(riceviAlbum).toHaveBeenCalledWith(
-      aliceIdentity.tacitusId,
-      offerContent,
-    );
+    await vi.waitFor(() => {
+      expect(riceviAlbum).toHaveBeenCalledWith(
+        aliceIdentity.tacitusId,
+        offerContent,
+      );
+    });
   });
 });
 
