@@ -1203,13 +1203,94 @@ test('il sesto Intento è rifiutato senza comparire come richiesta in attesa', a
   await closePersonas(alice);
 });
 
+const createLegacyPersona = async (
+  browser: Browser,
+  nickname: string,
+): Promise<Persona> => {
+  const { viewport, isMobile, hasTouch, deviceScaleFactor, userAgent } =
+    test.info().project.use;
+  const context = await browser.newContext({
+    viewport,
+    isMobile,
+    hasTouch,
+    deviceScaleFactor,
+    userAgent,
+  });
+  await context.addInitScript(() => {
+    const originalSend = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (
+      data: Parameters<typeof originalSend>[0],
+    ): void {
+      if (typeof data === 'string') {
+        try {
+          const parsed = JSON.parse(data) as {
+            type?: string;
+            features?: unknown;
+          };
+          if (parsed.type === 'auth.respond') {
+            originalSend.call(
+              this,
+              JSON.stringify({ ...parsed, features: [] }),
+            );
+            return;
+          }
+        } catch {
+          // forward non-JSON frames unchanged
+        }
+      }
+      originalSend.call(this, data);
+    };
+
+    const onMessageDescriptor = Object.getOwnPropertyDescriptor(
+      WebSocket.prototype,
+      'onmessage',
+    );
+    if (onMessageDescriptor?.set) {
+      Object.defineProperty(WebSocket.prototype, 'onmessage', {
+        configurable: true,
+        get() {
+          return onMessageDescriptor.get?.call(this);
+        },
+        set(handler: ((event: MessageEvent) => void) | null) {
+          if (!handler) {
+            onMessageDescriptor.set!.call(this, handler);
+            return;
+          }
+          onMessageDescriptor.set!.call(
+            this,
+            function (this: WebSocket, event: MessageEvent) {
+              handler.call(this, event);
+              if (typeof event.data === 'string') {
+                try {
+                  const parsed = JSON.parse(event.data) as { type?: string };
+                  if (parsed.type === 'auth.ready') {
+                    handler.call(
+                      this,
+                      new MessageEvent('message', {
+                        data: JSON.stringify({ v: 3, type: 'queue.drained' }),
+                      }),
+                    );
+                  }
+                } catch {
+                  // ignore non-JSON frames
+                }
+              }
+            },
+          );
+        },
+      });
+    }
+  });
+  return createPersonaInContext(context, nickname);
+};
+
 test('dopo la chiusura di entrambi i client Riattiva recupera la stessa Conversazione', async ({
   browser,
 }) => {
   test.setTimeout(90_000);
-  // Given
-  const alice = await createPersona(browser, 'alice_resume');
-  const bob = await createPersona(browser, 'bob_resume');
+  // Given: simulate pre-2.0.0 (1.4.0) Contatti without reconnect_receipt or offline_delivery so manual Riattiva remains covered
+  const alice = await createLegacyPersona(browser, 'alice_resume');
+  const bob = await createLegacyPersona(browser, 'bob_resume');
   await matchContacts(alice, bob);
   await alice.page.getByRole('button', { name: /bob_resume/ }).click();
   await alice.page.getByLabel('Messaggio').fill('prima della chiusura');
@@ -1218,43 +1299,6 @@ test('dopo la chiusura di entrambi i client Riattiva recupera la stessa Conversa
   await expect(
     bob.page.getByText('prima della chiusura', { exact: true }),
   ).toBeVisible();
-  // Simulate pre-2.0.0 Contatti without reconnect receipts so manual Riattiva remains covered.
-  const waitAndStripReceipts = async (page: Page, peerId: string) => {
-    await expect
-      .poll(() =>
-        page.evaluate(async targetId => {
-          const path = '/src/infrastructure/persistence/localPersistence.ts';
-          const { loadIdentity, loadState } = await import(path);
-          const identity = await loadIdentity();
-          if (!identity) return false;
-          const state = await loadState(identity);
-          return (
-            state?.relazioni.contatti[
-              targetId as keyof typeof state.relazioni.contatti
-            ]?.ricevutaRiconnessione !== undefined
-          );
-        }, peerId),
-      )
-      .toBe(true);
-    await page.evaluate(async targetId => {
-      const path = '/src/infrastructure/persistence/localPersistence.ts';
-      const { loadIdentity, loadState, enqueueStateSave } = await import(path);
-      const identity = await loadIdentity();
-      if (!identity) return;
-      const state = await loadState(identity);
-      if (!state) return;
-      const contatto =
-        state.relazioni.contatti[
-          targetId as keyof typeof state.relazioni.contatti
-        ];
-      if (contatto) delete contatto.ricevutaRiconnessione;
-      await enqueueStateSave(identity, state);
-    }, peerId);
-  };
-  await Promise.all([
-    waitAndStripReceipts(alice.page, bob.tacitusId),
-    waitAndStripReceipts(bob.page, alice.tacitusId),
-  ]);
   // When
   await Promise.all([
     alice.page.goto('about:blank'),

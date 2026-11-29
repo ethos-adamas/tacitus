@@ -1,6 +1,6 @@
 # Messaggistica privata
 
-Tacitus consente a persone contemporaneamente online di stabilire un contatto consensuale per Conversazioni 1-a-1 (testo e Album) o partecipare a Gruppi testuali stile IRC con Sender Key senza affidare i contenuti al server.
+Tacitus è una Progressive Web App (PWA) installabile su smartphone e desktop (oltre che app nativa Tauri su Android e iOS) che consente a persone approvate reciprocamente online di avviare una Relazione e poi scambiare Messaggi cifrati asincroni 1-a-1, Album foto online-only e Messaggi di Gruppo E2EE con Sender Key senza affidare chiavi o testi in chiaro al server.
 
 ## Language
 
@@ -13,7 +13,7 @@ La capacità della piattaforma di creare la chiave privata non esportabile dell'
 _Avoid_: Keystore, wallet
 
 **Tacitus ID**:
-L'identificatore pubblico corto derivato dall'Identità locale, usato per stabilire un contatto mentre entrambe le Identità sono online. Non è una credenziale di autorizzazione.
+L'identificatore pubblico corto derivato dall'Identità locale, usato per stabilire un contatto iniziale mentre entrambe le Identità sono online. Non è una credenziale di autorizzazione.
 _Avoid_: Fingerprint, username, account ID
 
 **Contatto**:
@@ -25,15 +25,15 @@ La volontà unilaterale e temporanea di stabilire una relazione con un Contatto.
 _Avoid_: Richiesta di amicizia, invito
 
 **Relazione**:
-Il consenso reciproco corrente tra due Identità, valido per una specifica coppia di Tacitus ID.
+Il consenso reciproco corrente tra due Identità, valido per una specifica coppia di Tacitus ID. Per coppie che negoziano la capability `offline_delivery`, la Relazione resta attiva anche attraverso disconnessioni oltre 30 secondi e riavvii del server.
 _Avoid_: Amicizia, connessione
 
 **Presenza del Contatto**:
-Lo stato volatile online o offline osservato dal frontend per un Contatto, distinto sia dalla Relazione sia dalla Sessione sicura.
+Lo stato volatile online o offline osservato dal frontend per un Contatto, distinto sia dalla Relazione sia dalla Sessione sicura (un Contatto offline con Sessione sicura `offline_delivery` pronta può comunque ricevere Messaggi cifrati testuali via coda offline, mentre gli Album foto restano online-only).
 _Avoid_: Stato della Relazione, connessione del Contatto
 
 **Sessione sicura**:
-Lo stato crittografico volatile stabilito da due Identità per proteggere i Messaggi cifrati di una Relazione; può cambiare senza creare una nuova Conversazione.
+Lo stato crittografico Double Ratchet stabilito da due Identità per proteggere i Messaggi cifrati di una Relazione; può cambiare senza creare una nuova Conversazione. Per le Relazioni `offline_delivery`, lo stato esportato di `PeerSession` (inclusa la finestra `skipped_keys` fino a 64 chiavi) è salvato cifrato nello snapshot locale AES-256-GCM fuori da Redux e ripristinato prima della connessione WebSocket, mentre per i peer `1.4.0` resta solo in memoria.
 _Avoid_: Relazione, Conversazione
 
 **Conversazione**:
@@ -41,7 +41,7 @@ La cronologia locale cifrata associata a un Contatto, mantenuta tra connessioni 
 _Avoid_: Relazione, stanza, canale
 
 **Messaggio cifrato**:
-La rappresentazione end-to-end cifrata di un testo scambiato nella Sessione sicura.
+La rappresentazione end-to-end cifrata di un testo scambiato nella Sessione sicura (dal vivo oppure attraverso la coda offline).
 _Avoid_: Payload, messaggio in chiaro
 
 **Contenuto del messaggio**:
@@ -49,7 +49,7 @@ Il testo e i dati di Relazione autenticati dalla cifratura end-to-end.
 _Avoid_: Payload
 
 **Album**:
-Un insieme di una o più foto raggruppate in un unico invio a un Contatto.
+Un insieme di una o più foto raggruppate in un unico invio online-only a un Contatto attualmente connesso.
 _Avoid_: Cartella, galleria
 
 **Anteprima Album**:
@@ -61,11 +61,23 @@ Una voce della Conversazione generata dal client, non inviata, che registra un c
 _Avoid_: Messaggio di sistema
 
 **Ricevuta di riconnessione**:
-La firma ECDSA P-256 emessa da un Contatto in una Sessione sicura che autorizza il dispositivo beneficiario a inviare al relay un intento automatico di riconnessione all'accesso senza richiedere `Riattiva`. Viene conservata nello snapshot locale cifrato associato al Contatto ed eliminata alla rimozione o al Blocco.
+La firma ECDSA P-256 emessa da un Contatto in una Sessione sicura che autorizza il dispositivo beneficiario a inviare al relay un intento automatico di riconnessione all'accesso senza richiedere `Riattiva` (usata per peer pre-P2 o recovery senza sessione persistita). Viene conservata nello snapshot locale cifrato associato al Contatto ed eliminata alla rimozione o al Blocco.
 _Avoid_: Token di sessione, credenziale permanente, cookie
 
+**Coda offline (`offline_delivery`)**:
+La consegna asincrona end-to-end cifrata per Relazioni e Gruppi già stabiliti con consenso reciproco: permette di inviare Messaggi cifrati testuali e frame di controllo anche quando il destinatario è offline (TTL 7 giorni, massimo 200 messaggi in attesa per destinatario, consegna FIFO al rientro prima del marcatore `queue.drained`).
+_Avoid_: Chat salvata sul server, sincronizzazione cloud
+
+**Drenaggio coda (`queue.drained`)**:
+Il segnale wire V3 emesso dal relay al termine della consegna FIFO dei messaggi accodati all'accesso; i listener trattengono i nuovi frame `handshake.received` fino a `queue.drained` così i messaggi accodati vengono decifrati sul Double Ratchet persistito prima di eventuali nuovi handshake.
+_Avoid_: Sync cronologia
+
+**Notifica Web Push**:
+Il segnale cifrato e generico (*«Tacitus — Hai ricevuto un nuovo messaggio»*, privo di mittente e anteprima) gestito dal Service Worker `/sw.js` e sincronizzato via `push.subscribe` / `push.unsubscribe` su browser Android e su PWA iOS installata alla schermata Home.
+_Avoid_: Messaggio push in chiaro
+
 **Gruppo**:
-Una chat testuale multi-partecipante online-only ed end-to-end cifrata tra Membri del Gruppo tramite Sender Key, identificata da un Group ID e governata dal Creatore tramite certificati firmati; la cronologia locale resta cifrata sul dispositivo e passa in sola lettura se il Membro del Gruppo viene rimosso o il Gruppo viene eliminato.
+Una chat testuale multi-partecipante end-to-end cifrata tra Membri del Gruppo tramite Sender Key con supporto alla consegna asincrona offline, identificata da un Group ID e governata dal Creatore tramite certificati firmati; la cronologia locale resta cifrata sul dispositivo e passa in sola lettura se il Membro del Gruppo viene rimosso o il Gruppo viene eliminato.
 _Avoid_: Stanza pubblica, canale persistente, chat salvata sul server
 
 **Group ID**:
@@ -77,13 +89,19 @@ L'Identità locale che crea un Gruppo ed emette con la propria chiave privata i 
 _Avoid_: Admin, moderatore, proprietario dell'account
 
 **Invito al Gruppo**:
-La proposta esplicita emessa dal Creatore verso un Contatto in rubrica, corredata dal certificato firmato per quello specifico Gruppo ed epoca; resta in attesa finché il Contatto invitato non accetta o rifiuta oppure finché il Creatore non annulla o esce dalla finestra di tolleranza.
+La proposta esplicita emessa dal Creatore verso un Contatto in rubrica, corredata dal certificato firmato per quello specifico Gruppo ed epoca; resta in attesa (accodata fino a 7 giorni se l'invitato è offline) finché il Contatto invitato non accetta o rifiuta oppure finché il Creatore non annulla.
 _Avoid_: Intento di contatto, richiesta di amicizia, link pubblico
 
 **Membro del Gruppo**:
-Un'Identità locale autorizzata da un certificato firmato dal Creatore a partecipare a un Gruppo online; i Membri del Gruppo non Creatore scambiano Messaggi cifrati mentre sono online, osservano i partecipanti e possono uscire volontariamente dal Gruppo, senza poter invitare o rimuovere altri partecipanti.
+Un'Identità locale autorizzata da un certificato firmato dal Creatore a partecipare a un Gruppo; i Membri del Gruppo non Creatore scambiano Messaggi cifrati (dal vivo o via coda offline), osservano la presenza online/offline degli altri Membri e possono uscire volontariamente dal Gruppo, senza poter invitare o rimuovere altri partecipanti.
 _Avoid_: Follower, iscritto, partecipante anonimo
 
 **Sender Key**:
-La chiave simmetrica a catena HMAC-SHA-256 con coppia di firma effimera ECDSA P-256 che ciascun Membro del Gruppo online genera in memoria, distribuisce tramite Sessioni sicure pairwise dedicate agli altri Membri del Gruppo attualmente online e ruota a ogni cambio di presenza o rimozione per proteggere i Messaggi cifrati del Gruppo.
+La chiave simmetrica a catena HMAC-SHA-256 con coppia di firma effimera ECDSA P-256 che ciascun Membro del Gruppo genera, salva cifrata nello snapshot locale insieme ai canali pairwise `PeerSession` e alle `GroupReceiverKey`, distribuisce tramite Sessioni sicure pairwise dedicate (anche via coda offline) agli altri Membri del Gruppo verificati e ruota soltanto al cambio effettivo di appartenenza (nuovo ingresso, uscita o rimozione), mai per una semplice disconnessione temporanea.
 _Avoid_: Chiave condivisa sul server, chiave di gruppo statica
+
+## Note architetturali
+
+- **Stato crittografico fuori da Redux**: `sessioniSicureAttive` (`PeerSession`) e `sessioniGruppoAttive` (`GroupSenderKey`, `GroupReceiverKey`, sessioni pairwise) vivono in memoria WASM e vengono serializzati (`exportStateJson` / `importStateJson`) dentro lo stesso snapshot cifrato AES-256-GCM (`localPersistence.ts`) insieme a Conversazioni, Gruppi e Relazioni; Redux conserva solo gli indicatori serializzabili di stato (`'assente' | 'negoziazione' | 'pronta'`, `prontiPerGruppo`).
+- **Drenaggio coda e recupero asimmetrico**: al boot autenticato `useIdentitaLocale` ripristina le sessioni idonee prima di aprire il WebSocket. `sessioniSicureListeners` bufferizza i `handshake.received` fino a `queue.drained` affinché i messaggi accodati vengano decifrati sul Double Ratchet persistito, poi avvia eventuali handshake mancanti (tie-breaker `ownId < peerId`). `messaggiListeners` e `gruppiListeners` effettuano rollback ottimistico (`messaggioNonInviato` / `messaggioGruppoNonInviato`) su errori come `offline_queue_full`, mantenendo gli Album foto rigorosamente online-only.
+- **PWA e Web Push**: `manifest.webmanifest`, icone app, meta tag iOS e `/sw.js` abilitano l'installazione standalone e il ricevitore push zero-PII; `webPush.ts` gestisce registrazione, verifica VAPID e `push.subscribe` / `push.unsubscribe`, mostrando su iOS non standalone il suggerimento di aggiungere Tacitus alla schermata Home.

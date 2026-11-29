@@ -123,6 +123,55 @@ const hasSavedReconnectReceipt = async (
     );
   }, peerId);
 
+const hasPersistedSecureSession = async (
+  page: Page,
+  peerId: string,
+): Promise<boolean> =>
+  page.evaluate(async targetId => {
+    const path = '/src/infrastructure/persistence/localPersistence.ts';
+    const { loadIdentity, loadState } = await import(path);
+    const identity = await loadIdentity();
+    if (!identity) return false;
+    const state = await loadState(identity);
+    return (
+      state?.sessioniSicure?.[targetId as keyof typeof state.sessioniSicure] !==
+        undefined &&
+      state?.relazioni.relazioni[
+        targetId as keyof typeof state.relazioni.relazioni
+      ]?.offlineCapable === true
+    );
+  }, peerId);
+
+const hasPersistedGroupSession = async (
+  page: Page,
+  expectedPeers: number,
+): Promise<boolean> =>
+  page.evaluate(async minPeers => {
+    const path = '/src/infrastructure/persistence/localPersistence.ts';
+    const { loadIdentity, loadState } = await import(path);
+    const identity = await loadIdentity();
+    if (!identity) return false;
+    const state = await loadState(identity);
+    const sessions = Object.values(
+      (state?.sessioniGruppo ?? {}) as Record<
+        string,
+        {
+          senderKey?: unknown;
+          pairwise: Record<string, unknown>;
+          distributedKeyIds: Record<string, unknown>;
+          receiverKeys: Record<string, unknown>;
+        }
+      >,
+    );
+    return sessions.some(
+      session =>
+        session.senderKey !== undefined &&
+        Object.keys(session.pairwise).length >= minPeers &&
+        Object.keys(session.distributedKeyIds).length >= minPeers &&
+        Object.keys(session.receiverKeys).length >= minPeers,
+    );
+  }, expectedPeers);
+
 test.describe('Tacitus 2.0.0', () => {
   test('i Contatti 2.0.0 si riattivano automaticamente dopo la scadenza del relay senza premere Riattiva', async ({
     browser,
@@ -163,7 +212,7 @@ test.describe('Tacitus 2.0.0', () => {
     });
     await expect(
       alice.page.getByRole('button', {
-        name: /bob_autoreconn, In attesa del Contatto/,
+        name: /bob_autoreconn, Offline/,
       }),
     ).toBeVisible({ timeout: 15_000 });
     await alice.page.getByRole('button', { name: /bob_autoreconn/ }).click();
@@ -483,7 +532,7 @@ test.describe('Tacitus 2.0.0', () => {
     await closePersonas(alice, bob);
   });
 
-  test('ciclo completo Gruppo E2EE con 3 contesti: inviti, tab Creatore, online-only, rimozione, re-invito e scioglimento', async ({
+  test('ciclo completo Gruppo E2EE con 3 contesti: inviti, tab Creatore, consegna offline, rimozione, re-invito e scioglimento', async ({
     browser,
   }) => {
     test.setTimeout(120_000);
@@ -615,6 +664,7 @@ test.describe('Tacitus 2.0.0', () => {
     await carolDialog.getByRole('button', { name: 'Chiudi' }).last().click();
 
     // When: Carol goes offline while Alice and Bob exchange encrypted group messages
+    await expect.poll(() => hasPersistedGroupSession(carol.page, 2)).toBe(true);
     await carol.page.goto('about:blank');
     await expect(
       alice.page.locator('.conversation-title').getByText('2 online'),
@@ -677,13 +727,13 @@ test.describe('Tacitus 2.0.0', () => {
       timeout: 15_000,
     });
 
-    // Then: Carol does NOT see missed messages, only subsequent ones
+    // Then: Carol automatically receives and decrypts the messages queued while offline, plus subsequent ones
     await expect(
       carol.page.getByText('messaggio mentre carol offline', { exact: true }),
-    ).toHaveCount(0);
+    ).toBeVisible({ timeout: 15_000 });
     await expect(
       carol.page.getByText('risposta solo per presenti', { exact: true }),
-    ).toHaveCount(0);
+    ).toBeVisible({ timeout: 15_000 });
 
     await alice.page
       .getByLabel('Messaggio')
@@ -803,6 +853,242 @@ test.describe('Tacitus 2.0.0', () => {
       carol.page.getByText(
         'Il Gruppo è stato eliminato dal Creatore — cronologia locale in sola lettura.',
       ),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await closePersonas(alice, bob, carol);
+  });
+
+  test('PWA manifest.webmanifest e Service Worker sw.js sono serviti correttamente e registrabili', async ({
+    page,
+  }) => {
+    // Given: the app loads from the root origin
+    await page.goto('/');
+    await expect(page.locator('link[rel="manifest"]')).toHaveAttribute(
+      'href',
+      '/manifest.webmanifest',
+    );
+    await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute(
+      'href',
+      '/icons/apple-touch-icon.png',
+    );
+
+    // When: requesting /manifest.webmanifest, /sw.js, and PWA icons
+    const manifestResponse = await page.request.get('/manifest.webmanifest');
+    const swResponse = await page.request.get('/sw.js');
+    const appleIconResponse = await page.request.get(
+      '/icons/apple-touch-icon.png',
+    );
+
+    // Then: manifest.webmanifest returns HTTP 200 with valid PWA fields and 192x192 & 512x512 icons
+    expect(manifestResponse.status()).toBe(200);
+    const manifest = (await manifestResponse.json()) as {
+      name?: string;
+      short_name?: string;
+      display?: string;
+      start_url?: string;
+      icons?: Array<{ src?: string; sizes?: string; purpose?: string }>;
+    };
+    expect(manifest.name).toBe('Tacitus');
+    expect(manifest.short_name).toBe('Tacitus');
+    expect(manifest.display).toBe('standalone');
+    expect(manifest.start_url).toBe('/');
+    const iconSizes = (manifest.icons ?? []).map(icon => icon.sizes);
+    expect(iconSizes).toContain('192x192');
+    expect(iconSizes).toContain('512x512');
+    for (const icon of manifest.icons ?? []) {
+      expect(icon.src).toBeTruthy();
+      const iconResponse = await page.request.get(icon.src!);
+      expect(iconResponse.status()).toBe(200);
+    }
+    expect(appleIconResponse.status()).toBe(200);
+
+    // And: /sw.js returns HTTP 200 with JavaScript content and registers cleanly
+    expect(swResponse.status()).toBe(200);
+    expect(swResponse.headers()['content-type'] ?? '').toMatch(/javascript/);
+    const swSource = await swResponse.text();
+    expect(swSource).toContain('showNotification');
+    expect(swSource).toContain('Hai ricevuto un nuovo messaggio');
+
+    const swRegistered = await page.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) return false;
+      const registration = await navigator.serviceWorker.register('/sw.js');
+      return Boolean(registration && typeof registration.scope === 'string');
+    });
+    expect(swRegistered).toBe(true);
+  });
+
+  test('consegna offline 1-a-1: Bob chiude la pagina, Alice invia testo con foto disabilitate e Bob decifra al rientro senza riassociare', async ({
+    browser,
+  }) => {
+    // Given: Alice and Bob match online and persist their offline_capable Double Ratchet state
+    const alice = await createPersona(browser, 'alice_off1');
+    const bob = await createPersona(browser, 'bob_off1');
+    await matchContacts(alice, bob);
+
+    await expect
+      .poll(() => hasPersistedSecureSession(alice.page, bob.tacitusId))
+      .toBe(true);
+    await expect
+      .poll(() => hasPersistedSecureSession(bob.page, alice.tacitusId))
+      .toBe(true);
+
+    await alice.page.getByRole('button', { name: /bob_off1/ }).click();
+
+    // When: Bob closes his page completely while keeping his BrowserContext (IndexedDB + localStorage)
+    await bob.page.close();
+
+    // Then: Alice sees Bob offline, text composer remains enabled with offline placeholder, and Aggiungi foto is disabled
+    await expect(
+      alice.page.locator('.conversation-title .contact-state'),
+    ).toHaveText('Offline', { timeout: 15_000 });
+    const aliceComposer = alice.page.getByLabel('Messaggio');
+    await expect(aliceComposer).toBeEnabled();
+    await expect(aliceComposer).toHaveAttribute(
+      'placeholder',
+      'Scrivi un messaggio (verrà consegnato quando torna online)…',
+    );
+    const photoButton = alice.page.getByRole('button', {
+      name: 'Aggiungi foto',
+    });
+    await expect(photoButton).toBeDisabled();
+    await expect(photoButton).toHaveAttribute(
+      'title',
+      'Le foto possono essere inviate solo quando il Contatto è online',
+    );
+
+    // When: Alice sends a text message while Bob is completely offline, then Bob opens a new page
+    await aliceComposer.fill('messaggio 1a1 mentre bob offline');
+    await alice.page
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
+    await expect(
+      alice.page.getByText('messaggio 1a1 mentre bob offline', { exact: true }),
+    ).toBeVisible();
+    await alice.page.waitForTimeout(200);
+
+    bob.page = await bob.context.newPage();
+    await bob.page.goto('/');
+
+    // Then: Bob reconnects automatically and decrypts Alice's queued message without manual re-add or re-handshake
+    await expect(bob.page.locator('.connection')).toHaveText('online', {
+      timeout: 15_000,
+    });
+    await expect(
+      bob.page.getByRole('button', {
+        name: /alice_off1, Sessione sicura/,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      bob.page.getByRole('button', { name: 'Riattiva', exact: true }),
+    ).toHaveCount(0);
+
+    await bob.page.getByRole('button', { name: /alice_off1/ }).click();
+    await expect(
+      bob.page.getByText('messaggio 1a1 mentre bob offline', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    // And: photo button re-enables online and bidirectional encrypted messaging continues seamlessly
+    await expect(photoButton).toBeEnabled({ timeout: 15_000 });
+    await bob.page.getByLabel('Messaggio').fill('risposta di bob dopo rientro');
+    await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
+    await expect(
+      alice.page.getByText('risposta di bob dopo rientro', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await closePersonas(alice, bob);
+  });
+
+  test('consegna offline di Gruppo: Carol chiude la pagina, Bob riceve dal vivo e Carol decifra al rientro', async ({
+    browser,
+  }) => {
+    // Given: Alice creates a group with Bob and Carol, all join online and persist Sender Keys
+    const alice = await createPersona(browser, 'alice_offgrp');
+    const bob = await createPersona(browser, 'bob_offgrp');
+    const carol = await createPersona(browser, 'carol_offgrp');
+    await matchContacts(alice, bob);
+    await matchContacts(alice, carol);
+
+    await alice.page
+      .getByRole('button', { name: 'Crea Gruppo', exact: true })
+      .click();
+    await alice.page.getByLabel('Nome del Gruppo').fill('Gruppo Asincrono');
+    await alice.page.getByRole('checkbox', { name: 'bob_offgrp' }).check();
+    await alice.page.getByRole('checkbox', { name: 'carol_offgrp' }).check();
+    await alice.page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Crea Gruppo' })
+      .click();
+
+    const bobInvite = bob.page.locator('.group-invite', {
+      hasText: 'Gruppo Asincrono',
+    });
+    await expect(bobInvite).toBeVisible({ timeout: 15_000 });
+    await bobInvite.getByRole('button', { name: 'Accetta' }).click();
+    await openGroupIfClosed(bob.page, 'Gruppo Asincrono');
+
+    const carolInvite = carol.page.locator('.group-invite', {
+      hasText: 'Gruppo Asincrono',
+    });
+    await expect(carolInvite).toBeVisible({ timeout: 15_000 });
+    await carolInvite.getByRole('button', { name: 'Accetta' }).click();
+    await openGroupIfClosed(carol.page, 'Gruppo Asincrono');
+
+    await expect(
+      alice.page.locator('.conversation-title').getByText('3 online'),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      bob.page.locator('.conversation-title').getByText('3 online'),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      carol.page.locator('.conversation-title').getByText('3 online'),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(alice.page.getByLabel('Messaggio')).toBeEnabled({
+      timeout: 15_000,
+    });
+
+    await expect.poll(() => hasPersistedGroupSession(alice.page, 2)).toBe(true);
+    await expect.poll(() => hasPersistedGroupSession(bob.page, 2)).toBe(true);
+    await expect.poll(() => hasPersistedGroupSession(carol.page, 2)).toBe(true);
+
+    // When: Carol closes her page completely and Alice sends a group message
+    await carol.page.close();
+    await expect(
+      alice.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      bob.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await alice.page
+      .getByLabel('Messaggio')
+      .fill('messaggio gruppo con carol chiusa');
+    await alice.page
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
+
+    // Then: Bob receives the group message live while Carol is offline
+    await expect(
+      bob.page.getByText('messaggio gruppo con carol chiusa', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    // When: Carol opens a new page in her BrowserContext
+    carol.page = await carol.context.newPage();
+    await carol.page.goto('/');
+    await expect(carol.page.locator('.connection')).toHaveText('online', {
+      timeout: 15_000,
+    });
+    await carol.page
+      .getByRole('button', { name: /^Gruppo Asincrono,/ })
+      .click();
+
+    // Then: Carol automatically receives and decrypts Alice's group message upon reopening
+    await expect(
+      carol.page.getByText('messaggio gruppo con carol chiusa', {
+        exact: true,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      carol.page.locator('.conversation-title').getByText('3 online'),
     ).toBeVisible({ timeout: 15_000 });
 
     await closePersonas(alice, bob, carol);
