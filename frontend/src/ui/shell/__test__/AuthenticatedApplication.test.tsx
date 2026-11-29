@@ -261,4 +261,56 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
     expect(shell.classList.contains('conversation-open')).toBe(false);
   });
+
+  it('non imposta --viewport-height per piccoli scarti iOS PWA e ridimensiona solo a tastiera aperta', () => {
+    // Given: viewport iOS standalone con visualViewport più basso di 59px (tastiera chiusa)
+    let resizeHandler: (() => void) | undefined;
+    const fakeViewport = {
+      height: 793,
+      offsetTop: 0,
+      addEventListener: vi.fn((event: string, listener: () => void) => {
+        if (event === 'resize') resizeHandler = listener;
+      }),
+      removeEventListener: vi.fn(),
+    };
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: 852,
+    });
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: fakeViewport,
+    });
+
+    // When
+    renderShell(393);
+
+    // Then: mantiene height 100% evitando la banda vuota inferiore
+    expect(
+      document.documentElement.style.getPropertyValue('--viewport-height'),
+    ).toBe('');
+
+    // When: si apre la tastiera virtuale (scarto > 100px)
+    fakeViewport.height = 510;
+    fakeViewport.offsetTop = 12;
+    resizeHandler?.();
+
+    // Then
+    expect(
+      document.documentElement.style.getPropertyValue('--viewport-height'),
+    ).toBe('510px');
+    expect(
+      document.documentElement.style.getPropertyValue('--viewport-top'),
+    ).toBe('12px');
+
+    // When: la tastiera si richiude
+    fakeViewport.height = 793;
+    fakeViewport.offsetTop = 0;
+    resizeHandler?.();
+
+    // Then
+    expect(
+      document.documentElement.style.getPropertyValue('--viewport-height'),
+    ).toBe('');
+  });
 });

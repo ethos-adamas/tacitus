@@ -61,13 +61,22 @@ describe('tema', () => {
     expect(loadThemeChoice()).toBe('system');
   });
 
-  it('applica tema, classe dark e color scheme al documento', () => {
-    // Given / When
+  it('applica tema, classe dark, color scheme e meta theme-color al documento', () => {
+    // Given
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = '#000000';
+    document.head.appendChild(meta);
+
+    // When
     applyTheme('retro');
 
     // Then
     expect(document.documentElement.dataset.theme).toBe('retro');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(document.documentElement.style.colorScheme).toBe('dark');
+    expect(meta.getAttribute('content')).toBe('#0b130d');
+
+    meta.remove();
   });
 });

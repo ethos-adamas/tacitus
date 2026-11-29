@@ -25,9 +25,19 @@ export const saveThemeChoice = (choice: SceltaTema): void => {
 export const resolveTheme = (choice: SceltaTema, systemDark: boolean): Tema =>
   choice === 'system' ? (systemDark ? 'dark' : 'light') : choice;
 
+const THEME_COLOR_BY_THEME: Record<Tema, string> = {
+  light: '#dfe5e2',
+  dark: '#1a1e1d',
+  retro: '#0b130d',
+};
+
 export const applyTheme = (theme: Tema): void => {
   const root = document.documentElement;
   root.dataset.theme = theme;
   root.classList.toggle('dark', theme !== 'light');
   root.style.colorScheme = theme === 'light' ? 'light' : 'dark';
+  const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    themeColorMeta.setAttribute('content', THEME_COLOR_BY_THEME[theme]);
+  }
 };

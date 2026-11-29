@@ -56,14 +56,27 @@ const AuthenticatedApplication = () => {
   useEffect(() => {
     const viewport = window.visualViewport;
     const updateViewport = () => {
-      document.documentElement.style.setProperty(
-        '--viewport-height',
-        `${viewport?.height ?? window.innerHeight}px`,
+      const layoutHeight = Math.max(
+        window.innerHeight,
+        document.documentElement.clientHeight,
       );
-      document.documentElement.style.setProperty(
-        '--viewport-top',
-        `${viewport?.offsetTop ?? 0}px`,
-      );
+      const keyboardOpen =
+        viewport !== null &&
+        viewport !== undefined &&
+        layoutHeight - viewport.height > 100;
+      if (keyboardOpen) {
+        document.documentElement.style.setProperty(
+          '--viewport-height',
+          `${viewport.height}px`,
+        );
+        document.documentElement.style.setProperty(
+          '--viewport-top',
+          `${viewport.offsetTop}px`,
+        );
+      } else {
+        document.documentElement.style.removeProperty('--viewport-height');
+        document.documentElement.style.removeProperty('--viewport-top');
+      }
     };
     const updateWindowWidth = () => {
       setViewportWidth(window.innerWidth);
