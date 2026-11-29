@@ -30,6 +30,25 @@ describe('notifiche', () => {
     expect(shouldNotify(false, 'hidden', false)).toBe(false);
   });
 
+  it('non duplica notifiche locali in PWA standalone quando la vista è visibile', () => {
+    // Given
+    const originalMatchMedia = window.matchMedia;
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: true })),
+    );
+
+    // When
+    const visibleUnfocused = shouldNotify(true, 'visible', false);
+    const hidden = shouldNotify(true, 'hidden', false);
+
+    // Then
+    expect(visibleUnfocused).toBe(false);
+    expect(hidden).toBe(true);
+
+    vi.stubGlobal('matchMedia', originalMatchMedia);
+  });
+
   it('abilita il suono desktop soltanto fuori da Tauri mobile', () => {
     // Given
     isTauriMock.mockReturnValue(false);

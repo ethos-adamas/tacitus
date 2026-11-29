@@ -46,11 +46,29 @@ export const requestNotificationPermission =
 
 export const notificationSoundSupported = (): boolean => !isTauri();
 
+const isStandaloneDisplayMode = (): boolean => {
+  if (typeof navigator !== 'undefined') {
+    const nav = navigator as Navigator & { standalone?: boolean };
+    if (nav.standalone === true) return true;
+  }
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function'
+  ) {
+    return window.matchMedia('(display-mode: standalone)').matches;
+  }
+  return false;
+};
+
 export const shouldNotify = (
   enabled: boolean,
   visibility: DocumentVisibilityState,
   focused: boolean,
-): boolean => enabled && (visibility !== 'visible' || !focused);
+): boolean => {
+  if (!enabled) return false;
+  if (visibility === 'visible' && isStandaloneDisplayMode()) return false;
+  return visibility !== 'visible' || !focused;
+};
 
 const dispatchDesktopNotification = async (
   title: string,
@@ -73,7 +91,11 @@ const dispatchDesktopNotification = async (
     });
     return;
   }
-  const notification = new Notification(title, { body });
+  const tag =
+    target.tipo === 'contatto'
+      ? 'tacitus-new-message'
+      : `tacitus-group-${target.groupId}`;
+  const notification = new Notification(title, { body, tag });
   notification.onclick = () => {
     window.focus();
     onClick();

@@ -5,6 +5,7 @@ import {
 } from '../../generated/tacitus_protocol';
 import { riceviAlbum } from '../album/trasferimentiAlbum';
 import {
+  codaDrenata,
   contattoBloccato,
   contattoRimosso,
   erroreMessaggioRelayRicevuto,
@@ -203,6 +204,7 @@ export const registerMessaggiListeners = (
     string,
     { tacitusId: TacitusId; messageId: string; testo: string }
   >();
+  let drainingOfflineQueue = false;
 
   startListening({
     actionCreator: invioMessaggioRichiesto,
@@ -279,7 +281,15 @@ export const registerMessaggiListeners = (
   startListening({
     actionCreator: relayDisconnesso,
     effect: () => {
+      drainingOfflineQueue = false;
       pendingSent.clear();
+    },
+  });
+
+  startListening({
+    actionCreator: codaDrenata,
+    effect: () => {
+      drainingOfflineQueue = false;
     },
   });
 
@@ -342,7 +352,9 @@ export const registerMessaggiListeners = (
             },
           }),
         );
-        dispatch(notificaMessaggioRichiesta(payload.tacitusId));
+        if (!drainingOfflineQueue) {
+          dispatch(notificaMessaggioRichiesta(payload.tacitusId));
+        }
       } catch {
         dispatch(erroreMostrato('Messaggio ricevuto non valido.'));
       }
@@ -365,6 +377,7 @@ export const registerMessaggiListeners = (
   startListening({
     actionCreator: relayConnesso,
     effect: (_action, { getState }) => {
+      drainingOfflineQueue = true;
       sincronizzaRiconnessioniSalvate(getState() as RootState, relayAttivo);
     },
   });

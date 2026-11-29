@@ -1,9 +1,12 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import { relayConnesso } from './eventi';
 
 export type FeedbackState = {
   errore?: string;
   avviso?: string;
 };
+
+const CONNECTION_ERROR_MESSAGE = 'Connessione al server non riuscita.';
 
 const feedbackSlice = createSlice({
   name: 'feedback',
@@ -21,6 +24,13 @@ const feedbackSlice = createSlice({
     avvisoNascosto: state => {
       state.avviso = undefined;
     },
+  },
+  extraReducers: builder => {
+    builder.addCase(relayConnesso, state => {
+      if (state.errore === CONNECTION_ERROR_MESSAGE) {
+        state.errore = undefined;
+      }
+    });
   },
 });
 

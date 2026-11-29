@@ -17,6 +17,7 @@ import {
   type GestoreSessioniGruppo,
 } from '../../infrastructure/secure-session/sessioniGruppo';
 import {
+  codaDrenata,
   contattoBloccato,
   contattoSbloccato,
   erroreGruppoRelayRicevuto,
@@ -112,6 +113,7 @@ export const registerGruppiListeners = (
   const pendingPairwiseTasks = new Map<string, number>();
   const groupGenerations = new Map<GroupId, number>();
   let globalGeneration = 0;
+  let drainingOfflineQueue = false;
 
   const captureToken = (groupId: GroupId): SyncToken => ({
     global: globalGeneration,
@@ -218,6 +220,7 @@ export const registerGruppiListeners = (
     dispatch: (action: UnknownAction) => unknown,
     getState: () => unknown,
     token: SyncToken,
+    suppressNotification: boolean,
   ) => {
     if (!isTokenCurrent(payload.groupId, token)) return;
     try {
@@ -243,7 +246,9 @@ export const registerGruppiListeners = (
           },
         }),
       );
-      dispatch(notificaGruppoRichiesta(payload.groupId));
+      if (!suppressNotification) {
+        dispatch(notificaGruppoRichiesta(payload.groupId));
+      }
     } catch (reason) {
       if (reason instanceof ChiaveRicezioneGruppoAssenteError) {
         if (!isTokenCurrent(payload.groupId, token)) return;
@@ -282,6 +287,7 @@ export const registerGruppiListeners = (
     dispatch: (action: UnknownAction) => unknown,
     getState: () => unknown,
     token: SyncToken,
+    suppressNotification: boolean,
   ) => {
     const { groupId, fromId } = frame.payload;
     if (frame.tipo === 'pairwise') {
@@ -302,7 +308,13 @@ export const registerGruppiListeners = (
       return;
     }
     void enqueuePeerTask(groupId, fromId, () =>
-      processGroupMessage(frame.payload, dispatch, getState, token),
+      processGroupMessage(
+        frame.payload,
+        dispatch,
+        getState,
+        token,
+        suppressNotification,
+      ),
     );
   };
 
@@ -343,7 +355,13 @@ export const registerGruppiListeners = (
       pendingReconnectFrames.set(groupId, queue);
       return;
     }
-    dispatchBufferedFrame(frame, dispatch, getState, captureToken(groupId));
+    dispatchBufferedFrame(
+      frame,
+      dispatch,
+      getState,
+      captureToken(groupId),
+      drainingOfflineQueue,
+    );
   };
 
   const syncProntezza = (
@@ -391,6 +409,7 @@ export const registerGruppiListeners = (
   startListening({
     actionCreator: relayConnesso,
     effect: (_action, { getState }) => {
+      drainingOfflineQueue = true;
       clearAllGroupSyncState();
       const state = getState() as RootState;
       const activeGroups = Object.values(state.gruppi.perGruppo).filter(
@@ -424,7 +443,15 @@ export const registerGruppiListeners = (
   startListening({
     matcher: isAnyOf(relayDisconnesso, identitaLocaleAssente, gruppiCaricati),
     effect: () => {
+      drainingOfflineQueue = false;
       clearAllGroupSyncState();
+    },
+  });
+
+  startListening({
+    actionCreator: codaDrenata,
+    effect: () => {
+      drainingOfflineQueue = false;
     },
   });
 
@@ -581,7 +608,7 @@ export const registerGruppiListeners = (
       syncGroupSessions(payload.groupId, nextState, dispatch);
       const token = captureToken(payload.groupId);
       for (const frame of buffered) {
-        dispatchBufferedFrame(frame, dispatch, getState, token);
+        dispatchBufferedFrame(frame, dispatch, getState, token, true);
       }
       Object.entries(
         nextState.gruppi.presenzePerGruppo[payload.groupId] ?? {},

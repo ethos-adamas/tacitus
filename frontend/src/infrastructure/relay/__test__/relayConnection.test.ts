@@ -492,4 +492,51 @@ describe('Connessione Relay', () => {
     ]);
     relay.close();
   });
+
+  it('sopprime errori transitori su ripresa mobile e notifica solo dopo 3 fallimenti consecutivi', async () => {
+    // Given
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const onError = vi.fn();
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError,
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+
+    // When: 1° e 2° errore/chiusura transitori (es. risveglio PWA da background)
+    FakeWebSocket.instances[0].onerror?.();
+    FakeWebSocket.instances[0].onclose?.();
+    vi.advanceTimersByTime(2_000);
+    FakeWebSocket.instances[1].onerror?.();
+    FakeWebSocket.instances[1].onclose?.();
+
+    // Then: nessun banner fastidioso nei primi 2 tentativi
+    expect(onError).not.toHaveBeenCalled();
+
+    // When: 3° fallimento consecutivo (server effettivamente irraggiungibile)
+    vi.advanceTimersByTime(2_000);
+    FakeWebSocket.instances[2].onerror?.();
+    FakeWebSocket.instances[2].onclose?.();
+
+    // Then: errore mostrato una sola volta
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith('Connessione al server non riuscita.');
+
+    // When: rientro in foreground durante l'attesa del timer riconnette subito
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    // Then: nuovo socket aperto immediatamente senza attendere i 2 secondi
+    expect(FakeWebSocket.instances).toHaveLength(4);
+    relay.close();
+    vi.useRealTimers();
+  });
 });

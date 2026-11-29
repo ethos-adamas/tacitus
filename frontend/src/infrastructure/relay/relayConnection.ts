@@ -148,6 +148,9 @@ const errorLabels: Record<string, string> = {
   too_many_groups: 'Hai raggiunto il limite massimo di Gruppi o inviti.',
 };
 
+const CONNECTION_ERROR_MESSAGE = 'Connessione al server non riuscita.';
+const CONSECUTIVE_CONNECTION_FAILURES_FOR_ERROR = 3;
+
 const socketUrl = () =>
   import.meta.env.VITE_RELAY_URL ??
   (isTauri()
@@ -169,6 +172,9 @@ export const createRelayConnection = ({
 }: RelayConnectionOptions): RelayConnection => {
   let currentIdentity: LocalIdentity | undefined;
   let reconnectTimer: number | undefined;
+  let consecutiveFailures = 0;
+  let reportedConnectionError = false;
+  let lifecycleListenersAttached = false;
   const richiesteModificaBlocchiPendenti = new Set<string>();
   const richiesteMessaggiPendenti = new Map<string, TacitusId>();
   const richiesteGruppoPendenti = new Map<
@@ -177,6 +183,19 @@ export const createRelayConnection = ({
   >();
   const richiestePushPendenti = new Map<string, 'subscribe' | 'unsubscribe'>();
   let socket: WebSocket | undefined;
+
+  const shouldReportConnectionError = (): boolean => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'hidden'
+    ) {
+      return false;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return false;
+    }
+    return true;
+  };
 
   const send = (type: string, fields: Record<string, unknown>) => {
     if (socket?.readyState !== WebSocket.OPEN) {
@@ -239,6 +258,8 @@ export const createRelayConnection = ({
       return;
     }
     if (frame.tipo === 'autenticazione-completata') {
+      consecutiveFailures = 0;
+      reportedConnectionError = false;
       onStateChanged('online', {
         vapidPublicKey: frame.vapidPublicKey ?? null,
       });
@@ -312,13 +333,18 @@ export const createRelayConnection = ({
     onFrame(frame);
   };
 
-  const connect = (identity: LocalIdentity) => {
+  const openSocket = (identity: LocalIdentity, isReconnect: boolean) => {
+    if (!isReconnect) {
+      consecutiveFailures = 0;
+      reportedConnectionError = false;
+    }
     currentIdentity = identity;
     richiesteModificaBlocchiPendenti.clear();
     richiesteMessaggiPendenti.clear();
     richiesteGruppoPendenti.clear();
     richiestePushPendenti.clear();
     clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
     socket?.close();
     onDisconnected();
     onStateChanged('connecting');
@@ -326,6 +352,20 @@ export const createRelayConnection = ({
     const nextSocket = new WebSocket(socketUrl());
     socket = nextSocket;
     let receiveQueue = Promise.resolve();
+    let failureRecorded = false;
+    const recordFailure = () => {
+      if (failureRecorded) return;
+      failureRecorded = true;
+      consecutiveFailures += 1;
+      if (
+        consecutiveFailures >= CONSECUTIVE_CONNECTION_FAILURES_FOR_ERROR &&
+        !reportedConnectionError &&
+        shouldReportConnectionError()
+      ) {
+        reportedConnectionError = true;
+        onError(CONNECTION_ERROR_MESSAGE);
+      }
+    };
     nextSocket.onmessage = ({ data }) => {
       receiveQueue = receiveQueue
         .then(() => handleFrame(String(data), identity, nextSocket))
@@ -334,7 +374,7 @@ export const createRelayConnection = ({
         });
     };
     nextSocket.onerror = () => {
-      if (socket === nextSocket) onError('Connessione al server non riuscita.');
+      if (socket === nextSocket) recordFailure();
     };
     nextSocket.onclose = () => {
       if (socket !== nextSocket) return;
@@ -344,14 +384,68 @@ export const createRelayConnection = ({
       richiestePushPendenti.clear();
       onDisconnected();
       if (currentIdentity === identity) {
-        reconnectTimer = window.setTimeout(() => connect(identity), 2_000);
+        recordFailure();
+        reconnectTimer = window.setTimeout(
+          () => openSocket(identity, true),
+          2_000,
+        );
       }
     };
   };
 
+  const reconnectIfResumed = () => {
+    if (!currentIdentity) return;
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'hidden'
+    ) {
+      return;
+    }
+    if (
+      socket === undefined ||
+      socket.readyState === WebSocket.CLOSED ||
+      socket.readyState === WebSocket.CLOSING
+    ) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+      openSocket(currentIdentity, true);
+    }
+  };
+
+  const attachLifecycleListeners = () => {
+    if (lifecycleListenersAttached) return;
+    lifecycleListenersAttached = true;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', reconnectIfResumed);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', reconnectIfResumed);
+    }
+  };
+
+  const detachLifecycleListeners = () => {
+    if (!lifecycleListenersAttached) return;
+    lifecycleListenersAttached = false;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', reconnectIfResumed);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', reconnectIfResumed);
+    }
+  };
+
+  const connect = (identity: LocalIdentity) => {
+    attachLifecycleListeners();
+    openSocket(identity, false);
+  };
+
   const close = () => {
     currentIdentity = undefined;
+    consecutiveFailures = 0;
+    reportedConnectionError = false;
+    detachLifecycleListeners();
     clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
     richiesteMessaggiPendenti.clear();
     richiesteGruppoPendenti.clear();
     richiestePushPendenti.clear();
