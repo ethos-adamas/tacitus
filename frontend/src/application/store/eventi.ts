@@ -34,6 +34,7 @@ export const ricevutaRiconnessioneSalvata = createAction<{
 export const presenzaContattoCambiata = createAction<{
   tacitusId: TacitusId;
   online: boolean;
+  offlineCapable?: boolean;
 }>('presenze/presenzaContattoCambiata');
 
 export const relazioneDisattivata = createAction<TacitusId>(
@@ -60,6 +61,14 @@ export const sessioneSicuraStabilita = createAction<TacitusId>(
   'sessioniSicure/sessioneSicuraStabilita',
 );
 
+export const sessioneSicuraAzzerata = createAction<TacitusId>(
+  'sessioniSicure/sessioneSicuraAzzerata',
+);
+
+export const sessioniSicureRipristinate = createAction<TacitusId[]>(
+  'sessioniSicure/sessioniSicureRipristinate',
+);
+
 export const messaggioRicevuto = createAction<{
   tacitusId: TacitusId;
   messaggio: Messaggio;
@@ -69,6 +78,21 @@ export const messaggioInviato = createAction<{
   tacitusId: TacitusId;
   messaggio: Messaggio;
 }>('conversazioni/messaggioInviato');
+
+export const messaggioConfermatoRelay = createAction<string>(
+  'conversazioni/messaggioConfermatoRelay',
+);
+
+export const erroreMessaggioRelayRicevuto = createAction<{
+  richiesta: string;
+  codice: string;
+}>('conversazioni/erroreMessaggioRelayRicevuto');
+
+export const messaggioNonInviato = createAction<{
+  tacitusId: TacitusId;
+  messageId: string;
+  testo: string;
+}>('conversazioni/messaggioNonInviato');
 
 export const invioMessaggioRichiesto = createAction<TacitusId>(
   'conversazioni/invioMessaggioRichiesto',
@@ -126,7 +150,8 @@ export const statoGruppoRicevuto = createAction<{
   groupId: GroupId;
   nome: string;
   creatoreId: TacitusId;
-  membri: MembroGruppo[];
+  membri: Array<MembroGruppo & { online?: boolean }>;
+  membriAutoritativi?: boolean;
   revoche: RevocaGruppo[];
 }>('gruppi/statoGruppoRicevuto');
 
@@ -134,7 +159,8 @@ export const statoGruppoApplicato = createAction<{
   groupId: GroupId;
   nome: string;
   creatoreId: TacitusId;
-  membri: MembroGruppo[];
+  membri: Array<MembroGruppo & { online?: boolean }>;
+  membriAutoritativi?: boolean;
   revoche: RevocaGruppo[];
 }>('gruppi/statoGruppoApplicato');
 
@@ -206,6 +232,25 @@ export const erroreGruppoRelayRicevuto = createAction<ErroreGruppoRelay>(
   'gruppi/erroreGruppoRelayRicevuto',
 );
 
+export const sessioniGruppoRipristinate = createAction<GroupId[]>(
+  'gruppi/sessioniGruppoRipristinate',
+);
+
+export const messaggioGruppoConfermatoRelay = createAction<string>(
+  'gruppi/messaggioGruppoConfermatoRelay',
+);
+
+export const erroreMessaggioGruppoRelayRicevuto = createAction<{
+  richiesta: string;
+  codice: string;
+}>('gruppi/erroreMessaggioGruppoRelayRicevuto');
+
+export const messaggioGruppoNonInviato = createAction<{
+  groupId: GroupId;
+  messageId: string;
+  testo: string;
+}>('gruppi/messaggioGruppoNonInviato');
+
 export type RelayConnessoPayload = {
   vapidPublicKey?: string | null;
 };
@@ -214,4 +259,8 @@ export const relayInConnessione = createAction('relay/inConnessione');
 export const relayConnesso = createAction<RelayConnessoPayload | undefined>(
   'relay/connesso',
 );
+export const codaDrenata = createAction('relay/codaDrenata');
 export const relayDisconnesso = createAction('relay/disconnesso');
+export const statoCrittograficoAggiornato = createAction(
+  'persistenza/statoCrittograficoAggiornato',
+);

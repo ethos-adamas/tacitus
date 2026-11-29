@@ -10,7 +10,11 @@ import { useSelector } from '../../application/store/hooks';
 import { selectStatoContatto } from '../../application/store/selectors';
 import type { Conversazione as ConversazioneModel } from '../../domain/conversazioni';
 import { MAX_MESSAGE_LENGTH, type Messaggio } from '../../domain/messaggi';
-import type { Contatto, Relazione } from '../../domain/relazioni';
+import type {
+  Contatto,
+  PresenzaContatto,
+  Relazione,
+} from '../../domain/relazioni';
 import ContactSettingsDialog from '../contacts/ContactSettingsDialog';
 import { contactField } from '../contacts/contactField';
 import { Button } from '../kit/Button';
@@ -106,6 +110,7 @@ type ConversationContentProps = {
   contact: Contatto;
   conversation: ConversazioneModel;
   contactIntentPending: boolean;
+  presence?: PresenzaContatto;
   relationship: Relazione;
   onBack: () => void;
 };
@@ -114,6 +119,7 @@ const ConversationContent = ({
   contact,
   contactIntentPending,
   conversation,
+  presence,
   relationship,
   onBack,
 }: ConversationContentProps) => {
@@ -123,6 +129,26 @@ const ConversationContent = ({
   const contactState = useSelector(state =>
     selectStatoContatto(state, contact.tacitusId),
   );
+  const contactOnline = presence === 'online';
+  const offlineCapable = relationship.offlineCapable === true;
+  const canSendText =
+    connection === 'online' &&
+    relationship.stato === 'attiva' &&
+    secureSession === 'pronta' &&
+    (contactOnline || offlineCapable);
+  const composerPlaceholder =
+    connection !== 'online'
+      ? 'In attesa della connessione…'
+      : canSendText
+        ? contactOnline
+          ? 'Scrivi un messaggio'
+          : 'Scrivi un messaggio (verrà consegnato quando torna online)…'
+        : 'Il Contatto deve essere online';
+  const photosDisabled = !canSendText || !contactOnline;
+  const photosDisabledTitle =
+    canSendText && !contactOnline
+      ? 'Le foto possono essere inviate solo quando il Contatto è online'
+      : undefined;
   const status =
     contactState === 'sessione-sicura'
       ? 'Online'
@@ -224,12 +250,10 @@ const ConversationContent = ({
           tacitusId={contact.tacitusId}
           value={conversation.bozza}
           maxLength={MAX_MESSAGE_LENGTH}
-          placeholder={
-            secureSession === 'pronta'
-              ? 'Scrivi un messaggio'
-              : 'Il Contatto deve essere online'
-          }
-          disabled={secureSession !== 'pronta'}
+          placeholder={composerPlaceholder}
+          disabled={!canSendText}
+          photosDisabled={photosDisabled}
+          photosDisabledTitle={photosDisabledTitle}
           theme={theme}
           onChange={aggiornaBozza}
           onSend={invia}
@@ -250,6 +274,7 @@ const Conversation = () => {
           contact={conversazioneAttiva.contatto}
           contactIntentPending={conversazioneAttiva.intentoInCorso}
           conversation={conversazioneAttiva.conversazione}
+          presence={conversazioneAttiva.presenza}
           relationship={conversazioneAttiva.relazione}
           onBack={chiudi}
         />

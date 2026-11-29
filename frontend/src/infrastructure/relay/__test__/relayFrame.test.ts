@@ -245,4 +245,111 @@ describe('frame del Relay', () => {
       'Frame ricevuto non valido.',
     );
   });
+
+  it('parsa queue.drained, group.state.members[].online e queued/queued_count su conferme di invio', () => {
+    // Given
+    const drained = JSON.stringify({ v: 3, type: 'queue.drained' });
+    const groupStateWithOnline = JSON.stringify({
+      v: 3,
+      type: 'group.state',
+      request_id: 'req-g2',
+      group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      group_name: 'Radio Team',
+      creator_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      members: [
+        {
+          tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+          nickname: 'alice',
+          member_epoch: 1,
+          online: true,
+        },
+        {
+          tacitus_id: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
+          nickname: 'bob',
+          member_epoch: 1,
+          online: false,
+        },
+      ],
+      revocations: [],
+    });
+    const invalidOnline = JSON.stringify({
+      v: 3,
+      type: 'group.state',
+      request_id: 'req-g3',
+      group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      group_name: 'Radio Team',
+      creator_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      members: [
+        {
+          tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+          nickname: 'alice',
+          member_epoch: 1,
+          online: 'si',
+        },
+      ],
+      revocations: [],
+    });
+    const queuedMessageSent = JSON.stringify({
+      v: 3,
+      type: 'message.sent',
+      request_id: 'req-m1',
+      queued: true,
+    });
+    const queuedGroupSent = JSON.stringify({
+      v: 3,
+      type: 'group.message.sent',
+      request_id: 'req-gm1',
+      group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      queued_count: 2,
+    });
+    const badQueuedCount = JSON.stringify({
+      v: 3,
+      type: 'group.message.sent',
+      request_id: 'req-gm2',
+      group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      queued_count: -1,
+    });
+
+    // When
+    const parsedDrained = parseRelayFrame(drained);
+    const parsedGroupState = parseRelayFrame(groupStateWithOnline);
+    const parsedMessageSent = parseRelayFrame(queuedMessageSent);
+    const parsedGroupSent = parseRelayFrame(queuedGroupSent);
+
+    // Then
+    expect(parsedDrained).toEqual({ tipo: 'coda-drenata' });
+    expect(parsedGroupState).toMatchObject({
+      tipo: 'gruppo-stato',
+      membri: [
+        {
+          tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+          nickname: 'alice',
+          epoca: 1,
+          online: true,
+        },
+        {
+          tacitusId: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
+          nickname: 'bob',
+          epoca: 1,
+          online: false,
+        },
+      ],
+    });
+    expect(parsedMessageSent).toEqual({
+      tipo: 'conferma',
+      richiesta: 'req-m1',
+      queued: true,
+    });
+    expect(parsedGroupSent).toEqual({
+      tipo: 'conferma',
+      richiesta: 'req-gm1',
+      queuedCount: 2,
+    });
+    expect(() => parseRelayFrame(invalidOnline)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+    expect(() => parseRelayFrame(badQueuedCount)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+  });
 });

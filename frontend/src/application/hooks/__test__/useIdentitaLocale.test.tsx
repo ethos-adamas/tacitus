@@ -1,7 +1,8 @@
-import { cleanup, renderHook } from '@testing-library/react';
+import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import type { ReactNode } from 'react';
+import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
   memorizzaIdentitaLocale,
@@ -12,21 +13,35 @@ import {
   rimuoviRelay,
 } from '../../../infrastructure/relay/relayAttivo';
 import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
+import { sessioniGruppoAttive } from '../../../infrastructure/secure-session/sessioniGruppoAttive';
+import { sessioniSicureAttive } from '../../../infrastructure/secure-session/sessioniSicureAttive';
 import { createTestStore } from '../../store/store';
-import { useGestioneIdentitaLocale } from '../useIdentitaLocale';
+import {
+  useGestioneIdentitaLocale,
+  useIdentitaLocale,
+} from '../useIdentitaLocale';
 
-const { clearLocalDataMock, unsubscribeWebPushMock, webPushSupportedMock } =
-  vi.hoisted(() => ({
-    clearLocalDataMock: vi.fn(async () => undefined),
-    unsubscribeWebPushMock: vi.fn(),
-    webPushSupportedMock: vi.fn(() => true),
-  }));
+const {
+  clearLocalDataMock,
+  loadIdentityMock,
+  loadStateMock,
+  resetLegacyDataMock,
+  unsubscribeWebPushMock,
+  webPushSupportedMock,
+} = vi.hoisted(() => ({
+  clearLocalDataMock: vi.fn(async () => undefined),
+  loadIdentityMock: vi.fn(),
+  loadStateMock: vi.fn(),
+  resetLegacyDataMock: vi.fn(async () => undefined),
+  unsubscribeWebPushMock: vi.fn(),
+  webPushSupportedMock: vi.fn(() => true),
+}));
 
 vi.mock('../../../infrastructure/persistence/localPersistence', () => ({
   clearLocalData: clearLocalDataMock,
-  loadIdentity: vi.fn(),
-  loadState: vi.fn(),
-  resetLegacyData: vi.fn(),
+  loadIdentity: loadIdentityMock,
+  loadState: loadStateMock,
+  resetLegacyData: resetLegacyDataMock,
   saveIdentity: vi.fn(),
 }));
 
@@ -106,5 +121,95 @@ describe('useGestioneIdentitaLocale', () => {
     } finally {
       rimuoviRelay(relay);
     }
+  });
+
+  it('ripristina sessioniSicure e sessioniGruppo da loadState prima che identitaLocale diventi pronta', async () => {
+    // Given
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC' as GroupId;
+    const identity = {
+      provider: 'native' as const,
+      nickname: 'alice',
+      publicKey: new Uint8Array(32).fill(1),
+      tacitusId: aliceId,
+    };
+    loadIdentityMock.mockResolvedValue(identity);
+    loadStateMock.mockResolvedValue({
+      conversazioni: {
+        perContatto: {
+          [bobId]: { tacitusId: bobId, bozza: '', messaggi: [], nonLetti: 0 },
+        },
+      },
+      relazioni: {
+        blocchi: {},
+        intenti: {},
+        contatti: { [bobId]: { tacitusId: bobId, nickname: 'bob' } },
+        relazioni: {
+          [bobId]: { tacitusId: bobId, stato: 'attiva', offlineCapable: true },
+        },
+      },
+      gruppi: {
+        perGruppo: {
+          [groupId]: {
+            groupId,
+            nome: 'Squadra',
+            creatoreId: aliceId,
+            stato: 'attivo',
+            epocaCorrente: 1,
+            certificatoMembro: {
+              creatoreNickname: 'alice',
+              creatorePublicKey: 'pk',
+              epoca: 1,
+              firma: 'sig',
+            },
+            membri: {
+              [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+              [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+            },
+            invitatiInAttesa: {},
+            revoche: {},
+            messaggi: [],
+            bozza: '',
+            nonLetti: 0,
+          },
+        },
+      },
+      sessioniSicure: {
+        [bobId]: '{"version":1}',
+      },
+      sessioniGruppo: {
+        [groupId]: {
+          pairwise: {},
+          senderKey: '{"version":1}',
+          distributedKeyIds: { [bobId]: 'k1' },
+          receiverKeys: {},
+          lastSyncedPeers: [bobId],
+        },
+      },
+    });
+    const secureRestoreSpy = vi
+      .spyOn(sessioniSicureAttive, 'ripristinaStati')
+      .mockReturnValue([bobId]);
+    const groupRestoreSpy = vi
+      .spyOn(sessioniGruppoAttive, 'ripristinaStati')
+      .mockReturnValue([groupId]);
+    const store = createTestStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+
+    // When
+    renderHook(() => useIdentitaLocale(), { wrapper });
+
+    // Then
+    await waitFor(() => {
+      expect(store.getState().identitaLocale.stato).toBe('pronta');
+    });
+    expect(secureRestoreSpy).toHaveBeenCalledTimes(1);
+    expect(groupRestoreSpy).toHaveBeenCalledTimes(1);
+    expect(store.getState().sessioniSicure[bobId]).toBe('pronta');
+    expect(store.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+    secureRestoreSpy.mockRestore();
+    groupRestoreSpy.mockRestore();
   });
 });

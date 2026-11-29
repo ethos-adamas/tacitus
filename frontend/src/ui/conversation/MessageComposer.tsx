@@ -18,12 +18,19 @@ type CommonMessageComposerProps = {
 
 type MessageComposerProps = CommonMessageComposerProps &
   (
-    | { allowPhotos?: true; tacitusId: TacitusId }
+    | {
+        allowPhotos?: true;
+        tacitusId: TacitusId;
+        photosDisabled?: boolean;
+        photosDisabledTitle?: string;
+      }
     | { allowPhotos: false; tacitusId?: TacitusId }
   );
 
 type PhotoMessageComposerProps = CommonMessageComposerProps & {
   tacitusId: TacitusId;
+  photosDisabled?: boolean;
+  photosDisabledTitle?: string;
 };
 
 const PhotoMessageComposer = ({
@@ -31,6 +38,8 @@ const PhotoMessageComposer = ({
   maxLength,
   onChange,
   onSend,
+  photosDisabled: forcePhotosDisabled,
+  photosDisabledTitle,
   placeholder,
   tacitusId,
   theme,
@@ -47,9 +56,13 @@ const PhotoMessageComposer = ({
     preparing,
     sendDisabled,
     sending,
-  } = useAnteprimaAlbum(tacitusId, disabled);
+  } = useAnteprimaAlbum(tacitusId, disabled || Boolean(forcePhotosDisabled));
   const attachment: ReactNode = (
-    <PhotoPicker disabled={photosDisabled} onFiles={onFiles} />
+    <PhotoPicker
+      disabled={photosDisabled}
+      title={photosDisabledTitle}
+      onFiles={onFiles}
+    />
   );
 
   return (
@@ -108,6 +121,8 @@ const MessageComposer = (props: MessageComposerProps) => {
       value={props.value}
       theme={props.theme}
       disabled={props.disabled}
+      photosDisabled={props.photosDisabled}
+      photosDisabledTitle={props.photosDisabledTitle}
       placeholder={props.placeholder}
       maxLength={props.maxLength}
       onChange={props.onChange}

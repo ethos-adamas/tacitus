@@ -10,9 +10,14 @@ import {
 } from '../../store/conversazioniSlice';
 import {
   contattoAssociato,
+  contattoBloccato,
+  contattoRimosso,
+  gruppoSciolto,
   gruppoSelezionato,
   messaggioRicevuto,
   ricevutaRiconnessioneSalvata,
+  sessioneSicuraStabilita,
+  statoCrittograficoAggiornato,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
 import {
@@ -28,6 +33,8 @@ import type { StartListening } from '../../store/listenerMiddleware';
 import { relazioniReducer } from '../../store/relazioniSlice';
 import { registerPersistenzaListeners } from '../persistenzaListeners';
 import { enqueueStateSave } from '../../../infrastructure/persistence/localPersistence';
+import type { GestoreSessioniGruppo } from '../../../infrastructure/secure-session/sessioniGruppo';
+import type { GestoreSessioniSicure } from '../../../infrastructure/secure-session/sessioniSicure';
 
 vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
   leggiIdentitaLocale: () => ({ provider: 'native' }),
@@ -256,6 +263,122 @@ describe('persistenza della Messaggistica', () => {
     expect('idGruppoAttivo' in (saved.gruppi ?? {})).toBe(false);
     expect('presenzePerGruppo' in (saved.gruppi ?? {})).toBe(false);
     expect('prontiPerGruppo' in (saved.gruppi ?? {})).toBe(false);
+  });
+
+  it('salva sessioniSicure (solo offlineCapable) e sessioniGruppo su eventi crittografici ed elimina le chiavi su rimozione/blocco/scioglimento', async () => {
+    // Given
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const BOB_ID = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const secureStates: Record<string, string> = {
+      [ALICE_ID]: JSON.stringify({ version: 1, peer: 'alice' }),
+      [BOB_ID]: JSON.stringify({ version: 1, peer: 'bob-140' }),
+    };
+    const groupStates: Record<string, unknown> = {
+      [groupId]: {
+        pairwise: {},
+        senderKey: JSON.stringify({ version: 1 }),
+        distributedKeyIds: {},
+        receiverKeys: {},
+        lastSyncedPeers: [],
+      },
+    };
+    const mockSecure: Pick<GestoreSessioniSicure, 'esportaStati'> = {
+      esportaStati: vi.fn(() => ({ ...secureStates })),
+    };
+    const mockGroup: Pick<GestoreSessioniGruppo, 'esportaStati'> = {
+      esportaStati: vi.fn(() => ({ ...groupStates }) as never),
+    };
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(
+      middleware.startListening as StartListening,
+      mockSecure,
+      mockGroup,
+    );
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'local' }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: BOB_ID,
+        nickname: 'bob',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    vi.mocked(enqueueStateSave).mockClear();
+
+    // When
+    store.dispatch(sessioneSicuraStabilita(ALICE_ID));
+    store.dispatch(statoCrittograficoAggiornato());
+    await Promise.resolve();
+
+    // Then: solo ALICE_ID (offlineCapable) è incluso in sessioniSicure, più sessioniGruppo
+    expect(enqueueStateSave).toHaveBeenCalledTimes(2);
+    const firstSaved = vi.mocked(enqueueStateSave).mock.calls[0][1];
+    expect(firstSaved.sessioniSicure).toEqual({
+      [ALICE_ID]: secureStates[ALICE_ID],
+    });
+    expect(firstSaved.sessioniGruppo).toEqual(groupStates);
+
+    // When: contatto rimosso e gruppo sciolto (simulando la pulizia in-memory eseguita prima dai rispettivi listener)
+    vi.mocked(enqueueStateSave).mockClear();
+    delete secureStates[ALICE_ID];
+    delete groupStates[groupId];
+    store.dispatch(contattoRimosso(ALICE_ID));
+    store.dispatch(contattoBloccato(BOB_ID));
+    store.dispatch(gruppoSciolto(groupId));
+    await Promise.resolve();
+
+    // Then
+    const lastSaved =
+      vi.mocked(enqueueStateSave).mock.calls[
+        vi.mocked(enqueueStateSave).mock.calls.length - 1
+      ][1];
+    expect(lastSaved.sessioniSicure).toBeUndefined();
+    expect(lastSaved.sessioniGruppo).toBeUndefined();
   });
 });
 

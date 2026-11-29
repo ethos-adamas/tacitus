@@ -14,19 +14,43 @@ class FakePeerSession {
   ready = false;
   freed = false;
   outbound: string | undefined = 'offer';
+  stateLabel = 'start';
 
-  constructor() {
+  constructor(label = 'start') {
+    this.stateLabel = label;
     FakePeerSession.instances.push(this);
   }
 
-  static start = () => new FakePeerSession();
-  static answer = () => new FakePeerSession();
+  static start = () => new FakePeerSession('initiator');
+  static answer = (_own: unknown, _peer: string, body: string) => {
+    const parsed = JSON.parse(body) as { type?: string; bad?: boolean };
+    if (parsed.bad) throw new Error('Offerta non valida.');
+    const session = new FakePeerSession('responder');
+    session.outbound = 'response';
+    return session;
+  };
+  static importStateJson = (
+    _own: unknown,
+    _expectedPeer: string,
+    json: string,
+  ) => {
+    const parsed = JSON.parse(json) as { ready?: boolean; invalid?: boolean };
+    if (parsed.invalid) throw new Error('Stato sessione non valido.');
+    const session = new FakePeerSession('restored');
+    session.ready = parsed.ready !== false;
+    session.outbound = undefined;
+    return session;
+  };
   completeSignature = () => {
     this.ready = true;
-    this.outbound = 'answer';
+    if (this.stateLabel === 'initiator') this.outbound = 'answer';
   };
   decrypt = () => FakePeerSession.decrypted;
   encrypt = (text: string) => `encrypted:${text}`;
+  exportStateJson = () => {
+    if (!this.ready) throw new Error('Sessione non pronta.');
+    return JSON.stringify({ ready: true, label: this.stateLabel });
+  };
   free = () => {
     this.freed = true;
   };
@@ -142,4 +166,99 @@ it('una firma sospesa non ripristina né elimina una nuova Sessione dopo la disc
   expect(result.pronta).toBe(false);
   expect(send).not.toHaveBeenCalled();
   expect(sessions.pronta(peerId)).toBe(true);
+});
+
+describe('persistenza stati e recupero SIGMA-I', () => {
+  beforeEach(() => {
+    FakePeerSession.instances = [];
+  });
+
+  it('esporta e ripristina le sessioni pronte e accetta una offer sostitutiva senza distruggere su offerta malformata', async () => {
+    // Given
+    const { createSessioniSicure } = await import('../sessioniSicure');
+    const handshakes: string[] = [];
+    const sessions = createSessioniSicure((_peerId, body) =>
+      handshakes.push(body),
+    );
+    const peerId = parseTacitusId('10000-00000-00000-00000-000000');
+    sessions.avvia(identity, peerId);
+    await sessions.ricevi(identity, peerId, 'answer');
+    const exported = sessions.esportaStati();
+    sessions.eliminaTutte();
+
+    // When: ripristina in un nuovo gestore e riceve prima una offer malformata poi una valida
+    const restoredHandshakes: string[] = [];
+    const restored = createSessioniSicure((_peerId, body) =>
+      restoredHandshakes.push(body),
+    );
+    const restoredIds = restored.ripristinaStati(identity, {
+      ...exported,
+      [parseTacitusId('20000-00000-00000-00000-000000')]: JSON.stringify({
+        invalid: true,
+      }),
+    });
+
+    // Then: solo la sessione valida viene ripristinata
+    expect(restoredIds).toEqual([peerId]);
+    expect(restored.pronta(peerId)).toBe(true);
+
+    // When: offerta sostitutiva malformata non distrugge la sessione pronta
+    await expect(
+      restored.ricevi(
+        identity,
+        peerId,
+        JSON.stringify({ type: 'offer', bad: true }),
+      ),
+    ).rejects.toThrow('Offerta non valida.');
+    expect(restored.pronta(peerId)).toBe(true);
+
+    // When: offerta sostitutiva valida sostituisce la sessione pronta
+    const replaced = await restored.ricevi(
+      identity,
+      peerId,
+      JSON.stringify({ type: 'offer' }),
+    );
+    expect(replaced.pronta).toBe(true);
+    expect(restoredHandshakes).toEqual(['response']);
+  });
+
+  it('risolve offer simultanee con tie-breaker ownId < peerId e consente avvio forzato per recupero', async () => {
+    // Given: A < B e B > A entrambi in attesa di risposta
+    const { createSessioniSicure } = await import('../sessioniSicure');
+    const peerHigher = parseTacitusId('20000-00000-00000-00000-000000');
+    const peerLower = parseTacitusId('00000-00000-00000-00000-000000');
+    const bobIdentity: LocalIdentity = {
+      ...identity,
+      tacitusId: peerHigher,
+    };
+    const aliceOut: string[] = [];
+    const bobOut: string[] = [];
+    const aliceSessions = createSessioniSicure((_peerId, body) =>
+      aliceOut.push(body),
+    );
+    const bobSessions = createSessioniSicure((_peerId, body) =>
+      bobOut.push(body),
+    );
+
+    aliceSessions.avvia(identity, peerHigher);
+    bobSessions.avvia(bobIdentity, peerLower, { forza: true });
+
+    // When: entrambi ricevono la offer simultanea dell'altro
+    const aliceRes = await aliceSessions.ricevi(
+      identity,
+      peerHigher,
+      JSON.stringify({ type: 'offer' }),
+    );
+    const bobRes = await bobSessions.ricevi(
+      bobIdentity,
+      peerLower,
+      JSON.stringify({ type: 'offer' }),
+    );
+
+    // Then: Alice (ID minore) ignora l'offer e conserva InitiatorWaiting; Bob (ID maggiore) cede e risponde
+    expect(aliceRes).toEqual({ pronta: false });
+    expect(aliceOut).toEqual(['offer']);
+    expect(bobRes.pronta).toBe(true);
+    expect(bobOut).toEqual(['offer', 'response']);
+  });
 });

@@ -365,7 +365,7 @@ describe('Store Gruppi', () => {
     expect(store.getState().gruppi.perGruppo[GROUP_ID].stato).toBe('eliminato');
   });
 
-  it('azzera presenze, pronti e inviti volatili su disconnect/reconnect mantenendo perGruppo', () => {
+  it('azzera presenze e inviti volatili su disconnect/reconnect mantenendo perGruppo e prontiPerGruppo', () => {
     // Given
     const store = createTestStore();
     store.dispatch(
@@ -419,7 +419,48 @@ describe('Store Gruppi', () => {
     // Then
     expect(store.getState().gruppi.perGruppo[GROUP_ID].bozza).toBe('bozza');
     expect(store.getState().gruppi.presenzePerGruppo).toEqual({});
-    expect(store.getState().gruppi.prontiPerGruppo).toEqual({});
+    expect(store.getState().gruppi.prontiPerGruppo[GROUP_ID]).toBe(true);
     expect(store.getState().gruppi.invitiRicevuti).toEqual({});
+  });
+
+  it('applica statoGruppoApplicato rispettando online: boolean per membro', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(gruppoCreato(createCreatorGroup()));
+
+    // When
+    store.dispatch(
+      statoGruppoApplicato({
+        groupId: GROUP_ID,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        membri: [
+          {
+            tacitusId: ALICE_ID,
+            nickname: 'alice',
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: BOB_ID,
+            nickname: 'bob',
+            epoca: 1,
+            online: false,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].membri[BOB_ID]).toEqual({
+      tacitusId: BOB_ID,
+      nickname: 'bob',
+      epoca: 1,
+    });
+    expect(store.getState().gruppi.presenzePerGruppo[GROUP_ID]).toEqual({
+      [ALICE_ID]: true,
+      [BOB_ID]: false,
+    });
   });
 });

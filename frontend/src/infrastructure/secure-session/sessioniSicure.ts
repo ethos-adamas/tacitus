@@ -14,6 +14,11 @@ export type MessaggioDecifrato = {
 };
 
 export type GestoreSessioniSicure = {
+  avvia: (
+    identita: LocalIdentity,
+    tacitusId: TacitusId,
+    options?: { forza?: boolean },
+  ) => void;
   chiavePubblicaPeer: (tacitusId: TacitusId) => Uint8Array | undefined;
   cifraContenuto: (
     tacitusId: TacitusId,
@@ -24,13 +29,18 @@ export type GestoreSessioniSicure = {
   decifra: (tacitusId: TacitusId, body: string) => MessaggioDecifrato;
   elimina: (tacitusId: TacitusId) => void;
   eliminaTutte: () => void;
+  esportaStati: () => Record<TacitusId, string>;
+  inNegoziazione: (tacitusId: TacitusId) => boolean;
   pronta: (tacitusId: TacitusId) => boolean;
   ricevi: (
     identita: LocalIdentity,
     tacitusId: TacitusId,
     body: string,
   ) => Promise<{ nickname?: string; pronta: boolean }>;
-  avvia: (identita: LocalIdentity, tacitusId: TacitusId) => void;
+  ripristinaStati: (
+    identita: LocalIdentity,
+    stati: Record<TacitusId, string>,
+  ) => TacitusId[];
 };
 
 export const parseMessaggioDecifrato = (value: string): MessaggioDecifrato => {
@@ -59,6 +69,20 @@ export const parseMessaggioDecifrato = (value: string): MessaggioDecifrato => {
   };
 };
 
+const extractHandshakeType = (body: string): string | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return typeof parsed === 'object' &&
+      parsed !== null &&
+      'type' in parsed &&
+      typeof parsed.type === 'string'
+      ? parsed.type
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const createSessioniSicure = (
   inviaHandshake: (tacitusId: TacitusId, body: string) => void,
 ): GestoreSessioniSicure => {
@@ -79,8 +103,13 @@ export const createSessioniSicure = (
     if (body) inviaHandshake(tacitusId, body);
   };
 
-  const avvia = (identita: LocalIdentity, tacitusId: TacitusId) => {
-    if (identita.tacitusId >= tacitusId || sessioni.has(tacitusId)) return;
+  const avvia = (
+    identita: LocalIdentity,
+    tacitusId: TacitusId,
+    options?: { forza?: boolean },
+  ) => {
+    if (sessioni.has(tacitusId)) return;
+    if (!options?.forza && identita.tacitusId >= tacitusId) return;
     const sessione = PeerSession.start(identityDocument(identita), tacitusId);
     sessioni.set(tacitusId, sessione);
     inviaInUscita(tacitusId, sessione);
@@ -91,19 +120,31 @@ export const createSessioniSicure = (
     tacitusId: TacitusId,
     body: string,
   ) => {
-    let sessione = sessioni.get(tacitusId);
+    const parsedType = extractHandshakeType(body);
+    const existing = sessioni.get(tacitusId);
+    const wasReady = existing?.ready === true;
+    let cleanupSession: PeerSession | undefined;
     try {
-      if (!sessione) {
-        if (JSON.parse(body).type !== 'offer') {
-          throw new Error('Offerta di handshake mancante.');
+      let sessione: PeerSession;
+      if (parsedType === 'offer') {
+        if (existing && !wasReady && identita.tacitusId < tacitusId) {
+          return { pronta: false };
         }
         sessione = PeerSession.answer(
           identityDocument(identita),
           tacitusId,
           body,
         );
+        existing?.free();
         sessioni.set(tacitusId, sessione);
+        cleanupSession = sessione;
+      } else if (!existing) {
+        throw new Error('Offerta di handshake mancante.');
+      } else if (wasReady) {
+        throw new Error('Frame di handshake inatteso su sessione pronta.');
       } else {
+        sessione = existing;
+        cleanupSession = sessione;
         sessione.receiveHandshake(body);
       }
       const payload = sessione.signaturePayload();
@@ -115,14 +156,60 @@ export const createSessioniSicure = (
       inviaInUscita(tacitusId, sessione);
       return { nickname: sessione.peerNickname, pronta: sessione.ready };
     } catch (reason) {
-      if (sessioni.get(tacitusId) !== sessione) return { pronta: false };
-      elimina(tacitusId);
+      if (cleanupSession && sessioni.get(tacitusId) === cleanupSession) {
+        elimina(tacitusId);
+      }
       throw reason;
     }
   };
 
   const pronta = (tacitusId: TacitusId) =>
     sessioni.get(tacitusId)?.ready === true;
+
+  const inNegoziazione = (tacitusId: TacitusId) => {
+    const sessione = sessioni.get(tacitusId);
+    return sessione !== undefined && !sessione.ready;
+  };
+
+  const esportaStati = (): Record<TacitusId, string> => {
+    const result: Record<TacitusId, string> = {};
+    sessioni.forEach((sessione, tacitusId) => {
+      if (!sessione.ready) return;
+      try {
+        result[tacitusId] = sessione.exportStateJson();
+      } catch {
+        return;
+      }
+    });
+    return result;
+  };
+
+  const ripristinaStati = (
+    identita: LocalIdentity,
+    stati: Record<TacitusId, string>,
+  ): TacitusId[] => {
+    eliminaTutte();
+    const restored: TacitusId[] = [];
+    Object.entries(stati).forEach(([rawId, json]) => {
+      const tacitusId = rawId as TacitusId;
+      try {
+        const sessione = PeerSession.importStateJson(
+          identityDocument(identita),
+          tacitusId,
+          json,
+        );
+        if (sessione.ready) {
+          sessioni.set(tacitusId, sessione);
+          restored.push(tacitusId);
+        } else {
+          sessione.free();
+        }
+      } catch {
+        return;
+      }
+    });
+    return restored;
+  };
 
   const chiavePubblicaPeer = (tacitusId: TacitusId) => {
     const sessione = sessioni.get(tacitusId);
@@ -159,7 +246,10 @@ export const createSessioniSicure = (
     decifra,
     elimina,
     eliminaTutte,
+    esportaStati,
+    inNegoziazione,
     pronta,
     ricevi,
+    ripristinaStati,
   };
 };

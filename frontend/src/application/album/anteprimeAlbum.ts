@@ -73,6 +73,10 @@ const preflight = (
     throw new Error('Contatto non disponibile.');
   if (state.sessioniSicure[tacitusId] !== 'pronta')
     throw new Error('Sessione sicura assente.');
+  if (state.presenzeContatti[tacitusId] !== 'online')
+    throw new Error(
+      'Le foto possono essere inviate solo quando il Contatto è online.',
+    );
   if (state.album.progresso[tacitusId])
     throw new Error('Album in trasferimento.');
   const record = currentRecord(tacitusId);
@@ -167,6 +171,10 @@ export const inviaAnteprima = async (tacitusId: TacitusId): Promise<void> => {
     if (record.invio) throw new Error('Attendi la fine dell’Album in uscita.');
     if (store.getState().sessioniSicure[tacitusId] !== 'pronta')
       throw new Error('Sessione sicura assente.');
+    if (store.getState().presenzeContatti[tacitusId] !== 'online')
+      throw new Error(
+        'Le foto possono essere inviate solo quando il Contatto è online.',
+      );
     if (store.getState().album.progresso[tacitusId])
       throw new Error('Album in trasferimento.');
     if ([...anteprime.values()].some(item => item.invio !== undefined))

@@ -1,8 +1,14 @@
+import type { GroupId } from '../../domain/gruppi';
+import type { TacitusId } from '../../domain/tacitusId';
 import { annullaAlbum } from '../album/trasferimentiAlbum';
 import { svuotaAnteprime } from '../album/anteprimeAlbum';
 import { preferenzeAlbumCaricate } from '../store/albumSlice';
 import { useEffect } from 'react';
 import { conversazioniCaricate } from '../store/conversazioniSlice';
+import {
+  sessioniGruppoRipristinate,
+  sessioniSicureRipristinate,
+} from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
 import { gruppiCaricati } from '../store/gruppiSlice';
 import {
@@ -29,6 +35,7 @@ import {
   saveIdentity,
 } from '../../infrastructure/persistence/localPersistence';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
+import type { PersistedGroupSession } from '../../infrastructure/secure-session/sessioniGruppo';
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 
@@ -55,6 +62,49 @@ export const useIdentitaLocale = (): void => {
           dispatch(relazioniCaricate(persisted.relazioni));
           dispatch(conversazioniCaricate(persisted.conversazioni));
           if (persisted.gruppi) dispatch(gruppiCaricati(persisted.gruppi));
+          if (persisted.sessioniSicure) {
+            const eligibleSecure: Record<TacitusId, string> = {};
+            (
+              Object.entries(persisted.sessioniSicure) as Array<
+                [TacitusId, string]
+              >
+            ).forEach(([tacitusId, json]) => {
+              if (
+                persisted.relazioni.contatti[tacitusId] &&
+                !persisted.relazioni.blocchi[tacitusId] &&
+                persisted.relazioni.relazioni[tacitusId]?.offlineCapable ===
+                  true
+              ) {
+                eligibleSecure[tacitusId] = json;
+              }
+            });
+            const restoredContacts = sessioniSicureAttive.ripristinaStati(
+              identity,
+              eligibleSecure,
+            );
+            if (restoredContacts.length > 0) {
+              dispatch(sessioniSicureRipristinate(restoredContacts));
+            }
+          }
+          if (persisted.sessioniGruppo && persisted.gruppi) {
+            const eligibleGroups: Record<GroupId, PersistedGroupSession> = {};
+            (
+              Object.entries(persisted.sessioniGruppo) as Array<
+                [GroupId, PersistedGroupSession]
+              >
+            ).forEach(([groupId, sessionState]) => {
+              if (persisted.gruppi?.perGruppo[groupId]?.stato === 'attivo') {
+                eligibleGroups[groupId] = sessionState;
+              }
+            });
+            const readyGroups = sessioniGruppoAttive.ripristinaStati(
+              identity,
+              eligibleGroups,
+            );
+            if (readyGroups.length > 0) {
+              dispatch(sessioniGruppoRipristinate(readyGroups));
+            }
+          }
         }
         dispatch(
           identitaLocaleDisponibile({

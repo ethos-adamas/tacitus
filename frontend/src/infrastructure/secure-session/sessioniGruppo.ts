@@ -17,6 +17,20 @@ import {
 
 const MAX_RECEIVER_KEYS_PER_SENDER = 2;
 
+export class ChiaveRicezioneGruppoAssenteError extends Error {
+  constructor() {
+    super('Chiave di ricezione del mittente assente.');
+  }
+}
+
+export type PersistedGroupSession = {
+  pairwise: Record<TacitusId, string>;
+  senderKey?: string;
+  distributedKeyIds: Record<TacitusId, string>;
+  receiverKeys: Record<TacitusId, Record<string, string>>;
+  lastSyncedPeers: TacitusId[];
+};
+
 type GroupSessionState = {
   pairwise: Map<TacitusId, PeerSession>;
   senderKey?: GroupSenderKey;
@@ -35,6 +49,8 @@ export type GestoreSessioniGruppo = {
   ) => MessaggioDecifrato;
   eliminaGruppo: (groupId: GroupId) => void;
   eliminaTutti: () => void;
+  esportaStati: () => Record<GroupId, PersistedGroupSession>;
+  prontaPairwise: (groupId: GroupId, peerId: TacitusId) => boolean;
   pronto: (groupId: GroupId) => boolean;
   riceviPairwise: (
     identita: LocalIdentity,
@@ -43,10 +59,19 @@ export type GestoreSessioniGruppo = {
     kind: 'handshake' | 'sender_key',
     body: string,
   ) => Promise<{ prontaPairwise: boolean; pronto: boolean }>;
+  riparaPairwise: (
+    identita: LocalIdentity,
+    groupId: GroupId,
+    peerId: TacitusId,
+  ) => boolean;
+  ripristinaStati: (
+    identita: LocalIdentity,
+    stati: Record<GroupId, PersistedGroupSession>,
+  ) => GroupId[];
   sincronizzaMembri: (
     identita: LocalIdentity,
     groupId: GroupId,
-    membriOnline: readonly TacitusId[],
+    membriVerificati: readonly TacitusId[],
   ) => boolean;
 };
 
@@ -227,9 +252,12 @@ export const createSessioniGruppo = (
 
     for (const peerId of nextSet) {
       if (identita.tacitusId < peerId && !state.pairwise.has(peerId)) {
-        const sessione = PeerSession.start(identityDocument(identita), peerId);
-        state.pairwise.set(peerId, sessione);
         try {
+          const sessione = PeerSession.start(
+            identityDocument(identita),
+            peerId,
+          );
+          state.pairwise.set(peerId, sessione);
           inviaHandshakeInUscita(groupId, peerId, sessione);
         } catch {
           eliminaPeer(state, peerId);
@@ -251,7 +279,7 @@ export const createSessioniGruppo = (
   ): Promise<{ prontaPairwise: boolean; pronto: boolean }> => {
     const state = gruppi.get(groupId);
     if (!state || !state.lastSyncedPeers.has(fromId)) {
-      throw new Error('Membro del Gruppo non presente online.');
+      throw new Error('Membro del Gruppo non autorizzato.');
     }
 
     if (kind === 'sender_key') {
@@ -284,7 +312,7 @@ export const createSessioniGruppo = (
         'type' in parsed &&
         parsed.type === 'offer';
       if (isOffer) {
-        if (fromId >= identita.tacitusId) {
+        if (existing && !wasReady && fromId >= identita.tacitusId) {
           throw new Error('Offerta di handshake inattesa.');
         }
         const nextSessione = PeerSession.answer(
@@ -343,6 +371,161 @@ export const createSessioniGruppo = (
     return state ? isReady(state) : false;
   };
 
+  const prontaPairwise = (groupId: GroupId, peerId: TacitusId): boolean =>
+    gruppi.get(groupId)?.pairwise.get(peerId)?.ready === true;
+
+  const riparaPairwise = (
+    identita: LocalIdentity,
+    groupId: GroupId,
+    peerId: TacitusId,
+  ): boolean => {
+    const state = gruppi.get(groupId);
+    if (!state || !state.lastSyncedPeers.has(peerId)) return false;
+    if (state.pairwise.has(peerId)) return false;
+    try {
+      const sessione = PeerSession.start(identityDocument(identita), peerId);
+      state.pairwise.set(peerId, sessione);
+      inviaHandshakeInUscita(groupId, peerId, sessione);
+      return true;
+    } catch {
+      state.pairwise.get(peerId)?.free();
+      state.pairwise.delete(peerId);
+      return false;
+    }
+  };
+
+  const esportaStati = (): Record<GroupId, PersistedGroupSession> => {
+    const result: Record<GroupId, PersistedGroupSession> = {};
+    gruppi.forEach((state, groupId) => {
+      const pairwise: Record<TacitusId, string> = {};
+      state.pairwise.forEach((sessione, peerId) => {
+        if (!sessione.ready) return;
+        try {
+          pairwise[peerId] = sessione.exportStateJson();
+        } catch {
+          return;
+        }
+      });
+      let senderKey: string | undefined;
+      if (state.senderKey) {
+        try {
+          senderKey = state.senderKey.exportStateJson();
+        } catch {
+          senderKey = undefined;
+        }
+      }
+      const distributedKeyIds: Record<TacitusId, string> = {};
+      const activeKeyId = state.senderKey?.keyId();
+      if (activeKeyId) {
+        state.distributedKeyIds.forEach((keyId, peerId) => {
+          if (keyId === activeKeyId) {
+            distributedKeyIds[peerId] = keyId;
+          }
+        });
+      }
+      const receiverKeys: Record<TacitusId, Record<string, string>> = {};
+      state.receiverKeys.forEach((keyMap, senderId) => {
+        const exportedMap: Record<string, string> = {};
+        keyMap.forEach((receiverKey, keyId) => {
+          try {
+            exportedMap[keyId] = receiverKey.exportStateJson();
+          } catch {
+            return;
+          }
+        });
+        if (Object.keys(exportedMap).length > 0) {
+          receiverKeys[senderId] = exportedMap;
+        }
+      });
+      result[groupId] = {
+        pairwise,
+        ...(senderKey !== undefined ? { senderKey } : {}),
+        distributedKeyIds,
+        receiverKeys,
+        lastSyncedPeers: Array.from(state.lastSyncedPeers),
+      };
+    });
+    return result;
+  };
+
+  const ripristinaStati = (
+    identita: LocalIdentity,
+    stati: Record<GroupId, PersistedGroupSession>,
+  ): GroupId[] => {
+    eliminaTutti();
+    const readyGroups: GroupId[] = [];
+    Object.entries(stati).forEach(([rawGroupId, entry]) => {
+      const groupId = rawGroupId as GroupId;
+      const state: GroupSessionState = {
+        pairwise: new Map(),
+        distributedKeyIds: new Map(),
+        receiverKeys: new Map(),
+        lastSyncedPeers: new Set(
+          entry.lastSyncedPeers.filter(id => id !== identita.tacitusId),
+        ),
+      };
+      Object.entries(entry.pairwise).forEach(([rawPeerId, json]) => {
+        const peerId = rawPeerId as TacitusId;
+        try {
+          const sessione = PeerSession.importStateJson(
+            identityDocument(identita),
+            peerId,
+            json,
+          );
+          if (sessione.ready) {
+            state.pairwise.set(peerId, sessione);
+          } else {
+            sessione.free();
+          }
+        } catch {
+          return;
+        }
+      });
+      if (entry.senderKey !== undefined) {
+        try {
+          state.senderKey = GroupSenderKey.importStateJson(
+            groupId,
+            identita.tacitusId,
+            entry.senderKey,
+          );
+        } catch {
+          state.senderKey = undefined;
+        }
+      }
+      const activeKeyId = state.senderKey?.keyId();
+      if (activeKeyId) {
+        Object.entries(entry.distributedKeyIds).forEach(
+          ([rawPeerId, keyId]) => {
+            const peerId = rawPeerId as TacitusId;
+            if (state.lastSyncedPeers.has(peerId) && keyId === activeKeyId) {
+              state.distributedKeyIds.set(peerId, keyId);
+            }
+          },
+        );
+      }
+      Object.entries(entry.receiverKeys).forEach(([rawSenderId, keyMap]) => {
+        const senderId = rawSenderId as TacitusId;
+        Object.values(keyMap).forEach(json => {
+          try {
+            const receiverKey = GroupReceiverKey.importStateJson(
+              groupId,
+              senderId,
+              json,
+            );
+            salvaReceiverKey(state, senderId, receiverKey);
+          } catch {
+            return;
+          }
+        });
+      });
+      gruppi.set(groupId, state);
+      if (isReady(state)) {
+        readyGroups.push(groupId);
+      }
+    });
+    return readyGroups;
+  };
+
   const chiaveMittenteId = (groupId: GroupId): string | undefined =>
     gruppi.get(groupId)?.senderKey?.keyId();
 
@@ -367,7 +550,7 @@ export const createSessioniGruppo = (
     const keyId = extractEnvelopeKeyId(body);
     const receiverKey = keyId ? senderKeys?.get(keyId) : undefined;
     if (!receiverKey) {
-      throw new Error('Chiave di ricezione del mittente assente.');
+      throw new ChiaveRicezioneGruppoAssenteError();
     }
     return parseMessaggioDecifrato(receiverKey.decrypt(body));
   };
@@ -378,8 +561,12 @@ export const createSessioniGruppo = (
     decifraMessaggio,
     eliminaGruppo,
     eliminaTutti,
+    esportaStati,
+    prontaPairwise,
     pronto,
     riceviPairwise,
+    riparaPairwise,
+    ripristinaStati,
     sincronizzaMembri,
   };
 };

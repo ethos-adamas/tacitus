@@ -5,14 +5,21 @@ import {
 } from '../../generated/tacitus_protocol';
 import { riceviAlbum } from '../album/trasferimentiAlbum';
 import {
+  contattoBloccato,
+  contattoRimosso,
+  erroreMessaggioRelayRicevuto,
   invioMessaggioRichiesto,
   messaggioCifratoRicevuto,
+  messaggioConfermatoRelay,
   messaggioInviato,
+  messaggioNonInviato,
   messaggioRicevuto,
   notificaMessaggioRichiesta,
   relayConnesso,
+  relayDisconnesso,
   ricevutaRiconnessioneSalvata,
   sessioneSicuraStabilita,
+  statoCrittograficoAggiornato,
 } from '../store/eventi';
 import { MAX_MESSAGE_LENGTH } from '../../domain/messaggi';
 import {
@@ -122,6 +129,9 @@ const inviaRicevutaRiconnessione = async (
   sessioni: GestoreSessioniSicure,
   relayAttivo: () => RelayCommands,
   getState: () => unknown,
+  dispatch: (
+    action: ReturnType<typeof statoCrittograficoAggiornato>,
+  ) => unknown,
 ): Promise<void> => {
   const initialState = getState() as RootState;
   if (
@@ -148,6 +158,7 @@ const inviaRicevutaRiconnessione = async (
     });
     const body = sessioni.cifraContenuto(tacitusId, content, Date.now());
     relayAttivo().inviaMessaggio(tacitusId, body);
+    dispatch(statoCrittograficoAggiornato());
   } catch {
     return;
   }
@@ -188,6 +199,11 @@ export const registerMessaggiListeners = (
   sessioni: GestoreSessioniSicure,
   relayAttivo: () => RelayCommands = leggiRelay,
 ): void => {
+  const pendingSent = new Map<
+    string,
+    { tacitusId: TacitusId; messageId: string; testo: string }
+  >();
+
   startListening({
     actionCreator: invioMessaggioRichiesto,
     effect: ({ payload: tacitusId }, { dispatch, getState }) => {
@@ -198,20 +214,34 @@ export const registerMessaggiListeners = (
         if (testo.length > MAX_MESSAGE_LENGTH) {
           throw new Error('Il Messaggio supera il limite consentito.');
         }
+        const contattoOnline = state.presenzeContatti[tacitusId] === 'online';
+        const relazione = state.relazioni.relazioni[tacitusId];
+        const offlineCapable = relazione?.offlineCapable === true;
         if (
-          state.presenzeContatti[tacitusId] !== 'online' ||
-          state.sessioniSicure[tacitusId] !== 'pronta'
+          (state.connessioneRelay !== undefined &&
+            state.connessioneRelay !== 'online') ||
+          relazione?.stato !== 'attiva' ||
+          state.sessioniSicure[tacitusId] !== 'pronta' ||
+          (!contattoOnline && !offlineCapable)
         ) {
-          throw new Error('Sessione sicura assente.');
+          throw new Error(
+            !contattoOnline && !offlineCapable
+              ? 'Il Contatto deve essere online.'
+              : 'Sessione sicura assente.',
+          );
         }
         const creatoIl = Date.now();
+        const messageId = crypto.randomUUID();
         const body = sessioni.cifra(tacitusId, testo, creatoIl);
-        relayAttivo().inviaMessaggio(tacitusId, body);
+        const richiesta = relayAttivo().inviaMessaggio(tacitusId, body);
+        if (typeof richiesta === 'string') {
+          pendingSent.set(richiesta, { tacitusId, messageId, testo });
+        }
         dispatch(
           messaggioInviato({
             tacitusId,
             messaggio: {
-              id: crypto.randomUUID(),
+              id: messageId,
               direzione: 'inviato',
               testo,
               creatoIl,
@@ -225,6 +255,49 @@ export const registerMessaggiListeners = (
           ),
         );
       }
+    },
+  });
+
+  startListening({
+    actionCreator: messaggioConfermatoRelay,
+    effect: ({ payload: richiesta }) => {
+      pendingSent.delete(richiesta);
+    },
+  });
+
+  startListening({
+    actionCreator: erroreMessaggioRelayRicevuto,
+    effect: ({ payload }, { dispatch }) => {
+      const item = pendingSent.get(payload.richiesta);
+      pendingSent.delete(payload.richiesta);
+      if (item) {
+        dispatch(messaggioNonInviato(item));
+      }
+    },
+  });
+
+  startListening({
+    actionCreator: relayDisconnesso,
+    effect: () => {
+      pendingSent.clear();
+    },
+  });
+
+  startListening({
+    actionCreator: contattoRimosso,
+    effect: ({ payload: tacitusId }) => {
+      pendingSent.forEach((item, key) => {
+        if (item.tacitusId === tacitusId) pendingSent.delete(key);
+      });
+    },
+  });
+
+  startListening({
+    actionCreator: contattoBloccato,
+    effect: ({ payload: tacitusId }) => {
+      pendingSent.forEach((item, key) => {
+        if (item.tacitusId === tacitusId) pendingSent.delete(key);
+      });
     },
   });
 
@@ -249,9 +322,12 @@ export const registerMessaggiListeners = (
                   ricevuta,
                 }),
               );
+            } else {
+              dispatch(statoCrittograficoAggiornato());
             }
             return;
           }
+          dispatch(statoCrittograficoAggiornato());
           await riceviAlbum(payload.tacitusId, message.content);
           return;
         }
@@ -275,12 +351,13 @@ export const registerMessaggiListeners = (
 
   startListening({
     actionCreator: sessioneSicuraStabilita,
-    effect: async ({ payload: tacitusId }, { getState }) => {
+    effect: async ({ payload: tacitusId }, { dispatch, getState }) => {
       await inviaRicevutaRiconnessione(
         tacitusId,
         sessioni,
         relayAttivo,
         getState,
+        dispatch,
       );
     },
   });

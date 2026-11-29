@@ -279,4 +279,80 @@ describe('snapshot locale cifrato', () => {
     });
     expect(parseBadEpoch).toThrow('Dati locali non validi.');
   });
+
+  it('persiste sessioniSicure, sessioniGruppo e offlineCapable nello snapshot cifrato e rifiuta dati malformati', async () => {
+    // Given
+    const key = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const groupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC';
+    const sessionJson = JSON.stringify({ version: 1, sample: 'peer-ratchet' });
+    const senderJson = JSON.stringify({ version: 1, sample: 'sender-key' });
+    const receiverJson = JSON.stringify({ version: 1, sample: 'receiver-key' });
+    const snapshot = {
+      conversazioni: { perContatto: {} },
+      relazioni: {
+        blocchi: {},
+        intenti: {},
+        contatti: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice' },
+        },
+        relazioni: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            stato: 'attiva',
+            offlineCapable: true,
+          },
+        },
+      },
+      sessioniSicure: {
+        [ALICE_ID]: sessionJson,
+      },
+      sessioniGruppo: {
+        [groupId]: {
+          pairwise: { [ALICE_ID]: sessionJson },
+          senderKey: senderJson,
+          distributedKeyIds: { [ALICE_ID]: 'key-1' },
+          receiverKeys: { [ALICE_ID]: { 'key-1': receiverJson } },
+          lastSyncedPeers: [ALICE_ID],
+        },
+      },
+    };
+
+    // When
+    const encrypted = await encryptSnapshot(key, snapshot);
+    const parsed = parsePersistedState(await decryptSnapshot(key, encrypted));
+    const parseBadSession = () =>
+      parsePersistedState({
+        ...snapshot,
+        sessioniSicure: { [ALICE_ID]: 'not-json' },
+      });
+    const parseBadOfflineCapable = () =>
+      parsePersistedState({
+        ...snapshot,
+        relazioni: {
+          ...snapshot.relazioni,
+          relazioni: {
+            [ALICE_ID]: {
+              tacitusId: ALICE_ID,
+              stato: 'attiva',
+              offlineCapable: 'yes',
+            },
+          },
+        },
+      });
+
+    // Then
+    expect(parsed.relazioni.relazioni[ALICE_ID]).toEqual({
+      tacitusId: ALICE_ID,
+      stato: 'attiva',
+      offlineCapable: true,
+    });
+    expect(parsed.sessioniSicure).toEqual({ [ALICE_ID]: sessionJson });
+    expect(parsed.sessioniGruppo).toEqual(snapshot.sessioniGruppo);
+    expect(parseBadSession).toThrow('Dati locali non validi.');
+    expect(parseBadOfflineCapable).toThrow('Dati locali non validi.');
+  });
 });

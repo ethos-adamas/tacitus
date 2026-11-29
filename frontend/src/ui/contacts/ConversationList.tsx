@@ -13,6 +13,7 @@ import { useElencoConversazioni } from '../../application/hooks/useElencoConvers
 import { useGruppi } from '../../application/hooks/useGruppi';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useDispatch, useSelector } from '../../application/store/hooks';
+import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
 import { pannelloContattiAlternato } from '../../application/store/navigazioneSlice';
 import {
   selectIdentitaBloccate,
@@ -148,10 +149,14 @@ const GroupInviteRow = ({
 const groupRowStatus = (
   stato: VoceElencoGruppo['stato'],
   onlineCount: number,
+  connection: ConnessioneRelay,
 ): { label: string; stateClass: string } => {
   if (stato === 'rimosso') return { label: 'Rimosso', stateClass: 'offline' };
   if (stato === 'eliminato') {
     return { label: 'Eliminato', stateClass: 'offline' };
+  }
+  if (onlineCount === 0 && connection === 'offline') {
+    return { label: 'Offline', stateClass: 'offline' };
   }
   if (onlineCount === 0) {
     return { label: 'Connessione sicura…', stateClass: 'negoziazione' };
@@ -163,11 +168,13 @@ const groupRowStatus = (
 };
 
 type GroupRowProps = VoceElencoGruppo & {
+  connection: ConnessioneRelay;
   onSelect: (groupId: GroupId) => void;
 };
 
 const GroupRow = ({
   attiva,
+  connection,
   groupId,
   nome,
   nonLetti,
@@ -175,7 +182,7 @@ const GroupRow = ({
   onlineCount,
   stato,
 }: GroupRowProps) => {
-  const { label, stateClass } = groupRowStatus(stato, onlineCount);
+  const { label, stateClass } = groupRowStatus(stato, onlineCount, connection);
   const select = () => onSelect(groupId);
   return (
     <Button
@@ -230,6 +237,7 @@ const BlockedRow = ({ tacitusId }: BlockedRowProps) => {
 const ConversationList = () => {
   const dispatch = useDispatch();
   const collapsed = useSelector(state => state.navigazione.contattiRidotti);
+  const connection = useSelector(state => state.connessioneRelay);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const { seleziona, voci } = useElencoConversazioni();
@@ -321,6 +329,7 @@ const ConversationList = () => {
             <GroupRow
               key={gruppo.groupId}
               {...gruppo}
+              connection={connection}
               onSelect={selezionaGruppo}
             />
           ))}

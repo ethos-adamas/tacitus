@@ -2,6 +2,7 @@ import type { TacitusId } from './tacitusId';
 
 export const MAX_RECONNECT_RECEIPTS = 64;
 export const RECONNECT_RECEIPT_FEATURE = 'reconnect_receipt';
+export const OFFLINE_DELIVERY_FEATURE = 'offline_delivery';
 
 export type IntentoDiContatto = { tacitusId: TacitusId };
 
@@ -22,6 +23,7 @@ export type Contatto = {
 export type Relazione = {
   tacitusId: TacitusId;
   stato: 'attiva' | 'da-riattivare';
+  offlineCapable?: boolean;
 };
 
 export type PresenzaContatto = 'online' | 'offline';

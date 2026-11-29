@@ -10,6 +10,7 @@ import {
   contattoRimosso,
   gruppoSelezionato,
   messaggioInviato,
+  messaggioNonInviato,
   messaggioRicevuto,
 } from './eventi';
 
@@ -81,6 +82,16 @@ const conversazioniSlice = createSlice({
           conversazione.messaggi.push(payload.messaggio);
         }
         if (!payload.messaggio.album) conversazione.bozza = '';
+      })
+      .addCase(messaggioNonInviato, (state, { payload }) => {
+        const conversazione = state.perContatto[payload.tacitusId];
+        if (!conversazione) return;
+        conversazione.messaggi = conversazione.messaggi.filter(
+          messaggio => messaggio.id !== payload.messageId,
+        );
+        if (conversazione.bozza === '') {
+          conversazione.bozza = payload.testo;
+        }
       })
       .addCase(gruppoSelezionato, (state, { payload }) => {
         if (payload !== undefined) {

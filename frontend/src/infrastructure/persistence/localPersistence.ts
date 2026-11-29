@@ -32,6 +32,7 @@ import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 import type { LocalIdentity } from '../identity/identityProvider';
 import { SIDEBAR_WIDTH_KEY } from '../layout/sidebarWidth';
 import { NOTIFICATION_SOUND_KEY } from '../notifications/notificationSound';
+import type { PersistedGroupSession } from '../secure-session/sessioniGruppo';
 
 const DATABASE = 'tacitus-v3';
 const LEGACY_DATABASE = 'tacitus-v2';
@@ -47,6 +48,8 @@ export type PersistedState = {
   conversazioni: Pick<ConversazioniState, 'perContatto'>;
   gruppi?: Pick<GruppiState, 'perGruppo'>;
   relazioni: Omit<RelazioniState, 'peerFeatures'>;
+  sessioniSicure?: Record<TacitusId, string>;
+  sessioniGruppo?: Record<GroupId, PersistedGroupSession>;
 };
 
 export type EncryptedSnapshot = {
@@ -348,6 +351,77 @@ const parsePersistedGroups = (
   return { perGruppo };
 };
 
+const jsonObjectString = (value: unknown): string => {
+  const raw = nonEmptyString(value);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return invalidData();
+  }
+  if (!isRecord(parsed)) return invalidData();
+  return raw;
+};
+
+const parsePersistedSecureSessions = (
+  value: unknown,
+): Record<TacitusId, string> => {
+  const result: Record<TacitusId, string> = {};
+  Object.entries(record(value)).forEach(([key, item]) => {
+    const tacitusId = parseTacitusId(key);
+    result[tacitusId] = jsonObjectString(item);
+  });
+  return result;
+};
+
+const parsePersistedGroupSession = (
+  value: Record<string, unknown>,
+): PersistedGroupSession => {
+  const pairwise: Record<TacitusId, string> = {};
+  Object.entries(record(value.pairwise ?? {})).forEach(([key, item]) => {
+    pairwise[parseTacitusId(key)] = jsonObjectString(item);
+  });
+  const distributedKeyIds: Record<TacitusId, string> = {};
+  Object.entries(record(value.distributedKeyIds ?? {})).forEach(
+    ([key, item]) => {
+      distributedKeyIds[parseTacitusId(key)] = nonEmptyString(item);
+    },
+  );
+  const receiverKeys: Record<TacitusId, Record<string, string>> = {};
+  Object.entries(record(value.receiverKeys ?? {})).forEach(([key, item]) => {
+    const senderId = parseTacitusId(key);
+    const keyMap: Record<string, string> = {};
+    Object.entries(record(item)).forEach(([keyId, rawJson]) => {
+      keyMap[nonEmptyString(keyId)] = jsonObjectString(rawJson);
+    });
+    receiverKeys[senderId] = keyMap;
+  });
+  if (!Array.isArray(value.lastSyncedPeers)) return invalidData();
+  const lastSyncedPeers = value.lastSyncedPeers.map(peer =>
+    parseTacitusId(string(peer)),
+  );
+  return {
+    pairwise,
+    ...(value.senderKey !== undefined
+      ? { senderKey: jsonObjectString(value.senderKey) }
+      : {}),
+    distributedKeyIds,
+    receiverKeys,
+    lastSyncedPeers,
+  };
+};
+
+const parsePersistedGroupSessions = (
+  value: unknown,
+): Record<GroupId, PersistedGroupSession> => {
+  const result: Record<GroupId, PersistedGroupSession> = {};
+  Object.entries(record(value)).forEach(([key, item]) => {
+    const groupId = parseGroupIdStrict(key);
+    result[groupId] = parsePersistedGroupSession(record(item));
+  });
+  return result;
+};
+
 export const parsePersistedState = (value: unknown): PersistedState => {
   const snapshot = record(value);
   const conversazioni = record(snapshot.conversazioni);
@@ -413,10 +487,28 @@ export const parsePersistedState = (value: unknown): PersistedState => {
           if (stato !== 'attiva' && stato !== 'da-riattivare') {
             return invalidData();
           }
-          return { tacitusId, stato };
+          if (
+            item.offlineCapable !== undefined &&
+            typeof item.offlineCapable !== 'boolean'
+          ) {
+            return invalidData();
+          }
+          return {
+            tacitusId,
+            stato,
+            ...(item.offlineCapable ? { offlineCapable: true } : {}),
+          };
         },
       ),
     },
+    ...(snapshot.sessioniSicure !== undefined
+      ? {
+          sessioniSicure: parsePersistedSecureSessions(snapshot.sessioniSicure),
+        }
+      : {}),
+    ...(snapshot.sessioniGruppo !== undefined
+      ? { sessioniGruppo: parsePersistedGroupSessions(snapshot.sessioniGruppo) }
+      : {}),
   };
 };
 

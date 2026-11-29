@@ -1,9 +1,10 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
-import type {
-  Blocco,
-  Contatto,
-  IntentoDiContatto,
-  Relazione,
+import {
+  OFFLINE_DELIVERY_FEATURE,
+  type Blocco,
+  type Contatto,
+  type IntentoDiContatto,
+  type Relazione,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -66,9 +67,12 @@ const relazioniSlice = createSlice({
           nickname: payload.nickname,
           ...(ricevuta ? { ricevutaRiconnessione: ricevuta } : {}),
         };
+        const offlineCapable =
+          payload.peerFeatures?.includes(OFFLINE_DELIVERY_FEATURE) === true;
         state.relazioni[payload.tacitusId] = {
           tacitusId: payload.tacitusId,
           stato: 'attiva',
+          ...(offlineCapable ? { offlineCapable: true } : {}),
         };
         state.peerFeatures[payload.tacitusId] = [
           ...(payload.peerFeatures ?? []),
@@ -81,7 +85,10 @@ const relazioniSlice = createSlice({
       })
       .addCase(relazioneDisattivata, (state, { payload }) => {
         const relazione = state.relazioni[payload];
-        if (relazione) relazione.stato = 'da-riattivare';
+        if (relazione) {
+          relazione.stato = 'da-riattivare';
+          delete relazione.offlineCapable;
+        }
         delete state.peerFeatures[payload];
       })
       .addCase(relayConnesso, state => {

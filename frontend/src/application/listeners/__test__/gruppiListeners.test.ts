@@ -37,11 +37,14 @@ import {
   gruppoScioltoDaVerificare,
   invioMessaggioGruppoRichiesto,
   invitoGruppoDaVerificare,
+  membroGruppoOfflineRicevuto,
   membroGruppoRimossoDaVerificare,
+  membroGruppoUscitoRicevuto,
   messaggioGruppoCifratoRicevuto,
   notificaGruppoRichiesta,
   pairwiseGruppoRicevuto,
   relayConnesso,
+  relayDisconnesso,
   statoGruppoRicevuto,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
@@ -956,5 +959,322 @@ describe('Listener dei Gruppi', () => {
     expect(
       store.getState().gruppi.presenzePerGruppo[badKeyGroupId],
     ).toBeUndefined();
+  });
+
+  it('non ruota la SenderKey quando un membro va offline o alla disconnessione, accoda sender_key su rimozione/uscita verso membri offline e salta chiavi mittente sconosciute senza toast', async () => {
+    // Given: Alice, Bob e Mallory sono accoppiati nello stesso Gruppo
+    const groupId = parseGroupId(generateGroupId());
+    const aliceRelay = createMockRelay();
+    const bobRelay = createMockRelay();
+    const { store: aliceStore, sessioniGruppo: aliceSessioni } = setupStore(
+      alice,
+      aliceRelay,
+    );
+    const { store: bobStore, sessioniGruppo: bobSessioni } = setupStore(
+      bob,
+      bobRelay,
+    );
+
+    const pairwiseQueue: Array<{
+      to: LocalIdentity;
+      from: LocalIdentity;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    vi.mocked(aliceRelay.inviaPairwiseGruppo).mockImplementation(
+      (_gid, toId, kind, body) => {
+        if (toId === bob.tacitusId) {
+          pairwiseQueue.push({ to: bob, from: alice, kind, body });
+        }
+      },
+    );
+    vi.mocked(bobRelay.inviaPairwiseGruppo).mockImplementation(
+      (_gid, toId, kind, body) => {
+        if (toId === alice.tacitusId) {
+          pairwiseQueue.push({ to: alice, from: bob, kind, body });
+        }
+      },
+    );
+
+    const aliceCert = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'Async',
+        ),
+      ),
+    );
+    const bobCert = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          bob.tacitusId,
+          1n,
+          'Async',
+        ),
+      ),
+    );
+
+    aliceStore.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Async',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: aliceCert,
+        },
+        membri: {},
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    bobStore.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Async',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: bobCert,
+        },
+        membri: {},
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Async',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    memorizzaIdentitaLocale(bob);
+    bobStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Async',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+
+    await vi.waitFor(() => {
+      while (pairwiseQueue.length > 0) {
+        const next = pairwiseQueue.shift()!;
+        memorizzaIdentitaLocale(next.to);
+        (next.to === alice ? aliceStore : bobStore).dispatch(
+          pairwiseGruppoRicevuto({
+            groupId,
+            fromId: next.from.tacitusId,
+            kind: next.kind,
+            body: next.body,
+          }),
+        );
+      }
+      expect(aliceStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      expect(bobStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+    });
+
+    const keyBeforeOffline = aliceSessioni.chiaveMittenteId(groupId);
+    vi.mocked(aliceRelay.inviaPairwiseGruppo).mockClear();
+
+    // When: Bob va offline e il relay locale di Alice si disconnette/riconnette con Bob offline
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      membroGruppoOfflineRicevuto({ groupId, tacitusId: bob.tacitusId }),
+    );
+    aliceStore.dispatch(relayDisconnesso());
+    aliceStore.dispatch(relayConnesso());
+    aliceStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Async',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: false,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+
+    // Then: SenderKey NON ruota, pairwise NON rigenerato, prontiPerGruppo resta true e si può inviare offline
+    expect(aliceSessioni.chiaveMittenteId(groupId)).toBe(keyBeforeOffline);
+    expect(aliceRelay.inviaPairwiseGruppo).not.toHaveBeenCalled();
+    expect(aliceStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+
+    aliceStore.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'per bob offline' }),
+    );
+    aliceStore.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    expect(aliceRelay.inviaMessaggioGruppo).toHaveBeenCalledTimes(1);
+
+    // When: Mallory entra (mentre Bob è offline) poi esce -> SenderKey ruota e invia sender_key a Bob anche se offline
+    aliceStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Async',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: false,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    const keyAfterJoin = aliceSessioni.chiaveMittenteId(groupId);
+    expect(keyAfterJoin).not.toBe(keyBeforeOffline);
+    expect(aliceRelay.inviaPairwiseGruppo).toHaveBeenCalledWith(
+      groupId,
+      bob.tacitusId,
+      'sender_key',
+      expect.any(String),
+    );
+
+    // When: arriva un messaggio da Mallory (non accoppiata su Bob) con key_id sconosciuto
+    memorizzaIdentitaLocale(bob);
+    bobStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Async',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: false,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: false,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    bobStore.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: mallory.tacitusId,
+        body: JSON.stringify({ header: { key_id: 'unknown-key' } }),
+      }),
+    );
+    await flushAsync();
+
+    // Then: scartato silenziosamente senza toast di errore
+    expect(bobStore.getState().feedback.errore).toBeUndefined();
+
+    // When: arriva il sender_key accodato di Alice (anche se Alice risulta offline su Bob) e Mallory esce
+    const aliceSenderKeyPacket = pairwiseQueue.find(
+      p => p.from.tacitusId === alice.tacitusId && p.kind === 'sender_key',
+    )!;
+    bobStore.dispatch(
+      pairwiseGruppoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        kind: 'sender_key',
+        body: aliceSenderKeyPacket.body,
+      }),
+    );
+    await flushAsync();
+    expect(bobStore.getState().feedback.errore).toBeUndefined();
+
+    // When: Mallory esce su Alice -> ruota nuovamente
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      membroGruppoUscitoRicevuto({ groupId, tacitusId: mallory.tacitusId }),
+    );
+    expect(aliceSessioni.chiaveMittenteId(groupId)).not.toBe(keyAfterJoin);
+
+    aliceSessioni.eliminaTutti();
+    bobSessioni.eliminaTutti();
   });
 });

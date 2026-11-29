@@ -53,8 +53,11 @@ const createListenerStore = (relay: RelayCommands) => {
     decifra: vi.fn(),
     elimina: vi.fn(),
     eliminaTutte: vi.fn(),
+    esportaStati: vi.fn(() => ({})),
+    inNegoziazione: vi.fn(() => false),
     pronta: vi.fn(),
     ricevi: vi.fn(),
+    ripristinaStati: vi.fn(() => []),
   };
   registerMessaggiListeners(
     middleware.startListening as StartListening,
@@ -417,5 +420,68 @@ describe('Messaggistica privata', () => {
     // When / Then
     expect(() => storeErrore.dispatch(relayConnesso())).not.toThrow();
     expect(storeErrore.getState().feedback.errore).toBeUndefined();
+  });
+
+  it('traccia offlineCapable su Relazione e preserva la sessione sicura pronta quando un Contatto offlineCapable va offline', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: BOB_ID,
+        nickname: 'bob',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+    store.dispatch(sessioneSicuraStabilita(ALICE_ID));
+    store.dispatch(sessioneSicuraStabilita(BOB_ID));
+
+    // When
+    store.dispatch(
+      presenzaContattoCambiata({
+        tacitusId: ALICE_ID,
+        online: false,
+        offlineCapable: true,
+      }),
+    );
+    store.dispatch(
+      presenzaContattoCambiata({
+        tacitusId: BOB_ID,
+        online: false,
+        offlineCapable: false,
+      }),
+    );
+
+    // Then
+    expect(stato(store).relazioni.relazioni[ALICE_ID].offlineCapable).toBe(
+      true,
+    );
+    expect(
+      stato(store).relazioni.relazioni[BOB_ID].offlineCapable,
+    ).toBeUndefined();
+    expect(stato(store).sessioniSicure[ALICE_ID]).toBe('pronta');
+    expect(stato(store).sessioniSicure[BOB_ID]).toBe('assente');
+    expect(selectStatoContatto(stato(store), ALICE_ID)).toBe('offline');
+
+    // When: riassociazione da snapshot con offline: false preserva comunque 'pronta' per offlineCapable
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: false,
+        peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      }),
+    );
+
+    // Then
+    expect(stato(store).sessioniSicure[ALICE_ID]).toBe('pronta');
   });
 });

@@ -318,4 +318,79 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
     aliceMgr.eliminaTutti();
     bobMgr.eliminaTutti();
   });
+
+  it('esporta e ripristina SenderKey, ReceiverKey, pairwise e lastSyncedPeers senza ruotare su sincronizzazione invariata', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob]);
+    const aliceMgr = managers.get(alice.tacitusId)!;
+    const bobMgr = managers.get(bob.tacitusId)!;
+    aliceMgr.sincronizzaMembri(alice, groupId, [bob.tacitusId]);
+    bobMgr.sincronizzaMembri(bob, groupId, [alice.tacitusId]);
+    await drain();
+    const originalKeyId = aliceMgr.chiaveMittenteId(groupId);
+    const exportedAlice = aliceMgr.esportaStati();
+    const exportedBob = bobMgr.esportaStati();
+    aliceMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+
+    // When: entrambi ripartono dallo snapshot persistito e sincronizzano gli stessi membri
+    const outboundOnRestore: string[] = [];
+    const restoredAlice = createSessioniGruppo((_g, _to, _kind, body) =>
+      outboundOnRestore.push(body),
+    );
+    const restoredBob = createSessioniGruppo((_g, _to, _kind, body) =>
+      outboundOnRestore.push(body),
+    );
+    const readyAlice = restoredAlice.ripristinaStati(alice, exportedAlice);
+    const readyBob = restoredBob.ripristinaStati(bob, exportedBob);
+    restoredAlice.sincronizzaMembri(alice, groupId, [bob.tacitusId]);
+    restoredBob.sincronizzaMembri(bob, groupId, [alice.tacitusId]);
+
+    // Then: chiavi e sessioni pairwise restano intatte, nessun nuovo handshake/rotazione
+    expect(readyAlice).toEqual([groupId]);
+    expect(readyBob).toEqual([groupId]);
+    expect(outboundOnRestore).toEqual([]);
+    expect(restoredAlice.chiaveMittenteId(groupId)).toBe(originalKeyId);
+    const cipher = restoredAlice.cifraMessaggio(
+      groupId,
+      'dopo riavvio offline',
+      6_000,
+    );
+    expect(
+      restoredBob.decifraMessaggio(groupId, alice.tacitusId, cipher).text,
+    ).toBe('dopo riavvio offline');
+
+    restoredAlice.eliminaTutti();
+    restoredBob.eliminaTutti();
+  });
+
+  it('lancia ChiaveRicezioneGruppoAssenteError se manca la receiver key di un membro non ancora accoppiato', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob, carol]);
+    const aliceMgr = managers.get(alice.tacitusId)!;
+    const carolMgr = managers.get(carol.tacitusId)!;
+    aliceMgr.sincronizzaMembri(alice, groupId, [bob.tacitusId]);
+    managers
+      .get(bob.tacitusId)!
+      .sincronizzaMembri(bob, groupId, [alice.tacitusId]);
+    await drain();
+    const cipherFromAlice = aliceMgr.cifraMessaggio(
+      groupId,
+      'solo alice-bob',
+      7_000,
+    );
+    const { ChiaveRicezioneGruppoAssenteError } =
+      await import('../sessioniGruppo');
+
+    // When / Then
+    expect(() =>
+      carolMgr.decifraMessaggio(groupId, alice.tacitusId, cipherFromAlice),
+    ).toThrow(ChiaveRicezioneGruppoAssenteError);
+
+    aliceMgr.eliminaTutti();
+    managers.get(bob.tacitusId)!.eliminaTutti();
+    carolMgr.eliminaTutti();
+  });
 });

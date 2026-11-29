@@ -33,6 +33,7 @@ import {
   presenzaContattoCambiata,
   relazioneDisattivata,
   relayDisconnesso,
+  statoCrittograficoAggiornato,
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
@@ -66,6 +67,7 @@ const send = (peer: TacitusId, frame: AlbumFrame) => {
     Date.now(),
   );
   leggiRelay().inviaMessaggio(peer, body);
+  store.dispatch(statoCrittograficoAggiornato());
 };
 const report = (reason: unknown) => {
   store.dispatch(

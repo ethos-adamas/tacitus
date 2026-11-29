@@ -119,7 +119,7 @@ describe('Connessione Relay', () => {
     expect(JSON.parse(socket.sent[0])).toMatchObject({
       v: 3,
       type: 'auth.respond',
-      features: ['reconnect_receipt', 'groups'],
+      features: ['reconnect_receipt', 'groups', 'offline_delivery'],
     });
     expect(JSON.parse(socket.sent[1]).tacitus_ids).toEqual([
       identity.tacitusId,
@@ -426,6 +426,70 @@ describe('Connessione Relay', () => {
       'Server temporaneamente non disponibile.',
     );
     expect(onError).not.toHaveBeenCalled();
+    relay.close();
+  });
+
+  it('inoltra queue.drained e correla offline_queue_full su message.send e group.message.send', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const { parseGroupId } = await import('../../../domain/gruppi');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const frames: unknown[] = [];
+    const errors: string[] = [];
+    const messageRejected: Array<{ richiesta: string; codice: string }> = [];
+    const groupMessageRejected: Array<{ richiesta: string; codice: string }> =
+      [];
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError: msg => errors.push(msg),
+      onFrame: frame => frames.push(frame),
+      onMessageRejected: (richiesta, codice) =>
+        messageRejected.push({ richiesta, codice }),
+      onGroupMessageRejected: (richiesta, codice) =>
+        groupMessageRejected.push({ richiesta, codice }),
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+
+    // When
+    socket.onmessage?.({
+      data: JSON.stringify({ v: 3, type: 'queue.drained' }),
+    });
+    const req1 = relay.inviaMessaggio(identity.tacitusId, 'cipher-1');
+    const req2 = relay.inviaMessaggioGruppo(groupId, 'cipher-2');
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'error',
+        request_id: req1,
+        code: 'offline_queue_full',
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'error',
+        request_id: req2,
+        code: 'offline_queue_full',
+      }),
+    });
+    await flushEvents();
+
+    // Then
+    expect(frames).toEqual([{ tipo: 'coda-drenata' }]);
+    expect(errors).toEqual([
+      'La coda offline del contatto è piena (massimo 200 messaggi). Riprova quando torna online.',
+      'La coda offline del contatto è piena (massimo 200 messaggi). Riprova quando torna online.',
+    ]);
+    expect(messageRejected).toEqual([
+      { richiesta: req1 as string, codice: 'offline_queue_full' },
+    ]);
+    expect(groupMessageRejected).toEqual([
+      { richiesta: req2 as string, codice: 'offline_queue_full' },
+    ]);
     relay.close();
   });
 });

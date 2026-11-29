@@ -2,6 +2,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import type { GroupId } from '../../domain/gruppi';
 import {
   MAX_RECONNECT_RECEIPTS,
+  OFFLINE_DELIVERY_FEATURE,
   RECONNECT_RECEIPT_FEATURE,
   type RicevutaRiconnessione,
 } from '../../domain/relazioni';
@@ -13,7 +14,11 @@ import {
 import { toBase64Url } from '../encoding/base64Url';
 import { parseRelayFrame, type RelayFrame } from './relayFrame';
 
-const CLIENT_FEATURES = [RECONNECT_RECEIPT_FEATURE, 'groups'] as const;
+const CLIENT_FEATURES = [
+  RECONNECT_RECEIPT_FEATURE,
+  'groups',
+  OFFLINE_DELIVERY_FEATURE,
+] as const;
 
 type RelayState = 'connecting' | 'online';
 
@@ -81,6 +86,10 @@ type RelayConnectionOptions = {
   onDisconnected: () => void;
   onError: (message: string) => void;
   onGroupError?: (error: ErroreGruppoRelay) => void;
+  onGroupMessageConfirmed?: (richiesta: string) => void;
+  onGroupMessageRejected?: (richiesta: string, codice: string) => void;
+  onMessageConfirmed?: (richiesta: string) => void;
+  onMessageRejected?: (richiesta: string, codice: string) => void;
   onPushError?: (message: string) => void;
   onFrame: (frame: Exclude<RelayFrame, { tipo: 'conferma' }>) => void;
   onStateChanged: (
@@ -97,7 +106,7 @@ export type RelayCommands = {
   sbloccaContatto: (tacitusId: TacitusId) => void;
   sincronizzaRiconnessioni: (contacts: readonly VoceRiconnessione[]) => void;
   inviaHandshake: (tacitusId: TacitusId, body: string) => void;
-  inviaMessaggio: (tacitusId: TacitusId, body: string) => void;
+  inviaMessaggio: (tacitusId: TacitusId, body: string) => string | void;
   uniscitiAlGruppo: (params: UniscitiAlGruppoPayload) => void;
   inviaInvitoGruppo: (params: InviaInvitoGruppoPayload) => void;
   annullaInvitoGruppo: (groupId: GroupId, targetId: TacitusId) => void;
@@ -111,7 +120,7 @@ export type RelayCommands = {
     kind: 'handshake' | 'sender_key',
     body: string,
   ) => void;
-  inviaMessaggioGruppo: (groupId: GroupId, body: string) => void;
+  inviaMessaggioGruppo: (groupId: GroupId, body: string) => string | void;
   iscriviPush: (endpoint: string, keys: ChiaviPush) => void;
   disiscriviPush: (endpoint: string) => void;
 };
@@ -129,6 +138,8 @@ const errorLabels: Record<string, string> = {
   group_unavailable: 'Il Gruppo non è disponibile.',
   identity_collision: 'Collisione del Tacitus ID: crea una nuova Identità.',
   invalid_request: 'Richiesta non valida.',
+  offline_queue_full:
+    'La coda offline del contatto è piena (massimo 200 messaggi). Riprova quando torna online.',
   payload_too_large: 'Dati inviati troppo grandi.',
   server_busy: 'Server temporaneamente occupato.',
   server_unavailable: 'Server temporaneamente non disponibile.',
@@ -148,6 +159,10 @@ export const createRelayConnection = ({
   onDisconnected,
   onError,
   onGroupError,
+  onGroupMessageConfirmed,
+  onGroupMessageRejected,
+  onMessageConfirmed,
+  onMessageRejected,
   onPushError,
   onFrame,
   onStateChanged,
@@ -155,6 +170,7 @@ export const createRelayConnection = ({
   let currentIdentity: LocalIdentity | undefined;
   let reconnectTimer: number | undefined;
   const richiesteModificaBlocchiPendenti = new Set<string>();
+  const richiesteMessaggiPendenti = new Map<string, TacitusId>();
   const richiesteGruppoPendenti = new Map<
     string,
     Omit<ErroreGruppoRelay, 'codice'>
@@ -235,12 +251,22 @@ export const createRelayConnection = ({
       const pushPendente = frame.richiesta
         ? richiestePushPendenti.get(frame.richiesta)
         : undefined;
+      const messaggioPendente = frame.richiesta
+        ? richiesteMessaggiPendenti.has(frame.richiesta)
+        : false;
       if (frame.richiesta) {
         richiesteGruppoPendenti.delete(frame.richiesta);
         richiestePushPendenti.delete(frame.richiesta);
+        richiesteMessaggiPendenti.delete(frame.richiesta);
       }
       if (pendente) {
         onGroupError?.({ codice: frame.codice, ...pendente });
+        if (pendente.azione === 'message-send' && frame.richiesta) {
+          onGroupMessageRejected?.(frame.richiesta, frame.codice);
+        }
+      }
+      if (messaggioPendente && frame.richiesta) {
+        onMessageRejected?.(frame.richiesta, frame.codice);
       }
       const errorMessage =
         errorLabels[frame.codice] ?? 'Il server ha rifiutato la richiesta.';
@@ -266,8 +292,15 @@ export const createRelayConnection = ({
     }
     if (frame.tipo === 'conferma') {
       richiesteModificaBlocchiPendenti.delete(frame.richiesta);
+      const gruppoPendente = richiesteGruppoPendenti.get(frame.richiesta);
       richiesteGruppoPendenti.delete(frame.richiesta);
       richiestePushPendenti.delete(frame.richiesta);
+      if (richiesteMessaggiPendenti.delete(frame.richiesta)) {
+        onMessageConfirmed?.(frame.richiesta);
+      }
+      if (gruppoPendente?.azione === 'message-send') {
+        onGroupMessageConfirmed?.(frame.richiesta);
+      }
       return;
     }
     if (frame.tipo === 'push-iscritto' || frame.tipo === 'push-disiscritto') {
@@ -282,6 +315,7 @@ export const createRelayConnection = ({
   const connect = (identity: LocalIdentity) => {
     currentIdentity = identity;
     richiesteModificaBlocchiPendenti.clear();
+    richiesteMessaggiPendenti.clear();
     richiesteGruppoPendenti.clear();
     richiestePushPendenti.clear();
     clearTimeout(reconnectTimer);
@@ -305,6 +339,7 @@ export const createRelayConnection = ({
     nextSocket.onclose = () => {
       if (socket !== nextSocket) return;
       socket = undefined;
+      richiesteMessaggiPendenti.clear();
       richiesteGruppoPendenti.clear();
       richiestePushPendenti.clear();
       onDisconnected();
@@ -317,6 +352,7 @@ export const createRelayConnection = ({
   const close = () => {
     currentIdentity = undefined;
     clearTimeout(reconnectTimer);
+    richiesteMessaggiPendenti.clear();
     richiesteGruppoPendenti.clear();
     richiestePushPendenti.clear();
     const currentSocket = socket;
@@ -388,15 +424,17 @@ export const createRelayConnection = ({
         },
       );
     },
-    inviaMessaggio: (tacitusId, body) =>
-      send('message.send', { to_id: tacitusId, body }),
-    inviaMessaggioGruppo: (groupId, body) => {
+    inviaMessaggio: (tacitusId, body) => {
+      const requestId = send('message.send', { to_id: tacitusId, body });
+      richiesteMessaggiPendenti.set(requestId, tacitusId);
+      return requestId;
+    },
+    inviaMessaggioGruppo: (groupId, body) =>
       sendGroup(
         'group.message.send',
         { group_id: groupId, body },
         { groupId, azione: 'message-send' },
-      );
-    },
+      ),
     inviaPairwiseGruppo: (groupId, toId, kind, body) => {
       sendGroup(
         'group.pairwise.send',

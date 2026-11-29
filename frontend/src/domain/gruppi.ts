@@ -26,6 +26,10 @@ export type MembroGruppo = {
   epoca: number;
 };
 
+export type MembroStatoGruppo = MembroGruppo & {
+  online: boolean;
+};
+
 export type InvitoGruppoRicevuto = {
   groupId: GroupId;
   nome: string;

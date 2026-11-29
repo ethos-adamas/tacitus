@@ -3,6 +3,7 @@ import {
   parseNomeGruppo,
   type GroupId,
   type MembroGruppo,
+  type MembroStatoGruppo,
   type RevocaGruppo,
 } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -17,8 +18,14 @@ export type RelayFrame =
       tacitusId: TacitusId;
       vapidPublicKey?: string;
     }
+  | { tipo: 'coda-drenata' }
   | { tipo: 'errore'; codice: string; richiesta?: string }
-  | { tipo: 'conferma'; richiesta: string }
+  | {
+      tipo: 'conferma';
+      richiesta: string;
+      queued?: boolean;
+      queuedCount?: number;
+    }
   | { tipo: 'push-iscritto'; richiesta: string }
   | { tipo: 'push-disiscritto'; richiesta: string }
   | { tipo: 'intento-confermato'; tacitusId: TacitusId }
@@ -40,7 +47,8 @@ export type RelayFrame =
       groupId: GroupId;
       nome: string;
       creatoreId: TacitusId;
-      membri: MembroGruppo[];
+      membri: MembroStatoGruppo[];
+      membriAutoritativi: boolean;
       revoche: RevocaGruppo[];
     }
   | {
@@ -167,6 +175,33 @@ const optionalStringOf = (
   return value;
 };
 
+const optionalBooleanOf = (
+  record: Record<string, unknown>,
+  field: string,
+): boolean | undefined => {
+  const value = record[field];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean') throw invalidFrame();
+  return value;
+};
+
+const optionalBooleanDefaultTrueOf = (
+  record: Record<string, unknown>,
+  field: string,
+): boolean => optionalBooleanOf(record, field) ?? true;
+
+const optionalNonNegativeIntOf = (
+  record: Record<string, unknown>,
+  field: string,
+): number | undefined => {
+  const value = record[field];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw invalidFrame();
+  }
+  return value;
+};
+
 const optionalStringArrayOf = (
   record: Record<string, unknown>,
   field: string,
@@ -226,17 +261,21 @@ const pairwiseKindOf = (
 const groupMembersOf = (
   record: Record<string, unknown>,
   field: string,
-): MembroGruppo[] => {
+): { membri: MembroStatoGruppo[]; membriAutoritativi: boolean } => {
   const raw = record[field];
   if (!Array.isArray(raw)) throw invalidFrame();
-  return raw.map(item => {
+  let membriAutoritativi = false;
+  const membri = raw.map(item => {
     const entry = recordOf(item);
+    if (entry.online !== undefined) membriAutoritativi = true;
     return {
       tacitusId: tacitusIdOf(entry, 'tacitus_id'),
       nickname: nonEmptyStringOf(entry, 'nickname'),
       epoca: positiveEpochOf(entry, 'member_epoch'),
+      online: optionalBooleanDefaultTrueOf(entry, 'online'),
     };
   });
+  return { membri, membriAutoritativi };
 };
 
 const groupRevocationsOf = (
@@ -272,6 +311,8 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         ...(vapidPublicKey !== undefined ? { vapidPublicKey } : {}),
       };
     }
+    case 'queue.drained':
+      return { tipo: 'coda-drenata' };
     case 'error': {
       return {
         tipo: 'errore',
@@ -279,8 +320,16 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         richiesta: optionalStringOf(record, 'request_id'),
       };
     }
+    case 'message.sent': {
+      const richiesta = stringOf(record, 'request_id');
+      const queued = optionalBooleanOf(record, 'queued');
+      return {
+        tipo: 'conferma',
+        richiesta,
+        ...(queued !== undefined ? { queued } : {}),
+      };
+    }
     case 'handshake.sent':
-    case 'message.sent':
     case 'contact.blocked':
     case 'contact.unblocked':
     case 'contact.reconnect.synced': {
@@ -337,16 +386,19 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         tacitusId: tacitusIdOf(record, 'from_id'),
         body: stringOf(record, 'body'),
       };
-    case 'group.state':
+    case 'group.state': {
+      const { membri, membriAutoritativi } = groupMembersOf(record, 'members');
       return {
         tipo: 'gruppo-stato',
         richiesta: stringOf(record, 'request_id'),
         groupId: groupIdOf(record, 'group_id'),
         nome: groupNameOf(record, 'group_name'),
         creatoreId: tacitusIdOf(record, 'creator_id'),
-        membri: groupMembersOf(record, 'members'),
+        membri,
+        membriAutoritativi,
         revoche: groupRevocationsOf(record, 'revocations'),
       };
+    }
     case 'group.member.online':
       return {
         tipo: 'membro-gruppo-online',
@@ -440,7 +492,12 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
     case 'group.message.sent': {
       const richiesta = stringOf(record, 'request_id');
       groupIdOf(record, 'group_id');
-      return { tipo: 'conferma', richiesta };
+      const queuedCount = optionalNonNegativeIntOf(record, 'queued_count');
+      return {
+        tipo: 'conferma',
+        richiesta,
+        ...(queuedCount !== undefined ? { queuedCount } : {}),
+      };
     }
     case 'group.message.received':
       return {

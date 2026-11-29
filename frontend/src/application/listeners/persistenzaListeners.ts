@@ -1,3 +1,5 @@
+import type { GroupId } from '../../domain/gruppi';
+import type { TacitusId } from '../../domain/tacitusId';
 import {
   consensoFotoCambiato,
   ricezioneFotoCambiata,
@@ -26,6 +28,8 @@ import {
   relazioneDisattivata,
   relayConnesso,
   ricevutaRiconnessioneSalvata,
+  sessioneSicuraStabilita,
+  statoCrittograficoAggiornato,
   statoGruppoApplicato,
 } from '../store/eventi';
 import {
@@ -52,11 +56,26 @@ import {
   enqueueStateSave,
   type PersistedState,
 } from '../../infrastructure/persistence/localPersistence';
+import type {
+  GestoreSessioniGruppo,
+  PersistedGroupSession,
+} from '../../infrastructure/secure-session/sessioniGruppo';
+import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
+import type { GestoreSessioniSicure } from '../../infrastructure/secure-session/sessioniSicure';
+import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 
 const DRAFT_SAVE_DELAY_MS = 500;
 
 export const registerPersistenzaListeners = (
   startListening: StartListening,
+  sessioniSicure: Pick<
+    GestoreSessioniSicure,
+    'esportaStati'
+  > = sessioniSicureAttive,
+  sessioniGruppo: Pick<
+    GestoreSessioniGruppo,
+    'esportaStati'
+  > = sessioniGruppoAttive,
 ): void => {
   startListening({
     matcher: isAnyOf(
@@ -96,6 +115,8 @@ export const registerPersistenzaListeners = (
       relazioniCaricate,
       relayConnesso,
       ricevutaRiconnessioneSalvata,
+      sessioneSicuraStabilita,
+      statoCrittograficoAggiornato,
       statoGruppoApplicato,
     ),
     effect: async (
@@ -112,6 +133,28 @@ export const registerPersistenzaListeners = (
       }
       const state = getState() as RootState;
       if (state.identitaLocale.stato !== 'pronta') return;
+      const exportedSecure = sessioniSicure.esportaStati();
+      const filteredSecure: Record<TacitusId, string> = {};
+      (Object.entries(exportedSecure) as Array<[TacitusId, string]>).forEach(
+        ([tacitusId, json]) => {
+          if (
+            state.relazioni.contatti[tacitusId] &&
+            !state.relazioni.blocchi[tacitusId] &&
+            state.relazioni.relazioni[tacitusId]?.offlineCapable === true
+          ) {
+            filteredSecure[tacitusId] = json;
+          }
+        },
+      );
+      const exportedGroup = sessioniGruppo.esportaStati();
+      const filteredGroup: Record<GroupId, PersistedGroupSession> = {};
+      (
+        Object.entries(exportedGroup) as Array<[GroupId, PersistedGroupSession]>
+      ).forEach(([groupId, sessionState]) => {
+        if (state.gruppi?.perGruppo[groupId]?.stato === 'attivo') {
+          filteredGroup[groupId] = sessionState;
+        }
+      });
       const persisted: PersistedState = {
         album: state.album.preferenze,
         conversazioni: {
@@ -126,6 +169,12 @@ export const registerPersistenzaListeners = (
           contatti: state.relazioni.contatti,
           relazioni: state.relazioni.relazioni,
         },
+        ...(Object.keys(filteredSecure).length > 0
+          ? { sessioniSicure: filteredSecure }
+          : {}),
+        ...(Object.keys(filteredGroup).length > 0
+          ? { sessioniGruppo: filteredGroup }
+          : {}),
       };
       void enqueueStateSave(leggiIdentitaLocale(), persisted).catch(reason => {
         const message =

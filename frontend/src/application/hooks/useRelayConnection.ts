@@ -1,9 +1,12 @@
 import { useEffect } from 'react';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
+  codaDrenata,
   contattoAssociato,
   contattoRimosso,
   erroreGruppoRelayRicevuto,
+  erroreMessaggioGruppoRelayRicevuto,
+  erroreMessaggioRelayRicevuto,
   gruppoScioltoDaVerificare,
   handshakeRicevuto,
   intentoDiContattoCreato,
@@ -16,7 +19,9 @@ import {
   membroGruppoRimossoDaVerificare,
   membroGruppoUscitoRicevuto,
   messaggioCifratoRicevuto,
+  messaggioConfermatoRelay,
   messaggioGruppoCifratoRicevuto,
+  messaggioGruppoConfermatoRelay,
   pairwiseGruppoRicevuto,
   presenzaContattoCambiata,
   relazioneDisattivata,
@@ -51,9 +56,20 @@ export const useRelayConnection = (): void => {
       onDisconnected: () => dispatch(relayDisconnesso()),
       onError: message => dispatch(erroreMostrato(message)),
       onGroupError: error => dispatch(erroreGruppoRelayRicevuto(error)),
+      onGroupMessageConfirmed: richiesta =>
+        dispatch(messaggioGruppoConfermatoRelay(richiesta)),
+      onGroupMessageRejected: (richiesta, codice) =>
+        dispatch(erroreMessaggioGruppoRelayRicevuto({ richiesta, codice })),
+      onMessageConfirmed: richiesta =>
+        dispatch(messaggioConfermatoRelay(richiesta)),
+      onMessageRejected: (richiesta, codice) =>
+        dispatch(erroreMessaggioRelayRicevuto({ richiesta, codice })),
       onPushError: message => dispatch(pushSincronizzazioneFallita(message)),
       onFrame: frame => {
         switch (frame.tipo) {
+          case 'coda-drenata':
+            dispatch(codaDrenata());
+            break;
           case 'intento-confermato':
             dispatch(intentoDiContattoCreato(frame.tacitusId));
             break;
@@ -74,7 +90,14 @@ export const useRelayConnection = (): void => {
             dispatch(contattoRimosso(frame.tacitusId));
             break;
           case 'presenza-cambiata':
-            dispatch(presenzaContattoCambiata(frame));
+            dispatch(
+              presenzaContattoCambiata({
+                ...frame,
+                offlineCapable:
+                  store.getState().relazioni.relazioni[frame.tacitusId]
+                    ?.offlineCapable === true,
+              }),
+            );
             break;
           case 'handshake-ricevuto':
             dispatch(handshakeRicevuto(frame));
@@ -89,6 +112,7 @@ export const useRelayConnection = (): void => {
                 nome: frame.nome,
                 creatoreId: frame.creatoreId,
                 membri: frame.membri,
+                membriAutoritativi: frame.membriAutoritativi,
                 revoche: frame.revoche,
               }),
             );

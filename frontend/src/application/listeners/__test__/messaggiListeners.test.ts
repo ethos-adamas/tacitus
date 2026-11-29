@@ -29,19 +29,29 @@ import {
   type LocalIdentity,
 } from '../../../infrastructure/identity/identityProvider';
 import type { GestoreSessioniSicure } from '../../../infrastructure/secure-session/sessioniSicure';
+import { createSessioniSicure } from '../../../infrastructure/secure-session/sessioniSicure';
 import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
 import { riceviAlbum } from '../../album/trasferimentiAlbum';
 import { registerMessaggiListeners } from '../messaggiListeners';
+import { registerSessioniSicureListeners } from '../sessioniSicureListeners';
+import { connessioneRelayReducer } from '../../store/connessioneRelaySlice';
 import {
   bozzaAggiornata,
   conversazioniReducer,
 } from '../../store/conversazioniSlice';
 import {
+  codaDrenata,
   contattoAssociato,
+  erroreMessaggioRelayRicevuto,
+  handshakeRicevuto,
   invioMessaggioRichiesto,
   messaggioCifratoRicevuto,
   notificaMessaggioRichiesta,
+  presenzaContattoCambiata,
+  relayConnesso,
+  relayDisconnesso,
   sessioneSicuraStabilita,
+  sessioniSicureRipristinate,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
 import {
@@ -91,8 +101,11 @@ const createMockSessioni = (
   decifra: vi.fn(),
   elimina: vi.fn(),
   eliminaTutte: vi.fn(),
+  esportaStati: vi.fn(() => ({})),
+  inNegoziazione: vi.fn(() => false),
   pronta: vi.fn(() => true),
   ricevi: vi.fn(),
+  ripristinaStati: vi.fn(() => []),
   ...overrides,
 });
 
@@ -494,5 +507,439 @@ describe('ricevuta di riconnessione crittografica', () => {
       aliceIdentity.tacitusId,
       offerContent,
     );
+  });
+});
+
+describe('consegna offline 1-a-1, persistenza ratchet e queue.drained', () => {
+  let alice: LocalIdentity;
+  let bob: LocalIdentity;
+
+  beforeAll(async () => {
+    initSync({ module: loadWasmBytes() });
+    const raw = await Promise.all([
+      createIdentity('alice'),
+      createIdentity('bob'),
+    ]);
+    raw.sort((a, b) => (a.tacitusId < b.tacitusId ? -1 : 1));
+    [alice, bob] = raw;
+  });
+
+  afterEach(() => {
+    rimuoviIdentitaLocale();
+  });
+
+  const setupFullStore = (
+    identity: LocalIdentity,
+    relay = createMockRelay(),
+  ) => {
+    memorizzaIdentitaLocale(identity);
+    const middleware = createListenerMiddleware();
+    const sessioni = createSessioniSicure((toId, body) =>
+      relay.inviaHandshake(toId, body),
+    );
+    registerSessioniSicureListeners(
+      middleware.startListening as StartListening,
+      sessioni,
+    );
+    registerMessaggiListeners(
+      middleware.startListening as StartListening,
+      sessioni,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        presenzeContatti: presenzeContattiReducer,
+        relazioni: relazioniReducer,
+        sessioniSicure: sessioniSicureReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: identity.nickname,
+        tacitusId: identity.tacitusId,
+      }),
+    );
+    return { store, relay, sessioni };
+  };
+
+  const drainHandshakes = async (
+    queue: Array<{ to: LocalIdentity; fromId: string; body: string }>,
+    aliceStore: ReturnType<typeof setupFullStore>['store'],
+    bobStore: ReturnType<typeof setupFullStore>['store'],
+  ) => {
+    for (let step = 0; step < 20 && queue.length > 0; step += 1) {
+      const pkt = queue.shift()!;
+      memorizzaIdentitaLocale(pkt.to);
+      (pkt.to === alice ? aliceStore : bobStore).dispatch(
+        handshakeRicevuto({ tacitusId: pkt.fromId as never, body: pkt.body }),
+      );
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  };
+
+  it('consente invio offline per Contatto offlineCapable con sessione ripristinata, decifra coda prima di queue.drained e blocca 1.4.0 offline', async () => {
+    // Given: Alice e Bob completano handshake SIGMA-I reale, poi esportano i ratchet
+    const aliceRelay = createMockRelay();
+    const bobRelay = createMockRelay();
+    const { store: aliceStore, sessioni: aliceInit } = setupFullStore(
+      alice,
+      aliceRelay,
+    );
+    const { store: bobStore, sessioni: bobInit } = setupFullStore(
+      bob,
+      bobRelay,
+    );
+
+    const handshakeQueue: Array<{
+      to: LocalIdentity;
+      fromId: string;
+      body: string;
+    }> = [];
+    vi.mocked(aliceRelay.inviaHandshake).mockImplementation((_to, body) => {
+      handshakeQueue.push({ to: bob, fromId: alice.tacitusId, body });
+    });
+    vi.mocked(bobRelay.inviaHandshake).mockImplementation((_to, body) => {
+      handshakeQueue.push({ to: alice, fromId: bob.tacitusId, body });
+    });
+
+    aliceStore.dispatch(relayConnesso());
+    bobStore.dispatch(relayConnesso());
+    aliceStore.dispatch(codaDrenata());
+    bobStore.dispatch(codaDrenata());
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      }),
+    );
+    memorizzaIdentitaLocale(bob);
+    bobStore.dispatch(
+      contattoAssociato({
+        tacitusId: alice.tacitusId,
+        nickname: alice.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      }),
+    );
+
+    await vi.waitFor(async () => {
+      await drainHandshakes(handshakeQueue, aliceStore, bobStore);
+      expect(aliceStore.getState().sessioniSicure[bob.tacitusId]).toBe(
+        'pronta',
+      );
+      expect(bobStore.getState().sessioniSicure[alice.tacitusId]).toBe(
+        'pronta',
+      );
+    });
+
+    const aliceExport = aliceInit.esportaStati();
+    const bobExport = bobInit.esportaStati();
+    aliceInit.eliminaTutte();
+    bobInit.eliminaTutte();
+
+    // When: Alice riparte con sessione ripristinata mentre Bob è offline e invia un messaggio
+    const aliceRelay2 = createMockRelay();
+    const { store: aliceRestoredStore, sessioni: aliceRestored } =
+      setupFullStore(alice, aliceRelay2);
+    aliceRestored.ripristinaStati(alice, aliceExport);
+    aliceRestoredStore.dispatch(sessioniSicureRipristinate([bob.tacitusId]));
+    aliceRestoredStore.dispatch(relayConnesso());
+    aliceRestoredStore.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: false,
+        peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      }),
+    );
+    aliceRestoredStore.dispatch(codaDrenata());
+    aliceRestoredStore.dispatch(
+      bozzaAggiornata({ tacitusId: bob.tacitusId, bozza: 'messaggio offline' }),
+    );
+    aliceRestoredStore.dispatch(invioMessaggioRichiesto(bob.tacitusId));
+
+    // Then: messaggio cifrato inviato e sessione resta pronta senza handshake
+    expect(aliceRelay2.inviaMessaggio).toHaveBeenCalledTimes(1);
+    expect(aliceRelay2.inviaHandshake).not.toHaveBeenCalled();
+    const [, sentCiphertext] = vi.mocked(aliceRelay2.inviaMessaggio).mock
+      .calls[0];
+
+    // When: Bob riparte, riceve il messaggio accodato PRIMA di queue.drained e riceve anche un contatto 1.4.0 offline
+    const bobRelay2 = createMockRelay();
+    const { store: bobRestoredStore, sessioni: bobRestored } = setupFullStore(
+      bob,
+      bobRelay2,
+    );
+    bobRestored.ripristinaStati(bob, bobExport);
+    bobRestoredStore.dispatch(sessioniSicureRipristinate([alice.tacitusId]));
+    bobRestoredStore.dispatch(relayConnesso());
+    bobRestoredStore.dispatch(
+      contattoAssociato({
+        tacitusId: alice.tacitusId,
+        nickname: alice.nickname,
+        online: false,
+        peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      }),
+    );
+    bobRestoredStore.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: alice.tacitusId,
+        body: sentCiphertext,
+      }),
+    );
+    bobRestoredStore.dispatch(codaDrenata());
+
+    // Then: Bob decifra il messaggio accodato prima di queue.drained
+    await vi.waitFor(() => {
+      expect(
+        bobRestoredStore.getState().conversazioni.perContatto[alice.tacitusId]
+          .messaggi,
+      ).toHaveLength(1);
+    });
+    expect(
+      bobRestoredStore.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggi[0].testo,
+    ).toBe('messaggio offline');
+
+    // When: contatto 1.4.0 va offline -> sessione eliminata e invio bloccato
+    const legacyId = parseTacitusId('3G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    bobRestoredStore.dispatch(
+      contattoAssociato({
+        tacitusId: legacyId,
+        nickname: 'legacy',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+    bobRestoredStore.dispatch(sessioneSicuraStabilita(legacyId));
+    bobRestoredStore.dispatch(
+      presenzaContattoCambiata({
+        tacitusId: legacyId,
+        online: false,
+        offlineCapable: false,
+      }),
+    );
+    bobRestoredStore.dispatch(
+      bozzaAggiornata({ tacitusId: legacyId, bozza: 'non deve partire' }),
+    );
+    bobRestoredStore.dispatch(invioMessaggioRichiesto(legacyId));
+
+    // Then
+    expect(bobRestoredStore.getState().sessioniSicure[legacyId]).toBe(
+      'assente',
+    );
+    expect(bobRestoredStore.getState().feedback.errore).toBeDefined();
+
+    // When: disconnessione del relay -> preserva la sessione offlineCapable pronta e azzera la 1.4.0 pronta
+    const legacyOnlineId = parseTacitusId('4G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    bobRestoredStore.dispatch(
+      contattoAssociato({
+        tacitusId: legacyOnlineId,
+        nickname: 'legacy-online',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+    bobRestoredStore.dispatch(sessioneSicuraStabilita(legacyOnlineId));
+    bobRestoredStore.dispatch(relayDisconnesso());
+
+    // Then
+    expect(bobRestoredStore.getState().sessioniSicure[alice.tacitusId]).toBe(
+      'pronta',
+    );
+    expect(bobRestored.pronta(alice.tacitusId)).toBe(true);
+    expect(bobRestoredStore.getState().sessioniSicure[legacyOnlineId]).toBe(
+      'assente',
+    );
+
+    aliceRestored.eliminaTutte();
+    bobRestored.eliminaTutte();
+  });
+
+  it('rimanda l’offer sostitutiva dopo queue.drained, supporta il recupero asimmetrico e annulla il messaggio su offline_queue_full', async () => {
+    // Given: Bob ha una sessione ripristinata con Alice ma Alice ha perso i dati locali (nessuna sessione)
+    const aliceRelay = createMockRelay();
+    const bobRelay = createMockRelay();
+    const { store: bobInitStore, sessioni: bobInit } = setupFullStore(
+      bob,
+      bobRelay,
+    );
+    const { store: aliceInitStore, sessioni: aliceInit } = setupFullStore(
+      alice,
+      aliceRelay,
+    );
+
+    const hq: Array<{ to: LocalIdentity; fromId: string; body: string }> = [];
+    vi.mocked(aliceRelay.inviaHandshake).mockImplementation((_to, body) =>
+      hq.push({ to: bob, fromId: alice.tacitusId, body }),
+    );
+    vi.mocked(bobRelay.inviaHandshake).mockImplementation((_to, body) =>
+      hq.push({ to: alice, fromId: bob.tacitusId, body }),
+    );
+    aliceInitStore.dispatch(relayConnesso());
+    bobInitStore.dispatch(relayConnesso());
+    aliceInitStore.dispatch(codaDrenata());
+    bobInitStore.dispatch(codaDrenata());
+    memorizzaIdentitaLocale(alice);
+    aliceInitStore.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+    memorizzaIdentitaLocale(bob);
+    bobInitStore.dispatch(
+      contattoAssociato({
+        tacitusId: alice.tacitusId,
+        nickname: alice.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+    await vi.waitFor(async () => {
+      await drainHandshakes(hq, aliceInitStore, bobInitStore);
+      expect(bobInitStore.getState().sessioniSicure[alice.tacitusId]).toBe(
+        'pronta',
+      );
+      expect(aliceInitStore.getState().sessioniSicure[bob.tacitusId]).toBe(
+        'pronta',
+      );
+    });
+
+    // Alice cifra un messaggio prima di perdere i dati, poi Bob riparte con sessione ripristinata
+    memorizzaIdentitaLocale(alice);
+    const queuedCipher = aliceInit.cifra(bob.tacitusId, 'in coda', 1_000);
+    const bobExport = bobInit.esportaStati();
+    aliceInit.eliminaTutte();
+    bobInit.eliminaTutte();
+
+    // Fresh Alice (senza sessione ripristinata) avvia offer verso Bob prima che Bob riceva queue.drained
+    const bobRelay2 = createMockRelay();
+    const aliceRelay2 = createMockRelay();
+    const { store: bobRestoredStore, sessioni: bobRestored } = setupFullStore(
+      bob,
+      bobRelay2,
+    );
+    const { store: aliceFreshStore, sessioni: aliceFresh } = setupFullStore(
+      alice,
+      aliceRelay2,
+    );
+    const hq2: Array<{ to: LocalIdentity; fromId: string; body: string }> = [];
+    vi.mocked(aliceRelay2.inviaHandshake).mockImplementation((_to, body) =>
+      hq2.push({ to: bob, fromId: alice.tacitusId, body }),
+    );
+    vi.mocked(bobRelay2.inviaHandshake).mockImplementation((_to, body) =>
+      hq2.push({ to: alice, fromId: bob.tacitusId, body }),
+    );
+
+    bobRestored.ripristinaStati(bob, bobExport);
+    bobRestoredStore.dispatch(sessioniSicureRipristinate([alice.tacitusId]));
+    bobRestoredStore.dispatch(relayConnesso());
+    bobRestoredStore.dispatch(
+      contattoAssociato({
+        tacitusId: alice.tacitusId,
+        nickname: alice.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+
+    // Alice crea la sua offer e arriva a Bob PRIMA di queue.drained
+    memorizzaIdentitaLocale(alice);
+    aliceFreshStore.dispatch(relayConnesso());
+    aliceFreshStore.dispatch(codaDrenata());
+    aliceFreshStore.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+    expect(hq2).toHaveLength(1);
+    const offerFromAlice = hq2.shift()!;
+    memorizzaIdentitaLocale(bob);
+    bobRestoredStore.dispatch(
+      handshakeRicevuto({
+        tacitusId: alice.tacitusId,
+        body: offerFromAlice.body,
+      }),
+    );
+
+    // Offer differita -> nessuna risposta inviata prima di queue.drained, il messaggio in coda decifra ancora!
+    expect(bobRelay2.inviaHandshake).not.toHaveBeenCalled();
+    bobRestoredStore.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: alice.tacitusId,
+        body: queuedCipher,
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(
+        bobRestoredStore.getState().conversazioni.perContatto[alice.tacitusId]
+          .messaggi,
+      ).toHaveLength(1);
+    });
+
+    // When: arriva queue.drained su Bob -> l'offer differita viene elaborata e completa la nuova sessione
+    bobRestoredStore.dispatch(codaDrenata());
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await vi.waitFor(async () => {
+      await drainHandshakes(hq2, aliceFreshStore, bobRestoredStore);
+      expect(bobRestoredStore.getState().sessioniSicure[alice.tacitusId]).toBe(
+        'pronta',
+      );
+      expect(aliceFreshStore.getState().sessioniSicure[bob.tacitusId]).toBe(
+        'pronta',
+      );
+    });
+
+    // When: Alice invia con offline_queue_full correlato per request_id
+    vi.mocked(aliceRelay2.inviaMessaggio).mockReturnValue('req-full-1');
+    memorizzaIdentitaLocale(alice);
+    aliceFreshStore.dispatch(
+      presenzaContattoCambiata({
+        tacitusId: bob.tacitusId,
+        online: false,
+        offlineCapable: true,
+      }),
+    );
+    aliceFreshStore.dispatch(
+      bozzaAggiornata({ tacitusId: bob.tacitusId, bozza: 'non consegnato' }),
+    );
+    aliceFreshStore.dispatch(invioMessaggioRichiesto(bob.tacitusId));
+    expect(
+      aliceFreshStore.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi,
+    ).toHaveLength(1);
+    aliceFreshStore.dispatch(
+      erroreMessaggioRelayRicevuto({
+        richiesta: 'req-full-1',
+        codice: 'offline_queue_full',
+      }),
+    );
+
+    // Then: il messaggio ottimistico rifiutato viene rimosso e la bozza ripristinata
+    expect(
+      aliceFreshStore.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi,
+    ).toHaveLength(0);
+    expect(
+      aliceFreshStore.getState().conversazioni.perContatto[bob.tacitusId].bozza,
+    ).toBe('non consegnato');
+
+    bobRestored.eliminaTutte();
+    aliceFresh.eliminaTutte();
   });
 });

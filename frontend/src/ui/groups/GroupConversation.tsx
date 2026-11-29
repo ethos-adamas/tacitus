@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Ellipsis, Users } from 'lucide-react';
 import { useGruppi } from '../../application/hooks/useGruppi';
 import { useSelector } from '../../application/store/hooks';
+import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
 import type { Gruppo, MessaggioGruppo } from '../../domain/gruppi';
 import { MAX_MESSAGE_LENGTH } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -72,9 +73,11 @@ const GroupMessageHistory = memo(({ messages }: GroupMessageHistoryProps) =>
 const groupStatusSubtitle = (
   stato: Gruppo['stato'],
   onlineCount: number,
+  connection: ConnessioneRelay,
 ): string => {
   if (stato === 'rimosso') return 'Sei stato rimosso dal Gruppo';
   if (stato === 'eliminato') return 'Il Gruppo è stato eliminato dal Creatore';
+  if (onlineCount === 0 && connection === 'offline') return 'Offline';
   if (onlineCount === 0) return 'Connessione sicura…';
   if (onlineCount === 1) return 'Solo tu online';
   return `${onlineCount} online`;
@@ -83,8 +86,10 @@ const groupStatusSubtitle = (
 const groupStateClass = (
   stato: Gruppo['stato'],
   onlineCount: number,
+  connection: ConnessioneRelay,
 ): string => {
   if (stato !== 'attivo') return 'offline';
+  if (onlineCount === 0 && connection === 'offline') return 'offline';
   if (onlineCount === 0) return 'negoziazione';
   if (onlineCount === 1) return 'solo';
   return 'sessione-sicura';
@@ -111,6 +116,7 @@ const GroupConversationContent = ({
   presences,
   ready,
 }: GroupConversationContentProps) => {
+  const connection = useSelector(state => state.connessioneRelay);
   const theme = useSelector(state => state.tema.effettivo);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const messagesEnd = useRef<HTMLDivElement>(null);
@@ -122,15 +128,20 @@ const GroupConversationContent = ({
     if (history) history.scrollTop = history.scrollHeight;
   }, [group.messaggi]);
 
-  const subtitle = groupStatusSubtitle(group.stato, onlineCount);
-  const stateClass = groupStateClass(group.stato, onlineCount);
-  const composerDisabled = group.stato !== 'attivo' || !ready;
+  const subtitle = groupStatusSubtitle(group.stato, onlineCount, connection);
+  const stateClass = groupStateClass(group.stato, onlineCount, connection);
+  const composerDisabled =
+    group.stato !== 'attivo' || !ready || connection !== 'online';
   const composerPlaceholder =
-    group.stato === 'attivo'
-      ? ready
-        ? 'Scrivi un messaggio'
-        : 'In attesa di altri membri online'
-      : 'Cronologia in sola lettura';
+    group.stato !== 'attivo'
+      ? 'Cronologia in sola lettura'
+      : !ready
+        ? 'In attesa di altri membri online'
+        : connection !== 'online'
+          ? 'In attesa della connessione…'
+          : onlineCount <= 1
+            ? 'Scrivi un messaggio (consegna al rientro dei membri)'
+            : 'Scrivi un messaggio';
 
   return (
     <>

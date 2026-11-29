@@ -24,9 +24,11 @@ import {
   membroGruppoRimosso,
   membroGruppoUscitoRicevuto,
   messaggioGruppoInviato,
+  messaggioGruppoNonInviato,
   messaggioGruppoRicevuto,
   relayConnesso,
   relayDisconnesso,
+  sessioniGruppoRipristinate,
   statoGruppoApplicato,
 } from './eventi';
 
@@ -49,7 +51,6 @@ const initialState: GruppiState = {
 
 const resetVolatileState = (state: GruppiState) => {
   state.presenzePerGruppo = {};
-  state.prontiPerGruppo = {};
   state.invitiRicevuti = {};
   state.invitiInAccettazione = {};
 };
@@ -308,7 +309,7 @@ const gruppiSlice = createSlice({
         }
 
         const nextMembri: Record<TacitusId, MembroGruppo> = {};
-        if (existing) {
+        if (!payload.membriAutoritativi && existing) {
           Object.values(existing.membri).forEach(membro => {
             if (
               !isRevokedMember(mergedRevoche, membro.tacitusId, membro.epoca)
@@ -330,7 +331,7 @@ const gruppiSlice = createSlice({
               membro.epoca,
             ),
           };
-          presenze[membro.tacitusId] = true;
+          presenze[membro.tacitusId] = membro.online ?? true;
         }
 
         const nextInvitati: Record<TacitusId, InvitoGruppoInviato> = {};
@@ -472,6 +473,24 @@ const gruppiSlice = createSlice({
           gruppo.messaggi.push(payload.messaggio);
         }
         gruppo.bozza = '';
+      })
+      .addCase(messaggioGruppoNonInviato, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo || gruppo.stato !== 'attivo') return;
+        gruppo.messaggi = gruppo.messaggi.filter(
+          messaggio => messaggio.id !== payload.messageId,
+        );
+        if (gruppo.bozza === '') {
+          gruppo.bozza = payload.testo;
+        }
+      })
+      .addCase(sessioniGruppoRipristinate, (state, { payload }) => {
+        payload.forEach(groupId => {
+          const gruppo = state.perGruppo[groupId];
+          if (gruppo && gruppo.stato === 'attivo') {
+            state.prontiPerGruppo[groupId] = true;
+          }
+        });
       })
       .addCase(erroreGruppoRelayRicevuto, (state, { payload }) => {
         const gruppo = state.perGruppo[payload.groupId];

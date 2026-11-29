@@ -1,5 +1,8 @@
 import { createSlice } from '@reduxjs/toolkit';
-import type { StatoSessioneSicura } from '../../domain/relazioni';
+import {
+  OFFLINE_DELIVERY_FEATURE,
+  type StatoSessioneSicura,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   contattoAssociato,
@@ -8,8 +11,10 @@ import {
   presenzaContattoCambiata,
   relazioneDisattivata,
   relayDisconnesso,
+  sessioneSicuraAzzerata,
   sessioneSicuraInNegoziazione,
   sessioneSicuraStabilita,
+  sessioniSicureRipristinate,
 } from './eventi';
 import { relazioniCaricate } from './relazioniSlice';
 
@@ -22,9 +27,15 @@ const sessioniSicureSlice = createSlice({
   extraReducers: builder => {
     builder
       .addCase(contattoAssociato, (state, { payload }) => {
-        if (!payload.online) state[payload.tacitusId] = 'assente';
-        else if (state[payload.tacitusId] !== 'pronta')
+        const offlineCapable =
+          payload.peerFeatures?.includes(OFFLINE_DELIVERY_FEATURE) === true;
+        if (!payload.online) {
+          if (!(offlineCapable && state[payload.tacitusId] === 'pronta')) {
+            state[payload.tacitusId] = 'assente';
+          }
+        } else if (state[payload.tacitusId] !== 'pronta') {
           state[payload.tacitusId] = 'negoziazione';
+        }
       })
       .addCase(sessioneSicuraInNegoziazione, (state, { payload }) => {
         state[payload] = 'negoziazione';
@@ -32,10 +43,25 @@ const sessioniSicureSlice = createSlice({
       .addCase(sessioneSicuraStabilita, (state, { payload }) => {
         state[payload] = 'pronta';
       })
+      .addCase(sessioneSicuraAzzerata, (state, { payload }) => {
+        state[payload] = 'assente';
+      })
+      .addCase(sessioniSicureRipristinate, (state, { payload }) => {
+        payload.forEach(tacitusId => {
+          state[tacitusId] = 'pronta';
+        });
+      })
       .addCase(presenzaContattoCambiata, (state, { payload }) => {
-        if (!payload.online) state[payload.tacitusId] = 'assente';
-        else if (state[payload.tacitusId] !== 'pronta')
+        if (!payload.online) {
+          if (
+            payload.offlineCapable === false ||
+            state[payload.tacitusId] !== 'pronta'
+          ) {
+            state[payload.tacitusId] = 'assente';
+          }
+        } else if (state[payload.tacitusId] !== 'pronta') {
           state[payload.tacitusId] = 'negoziazione';
+        }
       })
       .addCase(relazioneDisattivata, (state, { payload }) => {
         state[payload] = 'assente';
@@ -56,7 +82,9 @@ const sessioniSicureSlice = createSlice({
       )
       .addCase(relayDisconnesso, state => {
         Object.keys(state).forEach(tacitusId => {
-          state[tacitusId as TacitusId] = 'assente';
+          if (state[tacitusId as TacitusId] !== 'pronta') {
+            state[tacitusId as TacitusId] = 'assente';
+          }
         });
       });
   },

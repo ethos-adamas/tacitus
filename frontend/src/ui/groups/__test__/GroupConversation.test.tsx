@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
+import {
+  relayConnesso,
+  relayDisconnesso,
+} from '../../../application/store/eventi';
 import { createTestStore } from '../../../application/store/store';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
@@ -64,9 +68,15 @@ const makeGroup = (overrides?: Partial<Gruppo>): Gruppo => ({
 
 const renderGroupConversation = (
   active: NonNullable<typeof mockUseGruppi.gruppoAttivo>,
+  relayOnline = false,
 ) => {
   mockUseGruppi.gruppoAttivo = active;
   const store = createTestStore();
+  if (relayOnline) {
+    store.dispatch(relayConnesso());
+  } else {
+    store.dispatch(relayDisconnesso());
+  }
   return render(
     <Provider store={store}>
       <GroupConversation />
@@ -259,5 +269,46 @@ describe('GroupConversation', () => {
     expect(
       (screen.getByLabelText('Messaggio') as HTMLTextAreaElement).disabled,
     ).toBe(true);
+  });
+
+  it('abilita il compositore del Gruppo quando il relay è online e SenderKey è distribuita anche se gli altri membri sono offline', () => {
+    // Given / When: solo noi online ma SenderKey già distribuita e relay online
+    renderGroupConversation(
+      {
+        gruppo: makeGroup(),
+        presenze: { [aliceId]: true, [bobId]: false, [carolId]: false },
+        onlineCount: 1,
+        pronto: true,
+        sonoCreatore: true,
+      },
+      true,
+    );
+
+    // Then
+    const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+    expect(textarea.disabled).toBe(false);
+    expect(textarea.placeholder).toBe(
+      'Scrivi un messaggio (consegna al rientro dei membri)',
+    );
+
+    cleanup();
+
+    // When: relay non connesso -> compositore disabilitato anche se pronto è true
+    renderGroupConversation(
+      {
+        gruppo: makeGroup(),
+        presenze: { [aliceId]: true, [bobId]: false },
+        onlineCount: 1,
+        pronto: true,
+        sonoCreatore: true,
+      },
+      false,
+    );
+
+    // Then
+    const offlineTextarea = screen.getByLabelText(
+      'Messaggio',
+    ) as HTMLTextAreaElement;
+    expect(offlineTextarea.disabled).toBe(true);
   });
 });

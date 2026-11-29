@@ -108,10 +108,11 @@ export const AlbumConsent = ({ tacitusId }: { tacitusId: TacitusId }) => {
 
 type PhotoPickerProps = {
   disabled: boolean;
+  title?: string;
   onFiles: (files: File[]) => void;
 };
 
-export const PhotoPicker = ({ disabled, onFiles }: PhotoPickerProps) => {
+export const PhotoPicker = ({ disabled, onFiles, title }: PhotoPickerProps) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const openPicker = () => inputRef.current?.click();
   const chooseFiles = (event: ChangeEvent<HTMLInputElement>) => {
@@ -128,7 +129,7 @@ export const PhotoPicker = ({ disabled, onFiles }: PhotoPickerProps) => {
         disabled={disabled}
         onClick={openPicker}
         aria-label="Aggiungi foto"
-        title="Aggiungi foto">
+        title={title ?? 'Aggiungi foto'}>
         <ImagePlus size={22} aria-hidden="true" />
       </Button>
       <input
