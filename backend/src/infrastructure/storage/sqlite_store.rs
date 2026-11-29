@@ -269,6 +269,7 @@ impl SqliteStore {
                 conn.execute_batch(
                     "PRAGMA journal_mode = WAL;
                      PRAGMA synchronous = NORMAL;
+                     PRAGMA temp_store = MEMORY;
                      PRAGMA busy_timeout = 5000;
                      PRAGMA foreign_keys = ON;",
                 )?;
@@ -277,7 +278,8 @@ impl SqliteStore {
             None => {
                 let conn = Connection::open_in_memory()?;
                 conn.execute_batch(
-                    "PRAGMA busy_timeout = 5000;
+                    "PRAGMA temp_store = MEMORY;
+                     PRAGMA busy_timeout = 5000;
                      PRAGMA foreign_keys = ON;",
                 )?;
                 conn

@@ -183,6 +183,7 @@ pub fn valida_endpoint_push(endpoint: &str) -> Result<Url, ErroreValidazionePush
         Some(Host::Domain(domain)) => {
             let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
             if normalized.is_empty()
+                || !normalized.contains('.')
                 || normalized == "localhost"
                 || normalized == "localdomain"
                 || FORBIDDEN_HOST_SUFFIXES
@@ -436,16 +437,16 @@ pub fn avvia_web_push_worker_con_opzioni(
                         continue;
                     }
 
-                    if cooldowns.len() >= COOLDOWN_PRUNE_THRESHOLD {
-                        cooldowns.retain(|_, until| *until > now);
-                    }
-                    cooldowns.insert(recipient, now + coalesce_window);
-
                     let Ok(batch_permit) = spawn_budget.clone().try_acquire_owned() else {
                         tracing::warn!(evento = "web_push_coda_lavoro_piena");
                         metriche.registra_web_push(EsitoWebPush::Failed);
                         continue;
                     };
+
+                    if cooldowns.len() >= COOLDOWN_PRUNE_THRESHOLD {
+                        cooldowns.retain(|_, until| *until > now);
+                    }
+                    cooldowns.insert(recipient, now + coalesce_window);
 
                     let store_task = store.clone();
                     let metriche_task = metriche.clone();

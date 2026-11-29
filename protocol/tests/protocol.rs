@@ -799,6 +799,38 @@ fn peer_session_exports_and_imports_ready_state_and_rejects_identity_mismatch() 
         .is_err()
     );
 
+    let mut zero_ratchet_skipped: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
+    zero_ratchet_skipped["skipped_keys"] = serde_json::json!([{
+        "ratchet_key": URL_SAFE_NO_PAD.encode([0_u8; 32]),
+        "message_number": 0,
+        "message_key": URL_SAFE_NO_PAD.encode([8_u8; 32]),
+    }]);
+    assert!(
+        PeerSession::import_state_json(
+            bob_doc.clone(),
+            alice_doc.id(),
+            &zero_ratchet_skipped.to_string()
+        )
+        .is_err()
+    );
+
+    let mut future_ratchet_skipped: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
+    let bob_received = future_ratchet_skipped["received"].as_u64().unwrap();
+    let bob_peer_public = future_ratchet_skipped["peer_public"].clone();
+    future_ratchet_skipped["skipped_keys"] = serde_json::json!([{
+        "ratchet_key": bob_peer_public,
+        "message_number": bob_received,
+        "message_key": URL_SAFE_NO_PAD.encode([8_u8; 32]),
+    }]);
+    assert!(
+        PeerSession::import_state_json(
+            bob_doc.clone(),
+            alice_doc.id(),
+            &future_ratchet_skipped.to_string()
+        )
+        .is_err()
+    );
+
     // Valid import restores ready state, skipped keys, and bidirectional ratcheting.
     let mut alice_restored =
         PeerSession::import_state_json(alice_doc.clone(), bob_doc.id(), &alice_json).unwrap();

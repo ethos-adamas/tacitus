@@ -1,7 +1,7 @@
 {
   "name": "Tacitus",
   "short_name": "Tacitus",
-  "description": "Messaggistica testuale end-to-end, senza account e senza database.",
+  "description": "Messaggistica cifrata end-to-end senza account, con chat singole, gruppi, album foto e consegna offline.",
   "lang": "it",
   "start_url": "/",
   "scope": "/",

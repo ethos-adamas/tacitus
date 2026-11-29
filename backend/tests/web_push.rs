@@ -483,6 +483,8 @@ fn anti_ssrf_valida_endpoint_chiavi_ip_dns_e_limite_5_sottoscrizioni() {
         "http://fcm.googleapis.com/fcm/send/abc",
         "https://localhost/push",
         "https://localhost./push",
+        "https://tacitus-backend/push",
+        "https://tacitus-backend./push",
         "https://sub.localhost/push",
         "https://printer.local/push",
         "https://metadata.google.internal/computeMetadata/v1/",

@@ -833,6 +833,7 @@ impl PeerSession {
                 decrypt_ratchet_payload(&message_key, &nonce, &associated_data, &ciphertext);
             message_key.zeroize();
             let message = decrypted?;
+            ratchet.skipped_keys[pos].message_key.zeroize();
             ratchet.skipped_keys.remove(pos);
             return Ok(message);
         }
@@ -975,6 +976,11 @@ impl PeerSession {
             decode_secret_fixed::<32>(&snapshot.receiving_chain, "invalid chain key")?;
         for entry in &snapshot.skipped_keys {
             let ratchet_key = decode_fixed::<32>(&entry.ratchet_key, "invalid ratchet key")?;
+            if ratchet_key == [0; 32]
+                || (ratchet_key == ratchet.peer_public && entry.message_number >= ratchet.received)
+            {
+                return Err(error("invalid skipped key in session state"));
+            }
             if ratchet.skipped_keys.iter().any(|existing| {
                 existing.ratchet_key == ratchet_key
                     && existing.message_number == entry.message_number
@@ -1040,6 +1046,7 @@ impl Ratchet {
             message_key,
         });
         while self.skipped_keys.len() > MAX_SKIP {
+            self.skipped_keys[0].message_key.zeroize();
             self.skipped_keys.remove(0);
         }
     }

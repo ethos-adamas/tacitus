@@ -10,6 +10,7 @@ type Persona = {
   context: BrowserContext;
   nickname: string;
   page: Page;
+  receivedFrames: Array<{ type?: string; queued?: boolean }>;
   tacitusId: string;
 };
 
@@ -34,6 +35,19 @@ const createPersonaInContext = async (
   nickname: string,
 ): Promise<Persona> => {
   const page = await context.newPage();
+  const receivedFrames: Array<{ type?: string; queued?: boolean }> = [];
+  page.on('websocket', ws => {
+    ws.on('framereceived', event => {
+      if (typeof event.payload !== 'string') return;
+      try {
+        receivedFrames.push(
+          JSON.parse(event.payload) as { type?: string; queued?: boolean },
+        );
+      } catch {
+        // Ignore non-JSON frames.
+      }
+    });
+  });
   await page.goto('/');
   await page.getByLabel('Nickname immutabile').fill(nickname);
   await page.getByRole('button', { name: 'Crea Identità' }).click();
@@ -41,7 +55,7 @@ const createPersonaInContext = async (
     timeout: 15_000,
   });
   const tacitusId = await readTacitusId(page);
-  return { context, nickname, page, tacitusId };
+  return { context, nickname, page, receivedFrames, tacitusId };
 };
 
 const createPersona = async (
@@ -957,6 +971,7 @@ test.describe('Tacitus 2.0.0', () => {
     );
 
     // When: Alice sends a text message while Bob is completely offline, then Bob opens a new page
+    const frameIndexBeforeSend = alice.receivedFrames.length;
     await aliceComposer.fill('messaggio 1a1 mentre bob offline');
     await alice.page
       .getByRole('button', { name: 'Invia', exact: true })
@@ -964,7 +979,15 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(
       alice.page.getByText('messaggio 1a1 mentre bob offline', { exact: true }),
     ).toBeVisible();
-    await alice.page.waitForTimeout(200);
+    await expect
+      .poll(() =>
+        alice.receivedFrames
+          .slice(frameIndexBeforeSend)
+          .some(
+            frame => frame.type === 'message.sent' && frame.queued === true,
+          ),
+      )
+      .toBe(true);
 
     bob.page = await bob.context.newPage();
     await bob.page.goto('/');

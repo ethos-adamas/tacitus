@@ -467,13 +467,18 @@ impl Relay {
         };
 
         let persisti_invito = self.puo_accodare_invito_offline(&mittente, &destinatario);
+        let invito_stessa_epoca_gia_presente = self
+            .gruppi
+            .get(&group_id)
+            .and_then(|stanza| stanza.inviti_pendenti.get(&destinatario))
+            .is_some_and(|inv| inv.epoca == epoca);
         let mut eventi_consegna = Vec::new();
         if let Ok(sessione_target) = self.sessione_attiva(&destinatario) {
             eventi_consegna.push(EventoRelay::Consegna {
                 sessione: sessione_target.clone(),
                 evento: evento_invito,
             });
-        } else if persisti_invito {
+        } else if persisti_invito && !invito_stessa_epoca_gia_presente {
             self.accoda_evento_offline(
                 &destinatario,
                 &evento_invito,

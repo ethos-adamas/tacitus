@@ -54,11 +54,13 @@ import {
   bozzaGruppoAggiornata,
   gruppiReducer,
   gruppoCreato,
+  gruppoEliminatoLocalmente,
   gruppoStatoCambiato,
   invitoGruppoAccettazioneInviata,
   prontezzaGruppoCambiata,
 } from '../../store/gruppiSlice';
 import {
+  identitaLocaleAssente,
   identitaLocaleDisponibile,
   identitaLocaleReducer,
 } from '../../store/identitaLocaleSlice';
@@ -1529,5 +1531,431 @@ describe('Listener dei Gruppi', () => {
 
     aliceSessioni.eliminaTutti();
     bobSessioni.eliminaTutti();
+  });
+
+  it('bufferizza pairwiseGruppoRicevuto e messaggioGruppoCifratoRicevuto durante pendingReconnectSync per nuovo membro C < B senza deadlock né toast', async () => {
+    // Given: alice (creatore A), mallory (membro esistente B) e bob (nuovo membro C con C.tacitusId < B.tacitusId)
+    expect(bob.tacitusId < mallory.tacitusId).toBe(true);
+    const groupId = parseGroupId(generateGroupId());
+    const aliceRelay = createMockRelay();
+    const bRelay = createMockRelay();
+    const cRelay = createMockRelay();
+    const { store: aliceStore, sessioniGruppo: aliceSessioni } = setupStore(
+      alice,
+      aliceRelay,
+    );
+    const { store: bStore, sessioniGruppo: bSessioni } = setupStore(
+      mallory,
+      bRelay,
+    );
+    const { store: cStore, sessioniGruppo: cSessioni } = setupStore(
+      bob,
+      cRelay,
+    );
+
+    const resolveMember = (id: string) => {
+      if (id === alice.tacitusId) return { id: alice, store: aliceStore };
+      if (id === mallory.tacitusId) return { id: mallory, store: bStore };
+      return { id: bob, store: cStore };
+    };
+
+    const pairwiseQueue: Array<{
+      to: LocalIdentity;
+      from: LocalIdentity;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    const registerRelayQueue = (from: LocalIdentity, relay: RelayCommands) => {
+      vi.mocked(relay.inviaPairwiseGruppo).mockImplementation(
+        (_gid, toId, kind, body) => {
+          pairwiseQueue.push({
+            to: resolveMember(toId).id,
+            from,
+            kind,
+            body,
+          });
+        },
+      );
+    };
+    registerRelayQueue(alice, aliceRelay);
+    registerRelayQueue(mallory, bRelay);
+    registerRelayQueue(bob, cRelay);
+
+    const signCert = async (target: LocalIdentity) =>
+      toBase64Url(
+        await sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            target.tacitusId,
+            1n,
+            'OfflineRace',
+          ),
+        ),
+      );
+    const [aliceCert, bCert, cCert] = await Promise.all([
+      signCert(alice),
+      signCert(mallory),
+      signCert(bob),
+    ]);
+    const makeGroup = (certSig: string, own: LocalIdentity): Gruppo => ({
+      groupId,
+      nome: 'OfflineRace',
+      creatoreId: alice.tacitusId,
+      stato: 'attivo',
+      epocaCorrente: 1,
+      certificatoMembro: {
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: toBase64Url(alice.publicKey),
+        epoca: 1,
+        firma: certSig,
+      },
+      membri: {
+        [own.tacitusId]: {
+          tacitusId: own.tacitusId,
+          nickname: own.nickname,
+          epoca: 1,
+        },
+      },
+      invitatiInAttesa: {},
+      revoche: {},
+      messaggi: [],
+      bozza: '',
+      nonLetti: 0,
+    });
+
+    aliceStore.dispatch(gruppoCreato(makeGroup(aliceCert, alice)));
+    bStore.dispatch(gruppoCreato(makeGroup(bCert, mallory)));
+
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'OfflineRace',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    memorizzaIdentitaLocale(mallory);
+    bStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'OfflineRace',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+
+    const drainQueue = async (skipRecipient?: LocalIdentity) => {
+      for (let step = 0; step < 30; step += 1) {
+        const index = pairwiseQueue.findIndex(
+          item => item.to !== skipRecipient,
+        );
+        if (index === -1) break;
+        const next = pairwiseQueue.splice(index, 1)[0];
+        memorizzaIdentitaLocale(next.to);
+        resolveMember(next.to.tacitusId).store.dispatch(
+          pairwiseGruppoRicevuto({
+            groupId,
+            fromId: next.from.tacitusId,
+            kind: next.kind,
+            body: next.body,
+          }),
+        );
+        await flushAsync();
+      }
+    };
+
+    await vi.waitFor(async () => {
+      await drainQueue();
+      expect(aliceStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      expect(bStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      expect(pairwiseQueue).toHaveLength(0);
+    });
+
+    // Given: B (mallory) va offline mentre C (bob, C < B) entra nel Gruppo e invia offer pairwise + messaggio accodati per B
+    memorizzaIdentitaLocale(mallory);
+    bStore.dispatch(relayDisconnesso());
+    cStore.dispatch(gruppoCreato(makeGroup(cCert, bob)));
+
+    memorizzaIdentitaLocale(alice);
+    aliceStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'OfflineRace',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: false,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    memorizzaIdentitaLocale(bob);
+    cStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'OfflineRace',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: false,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+
+    await vi.waitFor(async () => {
+      await drainQueue(mallory);
+      expect(cStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+    });
+
+    const queuedToB = pairwiseQueue.filter(
+      item => item.to === mallory && item.from === bob,
+    );
+    expect(queuedToB).toHaveLength(1);
+    const offerBody = JSON.parse(queuedToB[0].body) as { type?: string };
+    expect(offerBody.type).toBe('offer');
+
+    // C invia anche un messaggio di gruppo mentre B è ancora offline (che arriverà in coda prima che B abbia SenderKey di C)
+    memorizzaIdentitaLocale(bob);
+    cStore.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'ciao da C offline' }),
+    );
+    cStore.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    expect(cRelay.inviaMessaggioGruppo).toHaveBeenCalledTimes(1);
+    const [, queuedGroupMsgBody] = vi.mocked(cRelay.inviaMessaggioGruppo).mock
+      .calls[0];
+
+    // When: B si riconnette (relayConnesso -> pendingReconnectSync), riceve l'offer e il messaggio di C PRIMA di group.state
+    vi.mocked(bRelay.inviaPairwiseGruppo).mockClear();
+    memorizzaIdentitaLocale(mallory);
+    bStore.dispatch(relayConnesso());
+    expect(bRelay.uniscitiAlGruppo).toHaveBeenCalledTimes(1);
+
+    const queuedOffer = pairwiseQueue.splice(
+      pairwiseQueue.findIndex(item => item.to === mallory && item.from === bob),
+      1,
+    )[0];
+    bStore.dispatch(
+      pairwiseGruppoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        kind: queuedOffer.kind,
+        body: queuedOffer.body,
+      }),
+    );
+    bStore.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: queuedGroupMsgBody,
+      }),
+    );
+    await flushAsync();
+
+    // B non deve ancora inviare nulla né generare errori mentre attende group.state
+    expect(bRelay.inviaPairwiseGruppo).not.toHaveBeenCalled();
+    expect(bStore.getState().feedback.errore).toBeUndefined();
+
+    // When: arriva group.state per B (con C online) -> B drena il buffer PRIMA di riparaPairwise
+    bStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'OfflineRace',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+
+    // Attende che B elabori l'offer di C e invii l'answer (NON un offer in collisione!)
+    await vi.waitFor(() => {
+      const bToC = vi
+        .mocked(bRelay.inviaPairwiseGruppo)
+        .mock.calls.filter(
+          ([, toId, kind]) => toId === bob.tacitusId && kind === 'handshake',
+        );
+      expect(bToC).toHaveLength(1);
+      const replyFrame = JSON.parse(bToC[0][3]) as { type?: string };
+      expect(replyFrame.type).toBe('response');
+    });
+
+    // Then: completa handshake pairwise + scambio SenderKey bidirezionale senza deadlock né toast di errore
+    await vi.waitFor(async () => {
+      await drainQueue();
+      expect(bSessioni.prontaPairwise(groupId, bob.tacitusId)).toBe(true);
+      expect(cSessioni.prontaPairwise(groupId, mallory.tacitusId)).toBe(true);
+      expect(bStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      expect(cStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      expect(pairwiseQueue).toHaveLength(0);
+    });
+    expect(bStore.getState().feedback.errore).toBeUndefined();
+    expect(cStore.getState().feedback.errore).toBeUndefined();
+
+    // And: C invia un nuovo messaggio che B decifra correttamente con la SenderKey appena ricevuta
+    memorizzaIdentitaLocale(bob);
+    cStore.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'messaggio dopo sync' }),
+    );
+    cStore.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    const [, afterSyncCipher] = vi.mocked(cRelay.inviaMessaggioGruppo).mock
+      .calls[1];
+    memorizzaIdentitaLocale(mallory);
+    bStore.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: afterSyncCipher,
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(
+        bStore.getState().gruppi.perGruppo[groupId].messaggi.map(m => m.testo),
+      ).toContain('messaggio dopo sync');
+    });
+    expect(bStore.getState().feedback.errore).toBeUndefined();
+
+    // And: relayDisconnesso, cancellazione e uscita puliscono i frame bufferizzati pendenti senza farli rieseguire
+    memorizzaIdentitaLocale(mallory);
+    bStore.dispatch(relayConnesso());
+    bStore.dispatch(
+      pairwiseGruppoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        kind: 'handshake',
+        body: '{invalid',
+      }),
+    );
+    bStore.dispatch(relayDisconnesso());
+    bStore.dispatch(relayConnesso());
+    bStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'OfflineRace',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    await flushAsync();
+    expect(bStore.getState().feedback.errore).toBeUndefined();
+
+    bStore.dispatch(relayConnesso());
+    bStore.dispatch(
+      pairwiseGruppoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        kind: 'handshake',
+        body: '{invalid',
+      }),
+    );
+    bStore.dispatch(gruppoEliminatoLocalmente(groupId));
+    bStore.dispatch(identitaLocaleAssente());
+    await flushAsync();
+    expect(bStore.getState().feedback.errore).toBeUndefined();
+
+    aliceSessioni.eliminaTutti();
+    bSessioni.eliminaTutti();
+    cSessioni.eliminaTutti();
   });
 });

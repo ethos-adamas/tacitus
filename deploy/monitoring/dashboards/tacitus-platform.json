@@ -1435,7 +1435,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "victoriametrics" },
           "editorMode": "code",
-          "expr": "sum by (result) (rate(tacitus_offline_queue_total[5m]))",
+          "expr": "sum by (result) (rate(tacitus_offline_queue_total[$__rate_interval]))",
           "legendFormat": "{{result}}",
           "range": true,
           "refId": "A"
@@ -1488,7 +1488,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "victoriametrics" },
           "editorMode": "code",
-          "expr": "sum by (result) (rate(tacitus_web_push_total[5m]))",
+          "expr": "sum by (result) (rate(tacitus_web_push_total[$__rate_interval]))",
           "legendFormat": "{{result}}",
           "range": true,
           "refId": "A"

@@ -3061,3 +3061,119 @@ async fn gruppi_1_4_0_e_stanze_solo_invito_scadute_non_sopravvivono_al_riavvio()
     assert!(hydrated_again.gruppi.is_empty());
     assert_eq!(relay_after.snapshot_stato().active_groups, 0);
 }
+
+#[tokio::test]
+async fn replay_invito_gruppo_stessa_epoca_su_riconnessione_creatore_non_duplica_righe_in_offline_queue()
+ {
+    // Given: Creator (Alice) and offline invitee (Bob) with offline_delivery on a file-backed SQLite store
+    let db = TempDb::new("no_duplicate_group_invite_queue");
+    let mut server1 = TestServer::start(Some(db.path.clone())).await;
+    let features = Some(vec!["reconnect_receipt", "groups", "offline_delivery"]);
+
+    let (mut alice_ws, alice_key, alice_doc, _) =
+        connect_auth_with_features(server1.address, "alice", 121, features.clone(), vec![]).await;
+    let _ = read_until_queue_drained(&mut alice_ws).await;
+    let (mut bob_ws, _, bob_doc, _) =
+        connect_auth_with_features(server1.address, "bob", 122, features.clone(), vec![]).await;
+    bob_ws.close(None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = server1.drain_push_notifications();
+
+    let gid_bytes = [0xF1_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "NoDupInvite";
+    let alice_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, gname);
+    let bob_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 1, gname);
+
+    send_json(
+        &mut alice_ws,
+        group_join_frame("ja", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+
+    // Initial group.invite.send while Bob is offline enqueues exactly 1 row
+    send_json(
+        &mut alice_ws,
+        group_invite_frame("inv-1", &gid, gname, &alice_doc, &bob_doc, 1, &bob_sig),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+    assert_eq!(server1.relay.store().count_offline_queue().unwrap(), 1);
+    assert_eq!(server1.drain_push_notifications().len(), 1);
+
+    // When: Creator disconnects and reconnects repeatedly (including across a backend restart)
+    // and replays group.invite.send with the same epoch=1 for offline Bob
+    let _ = alice_ws.close(None).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let (mut alice_ws2, _, _, _) =
+        connect_auth_with_features(server1.address, "alice", 121, features.clone(), vec![]).await;
+    let _ = read_until_queue_drained(&mut alice_ws2).await;
+    send_json(
+        &mut alice_ws2,
+        group_join_frame("ja2", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws2).await["type"], "group.state");
+    send_json(
+        &mut alice_ws2,
+        group_invite_frame("inv-2", &gid, gname, &alice_doc, &bob_doc, 1, &bob_sig),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut alice_ws2).await["type"],
+        "group.invite.sent"
+    );
+    send_json(
+        &mut alice_ws2,
+        group_invite_frame("inv-3", &gid, gname, &alice_doc, &bob_doc, 1, &bob_sig),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut alice_ws2).await["type"],
+        "group.invite.sent"
+    );
+    assert_eq!(server1.relay.store().count_offline_queue().unwrap(), 1);
+    assert_eq!(server1.drain_push_notifications().len(), 0);
+
+    let _ = alice_ws2.close(None).await;
+    server1.stop().await;
+
+    let mut server2 = TestServer::start(Some(db.path.clone())).await;
+    let (mut alice_ws3, _, _, _) =
+        connect_auth_with_features(server2.address, "alice", 121, features.clone(), vec![]).await;
+    let _ = read_until_queue_drained(&mut alice_ws3).await;
+    send_json(
+        &mut alice_ws3,
+        group_join_frame("ja3", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws3).await["type"], "group.state");
+    send_json(
+        &mut alice_ws3,
+        group_invite_frame("inv-4", &gid, gname, &alice_doc, &bob_doc, 1, &bob_sig),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut alice_ws3).await["type"],
+        "group.invite.sent"
+    );
+
+    // Then: offline_queue depth never grows beyond 1 row, and Bob receives only 1 invite on connect
+    assert_eq!(server2.relay.store().count_offline_queue().unwrap(), 1);
+    assert_eq!(server2.drain_push_notifications().len(), 0);
+
+    let (mut bob_ws2, _, _, _) =
+        connect_auth_with_features(server2.address, "bob", 122, features, vec![]).await;
+    let bob_frames = read_until_queue_drained(&mut bob_ws2).await;
+    assert_eq!(bob_frames.len(), 2);
+    assert_eq!(bob_frames[0]["type"], "group.invite.received");
+    assert_eq!(bob_frames[0]["group_id"], gid);
+    assert_eq!(bob_frames[1]["type"], "queue.drained");
+    assert_eq!(server2.relay.store().count_offline_queue().unwrap(), 0);
+
+    let _ = alice_ws3.close(None).await;
+    let _ = bob_ws2.close(None).await;
+    server2.stop().await;
+}
