@@ -104,21 +104,30 @@ describe('webPush', () => {
     // Given
     setupPushEnvironment();
 
-    // When / Then
-    expect(webPushSupported()).toBe(true);
+    // When
+    const browserSupported = webPushSupported();
+
+    // Then
+    expect(browserSupported).toBe(true);
 
     // Given
     isTauriMock.mockReturnValue(true);
 
-    // When / Then
-    expect(webPushSupported()).toBe(false);
+    // When
+    const tauriSupported = webPushSupported();
+
+    // Then
+    expect(tauriSupported).toBe(false);
 
     // Given
     isTauriMock.mockReturnValue(false);
     vi.stubGlobal('PushManager', undefined);
 
-    // When / Then
-    expect(webPushSupported()).toBe(false);
+    // When
+    const missingPushManagerSupported = webPushSupported();
+
+    // Then
+    expect(missingPushManagerSupported).toBe(false);
   });
 
   it('distingue iOS/iPadOS Safari nel browser rispetto alla PWA standalone e ad altri OS', () => {
@@ -135,12 +144,20 @@ describe('webPush', () => {
       vi.fn(() => ({ matches: false })),
     );
 
-    // When / Then
-    expect(isIosBrowserNotInstalled()).toBe(true);
+    // When
+    const iphoneBrowser = isIosBrowserNotInstalled();
+
+    // Then
+    expect(iphoneBrowser).toBe(true);
 
     // Given: iPhone PWA installata tramite navigator.standalone
     setNavigatorProperty('standalone', true);
-    expect(isIosBrowserNotInstalled()).toBe(false);
+
+    // When
+    const iphoneStandalone = isIosBrowserNotInstalled();
+
+    // Then
+    expect(iphoneStandalone).toBe(false);
 
     // Given: iPadOS Safari in modalità desktop non installata
     setNavigatorProperty(
@@ -150,14 +167,24 @@ describe('webPush', () => {
     setNavigatorProperty('platform', 'MacIntel');
     setNavigatorProperty('maxTouchPoints', 5);
     setNavigatorProperty('standalone', false);
-    expect(isIosBrowserNotInstalled()).toBe(true);
+
+    // When
+    const ipadBrowser = isIosBrowserNotInstalled();
+
+    // Then
+    expect(ipadBrowser).toBe(true);
 
     // Given: iPadOS PWA installata tramite display-mode standalone
     vi.stubGlobal(
       'matchMedia',
       vi.fn(() => ({ matches: true })),
     );
-    expect(isIosBrowserNotInstalled()).toBe(false);
+
+    // When
+    const ipadStandalone = isIosBrowserNotInstalled();
+
+    // Then
+    expect(ipadStandalone).toBe(false);
 
     // Given: Android Chrome
     setNavigatorProperty(
@@ -170,7 +197,12 @@ describe('webPush', () => {
       'matchMedia',
       vi.fn(() => ({ matches: false })),
     );
-    expect(isIosBrowserNotInstalled()).toBe(false);
+
+    // When
+    const androidBrowser = isIosBrowserNotInstalled();
+
+    // Then
+    expect(androidBrowser).toBe(false);
   });
 
   it('registra /sw.js, converte la chiave VAPID in Uint8Array, crea la subscription e invia p256dh/auth in Base64URL', async () => {
@@ -211,6 +243,40 @@ describe('webPush', () => {
     );
     expect(sendSubscribe).toHaveBeenCalledWith({
       endpoint: 'https://fcm.googleapis.com/fcm/send/sub-1',
+      keys: {
+        p256dh: toBase64Url(p256dhBytes),
+        auth: toBase64Url(authBytes),
+      },
+    });
+  });
+
+  it('riusa la subscription esistente quando applicationServerKey coincide senza chiamare subscribe', async () => {
+    // Given
+    const vapidKeyBytes = makeUncompressedKey(0x14);
+    const p256dhBytes = makeUncompressedKey(0x24);
+    const authBytes = makeAuthSecret(0x34);
+    const unsubscribe = vi.fn(async () => true);
+    const existingSubscription = {
+      endpoint: 'https://push.example.test/reuse',
+      options: { applicationServerKey: vapidKeyBytes.buffer },
+      getKey: vi.fn((name: 'p256dh' | 'auth') =>
+        name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer,
+      ),
+      unsubscribe,
+    };
+    const { subscribe } = setupPushEnvironment({
+      existingSubscription,
+    });
+    const sendSubscribe = vi.fn();
+
+    // When
+    await syncWebPushSubscription(toBase64Url(vapidKeyBytes), sendSubscribe);
+
+    // Then
+    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(sendSubscribe).toHaveBeenCalledWith({
+      endpoint: 'https://push.example.test/reuse',
       keys: {
         p256dh: toBase64Url(p256dhBytes),
         auth: toBase64Url(authBytes),
@@ -260,15 +326,74 @@ describe('webPush', () => {
     });
   });
 
-  it('rifiuta chiavi VAPID non valide al confine dell’adapter', async () => {
+  it('annulla la nuova subscription locale se sendSubscribe restituisce false', async () => {
     // Given
-    setupPushEnvironment();
+    const vapidKeyBytes = makeUncompressedKey(0x71);
+    const p256dhBytes = makeUncompressedKey(0x72);
+    const authBytes = makeAuthSecret(0x73);
+    const unsubscribe = vi.fn(async () => true);
+    const newSubscription = {
+      endpoint: 'https://push.example.test/aborted',
+      options: { applicationServerKey: vapidKeyBytes.buffer },
+      getKey: vi.fn((name: 'p256dh' | 'auth') =>
+        name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer,
+      ),
+      unsubscribe,
+    };
+    setupPushEnvironment({
+      existingSubscription: null,
+      subscribeResult: newSubscription,
+    });
+    const sendSubscribe = vi.fn(() => false);
+
+    // When
+    await syncWebPushSubscription(toBase64Url(vapidKeyBytes), sendSubscribe);
+
+    // Then
+    expect(sendSubscribe).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('rifiuta chiavi VAPID o endpoint non validi al confine dell’adapter', async () => {
+    // Given
+    const non04Key = makeUncompressedKey(0x11);
+    non04Key[0] = 0x02;
+    const validVapidBytes = makeUncompressedKey(0x11);
+    const p256dhBytes = makeUncompressedKey(0x22);
+    const authBytes = makeAuthSecret(0x33);
+    const badEndpointSub = {
+      endpoint: 'https://',
+      options: { applicationServerKey: validVapidBytes.buffer },
+      getKey: vi.fn((name: 'p256dh' | 'auth') =>
+        name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer,
+      ),
+      unsubscribe: vi.fn(async () => true),
+    };
+    setupPushEnvironment({ existingSubscription: badEndpointSub });
     const sendSubscribe = vi.fn();
 
-    // When / Then
-    await expect(
-      syncWebPushSubscription('not-valid-key', sendSubscribe),
-    ).rejects.toThrow();
+    // When
+    const invalidChars = syncWebPushSubscription(
+      'not-valid-key!',
+      sendSubscribe,
+    );
+    const invalidSingleChar = syncWebPushSubscription('A', sendSubscribe);
+    const invalidPrefix = syncWebPushSubscription(
+      toBase64Url(non04Key),
+      sendSubscribe,
+    );
+    const invalidEndpoint = syncWebPushSubscription(
+      toBase64Url(validVapidBytes),
+      sendSubscribe,
+    );
+
+    // Then
+    await expect(invalidChars).rejects.toThrow('Chiave VAPID non valida.');
+    await expect(invalidSingleChar).rejects.toThrow('Chiave VAPID non valida.');
+    await expect(invalidPrefix).rejects.toThrow('Chiave VAPID non valida.');
+    await expect(invalidEndpoint).rejects.toThrow(
+      'Endpoint Web Push non valido.',
+    );
     expect(sendSubscribe).not.toHaveBeenCalled();
   });
 

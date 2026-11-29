@@ -173,6 +173,13 @@ describe('frame del Relay', () => {
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       vapid_public_key: vapidPublicKey,
     });
+    const authReadyNullVapid = JSON.stringify({
+      v: 3,
+      type: 'auth.ready',
+      nickname: 'alice',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      vapid_public_key: null,
+    });
     const invalidAuthReady = JSON.stringify({
       v: 3,
       type: 'auth.ready',
@@ -190,24 +197,52 @@ describe('frame del Relay', () => {
       type: 'push.unsubscribed',
       request_id: 'req-push-2',
     });
+    const blankSubscribed = JSON.stringify({
+      v: 3,
+      type: 'push.subscribed',
+      request_id: '   ',
+    });
+    const emptyUnsubscribed = JSON.stringify({
+      v: 3,
+      type: 'push.unsubscribed',
+      request_id: '',
+    });
 
-    // When / Then
-    expect(parseRelayFrame(authReady)).toEqual({
+    // When
+    const parsedAuthReady = parseRelayFrame(authReady);
+    const parsedAuthReadyNullVapid = parseRelayFrame(authReadyNullVapid);
+    const parsedSubscribed = parseRelayFrame(subscribed);
+    const parsedUnsubscribed = parseRelayFrame(unsubscribed);
+
+    // Then
+    expect(parsedAuthReady).toEqual({
       tipo: 'autenticazione-completata',
       nickname: 'alice',
       tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       vapidPublicKey,
     });
+    expect(parsedAuthReadyNullVapid).toEqual({
+      tipo: 'autenticazione-completata',
+      nickname: 'alice',
+      tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    expect('vapidPublicKey' in parsedAuthReadyNullVapid).toBe(false);
     expect(() => parseRelayFrame(invalidAuthReady)).toThrow(
       'Frame ricevuto non valido.',
     );
-    expect(parseRelayFrame(subscribed)).toEqual({
+    expect(parsedSubscribed).toEqual({
       tipo: 'push-iscritto',
       richiesta: 'req-push-1',
     });
-    expect(parseRelayFrame(unsubscribed)).toEqual({
+    expect(parsedUnsubscribed).toEqual({
       tipo: 'push-disiscritto',
       richiesta: 'req-push-2',
     });
+    expect(() => parseRelayFrame(blankSubscribed)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+    expect(() => parseRelayFrame(emptyUnsubscribed)).toThrow(
+      'Frame ricevuto non valido.',
+    );
   });
 });

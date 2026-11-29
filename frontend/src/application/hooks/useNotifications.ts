@@ -7,7 +7,6 @@ import {
   notificheConfigurate,
   notificheDisabilitate,
   pushSincronizzazioneAvviata,
-  pushSincronizzazioneCompletata,
   pushSincronizzazioneFallita,
   suonoNotificheCambiato,
 } from '../store/notificheSlice';
@@ -43,11 +42,10 @@ const sincronizzaWebPush = async (
   dispatch(pushSincronizzazioneAvviata());
   try {
     await syncWebPushSubscription(vapidPublicKey, subscription => {
+      if (!canCommit()) return false;
       leggiRelay().iscriviPush(subscription.endpoint, subscription.keys);
+      return true;
     });
-    if (canCommit()) {
-      dispatch(pushSincronizzazioneCompletata());
-    }
   } catch {
     if (!canCommit()) return;
     dispatch(pushSincronizzazioneFallita(PUSH_SYNC_ERROR));
@@ -142,7 +140,8 @@ export const useNotifications = (): void => {
       () =>
         syncTokenRef.current === token &&
         store.getState().notifiche.abilitate &&
-        store.getState().connessioneRelay === 'online',
+        store.getState().connessioneRelay === 'online' &&
+        store.getState().notifiche.pushStato === 'sincronizzazione',
       false,
     );
   }, [
@@ -190,11 +189,22 @@ export const useImpostazioniNotifiche = () => {
       );
       return;
     }
-    if (notifiche.vapidPublicKey && webPushSupported()) {
+    const {
+      connessioneRelay: freshRelayState,
+      notifiche: { vapidPublicKey: freshVapidPublicKey },
+    } = store.getState();
+    if (
+      freshRelayState === 'online' &&
+      freshVapidPublicKey &&
+      webPushSupported()
+    ) {
       await sincronizzaWebPush(
-        notifiche.vapidPublicKey,
+        freshVapidPublicKey,
         dispatch,
-        () => store.getState().notifiche.abilitate,
+        () =>
+          store.getState().notifiche.abilitate &&
+          store.getState().connessioneRelay === 'online' &&
+          store.getState().notifiche.pushStato === 'sincronizzazione',
         true,
       );
     }

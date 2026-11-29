@@ -376,4 +376,56 @@ describe('Connessione Relay', () => {
     ]);
     relay.close();
   });
+
+  it('correlates push.subscribe error via request_id to onPushError without calling onError and ignores push.unsubscribe errors for onPushError', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const onError = vi.fn();
+    const onPushError = vi.fn();
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError,
+      onPushError,
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+    relay.iscriviPush('https://push.example.test/sub', {
+      p256dh: 'p256dh-b64url',
+      auth: 'auth-b64url',
+    });
+    relay.disiscriviPush('https://push.example.test/sub');
+    const subReqId = JSON.parse(socket.sent[0]).request_id;
+    const unsubReqId = JSON.parse(socket.sent[1]).request_id;
+
+    // When
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'error',
+        request_id: subReqId,
+        code: 'server_unavailable',
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'error',
+        request_id: unsubReqId,
+        code: 'invalid_request',
+      }),
+    });
+    await flushEvents();
+
+    // Then
+    expect(onPushError).toHaveBeenCalledTimes(1);
+    expect(onPushError).toHaveBeenCalledWith(
+      'Server temporaneamente non disponibile.',
+    );
+    expect(onError).not.toHaveBeenCalled();
+    relay.close();
+  });
 });

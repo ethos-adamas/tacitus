@@ -36,9 +36,14 @@ const notificheSlice = createSlice({
       state,
       { payload }: PayloadAction<NotificheConfigPayload>,
     ) => {
+      const abilitazioneCambiata = state.abilitate !== payload.abilitate;
       state.abilitate = payload.abilitate;
       state.permesso = payload.permesso;
       state.suonoAbilitato = payload.suonoAbilitato ?? state.suonoAbilitato;
+      if (!payload.abilitate || abilitazioneCambiata) {
+        state.pushStato = 'inattiva';
+        state.pushErrore = null;
+      }
     },
     notificheDisabilitate: state => {
       state.abilitate = false;
@@ -49,10 +54,12 @@ const notificheSlice = createSlice({
       state.suonoAbilitato = payload;
     },
     pushSincronizzazioneAvviata: state => {
+      if (!state.abilitate) return;
       state.pushStato = 'sincronizzazione';
       state.pushErrore = null;
     },
     pushSincronizzazioneCompletata: state => {
+      if (!state.abilitate) return;
       state.pushStato = 'attiva';
       state.pushErrore = null;
     },
@@ -60,6 +67,7 @@ const notificheSlice = createSlice({
       state,
       { payload }: PayloadAction<string>,
     ) => {
+      if (!state.abilitate) return;
       state.pushStato = 'errore';
       state.pushErrore = payload;
     },

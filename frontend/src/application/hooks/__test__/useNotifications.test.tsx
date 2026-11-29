@@ -1,5 +1,6 @@
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
 import { Provider } from 'react-redux';
 import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
 import {
@@ -8,8 +9,15 @@ import {
 } from '../../../infrastructure/relay/relayAttivo';
 import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
 import { relayConnesso, relayDisconnesso } from '../../store/eventi';
+import {
+  notificheDisabilitate,
+  pushSincronizzazioneCompletata,
+} from '../../store/notificheSlice';
 import { createTestStore } from '../../store/store';
-import { useNotifications } from '../useNotifications';
+import {
+  useImpostazioniNotifiche,
+  useNotifications,
+} from '../useNotifications';
 
 const {
   listenForNotificationClicksMock,
@@ -17,12 +25,14 @@ const {
   notificationSoundEnabledMock,
   notificationSoundSupportedMock,
   notificationsEnabledMock,
+  requestNotificationPermissionMock,
 } = vi.hoisted(() => ({
   listenForNotificationClicksMock: vi.fn(),
   notificationPermissionMock: vi.fn(),
   notificationSoundEnabledMock: vi.fn(),
   notificationSoundSupportedMock: vi.fn(),
   notificationsEnabledMock: vi.fn(),
+  requestNotificationPermissionMock: vi.fn(),
 }));
 
 vi.mock('../../../infrastructure/notifications/notifications', () => ({
@@ -30,7 +40,7 @@ vi.mock('../../../infrastructure/notifications/notifications', () => ({
   notificationPermission: notificationPermissionMock,
   notificationSoundSupported: notificationSoundSupportedMock,
   notificationsEnabled: notificationsEnabledMock,
-  requestNotificationPermission: vi.fn(),
+  requestNotificationPermission: requestNotificationPermissionMock,
   saveNotificationsEnabled: vi.fn(),
 }));
 
@@ -45,9 +55,48 @@ const Probe = () => {
   return null;
 };
 
+const makeRelayDouble = (iscriviPush = vi.fn()): RelayCommands => ({
+  abbandonaGruppo: vi.fn(),
+  aggiungiContatto: vi.fn(),
+  annullaIntento: vi.fn(),
+  annullaInvitoGruppo: vi.fn(),
+  bloccaContatto: vi.fn(),
+  disiscriviPush: vi.fn(),
+  eliminaGruppo: vi.fn(),
+  inviaHandshake: vi.fn(),
+  inviaInvitoGruppo: vi.fn(),
+  inviaMessaggio: vi.fn(),
+  inviaMessaggioGruppo: vi.fn(),
+  inviaPairwiseGruppo: vi.fn(),
+  iscriviPush,
+  rimuoviContatto: vi.fn(),
+  rimuoviMembroGruppo: vi.fn(),
+  rispondiInvitoGruppo: vi.fn(),
+  sbloccaContatto: vi.fn(),
+  sincronizzaRiconnessioni: vi.fn(),
+  uniscitiAlGruppo: vi.fn(),
+});
+
+const makeVapidAndKeys = (fill: number) => {
+  const vapidKeyBytes = new Uint8Array(65);
+  vapidKeyBytes[0] = 0x04;
+  vapidKeyBytes.fill(fill, 1);
+  const p256dhBytes = new Uint8Array(65);
+  p256dhBytes[0] = 0x04;
+  p256dhBytes.fill(fill + 1, 1);
+  const authBytes = new Uint8Array(16).fill(fill + 2);
+  return {
+    vapidKeyBytes,
+    vapidPublicKey: toBase64Url(vapidKeyBytes),
+    p256dhBytes,
+    authBytes,
+  };
+};
+
 describe('inizializzazione notifiche', () => {
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     vi.resetAllMocks();
   });
 
@@ -109,17 +158,10 @@ describe('inizializzazione notifiche', () => {
     );
   });
 
-  it('risincronizza automaticamente la Web Push subscription su relayConnesso e riconnessione', async () => {
+  it('risincronizza automaticamente la Web Push subscription su relayConnesso e riconnessione attendendo la conferma server', async () => {
     // Given
-    const vapidKeyBytes = new Uint8Array(65);
-    vapidKeyBytes[0] = 0x04;
-    vapidKeyBytes.fill(0x21, 1);
-    const vapidPublicKey = toBase64Url(vapidKeyBytes);
-    const p256dhBytes = new Uint8Array(65);
-    p256dhBytes[0] = 0x04;
-    p256dhBytes.fill(0x22, 1);
-    const authBytes = new Uint8Array(16).fill(0x23);
-
+    const { vapidKeyBytes, vapidPublicKey, p256dhBytes, authBytes } =
+      makeVapidAndKeys(0x21);
     const subscription = {
       endpoint: 'https://push.example.test/reconnect',
       options: { applicationServerKey: vapidKeyBytes.buffer },
@@ -150,27 +192,7 @@ describe('inizializzazione notifiche', () => {
     vi.stubGlobal('Notification', { permission: 'granted' });
 
     const iscriviPush = vi.fn();
-    const relay: RelayCommands = {
-      abbandonaGruppo: vi.fn(),
-      aggiungiContatto: vi.fn(),
-      annullaIntento: vi.fn(),
-      annullaInvitoGruppo: vi.fn(),
-      bloccaContatto: vi.fn(),
-      disiscriviPush: vi.fn(),
-      eliminaGruppo: vi.fn(),
-      inviaHandshake: vi.fn(),
-      inviaInvitoGruppo: vi.fn(),
-      inviaMessaggio: vi.fn(),
-      inviaMessaggioGruppo: vi.fn(),
-      inviaPairwiseGruppo: vi.fn(),
-      iscriviPush,
-      rimuoviContatto: vi.fn(),
-      rimuoviMembroGruppo: vi.fn(),
-      rispondiInvitoGruppo: vi.fn(),
-      sbloccaContatto: vi.fn(),
-      sincronizzaRiconnessioni: vi.fn(),
-      uniscitiAlGruppo: vi.fn(),
-    };
+    const relay = makeRelayDouble(iscriviPush);
     registraRelay(relay);
 
     notificationPermissionMock.mockResolvedValue('granted');
@@ -194,7 +216,7 @@ describe('inizializzazione notifiche', () => {
       // When: prima connessione con vapidPublicKey
       store.dispatch(relayConnesso({ vapidPublicKey }));
 
-      // Then
+      // Then: resta in sincronizzazione fino al frame push.subscribed
       await waitFor(() => expect(iscriviPush).toHaveBeenCalledTimes(1));
       expect(iscriviPush).toHaveBeenCalledWith(
         'https://push.example.test/reconnect',
@@ -203,6 +225,12 @@ describe('inizializzazione notifiche', () => {
           auth: toBase64Url(authBytes),
         },
       );
+      expect(store.getState().notifiche.pushStato).toBe('sincronizzazione');
+
+      // When: arriva push.subscribed dal relay
+      store.dispatch(pushSincronizzazioneCompletata());
+
+      // Then
       expect(store.getState().notifiche.pushStato).toBe('attiva');
 
       // When: disconnessione e successiva riconnessione
@@ -211,6 +239,8 @@ describe('inizializzazione notifiche', () => {
 
       // Then
       await waitFor(() => expect(iscriviPush).toHaveBeenCalledTimes(2));
+      expect(store.getState().notifiche.pushStato).toBe('sincronizzazione');
+      store.dispatch(pushSincronizzazioneCompletata());
       expect(store.getState().notifiche.pushStato).toBe('attiva');
     } finally {
       rimuoviRelay(relay);
@@ -223,7 +253,169 @@ describe('inizializzazione notifiche', () => {
       } else {
         Reflect.deleteProperty(navigator, 'serviceWorker');
       }
-      vi.unstubAllGlobals();
+    }
+  });
+
+  it('non invia iscriviPush e annulla la nuova subscription se disabilitato o disconnesso prima della fine di subscribe', async () => {
+    // Given
+    const { vapidKeyBytes, vapidPublicKey, p256dhBytes, authBytes } =
+      makeVapidAndKeys(0x31);
+    const unsubscribe = vi.fn(async () => true);
+    const newSubscription = {
+      endpoint: 'https://push.example.test/cancelled',
+      options: { applicationServerKey: vapidKeyBytes.buffer },
+      getKey: vi.fn((name: 'p256dh' | 'auth') =>
+        name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer,
+      ),
+      unsubscribe,
+    };
+    let resolveSubscribe!: (sub: typeof newSubscription) => void;
+    const subscribe = vi.fn(
+      () =>
+        new Promise<typeof newSubscription>(resolve => {
+          resolveSubscribe = resolve;
+        }),
+    );
+    const registration = {
+      pushManager: {
+        getSubscription: vi.fn(async () => null),
+        subscribe,
+      },
+    };
+    const originalServiceWorker = Object.getOwnPropertyDescriptor(
+      navigator,
+      'serviceWorker',
+    );
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        register: vi.fn(async () => registration),
+        getRegistration: vi.fn(async () => registration),
+        ready: Promise.resolve(registration),
+      },
+    });
+    vi.stubGlobal('PushManager', function FakePushManager() {});
+    vi.stubGlobal('Notification', { permission: 'granted' });
+
+    const iscriviPush = vi.fn();
+    const relay = makeRelayDouble(iscriviPush);
+    registraRelay(relay);
+
+    notificationPermissionMock.mockResolvedValue('granted');
+    notificationsEnabledMock.mockReturnValue(true);
+    notificationSoundSupportedMock.mockReturnValue(true);
+    notificationSoundEnabledMock.mockReturnValue(false);
+    listenForNotificationClicksMock.mockResolvedValue(() => undefined);
+    const store = createTestStore();
+
+    render(
+      <Provider store={store}>
+        <Probe />
+      </Provider>,
+    );
+    await waitFor(() =>
+      expect(store.getState().notifiche.abilitate).toBe(true),
+    );
+
+    try {
+      // When: avvia la sincronizzazione e disabilita le notifiche prima che subscribe risolva
+      store.dispatch(relayConnesso({ vapidPublicKey }));
+      await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1));
+      store.dispatch(notificheDisabilitate());
+      resolveSubscribe(newSubscription);
+      await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
+
+      // Then: nessuna chiamata a iscriviPush e stato push resta inattiva
+      expect(iscriviPush).not.toHaveBeenCalled();
+      expect(store.getState().notifiche.pushStato).toBe('inattiva');
+    } finally {
+      rimuoviRelay(relay);
+      if (originalServiceWorker) {
+        Object.defineProperty(
+          navigator,
+          'serviceWorker',
+          originalServiceWorker,
+        );
+      } else {
+        Reflect.deleteProperty(navigator, 'serviceWorker');
+      }
+    }
+  });
+
+  it('legge vapidPublicKey e connessioneRelay aggiornati dopo requestNotificationPermission in cambiaNotifiche', async () => {
+    // Given
+    const { vapidKeyBytes, vapidPublicKey, p256dhBytes, authBytes } =
+      makeVapidAndKeys(0x41);
+    const subscription = {
+      endpoint: 'https://push.example.test/fresh-state',
+      options: { applicationServerKey: vapidKeyBytes.buffer },
+      getKey: vi.fn((name: 'p256dh' | 'auth') =>
+        name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer,
+      ),
+      unsubscribe: vi.fn(async () => true),
+    };
+    const registration = {
+      pushManager: {
+        getSubscription: vi.fn(async () => subscription),
+        subscribe: vi.fn(),
+      },
+    };
+    const originalServiceWorker = Object.getOwnPropertyDescriptor(
+      navigator,
+      'serviceWorker',
+    );
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        register: vi.fn(async () => registration),
+        getRegistration: vi.fn(async () => registration),
+        ready: Promise.resolve(registration),
+      },
+    });
+    vi.stubGlobal('PushManager', function FakePushManager() {});
+    vi.stubGlobal('Notification', { permission: 'default' });
+
+    const iscriviPush = vi.fn();
+    const relay = makeRelayDouble(iscriviPush);
+    registraRelay(relay);
+
+    let resolvePermission!: (perm: 'granted') => void;
+    requestNotificationPermissionMock.mockReturnValue(
+      new Promise<'granted'>(resolve => {
+        resolvePermission = resolve;
+      }),
+    );
+
+    const store = createTestStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useImpostazioniNotifiche(), {
+      wrapper,
+    });
+
+    try {
+      // When: cambiaNotifiche inizia mentre relay è ancora offline/senza vapidPublicKey,
+      // poi il relay si connette mentre il prompt del browser è aperto
+      const togglePromise = result.current.cambiaNotifiche();
+      store.dispatch(relayConnesso({ vapidPublicKey }));
+      resolvePermission('granted');
+      await togglePromise;
+
+      // Then: usa la vapidPublicKey fresca letta dallo store dopo il prompt
+      expect(iscriviPush).toHaveBeenCalledTimes(1);
+      expect(store.getState().notifiche.pushStato).toBe('sincronizzazione');
+    } finally {
+      rimuoviRelay(relay);
+      if (originalServiceWorker) {
+        Object.defineProperty(
+          navigator,
+          'serviceWorker',
+          originalServiceWorker,
+        );
+      } else {
+        Reflect.deleteProperty(navigator, 'serviceWorker');
+      }
     }
   });
 });

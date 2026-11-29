@@ -44,7 +44,9 @@ self.addEventListener('notificationclick', event => {
           sameOriginClients.find(client => client.focused) ??
           sameOriginClients[0];
         if (existingClient && 'focus' in existingClient) {
-          return existingClient.focus();
+          return existingClient
+            .focus()
+            .catch(() => self.clients.openWindow('/'));
         }
         return self.clients.openWindow('/');
       }),

@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,7 +11,11 @@ import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
 import { relayConnesso } from '../../../application/store/eventi';
-import { notificheConfigurate } from '../../../application/store/notificheSlice';
+import {
+  notificheConfigurate,
+  pushSincronizzazioneCompletata,
+  pushSincronizzazioneFallita,
+} from '../../../application/store/notificheSlice';
 import type { PermessoNotifiche } from '../../../domain/preferenze';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
@@ -485,7 +490,7 @@ it('iscrive e disiscrive Web Push al toggle di Notifiche quando vapidPublicKey Ã
   // When: attiva Notifiche
   fireEvent.click(checkbox);
 
-  // Then: esegue push.subscribe sul relay
+  // Then: esegue push.subscribe sul relay e resta in sincronizzazione fino a push.subscribed
   await waitFor(() => expect(relay.iscriviPush).toHaveBeenCalledTimes(1));
   expect(relay.iscriviPush).toHaveBeenCalledWith(
     'https://push.example.test/app-header-sub',
@@ -494,7 +499,23 @@ it('iscrive e disiscrive Web Push al toggle di Notifiche quando vapidPublicKey Ã
       auth: toBase64Url(authBytes),
     },
   );
+  expect(store.getState().notifiche.pushStato).toBe('sincronizzazione');
+  expect(
+    screen.getByText('Attivazione notifiche push in corsoâ€¦'),
+  ).toBeDefined();
+
+  // When: il relay conferma push.subscribed
+  act(() => {
+    store.dispatch(pushSincronizzazioneCompletata());
+  });
+
+  // Then
   expect(store.getState().notifiche.pushStato).toBe('attiva');
+  expect(
+    screen.getByText(
+      'Notifiche push attive anche quando lâ€™applicazione Ã¨ chiusa.',
+    ),
+  ).toBeDefined();
 
   // When: disattiva Notifiche
   fireEvent.click(checkbox);
@@ -507,4 +528,22 @@ it('iscrive e disiscrive Web Push al toggle di Notifiche quando vapidPublicKey Ã
   expect(unsubscribe).toHaveBeenCalledTimes(1);
   expect(store.getState().notifiche.abilitate).toBe(false);
   expect(store.getState().notifiche.pushStato).toBe('inattiva');
+});
+
+it('mostra lo stato e il messaggio di errore push nelle impostazioni quando pushStato Ã¨ errore', () => {
+  // Given
+  const store = renderHeader({ abilitate: true, permesso: 'granted' });
+
+  // When
+  act(() => {
+    store.dispatch(
+      pushSincronizzazioneFallita('Server temporaneamente non disponibile.'),
+    );
+  });
+
+  // Then
+  expect(store.getState().notifiche.pushStato).toBe('errore');
+  expect(
+    screen.getByText('Server temporaneamente non disponibile.'),
+  ).toBeDefined();
 });

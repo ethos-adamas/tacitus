@@ -248,6 +248,8 @@ export const createRelayConnection = ({
         onPushError?.(errorMessage);
       }
       const suppressRaceToast =
+        (pushPendente === 'subscribe' && onPushError !== undefined) ||
+        pushPendente === 'unsubscribe' ||
         (pendente?.azione === 'pairwise-send' &&
           frame.codice === 'contact_unavailable') ||
         (pendente?.azione === 'leave' && frame.codice === 'group_unavailable');

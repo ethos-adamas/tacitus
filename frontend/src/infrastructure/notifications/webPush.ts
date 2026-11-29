@@ -11,7 +11,7 @@ export type WebPushSubscriptionPayload = {
 
 export type SendPushSubscribe = (
   subscription: WebPushSubscriptionPayload,
-) => void | Promise<void>;
+) => void | boolean | Promise<void | boolean>;
 
 export type SendPushUnsubscribe = (endpoint: string) => void | Promise<void>;
 
@@ -22,9 +22,14 @@ const AUTH_SECRET_LENGTH = 16;
 
 const base64UrlToUint8Array = (value: string): Uint8Array<ArrayBuffer> => {
   if (!BASE64URL.test(value)) {
-    throw new Error('Chiave Base64URL non valida.');
+    throw new Error('Chiave VAPID non valida.');
   }
-  const decoded = fromBase64Url(value);
+  let decoded: Uint8Array;
+  try {
+    decoded = fromBase64Url(value);
+  } catch {
+    throw new Error('Chiave VAPID non valida.');
+  }
   const bytes = new Uint8Array(new ArrayBuffer(decoded.length));
   bytes.set(decoded);
   return bytes;
@@ -44,10 +49,20 @@ const parseVapidPublicKey = (
 };
 
 const isByteBuffer = (value: unknown): value is ArrayBuffer =>
-  value !== null && typeof value === 'object' && 'byteLength' in value;
+  value instanceof ArrayBuffer ||
+  Object.prototype.toString.call(value) === '[object ArrayBuffer]';
 
 const arrayBufferToBase64Url = (buffer: ArrayBuffer): string =>
   toBase64Url(new Uint8Array(buffer));
+
+const isValidHttpsEndpoint = (endpoint: unknown): endpoint is string => {
+  if (typeof endpoint !== 'string') return false;
+  try {
+    return new URL(endpoint).protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
 
 const applicationServerKeysMatch = (
   existing: ArrayBuffer | ArrayBufferView | null | undefined,
@@ -67,10 +82,7 @@ const applicationServerKeysMatch = (
 const extractSubscriptionPayload = (
   subscription: PushSubscription,
 ): WebPushSubscriptionPayload => {
-  if (
-    typeof subscription.endpoint !== 'string' ||
-    !subscription.endpoint.startsWith('https://')
-  ) {
+  if (!isValidHttpsEndpoint(subscription.endpoint)) {
     throw new Error('Endpoint Web Push non valido.');
   }
   const p256dhBuffer = subscription.getKey('p256dh');
@@ -162,15 +174,20 @@ export const syncWebPushSubscription = async (
     subscription = null;
   }
 
+  let createdNewSubscription = false;
   if (!subscription) {
     subscription = await registration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey,
     });
+    createdNewSubscription = true;
   }
 
   const payload = extractSubscriptionPayload(subscription);
-  await sendSubscribe(payload);
+  const committed = await sendSubscribe(payload);
+  if (committed === false && createdNewSubscription) {
+    await subscription.unsubscribe().catch(() => undefined);
+  }
 };
 
 export const unsubscribeWebPush = async (
