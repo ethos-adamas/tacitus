@@ -1052,4 +1052,89 @@ describe('consegna offline 1-a-1, persistenza ratchet e queue.drained', () => {
     aliceSessioni.eliminaTutte();
     bobSessioni.eliminaTutte();
   });
+
+  it('non invia notifiche locali durante il drenaggio offline ma le riattiva dopo queue.drained', async () => {
+    // Given
+    const selfId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const peerId = parseTacitusId('4EG2P-BP4S6-35QV2-48EDH-N0FCT1');
+    const sessioni = createMockSessioni({
+      decifra: vi
+        .fn()
+        .mockReturnValueOnce({
+          created_at: 1000,
+          message_id: 'queued-1',
+          text: 'Messaggio accodato',
+        })
+        .mockReturnValueOnce({
+          created_at: 2000,
+          message_id: 'live-1',
+          text: 'Messaggio dal vivo',
+        }),
+    });
+    const middleware = createListenerMiddleware();
+    const notifications: string[] = [];
+    middleware.startListening({
+      actionCreator: notificaMessaggioRichiesta,
+      effect: ({ payload }) => {
+        notifications.push(payload);
+      },
+    });
+    registerMessaggiListeners(
+      middleware.startListening as StartListening,
+      sessioni,
+      () => createMockRelay(),
+    );
+    const store = configureStore({
+      reducer: {
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        presenzeContatti: presenzeContattiReducer,
+        relazioni: relazioniReducer,
+        sessioniSicure: sessioniSicureReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: 'daniele',
+        tacitusId: selfId,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: peerId,
+        nickname: 'bob',
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      }),
+    );
+    store.dispatch(relayConnesso());
+
+    // When: arriva un messaggio accodato prima di queue.drained
+    store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: peerId,
+        body: 'cipher-queued',
+      }),
+    );
+    await flushAsync();
+
+    // Then: nessuna notifica locale duplicata
+    expect(notifications).toEqual([]);
+
+    // When: arriva queue.drained e poi un messaggio dal vivo
+    store.dispatch(codaDrenata());
+    store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: peerId,
+        body: 'cipher-live',
+      }),
+    );
+    await flushAsync();
+
+    // Then: la notifica locale scatta regolarmente per il messaggio dal vivo
+    expect(notifications).toEqual([peerId]);
+  });
 });
