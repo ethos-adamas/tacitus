@@ -22,25 +22,32 @@ export const clampSidebarWidth = (
   return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(max, safeWidth)));
 };
 
-export const loadSidebarWidth = (viewportWidth: number): number => {
+const readStoredSidebarWidth = (): number => {
   try {
     const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
     if (raw === null) {
-      return clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH, viewportWidth);
+      return DEFAULT_SIDEBAR_WIDTH;
     }
     const trimmed = raw.trim();
     if (trimmed === '') {
-      return clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH, viewportWidth);
+      return DEFAULT_SIDEBAR_WIDTH;
     }
     const parsed = Number(trimmed);
     if (!Number.isFinite(parsed) || parsed <= 0) {
-      return clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH, viewportWidth);
+      return DEFAULT_SIDEBAR_WIDTH;
     }
-    return clampSidebarWidth(parsed, viewportWidth);
+    return Math.round(
+      Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, parsed)),
+    );
   } catch {
-    return clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH, viewportWidth);
+    return DEFAULT_SIDEBAR_WIDTH;
   }
 };
+
+export const loadPreferredSidebarWidth = (): number => readStoredSidebarWidth();
+
+export const loadSidebarWidth = (viewportWidth: number): number =>
+  clampSidebarWidth(readStoredSidebarWidth(), viewportWidth);
 
 export const saveSidebarWidth = (width: number): void => {
   if (!Number.isFinite(width) || width <= 0) return;

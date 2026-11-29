@@ -10,7 +10,7 @@ import { useSelector } from '../../application/store/hooks';
 import {
   clampSidebarWidth,
   DEFAULT_SIDEBAR_WIDTH,
-  loadSidebarWidth,
+  loadPreferredSidebarWidth,
   maxSidebarWidth,
   MIN_SIDEBAR_WIDTH,
   saveSidebarWidth,
@@ -46,9 +46,7 @@ const AuthenticatedApplication = () => {
     state => state.navigazione.contattiRidotti,
   );
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
-  const [sidebarWidth, setSidebarWidth] = useState(() =>
-    loadSidebarWidth(window.innerWidth),
-  );
+  const [sidebarWidth, setSidebarWidth] = useState(loadPreferredSidebarWidth);
   const [isDragging, setIsDragging] = useState(false);
   const dragRef = useRef<DragState | null>(null);
 

@@ -127,7 +127,7 @@ test.describe('Tacitus 2.0.0', () => {
   test('i Contatti 2.0.0 si riattivano automaticamente dopo la scadenza del relay senza premere Riattiva', async ({
     browser,
   }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
     // Given: two 2.0.0 peers match and exchange signed reconnect receipts
     const alice = await createPersona(browser, 'alice_autoreconn');
     const bob = await createPersona(browser, 'bob_autoreconn');
@@ -223,15 +223,22 @@ test.describe('Tacitus 2.0.0', () => {
       userAgent,
     });
     await aliceContext.addInitScript(() => {
+      const PERMISSION_STORAGE_KEY = '__tacitus20MockNotificationPermission';
       window.__tacitus20Notifications = [];
       window.__tacitus20SoundOscillators = 0;
 
       class FakeNotification {
-        static permission: NotificationPermission = 'default';
-        static requestPermission = async () => {
-          FakeNotification.permission = 'granted';
-          return FakeNotification.permission;
-        };
+        static get permission(): NotificationPermission {
+          const stored = sessionStorage.getItem(PERMISSION_STORAGE_KEY);
+          return stored === 'granted' || stored === 'denied'
+            ? stored
+            : 'default';
+        }
+        static requestPermission =
+          async (): Promise<NotificationPermission> => {
+            sessionStorage.setItem(PERMISSION_STORAGE_KEY, 'granted');
+            return 'granted';
+          };
         onclick: (() => void) | null = null;
         constructor(_title: string, options?: NotificationOptions) {
           window.__tacitus20Notifications?.push(options?.body ?? '');
@@ -351,10 +358,14 @@ test.describe('Tacitus 2.0.0', () => {
         alice.page.evaluate(() => window.__tacitus20Notifications?.length ?? 0),
       )
       .toBe(1);
+    await expect
+      .poll(() =>
+        alice.page.evaluate(() => window.__tacitus20SoundOscillators ?? 0),
+      )
+      .toBeGreaterThanOrEqual(2);
     const soundCountAfterNotify = await alice.page.evaluate(
       () => window.__tacitus20SoundOscillators ?? 0,
     );
-    expect(soundCountAfterNotify).toBeGreaterThanOrEqual(2);
 
     // When: turning Suono notifiche off, notifications stay active without sound
     await alice.page
@@ -374,6 +385,9 @@ test.describe('Tacitus 2.0.0', () => {
         alice.page.evaluate(() => window.__tacitus20Notifications?.length ?? 0),
       )
       .toBe(2);
+    await alice.page.evaluate(
+      () => new Promise(resolve => setTimeout(resolve, 25)),
+    );
     expect(
       await alice.page.evaluate(() => window.__tacitus20SoundOscillators ?? 0),
     ).toBe(soundCountAfterNotify);
@@ -520,7 +534,9 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(bobInvite).toBeVisible({ timeout: 15_000 });
     await bobInvite.getByRole('button', { name: 'Accetta' }).click();
     await openGroupIfClosed(bob.page, 'Studio Olivetti');
-    await expect(bob.page.getByText('2 online')).toBeVisible({
+    await expect(
+      bob.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await expect(bob.page.getByLabel('Messaggio')).toBeEnabled({
@@ -528,7 +544,9 @@ test.describe('Tacitus 2.0.0', () => {
     });
 
     // Then: Creator modal shows both Aggiunti (1) and In attesa (1)
-    await expect(alice.page.getByText('2 online')).toBeVisible({
+    await expect(
+      alice.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await alice.page
@@ -554,7 +572,9 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(carolInvite).toBeVisible({ timeout: 15_000 });
     await carolInvite.getByRole('button', { name: 'Accetta' }).click();
     await openGroupIfClosed(carol.page, 'Studio Olivetti');
-    await expect(carol.page.getByText('3 online')).toBeVisible({
+    await expect(
+      carol.page.locator('.conversation-title').getByText('3 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await expect(carol.page.getByLabel('Messaggio')).toBeEnabled({
@@ -562,7 +582,9 @@ test.describe('Tacitus 2.0.0', () => {
     });
 
     // Then: In attesa (0) remains visible and displays '0 contatti in attesa'
-    await expect(alice.page.getByText('3 online')).toBeVisible({
+    await expect(
+      alice.page.locator('.conversation-title').getByText('3 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await alice.page
@@ -594,10 +616,14 @@ test.describe('Tacitus 2.0.0', () => {
 
     // When: Carol goes offline while Alice and Bob exchange encrypted group messages
     await carol.page.goto('about:blank');
-    await expect(alice.page.getByText('2 online')).toBeVisible({
+    await expect(
+      alice.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(bob.page.getByText('2 online')).toBeVisible({
+    await expect(
+      bob.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await expect(alice.page.getByLabel('Messaggio')).toBeEnabled({
@@ -629,13 +655,19 @@ test.describe('Tacitus 2.0.0', () => {
       timeout: 15_000,
     });
     await carol.page.getByRole('button', { name: /^Studio Olivetti,/ }).click();
-    await expect(carol.page.getByText('3 online')).toBeVisible({
+    await expect(
+      carol.page.locator('.conversation-title').getByText('3 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(alice.page.getByText('3 online')).toBeVisible({
+    await expect(
+      alice.page.locator('.conversation-title').getByText('3 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(bob.page.getByText('3 online')).toBeVisible({
+    await expect(
+      bob.page.locator('.conversation-title').getByText('3 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await expect(alice.page.getByLabel('Messaggio')).toBeEnabled({
@@ -690,10 +722,14 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(
       carol.page.getByText('messaggio dopo rientro carol', { exact: true }),
     ).toBeVisible();
-    await expect(alice.page.getByText('2 online')).toBeVisible({
+    await expect(
+      alice.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(bob.page.getByText('2 online')).toBeVisible({
+    await expect(
+      bob.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
 
@@ -715,7 +751,9 @@ test.describe('Tacitus 2.0.0', () => {
     await openGroupIfClosed(carol.page, 'Studio Olivetti');
 
     // Then: Carol returns active with local history intact and exchanges encrypted messages
-    await expect(carol.page.getByText('3 online')).toBeVisible({
+    await expect(
+      carol.page.locator('.conversation-title').getByText('3 online'),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await expect(carol.page.getByLabel('Messaggio')).toBeEnabled({

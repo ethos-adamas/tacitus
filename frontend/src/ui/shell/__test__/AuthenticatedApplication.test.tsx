@@ -160,6 +160,23 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     expect(separator.getAttribute('aria-valuenow')).toBe('405');
   });
 
+  it('preserva la larghezza preferita quando montata su viewport stretto e poi allargata a desktop', () => {
+    // Given: avvio su viewport mobile con preferenza desktop di default (340px)
+    const { container } = renderShell(412);
+    const shell = container.querySelector('.app-shell') as HTMLElement;
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('240px');
+
+    // When: ridimensionamento della finestra a desktop
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 1280,
+    });
+    fireEvent(window, new Event('resize'));
+
+    // Then: ritorna a 340px invece di restare bloccata a 240px
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('340px');
+  });
+
   it('nasconde la maniglia quando la sidebar è collassata e preserva la larghezza alla riapertura', () => {
     // Given
     localStorage.setItem(SIDEBAR_WIDTH_KEY, '420');

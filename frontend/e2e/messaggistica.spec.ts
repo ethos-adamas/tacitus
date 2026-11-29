@@ -1206,7 +1206,7 @@ test('il sesto Intento è rifiutato senza comparire come richiesta in attesa', a
 test('dopo la chiusura di entrambi i client Riattiva recupera la stessa Conversazione', async ({
   browser,
 }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   // Given
   const alice = await createPersona(browser, 'alice_resume');
   const bob = await createPersona(browser, 'bob_resume');

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clampSidebarWidth,
   DEFAULT_SIDEBAR_WIDTH,
+  loadPreferredSidebarWidth,
   loadSidebarWidth,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
@@ -59,6 +60,7 @@ describe('larghezza della sidebar desktop', () => {
     saveSidebarWidth(480);
     // Then
     expect(localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe('480');
+    expect(loadPreferredSidebarWidth()).toBe(480);
     expect(loadSidebarWidth(1440)).toBe(480);
     expect(loadSidebarWidth(900)).toBe(405);
   });
