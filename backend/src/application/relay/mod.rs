@@ -14,4 +14,8 @@ pub enum ErroreRelay {
     RichiestaNonValida,
     TroppiIntenti,
     CapacitaEsaurita,
+    MembroGruppoRevocato,
+    GruppoSciolto,
+    GruppoNonDisponibile,
+    TroppiGruppi,
 }

@@ -1,12 +1,27 @@
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Serialize;
 
 use crate::application::{
     ports::coordinatore_relay::ErroreCoordinatore,
     relay::{ErroreRelay, EventoSessione},
 };
-use crate::domain::relay::TipoPayload;
+use crate::domain::{gruppi::TipoPayloadPairwiseGruppo, relay::TipoPayload};
 
 use super::VERSIONE_PROTOCOLLO;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MembroGruppoWire {
+    pub tacitus_id: String,
+    pub nickname: String,
+    pub member_epoch: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RevocaGruppoWire {
+    pub target_id: String,
+    pub epoch: u64,
+    pub revocation_signature: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type")]
@@ -83,6 +98,134 @@ pub enum FrameServer {
         from_id: String,
         body: String,
     },
+    #[serde(rename = "group.state")]
+    StatoGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        group_name: String,
+        creator_id: String,
+        members: Vec<MembroGruppoWire>,
+        revocations: Vec<RevocaGruppoWire>,
+    },
+    #[serde(rename = "group.member.online")]
+    MembroGruppoOnline {
+        v: u8,
+        group_id: String,
+        tacitus_id: String,
+        nickname: String,
+        member_epoch: u64,
+    },
+    #[serde(rename = "group.member.offline")]
+    MembroGruppoOffline {
+        v: u8,
+        group_id: String,
+        tacitus_id: String,
+    },
+    #[serde(rename = "group.member.left")]
+    MembroGruppoUscito {
+        v: u8,
+        group_id: String,
+        tacitus_id: String,
+    },
+    #[serde(rename = "group.member.removed")]
+    MembroGruppoRimosso {
+        v: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        group_id: String,
+        target_id: String,
+        epoch: u64,
+        revocation_signature: String,
+    },
+    #[serde(rename = "group.dissolved")]
+    GruppoSciolto {
+        v: u8,
+        group_id: String,
+        dissolution_signature: String,
+    },
+    #[serde(rename = "group.invite.received")]
+    InvitoGruppoRicevuto {
+        v: u8,
+        group_id: String,
+        group_name: String,
+        creator_id: String,
+        creator_nickname: String,
+        creator_public_key: String,
+        member_epoch: u64,
+        member_signature: String,
+    },
+    #[serde(rename = "group.invite.sent")]
+    InvitoGruppoInviato {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        target_id: String,
+    },
+    #[serde(rename = "group.invite.cancelled")]
+    InvitoGruppoAnnullato {
+        v: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        group_id: String,
+        target_id: String,
+    },
+    #[serde(rename = "group.invite.accepted")]
+    InvitoGruppoAccettato {
+        v: u8,
+        group_id: String,
+        target_id: String,
+        member_epoch: u64,
+    },
+    #[serde(rename = "group.invite.declined")]
+    InvitoGruppoRifiutato {
+        v: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        group_id: String,
+        target_id: String,
+    },
+    #[serde(rename = "group.pairwise.sent")]
+    PayloadPairwiseGruppoInviato {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        to_id: String,
+        kind: &'static str,
+    },
+    #[serde(rename = "group.pairwise.received")]
+    PayloadPairwiseGruppoRicevuto {
+        v: u8,
+        group_id: String,
+        from_id: String,
+        kind: &'static str,
+        body: String,
+    },
+    #[serde(rename = "group.message.sent")]
+    MessaggioGruppoInviato {
+        v: u8,
+        request_id: String,
+        group_id: String,
+    },
+    #[serde(rename = "group.message.received")]
+    MessaggioGruppoRicevuto {
+        v: u8,
+        group_id: String,
+        from_id: String,
+        body: String,
+    },
+    #[serde(rename = "group.left")]
+    GruppoAbbandonato {
+        v: u8,
+        request_id: String,
+        group_id: String,
+    },
+    #[serde(rename = "group.deleted")]
+    GruppoEliminato {
+        v: u8,
+        request_id: String,
+        group_id: String,
+    },
     #[serde(rename = "error")]
     Errore {
         v: u8,
@@ -90,6 +233,13 @@ pub enum FrameServer {
         request_id: Option<String>,
         code: &'static str,
     },
+}
+
+fn kind_pairwise_wire(tipo: TipoPayloadPairwiseGruppo) -> &'static str {
+    match tipo {
+        TipoPayloadPairwiseGruppo::Handshake => "handshake",
+        TipoPayloadPairwiseGruppo::SenderKey => "sender_key",
+    }
 }
 
 impl From<EventoSessione> for FrameServer {
@@ -192,6 +342,192 @@ impl From<EventoSessione> for FrameServer {
                     body: corpo.as_str().to_owned(),
                 },
             },
+            EventoSessione::StatoGruppo {
+                richiesta,
+                group_id,
+                nome,
+                creatore_id,
+                membri,
+                revoche,
+            } => Self::StatoGruppo {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.as_str().to_owned(),
+                group_id: group_id.to_string(),
+                group_name: nome.as_str().to_owned(),
+                creator_id: creatore_id.to_string(),
+                members: membri
+                    .into_iter()
+                    .map(|m| MembroGruppoWire {
+                        tacitus_id: m.tacitus_id.to_string(),
+                        nickname: m.nickname,
+                        member_epoch: m.epoca,
+                    })
+                    .collect(),
+                revocations: revoche
+                    .into_iter()
+                    .map(|r| RevocaGruppoWire {
+                        target_id: r.destinatario.to_string(),
+                        epoch: r.epoca,
+                        revocation_signature: r.firma_b64(),
+                    })
+                    .collect(),
+            },
+            EventoSessione::MembroGruppoOnline { group_id, membro } => Self::MembroGruppoOnline {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                tacitus_id: membro.tacitus_id.to_string(),
+                nickname: membro.nickname,
+                member_epoch: membro.epoca,
+            },
+            EventoSessione::MembroGruppoOffline {
+                group_id,
+                tacitus_id,
+            } => Self::MembroGruppoOffline {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                tacitus_id: tacitus_id.to_string(),
+            },
+            EventoSessione::MembroGruppoUscito {
+                group_id,
+                tacitus_id,
+            } => Self::MembroGruppoUscito {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                tacitus_id: tacitus_id.to_string(),
+            },
+            EventoSessione::MembroGruppoRimosso {
+                richiesta,
+                group_id,
+                revoca,
+            } => Self::MembroGruppoRimosso {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.map(|id| id.as_str().to_owned()),
+                group_id: group_id.to_string(),
+                target_id: revoca.destinatario.to_string(),
+                epoch: revoca.epoca,
+                revocation_signature: revoca.firma_b64(),
+            },
+            EventoSessione::GruppoSciolto { group_id, firma } => Self::GruppoSciolto {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                dissolution_signature: URL_SAFE_NO_PAD.encode(firma),
+            },
+            EventoSessione::InvitoGruppoRicevuto {
+                group_id,
+                nome,
+                creatore_id,
+                creatore_nickname,
+                creatore_chiave_pubblica,
+                epoca,
+                firma,
+            } => Self::InvitoGruppoRicevuto {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                group_name: nome.as_str().to_owned(),
+                creator_id: creatore_id.to_string(),
+                creator_nickname: creatore_nickname,
+                creator_public_key: URL_SAFE_NO_PAD.encode(creatore_chiave_pubblica),
+                member_epoch: epoca,
+                member_signature: URL_SAFE_NO_PAD.encode(firma),
+            },
+            EventoSessione::InvitoGruppoInviato {
+                richiesta,
+                group_id,
+                destinatario,
+            } => Self::InvitoGruppoInviato {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.as_str().to_owned(),
+                group_id: group_id.to_string(),
+                target_id: destinatario.to_string(),
+            },
+            EventoSessione::InvitoGruppoAnnullato {
+                richiesta,
+                group_id,
+                destinatario,
+            } => Self::InvitoGruppoAnnullato {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.map(|id| id.as_str().to_owned()),
+                group_id: group_id.to_string(),
+                target_id: destinatario.to_string(),
+            },
+            EventoSessione::InvitoGruppoAccettato {
+                group_id,
+                destinatario,
+                epoca,
+            } => Self::InvitoGruppoAccettato {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                target_id: destinatario.to_string(),
+                member_epoch: epoca,
+            },
+            EventoSessione::InvitoGruppoRifiutato {
+                richiesta,
+                group_id,
+                destinatario,
+            } => Self::InvitoGruppoRifiutato {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.map(|id| id.as_str().to_owned()),
+                group_id: group_id.to_string(),
+                target_id: destinatario.to_string(),
+            },
+            EventoSessione::PayloadPairwiseGruppoInviato {
+                richiesta,
+                group_id,
+                destinatario,
+                tipo,
+            } => Self::PayloadPairwiseGruppoInviato {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.as_str().to_owned(),
+                group_id: group_id.to_string(),
+                to_id: destinatario.to_string(),
+                kind: kind_pairwise_wire(tipo),
+            },
+            EventoSessione::PayloadPairwiseGruppoRicevuto {
+                group_id,
+                mittente,
+                tipo,
+                corpo,
+            } => Self::PayloadPairwiseGruppoRicevuto {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                from_id: mittente.to_string(),
+                kind: kind_pairwise_wire(tipo),
+                body: corpo.as_str().to_owned(),
+            },
+            EventoSessione::MessaggioGruppoInviato {
+                richiesta,
+                group_id,
+            } => Self::MessaggioGruppoInviato {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.as_str().to_owned(),
+                group_id: group_id.to_string(),
+            },
+            EventoSessione::MessaggioGruppoRicevuto {
+                group_id,
+                mittente,
+                corpo,
+            } => Self::MessaggioGruppoRicevuto {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                from_id: mittente.to_string(),
+                body: corpo.as_str().to_owned(),
+            },
+            EventoSessione::GruppoAbbandonato {
+                richiesta,
+                group_id,
+            } => Self::GruppoAbbandonato {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.as_str().to_owned(),
+                group_id: group_id.to_string(),
+            },
+            EventoSessione::GruppoEliminato {
+                richiesta,
+                group_id,
+            } => Self::GruppoEliminato {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.as_str().to_owned(),
+                group_id: group_id.to_string(),
+            },
         }
     }
 }
@@ -207,6 +543,10 @@ pub fn codice_errore(errore: ErroreCoordinatore) -> &'static str {
             ErroreRelay::RichiestaNonValida => "invalid_request",
             ErroreRelay::CapacitaEsaurita => "server_busy",
             ErroreRelay::TroppiIntenti => "too_many_contacts",
+            ErroreRelay::MembroGruppoRevocato => "group_member_revoked",
+            ErroreRelay::GruppoSciolto => "group_dissolved",
+            ErroreRelay::GruppoNonDisponibile => "group_unavailable",
+            ErroreRelay::TroppiGruppi => "too_many_groups",
         },
     }
 }

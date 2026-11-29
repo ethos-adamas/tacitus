@@ -1,0 +1,1737 @@
+use std::net::SocketAddr;
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::{SinkExt, StreamExt};
+use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+use serde_json::{Value, json};
+use tacitus_backend::{
+    application::{
+        ports::coordinatore_relay::{CoordinatoreRelay, RegistrazioneSessione},
+        relay::{ComandoRelay, EventoSessione, MotivoChiusura},
+    },
+    domain::{
+        gruppi::GroupId,
+        identita::{IdentitaAutenticata, TacitusId},
+        relay::{CorpoCifrato, RichiestaId},
+        sessioni::SessionId,
+    },
+    infrastructure::{
+        actors::{avvia_relay_actor, nuovo_canale_sessione},
+        configurazione::Configurazione,
+        websocket::crea_router,
+    },
+};
+use tacitus_protocol::{
+    GroupReceiverKey, GroupSenderKey, IdentityDocument, PeerSession, authentication_payload,
+    format_group_id, format_tacitus_id, group_dissolve_payload, group_member_payload,
+    group_revoke_payload,
+};
+use tokio::{net::TcpListener, sync::oneshot};
+use tokio_tungstenite::{
+    WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
+};
+
+type WsStream = WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct TestServer {
+    address: SocketAddr,
+    arresto: Option<oneshot::Sender<()>>,
+    server: tokio::task::JoinHandle<()>,
+    relay: tacitus_backend::infrastructure::actors::RelayHandle,
+    actor: tokio::task::JoinHandle<()>,
+}
+
+impl TestServer {
+    async fn start() -> Self {
+        let (relay, actor) = avvia_relay_actor(128);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = crea_router(
+            relay.clone(),
+            Configurazione {
+                indirizzo: address,
+                origini_pubbliche: vec!["http://localhost".to_owned()],
+                proxy_fidati: vec![],
+            },
+        );
+        let (arresto, arresto_ricevuto) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = arresto_ricevuto.await;
+            })
+            .await
+            .unwrap();
+        });
+        Self {
+            address,
+            arresto: Some(arresto),
+            server,
+            relay,
+            actor,
+        }
+    }
+
+    async fn stop(mut self) {
+        if let Some(arresto) = self.arresto.take() {
+            let _ = arresto.send(());
+        }
+        let _ = self.server.await;
+        let _ = self.relay.arresta().await;
+        let _ = self.actor.await;
+    }
+}
+
+fn identity_for(seed: u8, nickname: &str) -> (SigningKey, IdentityDocument) {
+    let key = SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
+    let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+    let doc = IdentityDocument::new(nickname, pk).unwrap();
+    (key, doc)
+}
+
+async fn connect_auth(
+    address: SocketAddr,
+    nickname: &str,
+    seed: u8,
+    blocks: Vec<&str>,
+) -> (WsStream, SigningKey, IdentityDocument) {
+    let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", HeaderValue::from_static("http://localhost"));
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let (key, doc) = identity_for(seed, nickname);
+
+    let challenge = read_frame(&mut socket).await;
+    assert_eq!(challenge["type"], "auth.challenge");
+    let nonce = URL_SAFE_NO_PAD
+        .decode(challenge["nonce"].as_str().unwrap())
+        .unwrap();
+    let signature: Signature = key.sign(&authentication_payload(&doc, &nonce).unwrap());
+    send_json(
+        &mut socket,
+        json!({
+            "v": 3,
+            "type": "auth.respond",
+            "nickname": nickname,
+            "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
+            "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+            "features": ["reconnect_receipt", "groups"],
+        }),
+    )
+    .await;
+    send_json(
+        &mut socket,
+        json!({
+            "v": 3,
+            "type": "contact.blocks.sync",
+            "tacitus_ids": blocks,
+        }),
+    )
+    .await;
+    let ready = read_frame(&mut socket).await;
+    assert_eq!(ready["type"], "auth.ready");
+    (socket, key, doc)
+}
+
+async fn send_json(socket: &mut WsStream, value: Value) {
+    socket
+        .send(Message::Text(value.to_string().into()))
+        .await
+        .unwrap();
+}
+
+async fn read_frame(socket: &mut WsStream) -> Value {
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(3), socket.next())
+        .await
+        .expect("timed out waiting for frame")
+        .expect("stream ended")
+        .expect("ws read error");
+    serde_json::from_str(msg.into_text().unwrap().as_str()).unwrap()
+}
+
+async fn assert_no_frame(socket: &mut WsStream) {
+    let res = tokio::time::timeout(std::time::Duration::from_millis(80), socket.next()).await;
+    assert!(
+        res.is_err(),
+        "expected no frame, but received: {:?}",
+        res.ok()
+    );
+}
+
+fn sign_member(
+    creator_key: &SigningKey,
+    group_id: &[u8; 16],
+    creator_doc: &IdentityDocument,
+    member_doc: &IdentityDocument,
+    epoch: u64,
+    group_name: &str,
+) -> String {
+    let payload = group_member_payload(
+        group_id,
+        creator_doc.id(),
+        member_doc.id(),
+        epoch,
+        group_name,
+    )
+    .unwrap();
+    let sig: Signature = creator_key.sign(&payload);
+    URL_SAFE_NO_PAD.encode(sig.to_bytes())
+}
+
+fn sign_revoke(
+    creator_key: &SigningKey,
+    group_id: &[u8; 16],
+    creator_doc: &IdentityDocument,
+    target_doc: &IdentityDocument,
+    epoch: u64,
+) -> String {
+    let payload = group_revoke_payload(group_id, creator_doc.id(), target_doc.id(), epoch).unwrap();
+    let sig: Signature = creator_key.sign(&payload);
+    URL_SAFE_NO_PAD.encode(sig.to_bytes())
+}
+
+fn sign_dissolve(
+    creator_key: &SigningKey,
+    group_id: &[u8; 16],
+    creator_doc: &IdentityDocument,
+) -> String {
+    let payload = group_dissolve_payload(group_id, creator_doc.id()).unwrap();
+    let sig: Signature = creator_key.sign(&payload);
+    URL_SAFE_NO_PAD.encode(sig.to_bytes())
+}
+
+fn group_join_frame(
+    req_id: &str,
+    group_id: &str,
+    group_name: &str,
+    creator_doc: &IdentityDocument,
+    member_epoch: u64,
+    member_signature: &str,
+    revocations: Vec<Value>,
+) -> Value {
+    json!({
+        "v": 3,
+        "type": "group.join",
+        "request_id": req_id,
+        "group_id": group_id,
+        "group_name": group_name,
+        "creator_id": format_tacitus_id(creator_doc.id()),
+        "creator_nickname": creator_doc.nickname(),
+        "creator_public_key": URL_SAFE_NO_PAD.encode(creator_doc.public_key()),
+        "member_epoch": member_epoch,
+        "member_signature": member_signature,
+        "revocations": revocations,
+    })
+}
+
+fn group_invite_frame(
+    req_id: &str,
+    group_id: &str,
+    group_name: &str,
+    creator_doc: &IdentityDocument,
+    target_doc: &IdentityDocument,
+    member_epoch: u64,
+    member_signature: &str,
+) -> Value {
+    json!({
+        "v": 3,
+        "type": "group.invite.send",
+        "request_id": req_id,
+        "group_id": group_id,
+        "group_name": group_name,
+        "target_id": format_tacitus_id(target_doc.id()),
+        "creator_nickname": creator_doc.nickname(),
+        "creator_public_key": URL_SAFE_NO_PAD.encode(creator_doc.public_key()),
+        "member_epoch": member_epoch,
+        "member_signature": member_signature,
+    })
+}
+
+fn complete_pairwise_handshake(
+    initiator_key: &SigningKey,
+    initiator_doc: IdentityDocument,
+    responder_key: &SigningKey,
+    responder_doc: IdentityDocument,
+) -> (PeerSession, PeerSession) {
+    let mut init = PeerSession::initiator(initiator_doc.clone(), responder_doc.id()).unwrap();
+    let offer = init.take_outbound().unwrap();
+    let mut resp = PeerSession::responder(responder_doc, initiator_doc.id(), &offer).unwrap();
+    let resp_sig: Signature = responder_key.sign(&resp.signature_payload().unwrap());
+    resp.complete_signature(&resp_sig.to_bytes()).unwrap();
+    let response = resp.take_outbound().unwrap();
+    init.receive_handshake(&response).unwrap();
+    let init_sig: Signature = initiator_key.sign(&init.signature_payload().unwrap());
+    init.complete_signature(&init_sig.to_bytes()).unwrap();
+    let confirm = init.take_outbound().unwrap();
+    resp.receive_handshake(&confirm).unwrap();
+    (init, resp)
+}
+
+#[tokio::test]
+async fn creatore_crea_gruppo_e_invita_contatti_online_e_offline_con_accept_decline_cancel() {
+    // Given
+    let server = TestServer::start().await;
+    let (mut alice_ws, alice_key, alice_doc) =
+        connect_auth(server.address, "alice", 11, vec![]).await;
+    let (mut bob_ws, _bob_key, bob_doc) = connect_auth(server.address, "bob", 12, vec![]).await;
+    let (mut dave_ws, _dave_key, dave_doc) = connect_auth(server.address, "dave", 14, vec![]).await;
+    let (_carol_key, carol_doc) = identity_for(13, "carol");
+
+    let gid_bytes = [0x11_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "Stanza Alfa";
+
+    // When: Alice creates/joins group
+    let alice_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, gname);
+    send_json(
+        &mut alice_ws,
+        group_join_frame("join-a", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    let state_a = read_frame(&mut alice_ws).await;
+    assert_eq!(state_a["type"], "group.state");
+    assert_eq!(state_a["request_id"], "join-a");
+    assert_eq!(state_a["group_id"], gid);
+    assert_eq!(state_a["members"].as_array().unwrap().len(), 1);
+
+    // Alice invites online Bob, offline Carol, and online Dave
+    let bob_sig1 = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 1, gname);
+    send_json(
+        &mut alice_ws,
+        group_invite_frame("inv-bob-1", &gid, gname, &alice_doc, &bob_doc, 1, &bob_sig1),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+    let bob_inv = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_inv["type"], "group.invite.received");
+    assert_eq!(bob_inv["group_id"], gid);
+    assert_eq!(bob_inv["group_name"], gname);
+    assert_eq!(bob_inv["creator_id"], format_tacitus_id(alice_doc.id()));
+    assert_eq!(bob_inv["creator_nickname"], "alice");
+    assert_eq!(bob_inv["member_epoch"], 1);
+    assert_eq!(bob_inv["member_signature"], bob_sig1);
+
+    let carol_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &carol_doc, 1, gname);
+    send_json(
+        &mut alice_ws,
+        group_invite_frame(
+            "inv-carol",
+            &gid,
+            gname,
+            &alice_doc,
+            &carol_doc,
+            1,
+            &carol_sig,
+        ),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+
+    let dave_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &dave_doc, 1, gname);
+    send_json(
+        &mut alice_ws,
+        group_invite_frame("inv-dave", &gid, gname, &alice_doc, &dave_doc, 1, &dave_sig),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+    assert_eq!(
+        read_frame(&mut dave_ws).await["type"],
+        "group.invite.received"
+    );
+
+    // Alice cancels Dave's invite
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 3,
+            "type": "group.invite.cancel",
+            "request_id": "cancel-dave",
+            "group_id": gid,
+            "target_id": format_tacitus_id(dave_doc.id()),
+        }),
+    )
+    .await;
+    let cancel_ack = read_frame(&mut alice_ws).await;
+    assert_eq!(cancel_ack["type"], "group.invite.cancelled");
+    assert_eq!(cancel_ack["request_id"], "cancel-dave");
+    let dave_cancel = read_frame(&mut dave_ws).await;
+    assert_eq!(dave_cancel["type"], "group.invite.cancelled");
+    assert!(dave_cancel.get("request_id").is_none());
+
+    // Dave cannot accept cancelled invite
+    send_json(
+        &mut dave_ws,
+        json!({
+            "v": 3,
+            "type": "group.invite.respond",
+            "request_id": "dave-late",
+            "group_id": gid,
+            "accepted": true,
+        }),
+    )
+    .await;
+    let dave_err = read_frame(&mut dave_ws).await;
+    assert_eq!(dave_err["type"], "error");
+    assert_eq!(dave_err["code"], "group_unavailable");
+
+    // Bob declines, then accepts when re-invited
+    send_json(
+        &mut bob_ws,
+        json!({
+            "v": 3,
+            "type": "group.invite.respond",
+            "request_id": "bob-dec",
+            "group_id": gid,
+            "accepted": false,
+        }),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut bob_ws).await["type"],
+        "group.invite.declined"
+    );
+    let alice_decl = read_frame(&mut alice_ws).await;
+    assert_eq!(alice_decl["type"], "group.invite.declined");
+    assert_eq!(alice_decl["target_id"], format_tacitus_id(bob_doc.id()));
+
+    let bob_sig2 = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 2, gname);
+    send_json(
+        &mut alice_ws,
+        group_invite_frame("inv-bob-2", &gid, gname, &alice_doc, &bob_doc, 2, &bob_sig2),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+    assert_eq!(
+        read_frame(&mut bob_ws).await["type"],
+        "group.invite.received"
+    );
+
+    send_json(
+        &mut bob_ws,
+        json!({
+            "v": 3,
+            "type": "group.invite.respond",
+            "request_id": "bob-acc",
+            "group_id": gid,
+            "accepted": true,
+        }),
+    )
+    .await;
+    let bob_state = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_state["type"], "group.state");
+    assert_eq!(bob_state["request_id"], "bob-acc");
+    assert_eq!(bob_state["members"].as_array().unwrap().len(), 2);
+
+    let a_f1 = read_frame(&mut alice_ws).await;
+    let a_f2 = read_frame(&mut alice_ws).await;
+    assert!(
+        [a_f1["type"].as_str(), a_f2["type"].as_str()].contains(&Some("group.invite.accepted"))
+            && [a_f1["type"].as_str(), a_f2["type"].as_str()]
+                .contains(&Some("group.member.online"))
+    );
+
+    // Carol connects later -> receives pending invite automatically on registra
+    let (mut carol_ws, _, _) = connect_auth(server.address, "carol", 13, vec![]).await;
+    let carol_inv = read_frame(&mut carol_ws).await;
+    assert_eq!(carol_inv["type"], "group.invite.received");
+    assert_eq!(carol_inv["group_id"], gid);
+    send_json(
+        &mut carol_ws,
+        json!({
+            "v": 3,
+            "type": "group.invite.respond",
+            "request_id": "carol-acc",
+            "group_id": gid,
+            "accepted": true,
+        }),
+    )
+    .await;
+    let carol_state = read_frame(&mut carol_ws).await;
+    assert_eq!(carol_state["type"], "group.state");
+    assert_eq!(carol_state["members"].as_array().unwrap().len(), 3);
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.member.online");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn non_creatore_non_puo_invitare_annullare_rimuovere_o_eliminare() {
+    // Given
+    let server = TestServer::start().await;
+    let (mut alice_ws, alice_key, alice_doc) =
+        connect_auth(server.address, "alice", 21, vec![]).await;
+    let (mut bob_ws, bob_key, bob_doc) = connect_auth(server.address, "bob", 22, vec![]).await;
+    let (_carol_key, carol_doc) = identity_for(23, "carol");
+
+    let gid_bytes = [0x22_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "Solo Creatore";
+    let alice_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, gname);
+    send_json(
+        &mut alice_ws,
+        group_join_frame("j-a", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+
+    let bob_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 1, gname);
+    send_json(
+        &mut alice_ws,
+        group_invite_frame("i-b", &gid, gname, &alice_doc, &bob_doc, 1, &bob_sig),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+    assert_eq!(
+        read_frame(&mut bob_ws).await["type"],
+        "group.invite.received"
+    );
+    send_json(
+        &mut bob_ws,
+        json!({"v": 3, "type": "group.invite.respond", "request_id": "r-b", "group_id": gid, "accepted": true}),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.state");
+    let _ = read_frame(&mut alice_ws).await;
+    let _ = read_frame(&mut alice_ws).await;
+
+    // When / Then: non-creator Bob tries creator-only operations
+    let forged_carol = sign_member(&bob_key, &gid_bytes, &bob_doc, &carol_doc, 1, gname);
+    send_json(
+        &mut bob_ws,
+        group_invite_frame(
+            "bad-inv",
+            &gid,
+            gname,
+            &bob_doc,
+            &carol_doc,
+            1,
+            &forged_carol,
+        ),
+    )
+    .await;
+    let err1 = read_frame(&mut bob_ws).await;
+    assert_eq!(err1["type"], "error");
+    assert_eq!(err1["code"], "invalid_request");
+
+    send_json(
+        &mut bob_ws,
+        json!({"v": 3, "type": "group.invite.cancel", "request_id": "bad-can", "group_id": gid, "target_id": format_tacitus_id(carol_doc.id())}),
+    )
+    .await;
+    let err2 = read_frame(&mut bob_ws).await;
+    assert_eq!(err2["type"], "error");
+    assert_eq!(err2["code"], "invalid_request");
+
+    let forged_rev = sign_revoke(&bob_key, &gid_bytes, &bob_doc, &alice_doc, 2);
+    send_json(
+        &mut bob_ws,
+        json!({"v": 3, "type": "group.member.remove", "request_id": "bad-rem", "group_id": gid, "target_id": format_tacitus_id(alice_doc.id()), "epoch": 2, "revocation_signature": forged_rev}),
+    )
+    .await;
+    let err3 = read_frame(&mut bob_ws).await;
+    assert_eq!(err3["type"], "error");
+    assert_eq!(err3["code"], "invalid_request");
+
+    let forged_dis = sign_dissolve(&bob_key, &gid_bytes, &bob_doc);
+    send_json(
+        &mut bob_ws,
+        json!({"v": 3, "type": "group.delete", "request_id": "bad-del", "group_id": gid, "dissolution_signature": forged_dis}),
+    )
+    .await;
+    let err4 = read_frame(&mut bob_ws).await;
+    assert_eq!(err4["type"], "error");
+    assert_eq!(err4["code"], "invalid_request");
+
+    // Creator cannot group.leave
+    send_json(
+        &mut alice_ws,
+        json!({"v": 3, "type": "group.leave", "request_id": "bad-leave", "group_id": gid}),
+    )
+    .await;
+    let err5 = read_frame(&mut alice_ws).await;
+    assert_eq!(err5["type"], "error");
+    assert_eq!(err5["code"], "invalid_request");
+
+    // Non-creator Bob can group.leave
+    send_json(
+        &mut bob_ws,
+        json!({"v": 3, "type": "group.leave", "request_id": "ok-leave", "group_id": gid}),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.left");
+    let left_notif = read_frame(&mut alice_ws).await;
+    assert_eq!(left_notif["type"], "group.member.left");
+    assert_eq!(left_notif["tacitus_id"], format_tacitus_id(bob_doc.id()));
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn due_membri_online_chattano_senza_creatore_e_terzo_offline_vede_solo_live_al_rientro() {
+    // Given
+    let server = TestServer::start().await;
+    let (mut alice_ws, alice_key, alice_doc) =
+        connect_auth(server.address, "alice", 31, vec![]).await;
+    let (mut bob_ws, bob_key, bob_doc) = connect_auth(server.address, "bob", 32, vec![]).await;
+    let (mut carol_ws, carol_key, carol_doc) =
+        connect_auth(server.address, "carol", 33, vec![]).await;
+
+    let gid_bytes = [0x33_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "IRC Live";
+    let alice_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, gname);
+    let bob_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 1, gname);
+    let carol_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &carol_doc, 1, gname);
+
+    send_json(
+        &mut alice_ws,
+        group_join_frame("ja", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+    send_json(
+        &mut bob_ws,
+        group_join_frame("jb", &gid, gname, &alice_doc, 1, &bob_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+    send_json(
+        &mut carol_ws,
+        group_join_frame("jc", &gid, gname, &alice_doc, 1, &carol_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut carol_ws).await["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.member.online");
+
+    // Creator Alice goes offline
+    alice_ws.close(None).await.unwrap();
+    assert_eq!(
+        read_frame(&mut bob_ws).await["type"],
+        "group.member.offline"
+    );
+    assert_eq!(
+        read_frame(&mut carol_ws).await["type"],
+        "group.member.offline"
+    );
+
+    // When: Bob and Carol establish pairwise SenderKey over group.pairwise.send and exchange E2EE messages
+    let (mut bob_pair, mut carol_pair) =
+        complete_pairwise_handshake(&bob_key, bob_doc.clone(), &carol_key, carol_doc.clone());
+    let mut bob_sender = GroupSenderKey::new(&gid_bytes, bob_doc.id()).unwrap();
+    let dist_plain = bob_sender.distribution_json().unwrap();
+    let dist_ct = bob_pair
+        .encrypt_content(&dist_plain, 1_700_000_000_000)
+        .unwrap();
+
+    send_json(
+        &mut bob_ws,
+        json!({
+            "v": 3,
+            "type": "group.pairwise.send",
+            "request_id": "pw-sk",
+            "group_id": gid,
+            "to_id": format_tacitus_id(carol_doc.id()),
+            "kind": "sender_key",
+            "body": dist_ct,
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.pairwise.sent");
+    let pw_recv = read_frame(&mut carol_ws).await;
+    assert_eq!(pw_recv["type"], "group.pairwise.received");
+    assert_eq!(pw_recv["kind"], "sender_key");
+    let decrypted_dist = carol_pair
+        .decrypt(pw_recv["body"].as_str().unwrap())
+        .unwrap();
+    let mut carol_recv_key = GroupReceiverKey::from_distribution_json(
+        &gid_bytes,
+        bob_doc.id(),
+        decrypted_dist.content.as_deref().unwrap(),
+    )
+    .unwrap();
+
+    let msg_ct = bob_sender
+        .encrypt("ciao senza creatore", 1_700_000_000_001)
+        .unwrap();
+    send_json(
+        &mut bob_ws,
+        json!({
+            "v": 3,
+            "type": "group.message.send",
+            "request_id": "gm-1",
+            "group_id": gid,
+            "body": msg_ct,
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.message.sent");
+    let gm_recv = read_frame(&mut carol_ws).await;
+    assert_eq!(gm_recv["type"], "group.message.received");
+    assert_eq!(gm_recv["from_id"], format_tacitus_id(bob_doc.id()));
+    let plain = carol_recv_key
+        .decrypt(gm_recv["body"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(plain.text, "ciao senza creatore");
+
+    // When: Alice reconnects later, she gets live state only (no offline backlog) and receives subsequent messages
+    let (mut alice_ws2, _, _) = connect_auth(server.address, "alice", 31, vec![]).await;
+    send_json(
+        &mut alice_ws2,
+        group_join_frame("ja-2", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    let live_state = read_frame(&mut alice_ws2).await;
+    assert_eq!(live_state["type"], "group.state");
+    assert_eq!(live_state["members"].as_array().unwrap().len(), 3);
+    assert_no_frame(&mut alice_ws2).await;
+
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.member.online");
+    assert_eq!(
+        read_frame(&mut carol_ws).await["type"],
+        "group.member.online"
+    );
+
+    send_json(
+        &mut bob_ws,
+        json!({"v": 3, "type": "group.message.send", "request_id": "gm-2", "group_id": gid, "body": "dopo rientro"}),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.message.sent");
+    assert_eq!(read_frame(&mut alice_ws2).await["body"], "dopo rientro");
+    assert_eq!(read_frame(&mut carol_ws).await["body"], "dopo rientro");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn group_pairwise_send_isola_stanza_e_rifiuta_coppie_bloccate() {
+    // Given
+    let server = TestServer::start().await;
+    let (mut carol_ws, carol_key, carol_doc) =
+        connect_auth(server.address, "carol", 43, vec![]).await;
+    let (mut dave_ws, dave_key, dave_doc) = connect_auth(server.address, "dave", 44, vec![]).await;
+    let (_alice_key_unused, alice_doc_peek) = identity_for(41, "alice");
+    let (_bob_key_unused, bob_doc_peek) = identity_for(42, "bob");
+    let (mut alice_ws, alice_key, alice_doc) = connect_auth(
+        server.address,
+        "alice",
+        41,
+        vec![&format_tacitus_id(bob_doc_peek.id())],
+    )
+    .await;
+    let (mut bob_ws, _bob_key, bob_doc) = connect_auth(server.address, "bob", 42, vec![]).await;
+    assert_eq!(alice_doc.id(), alice_doc_peek.id());
+    assert_eq!(bob_doc.id(), bob_doc_peek.id());
+
+    let g1_bytes = [0x44_u8; 16];
+    let g1 = format_group_id(&g1_bytes);
+    let g2_bytes = [0x45_u8; 16];
+    let g2 = format_group_id(&g2_bytes);
+
+    // Carol creates G1 with Alice, Bob, Carol
+    for (ws, req, member_doc) in [
+        (&mut carol_ws, "c1", &carol_doc),
+        (&mut alice_ws, "a1", &alice_doc),
+        (&mut bob_ws, "b1", &bob_doc),
+    ] {
+        let sig = sign_member(&carol_key, &g1_bytes, &carol_doc, member_doc, 1, "Gruppo 1");
+        send_json(
+            ws,
+            group_join_frame(req, &g1, "Gruppo 1", &carol_doc, 1, &sig, vec![]),
+        )
+        .await;
+        assert_eq!(read_frame(ws).await["type"], "group.state");
+    }
+    // Drain member.online frames
+    let _ = read_frame(&mut carol_ws).await;
+    let _ = read_frame(&mut carol_ws).await;
+    let _ = read_frame(&mut alice_ws).await;
+
+    // Dave creates G2 with Dave only
+    let dave_sig = sign_member(&dave_key, &g2_bytes, &dave_doc, &dave_doc, 1, "Gruppo 2");
+    send_json(
+        &mut dave_ws,
+        group_join_frame("d2", &g2, "Gruppo 2", &dave_doc, 1, &dave_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut dave_ws).await["type"], "group.state");
+
+    // When / Then:
+    // 1. Alice cannot invite blocked Bob to a group Alice creates
+    let g3_bytes = [0x46_u8; 16];
+    let g3 = format_group_id(&g3_bytes);
+    let a_g3_self = sign_member(&alice_key, &g3_bytes, &alice_doc, &alice_doc, 1, "AliceG");
+    let a_g3_bob = sign_member(&alice_key, &g3_bytes, &alice_doc, &bob_doc, 1, "AliceG");
+    send_json(
+        &mut alice_ws,
+        group_join_frame("ag3", &g3, "AliceG", &alice_doc, 1, &a_g3_self, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+    send_json(
+        &mut alice_ws,
+        group_invite_frame("inv-blk", &g3, "AliceG", &alice_doc, &bob_doc, 1, &a_g3_bob),
+    )
+    .await;
+    let blk_inv_err = read_frame(&mut alice_ws).await;
+    assert_eq!(blk_inv_err["type"], "error");
+    assert_eq!(blk_inv_err["code"], "contact_unavailable");
+
+    // 2. Alice <-> Bob pairwise in G1 is rejected with contact_unavailable
+    send_json(
+        &mut alice_ws,
+        json!({"v": 3, "type": "group.pairwise.send", "request_id": "pw-ab", "group_id": g1, "to_id": format_tacitus_id(bob_doc.id()), "kind": "handshake", "body": "opaque"}),
+    )
+    .await;
+    let err_ab = read_frame(&mut alice_ws).await;
+    assert_eq!(err_ab["type"], "error");
+    assert_eq!(err_ab["code"], "contact_unavailable");
+
+    send_json(
+        &mut bob_ws,
+        json!({"v": 3, "type": "group.pairwise.send", "request_id": "pw-ba", "group_id": g1, "to_id": format_tacitus_id(alice_doc.id()), "kind": "handshake", "body": "opaque"}),
+    )
+    .await;
+    let err_ba = read_frame(&mut bob_ws).await;
+    assert_eq!(err_ba["type"], "error");
+    assert_eq!(err_ba["code"], "contact_unavailable");
+
+    // 3. Alice -> Dave in G1 (Dave not in G1) rejected with contact_unavailable
+    send_json(
+        &mut alice_ws,
+        json!({"v": 3, "type": "group.pairwise.send", "request_id": "pw-ad", "group_id": g1, "to_id": format_tacitus_id(dave_doc.id()), "kind": "handshake", "body": "opaque"}),
+    )
+    .await;
+    let err_ad = read_frame(&mut alice_ws).await;
+    assert_eq!(err_ad["type"], "error");
+    assert_eq!(err_ad["code"], "contact_unavailable");
+
+    // 4. Dave (not a member of G1) cannot send group.message.send or group.pairwise.send in G1
+    send_json(
+        &mut dave_ws,
+        json!({"v": 3, "type": "group.message.send", "request_id": "dm-1", "group_id": g1, "body": "intrusion"}),
+    )
+    .await;
+    let err_dave = read_frame(&mut dave_ws).await;
+    assert_eq!(err_dave["type"], "error");
+    assert_eq!(err_dave["code"], "group_unavailable");
+
+    // 5. Non-blocked pair (Alice -> Carol) works normally
+    send_json(
+        &mut alice_ws,
+        json!({"v": 3, "type": "group.pairwise.send", "request_id": "pw-ac", "group_id": g1, "to_id": format_tacitus_id(carol_doc.id()), "kind": "handshake", "body": "ok-pw"}),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.pairwise.sent"
+    );
+    let recv_ac = read_frame(&mut carol_ws).await;
+    assert_eq!(recv_ac["type"], "group.pairwise.received");
+    assert_eq!(recv_ac["body"], "ok-pw");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn rimozione_membro_espelle_memorizza_revoca_e_reinvito_con_epoca_maggiore_prevale() {
+    // Given
+    let server = TestServer::start().await;
+    let (mut alice_ws, alice_key, alice_doc) =
+        connect_auth(server.address, "alice", 51, vec![]).await;
+    let (mut bob_ws, _bob_key, bob_doc) = connect_auth(server.address, "bob", 52, vec![]).await;
+    let (mut carol_ws, _carol_key, carol_doc) =
+        connect_auth(server.address, "carol", 53, vec![]).await;
+
+    let gid_bytes = [0x55_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "Revoca Test";
+    let alice_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, gname);
+    let bob_sig1 = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 1, gname);
+    let bob_sig2 = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 2, gname);
+    let carol_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &carol_doc, 1, gname);
+
+    send_json(
+        &mut alice_ws,
+        group_join_frame("ja", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+    send_json(
+        &mut bob_ws,
+        group_join_frame("jb", &gid, gname, &alice_doc, 1, &bob_sig1, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+    send_json(
+        &mut carol_ws,
+        group_join_frame("jc", &gid, gname, &alice_doc, 1, &carol_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut carol_ws).await["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.member.online");
+
+    // When: Alice revokes Bob at epoch 2
+    let rev_sig = sign_revoke(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 2);
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 3,
+            "type": "group.member.remove",
+            "request_id": "rem-bob",
+            "group_id": gid,
+            "target_id": format_tacitus_id(bob_doc.id()),
+            "epoch": 2,
+            "revocation_signature": rev_sig,
+        }),
+    )
+    .await;
+    let rem_a = read_frame(&mut alice_ws).await;
+    let rem_c = read_frame(&mut carol_ws).await;
+    let rem_b = read_frame(&mut bob_ws).await;
+    assert_eq!(rem_a["type"], "group.member.removed");
+    assert_eq!(rem_a["request_id"], "rem-bob");
+    assert_eq!(rem_c["type"], "group.member.removed");
+    assert_eq!(rem_c["revocation_signature"], rev_sig);
+    assert_eq!(rem_b["type"], "group.member.removed");
+    assert_eq!(rem_b["epoch"], 2);
+
+    // Bob cannot rejoin with epoch 1 or epoch 2
+    send_json(
+        &mut bob_ws,
+        group_join_frame("jb-e1", &gid, gname, &alice_doc, 1, &bob_sig1, vec![]),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut bob_ws).await["code"],
+        "group_member_revoked"
+    );
+
+    send_json(
+        &mut bob_ws,
+        group_join_frame("jb-e2", &gid, gname, &alice_doc, 2, &bob_sig2, vec![]),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut bob_ws).await["code"],
+        "group_member_revoked"
+    );
+
+    // Alice re-invites Bob with member_epoch = 3 -> overrides revocation
+    let bob_sig3 = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 3, gname);
+    send_json(
+        &mut alice_ws,
+        group_invite_frame("reinv-b", &gid, gname, &alice_doc, &bob_doc, 3, &bob_sig3),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+    assert_eq!(
+        read_frame(&mut bob_ws).await["type"],
+        "group.invite.received"
+    );
+
+    send_json(
+        &mut bob_ws,
+        json!({"v": 3, "type": "group.invite.respond", "request_id": "acc-3", "group_id": gid, "accepted": true}),
+    )
+    .await;
+    let bob_state = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_state["type"], "group.state");
+    assert_eq!(bob_state["members"].as_array().unwrap().len(), 3);
+    assert_eq!(bob_state["revocations"].as_array().unwrap().len(), 1);
+
+    // And Bob reconnecting later with epoch 3 succeeds
+    bob_ws.close(None).await.unwrap();
+    let _ = read_frame(&mut alice_ws).await;
+    let _ = read_frame(&mut alice_ws).await;
+    let _ = read_frame(&mut alice_ws).await;
+    let (mut bob_ws2, _, _) = connect_auth(server.address, "bob", 52, vec![]).await;
+    send_json(
+        &mut bob_ws2,
+        group_join_frame("jb-e3", &gid, gname, &alice_doc, 3, &bob_sig3, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws2).await["type"], "group.state");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn eliminazione_gruppo_notifica_dissolved_annulla_inviti_e_blocca_rientro() {
+    // Given
+    let server = TestServer::start().await;
+    let (mut alice_ws, alice_key, alice_doc) =
+        connect_auth(server.address, "alice", 61, vec![]).await;
+    let (mut bob_ws, _bob_key, bob_doc) = connect_auth(server.address, "bob", 62, vec![]).await;
+    let (mut carol_ws, _carol_key, carol_doc) =
+        connect_auth(server.address, "carol", 63, vec![]).await;
+    let (mut dave_ws, _dave_key, dave_doc) = connect_auth(server.address, "dave", 64, vec![]).await;
+
+    let gid_bytes = [0x66_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "Scioglimento";
+    let alice_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, gname);
+    let bob_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 1, gname);
+    let carol_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &carol_doc, 1, gname);
+    let dave_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &dave_doc, 1, gname);
+
+    send_json(
+        &mut alice_ws,
+        group_join_frame("ja", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+    send_json(
+        &mut bob_ws,
+        group_join_frame("jb", &gid, gname, &alice_doc, 1, &bob_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+
+    // Carol has pending invite
+    send_json(
+        &mut alice_ws,
+        group_invite_frame("ic", &gid, gname, &alice_doc, &carol_doc, 1, &carol_sig),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+    assert_eq!(
+        read_frame(&mut carol_ws).await["type"],
+        "group.invite.received"
+    );
+
+    // When: Alice dissolves the group
+    let dissolve_sig = sign_dissolve(&alice_key, &gid_bytes, &alice_doc);
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 3,
+            "type": "group.delete",
+            "request_id": "del-1",
+            "group_id": gid,
+            "dissolution_signature": dissolve_sig,
+        }),
+    )
+    .await;
+
+    // Then: Alice gets group.deleted, Bob gets group.dissolved, Carol gets group.invite.cancelled
+    let del_ack = read_frame(&mut alice_ws).await;
+    assert_eq!(del_ack["type"], "group.deleted");
+    assert_eq!(del_ack["request_id"], "del-1");
+
+    let bob_dis = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_dis["type"], "group.dissolved");
+    assert_eq!(bob_dis["group_id"], gid);
+    assert_eq!(bob_dis["dissolution_signature"], dissolve_sig);
+
+    let carol_can = read_frame(&mut carol_ws).await;
+    assert_eq!(carol_can["type"], "group.invite.cancelled");
+    assert_eq!(carol_can["group_id"], gid);
+
+    // Offline/new member Dave attempting group.join gets group_dissolved
+    send_json(
+        &mut dave_ws,
+        group_join_frame("jd", &gid, gname, &alice_doc, 1, &dave_sig, vec![]),
+    )
+    .await;
+    let dave_err = read_frame(&mut dave_ws).await;
+    assert_eq!(dave_err["type"], "error");
+    assert_eq!(dave_err["code"], "group_dissolved");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn limiti_gruppi_membri_e_inviti_pendenti_sono_rispettati() {
+    // Given
+    let server = TestServer::start().await;
+    let (mut alice_ws, alice_key, alice_doc) =
+        connect_auth(server.address, "alice", 71, vec![]).await;
+
+    // 1. Max 16 active groups per identity
+    for i in 0_u8..16 {
+        let gid_bytes = [0x80 + i; 16];
+        let gid = format_group_id(&gid_bytes);
+        let sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, "Gruppo");
+        send_json(
+            &mut alice_ws,
+            group_join_frame(
+                &format!("g-{i}"),
+                &gid,
+                "Gruppo",
+                &alice_doc,
+                1,
+                &sig,
+                vec![],
+            ),
+        )
+        .await;
+        assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+    }
+    let gid_17_bytes = [0x99_u8; 16];
+    let gid_17 = format_group_id(&gid_17_bytes);
+    let sig_17 = sign_member(
+        &alice_key,
+        &gid_17_bytes,
+        &alice_doc,
+        &alice_doc,
+        1,
+        "Gruppo",
+    );
+    send_json(
+        &mut alice_ws,
+        group_join_frame("g-17", &gid_17, "Gruppo", &alice_doc, 1, &sig_17, vec![]),
+    )
+    .await;
+    let err_17 = read_frame(&mut alice_ws).await;
+    assert_eq!(err_17["type"], "error");
+    assert_eq!(err_17["code"], "too_many_groups");
+
+    // 2. Max 32 pending invites per group (using group 0x80 where Alice is creator)
+    let first_gid_bytes = [0x80_u8; 16];
+    let first_gid = format_group_id(&first_gid_bytes);
+    for i in 1_u8..=32 {
+        let (_, target_doc) = identity_for(100 + i, &format!("u_{i}"));
+        let sig = sign_member(
+            &alice_key,
+            &first_gid_bytes,
+            &alice_doc,
+            &target_doc,
+            1,
+            "Gruppo",
+        );
+        send_json(
+            &mut alice_ws,
+            group_invite_frame(
+                &format!("inv-{i}"),
+                &first_gid,
+                "Gruppo",
+                &alice_doc,
+                &target_doc,
+                1,
+                &sig,
+            ),
+        )
+        .await;
+        assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+    }
+    let (_, extra_target) = identity_for(140, "u_33");
+    let sig_33 = sign_member(
+        &alice_key,
+        &first_gid_bytes,
+        &alice_doc,
+        &extra_target,
+        1,
+        "Gruppo",
+    );
+    send_json(
+        &mut alice_ws,
+        group_invite_frame(
+            "inv-33",
+            &first_gid,
+            "Gruppo",
+            &alice_doc,
+            &extra_target,
+            1,
+            &sig_33,
+        ),
+    )
+    .await;
+    let err_inv = read_frame(&mut alice_ws).await;
+    assert_eq!(err_inv["type"], "error");
+    assert_eq!(err_inv["code"], "too_many_groups");
+
+    // 3. Max 32 members per group (fresh server to stay within 64 connections/IP)
+    server.stop().await;
+    let server2 = TestServer::start().await;
+    let (creator_key, creator_doc) = identity_for(150, "creator");
+    let full_gid_bytes = [0xA0_u8; 16];
+    let full_gid = format_group_id(&full_gid_bytes);
+    let mut member_sockets = Vec::new();
+    for i in 0_u8..32 {
+        let (mut ws, _, doc) =
+            connect_auth(server2.address, &format!("m_{i}"), 151 + i, vec![]).await;
+        let sig = sign_member(
+            &creator_key,
+            &full_gid_bytes,
+            &creator_doc,
+            &doc,
+            1,
+            "Pieno",
+        );
+        send_json(
+            &mut ws,
+            group_join_frame(
+                &format!("jm-{i}"),
+                &full_gid,
+                "Pieno",
+                &creator_doc,
+                1,
+                &sig,
+                vec![],
+            ),
+        )
+        .await;
+        assert_eq!(read_frame(&mut ws).await["type"], "group.state");
+        member_sockets.push(ws);
+    }
+    let (mut ws_33, _, doc_33) = connect_auth(server2.address, "m_33", 200, vec![]).await;
+    let sig_m33 = sign_member(
+        &creator_key,
+        &full_gid_bytes,
+        &creator_doc,
+        &doc_33,
+        1,
+        "Pieno",
+    );
+    send_json(
+        &mut ws_33,
+        group_join_frame(
+            "jm-33",
+            &full_gid,
+            "Pieno",
+            &creator_doc,
+            1,
+            &sig_m33,
+            vec![],
+        ),
+    )
+    .await;
+    let err_m33 = read_frame(&mut ws_33).await;
+    assert_eq!(err_m33["type"], "error");
+    assert_eq!(err_m33["code"], "group_unavailable");
+
+    drop(member_sockets);
+    server2.stop().await;
+}
+
+#[tokio::test]
+async fn scadenza_sessione_creatore_droppa_inviti_e_instradamento_multiplo_isola_peer_lenti() {
+    // Given
+    let (relay, actor) = avvia_relay_actor(64);
+    let (alice_key, alice_doc) = identity_for(211, "alice");
+    let (_bob_key, bob_doc) = identity_for(212, "bob");
+    let (_carol_key, carol_doc) = identity_for(213, "carol");
+    let (_dave_key, dave_doc) = identity_for(214, "dave");
+    let (_eve_key, eve_doc) = identity_for(215, "eve");
+
+    let alice_id = TacitusId::from_bytes(*alice_doc.id());
+    let bob_id = TacitusId::from_bytes(*bob_doc.id());
+    let carol_id = TacitusId::from_bytes(*carol_doc.id());
+    let dave_id = TacitusId::from_bytes(*dave_doc.id());
+    let eve_id = TacitusId::from_bytes(*eve_doc.id());
+
+    let alice_auth = IdentitaAutenticata::new(
+        alice_id.clone(),
+        alice_doc.nickname().to_owned(),
+        alice_doc.public_key().to_vec(),
+    )
+    .unwrap();
+    let bob_auth = IdentitaAutenticata::new(
+        bob_id.clone(),
+        bob_doc.nickname().to_owned(),
+        bob_doc.public_key().to_vec(),
+    )
+    .unwrap();
+    let carol_auth = IdentitaAutenticata::new(
+        carol_id.clone(),
+        carol_doc.nickname().to_owned(),
+        carol_doc.public_key().to_vec(),
+    )
+    .unwrap();
+    let dave_auth = IdentitaAutenticata::new(
+        dave_id.clone(),
+        dave_doc.nickname().to_owned(),
+        dave_doc.public_key().to_vec(),
+    )
+    .unwrap();
+    let eve_auth = IdentitaAutenticata::new(
+        eve_id.clone(),
+        eve_doc.nickname().to_owned(),
+        eve_doc.public_key().to_vec(),
+    )
+    .unwrap();
+
+    let s_alice = SessionId::new("s-alice").unwrap();
+    let s_bob = SessionId::new("s-bob").unwrap();
+    let s_carol = SessionId::new("s-carol").unwrap();
+    let s_eve = SessionId::new("s-eve").unwrap();
+    let (d_alice, mut rx_alice) = nuovo_canale_sessione(s_alice.clone(), 16);
+    let (d_bob, mut rx_bob) = nuovo_canale_sessione(s_bob.clone(), 1);
+    let (d_carol, mut rx_carol) = nuovo_canale_sessione(s_carol.clone(), 16);
+    let (d_eve, mut rx_eve) = nuovo_canale_sessione(s_eve.clone(), 16);
+
+    for (id, sess, dest) in [
+        (alice_auth.clone(), s_alice.clone(), d_alice),
+        (bob_auth, s_bob.clone(), d_bob),
+        (carol_auth, s_carol.clone(), d_carol),
+        (eve_auth, s_eve.clone(), d_eve),
+    ] {
+        relay
+            .registra(RegistrazioneSessione {
+                identita: id,
+                sessione: sess,
+                blocchi: vec![],
+                features: vec!["groups".to_owned()],
+                destinatario: dest,
+            })
+            .await
+            .unwrap();
+    }
+    let _ = rx_alice.eventi.recv().await.unwrap();
+    let _ = rx_carol.eventi.recv().await.unwrap();
+    let _ = rx_eve.eventi.recv().await.unwrap();
+
+    let gid_bytes = [0xC0_u8; 16];
+    let gid = GroupId::from_bytes(gid_bytes);
+    let sig_a = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_bytes,
+            &alice_doc,
+            &alice_doc,
+            1,
+            "ActorTest",
+        ))
+        .unwrap();
+    let sig_b = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_bytes,
+            &alice_doc,
+            &bob_doc,
+            1,
+            "ActorTest",
+        ))
+        .unwrap();
+    let sig_c = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_bytes,
+            &alice_doc,
+            &carol_doc,
+            1,
+            "ActorTest",
+        ))
+        .unwrap();
+    let sig_d = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_bytes,
+            &alice_doc,
+            &dave_doc,
+            1,
+            "ActorTest",
+        ))
+        .unwrap();
+    let sig_e = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_bytes,
+            &alice_doc,
+            &eve_doc,
+            1,
+            "ActorTest",
+        ))
+        .unwrap();
+
+    // Drain Bob after each join so his 1-slot mailbox stays open until Alice rejoins on s_alice_2
+    let _ = rx_bob.eventi.recv().await.unwrap();
+    for (sess, req, sig) in [
+        (s_alice.clone(), "ja", sig_a.clone()),
+        (s_bob.clone(), "jb", sig_b),
+        (s_carol.clone(), "jc", sig_c),
+    ] {
+        relay
+            .esegui(ComandoRelay::UniscitiAlGruppo {
+                sessione: sess,
+                richiesta: RichiestaId::new(req).unwrap(),
+                group_id: gid.clone(),
+                nome: tacitus_backend::domain::gruppi::NomeGruppo::parse("ActorTest").unwrap(),
+                creatore_id: alice_id.clone(),
+                creatore_nickname: alice_doc.nickname().to_owned(),
+                creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+                epoca: 1,
+                firma: sig,
+                revoche: vec![],
+            })
+            .await
+            .unwrap();
+        while rx_bob.eventi.try_recv().is_ok() {}
+    }
+    while rx_alice.eventi.try_recv().is_ok() {}
+    while rx_bob.eventi.try_recv().is_ok() {}
+    while rx_carol.eventi.try_recv().is_ok() {}
+
+    // Send invite to offline Dave and online Eve
+    relay
+        .esegui(ComandoRelay::InviaInvitoGruppo {
+            sessione: s_alice.clone(),
+            richiesta: RichiestaId::new("inv-d").unwrap(),
+            group_id: gid.clone(),
+            nome: tacitus_backend::domain::gruppi::NomeGruppo::parse("ActorTest").unwrap(),
+            destinatario: dave_id.clone(),
+            creatore_nickname: alice_doc.nickname().to_owned(),
+            creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+            epoca: 1,
+            firma: sig_d,
+        })
+        .await
+        .unwrap();
+    let _ = rx_alice.eventi.recv().await.unwrap();
+    relay
+        .esegui(ComandoRelay::InviaInvitoGruppo {
+            sessione: s_alice.clone(),
+            richiesta: RichiestaId::new("inv-e").unwrap(),
+            group_id: gid.clone(),
+            nome: tacitus_backend::domain::gruppi::NomeGruppo::parse("ActorTest").unwrap(),
+            destinatario: eve_id.clone(),
+            creatore_nickname: alice_doc.nickname().to_owned(),
+            creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+            epoca: 1,
+            firma: sig_e,
+        })
+        .await
+        .unwrap();
+    let _ = rx_alice.eventi.recv().await.unwrap();
+    assert!(matches!(
+        rx_eve.eventi.recv().await,
+        Some(EventoSessione::InvitoGruppoRicevuto { group_id, .. }) if group_id == gid
+    ));
+
+    // Alice replaces active session with s_alice_2 -> Carol & Bob see MembroGruppoOffline(alice)
+    let s_alice_2 = SessionId::new("s-alice-2").unwrap();
+    let (d_alice_2, mut rx_alice_2) = nuovo_canale_sessione(s_alice_2.clone(), 16);
+    relay
+        .registra(RegistrazioneSessione {
+            identita: alice_auth,
+            sessione: s_alice_2.clone(),
+            blocchi: vec![],
+            features: vec!["groups".to_owned()],
+            destinatario: d_alice_2,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        *rx_alice.chiusura.borrow(),
+        Some(MotivoChiusura::SessioneSostituita)
+    );
+    let _ = rx_alice_2.eventi.recv().await.unwrap();
+    let mut carol_events = Vec::new();
+    while let Ok(ev) = rx_carol.eventi.try_recv() {
+        carol_events.push(ev);
+    }
+    assert!(carol_events.iter().any(|ev| matches!(
+        ev,
+        EventoSessione::MembroGruppoOffline { group_id, tacitus_id }
+            if group_id == &gid && tacitus_id == &alice_id
+    )));
+    // Drain MembroGruppoOffline(alice) from Bob's 1-slot mailbox before ja-2 fills it
+    let _ = rx_bob.eventi.recv().await.unwrap();
+
+    // Alice rejoins on s_alice_2 (which fills Bob's 1-slot mailbox with MembroGruppoOnline(alice))
+    relay
+        .esegui(ComandoRelay::UniscitiAlGruppo {
+            sessione: s_alice_2.clone(),
+            richiesta: RichiestaId::new("ja-2").unwrap(),
+            group_id: gid.clone(),
+            nome: tacitus_backend::domain::gruppi::NomeGruppo::parse("ActorTest").unwrap(),
+            creatore_id: alice_id.clone(),
+            creatore_nickname: alice_doc.nickname().to_owned(),
+            creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+            epoca: 1,
+            firma: sig_a,
+            revoche: vec![],
+        })
+        .await
+        .unwrap();
+    let _ = rx_alice_2.eventi.recv().await.unwrap();
+    let _ = rx_carol.eventi.recv().await.unwrap();
+
+    // Now Bob's 1-slot mailbox is FULL -> InstradamentoMultiplo hits MailboxPiena on Bob, evicts Bob, and STILL delivers to Carol and Alice!
+    let fanout_res = relay
+        .esegui(ComandoRelay::InstradaMessaggioGruppo {
+            sessione: s_alice_2.clone(),
+            richiesta: RichiestaId::new("gm-fan").unwrap(),
+            group_id: gid.clone(),
+            corpo: CorpoCifrato::new("hello-carol").unwrap(),
+        })
+        .await;
+    assert_eq!(fanout_res, Ok(()));
+    assert_eq!(
+        *rx_bob.chiusura.borrow(),
+        Some(MotivoChiusura::SessioneLenta)
+    );
+    let mut alice2_events = Vec::new();
+    while let Ok(ev) = rx_alice_2.eventi.try_recv() {
+        alice2_events.push(ev);
+    }
+    assert!(alice2_events.iter().any(|ev| matches!(
+        ev,
+        EventoSessione::MessaggioGruppoInviato { group_id, .. } if group_id == &gid
+    )));
+    assert!(alice2_events.iter().any(|ev| matches!(
+        ev,
+        EventoSessione::MembroGruppoOffline { group_id, tacitus_id } if group_id == &gid && tacitus_id == &bob_id
+    )));
+    let mut carol_fanout = Vec::new();
+    while let Ok(ev) = rx_carol.eventi.try_recv() {
+        carol_fanout.push(ev);
+    }
+    assert!(carol_fanout.iter().any(|ev| matches!(
+        ev,
+        EventoSessione::MessaggioGruppoRicevuto { group_id, .. } if group_id == &gid
+    )));
+    assert!(carol_fanout.iter().any(|ev| matches!(
+        ev,
+        EventoSessione::MembroGruppoOffline { group_id, tacitus_id } if group_id == &gid && tacitus_id == &bob_id
+    )));
+
+    // When Alice disconnects and her session expires, Dave's and Eve's pending invites are dropped
+    relay
+        .esegui(ComandoRelay::Disconnetti {
+            sessione: s_alice_2.clone(),
+        })
+        .await
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::ScadenzaSessione {
+            identita: alice_id,
+            sessione: s_alice_2,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx_eve.eventi.try_recv(),
+        Ok(EventoSessione::InvitoGruppoAnnullato {
+            richiesta: None,
+            group_id,
+            destinatario,
+        }) if group_id == gid && destinatario == eve_id
+    ));
+
+    let s_dave = SessionId::new("s-dave").unwrap();
+    let (d_dave, mut rx_dave) = nuovo_canale_sessione(s_dave.clone(), 16);
+    relay
+        .registra(RegistrazioneSessione {
+            identita: dave_auth,
+            sessione: s_dave,
+            blocchi: vec![],
+            features: vec![],
+            destinatario: d_dave,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx_dave.eventi.recv().await,
+        Some(EventoSessione::AutenticazioneCompletata { .. })
+    ));
+    assert!(rx_dave.eventi.try_recv().is_err());
+
+    relay.arresta().await.unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+async fn group_join_propaga_revoche_con_creatore_offline_e_blocchi_filtrano_inviti() {
+    // Given
+    let server = TestServer::start().await;
+    let (alice_key, alice_doc) = identity_for(221, "alice");
+    let (mut bob_ws, _bob_key, bob_doc) = connect_auth(server.address, "bob", 222, vec![]).await;
+    let (mut carol_ws, _carol_key, carol_doc) =
+        connect_auth(server.address, "carol", 223, vec![]).await;
+
+    let gid_bytes = [0xD0_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "Propaga Revoca";
+    let bob_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 1, gname);
+    let carol_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &carol_doc, 1, gname);
+    let rev_bob = sign_revoke(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 2);
+
+    // Bob joins first while Creator Alice is offline
+    send_json(
+        &mut bob_ws,
+        group_join_frame("jb-first", &gid, gname, &alice_doc, 1, &bob_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.state");
+
+    // When: Carol joins carrying Creator-signed revocation against Bob -> Bob is evicted immediately
+    send_json(
+        &mut carol_ws,
+        group_join_frame(
+            "jc-rev",
+            &gid,
+            gname,
+            &alice_doc,
+            1,
+            &carol_sig,
+            vec![json!({
+                "target_id": format_tacitus_id(bob_doc.id()),
+                "epoch": 2,
+                "revocation_signature": rev_bob,
+            })],
+        ),
+    )
+    .await;
+    let carol_state = read_frame(&mut carol_ws).await;
+    assert_eq!(carol_state["type"], "group.state");
+    assert_eq!(carol_state["revocations"].as_array().unwrap().len(), 1);
+    let bob_kicked = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_kicked["type"], "group.member.removed");
+    assert_eq!(bob_kicked["target_id"], format_tacitus_id(bob_doc.id()));
+
+    // And Bob cannot rejoin with epoch 1
+    send_json(
+        &mut bob_ws,
+        group_join_frame("jb-again", &gid, gname, &alice_doc, 1, &bob_sig, vec![]),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut bob_ws).await["code"],
+        "group_member_revoked"
+    );
+
+    // And when Alice invites Dave (offline), then Dave connects blocking Alice, Dave receives NO group.invite.received
+    let (mut alice_ws, _, _) = connect_auth(server.address, "alice", 221, vec![]).await;
+    let (_dave_key, dave_doc) = identity_for(224, "dave");
+    let gid2_bytes = [0xD1_u8; 16];
+    let gid2 = format_group_id(&gid2_bytes);
+    let dave_sig = sign_member(
+        &alice_key,
+        &gid2_bytes,
+        &alice_doc,
+        &dave_doc,
+        1,
+        "Blocco Invite",
+    );
+    send_json(
+        &mut alice_ws,
+        group_invite_frame(
+            "inv-dave-blk",
+            &gid2,
+            "Blocco Invite",
+            &alice_doc,
+            &dave_doc,
+            1,
+            &dave_sig,
+        ),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.invite.sent");
+
+    let (mut dave_ws, _, _) = connect_auth(
+        server.address,
+        "dave",
+        224,
+        vec![&format_tacitus_id(alice_doc.id())],
+    )
+    .await;
+    assert_no_frame(&mut dave_ws).await;
+
+    server.stop().await;
+}
+
+#[test]
+fn parse_frame_client_valida_campi_dei_frame_gruppo() {
+    use tacitus_backend::infrastructure::protocol_v3::{ErroreFrame, parse_frame_client};
+
+    let gid = format_group_id(&[0x01_u8; 16]);
+    let tid = format_tacitus_id(&[0x02_u8; 16]);
+
+    // Unknown field rejected
+    let extra = json!({
+        "v": 3,
+        "type": "group.leave",
+        "request_id": "r1",
+        "group_id": gid,
+        "extra": true,
+    })
+    .to_string();
+    assert_eq!(parse_frame_client(&extra), Err(ErroreFrame::NonValido));
+
+    // Invalid group_id rejected
+    let bad_gid = json!({
+        "v": 3,
+        "type": "group.leave",
+        "request_id": "r1",
+        "group_id": "not-a-group",
+    })
+    .to_string();
+    assert_eq!(parse_frame_client(&bad_gid), Err(ErroreFrame::NonValido));
+
+    // Empty body vs oversized body in group.message.send
+    let empty_body = json!({
+        "v": 3,
+        "type": "group.message.send",
+        "request_id": "r1",
+        "group_id": gid,
+        "body": "",
+    })
+    .to_string();
+    assert_eq!(parse_frame_client(&empty_body), Err(ErroreFrame::NonValido));
+
+    let large_body = json!({
+        "v": 3,
+        "type": "group.message.send",
+        "request_id": "r1",
+        "group_id": gid,
+        "body": "a".repeat(48 * 1024 + 1),
+    })
+    .to_string();
+    assert_eq!(
+        parse_frame_client(&large_body),
+        Err(ErroreFrame::DatiTroppoGrandi)
+    );
+
+    // Invalid kind in group.pairwise.send
+    let bad_kind = json!({
+        "v": 3,
+        "type": "group.pairwise.send",
+        "request_id": "r1",
+        "group_id": gid,
+        "to_id": tid,
+        "kind": "unknown",
+        "body": "opaque",
+    })
+    .to_string();
+    assert_eq!(parse_frame_client(&bad_kind), Err(ErroreFrame::NonValido));
+
+    // Valid group.pairwise.send with sender_key
+    let ok_pw = json!({
+        "v": 3,
+        "type": "group.pairwise.send",
+        "request_id": "r1",
+        "group_id": gid,
+        "to_id": tid,
+        "kind": "sender_key",
+        "body": "opaque",
+    })
+    .to_string();
+    assert!(parse_frame_client(&ok_pw).is_ok());
+}

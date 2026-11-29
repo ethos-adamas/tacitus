@@ -1,10 +1,12 @@
+mod gruppi;
 mod registrazione;
 mod relazioni;
 mod sessioni;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::domain::{
+    gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo},
     identita::{IdentitaAutenticata, TacitusId},
     relazioni::{Blocco, IntentoDiContatto, Relazione},
     sessioni::{SessionId, StatoSessione},
@@ -19,6 +21,31 @@ struct IdentitaRegistrata {
     features: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+struct InvitoGruppoPendente {
+    nome: NomeGruppo,
+    creatore_id: TacitusId,
+    creatore_nickname: String,
+    creatore_chiave_pubblica: Vec<u8>,
+    epoca: u64,
+    firma: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+struct StanzaGruppo {
+    group_id: GroupId,
+    nome: NomeGruppo,
+    creatore_id: TacitusId,
+    membri_online: HashMap<TacitusId, MembroGruppoOnline>,
+    inviti_pendenti: HashMap<TacitusId, InvitoGruppoPendente>,
+    revoche: HashMap<TacitusId, RevocaGruppo>,
+}
+
+#[derive(Clone, Debug)]
+struct GruppoScioltoTombstone {
+    creatore_id: TacitusId,
+}
+
 #[derive(Default)]
 pub struct Relay {
     identita: HashMap<TacitusId, IdentitaRegistrata>,
@@ -27,6 +54,9 @@ pub struct Relay {
     intenti_riconnessione: HashSet<IntentoDiContatto>,
     relazioni: HashSet<Relazione>,
     blocchi: HashSet<Blocco>,
+    gruppi: HashMap<GroupId, StanzaGruppo>,
+    gruppi_sciolti: HashMap<GroupId, GruppoScioltoTombstone>,
+    ordine_gruppi_sciolti: VecDeque<GroupId>,
 }
 
 impl Relay {
@@ -84,6 +114,109 @@ impl Relay {
                 tipo,
                 corpo,
             } => self.instrada(sessione, richiesta, destinatario, tipo, corpo),
+            ComandoRelay::UniscitiAlGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                nome,
+                creatore_id,
+                creatore_nickname,
+                creatore_chiave_pubblica,
+                epoca,
+                firma,
+                revoche,
+            } => self.unisciti_al_gruppo(
+                &sessione,
+                richiesta,
+                group_id,
+                nome,
+                creatore_id,
+                creatore_nickname,
+                creatore_chiave_pubblica,
+                epoca,
+                firma,
+                revoche,
+            ),
+            ComandoRelay::InviaInvitoGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                nome,
+                destinatario,
+                creatore_nickname,
+                creatore_chiave_pubblica,
+                epoca,
+                firma,
+            } => self.invia_invito_gruppo(
+                &sessione,
+                richiesta,
+                group_id,
+                nome,
+                destinatario,
+                creatore_nickname,
+                creatore_chiave_pubblica,
+                epoca,
+                firma,
+            ),
+            ComandoRelay::AnnullaInvitoGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                destinatario,
+            } => self.annulla_invito_gruppo(&sessione, richiesta, group_id, destinatario),
+            ComandoRelay::RispondiInvitoGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                accettato,
+            } => self.rispondi_invito_gruppo(&sessione, richiesta, group_id, accettato),
+            ComandoRelay::RimuoviMembroGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                destinatario,
+                epoca,
+                firma,
+            } => self.rimuovi_membro_gruppo(
+                &sessione,
+                richiesta,
+                group_id,
+                destinatario,
+                epoca,
+                firma,
+            ),
+            ComandoRelay::EliminaGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                firma,
+            } => self.elimina_gruppo(&sessione, richiesta, group_id, firma),
+            ComandoRelay::AbbandonaGruppo {
+                sessione,
+                richiesta,
+                group_id,
+            } => self.abbandona_gruppo(&sessione, richiesta, group_id),
+            ComandoRelay::InstradaPairwiseGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                destinatario,
+                tipo,
+                corpo,
+            } => self.instrada_pairwise_gruppo(
+                sessione,
+                richiesta,
+                group_id,
+                destinatario,
+                tipo,
+                corpo,
+            ),
+            ComandoRelay::InstradaMessaggioGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                corpo,
+            } => self.instrada_messaggio_gruppo(sessione, richiesta, group_id, corpo),
         }
     }
 

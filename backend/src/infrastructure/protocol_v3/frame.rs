@@ -3,6 +3,10 @@ use std::str::FromStr;
 use serde::Deserialize;
 
 use crate::domain::{
+    gruppi::{
+        GroupId, MASSIME_REVOCHE_PER_GRUPPO, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo,
+        decodifica_chiave_pubblica, decodifica_firma,
+    },
     identita::TacitusId,
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
     relazioni::{
@@ -58,6 +62,65 @@ pub enum FrameClient {
         tipo: TipoPayload,
         corpo: CorpoCifrato,
     },
+    UniscitiAlGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        nome: NomeGruppo,
+        creatore_id: TacitusId,
+        creatore_nickname: String,
+        creatore_chiave_pubblica: Vec<u8>,
+        epoca: u64,
+        firma: Vec<u8>,
+        revoche: Vec<RevocaGruppo>,
+    },
+    InviaInvitoGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        nome: NomeGruppo,
+        destinatario: TacitusId,
+        creatore_nickname: String,
+        creatore_chiave_pubblica: Vec<u8>,
+        epoca: u64,
+        firma: Vec<u8>,
+    },
+    AnnullaInvitoGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        destinatario: TacitusId,
+    },
+    RispondiInvitoGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        accettato: bool,
+    },
+    RimuoviMembroGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        destinatario: TacitusId,
+        epoca: u64,
+        firma: Vec<u8>,
+    },
+    EliminaGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        firma: Vec<u8>,
+    },
+    AbbandonaGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+    },
+    InstradaPairwiseGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        destinatario: TacitusId,
+        tipo: TipoPayloadPairwiseGruppo,
+        corpo: CorpoCifrato,
+    },
+    InstradaMessaggioGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        corpo: CorpoCifrato,
+    },
 }
 
 impl FrameClient {
@@ -69,7 +132,16 @@ impl FrameClient {
             | Self::RimuoviContatto { richiesta, .. }
             | Self::Blocca { richiesta, .. }
             | Self::Sblocca { richiesta, .. }
-            | Self::Instrada { richiesta, .. } => Some(richiesta),
+            | Self::Instrada { richiesta, .. }
+            | Self::UniscitiAlGruppo { richiesta, .. }
+            | Self::InviaInvitoGruppo { richiesta, .. }
+            | Self::AnnullaInvitoGruppo { richiesta, .. }
+            | Self::RispondiInvitoGruppo { richiesta, .. }
+            | Self::RimuoviMembroGruppo { richiesta, .. }
+            | Self::EliminaGruppo { richiesta, .. }
+            | Self::AbbandonaGruppo { richiesta, .. }
+            | Self::InstradaPairwiseGruppo { richiesta, .. }
+            | Self::InstradaMessaggioGruppo { richiesta, .. } => Some(richiesta),
             Self::RispostaAutenticazione { .. } | Self::SincronizzaBlocchi { .. } => None,
         }
     }
@@ -82,6 +154,30 @@ struct VoceRiconnessioneWire {
     nickname: String,
     public_key: String,
     signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevocaGruppoWire {
+    target_id: String,
+    epoch: u64,
+    revocation_signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TipoPayloadPairwiseGruppoWire {
+    Handshake,
+    SenderKey,
+}
+
+impl From<TipoPayloadPairwiseGruppoWire> for TipoPayloadPairwiseGruppo {
+    fn from(value: TipoPayloadPairwiseGruppoWire) -> Self {
+        match value {
+            TipoPayloadPairwiseGruppoWire::Handshake => Self::Handshake,
+            TipoPayloadPairwiseGruppoWire::SenderKey => Self::SenderKey,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -148,6 +244,84 @@ enum FrameClientWire {
         to_id: String,
         body: String,
     },
+    #[serde(rename = "group.join")]
+    UniscitiAlGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        group_name: String,
+        creator_id: String,
+        creator_nickname: String,
+        creator_public_key: String,
+        member_epoch: u64,
+        member_signature: String,
+        #[serde(default)]
+        revocations: Vec<RevocaGruppoWire>,
+    },
+    #[serde(rename = "group.invite.send")]
+    InviaInvitoGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        group_name: String,
+        target_id: String,
+        creator_nickname: String,
+        creator_public_key: String,
+        member_epoch: u64,
+        member_signature: String,
+    },
+    #[serde(rename = "group.invite.cancel")]
+    AnnullaInvitoGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        target_id: String,
+    },
+    #[serde(rename = "group.invite.respond")]
+    RispondiInvitoGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        accepted: bool,
+    },
+    #[serde(rename = "group.member.remove")]
+    RimuoviMembroGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        target_id: String,
+        epoch: u64,
+        revocation_signature: String,
+    },
+    #[serde(rename = "group.delete")]
+    EliminaGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        dissolution_signature: String,
+    },
+    #[serde(rename = "group.leave")]
+    AbbandonaGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+    },
+    #[serde(rename = "group.pairwise.send")]
+    InstradaPairwiseGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        to_id: String,
+        kind: TipoPayloadPairwiseGruppoWire,
+        body: String,
+    },
+    #[serde(rename = "group.message.send")]
+    InstradaMessaggioGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        body: String,
+    },
 }
 
 impl FrameClientWire {
@@ -162,7 +336,16 @@ impl FrameClientWire {
             | Self::Blocca { v, .. }
             | Self::Sblocca { v, .. }
             | Self::InviaHandshake { v, .. }
-            | Self::InviaMessaggio { v, .. } => *v,
+            | Self::InviaMessaggio { v, .. }
+            | Self::UniscitiAlGruppo { v, .. }
+            | Self::InviaInvitoGruppo { v, .. }
+            | Self::AnnullaInvitoGruppo { v, .. }
+            | Self::RispondiInvitoGruppo { v, .. }
+            | Self::RimuoviMembroGruppo { v, .. }
+            | Self::EliminaGruppo { v, .. }
+            | Self::AbbandonaGruppo { v, .. }
+            | Self::InstradaPairwiseGruppo { v, .. }
+            | Self::InstradaMessaggioGruppo { v, .. } => *v,
         }
     }
 }
@@ -273,6 +456,149 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             body,
             ..
         } => parse_payload(request_id, to_id, body, TipoPayload::Messaggio),
+        FrameClientWire::UniscitiAlGruppo {
+            request_id,
+            group_id,
+            group_name,
+            creator_id,
+            creator_nickname,
+            creator_public_key,
+            member_epoch,
+            member_signature,
+            revocations,
+            ..
+        } => {
+            if member_epoch == 0 || revocations.len() > MASSIME_REVOCHE_PER_GRUPPO {
+                return Err(ErroreFrame::NonValido);
+            }
+            let revoche = revocations
+                .into_iter()
+                .map(|r| {
+                    RevocaGruppo::parse(&r.target_id, r.epoch, &r.revocation_signature)
+                        .map_err(|_| ErroreFrame::NonValido)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(FrameClient::UniscitiAlGruppo {
+                richiesta: parse_richiesta(request_id)?,
+                group_id: parse_group_id(group_id)?,
+                nome: parse_group_name(group_name)?,
+                creatore_id: parse_tacitus_id(creator_id)?,
+                creatore_nickname: creator_nickname,
+                creatore_chiave_pubblica: decodifica_chiave_pubblica(&creator_public_key)
+                    .map_err(|_| ErroreFrame::NonValido)?,
+                epoca: member_epoch,
+                firma: decodifica_firma(&member_signature).map_err(|_| ErroreFrame::NonValido)?,
+                revoche,
+            })
+        }
+        FrameClientWire::InviaInvitoGruppo {
+            request_id,
+            group_id,
+            group_name,
+            target_id,
+            creator_nickname,
+            creator_public_key,
+            member_epoch,
+            member_signature,
+            ..
+        } => {
+            if member_epoch == 0 {
+                return Err(ErroreFrame::NonValido);
+            }
+            Ok(FrameClient::InviaInvitoGruppo {
+                richiesta: parse_richiesta(request_id)?,
+                group_id: parse_group_id(group_id)?,
+                nome: parse_group_name(group_name)?,
+                destinatario: parse_tacitus_id(target_id)?,
+                creatore_nickname: creator_nickname,
+                creatore_chiave_pubblica: decodifica_chiave_pubblica(&creator_public_key)
+                    .map_err(|_| ErroreFrame::NonValido)?,
+                epoca: member_epoch,
+                firma: decodifica_firma(&member_signature).map_err(|_| ErroreFrame::NonValido)?,
+            })
+        }
+        FrameClientWire::AnnullaInvitoGruppo {
+            request_id,
+            group_id,
+            target_id,
+            ..
+        } => Ok(FrameClient::AnnullaInvitoGruppo {
+            richiesta: parse_richiesta(request_id)?,
+            group_id: parse_group_id(group_id)?,
+            destinatario: parse_tacitus_id(target_id)?,
+        }),
+        FrameClientWire::RispondiInvitoGruppo {
+            request_id,
+            group_id,
+            accepted,
+            ..
+        } => Ok(FrameClient::RispondiInvitoGruppo {
+            richiesta: parse_richiesta(request_id)?,
+            group_id: parse_group_id(group_id)?,
+            accettato: accepted,
+        }),
+        FrameClientWire::RimuoviMembroGruppo {
+            request_id,
+            group_id,
+            target_id,
+            epoch,
+            revocation_signature,
+            ..
+        } => {
+            if epoch == 0 {
+                return Err(ErroreFrame::NonValido);
+            }
+            Ok(FrameClient::RimuoviMembroGruppo {
+                richiesta: parse_richiesta(request_id)?,
+                group_id: parse_group_id(group_id)?,
+                destinatario: parse_tacitus_id(target_id)?,
+                epoca: epoch,
+                firma: decodifica_firma(&revocation_signature)
+                    .map_err(|_| ErroreFrame::NonValido)?,
+            })
+        }
+        FrameClientWire::EliminaGruppo {
+            request_id,
+            group_id,
+            dissolution_signature,
+            ..
+        } => Ok(FrameClient::EliminaGruppo {
+            richiesta: parse_richiesta(request_id)?,
+            group_id: parse_group_id(group_id)?,
+            firma: decodifica_firma(&dissolution_signature).map_err(|_| ErroreFrame::NonValido)?,
+        }),
+        FrameClientWire::AbbandonaGruppo {
+            request_id,
+            group_id,
+            ..
+        } => Ok(FrameClient::AbbandonaGruppo {
+            richiesta: parse_richiesta(request_id)?,
+            group_id: parse_group_id(group_id)?,
+        }),
+        FrameClientWire::InstradaPairwiseGruppo {
+            request_id,
+            group_id,
+            to_id,
+            kind,
+            body,
+            ..
+        } => Ok(FrameClient::InstradaPairwiseGruppo {
+            richiesta: parse_richiesta(request_id)?,
+            group_id: parse_group_id(group_id)?,
+            destinatario: parse_tacitus_id(to_id)?,
+            tipo: kind.into(),
+            corpo: parse_corpo(body)?,
+        }),
+        FrameClientWire::InstradaMessaggioGruppo {
+            request_id,
+            group_id,
+            body,
+            ..
+        } => Ok(FrameClient::InstradaMessaggioGruppo {
+            richiesta: parse_richiesta(request_id)?,
+            group_id: parse_group_id(group_id)?,
+            corpo: parse_corpo(body)?,
+        }),
     }
 }
 
@@ -303,6 +629,21 @@ fn parse_richiesta(value: String) -> Result<RichiestaId, ErroreFrame> {
 
 fn parse_tacitus_id(value: String) -> Result<TacitusId, ErroreFrame> {
     TacitusId::from_str(&value).map_err(|_| ErroreFrame::NonValido)
+}
+
+fn parse_group_id(value: String) -> Result<GroupId, ErroreFrame> {
+    GroupId::from_str(&value).map_err(|_| ErroreFrame::NonValido)
+}
+
+fn parse_group_name(value: String) -> Result<NomeGruppo, ErroreFrame> {
+    NomeGruppo::parse(&value).map_err(|_| ErroreFrame::NonValido)
+}
+
+fn parse_corpo(corpo: String) -> Result<CorpoCifrato, ErroreFrame> {
+    if corpo.is_empty() {
+        return Err(ErroreFrame::NonValido);
+    }
+    CorpoCifrato::new(corpo).map_err(|_| ErroreFrame::DatiTroppoGrandi)
 }
 
 fn parse_payload(

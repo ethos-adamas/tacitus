@@ -1,3 +1,4 @@
+pub mod gruppi;
 pub mod identita;
 pub mod relay;
 pub mod relazioni;

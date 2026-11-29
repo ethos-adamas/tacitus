@@ -27,6 +27,7 @@ impl Relay {
         runtime.sessione = StatoSessione::InAttesaDiRiconnessione(sessione.clone());
 
         let mut eventi = self.notifica_presenza(&identita, Presenza::Offline);
+        eventi.extend(self.disconnetti_da_gruppi(&identita));
         eventi.push(EventoRelay::PianificaScadenza {
             identita,
             sessione: sessione.clone(),
@@ -72,8 +73,10 @@ impl Relay {
             }
         }
         self.rimuovi_intenti_uscenti(identita);
+        eventi.extend(self.rimuovi_inviti_gruppo_creatore(identita));
         self.blocchi.retain(|blocco| blocco.da != *identita);
         self.identita.remove(identita);
+        self.pulisci_stanze_gruppo_dopo_scadenza();
         eventi
     }
 

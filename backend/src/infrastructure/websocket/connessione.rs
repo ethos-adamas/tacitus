@@ -217,6 +217,151 @@ fn comando(
                 corpo,
             })
         }
+        FrameClient::UniscitiAlGruppo {
+            richiesta,
+            group_id,
+            nome,
+            creatore_id,
+            creatore_nickname,
+            creatore_chiave_pubblica,
+            epoca,
+            firma,
+            revoche,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::UniscitiAlGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                nome,
+                creatore_id,
+                creatore_nickname,
+                creatore_chiave_pubblica,
+                epoca,
+                firma,
+                revoche,
+            })
+        }
+        FrameClient::InviaInvitoGruppo {
+            richiesta,
+            group_id,
+            nome,
+            destinatario,
+            creatore_nickname,
+            creatore_chiave_pubblica,
+            epoca,
+            firma,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::InviaInvitoGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                nome,
+                destinatario,
+                creatore_nickname,
+                creatore_chiave_pubblica,
+                epoca,
+                firma,
+            })
+        }
+        FrameClient::AnnullaInvitoGruppo {
+            richiesta,
+            group_id,
+            destinatario,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::AnnullaInvitoGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                destinatario,
+            })
+        }
+        FrameClient::RispondiInvitoGruppo {
+            richiesta,
+            group_id,
+            accettato,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::RispondiInvitoGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                accettato,
+            })
+        }
+        FrameClient::RimuoviMembroGruppo {
+            richiesta,
+            group_id,
+            destinatario,
+            epoca,
+            firma,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::RimuoviMembroGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                destinatario,
+                epoca,
+                firma,
+            })
+        }
+        FrameClient::EliminaGruppo {
+            richiesta,
+            group_id,
+            firma,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::EliminaGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                firma,
+            })
+        }
+        FrameClient::AbbandonaGruppo {
+            richiesta,
+            group_id,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::AbbandonaGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+            })
+        }
+        FrameClient::InstradaPairwiseGruppo {
+            richiesta,
+            group_id,
+            destinatario,
+            tipo,
+            corpo,
+        } => {
+            limiti.messaggio(ora, corpo.as_str().len())?;
+            Ok(ComandoRelay::InstradaPairwiseGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                destinatario,
+                tipo,
+                corpo,
+            })
+        }
+        FrameClient::InstradaMessaggioGruppo {
+            richiesta,
+            group_id,
+            corpo,
+        } => {
+            limiti.messaggio(ora, corpo.as_str().len())?;
+            Ok(ComandoRelay::InstradaMessaggioGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                corpo,
+            })
+        }
         FrameClient::RispostaAutenticazione { .. } | FrameClient::SincronizzaBlocchi { .. } => {
             Err(ErroreRelay::RichiestaNonValida)
         }

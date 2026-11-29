@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::domain::{
+    gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
     identita::TacitusId,
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
     sessioni::{Presenza, SessionId},
@@ -53,6 +54,93 @@ pub enum EventoSessione {
         tipo: TipoPayload,
         corpo: CorpoCifrato,
     },
+    StatoGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        nome: NomeGruppo,
+        creatore_id: TacitusId,
+        membri: Vec<MembroGruppoOnline>,
+        revoche: Vec<RevocaGruppo>,
+    },
+    MembroGruppoOnline {
+        group_id: GroupId,
+        membro: MembroGruppoOnline,
+    },
+    MembroGruppoOffline {
+        group_id: GroupId,
+        tacitus_id: TacitusId,
+    },
+    MembroGruppoUscito {
+        group_id: GroupId,
+        tacitus_id: TacitusId,
+    },
+    MembroGruppoRimosso {
+        richiesta: Option<RichiestaId>,
+        group_id: GroupId,
+        revoca: RevocaGruppo,
+    },
+    GruppoSciolto {
+        group_id: GroupId,
+        firma: Vec<u8>,
+    },
+    InvitoGruppoRicevuto {
+        group_id: GroupId,
+        nome: NomeGruppo,
+        creatore_id: TacitusId,
+        creatore_nickname: String,
+        creatore_chiave_pubblica: Vec<u8>,
+        epoca: u64,
+        firma: Vec<u8>,
+    },
+    InvitoGruppoInviato {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        destinatario: TacitusId,
+    },
+    InvitoGruppoAnnullato {
+        richiesta: Option<RichiestaId>,
+        group_id: GroupId,
+        destinatario: TacitusId,
+    },
+    InvitoGruppoAccettato {
+        group_id: GroupId,
+        destinatario: TacitusId,
+        epoca: u64,
+    },
+    InvitoGruppoRifiutato {
+        richiesta: Option<RichiestaId>,
+        group_id: GroupId,
+        destinatario: TacitusId,
+    },
+    PayloadPairwiseGruppoInviato {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        destinatario: TacitusId,
+        tipo: TipoPayloadPairwiseGruppo,
+    },
+    PayloadPairwiseGruppoRicevuto {
+        group_id: GroupId,
+        mittente: TacitusId,
+        tipo: TipoPayloadPairwiseGruppo,
+        corpo: CorpoCifrato,
+    },
+    MessaggioGruppoInviato {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+    },
+    MessaggioGruppoRicevuto {
+        group_id: GroupId,
+        mittente: TacitusId,
+        corpo: CorpoCifrato,
+    },
+    GruppoAbbandonato {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+    },
+    GruppoEliminato {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +159,12 @@ pub enum EventoRelay {
     Instradamento {
         mittente: SessionId,
         destinatario: SessionId,
+        ricevuto: EventoSessione,
+        conferma: EventoSessione,
+    },
+    InstradamentoMultiplo {
+        mittente: SessionId,
+        destinatari: Vec<SessionId>,
         ricevuto: EventoSessione,
         conferma: EventoSessione,
     },

@@ -33,6 +33,7 @@ impl Relay {
             self.identita_per_sessione.remove(&precedente);
             if era_attiva {
                 self.rimuovi_intenti_uscenti(&tacitus_id);
+                eventi.extend(self.disconnetti_da_gruppi(&tacitus_id));
                 eventi.push(EventoRelay::ChiudiSessione {
                     sessione: precedente,
                     motivo: MotivoChiusura::SessioneSostituita,
@@ -59,6 +60,7 @@ impl Relay {
             },
         });
         eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione));
+        eventi.extend(self.snapshot_inviti_gruppo(&tacitus_id, &sessione));
         Ok(eventi)
     }
 
@@ -98,6 +100,7 @@ impl Relay {
             .cloned()
             .collect();
         let mut eventi = Vec::new();
+        eventi.extend(self.rimuovi_inviti_gruppo_bloccati_per_identita(identita));
         for relazione in da_rimuovere {
             let Some(altra) = relazione.altra(identita).cloned() else {
                 continue;

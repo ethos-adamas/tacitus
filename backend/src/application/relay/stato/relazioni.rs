@@ -210,6 +210,7 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
+        eventi.extend(self.rimuovi_inviti_gruppo_bloccati_per_identita(&mittente));
         if let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario) {
             eventi.push(EventoRelay::Consegna {
                 sessione: sessione_destinatario.clone(),

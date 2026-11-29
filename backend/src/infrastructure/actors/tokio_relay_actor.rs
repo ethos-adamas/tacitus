@@ -170,10 +170,19 @@ impl RelayActor {
             | ComandoRelay::AnnullaIntento { sessione, .. }
             | ComandoRelay::RimuoviRelazione { sessione, .. }
             | ComandoRelay::Blocca { sessione, .. }
-            | ComandoRelay::Sblocca { sessione, .. } => Some(sessione.clone()),
+            | ComandoRelay::Sblocca { sessione, .. }
+            | ComandoRelay::UniscitiAlGruppo { sessione, .. }
+            | ComandoRelay::InviaInvitoGruppo { sessione, .. }
+            | ComandoRelay::AnnullaInvitoGruppo { sessione, .. }
+            | ComandoRelay::RispondiInvitoGruppo { sessione, .. }
+            | ComandoRelay::RimuoviMembroGruppo { sessione, .. }
+            | ComandoRelay::EliminaGruppo { sessione, .. }
+            | ComandoRelay::AbbandonaGruppo { sessione, .. } => Some(sessione.clone()),
             ComandoRelay::Disconnetti { .. }
             | ComandoRelay::ScadenzaSessione { .. }
-            | ComandoRelay::Instrada { .. } => None,
+            | ComandoRelay::Instrada { .. }
+            | ComandoRelay::InstradaPairwiseGruppo { .. }
+            | ComandoRelay::InstradaMessaggioGruppo { .. } => None,
         };
         let eventi = self
             .relay
@@ -252,6 +261,22 @@ impl RelayActor {
                         return Err(ErroreRelay::ContattoNonDisponibile);
                     }
                 }
+                EventoRelay::InstradamentoMultiplo {
+                    mittente,
+                    destinatari,
+                    ricevuto,
+                    conferma,
+                } => {
+                    for destinatario in destinatari {
+                        if self.consegna(&destinatario, ricevuto.clone()).is_err() {
+                            self.sessione_non_disponibile(&destinatario);
+                        }
+                    }
+                    if self.consegna(&mittente, conferma).is_err() {
+                        self.sessione_non_disponibile(&mittente);
+                        return Err(ErroreRelay::ContattoNonDisponibile);
+                    }
+                }
                 EventoRelay::PianificaScadenza {
                     identita,
                     sessione,
@@ -298,7 +323,9 @@ impl RelayActor {
                     sessione,
                     dopo,
                 } => self.pianifica_scadenza(identita, sessione, dopo),
-                EventoRelay::Instradamento { .. } | EventoRelay::ChiudiSessione { .. } => {}
+                EventoRelay::Instradamento { .. }
+                | EventoRelay::InstradamentoMultiplo { .. }
+                | EventoRelay::ChiudiSessione { .. } => {}
             }
         }
     }
