@@ -82,6 +82,17 @@ export const registerGruppiListeners = (
 ): void => {
   const pendingReconnectSync = new Set<GroupId>();
 
+  const syncProntezza = (
+    groupId: GroupId,
+    state: RootState,
+    pronto: boolean,
+    dispatch: (action: UnknownAction) => unknown,
+  ) => {
+    if (Boolean(state.gruppi.prontiPerGruppo[groupId]) !== pronto) {
+      dispatch(prontezzaGruppoCambiata({ groupId, pronto }));
+    }
+  };
+
   const syncGroupSessions = (
     groupId: GroupId,
     state: RootState,
@@ -90,9 +101,7 @@ export const registerGruppiListeners = (
     const gruppo = state.gruppi.perGruppo[groupId];
     if (!gruppo || gruppo.stato !== 'attivo') {
       sessioniGruppo.eliminaGruppo(groupId);
-      if (state.gruppi.prontiPerGruppo[groupId]) {
-        dispatch(prontezzaGruppoCambiata({ groupId, pronto: false }));
-      }
+      syncProntezza(groupId, state, false, dispatch);
       return;
     }
     const identita = leggiIdentitaLocale();
@@ -113,9 +122,7 @@ export const registerGruppiListeners = (
       groupId,
       eligiblePeers,
     );
-    if (Boolean(state.gruppi.prontiPerGruppo[groupId]) !== pronto) {
-      dispatch(prontezzaGruppoCambiata({ groupId, pronto }));
-    }
+    syncProntezza(groupId, state, pronto, dispatch);
   };
 
   startListening({
@@ -201,39 +208,59 @@ export const registerGruppiListeners = (
       const state = getState() as RootState;
       const pendingInvite = state.gruppi.invitiInAccettazione[payload.groupId];
       const existing = state.gruppi.perGruppo[payload.groupId];
+      if (existing?.stato === 'eliminato') return;
+      if (!pendingInvite && existing?.stato !== 'attivo') return;
+      if (
+        pendingInvite &&
+        existing &&
+        pendingInvite.epoca <= existing.certificatoMembro.epoca
+      ) {
+        return;
+      }
+
+      const expectedCreatorId = pendingInvite
+        ? pendingInvite.creatoreId
+        : existing!.creatoreId;
+      const expectedNome = pendingInvite ? pendingInvite.nome : existing!.nome;
+      if (
+        payload.creatoreId !== expectedCreatorId ||
+        payload.nome !== expectedNome
+      ) {
+        return;
+      }
+
       const cert = pendingInvite
         ? {
             creatoreNickname: pendingInvite.creatoreNickname,
             creatorePublicKey: pendingInvite.creatorePublicKey,
             epoca: pendingInvite.epoca,
           }
-        : existing?.certificatoMembro;
-      if (!cert) return;
+        : existing!.certificatoMembro;
 
-      const verifiedRevocations: RevocaGruppo[] =
-        withCreatorDocument(
-          payload.creatoreId,
-          cert.creatoreNickname,
-          cert.creatorePublicKey,
-          creatorDoc => {
-            const valid: RevocaGruppo[] = [];
-            for (const rev of payload.revoche) {
-              try {
-                verifyGroupRevoke(
-                  payload.groupId,
-                  creatorDoc,
-                  rev.targetId,
-                  BigInt(rev.epoca),
-                  fromBase64Url(rev.firma),
-                );
-                valid.push(rev);
-              } catch {
-                continue;
-              }
+      const verifiedRevocations = withCreatorDocument(
+        expectedCreatorId,
+        cert.creatoreNickname,
+        cert.creatorePublicKey,
+        creatorDoc => {
+          const valid: RevocaGruppo[] = [];
+          for (const rev of payload.revoche) {
+            try {
+              verifyGroupRevoke(
+                payload.groupId,
+                creatorDoc,
+                rev.targetId,
+                BigInt(rev.epoca),
+                fromBase64Url(rev.firma),
+              );
+              valid.push(rev);
+            } catch {
+              continue;
             }
-            return valid;
-          },
-        ) ?? [];
+          }
+          return valid;
+        },
+      );
+      if (verifiedRevocations === undefined) return;
 
       const ownId = ownIdFromState(state);
       const ownRevoked =
@@ -440,19 +467,19 @@ export const registerGruppiListeners = (
           payload.kind,
           payload.body,
         );
-        const latest = getState() as RootState;
-        if (
-          Boolean(latest.gruppi.prontiPerGruppo[payload.groupId]) !==
-          result.pronto
-        ) {
-          dispatch(
-            prontezzaGruppoCambiata({
-              groupId: payload.groupId,
-              pronto: result.pronto,
-            }),
-          );
-        }
+        syncProntezza(
+          payload.groupId,
+          getState() as RootState,
+          result.pronto,
+          dispatch,
+        );
       } catch {
+        syncProntezza(
+          payload.groupId,
+          getState() as RootState,
+          sessioniGruppo.pronto(payload.groupId),
+          dispatch,
+        );
         dispatch(erroreMostrato('Negoziazione sicura di gruppo fallita.'));
       }
     },

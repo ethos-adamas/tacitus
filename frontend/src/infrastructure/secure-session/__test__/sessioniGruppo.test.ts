@@ -246,4 +246,76 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
     bobMgr.eliminaTutti();
     rogueMgr.eliminaTutti();
   });
+
+  it('non distrugge sessioni pairwise pronte o in attesa su frame handshake malformati o inattesi', async () => {
+    // Given: handshake in attesa tra Alice (iniziatore) e Bob
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob]);
+    const aliceMgr = managers.get(alice.tacitusId)!;
+    const bobMgr = managers.get(bob.tacitusId)!;
+    aliceMgr.sincronizzaMembri(alice, groupId, [bob.tacitusId]);
+    bobMgr.sincronizzaMembri(bob, groupId, [alice.tacitusId]);
+
+    // When: Alice in attesa riceve JSON malformato e una offer dal peer con ID maggiore
+    await expect(
+      aliceMgr.riceviPairwise(alice, groupId, bob.tacitusId, 'handshake', '{'),
+    ).rejects.toThrow();
+    await expect(
+      aliceMgr.riceviPairwise(
+        alice,
+        groupId,
+        bob.tacitusId,
+        'handshake',
+        JSON.stringify({ type: 'offer' }),
+      ),
+    ).rejects.toThrow();
+
+    // Then: l'handshake pendente prosegue e diventa pronto
+    await drain();
+    expect(aliceMgr.pronto(groupId)).toBe(true);
+    expect(bobMgr.pronto(groupId)).toBe(true);
+
+    // When: su sessione già pronta arrivano JSON malformato, offer illegittima da Bob e response fuori posto
+    await expect(
+      aliceMgr.riceviPairwise(alice, groupId, bob.tacitusId, 'handshake', '{'),
+    ).rejects.toThrow();
+    await expect(
+      aliceMgr.riceviPairwise(
+        alice,
+        groupId,
+        bob.tacitusId,
+        'handshake',
+        JSON.stringify({ type: 'offer' }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      aliceMgr.riceviPairwise(
+        alice,
+        groupId,
+        bob.tacitusId,
+        'handshake',
+        JSON.stringify({ type: 'response' }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      bobMgr.riceviPairwise(
+        bob,
+        groupId,
+        alice.tacitusId,
+        'handshake',
+        JSON.stringify({ type: 'confirm' }),
+      ),
+    ).rejects.toThrow();
+
+    // Then: entrambi restano pronti e cifrano/decifrano normalmente
+    expect(aliceMgr.pronto(groupId)).toBe(true);
+    expect(bobMgr.pronto(groupId)).toBe(true);
+    const cipher = aliceMgr.cifraMessaggio(groupId, 'ancora attiva', 5_000);
+    expect(bobMgr.decifraMessaggio(groupId, alice.tacitusId, cipher).text).toBe(
+      'ancora attiva',
+    );
+
+    aliceMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+  });
 });

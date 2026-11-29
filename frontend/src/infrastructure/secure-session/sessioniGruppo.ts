@@ -272,7 +272,10 @@ export const createSessioniGruppo = (
       return { prontaPairwise: true, pronto: isReady(state) };
     }
 
-    let sessione = state.pairwise.get(fromId);
+    const existing = state.pairwise.get(fromId);
+    const wasReady = existing?.ready === true;
+    let sessione = existing;
+    let shouldCleanupOnFailure = false;
     try {
       const parsed: unknown = JSON.parse(body);
       const isOffer =
@@ -284,16 +287,22 @@ export const createSessioniGruppo = (
         if (fromId >= identita.tacitusId) {
           throw new Error('Offerta di handshake inattesa.');
         }
-        if (sessione) {
-          sessione.free();
-          state.pairwise.delete(fromId);
-          state.distributedKeyIds.delete(fromId);
-        }
-        sessione = PeerSession.answer(identityDocument(identita), fromId, body);
+        const nextSessione = PeerSession.answer(
+          identityDocument(identita),
+          fromId,
+          body,
+        );
+        existing?.free();
+        state.distributedKeyIds.delete(fromId);
+        sessione = nextSessione;
         state.pairwise.set(fromId, sessione);
+        shouldCleanupOnFailure = true;
       } else if (!sessione) {
         throw new Error('Offerta di handshake inattesa.');
+      } else if (wasReady) {
+        throw new Error('Frame di handshake inatteso su sessione pronta.');
       } else {
+        shouldCleanupOnFailure = true;
         sessione.receiveHandshake(body);
       }
 
@@ -317,6 +326,7 @@ export const createSessioniGruppo = (
       return { prontaPairwise: sessione.ready, pronto: isReady(state) };
     } catch (reason) {
       if (
+        shouldCleanupOnFailure &&
         gruppi.get(groupId) === state &&
         state.pairwise.get(fromId) === sessione
       ) {

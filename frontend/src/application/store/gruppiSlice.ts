@@ -272,6 +272,21 @@ const gruppiSlice = createSlice({
         delete state.invitiRicevuti[payload.groupId];
         const existing = state.perGruppo[payload.groupId];
         if (!existing && !pendingInvite) return;
+        if (existing?.stato === 'eliminato') return;
+        if (!pendingInvite && existing?.stato !== 'attivo') return;
+
+        const expectedCreatorId = pendingInvite
+          ? pendingInvite.creatoreId
+          : existing!.creatoreId;
+        const expectedNome = pendingInvite
+          ? pendingInvite.nome
+          : existing!.nome;
+        if (
+          payload.creatoreId !== expectedCreatorId ||
+          payload.nome !== expectedNome
+        ) {
+          return;
+        }
 
         const certificatoMembro = pendingInvite
           ? {

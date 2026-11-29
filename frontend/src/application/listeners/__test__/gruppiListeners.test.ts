@@ -51,6 +51,7 @@ import {
   gruppoCreato,
   gruppoStatoCambiato,
   invitoGruppoAccettazioneInviata,
+  prontezzaGruppoCambiata,
 } from '../../store/gruppiSlice';
 import {
   identitaLocaleDisponibile,
@@ -745,5 +746,213 @@ describe('Listener dei Gruppi', () => {
     expect(eliminaSpy).toHaveBeenCalledWith(revokedGroupId);
     expect(eliminaSpy).toHaveBeenCalledWith(dissolvedGroupId);
     expect(relay.uniscitiAlGruppo).not.toHaveBeenCalled();
+  });
+
+  it('ri-sincronizza prontiPerGruppo se riceviPairwise fallisce e azzera la prontezza', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const relay = createMockRelay();
+    const sessioni = createSessioniGruppo((g, to, kind, body) =>
+      relay.inviaPairwiseGruppo(g, to, kind, body),
+    );
+    const { store } = setupStore(alice, relay, sessioni);
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Sync',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'Sync',
+        creatoreId: alice.tacitusId,
+        membri: [
+          { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+          { tacitusId: bob.tacitusId, nickname: bob.nickname, epoca: 1 },
+        ],
+        revoche: [],
+      }),
+    );
+    store.dispatch(prontezzaGruppoCambiata({ groupId, pronto: true }));
+    vi.spyOn(sessioni, 'riceviPairwise').mockRejectedValueOnce(
+      new Error('handshake fallito'),
+    );
+    vi.spyOn(sessioni, 'pronto').mockReturnValueOnce(false);
+
+    // When
+    store.dispatch(
+      pairwiseGruppoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        kind: 'handshake',
+        body: '{}',
+      }),
+    );
+
+    // Then
+    await vi.waitFor(() => {
+      expect(store.getState().gruppi.prontiPerGruppo[groupId]).toBe(false);
+      expect(store.getState().feedback.errore).toBe(
+        'Negoziazione sicura di gruppo fallita.',
+      );
+    });
+    sessioni.eliminaTutti();
+  });
+
+  it('rifiuta group.state che tenta di resuscitare gruppi rimossi/eliminati o con creatore/nome/chiave incoerenti', () => {
+    // Given
+    const removedGroupId = parseGroupId(generateGroupId());
+    const dissolvedGroupId = parseGroupId(generateGroupId());
+    const activeGroupId = parseGroupId(generateGroupId());
+    const badKeyGroupId = parseGroupId(generateGroupId());
+    const { store } = setupStore(bob);
+    const validCert = {
+      creatoreNickname: alice.nickname,
+      creatorePublicKey: toBase64Url(alice.publicKey),
+      epoca: 1,
+      firma: 'sig',
+    };
+    const baseGroup = (
+      groupId: ReturnType<typeof parseGroupId>,
+      stato: 'attivo' | 'rimosso' | 'eliminato',
+      cert = validCert,
+    ): Gruppo => ({
+      groupId,
+      nome: 'Originale',
+      creatoreId: alice.tacitusId,
+      stato,
+      epocaCorrente: 1,
+      certificatoMembro: cert,
+      membri: {
+        [alice.tacitusId]: {
+          tacitusId: alice.tacitusId,
+          nickname: alice.nickname,
+          epoca: 1,
+        },
+        [bob.tacitusId]: {
+          tacitusId: bob.tacitusId,
+          nickname: bob.nickname,
+          epoca: 1,
+        },
+      },
+      invitatiInAttesa: {},
+      revoche: {},
+      messaggi: [],
+      bozza: '',
+      nonLetti: 0,
+    });
+    store.dispatch(gruppoCreato(baseGroup(removedGroupId, 'rimosso')));
+    store.dispatch(gruppoCreato(baseGroup(dissolvedGroupId, 'eliminato')));
+    store.dispatch(gruppoCreato(baseGroup(activeGroupId, 'attivo')));
+    store.dispatch(
+      gruppoCreato(
+        baseGroup(badKeyGroupId, 'attivo', {
+          ...validCert,
+          creatorePublicKey: toBase64Url(mallory.publicKey),
+        }),
+      ),
+    );
+
+    // When: group.state su rimosso/eliminato senza nuovo invito pendente
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId: removedGroupId,
+        nome: 'Originale',
+        creatoreId: alice.tacitusId,
+        membri: [
+          { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+          { tacitusId: bob.tacitusId, nickname: bob.nickname, epoca: 1 },
+        ],
+        revoche: [],
+      }),
+    );
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId: dissolvedGroupId,
+        nome: 'Originale',
+        creatoreId: alice.tacitusId,
+        membri: [
+          { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+          { tacitusId: bob.tacitusId, nickname: bob.nickname, epoca: 1 },
+        ],
+        revoche: [],
+      }),
+    );
+
+    // When: group.state con creatoreId errato, nome errato o chiave pubblica non corrispondente al creatore
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId: activeGroupId,
+        nome: 'Originale',
+        creatoreId: mallory.tacitusId,
+        membri: [],
+        revoche: [],
+      }),
+    );
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId: activeGroupId,
+        nome: 'Nome Diverso',
+        creatoreId: alice.tacitusId,
+        membri: [],
+        revoche: [],
+      }),
+    );
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId: badKeyGroupId,
+        nome: 'Originale',
+        creatoreId: alice.tacitusId,
+        membri: [],
+        revoche: [],
+      }),
+    );
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[removedGroupId].stato).toBe(
+      'rimosso',
+    );
+    expect(store.getState().gruppi.perGruppo[dissolvedGroupId].stato).toBe(
+      'eliminato',
+    );
+    expect(store.getState().gruppi.perGruppo[activeGroupId].creatoreId).toBe(
+      alice.tacitusId,
+    );
+    expect(store.getState().gruppi.perGruppo[activeGroupId].nome).toBe(
+      'Originale',
+    );
+    expect(
+      store.getState().gruppi.presenzePerGruppo[activeGroupId],
+    ).toBeUndefined();
+    expect(
+      store.getState().gruppi.presenzePerGruppo[badKeyGroupId],
+    ).toBeUndefined();
   });
 });
