@@ -185,6 +185,10 @@ spec:
                   optional: false
             - name: TS_STATE_DIR
               value: /var/lib/tailscale
+            - name: TS_KUBE_SECRET
+              value: ""
+            - name: KUBERNETES_SERVICE_HOST
+              value: ""
             - name: TS_SOCKET
               value: /var/run/tailscale/tailscaled.sock
             - name: TS_SERVE_CONFIG
@@ -228,6 +232,8 @@ spec:
               readOnly: true
             - name: tailscale-run
               mountPath: /var/run/tailscale
+            - name: tailscale-cache
+              mountPath: /var/cache/tailscale
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -251,6 +257,8 @@ spec:
           configMap:
             name: tailscale-serve-config
         - name: tailscale-run
+          emptyDir: {}
+        - name: tailscale-cache
           emptyDir: {}
         - name: tmp
           emptyDir: {}
