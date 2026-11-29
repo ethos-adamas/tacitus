@@ -219,7 +219,9 @@ async fn una_registrazione_fallita_non_lascia_una_sessione_fantasma() {
         .await
         .unwrap();
     let nuova_sessione = sessione("bob-session-2");
-    let (nuovo_destinatario, _nuovi_eventi) = nuovo_canale_sessione(nuova_sessione.clone(), 8);
+    let (nuovo_destinatario, nuovi_eventi) = nuovo_canale_sessione(nuova_sessione.clone(), 8);
+    // Chiude il ricevitore della sessione in registrazione così la consegna al chiamante fallisce.
+    drop(nuovi_eventi);
 
     // When
     let registrazione = relay

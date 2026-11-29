@@ -15,6 +15,7 @@ import type { RelayCommands } from '../../infrastructure/relay/relayConnection';
 import type { GestoreSessioniGruppo } from '../../infrastructure/secure-session/sessioniGruppo';
 import {
   contattoBloccato,
+  contattoSbloccato,
   erroreGruppoRelayRicevuto,
   gruppoSciolto,
   gruppoScioltoDaVerificare,
@@ -429,7 +430,7 @@ export const registerGruppiListeners = (
   });
 
   startListening({
-    actionCreator: contattoBloccato,
+    matcher: isAnyOf(contattoBloccato, contattoSbloccato),
     effect: (_action, { dispatch, getState }) => {
       const state = getState() as RootState;
       Object.values(state.gruppi.perGruppo).forEach(gruppo => {

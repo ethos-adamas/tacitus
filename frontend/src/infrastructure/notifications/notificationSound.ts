@@ -73,17 +73,27 @@ export const saveNotificationSoundEnabled = (enabled: boolean): void => {
   }
 };
 
+const playChime = (context: AudioContext): void => {
+  const now = context.currentTime;
+  // Two bell-like harmonics (C6 + G6 shimmer) for a subtle desktop chime.
+  scheduleTone(context, 'sine', 1046.5, now, 0.18);
+  scheduleTone(context, 'triangle', 1567.98, now + 0.045, 0.1);
+};
+
 export const playNotificationSound = (): void => {
   try {
     const context = getAudioContext();
     if (!context) return;
     if (context.state === 'suspended') {
-      void Promise.resolve(context.resume()).catch(() => undefined);
+      void Promise.resolve(context.resume())
+        .then(() => {
+          if (context.state === 'running') playChime(context);
+        })
+        .catch(() => undefined);
+      return;
     }
-    const now = context.currentTime;
-    // Two bell-like harmonics (C6 + G6 shimmer) for a subtle desktop chime.
-    scheduleTone(context, 'sine', 1046.5, now, 0.18);
-    scheduleTone(context, 'triangle', 1567.98, now + 0.045, 0.1);
+    if (context.state !== 'running') return;
+    playChime(context);
   } catch {
     // Errori Web Audio o autoplay bloccato vengono ignorati senza toast.
   }

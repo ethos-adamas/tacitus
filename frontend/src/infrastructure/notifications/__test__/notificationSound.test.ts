@@ -59,7 +59,7 @@ describe('suono delle notifiche desktop', () => {
     expect(() => saveNotificationSoundEnabled(true)).not.toThrow();
   });
 
-  it('sintetizza un chime a due armoniche tramite Web Audio API e sblocca un AudioContext sospeso', () => {
+  it('sintetizza un chime a due armoniche tramite Web Audio API e sblocca un AudioContext sospeso', async () => {
     // Given
     const oscillators: Array<{
       type: OscillatorType;
@@ -76,14 +76,19 @@ describe('suono delle notifiche desktop', () => {
       };
       connect: ReturnType<typeof vi.fn>;
     }> = [];
-    const resume = vi.fn().mockResolvedValue(undefined);
     const destination = {};
+    let resumeSpy: ReturnType<typeof vi.fn> | undefined;
 
     class MockAudioContext {
       currentTime = 1;
       state: AudioContextState = 'suspended';
       destination = destination;
-      resume = resume;
+      resume = vi.fn(async () => {
+        this.state = 'running';
+      });
+      constructor() {
+        resumeSpy = this.resume;
+      }
       createOscillator = vi.fn(() => {
         const osc = {
           type: 'sine' as OscillatorType,
@@ -113,9 +118,10 @@ describe('suono delle notifiche desktop', () => {
 
     // When
     playNotificationSound();
+    await Promise.resolve();
 
     // Then
-    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
     expect(oscillators).toHaveLength(2);
     expect(gains).toHaveLength(2);
     expect(oscillators.map(osc => osc.type)).toEqual(['sine', 'triangle']);
@@ -133,6 +139,29 @@ describe('suono delle notifiche desktop', () => {
     expect(oscillators[1].start).toHaveBeenCalled();
     expect(oscillators[0].stop).toHaveBeenCalled();
     expect(oscillators[1].stop).toHaveBeenCalled();
+  });
+
+  it('non accoda oscillatori se AudioContext resta sospeso dopo resume()', async () => {
+    // Given
+    const createOscillator = vi.fn();
+
+    class PermanentlySuspendedAudioContext {
+      currentTime = 0;
+      state: AudioContextState = 'suspended';
+      destination = {};
+      resume = vi.fn().mockResolvedValue(undefined);
+      createOscillator = createOscillator;
+      createGain = vi.fn();
+    }
+
+    vi.stubGlobal('AudioContext', PermanentlySuspendedAudioContext);
+
+    // When
+    playNotificationSound();
+    await Promise.resolve();
+
+    // Then
+    expect(createOscillator).not.toHaveBeenCalled();
   });
 
   it('ignora silenziosamente AudioContext assente, errore di costruzione o autoplay bloccato', async () => {

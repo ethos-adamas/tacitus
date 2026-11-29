@@ -177,7 +177,6 @@ struct RelayActor {
 }
 
 enum ModalitaConsegna<'a> {
-    TutteCritiche,
     SoloSessione(&'a SessionId),
     MigliorSforzo,
 }
@@ -297,7 +296,8 @@ impl RelayActor {
                 return Err(ErroreCoordinatore::Relay(errore));
             }
         };
-        if let Err(errore) = self.processa_eventi(eventi, ModalitaConsegna::TutteCritiche) {
+        if let Err(errore) = self.processa_eventi(eventi, ModalitaConsegna::SoloSessione(&sessione))
+        {
             self.sessione_non_disponibile(&sessione);
             self.aggiorna_metriche_stato();
             self.registra_errore_registrazione(errore);
@@ -334,7 +334,6 @@ impl RelayActor {
                     if self.consegna(&sessione, evento).is_err() {
                         self.sessione_non_disponibile(&sessione);
                         let consegna_critica = match modalita {
-                            ModalitaConsegna::TutteCritiche => true,
                             ModalitaConsegna::SoloSessione(critica) => &sessione == critica,
                             ModalitaConsegna::MigliorSforzo => false,
                         };
