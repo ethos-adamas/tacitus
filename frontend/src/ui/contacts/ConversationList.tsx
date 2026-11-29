@@ -6,18 +6,23 @@ import {
   ShieldBan,
   ShieldCheck,
   UserRound,
+  Users,
   X,
 } from 'lucide-react';
 import { useElencoConversazioni } from '../../application/hooks/useElencoConversazioni';
+import { useGruppi } from '../../application/hooks/useGruppi';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import { pannelloContattiAlternato } from '../../application/store/navigazioneSlice';
 import {
   selectIdentitaBloccate,
   type VoceElencoConversazioni,
+  type VoceElencoGruppo,
 } from '../../application/store/selectors';
+import type { GroupId, InvitoGruppoRicevuto } from '../../domain/gruppi';
 import type { StatoContatto } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
+import CreateGroupDialog from '../groups/CreateGroupDialog';
 import { Button } from '../kit/Button';
 import AddContactDialog from './AddContactDialog';
 import { contactField } from './contactField';
@@ -101,6 +106,101 @@ const ConversationRow = ({
   );
 };
 
+type GroupInviteRowProps = {
+  invito: InvitoGruppoRicevuto;
+  onAccept: (groupId: GroupId) => void;
+  onDecline: (groupId: GroupId) => void;
+};
+
+const GroupInviteRow = ({
+  invito,
+  onAccept,
+  onDecline,
+}: GroupInviteRowProps) => {
+  const accept = () => onAccept(invito.groupId);
+  const decline = () => onDecline(invito.groupId);
+  return (
+    <div
+      className="contact group-invite"
+      title={`Invito a ${invito.nome} da ${invito.creatoreNickname}`}>
+      <span
+        className="avatar"
+        data-field={contactField(invito.groupId)}
+        aria-hidden="true">
+        <Users size={22} />
+      </span>
+      <span className="group-invite-info">
+        <strong>{invito.nome}</strong>
+        <small>Invito da {invito.creatoreNickname}</small>
+      </span>
+      <div className="group-invite-actions">
+        <Button type="button" variant="primary" onClick={accept}>
+          Accetta
+        </Button>
+        <Button type="button" onClick={decline}>
+          Rifiuta
+        </Button>
+      </div>
+    </div>
+  );
+};
+
+const groupRowStatus = (
+  stato: VoceElencoGruppo['stato'],
+  onlineCount: number,
+): { label: string; stateClass: string } => {
+  if (stato === 'rimosso') return { label: 'Rimosso', stateClass: 'offline' };
+  if (stato === 'eliminato') {
+    return { label: 'Eliminato', stateClass: 'offline' };
+  }
+  if (onlineCount === 0) {
+    return { label: 'Connessione sicura…', stateClass: 'negoziazione' };
+  }
+  if (onlineCount === 1) {
+    return { label: 'Solo tu online', stateClass: 'solo' };
+  }
+  return { label: `${onlineCount} online`, stateClass: 'sessione-sicura' };
+};
+
+type GroupRowProps = VoceElencoGruppo & {
+  onSelect: (groupId: GroupId) => void;
+};
+
+const GroupRow = ({
+  attiva,
+  groupId,
+  nome,
+  nonLetti,
+  onSelect,
+  onlineCount,
+  stato,
+}: GroupRowProps) => {
+  const { label, stateClass } = groupRowStatus(stato, onlineCount);
+  const select = () => onSelect(groupId);
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      className={`!grid contact ${stateClass} ${attiva ? 'selected' : ''}`}
+      aria-current={attiva ? 'true' : undefined}
+      aria-label={`${nome}, ${label}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+      title={`${nome} · ${label}`}
+      onClick={select}>
+      <span
+        className="avatar"
+        data-field={contactField(groupId)}
+        aria-hidden="true">
+        <Users size={20} />
+      </span>
+      <span>
+        <strong>{nome}</strong>
+        <small className={`contact-state ${stateClass}`}>{label}</small>
+      </span>
+      {nonLetti > 0 && <b className="unread">{nonLetti}</b>}
+    </Button>
+  );
+};
+
 type BlockedRowProps = { tacitusId: TacitusId };
 
 const BlockedRow = ({ tacitusId }: BlockedRowProps) => {
@@ -131,11 +231,26 @@ const ConversationList = () => {
   const dispatch = useDispatch();
   const collapsed = useSelector(state => state.navigazione.contattiRidotti);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const { seleziona, voci } = useElencoConversazioni();
+  const {
+    accettaInvito,
+    gruppi,
+    invitiRicevuti,
+    rifiutaInvito,
+    selezionaGruppo,
+  } = useGruppi();
   const blocchi = useSelector(selectIdentitaBloccate);
   const openDialog = () => setDialogOpen(true);
   const closeDialog = () => setDialogOpen(false);
+  const openGroupDialog = () => setGroupDialogOpen(true);
+  const closeGroupDialog = () => setGroupDialogOpen(false);
   const toggleContacts = () => dispatch(pannelloContattiAlternato());
+
+  const intenti = voci.filter(voce => voce.tipo === 'intento');
+  const conversazioni = voci.filter(voce => voce.tipo === 'conversazione');
+  const isEmpty =
+    invitiRicevuti.length === 0 && gruppi.length === 0 && voci.length === 0;
 
   return (
     <aside
@@ -158,6 +273,20 @@ const ConversationList = () => {
             <PanelLeftClose size={22} aria-hidden="true" />
           )}
         </Button>
+        <CreateGroupDialog
+          open={groupDialogOpen}
+          onClose={closeGroupDialog}
+          trigger={
+            <Button
+              className="create-group icon-button"
+              variant="ghost"
+              onClick={openGroupDialog}
+              aria-label="Crea Gruppo"
+              title="Crea Gruppo">
+              <Users size={22} aria-hidden="true" />
+            </Button>
+          }
+        />
         <AddContactDialog
           open={dialogOpen}
           onClose={closeDialog}
@@ -173,20 +302,36 @@ const ConversationList = () => {
           }
         />
       </div>
-      {voci.length === 0 ? (
+      {isEmpty ? (
         <p className="empty">Aggiungi il Tacitus ID di una persona online.</p>
       ) : (
-        voci.map(voce =>
-          voce.tipo === 'intento' ? (
+        <>
+          {invitiRicevuti.map(invito => (
+            <GroupInviteRow
+              key={invito.groupId}
+              invito={invito}
+              onAccept={accettaInvito}
+              onDecline={rifiutaInvito}
+            />
+          ))}
+          {intenti.map(voce => (
             <IntentRow key={voce.tacitusId} tacitusId={voce.tacitusId} />
-          ) : (
+          ))}
+          {gruppi.map(gruppo => (
+            <GroupRow
+              key={gruppo.groupId}
+              {...gruppo}
+              onSelect={selezionaGruppo}
+            />
+          ))}
+          {conversazioni.map(voce => (
             <ConversationRow
               key={voce.tacitusId}
               {...voce}
               onSelect={seleziona}
             />
-          ),
-        )
+          ))}
+        </>
       )}
       {blocchi.length > 0 && (
         <section className="blocked-identities">

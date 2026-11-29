@@ -1,13 +1,45 @@
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
 import {
   contattoBloccato,
+  gruppoSelezionato,
   intentoDiContattoCreato,
+  invitoGruppoRicevuto,
+  membroGruppoOnlineRicevuto,
+  messaggioGruppoRicevuto,
 } from '../../../application/store/eventi';
+import { gruppoCreato } from '../../../application/store/gruppiSlice';
+import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import {
+  registraRelay,
+  rimuoviRelay,
+} from '../../../infrastructure/relay/relayAttivo';
+import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
+import { contactField } from '../contactField';
 import ConversationList from '../ConversationList';
+
+const createMockRelay = (): RelayCommands => ({
+  aggiungiContatto: vi.fn(),
+  annullaIntento: vi.fn(),
+  bloccaContatto: vi.fn(),
+  rimuoviContatto: vi.fn(),
+  sbloccaContatto: vi.fn(),
+  sincronizzaRiconnessioni: vi.fn(),
+  inviaHandshake: vi.fn(),
+  inviaMessaggio: vi.fn(),
+  uniscitiAlGruppo: vi.fn(),
+  inviaInvitoGruppo: vi.fn(),
+  annullaInvitoGruppo: vi.fn(),
+  rispondiInvitoGruppo: vi.fn(),
+  rimuoviMembroGruppo: vi.fn(),
+  eliminaGruppo: vi.fn(),
+  abbandonaGruppo: vi.fn(),
+  inviaPairwiseGruppo: vi.fn(),
+  inviaMessaggioGruppo: vi.fn(),
+});
 
 describe('elenco delle Conversazioni', () => {
   afterEach(cleanup);
@@ -48,5 +80,116 @@ describe('elenco delle Conversazioni', () => {
     // Then
     expect(screen.getByText('Identità bloccate')).toBeDefined();
     expect(screen.getByRole('button', { name: 'Sblocca' })).toBeDefined();
+  });
+
+  it('mostra il pulsante Crea Gruppo, gli inviti ricevuti e i Gruppi con stato e non letti', () => {
+    // Given
+    const relay = createMockRelay();
+    registraRelay(relay);
+    const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const inviteGroupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC' as GroupId;
+    const activeGroupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    const store = createTestStore();
+    store.dispatch(
+      invitoGruppoRicevuto({
+        groupId: inviteGroupId,
+        nome: 'Invito Team',
+        creatoreId: bobId,
+        creatoreNickname: 'bob',
+        creatorePublicKey: 'pk-bob',
+        epoca: 1,
+        firma: 'sig',
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId: activeGroupId,
+        nome: 'Studio',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk-alice',
+          epoca: 1,
+          firma: 'sig-self',
+        },
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      membroGruppoOnlineRicevuto({
+        groupId: activeGroupId,
+        membro: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+      }),
+    );
+    store.dispatch(
+      membroGruppoOnlineRicevuto({
+        groupId: activeGroupId,
+        membro: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoRicevuto({
+        groupId: activeGroupId,
+        messaggio: {
+          id: 'msg-1',
+          mittenteId: bobId,
+          mittenteNickname: 'bob',
+          direzione: 'ricevuto',
+          testo: 'ciao',
+          creatoIl: 1000,
+        },
+      }),
+    );
+
+    try {
+      // When
+      const { container } = render(
+        <Provider store={store}>
+          <ConversationList />
+        </Provider>,
+      );
+
+      // Then
+      expect(screen.getByRole('button', { name: 'Crea Gruppo' })).toBeDefined();
+      expect(screen.getByText('Invito Team')).toBeDefined();
+      expect(screen.getByText('Invito da bob')).toBeDefined();
+
+      const groupButton = screen.getByRole('button', { name: /Studio/ });
+      expect(groupButton.textContent).toContain('2 online');
+      expect(groupButton.querySelector('.unread')?.textContent).toBe('1');
+      expect(
+        groupButton.querySelector('.avatar')?.getAttribute('data-field'),
+      ).toBe(String(contactField(activeGroupId)));
+      expect(container.querySelector('.empty')).toBeNull();
+
+      // When: seleziona Gruppo e rifiuta invito
+      fireEvent.click(groupButton);
+      fireEvent.click(screen.getByRole('button', { name: 'Rifiuta' }));
+
+      // Then
+      expect(store.getState().gruppi.idGruppoAttivo).toBe(activeGroupId);
+      expect(store.getState().gruppi.perGruppo[activeGroupId].nonLetti).toBe(0);
+      expect(relay.rispondiInvitoGruppo).toHaveBeenCalledWith(
+        inviteGroupId,
+        false,
+      );
+
+      // When: dispatch gruppoSelezionato(undefined)
+      store.dispatch(gruppoSelezionato(undefined));
+      expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
+    } finally {
+      rimuoviRelay(relay);
+    }
   });
 });

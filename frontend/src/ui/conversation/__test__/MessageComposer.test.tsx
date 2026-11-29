@@ -231,3 +231,30 @@ it('mette la foto a sinistra del testo e le emoji dentro il compositore, solo co
   expect(addPhoto.textContent).toBe('');
   expect(addPhoto.querySelector('svg')).not.toBeNull();
 });
+
+it('nasconde controllo foto e dropzone quando allowPhotos è false', () => {
+  // Given
+  const { container } = render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        allowPhotos={false}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  // When / Then
+  expect(screen.queryByRole('button', { name: 'Aggiungi foto' })).toBeNull();
+  expect(container.querySelector('[data-photo-dropzone]')).toBeNull();
+  expect(
+    container
+      .querySelector('.composer')
+      ?.classList.contains('composer-no-attachment'),
+  ).toBe(true);
+});

@@ -29,9 +29,9 @@ type Props = {
   placeholder: string;
   theme: Tema;
   value: string;
-  attachment: ReactNode;
-  onFiles: (files: File[]) => void;
-  onFilesError: (reason: unknown) => void;
+  attachment?: ReactNode;
+  onFiles?: (files: File[]) => void;
+  onFilesError?: (reason: unknown) => void;
   onChange: (value: string) => void;
   onSend: () => void;
 };
@@ -199,7 +199,7 @@ const EmojiComposer = ({
   };
 
   const pasteFiles = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (disabled) return;
+    if (disabled || !onFiles) return;
     const clipboard = event.clipboardData;
     const files = Array.from(clipboard.files);
     if (files.length) {
@@ -214,7 +214,7 @@ const EmojiComposer = ({
     const itemFiles = fileItems.map(item => item.getAsFile());
     event.preventDefault();
     if (itemFiles.some(file => file === null)) {
-      onFilesError(new Error('Immagine clipboard non leggibile.'));
+      onFilesError?.(new Error('Immagine clipboard non leggibile.'));
       return;
     }
     onFiles(itemFiles.filter((file): file is File => file !== null));
@@ -274,7 +274,9 @@ const EmojiComposer = ({
   }, [pickerVisible, visibleSuggestions.length]);
 
   return (
-    <div className="composer" ref={rootRef}>
+    <div
+      className={`composer${attachment ? '' : ' composer-no-attachment'}`}
+      ref={rootRef}>
       {visibleSuggestions.length > 0 && (
         <div
           className="emoji-suggestions"
@@ -298,7 +300,7 @@ const EmojiComposer = ({
           onChoose={insertFromPicker}
         />
       )}
-      <div className="composer-attachment">{attachment}</div>
+      {attachment && <div className="composer-attachment">{attachment}</div>}
       <Button
         type="button"
         variant="ghost"

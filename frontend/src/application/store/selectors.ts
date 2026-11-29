@@ -7,6 +7,11 @@ import type { RootState } from './store';
 export const selectConversazione = (state: RootState, tacitusId: TacitusId) =>
   state.conversazioni.perContatto[tacitusId];
 
+export const selectContatti = createSelector(
+  [(state: RootState) => state.relazioni.contatti],
+  contatti => Object.values(contatti),
+);
+
 export const selectIdentitaBloccate = createSelector(
   [(state: RootState) => state.relazioni.blocchi],
   blocchi => Object.values(blocchi),

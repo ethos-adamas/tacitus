@@ -6,8 +6,7 @@ import { AlbumPreview, AlbumTransferStatus, PhotoPicker } from './Album';
 import EmojiComposer from '../emoji/EmojiComposer';
 import PhotoDropzone from '../kit/PhotoDropzone';
 
-type MessageComposerProps = {
-  tacitusId: TacitusId;
+type CommonMessageComposerProps = {
   value: string;
   theme: Tema;
   disabled: boolean;
@@ -17,7 +16,17 @@ type MessageComposerProps = {
   onSend: () => void;
 };
 
-const MessageComposer = ({
+type MessageComposerProps = CommonMessageComposerProps &
+  (
+    | { allowPhotos?: true; tacitusId: TacitusId }
+    | { allowPhotos: false; tacitusId?: TacitusId }
+  );
+
+type PhotoMessageComposerProps = CommonMessageComposerProps & {
+  tacitusId: TacitusId;
+};
+
+const PhotoMessageComposer = ({
   disabled,
   maxLength,
   onChange,
@@ -26,7 +35,7 @@ const MessageComposer = ({
   tacitusId,
   theme,
   value,
-}: MessageComposerProps) => {
+}: PhotoMessageComposerProps) => {
   const {
     foto,
     onCancel,
@@ -73,6 +82,37 @@ const MessageComposer = ({
         />
       </PhotoDropzone>
     </div>
+  );
+};
+
+const MessageComposer = (props: MessageComposerProps) => {
+  if (props.allowPhotos === false) {
+    return (
+      <div className="message-composer">
+        <EmojiComposer
+          value={props.value}
+          maxLength={props.maxLength}
+          placeholder={props.placeholder}
+          disabled={props.disabled}
+          theme={props.theme}
+          onChange={props.onChange}
+          onSend={props.onSend}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <PhotoMessageComposer
+      tacitusId={props.tacitusId}
+      value={props.value}
+      theme={props.theme}
+      disabled={props.disabled}
+      placeholder={props.placeholder}
+      maxLength={props.maxLength}
+      onChange={props.onChange}
+      onSend={props.onSend}
+    />
   );
 };
 

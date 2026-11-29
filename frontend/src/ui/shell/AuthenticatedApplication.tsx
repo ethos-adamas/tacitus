@@ -18,6 +18,7 @@ import {
 import Conversation from '../conversation/Conversation';
 import ConversationList from '../contacts/ConversationList';
 import Feedback from '../feedback/Feedback';
+import GroupConversation from '../groups/GroupConversation';
 import { usePhotoDropProtection } from '../kit/PhotoDropzone';
 import AppHeader from './AppHeader';
 
@@ -32,9 +33,15 @@ type DragState = {
 
 const AuthenticatedApplication = () => {
   usePhotoDropProtection();
-  const conversationOpen = useSelector(
+  const activeConversationOpen = useSelector(
     state => state.conversazioni.idConversazioneAttiva !== undefined,
   );
+  const activeGroupOpen = useSelector(
+    state =>
+      state.gruppi.idGruppoAttivo !== undefined &&
+      state.gruppi.perGruppo[state.gruppi.idGruppoAttivo] !== undefined,
+  );
+  const conversationOpen = activeConversationOpen || activeGroupOpen;
   const contactsCollapsed = useSelector(
     state => state.navigazione.contattiRidotti,
   );
@@ -187,7 +194,7 @@ const AuthenticatedApplication = () => {
             onKeyDown={handleResizerKeyDown}
           />
         )}
-        <Conversation />
+        {activeGroupOpen ? <GroupConversation /> : <Conversation />}
       </section>
     </main>
   );

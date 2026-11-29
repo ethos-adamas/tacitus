@@ -1,9 +1,18 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { gruppoSelezionato } from '../../../application/store/eventi';
+import { gruppoCreato } from '../../../application/store/gruppiSlice';
 import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
 import { createTestStore } from '../../../application/store/store';
+import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { SIDEBAR_WIDTH_KEY } from '../../../infrastructure/layout/sidebarWidth';
 import AuthenticatedApplication from '../AuthenticatedApplication';
@@ -182,5 +191,57 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
 
     // Sanity check: direct store toggle also hides/shows
     store.dispatch(pannelloContattiAlternato());
+  });
+
+  it('mostra GroupConversation e imposta conversation-open quando è selezionato un Gruppo attivo', () => {
+    // Given
+    const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    const { container, store } = renderShell(390);
+    const shell = container.querySelector('.app-shell') as HTMLElement;
+    expect(shell.classList.contains('conversation-open')).toBe(false);
+
+    // When
+    act(() => {
+      store.dispatch(
+        gruppoCreato({
+          groupId,
+          nome: 'Olivetti',
+          creatoreId: aliceId,
+          stato: 'attivo',
+          epocaCorrente: 1,
+          certificatoMembro: {
+            creatoreNickname: 'alice',
+            creatorePublicKey: 'pk-alice',
+            epoca: 1,
+            firma: 'sig-self',
+          },
+          membri: {
+            [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          },
+          invitatiInAttesa: {},
+          revoche: {},
+          messaggi: [],
+          bozza: '',
+          nonLetti: 0,
+        }),
+      );
+      store.dispatch(gruppoSelezionato(groupId));
+    });
+
+    // Then
+    expect(shell.classList.contains('conversation-open')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Olivetti' })).toBeDefined();
+    expect(
+      screen.getByRole('button', { name: 'Impostazioni del Gruppo' }),
+    ).toBeDefined();
+
+    // When: Indietro su mobile chiude la vista del Gruppo
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Torna alle Conversazioni' }),
+    );
+
+    // Then
+    expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
+    expect(shell.classList.contains('conversation-open')).toBe(false);
   });
 });
