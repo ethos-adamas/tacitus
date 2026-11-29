@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - victoria-metrics.yaml
+  - node-exporter.yaml
+  - kube-state-metrics.yaml
+  - grafana.yaml
+configMapGenerator:
+  - name: grafana-dashboards
+    namespace: tacitus-monitoring
+    files:
+      - dashboards/tacitus-platform.json
+      - dashboards/tacitus-infrastructure.json
