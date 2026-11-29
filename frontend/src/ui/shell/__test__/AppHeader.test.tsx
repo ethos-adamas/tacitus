@@ -15,18 +15,33 @@ import { parseTacitusId } from '../../../domain/tacitusId';
 import { version } from '../../../../package.json';
 import AppHeader from '../AppHeader';
 
-const { requestNotificationPermission, saveNotificationsEnabled } = vi.hoisted(
-  () => ({
-    requestNotificationPermission: vi.fn(),
-    saveNotificationsEnabled: vi.fn(),
-  }),
-);
+const {
+  notificationSoundEnabled,
+  notificationSoundSupported,
+  playNotificationSound,
+  requestNotificationPermission,
+  saveNotificationSoundEnabled,
+  saveNotificationsEnabled,
+} = vi.hoisted(() => ({
+  notificationSoundEnabled: vi.fn(() => false),
+  notificationSoundSupported: vi.fn(() => true),
+  playNotificationSound: vi.fn(),
+  requestNotificationPermission: vi.fn(),
+  saveNotificationSoundEnabled: vi.fn(),
+  saveNotificationsEnabled: vi.fn(),
+}));
 vi.mock('../../../infrastructure/notifications/notifications', () => ({
   listenForNotificationClicks: vi.fn(),
   notificationPermission: vi.fn(),
+  notificationSoundSupported,
   notificationsEnabled: vi.fn(),
   requestNotificationPermission,
   saveNotificationsEnabled,
+}));
+vi.mock('../../../infrastructure/notifications/notificationSound', () => ({
+  notificationSoundEnabled,
+  playNotificationSound,
+  saveNotificationSoundEnabled,
 }));
 
 afterEach(cleanup);
@@ -34,7 +49,11 @@ afterEach(cleanup);
 const tacitusId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 
 const renderHeader = (
-  notifications: { abilitate: boolean; permesso: PermessoNotifiche } = {
+  notifications: {
+    abilitate: boolean;
+    permesso: PermessoNotifiche;
+    suonoAbilitato?: boolean;
+  } = {
     abilitate: false,
     permesso: 'default',
   },
@@ -54,7 +73,13 @@ const renderHeader = (
 };
 
 afterEach(() => {
+  notificationSoundEnabled.mockReset();
+  notificationSoundEnabled.mockReturnValue(false);
+  notificationSoundSupported.mockReset();
+  notificationSoundSupported.mockReturnValue(true);
+  playNotificationSound.mockReset();
   requestNotificationPermission.mockReset();
+  saveNotificationSoundEnabled.mockReset();
   saveNotificationsEnabled.mockReset();
 });
 
@@ -209,4 +234,98 @@ it('disattiva una preferenza già concessa senza un nuovo prompt', async () => {
   await waitFor(() => expect(store.getState().notifiche.abilitate).toBe(false));
   expect(requestNotificationPermission).not.toHaveBeenCalled();
   expect(saveNotificationsEnabled).toHaveBeenCalledWith(false);
+});
+
+it('mostra Suono notifiche su desktop e lo disabilita finché Notifiche è spento o bloccato', () => {
+  // Given: Notifiche disabilitate
+  renderHeader({ abilitate: false, permesso: 'default' });
+
+  // When
+  const soundCheckbox = screen.getByRole('checkbox', {
+    name: 'Suono notifiche',
+  }) as HTMLButtonElement;
+
+  // Then
+  expect(soundCheckbox.disabled).toBe(true);
+  expect(soundCheckbox.getAttribute('aria-describedby')).toBe(
+    'notifications-sound-help',
+  );
+  expect(
+    screen.getByText(
+      'Riproduce un segnale acustico su PC quando arriva una notifica.',
+    ),
+  ).toBeDefined();
+
+  // Given: Notifiche negate
+  cleanup();
+  renderHeader({ abilitate: false, permesso: 'denied' });
+
+  // Then
+  expect(
+    (
+      screen.getByRole('checkbox', {
+        name: 'Suono notifiche',
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+
+  // Given: Notifiche non supportate
+  cleanup();
+  renderHeader({ abilitate: false, permesso: 'unsupported' });
+
+  // Then
+  expect(
+    (
+      screen.getByRole('checkbox', {
+        name: 'Suono notifiche',
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+});
+
+it('attiva Suono notifiche, salva la preferenza e riproduce l’anteprima solo all’attivazione', () => {
+  // Given
+  const store = renderHeader({
+    abilitate: true,
+    permesso: 'granted',
+    suonoAbilitato: false,
+  });
+  const soundCheckbox = screen.getByRole('checkbox', {
+    name: 'Suono notifiche',
+  }) as HTMLButtonElement;
+  expect(soundCheckbox.disabled).toBe(false);
+
+  // When: attivazione
+  fireEvent.click(soundCheckbox);
+
+  // Then
+  expect(store.getState().notifiche.suonoAbilitato).toBe(true);
+  expect(saveNotificationSoundEnabled).toHaveBeenCalledWith(true);
+  expect(playNotificationSound).toHaveBeenCalledTimes(1);
+
+  // When: disattivazione
+  fireEvent.click(soundCheckbox);
+
+  // Then
+  expect(store.getState().notifiche.suonoAbilitato).toBe(false);
+  expect(saveNotificationSoundEnabled).toHaveBeenCalledWith(false);
+  expect(playNotificationSound).toHaveBeenCalledTimes(1);
+});
+
+it('nasconde Suono notifiche su piattaforma Tauri mobile', () => {
+  // Given
+  notificationSoundSupported.mockReturnValue(false);
+
+  // When
+  renderHeader({ abilitate: true, permesso: 'granted' });
+
+  // Then
+  expect(
+    screen.queryByRole('checkbox', { name: 'Suono notifiche' }),
+  ).toBeNull();
+  expect(
+    screen.queryByText(
+      'Riproduce un segnale acustico su PC quando arriva una notifica.',
+    ),
+  ).toBeNull();
 });

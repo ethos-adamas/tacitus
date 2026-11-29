@@ -296,6 +296,7 @@ input { font-family: var(--font-reading); }
 .checkbox-field > span { min-width: 0; }
 .checkbox-control { width: 20px; height: 20px; flex: none; display: inline-grid; place-items: center; padding: 0; border: 1.5px solid var(--muted); border-radius: 6px; background: var(--input); color: var(--surface); }
 .checkbox-control[data-state='checked'] { border-color: var(--text); background: var(--text); }
+.checkbox-field:has(.checkbox-control:disabled) { cursor: not-allowed; opacity: .6; }
 .dialog-title { display: flex; align-items: center; justify-content: space-between; min-width: 0; gap: 16px; }
 .dialog-title h2, .alert-dialog-title { margin: 0; font-size: calc(18px * var(--ui)); font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; min-width: 0; }
@@ -371,10 +372,16 @@ input { font-family: var(--font-reading); }
   .sidebar-collapsed .blocked-contact button { width: 44px; padding: 0; }
   .sidebar-collapsed .blocked-contact button span { display: none; }
   .sidebar-collapsed .unblock-icon { display: block; }
+  .app-shell.resizing-sidebar { user-select: none; cursor: col-resize; }
+  .sidebar-resizer { position: absolute; top: 12px; bottom: 12px; left: var(--sidebar-width); width: 12px; z-index: 3; cursor: col-resize; touch-action: none; display: flex; align-items: center; justify-content: center; border-radius: 999px; outline-offset: -2px; }
+  .sidebar-resizer::after { content: ''; width: 2px; height: 48px; border-radius: 999px; background: transparent; }
+  .sidebar-resizer:hover::after, .sidebar-resizer:focus-visible::after, .sidebar-resizer[data-dragging='true']::after { height: 72px; background: var(--focus); }
+  .sidebar-collapsed .sidebar-resizer { display: none; }
 }
 
 /* Phone: one view at a time; the open Conversazione's band runs under the status bar. */
 @media (max-width: 720px) {
+  .sidebar-resizer { display: none; }
   .app-shell { top: var(--viewport-top, 0px); left: 0; width: 100%; height: var(--viewport-height, 100dvh); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; column-gap: 0; background: var(--rail); }
   .app-header { min-height: 52px; padding: max(4px, env(safe-area-inset-top)) 4px 0 20px; border-radius: 0; }
   .brand strong { font-size: calc(15px * var(--ui)); }
@@ -412,8 +419,10 @@ input { font-family: var(--font-reading); }
 }
 @media (prefers-reduced-motion: no-preference) {
   button, input, textarea, select { transition: background-color 160ms ease-out, color 160ms ease-out, border-color 160ms ease-out; }
+  .sidebar-resizer::after { transition: background-color 160ms ease-out, height 160ms ease-out; }
 }
 @media (forced-colors: active) {
   button, input, textarea, select, .avatar { border: 1px solid ButtonText; }
   .contact.selected { outline: 2px solid Highlight; }
+  .sidebar-resizer:hover::after, .sidebar-resizer:focus-visible::after, .sidebar-resizer[data-dragging='true']::after { background: Highlight; }
 }

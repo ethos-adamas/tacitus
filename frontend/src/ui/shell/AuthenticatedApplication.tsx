@@ -1,10 +1,34 @@
-import { useEffect } from 'react';
+import {
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useSelector } from '../../application/store/hooks';
+import {
+  clampSidebarWidth,
+  DEFAULT_SIDEBAR_WIDTH,
+  loadSidebarWidth,
+  maxSidebarWidth,
+  MIN_SIDEBAR_WIDTH,
+  saveSidebarWidth,
+} from '../../infrastructure/layout/sidebarWidth';
 import Conversation from '../conversation/Conversation';
 import ConversationList from '../contacts/ConversationList';
 import Feedback from '../feedback/Feedback';
-import AppHeader from './AppHeader';
 import { usePhotoDropProtection } from '../kit/PhotoDropzone';
+import AppHeader from './AppHeader';
+
+const SIDEBAR_KEYBOARD_STEP = 16;
+
+type DragState = {
+  pointerId: number;
+  startX: number;
+  startWidth: number;
+  currentWidth: number;
+};
 
 const AuthenticatedApplication = () => {
   usePhotoDropProtection();
@@ -14,6 +38,15 @@ const AuthenticatedApplication = () => {
   const contactsCollapsed = useSelector(
     state => state.navigazione.contattiRidotti,
   );
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [sidebarWidth, setSidebarWidth] = useState(() =>
+    loadSidebarWidth(window.innerWidth),
+  );
+  const [isDragging, setIsDragging] = useState(false);
+  const dragRef = useRef<DragState | null>(null);
+
+  const effectiveSidebarWidth = clampSidebarWidth(sidebarWidth, viewportWidth);
+  const maxWidth = maxSidebarWidth(viewportWidth);
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -27,27 +60,133 @@ const AuthenticatedApplication = () => {
         `${viewport?.offsetTop ?? 0}px`,
       );
     };
+    const updateWindowWidth = () => {
+      setViewportWidth(window.innerWidth);
+    };
     updateViewport();
     viewport?.addEventListener('resize', updateViewport);
     viewport?.addEventListener('scroll', updateViewport);
     window.addEventListener('resize', updateViewport);
+    window.addEventListener('resize', updateWindowWidth);
     return () => {
       viewport?.removeEventListener('resize', updateViewport);
       viewport?.removeEventListener('scroll', updateViewport);
       window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('resize', updateWindowWidth);
       document.documentElement.style.removeProperty('--viewport-height');
       document.documentElement.style.removeProperty('--viewport-top');
     };
   }, []);
 
+  const applySidebarWidth = (nextWidth: number, persist: boolean) => {
+    const clamped = clampSidebarWidth(nextWidth, window.innerWidth);
+    setSidebarWidth(clamped);
+    if (persist) saveSidebarWidth(clamped);
+    return clamped;
+  };
+
+  const handleResizerPointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: effectiveSidebarWidth,
+      currentWidth: effectiveSidebarWidth,
+    };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    setIsDragging(true);
+  };
+
+  const handleResizerPointerMove = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const nextWidth = applySidebarWidth(
+      drag.startWidth + (event.clientX - drag.startX),
+      false,
+    );
+    drag.currentWidth = nextWidth;
+  };
+
+  const finishDrag = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    commit: boolean,
+  ) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    }
+    if (commit) {
+      applySidebarWidth(drag.currentWidth, true);
+    } else {
+      setSidebarWidth(drag.startWidth);
+    }
+    dragRef.current = null;
+    setIsDragging(false);
+  };
+
+  const handleResizerPointerUp = (event: ReactPointerEvent<HTMLDivElement>) =>
+    finishDrag(event, true);
+
+  const handleResizerPointerCancel = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => finishDrag(event, false);
+
+  const handleResizerDoubleClick = () => {
+    applySidebarWidth(DEFAULT_SIDEBAR_WIDTH, true);
+  };
+
+  const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      applySidebarWidth(effectiveSidebarWidth - SIDEBAR_KEYBOARD_STEP, true);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      applySidebarWidth(effectiveSidebarWidth + SIDEBAR_KEYBOARD_STEP, true);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      applySidebarWidth(DEFAULT_SIDEBAR_WIDTH, true);
+    }
+  };
+
+  const shellStyle = {
+    '--sidebar-width': `${effectiveSidebarWidth}px`,
+  } as CSSProperties;
+
   return (
     <main
-      className={`app-shell ${conversationOpen ? 'conversation-open' : ''} ${contactsCollapsed ? 'sidebar-collapsed' : ''}`}>
+      className={`app-shell ${conversationOpen ? 'conversation-open' : ''} ${contactsCollapsed ? 'sidebar-collapsed' : ''} ${isDragging ? 'resizing-sidebar' : ''}`}
+      style={shellStyle}>
       <AppHeader />
       <Feedback />
       <section
         className={`layout ${conversationOpen ? 'conversation-open' : ''}`}>
         <ConversationList />
+        {!contactsCollapsed && (
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="Ridimensiona elenco Conversazioni"
+            aria-controls="conversation-list"
+            aria-valuemin={MIN_SIDEBAR_WIDTH}
+            aria-valuemax={maxWidth}
+            aria-valuenow={effectiveSidebarWidth}
+            className="sidebar-resizer"
+            data-dragging={isDragging ? 'true' : undefined}
+            onPointerDown={handleResizerPointerDown}
+            onPointerMove={handleResizerPointerMove}
+            onPointerUp={handleResizerPointerUp}
+            onPointerCancel={handleResizerPointerCancel}
+            onDoubleClick={handleResizerDoubleClick}
+            onKeyDown={handleResizerKeyDown}
+          />
+        )}
         <Conversation />
       </section>
     </main>

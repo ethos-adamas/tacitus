@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  clearLocalData,
   decryptSnapshot,
   encryptSnapshot,
   parsePersistedState,
@@ -71,5 +72,37 @@ describe('snapshot locale cifrato', () => {
       perContatto: snapshot.conversazioni.perContatto,
     });
     expect(parseInvalid).toThrow('Dati locali non validi.');
+  });
+
+  it('rimuove le chiavi di preferenza suono e larghezza sidebar durante clearLocalData', async () => {
+    // Given
+    const storage = new Map<string, string>([
+      ['tacitus.v3.notifications.sound', 'true'],
+      ['tacitus.v3.sidebar.width', '420'],
+    ]);
+    const removeItem = vi.fn((key: string) => storage.delete(key));
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem,
+      clear: () => storage.clear(),
+    });
+    vi.stubGlobal('indexedDB', {
+      deleteDatabase: () => {
+        const request: { onsuccess?: () => void; onerror?: () => void } = {};
+        queueMicrotask(() => request.onsuccess?.());
+        return request;
+      },
+    });
+
+    // When
+    await clearLocalData();
+
+    // Then
+    expect(removeItem).toHaveBeenCalledWith('tacitus.v3.notifications.sound');
+    expect(removeItem).toHaveBeenCalledWith('tacitus.v3.sidebar.width');
+    expect(storage.get('tacitus.v3.notifications.sound')).toBeUndefined();
+    expect(storage.get('tacitus.v3.sidebar.width')).toBeUndefined();
+    vi.unstubAllGlobals();
   });
 });

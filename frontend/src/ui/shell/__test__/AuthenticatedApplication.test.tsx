@@ -1,0 +1,186 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Provider } from 'react-redux';
+import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
+import { createTestStore } from '../../../application/store/store';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import { SIDEBAR_WIDTH_KEY } from '../../../infrastructure/layout/sidebarWidth';
+import AuthenticatedApplication from '../AuthenticatedApplication';
+
+const aliceId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+const renderShell = (viewportWidth = 1440) => {
+  Object.defineProperty(window, 'innerWidth', {
+    configurable: true,
+    value: viewportWidth,
+  });
+  const store = createTestStore();
+  store.dispatch(
+    identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+  );
+  const view = render(
+    <Provider store={store}>
+      <AuthenticatedApplication />
+    </Provider>,
+  );
+  return { store, ...view };
+};
+
+describe('shell autenticata e sidebar ridimensionabile', () => {
+  beforeEach(() => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+      clear: () => storage.clear(),
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('mostra la maniglia accessibile e applica la larghezza iniziale di 340px', () => {
+    // Given / When
+    const { container } = renderShell(1440);
+    const shell = container.querySelector('.app-shell') as HTMLElement;
+    const separator = screen.getByRole('separator', {
+      name: 'Ridimensiona elenco Conversazioni',
+    });
+
+    // Then
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('340px');
+    expect(separator.getAttribute('aria-orientation')).toBe('vertical');
+    expect(separator.getAttribute('tabindex')).toBe('0');
+    expect(separator.getAttribute('aria-valuemin')).toBe('240');
+    expect(separator.getAttribute('aria-valuemax')).toBe('520');
+    expect(separator.getAttribute('aria-valuenow')).toBe('340');
+  });
+
+  it('aggiorna la larghezza in tempo reale durante il drag e la salva in localStorage', () => {
+    // Given
+    const { container } = renderShell(1440);
+    const shell = container.querySelector('.app-shell') as HTMLElement;
+    const separator = screen.getByRole('separator', {
+      name: 'Ridimensiona elenco Conversazioni',
+    });
+    const setPointerCapture = vi.fn();
+    separator.setPointerCapture = setPointerCapture;
+
+    // When
+    fireEvent.pointerDown(separator, { pointerId: 1, clientX: 340, button: 0 });
+    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 430 });
+
+    // Then
+    expect(setPointerCapture).toHaveBeenCalledWith(1);
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('430px');
+    expect(separator.getAttribute('aria-valuenow')).toBe('430');
+
+    // When
+    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 700 });
+    fireEvent.pointerUp(separator, { pointerId: 1 });
+
+    // Then
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('520px');
+    expect(localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe('520');
+  });
+
+  it('supporta doppio clic, frecce Sinistra/Destra e tasto Home', () => {
+    // Given
+    const { container } = renderShell(1440);
+    const shell = container.querySelector('.app-shell') as HTMLElement;
+    const separator = screen.getByRole('separator', {
+      name: 'Ridimensiona elenco Conversazioni',
+    });
+
+    // When: ArrowRight (+16px)
+    fireEvent.keyDown(separator, { key: 'ArrowRight' });
+
+    // Then
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('356px');
+    expect(localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe('356');
+
+    // When: ArrowLeft (-16px)
+    fireEvent.keyDown(separator, { key: 'ArrowLeft' });
+    fireEvent.keyDown(separator, { key: 'ArrowLeft' });
+
+    // Then
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('324px');
+
+    // When: Home
+    fireEvent.keyDown(separator, { key: 'Home' });
+
+    // Then
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('340px');
+    expect(localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe('340');
+
+    // When: doppio clic dopo un allargamento
+    fireEvent.keyDown(separator, { key: 'ArrowRight' });
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('356px');
+    fireEvent.doubleClick(separator);
+
+    // Then
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('340px');
+    expect(localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe('340');
+  });
+
+  it('ri-clampa la larghezza al ridimensionamento della finestra', () => {
+    // Given
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, '500');
+    const { container } = renderShell(1440);
+    const shell = container.querySelector('.app-shell') as HTMLElement;
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('500px');
+
+    // When
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 900,
+    });
+    fireEvent(window, new Event('resize'));
+
+    // Then
+    const separator = screen.getByRole('separator', {
+      name: 'Ridimensiona elenco Conversazioni',
+    });
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('405px');
+    expect(separator.getAttribute('aria-valuemax')).toBe('405');
+    expect(separator.getAttribute('aria-valuenow')).toBe('405');
+  });
+
+  it('nasconde la maniglia quando la sidebar è collassata e preserva la larghezza alla riapertura', () => {
+    // Given
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, '420');
+    const { container, store } = renderShell(1440);
+    const shell = container.querySelector('.app-shell') as HTMLElement;
+
+    // When
+    fireEvent.click(screen.getByRole('button', { name: 'Riduci Contatti' }));
+
+    // Then
+    expect(store.getState().navigazione.contattiRidotti).toBe(true);
+    expect(shell.classList.contains('sidebar-collapsed')).toBe(true);
+    expect(
+      screen.queryByRole('separator', {
+        name: 'Ridimensiona elenco Conversazioni',
+      }),
+    ).toBeNull();
+
+    // When
+    fireEvent.click(screen.getByRole('button', { name: 'Espandi Contatti' }));
+
+    // Then
+    expect(
+      screen.getByRole('separator', {
+        name: 'Ridimensiona elenco Conversazioni',
+      }),
+    ).toBeDefined();
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('420px');
+
+    // Sanity check: direct store toggle also hides/shows
+    store.dispatch(pannelloContattiAlternato());
+  });
+});

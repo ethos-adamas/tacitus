@@ -17,6 +17,8 @@ import type {
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 import type { LocalIdentity } from '../identity/identityProvider';
+import { SIDEBAR_WIDTH_KEY } from '../layout/sidebarWidth';
+import { NOTIFICATION_SOUND_KEY } from '../notifications/notificationSound';
 
 const DATABASE = 'tacitus-v3';
 const LEGACY_DATABASE = 'tacitus-v2';
@@ -548,6 +550,8 @@ export const clearLocalData = async (): Promise<void> => {
     await pendingSave.catch(() => undefined);
     if (isTauri()) await invoke('plugin:identity|delete');
     await deleteDatabase(DATABASE);
+    localStorage.removeItem(NOTIFICATION_SOUND_KEY);
+    localStorage.removeItem(SIDEBAR_WIDTH_KEY);
     localStorage.clear();
   } catch (reason) {
     clearing = false;

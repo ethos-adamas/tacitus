@@ -23,7 +23,8 @@ const AppHeader = () => {
   const connection = useSelector(state => state.connessioneRelay);
   const identitaState = useSelector(state => state.identitaLocale);
   const { cancella } = useGestioneIdentitaLocale();
-  const { cambiaNotifiche, notifiche } = useImpostazioniNotifiche();
+  const { cambiaNotifiche, cambiaSuonoNotifiche, notifiche, suonoSupportato } =
+    useImpostazioniNotifiche();
   const [notificationsPending, setNotificationsPending] = useState(false);
   const notificationsPendingRef = useRef(false);
 
@@ -77,6 +78,12 @@ const AppHeader = () => {
     notificationsPending ||
     notifiche.permesso === 'denied' ||
     notifiche.permesso === 'unsupported';
+  const soundDisabled = !notifiche.abilitate || notificationsDisabled;
+
+  const changeNotificationSound = (nextChecked: boolean) => {
+    if (soundDisabled) return;
+    cambiaSuonoNotifiche(nextChecked);
+  };
 
   return (
     <>
@@ -118,6 +125,22 @@ const AppHeader = () => {
             <p id="notifications-help" className="settings-help">
               {notificationsHelp}
             </p>
+            {suonoSupportato && (
+              <>
+                <CheckboxField
+                  id="notifications-sound-setting"
+                  label="Suono notifiche"
+                  checked={notifiche.suonoAbilitato}
+                  disabled={soundDisabled}
+                  onCheckedChange={changeNotificationSound}
+                  descriptionId="notifications-sound-help"
+                />
+                <p id="notifications-sound-help" className="settings-help">
+                  Riproduce un segnale acustico su PC quando arriva una
+                  notifica.
+                </p>
+              </>
+            )}
             <ConfirmDialog
               trigger={<Button variant="danger">Cancella dati</Button>}
               title="Cancellare definitivamente i dati?"

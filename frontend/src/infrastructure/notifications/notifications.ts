@@ -40,6 +40,8 @@ export const requestNotificationPermission =
     return permission;
   };
 
+export const notificationSoundSupported = (): boolean => !isTauri();
+
 export const shouldNotify = (
   enabled: boolean,
   visibility: DocumentVisibilityState,

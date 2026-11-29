@@ -5,14 +5,21 @@ import { useDispatch, useSelector } from '../store/hooks';
 import {
   notificheConfigurate,
   notificheDisabilitate,
+  suonoNotificheCambiato,
 } from '../store/notificheSlice';
 import {
   listenForNotificationClicks,
   notificationPermission,
+  notificationSoundSupported,
   notificationsEnabled,
   requestNotificationPermission,
   saveNotificationsEnabled,
 } from '../../infrastructure/notifications/notifications';
+import {
+  notificationSoundEnabled,
+  playNotificationSound,
+  saveNotificationSoundEnabled,
+} from '../../infrastructure/notifications/notificationSound';
 
 export const useNotifications = (): void => {
   const dispatch = useDispatch();
@@ -27,6 +34,8 @@ export const useNotifications = (): void => {
           notificheConfigurate({
             abilitate: permesso === 'granted' && notificationsEnabled(),
             permesso,
+            suonoAbilitato:
+              notificationSoundSupported() && notificationSoundEnabled(),
           }),
         );
       })
@@ -36,6 +45,7 @@ export const useNotifications = (): void => {
             notificheConfigurate({
               abilitate: false,
               permesso: 'unsupported',
+              suonoAbilitato: false,
             }),
           );
         }
@@ -62,6 +72,7 @@ export const useNotifications = (): void => {
 export const useImpostazioniNotifiche = () => {
   const dispatch = useDispatch();
   const notifiche = useSelector(state => state.notifiche);
+  const suonoSupportato = notificationSoundSupported();
 
   const cambiaNotifiche = async () => {
     if (notifiche.abilitate) {
@@ -87,5 +98,19 @@ export const useImpostazioniNotifiche = () => {
     }
   };
 
-  return { cambiaNotifiche, notifiche };
+  const cambiaSuonoNotifiche = (abilitato: boolean) => {
+    if (!notificationSoundSupported()) return;
+    saveNotificationSoundEnabled(abilitato);
+    dispatch(suonoNotificheCambiato(abilitato));
+    if (abilitato) {
+      playNotificationSound();
+    }
+  };
+
+  return {
+    cambiaNotifiche,
+    cambiaSuonoNotifiche,
+    notifiche,
+    suonoSupportato,
+  };
 };
