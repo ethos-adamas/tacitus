@@ -603,3 +603,354 @@ fn group_receiver_key_rejects_forged_signature_replay_and_excessive_skip() {
     assert!(bob_rx.decrypt(&msgs[1]).is_err());
     assert_eq!(bob_rx.decrypt(&later_msgs[0]).unwrap().text, "m69");
 }
+
+#[test]
+fn peer_session_handles_skipped_messages_across_dh_ratchets_and_rejects_replay_and_excessive_skip()
+{
+    let (mut alice, mut bob) = connected();
+
+    // Same-chain out-of-order + tampered packet must not consume skipped key + replay rejection.
+    let a0 = alice.encrypt("a0", 10).unwrap();
+    let a1 = alice.encrypt("a1", 11).unwrap();
+    let a2 = alice.encrypt("a2", 12).unwrap();
+    assert_eq!(bob.decrypt(&a2).unwrap().text, "a2");
+
+    let mut tampered_a1: serde_json::Value = serde_json::from_str(&a1).unwrap();
+    tampered_a1["header"]["bucket"] = serde_json::json!(512);
+    assert!(bob.decrypt(&tampered_a1.to_string()).is_err());
+
+    assert_eq!(bob.decrypt(&a0).unwrap().text, "a0");
+    assert_eq!(bob.decrypt(&a1).unwrap().text, "a1");
+    assert!(bob.decrypt(&a0).is_err());
+    assert!(bob.decrypt(&a1).is_err());
+    assert!(bob.decrypt(&a2).is_err());
+
+    // Cross-DH-ratchet skipped messages (previous_chain_length + current chain skip).
+    let b0 = bob.encrypt("b0", 20).unwrap();
+    assert_eq!(alice.decrypt(&b0).unwrap().text, "b0");
+
+    let a3 = alice.encrypt("a3", 21).unwrap();
+    let a4 = alice.encrypt("a4", 22).unwrap();
+    let a5 = alice.encrypt("a5", 23).unwrap();
+    assert_eq!(bob.decrypt(&a3).unwrap().text, "a3");
+
+    // Bob replies, Alice receives and ratchets to a new DH epoch leaving a4, a5 skipped in old epoch.
+    let b1 = bob.encrypt("b1", 24).unwrap();
+    assert_eq!(alice.decrypt(&b1).unwrap().text, "b1");
+    let a6 = alice.encrypt("a6", 25).unwrap();
+    let a7 = alice.encrypt("a7", 26).unwrap();
+
+    // Bob receives a7 before a6 (current chain skip) AND before a4, a5 (previous_chain_length skip).
+    assert_eq!(bob.decrypt(&a7).unwrap().text, "a7");
+    assert_eq!(bob.decrypt(&a4).unwrap().text, "a4");
+    assert_eq!(bob.decrypt(&a6).unwrap().text, "a6");
+    assert_eq!(bob.decrypt(&a5).unwrap().text, "a5");
+    assert!(bob.decrypt(&a4).is_err());
+    assert!(bob.decrypt(&a6).is_err());
+
+    // Bounded window MAX_SKIP = 64: skip = 65 must be rejected without mutating ratchet state.
+    let mut batch = Vec::new();
+    for i in 0..=65 {
+        batch.push(
+            alice
+                .encrypt(&format!("batch-{i}"), 100 + i as u64)
+                .unwrap(),
+        );
+    }
+    assert!(bob.decrypt(&batch[65]).is_err());
+    // Exact boundary skip = 64 succeeds.
+    assert_eq!(bob.decrypt(&batch[64]).unwrap().text, "batch-64");
+    assert_eq!(bob.decrypt(&batch[0]).unwrap().text, "batch-0");
+    assert!(bob.decrypt(&batch[0]).is_err());
+    // Now batch[65] is in-order and decrypts.
+    assert_eq!(bob.decrypt(&batch[65]).unwrap().text, "batch-65");
+
+    // Currently skipped keys in batch are 1..=63 (63 entries).
+    // Step DH ratchet and skip 4 messages in the new epoch -> 63 + 4 = 67 > 64 -> oldest 3 (batch-1..=3) evicted.
+    let b2 = bob.encrypt("b2", 200).unwrap();
+    assert_eq!(alice.decrypt(&b2).unwrap().text, "b2");
+    let mut next_epoch = Vec::new();
+    for i in 0..=4 {
+        next_epoch.push(alice.encrypt(&format!("next-{i}"), 300 + i as u64).unwrap());
+    }
+    assert_eq!(bob.decrypt(&next_epoch[4]).unwrap().text, "next-4");
+    assert!(bob.decrypt(&batch[1]).is_err());
+    assert!(bob.decrypt(&batch[2]).is_err());
+    assert!(bob.decrypt(&batch[3]).is_err());
+    assert_eq!(bob.decrypt(&batch[4]).unwrap().text, "batch-4");
+    assert_eq!(bob.decrypt(&next_epoch[0]).unwrap().text, "next-0");
+    assert_eq!(bob.decrypt(&next_epoch[3]).unwrap().text, "next-3");
+
+    // Excessive previous_chain_length skip (> 64) across a DH ratchet is also rejected cleanly.
+    let b3 = bob.encrypt("b3", 400).unwrap();
+    assert_eq!(alice.decrypt(&b3).unwrap().text, "b3");
+    let mut old_epoch_burst = Vec::new();
+    for i in 0..65 {
+        old_epoch_burst.push(
+            alice
+                .encrypt(&format!("burst-{i}"), 500 + i as u64)
+                .unwrap(),
+        );
+    }
+    // Alice receives b4 (sent by Bob before decrypting burst), ratcheting to a new epoch with previous_chain_length = 65.
+    let b4 = bob.encrypt("b4", 599).unwrap();
+    assert_eq!(alice.decrypt(&b4).unwrap().text, "b4");
+    let after_burst = alice.encrypt("after-burst", 600).unwrap();
+    // Bob hasn't decrypted any of the 65 messages in old_epoch_burst, so skip = 65 > 64 -> must reject.
+    assert!(bob.decrypt(&after_burst).is_err());
+    // Bob can still decrypt old_epoch_burst[0] because failed decrypt did not mutate Bob's ratchet.
+    assert_eq!(bob.decrypt(&old_epoch_burst[0]).unwrap().text, "burst-0");
+    // Now previous_chain_length skip is 65 - 1 = 64 <= 64, so after_burst succeeds!
+    assert_eq!(bob.decrypt(&after_burst).unwrap().text, "after-burst");
+}
+
+#[test]
+fn peer_session_exports_and_imports_ready_state_and_rejects_identity_mismatch() {
+    let (alice_key, alice_doc) = identity("alice");
+    let (bob_key, bob_doc) = identity("bob");
+    let (_carol_key, carol_doc) = identity("carol");
+
+    let mut alice = PeerSession::initiator(alice_doc.clone(), bob_doc.id()).unwrap();
+    assert!(alice.export_state_json().is_err());
+    let offer = alice.take_outbound().unwrap();
+    let mut bob = PeerSession::responder(bob_doc.clone(), alice.own_id(), &offer).unwrap();
+    assert!(bob.export_state_json().is_err());
+    sign(&mut bob, &bob_key);
+    assert!(bob.export_state_json().is_err());
+    alice
+        .receive_handshake(&bob.take_outbound().unwrap())
+        .unwrap();
+    assert!(alice.export_state_json().is_err());
+    sign(&mut alice, &alice_key);
+    bob.receive_handshake(&alice.take_outbound().unwrap())
+        .unwrap();
+
+    // Advance ratchet and leave one skipped key on Bob.
+    let m0 = alice.encrypt("primo", 1000).unwrap();
+    let m1 = alice.encrypt("secondo", 1001).unwrap();
+    assert_eq!(bob.decrypt(&m1).unwrap().text, "secondo");
+    let r0 = bob.encrypt("risposta", 1002).unwrap();
+    assert_eq!(alice.decrypt(&r0).unwrap().text, "risposta");
+
+    let alice_json = alice.export_state_json().unwrap();
+    let bob_json = bob.export_state_json().unwrap();
+
+    // Reject identity / peer mismatches and malformed snapshots.
+    assert!(PeerSession::import_state_json(carol_doc.clone(), bob_doc.id(), &alice_json).is_err());
+    assert!(
+        PeerSession::import_state_json(alice_doc.clone(), carol_doc.id(), &alice_json).is_err()
+    );
+    assert!(
+        PeerSession::import_state_json(alice_doc.clone(), alice_doc.id(), &alice_json).is_err()
+    );
+
+    let mut wrong_version: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
+    wrong_version["version"] = serde_json::json!(2);
+    assert!(
+        PeerSession::import_state_json(bob_doc.clone(), alice_doc.id(), &wrong_version.to_string())
+            .is_err()
+    );
+
+    let mut extra_field: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
+    extra_field["unexpected"] = serde_json::json!(true);
+    assert!(
+        PeerSession::import_state_json(bob_doc.clone(), alice_doc.id(), &extra_field.to_string())
+            .is_err()
+    );
+
+    let mut bad_ratchet_pair: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
+    bad_ratchet_pair["own_public"] = serde_json::json!(URL_SAFE_NO_PAD.encode([9_u8; 32]));
+    assert!(
+        PeerSession::import_state_json(
+            bob_doc.clone(),
+            alice_doc.id(),
+            &bad_ratchet_pair.to_string()
+        )
+        .is_err()
+    );
+
+    let mut dup_skipped: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
+    let first_skipped = dup_skipped["skipped_keys"][0].clone();
+    dup_skipped["skipped_keys"]
+        .as_array_mut()
+        .unwrap()
+        .push(first_skipped);
+    assert!(
+        PeerSession::import_state_json(bob_doc.clone(), alice_doc.id(), &dup_skipped.to_string())
+            .is_err()
+    );
+
+    let mut too_many_skipped: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
+    let entries = too_many_skipped["skipped_keys"].as_array_mut().unwrap();
+    entries.clear();
+    for i in 0..65_u32 {
+        entries.push(serde_json::json!({
+            "ratchet_key": URL_SAFE_NO_PAD.encode([7_u8; 32]),
+            "message_number": i,
+            "message_key": URL_SAFE_NO_PAD.encode([8_u8; 32]),
+        }));
+    }
+    assert!(
+        PeerSession::import_state_json(
+            bob_doc.clone(),
+            alice_doc.id(),
+            &too_many_skipped.to_string()
+        )
+        .is_err()
+    );
+
+    // Valid import restores ready state, skipped keys, and bidirectional ratcheting.
+    let mut alice_restored =
+        PeerSession::import_state_json(alice_doc.clone(), bob_doc.id(), &alice_json).unwrap();
+    let mut bob_restored =
+        PeerSession::import_state_json(bob_doc.clone(), alice_doc.id(), &bob_json).unwrap();
+    assert!(alice_restored.is_ready());
+    assert!(bob_restored.is_ready());
+    assert_eq!(alice_restored.peer_nickname(), Some("bob"));
+    assert_eq!(bob_restored.peer_nickname(), Some("alice"));
+    assert_eq!(
+        alice_restored.peer_public_key().as_deref(),
+        Some(bob_doc.public_key())
+    );
+    assert_eq!(
+        bob_restored.peer_public_key().as_deref(),
+        Some(alice_doc.public_key())
+    );
+
+    // Skipped key preserved; replay rejected.
+    assert_eq!(bob_restored.decrypt(&m0).unwrap().text, "primo");
+    assert!(bob_restored.decrypt(&m0).is_err());
+    assert!(bob_restored.decrypt(&m1).is_err());
+
+    let m2 = alice_restored.encrypt("dopo riavvio", 1003).unwrap();
+    assert_eq!(bob_restored.decrypt(&m2).unwrap().text, "dopo riavvio");
+    let r1 = bob_restored.encrypt("ricevuto!", 1004).unwrap();
+    assert_eq!(alice_restored.decrypt(&r1).unwrap().text, "ricevuto!");
+}
+
+#[test]
+fn group_sender_and_receiver_keys_export_and_import_state_preserving_skipped_keys() {
+    let group_id = parse_group_id(&generate_group_id().unwrap()).unwrap();
+    let other_group_id = parse_group_id(&generate_group_id().unwrap()).unwrap();
+    let (_, alice) = identity("alice");
+    let (_, bob) = identity("bob");
+
+    let mut sender = GroupSenderKey::new(&group_id, alice.id()).unwrap();
+    let dist = sender.distribution_json().unwrap();
+    let mut bob_rx =
+        GroupReceiverKey::from_distribution_json(&group_id, alice.id(), &dist).unwrap();
+
+    let m0 = sender.encrypt("msg-0", 1).unwrap();
+    let m1 = sender.encrypt("msg-1", 2).unwrap();
+    let m2 = sender.encrypt("msg-2", 3).unwrap();
+    let m3 = sender.encrypt("msg-3", 4).unwrap();
+
+    assert_eq!(bob_rx.decrypt(&m0).unwrap().text, "msg-0");
+    assert_eq!(bob_rx.decrypt(&m3).unwrap().text, "msg-3");
+    assert_eq!(bob_rx.iteration(), 4);
+
+    let sender_json = sender.export_state_json().unwrap();
+    let receiver_json = bob_rx.export_state_json().unwrap();
+
+    // Reject sender state binding/version/key errors.
+    assert!(GroupSenderKey::import_state_json(&other_group_id, alice.id(), &sender_json).is_err());
+    assert!(GroupSenderKey::import_state_json(&group_id, bob.id(), &sender_json).is_err());
+
+    let mut bad_sender_ver: serde_json::Value = serde_json::from_str(&sender_json).unwrap();
+    bad_sender_ver["version"] = serde_json::json!(2);
+    assert!(
+        GroupSenderKey::import_state_json(&group_id, alice.id(), &bad_sender_ver.to_string())
+            .is_err()
+    );
+
+    let mut bad_signing_secret: serde_json::Value = serde_json::from_str(&sender_json).unwrap();
+    bad_signing_secret["signing_secret"] = serde_json::json!(URL_SAFE_NO_PAD.encode([0_u8; 32]));
+    assert!(
+        GroupSenderKey::import_state_json(&group_id, alice.id(), &bad_signing_secret.to_string())
+            .is_err()
+    );
+    bad_signing_secret["signing_secret"] = serde_json::json!(URL_SAFE_NO_PAD.encode([1_u8; 31]));
+    assert!(
+        GroupSenderKey::import_state_json(&group_id, alice.id(), &bad_signing_secret.to_string())
+            .is_err()
+    );
+
+    let mut extra_sender_field: serde_json::Value = serde_json::from_str(&sender_json).unwrap();
+    extra_sender_field["extra"] = serde_json::json!(1);
+    assert!(
+        GroupSenderKey::import_state_json(&group_id, alice.id(), &extra_sender_field.to_string())
+            .is_err()
+    );
+
+    // Reject receiver state binding/version/key/skipped_keys errors.
+    assert!(
+        GroupReceiverKey::import_state_json(&other_group_id, alice.id(), &receiver_json).is_err()
+    );
+    assert!(GroupReceiverKey::import_state_json(&group_id, bob.id(), &receiver_json).is_err());
+
+    let mut bad_rx_pub: serde_json::Value = serde_json::from_str(&receiver_json).unwrap();
+    bad_rx_pub["signing_public"] = serde_json::json!(URL_SAFE_NO_PAD.encode([2_u8; 33]));
+    assert!(
+        GroupReceiverKey::import_state_json(&group_id, alice.id(), &bad_rx_pub.to_string())
+            .is_err()
+    );
+
+    let mut bad_rx_iter: serde_json::Value = serde_json::from_str(&receiver_json).unwrap();
+    bad_rx_iter["skipped_keys"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "iteration": 4,
+            "message_key": URL_SAFE_NO_PAD.encode([5_u8; 32]),
+        }));
+    assert!(
+        GroupReceiverKey::import_state_json(&group_id, alice.id(), &bad_rx_iter.to_string())
+            .is_err()
+    );
+
+    let mut dup_rx_iter: serde_json::Value = serde_json::from_str(&receiver_json).unwrap();
+    let first_rx_skip = dup_rx_iter["skipped_keys"][0].clone();
+    dup_rx_iter["skipped_keys"]
+        .as_array_mut()
+        .unwrap()
+        .push(first_rx_skip);
+    assert!(
+        GroupReceiverKey::import_state_json(&group_id, alice.id(), &dup_rx_iter.to_string())
+            .is_err()
+    );
+
+    let mut too_many_rx_skips: serde_json::Value = serde_json::from_str(&receiver_json).unwrap();
+    too_many_rx_skips["iteration"] = serde_json::json!(100);
+    let rx_entries = too_many_rx_skips["skipped_keys"].as_array_mut().unwrap();
+    rx_entries.clear();
+    for i in 0..65_u32 {
+        rx_entries.push(serde_json::json!({
+            "iteration": i,
+            "message_key": URL_SAFE_NO_PAD.encode([6_u8; 32]),
+        }));
+    }
+    assert!(
+        GroupReceiverKey::import_state_json(&group_id, alice.id(), &too_many_rx_skips.to_string())
+            .is_err()
+    );
+
+    // Valid import preserves chain, signing key, and skipped keys.
+    let mut sender_restored =
+        GroupSenderKey::import_state_json(&group_id, alice.id(), &sender_json).unwrap();
+    let mut rx_restored =
+        GroupReceiverKey::import_state_json(&group_id, alice.id(), &receiver_json).unwrap();
+
+    assert_eq!(sender_restored.key_id(), sender.key_id());
+    assert_eq!(sender_restored.iteration(), sender.iteration());
+    assert_eq!(rx_restored.key_id(), bob_rx.key_id());
+    assert_eq!(rx_restored.iteration(), 4);
+
+    assert_eq!(rx_restored.decrypt(&m1).unwrap().text, "msg-1");
+    assert_eq!(rx_restored.decrypt(&m2).unwrap().text, "msg-2");
+    assert!(rx_restored.decrypt(&m0).is_err());
+    assert!(rx_restored.decrypt(&m1).is_err());
+
+    let m4 = sender_restored.encrypt("msg-4", 5).unwrap();
+    assert_eq!(rx_restored.decrypt(&m4).unwrap().text, "msg-4");
+    assert_eq!(bob_rx.decrypt(&m4).unwrap().text, "msg-4");
+}

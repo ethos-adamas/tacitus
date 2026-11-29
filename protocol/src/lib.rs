@@ -16,7 +16,10 @@ use aes_gcm_siv::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
-use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+use p256::{
+    ecdsa::{Signature, VerifyingKey, signature::Verifier},
+    elliptic_curve::zeroize::Zeroize,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fmt, mem};
@@ -24,6 +27,8 @@ use wasm_bindgen::prelude::*;
 use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
 
 const VERSION: u8 = 2;
+const SESSION_STATE_VERSION: u8 = 1;
+const MAX_SKIP: usize = 64;
 const MAX_NICKNAME_BYTES: usize = 24;
 const MAX_TEXT_CHARACTERS: usize = 4_000;
 const MAX_TEXT_BYTES: usize = 16_000;
@@ -323,6 +328,19 @@ struct ResponderWaiting {
 }
 
 #[derive(Clone)]
+struct SkippedKey {
+    ratchet_key: [u8; 32],
+    message_number: u32,
+    message_key: [u8; 32],
+}
+
+impl Drop for SkippedKey {
+    fn drop(&mut self) {
+        self.message_key.zeroize();
+    }
+}
+
+#[derive(Clone)]
 struct Ratchet {
     own: IdentityDocument,
     peer: IdentityDocument,
@@ -336,6 +354,16 @@ struct Ratchet {
     sent: u32,
     received: u32,
     previous_sent: u32,
+    skipped_keys: Vec<SkippedKey>,
+}
+
+impl Drop for Ratchet {
+    fn drop(&mut self) {
+        self.root.zeroize();
+        self.own_secret.zeroize();
+        self.sending_chain.zeroize();
+        self.receiving_chain.zeroize();
+    }
 }
 
 enum SessionState {
@@ -510,6 +538,7 @@ impl PeerSession {
                     sent: 0,
                     received: 0,
                     previous_sent: 0,
+                    skipped_keys: Vec::new(),
                 });
                 Ok(())
             }
@@ -648,6 +677,7 @@ impl PeerSession {
             sent: 0,
             received: 0,
             previous_sent: 0,
+            skipped_keys: Vec::new(),
         });
         Ok(())
     }
@@ -695,45 +725,80 @@ impl PeerSession {
         self.encrypt_plaintext(padded_plaintext(content, created_at, CONTENT_VERSION)?)
     }
 
-    fn encrypt_plaintext(&mut self, plaintext: Vec<u8>) -> Result<String, ProtocolError> {
-        let SessionState::Ready(ratchet) = &mut self.state else {
-            return Err(error("secure session is not ready"));
-        };
-        let (next_chain, message_key) = chain_keys(&ratchet.sending_chain);
-        let bucket = plaintext.len() as u32;
-        let nonce: [u8; 12] = random_array()?;
-        let header = MessageHeader {
-            session_id: encode(&ratchet.session_id),
-            from_id: format_tacitus_id(ratchet.own.id()),
-            to_id: format_tacitus_id(ratchet.peer.id()),
-            ratchet_key: encode(&ratchet.own_public),
-            previous_chain_length: ratchet.previous_sent,
-            message_number: ratchet.sent,
-            bucket,
-            nonce: encode(&nonce),
-        };
-        let associated_data = header.associated_data()?;
-        let cipher =
-            Aes256GcmSiv::new_from_slice(&message_key).map_err(|_| error("invalid message key"))?;
-        let ciphertext = cipher
-            .encrypt(
+    fn encrypt_plaintext(&mut self, mut plaintext: Vec<u8>) -> Result<String, ProtocolError> {
+        let result = (|| {
+            let SessionState::Ready(ratchet) = &mut self.state else {
+                return Err(error("secure session is not ready"));
+            };
+            let (mut next_chain, mut message_key) = chain_keys(&ratchet.sending_chain);
+            let bucket = plaintext.len() as u32;
+            let nonce: [u8; 12] = random_array()?;
+            let header = MessageHeader {
+                session_id: encode(&ratchet.session_id),
+                from_id: format_tacitus_id(ratchet.own.id()),
+                to_id: format_tacitus_id(ratchet.peer.id()),
+                ratchet_key: encode(&ratchet.own_public),
+                previous_chain_length: ratchet.previous_sent,
+                message_number: ratchet.sent,
+                bucket,
+                nonce: encode(&nonce),
+            };
+            let associated_data = match header.associated_data() {
+                Ok(data) => data,
+                Err(err) => {
+                    next_chain.zeroize();
+                    message_key.zeroize();
+                    return Err(err);
+                }
+            };
+            let cipher = match Aes256GcmSiv::new_from_slice(&message_key) {
+                Ok(cipher) => cipher,
+                Err(_) => {
+                    next_chain.zeroize();
+                    message_key.zeroize();
+                    return Err(error("invalid message key"));
+                }
+            };
+            let encrypted = cipher.encrypt(
                 &Nonce::from(nonce),
                 Payload {
                     msg: &plaintext,
                     aad: &associated_data,
                 },
-            )
-            .map_err(|_| error("cannot encrypt message"))?;
-        ratchet.sending_chain = next_chain;
-        ratchet.sent = ratchet
-            .sent
-            .checked_add(1)
-            .ok_or_else(|| error("message counter exhausted"))?;
-        serde_json::to_string(&MessageEnvelope {
-            header,
-            ciphertext: encode(&ciphertext),
-        })
-        .map_err(|_| error("cannot encode message"))
+            );
+            message_key.zeroize();
+            let ciphertext = match encrypted {
+                Ok(ciphertext) => ciphertext,
+                Err(_) => {
+                    next_chain.zeroize();
+                    return Err(error("cannot encrypt message"));
+                }
+            };
+            let next_sent = match ratchet.sent.checked_add(1) {
+                Some(sent) => sent,
+                None => {
+                    next_chain.zeroize();
+                    return Err(error("message counter exhausted"));
+                }
+            };
+            let encoded = match serde_json::to_string(&MessageEnvelope {
+                header,
+                ciphertext: encode(&ciphertext),
+            }) {
+                Ok(encoded) => encoded,
+                Err(_) => {
+                    next_chain.zeroize();
+                    return Err(error("cannot encode message"));
+                }
+            };
+            ratchet.sending_chain.zeroize();
+            ratchet.sending_chain = next_chain;
+            next_chain.zeroize();
+            ratchet.sent = next_sent;
+            Ok(encoded)
+        })();
+        plaintext.zeroize();
+        result
     }
 
     pub fn decrypt(&mut self, envelope: &str) -> Result<DecryptedMessage, ProtocolError> {
@@ -742,19 +807,12 @@ impl PeerSession {
         };
         let envelope: MessageEnvelope =
             serde_json::from_str(envelope).map_err(|_| error("invalid message envelope"))?;
-        let mut candidate = ratchet.clone();
         let peer_public = decode_fixed::<32>(&envelope.header.ratchet_key, "invalid ratchet key")?;
-        if envelope.header.session_id != encode(&candidate.session_id)
-            || parse_tacitus_id(&envelope.header.from_id)? != *candidate.peer.id()
-            || parse_tacitus_id(&envelope.header.to_id)? != *candidate.own.id()
+        if envelope.header.session_id != encode(&ratchet.session_id)
+            || parse_tacitus_id(&envelope.header.from_id)? != *ratchet.peer.id()
+            || parse_tacitus_id(&envelope.header.to_id)? != *ratchet.own.id()
         {
             return Err(error("message belongs to another session"));
-        }
-        if peer_public != candidate.peer_public {
-            candidate.ratchet(peer_public)?;
-        }
-        if envelope.header.message_number != candidate.received {
-            return Err(error("out-of-order or replayed message"));
         }
         if !PADDING_BUCKETS.contains(&(envelope.header.bucket as usize)) {
             return Err(error("invalid padding bucket"));
@@ -764,26 +822,176 @@ impl PeerSession {
             return Err(error("invalid padded message size"));
         }
         let nonce = decode_fixed::<12>(&envelope.header.nonce, "invalid nonce")?;
-        let (next_chain, message_key) = chain_keys(&candidate.receiving_chain);
-        let cipher =
-            Aes256GcmSiv::new_from_slice(&message_key).map_err(|_| error("invalid message key"))?;
-        let plaintext = cipher
-            .decrypt(
-                &Nonce::from(nonce),
-                Payload {
-                    msg: &ciphertext,
-                    aad: &envelope.header.associated_data()?,
-                },
-            )
-            .map_err(|_| error("message authentication failed"))?;
-        let message = decode_padded_plaintext(&plaintext)?;
+        let associated_data = envelope.header.associated_data()?;
+
+        if let Some(pos) = ratchet.skipped_keys.iter().position(|entry| {
+            entry.ratchet_key == peer_public
+                && entry.message_number == envelope.header.message_number
+        }) {
+            let mut message_key = ratchet.skipped_keys[pos].message_key;
+            let decrypted =
+                decrypt_ratchet_payload(&message_key, &nonce, &associated_data, &ciphertext);
+            message_key.zeroize();
+            let message = decrypted?;
+            ratchet.skipped_keys.remove(pos);
+            return Ok(message);
+        }
+
+        let mut candidate = ratchet.clone();
+        if peer_public != candidate.peer_public {
+            if envelope.header.previous_chain_length > candidate.received {
+                candidate.skip_receiving_keys(envelope.header.previous_chain_length)?;
+            }
+            candidate.ratchet(peer_public)?;
+        }
+        if envelope.header.message_number < candidate.received {
+            return Err(error("out-of-order or replayed message"));
+        }
+        candidate.skip_receiving_keys(envelope.header.message_number)?;
+
+        let (mut next_chain, mut message_key) = chain_keys(&candidate.receiving_chain);
+        let decrypted =
+            decrypt_ratchet_payload(&message_key, &nonce, &associated_data, &ciphertext);
+        message_key.zeroize();
+        let message = match decrypted {
+            Ok(message) => message,
+            Err(err) => {
+                next_chain.zeroize();
+                return Err(err);
+            }
+        };
+        candidate.receiving_chain.zeroize();
         candidate.receiving_chain = next_chain;
+        next_chain.zeroize();
         candidate.received = candidate
             .received
             .checked_add(1)
             .ok_or_else(|| error("message counter exhausted"))?;
         *ratchet = candidate;
         Ok(message)
+    }
+
+    pub fn export_state_json(&self) -> Result<String, ProtocolError> {
+        let SessionState::Ready(ratchet) = &self.state else {
+            return Err(error("secure session is not ready"));
+        };
+        let snapshot = PeerSessionSnapshot {
+            version: SESSION_STATE_VERSION,
+            own: IdentitySnapshot {
+                nickname: ratchet.own.nickname().to_owned(),
+                public_key: encode(ratchet.own.public_key()),
+            },
+            peer: IdentitySnapshot {
+                nickname: ratchet.peer.nickname().to_owned(),
+                public_key: encode(ratchet.peer.public_key()),
+            },
+            session_id: encode(&ratchet.session_id),
+            root: encode(&ratchet.root),
+            own_secret: encode(&ratchet.own_secret),
+            own_public: encode(&ratchet.own_public),
+            peer_public: encode(&ratchet.peer_public),
+            sending_chain: encode(&ratchet.sending_chain),
+            receiving_chain: encode(&ratchet.receiving_chain),
+            sent: ratchet.sent,
+            received: ratchet.received,
+            previous_sent: ratchet.previous_sent,
+            skipped_keys: ratchet
+                .skipped_keys
+                .iter()
+                .map(|entry| PeerSkippedKeySnapshot {
+                    ratchet_key: encode(&entry.ratchet_key),
+                    message_number: entry.message_number,
+                    message_key: encode(&entry.message_key),
+                })
+                .collect(),
+        };
+        serde_json::to_string(&snapshot).map_err(|_| error("cannot encode session state"))
+    }
+
+    pub fn import_state_json(
+        own: IdentityDocument,
+        expected_peer: &[u8],
+        json: &str,
+    ) -> Result<Self, ProtocolError> {
+        let expected_peer = fixed::<16>(expected_peer, "invalid peer identity")?;
+        if *own.id() == expected_peer {
+            return Err(error("cannot connect identity to itself"));
+        }
+        let snapshot: PeerSessionSnapshot =
+            serde_json::from_str(json).map_err(|_| error("invalid session state"))?;
+        if snapshot.version != SESSION_STATE_VERSION {
+            return Err(error("unsupported session state version"));
+        }
+        let own_pub = decode(&snapshot.own.public_key, "invalid identity key")?;
+        let snapshot_own = IdentityDocument::new(&snapshot.own.nickname, own_pub)?;
+        if snapshot.own.nickname != own.nickname()
+            || snapshot_own.id() != own.id()
+            || snapshot_own.nickname() != own.nickname()
+            || snapshot_own.public_key() != own.public_key()
+        {
+            return Err(error("session state belongs to another identity"));
+        }
+        let peer_pub = decode(&snapshot.peer.public_key, "invalid identity key")?;
+        let peer = IdentityDocument::new(&snapshot.peer.nickname, peer_pub)?;
+        if snapshot.peer.nickname != peer.nickname()
+            || *peer.id() != expected_peer
+            || *peer.id() == *own.id()
+        {
+            return Err(error("session state belongs to another peer"));
+        }
+        if snapshot.skipped_keys.len() > MAX_SKIP {
+            return Err(error("excessive skipped messages in session state"));
+        }
+        let session_id = decode_fixed::<16>(&snapshot.session_id, "invalid session")?;
+        let own_public = decode_fixed::<32>(&snapshot.own_public, "invalid ratchet key")?;
+        let peer_public = decode_fixed::<32>(&snapshot.peer_public, "invalid ratchet key")?;
+        if own_public == [0; 32] || peer_public == [0; 32] {
+            return Err(error("invalid ratchet key"));
+        }
+        let mut ratchet = Ratchet {
+            own,
+            peer,
+            session_id,
+            root: [0; 32],
+            own_secret: [0; 32],
+            own_public,
+            peer_public,
+            sending_chain: [0; 32],
+            receiving_chain: [0; 32],
+            sent: snapshot.sent,
+            received: snapshot.received,
+            previous_sent: snapshot.previous_sent,
+            skipped_keys: Vec::with_capacity(snapshot.skipped_keys.len()),
+        };
+        ratchet.root = decode_secret_fixed::<32>(&snapshot.root, "invalid root key")?;
+        ratchet.own_secret =
+            decode_secret_fixed::<32>(&snapshot.own_secret, "invalid ratchet key")?;
+        if x25519(ratchet.own_secret, X25519_BASEPOINT_BYTES) != ratchet.own_public {
+            return Err(error("invalid ratchet key"));
+        }
+        ratchet.sending_chain =
+            decode_secret_fixed::<32>(&snapshot.sending_chain, "invalid chain key")?;
+        ratchet.receiving_chain =
+            decode_secret_fixed::<32>(&snapshot.receiving_chain, "invalid chain key")?;
+        for entry in &snapshot.skipped_keys {
+            let ratchet_key = decode_fixed::<32>(&entry.ratchet_key, "invalid ratchet key")?;
+            if ratchet.skipped_keys.iter().any(|existing| {
+                existing.ratchet_key == ratchet_key
+                    && existing.message_number == entry.message_number
+            }) {
+                return Err(error("duplicate skipped key in session state"));
+            }
+            let message_key = decode_secret_fixed::<32>(&entry.message_key, "invalid message key")?;
+            ratchet.skipped_keys.push(SkippedKey {
+                ratchet_key,
+                message_number: entry.message_number,
+                message_key,
+            });
+        }
+        Ok(Self {
+            state: SessionState::Ready(ratchet),
+            outbound: None,
+        })
     }
 
     pub fn encrypted_body_len(envelope: &str) -> Result<usize, ProtocolError> {
@@ -794,20 +1002,94 @@ impl PeerSession {
 }
 
 impl Ratchet {
+    fn skip_receiving_keys(&mut self, until: u32) -> Result<(), ProtocolError> {
+        let skip = until
+            .checked_sub(self.received)
+            .ok_or_else(|| error("out-of-order or replayed message"))?;
+        if skip as usize > MAX_SKIP {
+            return Err(error("excessive skipped messages"));
+        }
+        while self.received < until {
+            let (mut next_chain, mut message_key) = chain_keys(&self.receiving_chain);
+            self.receiving_chain.zeroize();
+            self.receiving_chain = next_chain;
+            next_chain.zeroize();
+            self.store_skipped_key(self.peer_public, self.received, message_key);
+            message_key.zeroize();
+            self.received += 1;
+        }
+        Ok(())
+    }
+
+    fn store_skipped_key(
+        &mut self,
+        ratchet_key: [u8; 32],
+        message_number: u32,
+        message_key: [u8; 32],
+    ) {
+        if let Some(existing) = self.skipped_keys.iter_mut().find(|entry| {
+            entry.ratchet_key == ratchet_key && entry.message_number == message_number
+        }) {
+            existing.message_key.zeroize();
+            existing.message_key = message_key;
+            return;
+        }
+        self.skipped_keys.push(SkippedKey {
+            ratchet_key,
+            message_number,
+            message_key,
+        });
+        while self.skipped_keys.len() > MAX_SKIP {
+            self.skipped_keys.remove(0);
+        }
+    }
+
     fn ratchet(&mut self, peer_public: [u8; 32]) -> Result<(), ProtocolError> {
+        let mut shared_recv = checked_dh(self.own_secret, peer_public)?;
+        let recv_derived = ratchet_keys(&self.root, &shared_recv);
+        shared_recv.zeroize();
+        let (mut next_root, receiving_chain) = recv_derived?;
+
+        let mut next_own_secret = random_array()?;
+        let next_own_public = x25519(next_own_secret, X25519_BASEPOINT_BYTES);
+        let shared_send = match checked_dh(next_own_secret, peer_public) {
+            Ok(shared) => shared,
+            Err(err) => {
+                next_root.zeroize();
+                next_own_secret.zeroize();
+                let mut recv = receiving_chain;
+                recv.zeroize();
+                return Err(err);
+            }
+        };
+        let mut shared_send = shared_send;
+        let send_derived = ratchet_keys(&next_root, &shared_send);
+        shared_send.zeroize();
+        let (final_root, sending_chain) = match send_derived {
+            Ok(derived) => derived,
+            Err(err) => {
+                next_root.zeroize();
+                next_own_secret.zeroize();
+                let mut recv = receiving_chain;
+                recv.zeroize();
+                return Err(err);
+            }
+        };
+
         self.previous_sent = self.sent;
         self.sent = 0;
         self.received = 0;
         self.peer_public = peer_public;
-        let (root, receiving_chain) =
-            ratchet_keys(&self.root, &checked_dh(self.own_secret, self.peer_public)?)?;
-        self.root = root;
+        self.root.zeroize();
+        self.root = final_root;
+        next_root.zeroize();
+        self.receiving_chain.zeroize();
         self.receiving_chain = receiving_chain;
-        self.own_secret = random_array()?;
-        self.own_public = x25519(self.own_secret, X25519_BASEPOINT_BYTES);
-        let (root, sending_chain) =
-            ratchet_keys(&self.root, &checked_dh(self.own_secret, self.peer_public)?)?;
-        self.root = root;
+        self.own_secret.zeroize();
+        self.own_secret = next_own_secret;
+        next_own_secret.zeroize();
+        self.own_public = next_own_public;
+        self.sending_chain.zeroize();
         self.sending_chain = sending_chain;
         Ok(())
     }
@@ -887,6 +1169,21 @@ impl PeerSession {
     pub fn wasm_decrypt(&mut self, envelope: &str) -> Result<String, JsValue> {
         serde_json::to_string(&self.decrypt(envelope).map_err(js_error)?)
             .map_err(|_| JsValue::from_str("cannot encode decrypted message"))
+    }
+
+    #[wasm_bindgen(js_name = exportStateJson)]
+    pub fn wasm_export_state_json(&self) -> Result<String, JsValue> {
+        self.export_state_json().map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = importStateJson)]
+    pub fn wasm_import_state_json(
+        own: IdentityDocument,
+        expected_peer: &str,
+        json: &str,
+    ) -> Result<PeerSession, JsValue> {
+        let peer = parse_tacitus_id(expected_peer).map_err(js_error)?;
+        Self::import_state_json(own, &peer, json).map_err(js_error)
     }
 }
 
@@ -1200,11 +1497,89 @@ fn decode(value: &str, message: &'static str) -> Result<Vec<u8>, ProtocolError> 
     URL_SAFE_NO_PAD.decode(value).map_err(|_| error(message))
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdentitySnapshot {
+    nickname: String,
+    public_key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerSkippedKeySnapshot {
+    ratchet_key: String,
+    message_number: u32,
+    message_key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerSessionSnapshot {
+    version: u8,
+    own: IdentitySnapshot,
+    peer: IdentitySnapshot,
+    session_id: String,
+    root: String,
+    own_secret: String,
+    own_public: String,
+    peer_public: String,
+    sending_chain: String,
+    receiving_chain: String,
+    sent: u32,
+    received: u32,
+    previous_sent: u32,
+    skipped_keys: Vec<PeerSkippedKeySnapshot>,
+}
+
+impl Drop for PeerSessionSnapshot {
+    fn drop(&mut self) {
+        self.root.zeroize();
+        self.own_secret.zeroize();
+        self.sending_chain.zeroize();
+        self.receiving_chain.zeroize();
+        for entry in &mut self.skipped_keys {
+            entry.message_key.zeroize();
+        }
+    }
+}
+
+fn decrypt_ratchet_payload(
+    message_key: &[u8; 32],
+    nonce: &[u8; 12],
+    associated_data: &[u8],
+    ciphertext: &[u8],
+) -> Result<DecryptedMessage, ProtocolError> {
+    let cipher =
+        Aes256GcmSiv::new_from_slice(message_key).map_err(|_| error("invalid message key"))?;
+    let mut plaintext = cipher
+        .decrypt(
+            &Nonce::from(*nonce),
+            Payload {
+                msg: ciphertext,
+                aad: associated_data,
+            },
+        )
+        .map_err(|_| error("message authentication failed"))?;
+    let result = decode_padded_plaintext(&plaintext);
+    plaintext.zeroize();
+    result
+}
+
 fn decode_fixed<const N: usize>(
     value: &str,
     message: &'static str,
 ) -> Result<[u8; N], ProtocolError> {
     fixed(&decode(value, message)?, message)
+}
+
+pub(crate) fn decode_secret_fixed<const N: usize>(
+    value: &str,
+    message: &'static str,
+) -> Result<[u8; N], ProtocolError> {
+    let mut raw = decode(value, message)?;
+    let parsed = fixed(&raw, message);
+    raw.zeroize();
+    parsed
 }
 
 fn fixed<const N: usize>(bytes: &[u8], message: &'static str) -> Result<[u8; N], ProtocolError> {

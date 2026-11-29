@@ -16,12 +16,13 @@ use wasm_bindgen::prelude::*;
 use crate::{
     DecryptedMessage, IdentityDocument, MAX_TEXT_BYTES, MAX_TEXT_CHARACTERS, MAX_TIMESTAMP_MS,
     PADDING_BUCKETS, ProtocolError, VERSION, chain_keys, decode, decode_fixed,
-    decode_padded_plaintext, encode, error, fixed, format_tacitus_id, js_error, padded_plaintext,
-    parse_tacitus_id, random_array, verify_signature,
+    decode_padded_plaintext, decode_secret_fixed, encode, error, fixed, format_tacitus_id,
+    js_error, padded_plaintext, parse_tacitus_id, random_array, verify_signature,
 };
 
 const MIN_GROUP_NAME_CHARS: usize = 3;
 const MAX_GROUP_NAME_CHARS: usize = 32;
+const STATE_VERSION: u8 = 1;
 const MAX_SKIP: u32 = 64;
 const GROUP_MEMBER_DOMAIN: &[u8] = b"tacitus/group-member/v1\0";
 const GROUP_REVOKE_DOMAIN: &[u8] = b"tacitus/group-revoke/v1\0";
@@ -229,6 +230,70 @@ impl GroupSenderKey {
         encoded.map_err(|_| error("cannot encode sender key distribution"))
     }
 
+    /// Serializes the full sender key state (including signing secret) for encrypted local persistence.
+    pub fn export_state_json(&self) -> Result<String, ProtocolError> {
+        let mut signing_bytes = self.signing_key.to_bytes();
+        let snapshot = GroupSenderKeySnapshot {
+            version: STATE_VERSION,
+            group_id: format_group_id(&self.group_id),
+            sender_id: format_tacitus_id(&self.sender_id),
+            key_id: encode(&self.key_id),
+            chain_key: encode(&self.chain_key),
+            iteration: self.iteration,
+            signing_secret: encode(signing_bytes.as_slice()),
+        };
+        signing_bytes.zeroize();
+        serde_json::to_string(&snapshot).map_err(|_| error("cannot encode sender key state"))
+    }
+
+    /// Restores a sender key from a persisted state snapshot after verifying group and sender bindings.
+    pub fn import_state_json(
+        group_id: &[u8],
+        sender_id: &[u8],
+        json: &str,
+    ) -> Result<Self, ProtocolError> {
+        let group_id = fixed::<16>(group_id, "invalid Group ID")?;
+        let sender_id = fixed::<16>(sender_id, "invalid sender identity")?;
+        let snapshot: GroupSenderKeySnapshot =
+            serde_json::from_str(json).map_err(|_| error("invalid sender key state"))?;
+        if snapshot.version != STATE_VERSION {
+            return Err(error("unsupported sender key state version"));
+        }
+        if parse_group_id(&snapshot.group_id)? != group_id
+            || parse_tacitus_id(&snapshot.sender_id)? != sender_id
+        {
+            return Err(error("sender key belongs to another group or member"));
+        }
+        let key_id = decode_fixed::<16>(&snapshot.key_id, "invalid sender key id")?;
+        let mut chain_key = decode_secret_fixed::<32>(&snapshot.chain_key, "invalid chain key")?;
+        let mut signing_bytes =
+            match decode_secret_fixed::<32>(&snapshot.signing_secret, "invalid sender signing key")
+            {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    chain_key.zeroize();
+                    return Err(err);
+                }
+            };
+        let signing_result = SigningKey::from_slice(&signing_bytes);
+        signing_bytes.zeroize();
+        let signing_key = match signing_result {
+            Ok(key) => key,
+            Err(_) => {
+                chain_key.zeroize();
+                return Err(error("invalid sender signing key"));
+            }
+        };
+        Ok(Self {
+            group_id,
+            sender_id,
+            key_id,
+            chain_key,
+            iteration: snapshot.iteration,
+            signing_key,
+        })
+    }
+
     /// Encrypts and signs a single padded group message, advancing and zeroizing the previous chain key.
     pub fn encrypt(&mut self, text: &str, created_at: u64) -> Result<String, ProtocolError> {
         if text.chars().count() > MAX_TEXT_CHARACTERS
@@ -348,16 +413,9 @@ impl GroupReceiverKey {
                 return Err(error("sender key belongs to another group or member"));
             }
             let key_id = decode_fixed::<16>(&distribution.key_id, "invalid sender key id")?;
-            let mut raw_chain = decode(&distribution.chain_key, "invalid chain key")?;
-            let chain_key = fixed::<32>(&raw_chain, "invalid chain key");
-            raw_chain.zeroize();
-            let chain_key = chain_key?;
-            let signing_bytes = decode(&distribution.signing_public, "invalid sender signing key")?;
-            if signing_bytes.len() != 65 || signing_bytes[0] != 0x04 {
-                return Err(error("invalid sender signing key"));
-            }
-            let signing_public = VerifyingKey::from_sec1_bytes(&signing_bytes)
-                .map_err(|_| error("invalid sender signing key"))?;
+            let chain_key =
+                decode_secret_fixed::<32>(&distribution.chain_key, "invalid chain key")?;
+            let signing_public = decode_signing_public(&distribution.signing_public)?;
             Ok(Self {
                 group_id,
                 sender_id,
@@ -386,6 +444,75 @@ impl GroupReceiverKey {
 
     pub fn iteration(&self) -> u32 {
         self.iteration
+    }
+
+    /// Serializes the receiver key state (including bounded `skipped_keys`) for encrypted local persistence.
+    pub fn export_state_json(&self) -> Result<String, ProtocolError> {
+        let signing_public = self.signing_public.to_sec1_point(false).as_bytes().to_vec();
+        let snapshot = GroupReceiverKeySnapshot {
+            version: STATE_VERSION,
+            group_id: format_group_id(&self.group_id),
+            sender_id: format_tacitus_id(&self.sender_id),
+            key_id: encode(&self.key_id),
+            chain_key: encode(&self.chain_key),
+            iteration: self.iteration,
+            signing_public: encode(&signing_public),
+            skipped_keys: self
+                .skipped_keys
+                .iter()
+                .map(|(iteration, message_key)| GroupSkippedKeySnapshot {
+                    iteration: *iteration,
+                    message_key: encode(message_key),
+                })
+                .collect(),
+        };
+        serde_json::to_string(&snapshot).map_err(|_| error("cannot encode receiver key state"))
+    }
+
+    /// Restores a receiver key from a persisted state snapshot after verifying bindings and invariants.
+    pub fn import_state_json(
+        group_id: &[u8],
+        sender_id: &[u8],
+        json: &str,
+    ) -> Result<Self, ProtocolError> {
+        let group_id = fixed::<16>(group_id, "invalid Group ID")?;
+        let sender_id = fixed::<16>(sender_id, "invalid sender identity")?;
+        let snapshot: GroupReceiverKeySnapshot =
+            serde_json::from_str(json).map_err(|_| error("invalid receiver key state"))?;
+        if snapshot.version != STATE_VERSION {
+            return Err(error("unsupported receiver key state version"));
+        }
+        if parse_group_id(&snapshot.group_id)? != group_id
+            || parse_tacitus_id(&snapshot.sender_id)? != sender_id
+        {
+            return Err(error("sender key belongs to another group or member"));
+        }
+        if snapshot.skipped_keys.len() > MAX_SKIP as usize {
+            return Err(error("excessive skipped group messages in state"));
+        }
+        let key_id = decode_fixed::<16>(&snapshot.key_id, "invalid sender key id")?;
+        let signing_public = decode_signing_public(&snapshot.signing_public)?;
+        let chain_key = decode_secret_fixed::<32>(&snapshot.chain_key, "invalid chain key")?;
+        let mut receiver = Self {
+            group_id,
+            sender_id,
+            key_id,
+            chain_key,
+            iteration: snapshot.iteration,
+            signing_public,
+            skipped_keys: BTreeMap::new(),
+        };
+        for entry in &snapshot.skipped_keys {
+            if entry.iteration >= snapshot.iteration {
+                return Err(error("invalid skipped group message iteration"));
+            }
+            if receiver.skipped_keys.contains_key(&entry.iteration) {
+                return Err(error("duplicate skipped group message key"));
+            }
+            let message_key = decode_secret_fixed::<32>(&entry.message_key, "invalid message key")?;
+            receiver.skipped_keys.insert(entry.iteration, message_key);
+        }
+        Ok(receiver)
     }
 
     /// Verifies the ephemeral P-256 signature, rejects replay or excessive skip (`> 64`), and decrypts the message.
@@ -614,6 +741,22 @@ impl GroupSenderKey {
     pub fn wasm_encrypt(&mut self, text: &str, created_at: u64) -> Result<String, JsValue> {
         self.encrypt(text, created_at).map_err(js_error)
     }
+
+    #[wasm_bindgen(js_name = exportStateJson)]
+    pub fn wasm_export_state_json(&self) -> Result<String, JsValue> {
+        self.export_state_json().map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = importStateJson)]
+    pub fn wasm_import_state_json(
+        group_id: &str,
+        sender_id: &str,
+        json: &str,
+    ) -> Result<GroupSenderKey, JsValue> {
+        let group_id = parse_group_id(group_id).map_err(js_error)?;
+        let sender_id = parse_tacitus_id(sender_id).map_err(js_error)?;
+        Self::import_state_json(&group_id, &sender_id, json).map_err(js_error)
+    }
 }
 
 #[wasm_bindgen]
@@ -654,6 +797,22 @@ impl GroupReceiverKey {
         serde_json::to_string(&self.decrypt(body).map_err(js_error)?)
             .map_err(|_| JsValue::from_str("cannot encode decrypted message"))
     }
+
+    #[wasm_bindgen(js_name = exportStateJson)]
+    pub fn wasm_export_state_json(&self) -> Result<String, JsValue> {
+        self.export_state_json().map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = importStateJson)]
+    pub fn wasm_import_state_json(
+        group_id: &str,
+        sender_id: &str,
+        json: &str,
+    ) -> Result<GroupReceiverKey, JsValue> {
+        let group_id = parse_group_id(group_id).map_err(js_error)?;
+        let sender_id = parse_tacitus_id(sender_id).map_err(js_error)?;
+        Self::import_state_json(&group_id, &sender_id, json).map_err(js_error)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -665,6 +824,54 @@ struct SenderKeyDistribution {
     chain_key: String,
     iteration: u32,
     signing_public: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupSenderKeySnapshot {
+    version: u8,
+    group_id: String,
+    sender_id: String,
+    key_id: String,
+    chain_key: String,
+    iteration: u32,
+    signing_secret: String,
+}
+
+impl Drop for GroupSenderKeySnapshot {
+    fn drop(&mut self) {
+        self.chain_key.zeroize();
+        self.signing_secret.zeroize();
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupSkippedKeySnapshot {
+    iteration: u32,
+    message_key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupReceiverKeySnapshot {
+    version: u8,
+    group_id: String,
+    sender_id: String,
+    key_id: String,
+    chain_key: String,
+    iteration: u32,
+    signing_public: String,
+    skipped_keys: Vec<GroupSkippedKeySnapshot>,
+}
+
+impl Drop for GroupReceiverKeySnapshot {
+    fn drop(&mut self) {
+        self.chain_key.zeroize();
+        for entry in &mut self.skipped_keys {
+            entry.message_key.zeroize();
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -698,6 +905,14 @@ struct GroupMessageEnvelope {
     header: GroupMessageHeader,
     ciphertext: String,
     signature: String,
+}
+
+fn decode_signing_public(encoded: &str) -> Result<VerifyingKey, ProtocolError> {
+    let signing_bytes = decode(encoded, "invalid sender signing key")?;
+    if signing_bytes.len() != 65 || signing_bytes[0] != 0x04 {
+        return Err(error("invalid sender signing key"));
+    }
+    VerifyingKey::from_sec1_bytes(&signing_bytes).map_err(|_| error("invalid sender signing key"))
 }
 
 fn check_epoch(epoch: u64) -> Result<(), ProtocolError> {
