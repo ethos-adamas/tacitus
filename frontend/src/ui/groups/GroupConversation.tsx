@@ -148,7 +148,7 @@ const GroupConversationContent = ({
           <Users size={20} />
         </span>
         <div className="conversation-heading">
-          <h2>
+          <h2 className="group-title-heading">
             <button
               type="button"
               className="group-title-trigger"

@@ -191,6 +191,53 @@ describe('GroupSettingsDialog', () => {
     expect(screen.getByText('0 contatti in attesa')).toBeDefined();
   });
 
+  it('sposta sia aria-selected sia il focus DOM tra i tab con ArrowRight, ArrowLeft, Home ed End e rende raggiungibile il tabpanel', () => {
+    // Given
+    const group = baseGroup({
+      membri: {
+        [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+        [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+      },
+      invitatiInAttesa: {},
+    });
+    renderDialog({
+      group,
+      presences: { [aliceId]: true, [bobId]: true },
+      isCreator: true,
+    });
+    const addedTab = screen.getByRole('tab', { name: 'Aggiunti (1)' });
+    const pendingTab = screen.getByRole('tab', { name: 'In attesa (0)' });
+
+    // When: ArrowRight dal tab Aggiunti
+    addedTab.focus();
+    fireEvent.keyDown(addedTab, { key: 'ArrowRight' });
+
+    // Then
+    expect(pendingTab.getAttribute('aria-selected')).toBe('true');
+    expect(addedTab.getAttribute('aria-selected')).toBe('false');
+    expect(document.activeElement).toBe(pendingTab);
+    expect(screen.getByRole('tabpanel').getAttribute('tabindex')).toBe('0');
+    expect(screen.getByText('0 contatti in attesa')).toBeDefined();
+
+    // When: ArrowLeft dal tab In attesa
+    fireEvent.keyDown(pendingTab, { key: 'ArrowLeft' });
+
+    // Then
+    expect(addedTab.getAttribute('aria-selected')).toBe('true');
+    expect(pendingTab.getAttribute('aria-selected')).toBe('false');
+    expect(document.activeElement).toBe(addedTab);
+    expect(screen.getByRole('tabpanel').getAttribute('tabindex')).toBe('0');
+
+    // When: End e Home
+    fireEvent.keyDown(addedTab, { key: 'End' });
+    expect(pendingTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(pendingTab);
+
+    fireEvent.keyDown(pendingTab, { key: 'Home' });
+    expect(addedTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(addedTab);
+  });
+
   it('consente al Creatore di invitare Contatti (inclusi i rimossi), rimuovere Membri ed eliminare il Gruppo con conferma', async () => {
     // Given
     invitaContatto.mockResolvedValue(undefined);

@@ -1,4 +1,10 @@
-import { useId, useState, type KeyboardEvent, type ReactElement } from 'react';
+import {
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactElement,
+} from 'react';
 import { useGruppi } from '../../application/hooks/useGruppi';
 import { useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
@@ -179,6 +185,8 @@ const GroupSettingsDialog = ({
 }: GroupSettingsDialogProps) => {
   const [activeTab, setActiveTab] = useState<CreatorTab>('added');
   const [invitingId, setInvitingId] = useState<TacitusId>();
+  const addedTabRef = useRef<HTMLButtonElement>(null);
+  const pendingTabRef = useRef<HTMLButtonElement>(null);
   const addedTabId = useId();
   const pendingTabId = useId();
   const addedPanelId = useId();
@@ -235,10 +243,18 @@ const GroupSettingsDialog = ({
   const selectPendingTab = () => setActiveTab('pending');
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    let nextTab: CreatorTab | undefined;
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      event.preventDefault();
-      setActiveTab(current => (current === 'added' ? 'pending' : 'added'));
+      nextTab = currentTab === 'added' ? 'pending' : 'added';
+    } else if (event.key === 'Home') {
+      nextTab = 'added';
+    } else if (event.key === 'End') {
+      nextTab = 'pending';
     }
+    if (!nextTab) return;
+    event.preventDefault();
+    setActiveTab(nextTab);
+    (nextTab === 'added' ? addedTabRef : pendingTabRef).current?.focus();
   };
 
   const handleInviteContact = async (targetId: TacitusId) => {
@@ -292,6 +308,7 @@ const GroupSettingsDialog = ({
                 role="tablist"
                 aria-label="Membri e inviti del Gruppo">
                 <button
+                  ref={addedTabRef}
                   type="button"
                   role="tab"
                   id={addedTabId}
@@ -304,6 +321,7 @@ const GroupSettingsDialog = ({
                   Aggiunti ({otherMembers.length})
                 </button>
                 <button
+                  ref={pendingTabRef}
                   type="button"
                   role="tab"
                   id={pendingTabId}
@@ -321,6 +339,7 @@ const GroupSettingsDialog = ({
                   role="tabpanel"
                   id={addedPanelId}
                   aria-labelledby={addedTabId}
+                  tabIndex={0}
                   className="group-member-list">
                   {otherMembers.map(member => (
                     <CreatorMemberRow
@@ -335,7 +354,8 @@ const GroupSettingsDialog = ({
                 <div
                   role="tabpanel"
                   id={pendingPanelId}
-                  aria-labelledby={pendingTabId}>
+                  aria-labelledby={pendingTabId}
+                  tabIndex={0}>
                   <PendingInvitesList
                     invites={pendingInvites}
                     onCancelInvite={handleCancelInvite}

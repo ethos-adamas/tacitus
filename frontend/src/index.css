@@ -231,7 +231,9 @@
 .conversation-title .avatar { width: 36px; height: 36px; font-size: calc(15px * var(--ui)); color: var(--field); background: var(--field-ink); }
 .conversation-heading { min-width: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
 .conversation-title h2 { margin: 0; font: 600 calc(17px * var(--ui))/1.25 var(--font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group-title-trigger { display: inline-block; vertical-align: bottom; max-width: 100%; padding: 2px 6px; margin-left: -6px; border: 0; border-radius: 8px; background: transparent; font: inherit; color: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conversation-title h2.group-title-heading { overflow: visible; display: flex; min-width: 0; }
+.group-title-trigger { display: inline-block; max-width: 100%; padding: 2px 6px; border: 0; border-radius: 8px; background: transparent; font: inherit; color: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-title-trigger:focus-visible { outline-offset: 2px; }
 .conversation-title .contact-state { color: inherit; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-title .contact-state::before { border-color: currentColor; background: currentColor; }
 .conversation-title .contact-state:not(.sessione-sicura)::before { background: transparent; }
@@ -328,6 +330,7 @@ input { font-family: var(--font-reading); }
 .group-tabs { display: flex; gap: 6px; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--rail); }
 .group-tab { flex: 1; min-height: 40px; padding: 8px 12px; border: 0; border-radius: calc(var(--radius-control) - 4px); background: transparent; color: var(--muted); font: 600 calc(13px * var(--ui))/1.2 var(--font-ui); text-align: center; }
 .group-tab:hover { color: var(--text); background: var(--hover); }
+.group-tab:focus-visible { outline-offset: 2px; }
 .group-tab[aria-selected='true'] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px #0000001a; }
 .group-member-list { display: grid; gap: 8px; max-height: 220px; overflow-y: auto; }
 .group-member-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--rail); }

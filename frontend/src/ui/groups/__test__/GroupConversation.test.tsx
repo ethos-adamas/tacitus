@@ -163,13 +163,14 @@ describe('GroupConversation', () => {
 
   it('apre GroupSettingsDialog cliccando sia il nome del Gruppo sia il pulsante 3 puntini e gestisce Indietro', () => {
     // Given
-    renderGroupConversation({
+    const { container } = renderGroupConversation({
       gruppo: makeGroup(),
       presenze: { [bobId]: true },
       onlineCount: 1,
       pronto: false,
       sonoCreatore: false,
     });
+    expect(container.querySelector('h2.group-title-heading')).not.toBeNull();
 
     // When: click sul nome del Gruppo
     fireEvent.click(screen.getByRole('button', { name: 'Olivetti' }));
