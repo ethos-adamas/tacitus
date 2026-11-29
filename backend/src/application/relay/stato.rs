@@ -46,6 +46,26 @@ struct GruppoScioltoTombstone {
     firma: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotStatoRelay {
+    pub online_identities: usize,
+    pub active_sessions: usize,
+    pub grace_period_sessions: usize,
+    pub active_relationships: usize,
+    pub pending_intents: usize,
+    pub pending_reconnect_intents: usize,
+    pub active_groups: usize,
+    pub group_online_members: usize,
+    pub group_pending_invites: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EsitoRiconnessioni {
+    pub associate: u64,
+    pub accodate: u64,
+    pub rifiutate: u64,
+}
+
 #[derive(Default)]
 pub struct Relay {
     identita: HashMap<TacitusId, IdentitaRegistrata>,
@@ -73,7 +93,25 @@ impl Relay {
     }
 
     pub fn esegui(&mut self, comando: ComandoRelay) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        match comando {
+        self.esegui_con_esito(comando).0
+    }
+
+    pub fn esegui_con_esito(
+        &mut self,
+        comando: ComandoRelay,
+    ) -> (
+        Result<Vec<EventoRelay>, ErroreRelay>,
+        Option<EsitoRiconnessioni>,
+    ) {
+        if let ComandoRelay::SincronizzaRiconnessioni {
+            sessione,
+            richiesta,
+            contatti,
+        } = comando
+        {
+            return self.sincronizza_riconnessioni_con_esito(&sessione, richiesta, contatti);
+        }
+        let risultato = match comando {
             ComandoRelay::Disconnetti { sessione } => self.disconnetti(&sessione),
             ComandoRelay::ScadenzaSessione { identita, sessione } => {
                 Ok(self.scadenza_sessione(&identita, &sessione))
@@ -83,11 +121,7 @@ impl Relay {
                 richiesta,
                 destinatario,
             } => self.crea_intento(&sessione, richiesta, destinatario),
-            ComandoRelay::SincronizzaRiconnessioni {
-                sessione,
-                richiesta,
-                contatti,
-            } => self.sincronizza_riconnessioni(&sessione, richiesta, contatti),
+            ComandoRelay::SincronizzaRiconnessioni { .. } => unreachable!(),
             ComandoRelay::AnnullaIntento {
                 sessione,
                 richiesta,
@@ -218,6 +252,38 @@ impl Relay {
                 group_id,
                 corpo,
             } => self.instrada_messaggio_gruppo(sessione, richiesta, group_id, corpo),
+        };
+        (risultato, None)
+    }
+
+    pub fn snapshot_stato(&self) -> SnapshotStatoRelay {
+        let sessioni_attive = self.identita_per_sessione.len();
+        let sessioni_in_grazia = self.identita.len().saturating_sub(sessioni_attive);
+        let gruppi_attivi = self
+            .gruppi
+            .values()
+            .filter(|stanza| !stanza.membri_online.is_empty() || !stanza.inviti_pendenti.is_empty())
+            .count();
+        let membri_gruppo_online = self
+            .gruppi
+            .values()
+            .map(|stanza| stanza.membri_online.len())
+            .sum();
+        let inviti_gruppo_pendenti = self
+            .gruppi
+            .values()
+            .map(|stanza| stanza.inviti_pendenti.len())
+            .sum();
+        SnapshotStatoRelay {
+            online_identities: sessioni_attive,
+            active_sessions: sessioni_attive,
+            grace_period_sessions: sessioni_in_grazia,
+            active_relationships: self.relazioni.len(),
+            pending_intents: self.intenti.len(),
+            pending_reconnect_intents: self.intenti_riconnessione.len(),
+            active_groups: gruppi_attivi,
+            group_online_members: membri_gruppo_online,
+            group_pending_invites: inviti_gruppo_pendenti,
         }
     }
 

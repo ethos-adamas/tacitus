@@ -30,6 +30,8 @@ spec:
           ports:
             - name: http
               containerPort: 3000
+            - name: metrics
+              containerPort: 9090
           readinessProbe:
             httpGet:
               path: /health
@@ -64,3 +66,6 @@ spec:
     - name: http
       port: 80
       targetPort: http
+    - name: metrics
+      port: 9090
+      targetPort: metrics

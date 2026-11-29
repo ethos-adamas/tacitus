@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::{
-    application::relay::{ErroreRelay, EventoRelay, EventoSessione},
+    application::relay::{ErroreRelay, EsitoRiconnessioni, EventoRelay, EventoSessione},
     domain::{
         identita::TacitusId,
         relay::{CorpoCifrato, RichiestaId, TipoPayload},
@@ -51,28 +51,47 @@ impl Relay {
         self.stabilisci_relazione(&mittente, &destinatario)
     }
 
-    pub(super) fn sincronizza_riconnessioni(
+    pub(super) fn sincronizza_riconnessioni_con_esito(
         &mut self,
         sessione: &SessionId,
         richiesta: RichiestaId,
         contatti: Vec<RicevutaRiconnessione>,
-    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(sessione)?.clone();
+    ) -> (
+        Result<Vec<EventoRelay>, ErroreRelay>,
+        Option<EsitoRiconnessioni>,
+    ) {
+        let mittente = match self.identita_della_sessione(sessione) {
+            Ok(id) => id.clone(),
+            Err(errore) => return (Err(errore), None),
+        };
+        let totale = contatti.len() as u64;
         if contatti.len() > MASSIMO_INTENTI_RICONNESSIONE {
-            return Err(ErroreRelay::RichiestaNonValida);
+            return (
+                Err(ErroreRelay::RichiestaNonValida),
+                Some(EsitoRiconnessioni {
+                    associate: 0,
+                    accodate: 0,
+                    rifiutate: totale,
+                }),
+            );
         }
         let mut visti = HashSet::new();
         let mut azioni = Vec::new();
+        let mut rifiutate = 0_u64;
         for voce in contatti {
             let destinatario = voce.firmatario().clone();
+            if self
+                .relazioni
+                .contains(&Relazione::new(mittente.clone(), destinatario.clone()))
+            {
+                continue;
+            }
             if destinatario == mittente
                 || self.esiste_blocco(&mittente, &destinatario)
-                || self
-                    .relazioni
-                    .contains(&Relazione::new(mittente.clone(), destinatario.clone()))
                 || !voce.verifica_beneficiario(&mittente)
                 || !visti.insert(destinatario.clone())
             {
+                rifiutate += 1;
                 continue;
             }
             if self.ha_intento_reciproco_attivo(&destinatario, &mittente) {
@@ -96,20 +115,45 @@ impl Relay {
             })
             .count();
         if gia_presenti + nuovi > MASSIMO_INTENTI_RICONNESSIONE {
-            return Err(ErroreRelay::TroppiIntenti);
+            return (
+                Err(ErroreRelay::TroppiIntenti),
+                Some(EsitoRiconnessioni {
+                    associate: 0,
+                    accodate: 0,
+                    rifiutate: rifiutate + azioni.len() as u64,
+                }),
+            );
         }
 
         let mut eventi = Vec::new();
+        let mut associate = 0_u64;
+        let mut accodate = 0_u64;
         for azione in azioni {
             match azione {
                 AzioneRiconnessione::Associa(destinatario) => {
-                    eventi.extend(self.stabilisci_relazione(&mittente, &destinatario)?);
+                    match self.stabilisci_relazione(&mittente, &destinatario) {
+                        Ok(match_eventi) => {
+                            associate += 1;
+                            eventi.extend(match_eventi);
+                        }
+                        Err(errore) => {
+                            return (
+                                Err(errore),
+                                Some(EsitoRiconnessioni {
+                                    associate,
+                                    accodate,
+                                    rifiutate: rifiutate + 1,
+                                }),
+                            );
+                        }
+                    }
                 }
                 AzioneRiconnessione::Accoda(destinatario) => {
                     self.intenti_riconnessione.insert(IntentoDiContatto::new(
                         mittente.clone(),
                         destinatario.clone(),
                     ));
+                    accodate += 1;
                     eventi.push(EventoRelay::Consegna {
                         sessione: sessione.clone(),
                         evento: EventoSessione::IntentoConfermato {
@@ -124,7 +168,14 @@ impl Relay {
             sessione: sessione.clone(),
             evento: EventoSessione::RiconnessioneSincronizzata { richiesta },
         });
-        Ok(eventi)
+        (
+            Ok(eventi),
+            Some(EsitoRiconnessioni {
+                associate,
+                accodate,
+                rifiutate,
+            }),
+        )
     }
 
     pub(super) fn annulla_intento(

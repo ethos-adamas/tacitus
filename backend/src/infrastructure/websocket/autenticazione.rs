@@ -6,8 +6,9 @@ use tokio::time::timeout;
 use crate::{
     application::ports::autenticatore_identita::{AutenticatoreIdentita, RispostaAutenticazione},
     domain::identita::{IdentitaAutenticata, TacitusId},
-    infrastructure::protocol_v3::{
-        AutenticatoreProtocolloV3, FrameClient, frame_sfida, parse_frame_client,
+    infrastructure::{
+        osservabilita::{CodiceErrore, Metriche},
+        protocol_v3::{AutenticatoreProtocolloV3, FrameClient, frame_sfida, parse_frame_client},
     },
 };
 
@@ -24,6 +25,7 @@ pub(super) struct EsitoAutenticazione {
 pub(super) async fn autentica(
     socket: &mut WebSocket,
     autenticatore: &AutenticatoreProtocolloV3,
+    metriche: &Metriche,
 ) -> Option<EsitoAutenticazione> {
     let sfida = autenticatore.nuova_sfida();
     invia_frame(socket, &frame_sfida(&sfida)).await.ok()?;
@@ -35,7 +37,8 @@ pub(super) async fn autentica(
         features,
     } = risposta
     else {
-        let _ = invia_errore(socket, None, "authentication_failed").await;
+        metriche.registra_errore(CodiceErrore::AuthenticationFailed);
+        let _ = invia_errore(socket, None, CodiceErrore::AuthenticationFailed.as_str()).await;
         return None;
     };
     let identita = match autenticatore.autentica(
@@ -48,13 +51,15 @@ pub(super) async fn autentica(
     ) {
         Ok(identita) => identita,
         Err(_) => {
-            let _ = invia_errore(socket, None, "authentication_failed").await;
+            metriche.registra_errore(CodiceErrore::AuthenticationFailed);
+            let _ = invia_errore(socket, None, CodiceErrore::AuthenticationFailed.as_str()).await;
             return None;
         }
     };
     let sincronizzazione = ricevi_frame(socket).await?;
     let FrameClient::SincronizzaBlocchi { blocchi } = sincronizzazione else {
-        let _ = invia_errore(socket, None, "invalid_request").await;
+        metriche.registra_errore(CodiceErrore::InvalidRequest);
+        let _ = invia_errore(socket, None, CodiceErrore::InvalidRequest.as_str()).await;
         return None;
     };
     Some(EsitoAutenticazione {

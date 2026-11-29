@@ -35,6 +35,7 @@ pub enum FrameClient {
     SincronizzaRiconnessioni {
         richiesta: RichiestaId,
         contatti: Vec<RicevutaRiconnessione>,
+        scartate: usize,
     },
     CreaIntento {
         richiesta: RichiestaId,
@@ -387,21 +388,23 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             if contacts.len() > MASSIMO_INTENTI_RICONNESSIONE {
                 return Err(ErroreFrame::NonValido);
             }
-            let contatti = contacts
-                .into_iter()
-                .filter_map(|voce| {
-                    RicevutaRiconnessione::parse(
-                        &voce.tacitus_id,
-                        &voce.nickname,
-                        &voce.public_key,
-                        &voce.signature,
-                    )
-                    .ok()
-                })
-                .collect();
+            let mut contatti = Vec::with_capacity(contacts.len());
+            let mut scartate = 0_usize;
+            for voce in contacts {
+                match RicevutaRiconnessione::parse(
+                    &voce.tacitus_id,
+                    &voce.nickname,
+                    &voce.public_key,
+                    &voce.signature,
+                ) {
+                    Ok(ricevuta) => contatti.push(ricevuta),
+                    Err(_) => scartate += 1,
+                }
+            }
             Ok(FrameClient::SincronizzaRiconnessioni {
                 richiesta,
                 contatti,
+                scartate,
             })
         }
         FrameClientWire::CreaIntento {

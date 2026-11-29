@@ -3,8 +3,10 @@ use std::{process::ExitCode, time::Duration};
 use tacitus_backend::{
     application::ports::coordinatore_relay::CoordinatoreRelay,
     infrastructure::{
-        actors::avvia_relay_actor, configurazione::Configurazione, osservabilita,
-        websocket::crea_router,
+        actors::avvia_relay_actor_con_metriche,
+        configurazione::Configurazione,
+        osservabilita::{self, Metriche},
+        websocket::crea_router_con_metriche,
     },
 };
 use tokio::{net::TcpListener, sync::watch, time::timeout};
@@ -28,8 +30,11 @@ async fn main() -> ExitCode {
 async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
     let configurazione = Configurazione::da_ambiente()?;
     let indirizzo = configurazione.indirizzo;
-    let (relay, mut actor) = avvia_relay_actor(CAPACITA_MAILBOX_RELAY);
-    let router = crea_router(relay.clone(), configurazione);
+    let indirizzo_metriche = configurazione.indirizzo_metriche;
+    let metriche = Metriche::new();
+    let (relay, mut actor) =
+        avvia_relay_actor_con_metriche(CAPACITA_MAILBOX_RELAY, metriche.clone());
+    let router = crea_router_con_metriche(relay.clone(), configurazione, metriche.clone());
     let listener = TcpListener::bind(indirizzo).await?;
     let (arresto, mut arresto_ricevuto) = watch::channel(false);
     let mut server = tokio::spawn(async move {
@@ -42,6 +47,24 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await
     });
+    let mut arresto_metriche = arresto.subscribe();
+    let mut metrics_server = if let Some(indirizzo_metriche) = indirizzo_metriche {
+        let listener_metriche = TcpListener::bind(indirizzo_metriche).await?;
+        let router_metriche = osservabilita::crea_router_metriche(metriche);
+        info!(evento = "metriche_avviate", %indirizzo_metriche);
+        tokio::spawn(async move {
+            axum::serve(listener_metriche, router_metriche)
+                .with_graceful_shutdown(async move {
+                    let _ = arresto_metriche.changed().await;
+                })
+                .await
+        })
+    } else {
+        tokio::spawn(async move {
+            let _ = arresto_metriche.changed().await;
+            Ok(())
+        })
+    };
     info!(evento = "backend_avviato", %indirizzo, protocollo = 3);
 
     tokio::select! {
@@ -50,18 +73,32 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
             arresto.send_replace(true);
             relay.arresta().await.map_err(|errore| format!("arresto relay fallito: {errore:?}"))?;
             timeout(TIMEOUT_ARRESTO, &mut server).await???;
+            timeout(TIMEOUT_ARRESTO, &mut metrics_server).await???;
             actor.await?;
             Ok(())
         }
         risultato = &mut actor => {
+            arresto.send_replace(true);
+            let _ = timeout(TIMEOUT_ARRESTO, &mut server).await;
+            let _ = timeout(TIMEOUT_ARRESTO, &mut metrics_server).await;
             risultato?;
             Err("RelayActor terminato inaspettatamente".into())
         }
         risultato = &mut server => {
+            arresto.send_replace(true);
             risultato??;
             relay.arresta().await.map_err(|errore| format!("arresto relay fallito: {errore:?}"))?;
+            timeout(TIMEOUT_ARRESTO, &mut metrics_server).await???;
             actor.await?;
             Ok(())
+        }
+        risultato = &mut metrics_server => {
+            arresto.send_replace(true);
+            risultato??;
+            relay.arresta().await.map_err(|errore| format!("arresto relay fallito: {errore:?}"))?;
+            timeout(TIMEOUT_ARRESTO, &mut server).await???;
+            actor.await?;
+            Err("Server metriche terminato inaspettatamente".into())
         }
     }
 }

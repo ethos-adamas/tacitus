@@ -1,11 +1,10 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Serialize;
 
-use crate::application::{
-    ports::coordinatore_relay::ErroreCoordinatore,
-    relay::{ErroreRelay, EventoSessione},
-};
-use crate::domain::{gruppi::TipoPayloadPairwiseGruppo, relay::TipoPayload};
+use crate::application::{ports::coordinatore_relay::ErroreCoordinatore, relay::EventoSessione};
+use crate::domain::gruppi::TipoPayloadPairwiseGruppo;
+use crate::domain::relay::TipoPayload;
+use crate::infrastructure::osservabilita::CodiceErrore;
 
 use super::VERSIONE_PROTOCOLLO;
 
@@ -533,20 +532,5 @@ impl From<EventoSessione> for FrameServer {
 }
 
 pub fn codice_errore(errore: ErroreCoordinatore) -> &'static str {
-    match errore {
-        ErroreCoordinatore::ServerOccupato => "server_busy",
-        ErroreCoordinatore::ActorTerminato => "server_unavailable",
-        ErroreCoordinatore::Relay(errore) => match errore {
-            ErroreRelay::AutenticazioneFallita => "authentication_failed",
-            ErroreRelay::CollisioneIdentita => "identity_collision",
-            ErroreRelay::ContattoNonDisponibile => "contact_unavailable",
-            ErroreRelay::RichiestaNonValida => "invalid_request",
-            ErroreRelay::CapacitaEsaurita => "server_busy",
-            ErroreRelay::TroppiIntenti => "too_many_contacts",
-            ErroreRelay::MembroGruppoRevocato => "group_member_revoked",
-            ErroreRelay::GruppoSciolto => "group_dissolved",
-            ErroreRelay::GruppoNonDisponibile => "group_unavailable",
-            ErroreRelay::TroppiGruppi => "too_many_groups",
-        },
-    }
+    CodiceErrore::from(errore).as_str()
 }

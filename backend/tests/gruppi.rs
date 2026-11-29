@@ -51,6 +51,7 @@ impl TestServer {
             relay.clone(),
             Configurazione {
                 indirizzo: address,
+                indirizzo_metriche: None,
                 origini_pubbliche: vec!["http://localhost".to_owned()],
                 proxy_fidati: vec![],
             },

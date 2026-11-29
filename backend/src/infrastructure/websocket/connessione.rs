@@ -13,6 +13,7 @@ use crate::{
     domain::{relazioni::Blocco, sessioni::SessionId},
     infrastructure::{
         actors::{RelayHandle, RicevitoreSessione, nuovo_canale_sessione},
+        osservabilita::{CodiceErrore, EsitoAuth, Metriche},
         protocol_v3::{
             AutenticatoreProtocolloV3, ErroreFrame, FrameClient, FrameServer, codice_errore,
             parse_frame_client,
@@ -26,13 +27,27 @@ pub const MASSIMA_DIMENSIONE_FRAME: usize = 64 * 1024;
 const TIMEOUT_SCRITTURA: Duration = Duration::from_secs(5);
 const CAPACITA_MAILBOX_SESSIONE: usize = 128;
 
+struct GuardiaDurataSessione {
+    metriche: Metriche,
+    inizio: Instant,
+}
+
+impl Drop for GuardiaDurataSessione {
+    fn drop(&mut self) {
+        self.metriche
+            .osserva_durata_sessione(self.inizio.elapsed().as_secs_f64());
+    }
+}
+
 pub(super) async fn gestisci_connessione(
     mut socket: WebSocket,
     relay: RelayHandle,
     autenticatore: AutenticatoreProtocolloV3,
     mut permesso: super::limiti::PermessoIngresso,
+    metriche: Metriche,
 ) {
-    let Some(esito) = autentica(&mut socket, &autenticatore).await else {
+    let Some(esito) = autentica(&mut socket, &autenticatore, &metriche).await else {
+        metriche.registra_auth(EsitoAuth::Failed);
         warn!(evento = "autenticazione_rifiutata");
         return;
     };
@@ -59,7 +74,18 @@ pub(super) async fn gestisci_connessione(
         return;
     }
     info!(evento = "sessione_aperta");
-    esegui_actor_sessione(socket, relay.clone(), sessione.clone(), ricevitore).await;
+    let _guardia_durata = GuardiaDurataSessione {
+        metriche: metriche.clone(),
+        inizio: Instant::now(),
+    };
+    esegui_actor_sessione(
+        socket,
+        relay.clone(),
+        sessione.clone(),
+        ricevitore,
+        metriche,
+    )
+    .await;
     let _ = relay
         .esegui(ComandoRelay::Disconnetti {
             sessione: sessione.clone(),
@@ -73,6 +99,7 @@ async fn esegui_actor_sessione(
     relay: RelayHandle,
     sessione: SessionId,
     mut ricevitore: RicevitoreSessione,
+    metriche: Metriche,
 ) {
     let mut limiti = LimitiConnessione::default();
     let mut riconnessione_sincronizzata = false;
@@ -97,18 +124,27 @@ async fn esegui_actor_sessione(
                         let frame = match parse_frame_client(testo.as_str()) {
                             Ok(frame) => frame,
                             Err(errore) => {
+                                metriche.registra_errore(CodiceErrore::from(errore));
                                 let _ = invia_errore(&mut socket, None, codice_errore_frame(errore)).await;
                                 continue;
                             }
+                        };
+                        let scartate_riconnessioni = match &frame {
+                            FrameClient::SincronizzaRiconnessioni { scartate, .. } => *scartate,
+                            _ => 0,
                         };
                         let richiesta = frame.richiesta().map(|id| id.as_str().to_owned());
                         let comando = match comando(frame, &sessione, &mut limiti, &mut riconnessione_sincronizzata) {
                             Ok(comando) => comando,
                             Err(errore) => {
+                                metriche.registra_errore(CodiceErrore::from(errore));
                                 let _ = invia_errore(&mut socket, richiesta.as_deref(), codice_errore(ErroreCoordinatore::Relay(errore))).await;
                                 continue;
                             }
                         };
+                        if scartate_riconnessioni > 0 {
+                            metriche.registra_riconnessioni(0, 0, scartate_riconnessioni as u64);
+                        }
                         if let Err(errore) = relay.esegui(comando).await {
                             let _ = invia_errore(&mut socket, richiesta.as_deref(), codice_errore(errore)).await;
                         }
@@ -135,6 +171,7 @@ fn comando(
         FrameClient::SincronizzaRiconnessioni {
             richiesta,
             contatti,
+            ..
         } => {
             if *riconnessione_sincronizzata {
                 return Err(ErroreRelay::RichiestaNonValida);
@@ -416,8 +453,5 @@ fn nuova_sessione() -> SessionId {
 }
 
 fn codice_errore_frame(errore: ErroreFrame) -> &'static str {
-    match errore {
-        ErroreFrame::NonValido | ErroreFrame::VersioneNonSupportata => "invalid_request",
-        ErroreFrame::DatiTroppoGrandi => "payload_too_large",
-    }
+    CodiceErrore::from(errore).as_str()
 }

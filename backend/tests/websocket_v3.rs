@@ -25,6 +25,7 @@ async fn autentica_una_sessione_solo_dopo_la_sincronizzazione_dei_blocchi() {
         relay.clone(),
         Configurazione {
             indirizzo: address,
+            indirizzo_metriche: None,
             origini_pubbliche: vec!["http://localhost".to_owned()],
             proxy_fidati: vec![],
         },
@@ -129,6 +130,7 @@ async fn un_burst_pre_autenticazione_viene_rifiutato_senza_bloccare_health() {
         relay.clone(),
         Configurazione {
             indirizzo: address,
+            indirizzo_metriche: None,
             origini_pubbliche: vec!["http://localhost".into()],
             proxy_fidati: vec![],
         },
@@ -189,6 +191,7 @@ async fn chiudere_e_riaprire_non_aggira_il_limite_dei_tentativi_per_ip() {
         relay.clone(),
         Configurazione {
             indirizzo: address,
+            indirizzo_metriche: None,
             origini_pubbliche: vec!["http://localhost".into()],
             proxy_fidati: vec![],
         },
@@ -236,6 +239,7 @@ async fn il_limite_globale_pre_autenticazione_resiste_a_origini_distinte() {
         relay.clone(),
         Configurazione {
             indirizzo: address,
+            indirizzo_metriche: None,
             origini_pubbliche: vec!["http://localhost".into()],
             proxy_fidati: vec![],
         },
@@ -285,6 +289,7 @@ async fn un_proxy_esplicitamente_fidato_separa_i_limiti_dei_client() {
         relay.clone(),
         Configurazione {
             indirizzo: address,
+            indirizzo_metriche: None,
             origini_pubbliche: vec!["http://localhost".into()],
             proxy_fidati: vec!["127.0.0.1".parse().unwrap()],
         },
@@ -417,6 +422,7 @@ async fn negoziazione_capability_tra_1_4_0_e_2_0_0_preserva_retrocompatibilita()
         relay.clone(),
         Configurazione {
             indirizzo: address,
+            indirizzo_metriche: None,
             origini_pubbliche: vec!["http://localhost".into()],
             proxy_fidati: vec![],
         },
@@ -499,6 +505,7 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
         relay.clone(),
         Configurazione {
             indirizzo: address,
+            indirizzo_metriche: None,
             origini_pubbliche: vec!["http://localhost".into()],
             proxy_fidati: vec![],
         },
@@ -719,6 +726,7 @@ async fn contact_reconnect_sync_prima_di_auth_ready_e_rifiutato() {
         relay.clone(),
         Configurazione {
             indirizzo: address,
+            indirizzo_metriche: None,
             origini_pubbliche: vec!["http://localhost".into()],
             proxy_fidati: vec![],
         },

@@ -10,7 +10,10 @@ use axum::{
 use serde_json::json;
 
 use crate::infrastructure::{
-    actors::RelayHandle, configurazione::Configurazione, protocol_v3::AutenticatoreProtocolloV3,
+    actors::RelayHandle,
+    configurazione::Configurazione,
+    osservabilita::{EsitoConnessioneWs, Metriche},
+    protocol_v3::AutenticatoreProtocolloV3,
 };
 
 use super::connessione::gestisci_connessione;
@@ -20,9 +23,18 @@ struct StatoHttp {
     relay: RelayHandle,
     ingresso: super::limiti::Ingresso,
     configurazione: Arc<Configurazione>,
+    metriche: Metriche,
 }
 
 pub fn crea_router(relay: RelayHandle, configurazione: Configurazione) -> Router {
+    crea_router_con_metriche(relay, configurazione, Metriche::new())
+}
+
+pub fn crea_router_con_metriche(
+    relay: RelayHandle,
+    configurazione: Configurazione,
+    metriche: Metriche,
+) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ws", any(websocket))
@@ -30,6 +42,7 @@ pub fn crea_router(relay: RelayHandle, configurazione: Configurazione) -> Router
             relay,
             ingresso: super::limiti::Ingresso::default(),
             configurazione: Arc::new(configurazione),
+            metriche,
         })
 }
 
@@ -56,6 +69,9 @@ async fn websocket(
     socket: WebSocketUpgrade,
 ) -> Response {
     if !origine_valida(&headers, &stato.configurazione) {
+        stato
+            .metriche
+            .registra_connessione_ws(EsitoConnessioneWs::RejectedOrigin);
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut ip = peer.ip();
@@ -78,15 +94,27 @@ async fn websocket(
     let permesso = match stato.ingresso.ammetti(ip) {
         Ok(permesso) => permesso,
         Err(status) => {
+            stato
+                .metriche
+                .registra_connessione_ws(EsitoConnessioneWs::RejectedLimit);
             tracing::warn!(evento = "ingresso_rifiutato", codice = status.as_u16());
             return (status, [("retry-after", "30")]).into_response();
         }
     };
+    stato
+        .metriche
+        .registra_connessione_ws(EsitoConnessioneWs::Accepted);
     socket
         .max_frame_size(super::connessione::MASSIMA_DIMENSIONE_FRAME)
         .max_message_size(super::connessione::MASSIMA_DIMENSIONE_FRAME)
         .on_upgrade(move |socket| {
-            gestisci_connessione(socket, stato.relay, AutenticatoreProtocolloV3, permesso)
+            gestisci_connessione(
+                socket,
+                stato.relay,
+                AutenticatoreProtocolloV3,
+                permesso,
+                stato.metriche,
+            )
         })
 }
 
