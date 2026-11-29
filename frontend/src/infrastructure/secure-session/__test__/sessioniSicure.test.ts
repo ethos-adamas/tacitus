@@ -10,6 +10,7 @@ class FakePeerSession {
     text: 'ciao',
   });
   peerNickname = 'bob';
+  peerPublicKey: Uint8Array | undefined = new Uint8Array([4, 1, 2, 3]);
   ready = false;
   freed = false;
   outbound: string | undefined = 'offer';
@@ -74,13 +75,17 @@ describe('Sessioni sicure', () => {
 
     // When
     sessions.avvia(identity, peerId);
+    const keyBeforeReady = sessions.chiavePubblicaPeer(peerId);
     const established = await sessions.ricevi(identity, peerId, 'answer');
+    const keyAfterReady = sessions.chiavePubblicaPeer(peerId);
     const encrypted = sessions.cifra(peerId, 'ciao', 7);
     const decrypted = sessions.decifra(peerId, 'ciphertext');
     sessions.elimina(peerId);
 
     // Then
     expect(handshakes).toEqual(['offer', 'answer']);
+    expect(keyBeforeReady).toBeUndefined();
+    expect(keyAfterReady).toEqual(new Uint8Array([4, 1, 2, 3]));
     expect(established).toEqual({ nickname: 'bob', pronta: true });
     expect(encrypted).toBe('encrypted:ciao');
     expect(decrypted).toEqual({

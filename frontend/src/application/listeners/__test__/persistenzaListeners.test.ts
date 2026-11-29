@@ -7,7 +7,11 @@ import {
   conversazioneSelezionata,
   conversazioniReducer,
 } from '../../store/conversazioniSlice';
-import { contattoAssociato, messaggioRicevuto } from '../../store/eventi';
+import {
+  contattoAssociato,
+  messaggioRicevuto,
+  ricevutaRiconnessioneSalvata,
+} from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
 import {
   identitaLocaleDisponibile,
@@ -130,6 +134,58 @@ describe('persistenza della Messaggistica', () => {
         ALICE_ID
       ].bozza,
     ).toBe('ciao');
+  });
+
+  it('salva la ricevuta di riconnessione senza persistere peerFeatures', async () => {
+    // Given
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+    vi.mocked(enqueueStateSave).mockClear();
+
+    // When
+    store.dispatch(
+      ricevutaRiconnessioneSalvata({
+        tacitusId: ALICE_ID,
+        ricevuta: {
+          nickname: 'alice',
+          publicKey: 'pk-alice',
+          signature: 'sig-alice',
+        },
+      }),
+    );
+    await Promise.resolve();
+
+    // Then
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    const saved = vi.mocked(enqueueStateSave).mock.calls[0][1];
+    expect(saved.relazioni.contatti[ALICE_ID].ricevutaRiconnessione).toEqual({
+      nickname: 'alice',
+      publicKey: 'pk-alice',
+      signature: 'sig-alice',
+    });
+    expect('peerFeatures' in saved.relazioni).toBe(false);
   });
 });
 

@@ -21,7 +21,49 @@ describe('frame del Relay', () => {
       tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       nickname: 'alice',
       online: true,
+      peerFeatures: [],
     });
+  });
+
+  it('estrae peer_features e tratta contact.reconnect.synced come conferma', () => {
+    // Given
+    const matched = JSON.stringify({
+      v: 3,
+      type: 'contact.matched',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'alice',
+      online: true,
+      peer_features: ['reconnect_receipt', 'groups'],
+    });
+    const synced = JSON.stringify({
+      v: 3,
+      type: 'contact.reconnect.synced',
+      request_id: 'req-1',
+    });
+    const invalidFeatures = JSON.stringify({
+      v: 3,
+      type: 'contact.matched',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'alice',
+      online: true,
+      peer_features: [42],
+    });
+
+    // When
+    const matchedEvent = parseRelayFrame(matched);
+    const syncedEvent = parseRelayFrame(synced);
+    const parseInvalid = () => parseRelayFrame(invalidFeatures);
+
+    // Then
+    expect(matchedEvent).toEqual({
+      tipo: 'contatto-associato',
+      tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'alice',
+      online: true,
+      peerFeatures: ['reconnect_receipt', 'groups'],
+    });
+    expect(syncedEvent).toEqual({ tipo: 'conferma', richiesta: 'req-1' });
+    expect(parseInvalid).toThrow('Frame ricevuto non valido.');
   });
 
   it('rifiuta il frame al trust boundary quando manca un campo richiesto', () => {

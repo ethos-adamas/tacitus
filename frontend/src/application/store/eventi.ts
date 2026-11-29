@@ -1,5 +1,6 @@
 import { createAction } from '@reduxjs/toolkit';
 import type { Messaggio } from '../../domain/messaggi';
+import type { RicevutaRiconnessione } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 
 export const intentoDiContattoCreato = createAction<TacitusId>(
@@ -14,7 +15,13 @@ export const contattoAssociato = createAction<{
   tacitusId: TacitusId;
   nickname: string;
   online: boolean;
+  peerFeatures?: string[];
 }>('relazioni/contattoAssociato');
+
+export const ricevutaRiconnessioneSalvata = createAction<{
+  tacitusId: TacitusId;
+  ricevuta: RicevutaRiconnessione;
+}>('relazioni/ricevutaRiconnessioneSalvata');
 
 export const presenzaContattoCambiata = createAction<{
   tacitusId: TacitusId;

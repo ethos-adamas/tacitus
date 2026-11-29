@@ -14,6 +14,7 @@ export type MessaggioDecifrato = {
 };
 
 export type GestoreSessioniSicure = {
+  chiavePubblicaPeer: (tacitusId: TacitusId) => Uint8Array | undefined;
   cifraContenuto: (
     tacitusId: TacitusId,
     contenuto: string,
@@ -123,6 +124,11 @@ export const createSessioniSicure = (
   const pronta = (tacitusId: TacitusId) =>
     sessioni.get(tacitusId)?.ready === true;
 
+  const chiavePubblicaPeer = (tacitusId: TacitusId) => {
+    const sessione = sessioni.get(tacitusId);
+    return sessione?.ready ? sessione.peerPublicKey : undefined;
+  };
+
   const cifra = (tacitusId: TacitusId, testo: string, creatoIl: number) => {
     const sessione = sessioni.get(tacitusId);
     if (!sessione?.ready) throw new Error('Sessione sicura assente.');
@@ -147,6 +153,7 @@ export const createSessioniSicure = (
 
   return {
     avvia,
+    chiavePubblicaPeer,
     cifra,
     cifraContenuto,
     decifra,

@@ -13,6 +13,7 @@ import type {
   Contatto,
   IntentoDiContatto,
   Relazione,
+  RicevutaRiconnessione,
 } from '../../domain/relazioni';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
@@ -32,7 +33,7 @@ const SNAPSHOT_AAD = new TextEncoder().encode('tacitus/local-snapshot/v3');
 export type PersistedState = {
   album?: PreferenzeAlbum;
   conversazioni: Pick<ConversazioniState, 'perContatto'>;
-  relazioni: RelazioniState;
+  relazioni: Omit<RelazioniState, 'peerFeatures'>;
 };
 
 export type EncryptedSnapshot = {
@@ -165,6 +166,30 @@ const parseAlbumPreferences = (value: unknown): PreferenzeAlbum => {
   return { abilitate: item.abilitate, contatti };
 };
 
+const BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
+
+const parseBase64UrlFixed = (value: unknown, expectedBytes: number): string => {
+  const encoded = string(value);
+  if (!BASE64URL.test(encoded)) return invalidData();
+  try {
+    if (fromBase64Url(encoded).length !== expectedBytes) return invalidData();
+  } catch {
+    return invalidData();
+  }
+  return encoded;
+};
+
+const parseReconnectReceipt = (value: unknown): RicevutaRiconnessione => {
+  const item = record(value);
+  const nickname = string(item.nickname);
+  if (!nickname.trim()) return invalidData();
+  return {
+    nickname,
+    publicKey: parseBase64UrlFixed(item.publicKey, 65),
+    signature: parseBase64UrlFixed(item.signature, 64),
+  };
+};
+
 export const parsePersistedState = (value: unknown): PersistedState => {
   const snapshot = record(value);
   const conversazioni = record(snapshot.conversazioni);
@@ -204,7 +229,17 @@ export const parsePersistedState = (value: unknown): PersistedState => {
           if (parseTacitusId(string(item.tacitusId)) !== tacitusId) {
             return invalidData();
           }
-          return { tacitusId, nickname: string(item.nickname) };
+          return {
+            tacitusId,
+            nickname: string(item.nickname),
+            ...(item.ricevutaRiconnessione !== undefined
+              ? {
+                  ricevutaRiconnessione: parseReconnectReceipt(
+                    item.ricevutaRiconnessione,
+                  ),
+                }
+              : {}),
+          };
         },
       ),
       relazioni: entriesByTacitusId<Relazione>(

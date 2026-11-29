@@ -16,6 +16,7 @@ export type RelayFrame =
       tacitusId: TacitusId;
       nickname: string;
       online: boolean;
+      peerFeatures: string[];
     }
   | { tipo: 'relazione-cambiata'; tacitusId: TacitusId; attiva: boolean }
   | { tipo: 'contatto-rimosso'; tacitusId: TacitusId }
@@ -55,6 +56,18 @@ const optionalStringOf = (
   return value;
 };
 
+const optionalStringArrayOf = (
+  record: Record<string, unknown>,
+  field: string,
+): string[] => {
+  const value = record[field];
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
+    throw invalidFrame();
+  }
+  return value;
+};
+
 const tacitusIdOf = (
   record: Record<string, unknown>,
   field: string,
@@ -85,6 +98,7 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
     case 'message.sent':
     case 'contact.blocked':
     case 'contact.unblocked':
+    case 'contact.reconnect.synced': {
       const richiesta = stringOf(record, 'request_id');
       if (
         record.type === 'contact.blocked' ||
@@ -93,6 +107,7 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         tacitusIdOf(record, 'tacitus_id');
       }
       return { tipo: 'conferma', richiesta };
+    }
     case 'contact.pending':
       optionalStringOf(record, 'request_id');
       return {
@@ -105,6 +120,7 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         tacitusId: tacitusIdOf(record, 'tacitus_id'),
         nickname: stringOf(record, 'nickname'),
         online: booleanOf(record, 'online'),
+        peerFeatures: optionalStringArrayOf(record, 'peer_features'),
       };
     case 'contact.state':
       return {

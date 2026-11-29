@@ -115,6 +115,11 @@ describe('Connessione Relay', () => {
       'contact.add',
       'contact.block',
     ]);
+    expect(JSON.parse(socket.sent[0])).toMatchObject({
+      v: 3,
+      type: 'auth.respond',
+      features: ['reconnect_receipt', 'groups'],
+    });
     expect(JSON.parse(socket.sent[1]).tacitus_ids).toEqual([
       identity.tacitusId,
     ]);
@@ -166,6 +171,56 @@ describe('Connessione Relay', () => {
     // Then
     expect(FakeWebSocket.instances[1].sent).toEqual([]);
     expect(onFrame).not.toHaveBeenCalled();
+    relay.close();
+  });
+
+  it('invia contact.reconnect.sync con massimo 64 contatti e ignora liste vuote', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const { createRelayConnection } = await import('../relayConnection');
+    const onFrame = vi.fn();
+    const onError = vi.fn();
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError,
+      onFrame,
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+    const entries = Array.from({ length: 70 }, (_, index) => ({
+      tacitusId: identity.tacitusId,
+      nickname: `peer${index}`,
+      publicKey: 'pk',
+      signature: 'sig',
+    }));
+
+    // When
+    relay.sincronizzaRiconnessioni([]);
+    relay.sincronizzaRiconnessioni(entries);
+    const syncFrame = JSON.parse(socket.sent[0]);
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'contact.reconnect.synced',
+        request_id: syncFrame.request_id,
+      }),
+    });
+    await flushEvents();
+
+    // Then
+    expect(socket.sent).toHaveLength(1);
+    expect(syncFrame.type).toBe('contact.reconnect.sync');
+    expect(syncFrame.contacts).toHaveLength(64);
+    expect(syncFrame.contacts[0]).toEqual({
+      tacitus_id: identity.tacitusId,
+      nickname: 'peer0',
+      public_key: 'pk',
+      signature: 'sig',
+    });
+    expect(onFrame).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
     relay.close();
   });
 });

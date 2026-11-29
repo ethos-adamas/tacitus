@@ -14,6 +14,7 @@ import {
   messaggioRicevuto,
   relazioneDisattivata,
   relayConnesso,
+  ricevutaRiconnessioneSalvata,
 } from '../store/eventi';
 import {
   bozzaAggiornata,
@@ -50,6 +51,7 @@ export const registerPersistenzaListeners = (
       relazioneDisattivata,
       relazioniCaricate,
       relayConnesso,
+      ricevutaRiconnessioneSalvata,
     ),
     effect: async (
       action,
@@ -67,7 +69,12 @@ export const registerPersistenzaListeners = (
         conversazioni: {
           perContatto: state.conversazioni.perContatto,
         },
-        relazioni: state.relazioni,
+        relazioni: {
+          blocchi: state.relazioni.blocchi,
+          intenti: state.relazioni.intenti,
+          contatti: state.relazioni.contatti,
+          relazioni: state.relazioni.relazioni,
+        },
       };
       void enqueueStateSave(leggiIdentitaLocale(), persisted).catch(reason => {
         const message =

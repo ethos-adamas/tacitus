@@ -22,6 +22,7 @@ export const registerSessioniSicureListeners = (
     effect: ({ payload }) => {
       if (payload.online)
         sessioni.avvia(leggiIdentitaLocale(), payload.tacitusId);
+      else sessioni.elimina(payload.tacitusId);
     },
   });
   startListening({

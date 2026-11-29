@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
+import { describe, expect, it, vi } from 'vitest';
 import {
   contattoBloccato,
   contattoAssociato,
@@ -10,17 +11,85 @@ import {
   relazioneDisattivata,
   relayConnesso,
   relayDisconnesso,
+  ricevutaRiconnessioneSalvata,
   sessioneSicuraStabilita,
 } from '../eventi';
 import { createTestStore, type RootState } from '../store';
-import { conversazioneSelezionata } from '../conversazioniSlice';
+import { albumReducer } from '../albumSlice';
+import { connessioneRelayReducer } from '../connessioneRelaySlice';
+import {
+  conversazioneSelezionata,
+  conversazioniReducer,
+} from '../conversazioniSlice';
+import { feedbackReducer } from '../feedbackSlice';
+import { identitaLocaleReducer } from '../identitaLocaleSlice';
+import type { StartListening } from '../listenerMiddleware';
+import { navigazioneReducer } from '../navigazioneSlice';
+import { notificheReducer } from '../notificheSlice';
+import { presenzeContattiReducer } from '../presenzeContattiSlice';
+import { relazioniCaricate, relazioniReducer } from '../relazioniSlice';
 import { selectConversazione, selectStatoContatto } from '../selectors';
+import { sessioniSicureReducer } from '../sessioniSicureSlice';
+import { temaReducer } from '../temaSlice';
+import { registerMessaggiListeners } from '../../listeners/messaggiListeners';
+import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
+import type { GestoreSessioniSicure } from '../../../infrastructure/secure-session/sessioniSicure';
 import { parseTacitusId } from '../../../domain/tacitusId';
 
 const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const BOB_ID = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const CAROL_ID = parseTacitusId('4G4DX-6P175-0PJ6E-Q37T0-Q94YJC');
 
 const stato = (store: ReturnType<typeof createTestStore>): RootState =>
   store.getState();
+
+const createListenerStore = (relay: RelayCommands) => {
+  const middleware = createListenerMiddleware();
+  const sessioni: GestoreSessioniSicure = {
+    avvia: vi.fn(),
+    chiavePubblicaPeer: vi.fn(),
+    cifraContenuto: vi.fn(),
+    cifra: vi.fn(),
+    decifra: vi.fn(),
+    elimina: vi.fn(),
+    eliminaTutte: vi.fn(),
+    pronta: vi.fn(),
+    ricevi: vi.fn(),
+  };
+  registerMessaggiListeners(
+    middleware.startListening as StartListening,
+    sessioni,
+    () => relay,
+  );
+  return configureStore({
+    reducer: {
+      album: albumReducer,
+      connessioneRelay: connessioneRelayReducer,
+      conversazioni: conversazioniReducer,
+      feedback: feedbackReducer,
+      identitaLocale: identitaLocaleReducer,
+      notifiche: notificheReducer,
+      navigazione: navigazioneReducer,
+      presenzeContatti: presenzeContattiReducer,
+      relazioni: relazioniReducer,
+      sessioniSicure: sessioniSicureReducer,
+      tema: temaReducer,
+    },
+    middleware: getDefaultMiddleware =>
+      getDefaultMiddleware().prepend(middleware.middleware),
+  });
+};
+
+const createMockRelay = (): RelayCommands => ({
+  aggiungiContatto: vi.fn(),
+  annullaIntento: vi.fn(),
+  bloccaContatto: vi.fn(),
+  rimuoviContatto: vi.fn(),
+  sbloccaContatto: vi.fn(),
+  sincronizzaRiconnessioni: vi.fn(),
+  inviaHandshake: vi.fn(),
+  inviaMessaggio: vi.fn(),
+});
 
 describe('Messaggistica privata', () => {
   it('trasforma un Intento reciproco in Contatto, Relazione e Conversazione', () => {
@@ -178,5 +247,164 @@ describe('Messaggistica privata', () => {
     });
     expect(stato(store).relazioni.contatti[ALICE_ID]).toBeUndefined();
     expect(selectConversazione(stato(store), ALICE_ID)).toBeUndefined();
+  });
+
+  it('resetta peerFeatures su relayConnesso e conserva ricevutaRiconnessione alla riassociazione', () => {
+    // Given
+    const store = createTestStore();
+    const ricevuta = {
+      nickname: 'alice',
+      publicKey: 'pk-alice',
+      signature: 'sig-alice',
+    };
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+    store.dispatch(
+      ricevutaRiconnessioneSalvata({ tacitusId: ALICE_ID, ricevuta }),
+    );
+
+    // When
+    store.dispatch(relayConnesso());
+
+    // Then
+    expect(stato(store).relazioni.peerFeatures).toEqual({});
+    expect(stato(store).relazioni.relazioni[ALICE_ID].stato).toBe(
+      'da-riattivare',
+    );
+    expect(
+      stato(store).relazioni.contatti[ALICE_ID].ricevutaRiconnessione,
+    ).toEqual(ricevuta);
+
+    // When
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+
+    // Then
+    expect(
+      stato(store).relazioni.contatti[ALICE_ID].ricevutaRiconnessione,
+    ).toEqual(ricevuta);
+    expect(stato(store).relazioni.peerFeatures[ALICE_ID]).toEqual([
+      'reconnect_receipt',
+    ]);
+  });
+
+  it('su relayConnesso invia contact.reconnect.sync per i Contatti con ricevuta e lascia i legacy in da-riattivare', () => {
+    // Given
+    const relay = createMockRelay();
+    const store = createListenerStore(relay);
+    const ricevutaAlice = {
+      nickname: 'alice',
+      publicKey: 'pk-alice',
+      signature: 'sig-alice',
+    };
+    const ricevutaCarol = {
+      nickname: 'carol',
+      publicKey: 'pk-carol',
+      signature: 'sig-carol',
+    };
+    store.dispatch(
+      relazioniCaricate({
+        blocchi: { [CAROL_ID]: { tacitusId: CAROL_ID } },
+        intenti: {},
+        contatti: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            nickname: 'alice',
+            ricevutaRiconnessione: ricevutaAlice,
+          },
+          [BOB_ID]: {
+            tacitusId: BOB_ID,
+            nickname: 'bob',
+          },
+          [CAROL_ID]: {
+            tacitusId: CAROL_ID,
+            nickname: 'carol',
+            ricevutaRiconnessione: ricevutaCarol,
+          },
+        },
+        relazioni: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, stato: 'da-riattivare' },
+          [BOB_ID]: { tacitusId: BOB_ID, stato: 'da-riattivare' },
+        },
+      }),
+    );
+
+    // When
+    store.dispatch(relayConnesso());
+
+    // Then
+    expect(relay.sincronizzaRiconnessioni).toHaveBeenCalledTimes(1);
+    expect(relay.sincronizzaRiconnessioni).toHaveBeenCalledWith([
+      {
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        publicKey: 'pk-alice',
+        signature: 'sig-alice',
+      },
+    ]);
+    expect(store.getState().relazioni.relazioni[BOB_ID].stato).toBe(
+      'da-riattivare',
+    );
+  });
+
+  it('non invia contact.reconnect.sync senza ricevute salvate e assorbe disconnessioni del Relay', () => {
+    // Given
+    const relayVuoto = createMockRelay();
+    const storeVuoto = createListenerStore(relayVuoto);
+    storeVuoto.dispatch(
+      contattoAssociato({
+        tacitusId: BOB_ID,
+        nickname: 'bob',
+        online: true,
+      }),
+    );
+
+    // When
+    storeVuoto.dispatch(relayConnesso());
+
+    // Then
+    expect(relayVuoto.sincronizzaRiconnessioni).not.toHaveBeenCalled();
+
+    // Given
+    const relayDisconnesso = createMockRelay();
+    vi.mocked(relayDisconnesso.sincronizzaRiconnessioni).mockImplementation(
+      () => {
+        throw new Error('Connessione non disponibile.');
+      },
+    );
+    const storeErrore = createListenerStore(relayDisconnesso);
+    storeErrore.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+      }),
+    );
+    storeErrore.dispatch(
+      ricevutaRiconnessioneSalvata({
+        tacitusId: ALICE_ID,
+        ricevuta: {
+          nickname: 'alice',
+          publicKey: 'pk-alice',
+          signature: 'sig-alice',
+        },
+      }),
+    );
+
+    // When / Then
+    expect(() => storeErrore.dispatch(relayConnesso())).not.toThrow();
+    expect(storeErrore.getState().feedback.errore).toBeUndefined();
   });
 });

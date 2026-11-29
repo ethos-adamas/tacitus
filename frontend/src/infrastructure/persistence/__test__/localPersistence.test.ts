@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import { toBase64Url } from '../../encoding/base64Url';
 import {
   clearLocalData,
   decryptSnapshot,
@@ -6,7 +8,11 @@ import {
   parsePersistedState,
 } from '../localPersistence';
 
-const ALICE_ID = '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC';
+const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const VALID_PUBLIC_KEY = toBase64Url(
+  new Uint8Array([4, ...new Array(64).fill(1)]),
+);
+const VALID_SIGNATURE = toBase64Url(new Uint8Array(64).fill(2));
 
 describe('snapshot locale cifrato', () => {
   it('rifiuta uno snapshot manomesso', async () => {
@@ -71,7 +77,101 @@ describe('snapshot locale cifrato', () => {
     expect(parsed.conversazioni).toEqual({
       perContatto: snapshot.conversazioni.perContatto,
     });
+    expect(
+      parsed.relazioni.contatti[ALICE_ID].ricevutaRiconnessione,
+    ).toBeUndefined();
     expect(parseInvalid).toThrow('Dati locali non validi.');
+  });
+
+  it('conserva ricevutaRiconnessione nello snapshot cifrato e scarta ricevute malformate o peerFeatures', async () => {
+    // Given
+    const key = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const ricevuta = {
+      nickname: 'alice',
+      publicKey: VALID_PUBLIC_KEY,
+      signature: VALID_SIGNATURE,
+    };
+    const snapshot = {
+      conversazioni: {
+        perContatto: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            bozza: '',
+            messaggi: [],
+            nonLetti: 0,
+          },
+        },
+      },
+      relazioni: {
+        blocchi: {},
+        intenti: {},
+        contatti: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            nickname: 'alice',
+            ricevutaRiconnessione: ricevuta,
+          },
+        },
+        relazioni: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, stato: 'attiva' },
+        },
+        peerFeatures: {
+          [ALICE_ID]: ['reconnect_receipt'],
+        },
+      },
+    };
+
+    // When
+    const encrypted = await encryptSnapshot(key, snapshot);
+    const parsed = parsePersistedState(await decryptSnapshot(key, encrypted));
+    const parseBadKey = () =>
+      parsePersistedState({
+        ...snapshot,
+        relazioni: {
+          ...snapshot.relazioni,
+          contatti: {
+            [ALICE_ID]: {
+              tacitusId: ALICE_ID,
+              nickname: 'alice',
+              ricevutaRiconnessione: {
+                ...ricevuta,
+                publicKey: 'AAAA',
+              },
+            },
+          },
+        },
+      });
+    const parseBadSignature = () =>
+      parsePersistedState({
+        ...snapshot,
+        relazioni: {
+          ...snapshot.relazioni,
+          contatti: {
+            [ALICE_ID]: {
+              tacitusId: ALICE_ID,
+              nickname: 'alice',
+              ricevutaRiconnessione: {
+                ...ricevuta,
+                signature: 'AAAA',
+              },
+            },
+          },
+        },
+      });
+
+    // Then
+    expect(parsed.relazioni.contatti[ALICE_ID]).toEqual({
+      tacitusId: ALICE_ID,
+      nickname: 'alice',
+      ricevutaRiconnessione: ricevuta,
+    });
+    expect('peerFeatures' in parsed.relazioni).toBe(false);
+    expect(parseBadKey).toThrow('Dati locali non validi.');
+    expect(parseBadSignature).toThrow('Dati locali non validi.');
   });
 
   it('rimuove le chiavi di preferenza suono e larghezza sidebar durante clearLocalData', async () => {

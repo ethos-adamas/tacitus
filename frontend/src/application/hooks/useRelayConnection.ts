@@ -39,7 +39,14 @@ export const useRelayConnection = (): void => {
             dispatch(intentoDiContattoCreato(frame.tacitusId));
             break;
           case 'contatto-associato':
-            dispatch(contattoAssociato(frame));
+            dispatch(
+              contattoAssociato({
+                tacitusId: frame.tacitusId,
+                nickname: frame.nickname,
+                online: frame.online,
+                peerFeatures: frame.peerFeatures,
+              }),
+            );
             break;
           case 'relazione-cambiata':
             if (!frame.attiva) dispatch(relazioneDisattivata(frame.tacitusId));

@@ -1,4 +1,9 @@
 import { isTauri } from '@tauri-apps/api/core';
+import {
+  MAX_RECONNECT_RECEIPTS,
+  RECONNECT_RECEIPT_FEATURE,
+  type RicevutaRiconnessione,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   authenticationSignature,
@@ -7,7 +12,13 @@ import {
 import { toBase64Url } from '../encoding/base64Url';
 import { parseRelayFrame, type RelayFrame } from './relayFrame';
 
+const CLIENT_FEATURES = [RECONNECT_RECEIPT_FEATURE, 'groups'] as const;
+
 type RelayState = 'connecting' | 'online';
+
+export type VoceRiconnessione = RicevutaRiconnessione & {
+  tacitusId: TacitusId;
+};
 
 type RelayConnectionOptions = {
   leggiBlocchi: () => TacitusId[];
@@ -23,6 +34,7 @@ export type RelayCommands = {
   bloccaContatto: (tacitusId: TacitusId) => void;
   rimuoviContatto: (tacitusId: TacitusId) => void;
   sbloccaContatto: (tacitusId: TacitusId) => void;
+  sincronizzaRiconnessioni: (contacts: readonly VoceRiconnessione[]) => void;
   inviaHandshake: (tacitusId: TacitusId, body: string) => void;
   inviaMessaggio: (tacitusId: TacitusId, body: string) => void;
 };
@@ -100,6 +112,7 @@ export const createRelayConnection = ({
           nickname: identity.nickname,
           public_key: toBase64Url(identity.publicKey),
           signature: toBase64Url(signature),
+          features: [...CLIENT_FEATURES],
         }),
       );
       socket.send(
@@ -196,6 +209,17 @@ export const createRelayConnection = ({
       richiesteModificaBlocchiPendenti.add(
         send('contact.unblock', { tacitus_id: tacitusId }),
       );
+    },
+    sincronizzaRiconnessioni: contacts => {
+      if (contacts.length === 0) return;
+      send('contact.reconnect.sync', {
+        contacts: contacts.slice(0, MAX_RECONNECT_RECEIPTS).map(contact => ({
+          tacitus_id: contact.tacitusId,
+          nickname: contact.nickname,
+          public_key: contact.publicKey,
+          signature: contact.signature,
+        })),
+      });
     },
   };
 };

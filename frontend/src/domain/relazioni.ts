@@ -1,12 +1,22 @@
 import type { TacitusId } from './tacitusId';
 
+export const MAX_RECONNECT_RECEIPTS = 64;
+export const RECONNECT_RECEIPT_FEATURE = 'reconnect_receipt';
+
 export type IntentoDiContatto = { tacitusId: TacitusId };
 
 export type Blocco = { tacitusId: TacitusId };
 
+export type RicevutaRiconnessione = {
+  nickname: string;
+  publicKey: string;
+  signature: string;
+};
+
 export type Contatto = {
   tacitusId: TacitusId;
   nickname: string;
+  ricevutaRiconnessione?: RicevutaRiconnessione;
 };
 
 export type Relazione = {
