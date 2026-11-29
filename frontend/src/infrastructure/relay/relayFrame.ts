@@ -15,9 +15,12 @@ export type RelayFrame =
       tipo: 'autenticazione-completata';
       nickname: string;
       tacitusId: TacitusId;
+      vapidPublicKey?: string;
     }
   | { tipo: 'errore'; codice: string; richiesta?: string }
   | { tipo: 'conferma'; richiesta: string }
+  | { tipo: 'push-iscritto'; richiesta: string }
+  | { tipo: 'push-disiscritto'; richiesta: string }
   | { tipo: 'intento-confermato'; tacitusId: TacitusId }
   | {
       tipo: 'contatto-associato';
@@ -188,6 +191,18 @@ const base64UrlOf = (
   return encoded;
 };
 
+const optionalVapidKeyOf = (
+  record: Record<string, unknown>,
+  field: string,
+): string | undefined => {
+  const raw = record[field];
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string' || !BASE64URL.test(raw)) throw invalidFrame();
+  const decoded = fromBase64Url(raw);
+  if (decoded.length !== 65 || decoded[0] !== 0x04) throw invalidFrame();
+  return raw;
+};
+
 const tacitusIdOf = (
   record: Record<string, unknown>,
   field: string,
@@ -248,12 +263,15 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         tipo: 'autenticazione-richiesta',
         nonce: stringOf(record, 'nonce'),
       };
-    case 'auth.ready':
+    case 'auth.ready': {
+      const vapidPublicKey = optionalVapidKeyOf(record, 'vapid_public_key');
       return {
         tipo: 'autenticazione-completata',
         nickname: stringOf(record, 'nickname'),
         tacitusId: tacitusIdOf(record, 'tacitus_id'),
+        ...(vapidPublicKey !== undefined ? { vapidPublicKey } : {}),
       };
+    }
     case 'error': {
       return {
         tipo: 'errore',
@@ -437,6 +455,16 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
       groupIdOf(record, 'group_id');
       return { tipo: 'conferma', richiesta };
     }
+    case 'push.subscribed':
+      return {
+        tipo: 'push-iscritto',
+        richiesta: nonEmptyStringOf(record, 'request_id'),
+      };
+    case 'push.unsubscribed':
+      return {
+        tipo: 'push-disiscritto',
+        richiesta: nonEmptyStringOf(record, 'request_id'),
+      };
     default:
       throw invalidFrame();
   }

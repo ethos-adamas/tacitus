@@ -206,6 +206,12 @@ export const erroreGruppoRelayRicevuto = createAction<ErroreGruppoRelay>(
   'gruppi/erroreGruppoRelayRicevuto',
 );
 
+export type RelayConnessoPayload = {
+  vapidPublicKey?: string | null;
+};
+
 export const relayInConnessione = createAction('relay/inConnessione');
-export const relayConnesso = createAction('relay/connesso');
+export const relayConnesso = createAction<RelayConnessoPayload | undefined>(
+  'relay/connesso',
+);
 export const relayDisconnesso = createAction('relay/disconnesso');

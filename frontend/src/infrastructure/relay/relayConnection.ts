@@ -71,13 +71,22 @@ export type RimuoviMembroGruppoPayload = {
   revocationSignature: string;
 };
 
+export type ChiaviPush = {
+  p256dh: string;
+  auth: string;
+};
+
 type RelayConnectionOptions = {
   leggiBlocchi: () => TacitusId[];
   onDisconnected: () => void;
   onError: (message: string) => void;
   onGroupError?: (error: ErroreGruppoRelay) => void;
+  onPushError?: (message: string) => void;
   onFrame: (frame: Exclude<RelayFrame, { tipo: 'conferma' }>) => void;
-  onStateChanged: (state: RelayState) => void;
+  onStateChanged: (
+    state: RelayState,
+    meta?: { vapidPublicKey: string | null },
+  ) => void;
 };
 
 export type RelayCommands = {
@@ -103,6 +112,8 @@ export type RelayCommands = {
     body: string,
   ) => void;
   inviaMessaggioGruppo: (groupId: GroupId, body: string) => void;
+  iscriviPush: (endpoint: string, keys: ChiaviPush) => void;
+  disiscriviPush: (endpoint: string) => void;
 };
 
 export type RelayConnection = RelayCommands & {
@@ -137,6 +148,7 @@ export const createRelayConnection = ({
   onDisconnected,
   onError,
   onGroupError,
+  onPushError,
   onFrame,
   onStateChanged,
 }: RelayConnectionOptions): RelayConnection => {
@@ -147,6 +159,7 @@ export const createRelayConnection = ({
     string,
     Omit<ErroreGruppoRelay, 'codice'>
   >();
+  const richiestePushPendenti = new Map<string, 'subscribe' | 'unsubscribe'>();
   let socket: WebSocket | undefined;
 
   const send = (type: string, fields: Record<string, unknown>) => {
@@ -210,27 +223,36 @@ export const createRelayConnection = ({
       return;
     }
     if (frame.tipo === 'autenticazione-completata') {
-      onStateChanged('online');
+      onStateChanged('online', {
+        vapidPublicKey: frame.vapidPublicKey ?? null,
+      });
       return;
     }
     if (frame.tipo === 'errore') {
       const pendente = frame.richiesta
         ? richiesteGruppoPendenti.get(frame.richiesta)
         : undefined;
+      const pushPendente = frame.richiesta
+        ? richiestePushPendenti.get(frame.richiesta)
+        : undefined;
       if (frame.richiesta) {
         richiesteGruppoPendenti.delete(frame.richiesta);
+        richiestePushPendenti.delete(frame.richiesta);
       }
       if (pendente) {
         onGroupError?.({ codice: frame.codice, ...pendente });
+      }
+      const errorMessage =
+        errorLabels[frame.codice] ?? 'Il server ha rifiutato la richiesta.';
+      if (pushPendente === 'subscribe') {
+        onPushError?.(errorMessage);
       }
       const suppressRaceToast =
         (pendente?.azione === 'pairwise-send' &&
           frame.codice === 'contact_unavailable') ||
         (pendente?.azione === 'leave' && frame.codice === 'group_unavailable');
       if (!suppressRaceToast) {
-        onError(
-          errorLabels[frame.codice] ?? 'Il server ha rifiutato la richiesta.',
-        );
+        onError(errorMessage);
       }
       if (
         frame.richiesta &&
@@ -243,7 +265,11 @@ export const createRelayConnection = ({
     if (frame.tipo === 'conferma') {
       richiesteModificaBlocchiPendenti.delete(frame.richiesta);
       richiesteGruppoPendenti.delete(frame.richiesta);
+      richiestePushPendenti.delete(frame.richiesta);
       return;
+    }
+    if (frame.tipo === 'push-iscritto' || frame.tipo === 'push-disiscritto') {
+      richiestePushPendenti.delete(frame.richiesta);
     }
     if ('richiesta' in frame && frame.richiesta) {
       richiesteGruppoPendenti.delete(frame.richiesta);
@@ -255,6 +281,7 @@ export const createRelayConnection = ({
     currentIdentity = identity;
     richiesteModificaBlocchiPendenti.clear();
     richiesteGruppoPendenti.clear();
+    richiestePushPendenti.clear();
     clearTimeout(reconnectTimer);
     socket?.close();
     onDisconnected();
@@ -277,6 +304,7 @@ export const createRelayConnection = ({
       if (socket !== nextSocket) return;
       socket = undefined;
       richiesteGruppoPendenti.clear();
+      richiestePushPendenti.clear();
       onDisconnected();
       if (currentIdentity === identity) {
         reconnectTimer = window.setTimeout(() => connect(identity), 2_000);
@@ -288,6 +316,7 @@ export const createRelayConnection = ({
     currentIdentity = undefined;
     clearTimeout(reconnectTimer);
     richiesteGruppoPendenti.clear();
+    richiestePushPendenti.clear();
     const currentSocket = socket;
     socket = undefined;
     currentSocket?.close();
@@ -320,6 +349,12 @@ export const createRelayConnection = ({
     },
     close,
     connect,
+    disiscriviPush: endpoint => {
+      richiestePushPendenti.set(
+        send('push.unsubscribe', { endpoint }),
+        'unsubscribe',
+      );
+    },
     eliminaGruppo: (groupId, dissolutionSignature) => {
       sendGroup(
         'group.delete',
@@ -365,6 +400,18 @@ export const createRelayConnection = ({
         'group.pairwise.send',
         { group_id: groupId, to_id: toId, kind, body },
         { groupId, azione: 'pairwise-send', targetId: toId },
+      );
+    },
+    iscriviPush: (endpoint, keys) => {
+      richiestePushPendenti.set(
+        send('push.subscribe', {
+          endpoint,
+          keys: {
+            p256dh: keys.p256dh,
+            auth: keys.auth,
+          },
+        }),
+        'subscribe',
       );
     },
     rimuoviContatto: tacitusId =>

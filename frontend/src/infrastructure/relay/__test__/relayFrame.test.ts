@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { toBase64Url } from '../../encoding/base64Url';
 import { parseRelayFrame } from '../relayFrame';
 
 describe('frame del Relay', () => {
@@ -157,5 +158,56 @@ describe('frame del Relay', () => {
     expect(() => parseRelayFrame(badEpoch)).toThrow(
       'Frame ricevuto non valido.',
     );
+  });
+
+  it('estrae vapid_public_key opzionale da auth.ready e parsa push.subscribed / push.unsubscribed', () => {
+    // Given
+    const validVapidBytes = new Uint8Array(65);
+    validVapidBytes[0] = 0x04;
+    validVapidBytes.fill(0x2a, 1);
+    const vapidPublicKey = toBase64Url(validVapidBytes);
+    const authReady = JSON.stringify({
+      v: 3,
+      type: 'auth.ready',
+      nickname: 'alice',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      vapid_public_key: vapidPublicKey,
+    });
+    const invalidAuthReady = JSON.stringify({
+      v: 3,
+      type: 'auth.ready',
+      nickname: 'alice',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      vapid_public_key: 'bad-key',
+    });
+    const subscribed = JSON.stringify({
+      v: 3,
+      type: 'push.subscribed',
+      request_id: 'req-push-1',
+    });
+    const unsubscribed = JSON.stringify({
+      v: 3,
+      type: 'push.unsubscribed',
+      request_id: 'req-push-2',
+    });
+
+    // When / Then
+    expect(parseRelayFrame(authReady)).toEqual({
+      tipo: 'autenticazione-completata',
+      nickname: 'alice',
+      tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      vapidPublicKey,
+    });
+    expect(() => parseRelayFrame(invalidAuthReady)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+    expect(parseRelayFrame(subscribed)).toEqual({
+      tipo: 'push-iscritto',
+      richiesta: 'req-push-1',
+    });
+    expect(parseRelayFrame(unsubscribed)).toEqual({
+      tipo: 'push-disiscritto',
+      richiesta: 'req-push-2',
+    });
   });
 });

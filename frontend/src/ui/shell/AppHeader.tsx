@@ -11,6 +11,7 @@ import {
 } from '../../application/store/feedbackSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import { copyTacitusId } from '../../infrastructure/clipboard/clipboard';
+import { isIosBrowserNotInstalled } from '../../infrastructure/notifications/webPush';
 import { Button } from '../kit/Button';
 import { CheckboxField } from '../kit/Fields';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
@@ -45,10 +46,13 @@ const AppHeader = () => {
   const togglePhotos = (enabled: boolean) =>
     dispatch(ricezioneFotoCambiata(enabled));
 
+  const iosInstallHint = isIosBrowserNotInstalled();
+
   const changeNotifications = async (nextChecked: boolean) => {
     if (
       nextChecked === notifiche.abilitate ||
       notificationsPendingRef.current ||
+      iosInstallHint ||
       notifiche.permesso === 'denied' ||
       notifiche.permesso === 'unsupported'
     )
@@ -67,15 +71,25 @@ const AppHeader = () => {
 
   const notificationsHelp = notificationsPending
     ? 'Richiesta del permesso…'
-    : notifiche.permesso === 'denied'
-      ? 'Notifiche bloccate: consentile nelle impostazioni del browser.'
-      : notifiche.permesso === 'unsupported'
-        ? 'Notifiche non supportate in questo ambiente.'
-        : notifiche.permesso === 'granted'
-          ? 'Le notifiche sono disponibili mentre l’applicazione è aperta.'
-          : 'Attivando Notifiche, il browser può chiedere il permesso.';
+    : iosInstallHint
+      ? 'Su iPhone/iPad, aggiungi Tacitus alla schermata Home (Condividi → Aggiungi alla schermata Home) per attivare le notifiche push.'
+      : notifiche.permesso === 'denied'
+        ? 'Notifiche bloccate: consentile nelle impostazioni del browser.'
+        : notifiche.permesso === 'unsupported'
+          ? 'Notifiche non supportate in questo ambiente.'
+          : notifiche.abilitate && notifiche.pushStato === 'sincronizzazione'
+            ? 'Attivazione notifiche push in corso…'
+            : notifiche.abilitate && notifiche.pushStato === 'attiva'
+              ? 'Notifiche push attive anche quando l’applicazione è chiusa.'
+              : notifiche.abilitate && notifiche.pushStato === 'errore'
+                ? (notifiche.pushErrore ??
+                  'Le notifiche sono disponibili mentre l’applicazione è aperta.')
+                : notifiche.permesso === 'granted'
+                  ? 'Le notifiche sono disponibili mentre l’applicazione è aperta.'
+                  : 'Attivando Notifiche, il browser può chiedere il permesso.';
   const notificationsDisabled =
     notificationsPending ||
+    iosInstallHint ||
     notifiche.permesso === 'denied' ||
     notifiche.permesso === 'unsupported';
   const soundDisabled = !notifiche.abilitate || notificationsDisabled;

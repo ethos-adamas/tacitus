@@ -77,6 +77,8 @@ const createMockRelay = (): RelayCommands => ({
   abbandonaGruppo: vi.fn(),
   inviaPairwiseGruppo: vi.fn(),
   inviaMessaggioGruppo: vi.fn(),
+  iscriviPush: vi.fn(),
+  disiscriviPush: vi.fn(),
 });
 
 const createMockSessioni = (

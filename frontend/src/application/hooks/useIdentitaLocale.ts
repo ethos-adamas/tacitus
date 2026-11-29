@@ -18,12 +18,17 @@ import {
 } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { createIdentity } from '../../infrastructure/identity/identityProvider';
 import {
+  unsubscribeWebPush,
+  webPushSupported,
+} from '../../infrastructure/notifications/webPush';
+import {
   clearLocalData,
   loadIdentity,
   loadState,
   resetLegacyData,
   saveIdentity,
 } from '../../infrastructure/persistence/localPersistence';
+import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 
@@ -91,6 +96,15 @@ export const useGestioneIdentitaLocale = () => {
 
   const cancella = async () => {
     leggiIdentitaLocale();
+    if (webPushSupported()) {
+      try {
+        await unsubscribeWebPush(endpoint => {
+          leggiRelay().disiscriviPush(endpoint);
+        });
+      } catch {
+        // Best-effort: la cancellazione locale deve procedere comunque.
+      }
+    }
     annullaAlbum();
     svuotaAnteprime();
     sessioniSicureAttive.eliminaTutte();

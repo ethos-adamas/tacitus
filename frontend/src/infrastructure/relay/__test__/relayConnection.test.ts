@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import { toBase64Url } from '../../encoding/base64Url';
 import type { LocalIdentity } from '../../identity/identityProvider';
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => false }));
@@ -287,6 +288,92 @@ describe('Connessione Relay', () => {
       azione: 'invite-respond',
     });
     expect(onError).toHaveBeenCalledTimes(2);
+    relay.close();
+  });
+
+  it('trasmette vapid_public_key su auth.ready e invia frame canonici push.subscribe / push.unsubscribe', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const vapidKeyBytes = new Uint8Array(65);
+    vapidKeyBytes[0] = 0x04;
+    vapidKeyBytes.fill(0x5a, 1);
+    const vapidPublicKey = toBase64Url(vapidKeyBytes);
+    const stateChanges: Array<{
+      state: string;
+      vapidPublicKey: string | null | undefined;
+    }> = [];
+    const frames: unknown[] = [];
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError: vi.fn(),
+      onFrame: frame => frames.push(frame),
+      onStateChanged: (state, meta) =>
+        stateChanges.push({ state, vapidPublicKey: meta?.vapidPublicKey }),
+    });
+
+    // When
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'auth.ready',
+        nickname: identity.nickname,
+        tacitus_id: identity.tacitusId,
+        vapid_public_key: vapidPublicKey,
+      }),
+    });
+    await flushEvents();
+    relay.iscriviPush('https://push.example.test/sub', {
+      p256dh: 'p256dh-b64url',
+      auth: 'auth-b64url',
+    });
+    relay.disiscriviPush('https://push.example.test/sub');
+    const subFrame = JSON.parse(socket.sent[0]);
+    const unsubFrame = JSON.parse(socket.sent[1]);
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'push.subscribed',
+        request_id: subFrame.request_id,
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'push.unsubscribed',
+        request_id: unsubFrame.request_id,
+      }),
+    });
+    await flushEvents();
+
+    // Then
+    expect(stateChanges).toEqual([
+      { state: 'connecting', vapidPublicKey: undefined },
+      { state: 'online', vapidPublicKey },
+    ]);
+    expect(subFrame).toMatchObject({
+      v: 3,
+      type: 'push.subscribe',
+      endpoint: 'https://push.example.test/sub',
+      keys: {
+        p256dh: 'p256dh-b64url',
+        auth: 'auth-b64url',
+      },
+    });
+    expect(subFrame.request_id).toEqual(expect.any(String));
+    expect(unsubFrame).toMatchObject({
+      v: 3,
+      type: 'push.unsubscribe',
+      endpoint: 'https://push.example.test/sub',
+    });
+    expect(unsubFrame.request_id).toEqual(expect.any(String));
+    expect(frames).toEqual([
+      { tipo: 'push-iscritto', richiesta: subFrame.request_id },
+      { tipo: 'push-disiscritto', richiesta: unsubFrame.request_id },
+    ]);
     relay.close();
   });
 });

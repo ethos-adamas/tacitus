@@ -1,13 +1,17 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { conversazioneSelezionata } from '../store/conversazioniSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
 import { gruppoSelezionato } from '../store/gruppiSlice';
-import { useDispatch, useSelector } from '../store/hooks';
+import { useDispatch, useSelector, useStore } from '../store/hooks';
 import {
   notificheConfigurate,
   notificheDisabilitate,
+  pushSincronizzazioneAvviata,
+  pushSincronizzazioneCompletata,
+  pushSincronizzazioneFallita,
   suonoNotificheCambiato,
 } from '../store/notificheSlice';
+import type { AppDispatch } from '../store/store';
 import {
   listenForNotificationClicks,
   notificationPermission,
@@ -21,20 +25,57 @@ import {
   playNotificationSound,
   saveNotificationSoundEnabled,
 } from '../../infrastructure/notifications/notificationSound';
+import {
+  syncWebPushSubscription,
+  unsubscribeWebPush,
+  webPushSupported,
+} from '../../infrastructure/notifications/webPush';
+import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
+
+const PUSH_SYNC_ERROR = 'Attivazione delle notifiche push non riuscita.';
+
+const sincronizzaWebPush = async (
+  vapidPublicKey: string,
+  dispatch: AppDispatch,
+  canCommit: () => boolean,
+  showErrorToast: boolean,
+): Promise<void> => {
+  dispatch(pushSincronizzazioneAvviata());
+  try {
+    await syncWebPushSubscription(vapidPublicKey, subscription => {
+      leggiRelay().iscriviPush(subscription.endpoint, subscription.keys);
+    });
+    if (canCommit()) {
+      dispatch(pushSincronizzazioneCompletata());
+    }
+  } catch {
+    if (!canCommit()) return;
+    dispatch(pushSincronizzazioneFallita(PUSH_SYNC_ERROR));
+    if (showErrorToast) {
+      dispatch(erroreMostrato(PUSH_SYNC_ERROR));
+    }
+  }
+};
 
 export const useNotifications = (): void => {
   const dispatch = useDispatch();
+  const store = useStore();
+  const connessioneRelay = useSelector(state => state.connessioneRelay);
+  const { abilitate, permesso, pushStato, vapidPublicKey } = useSelector(
+    state => state.notifiche,
+  );
+  const syncTokenRef = useRef(0);
 
   useEffect(() => {
     let active = true;
     let stopListening: (() => void) | undefined;
     void notificationPermission()
-      .then(permesso => {
+      .then(nextPermission => {
         if (!active) return;
         dispatch(
           notificheConfigurate({
-            abilitate: permesso === 'granted' && notificationsEnabled(),
-            permesso,
+            abilitate: nextPermission === 'granted' && notificationsEnabled(),
+            permesso: nextPermission,
             suonoAbilitato:
               notificationSoundSupported() && notificationSoundEnabled(),
           }),
@@ -69,10 +110,55 @@ export const useNotifications = (): void => {
       stopListening?.();
     };
   }, [dispatch]);
+
+  useEffect(() => {
+    if (!abilitate || connessioneRelay !== 'online') {
+      syncTokenRef.current += 1;
+    }
+  }, [abilitate, connessioneRelay]);
+
+  useEffect(
+    () => () => {
+      syncTokenRef.current += 1;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (
+      connessioneRelay !== 'online' ||
+      !abilitate ||
+      permesso !== 'granted' ||
+      !vapidPublicKey ||
+      pushStato !== 'inattiva' ||
+      !webPushSupported()
+    ) {
+      return;
+    }
+    const token = ++syncTokenRef.current;
+    void sincronizzaWebPush(
+      vapidPublicKey,
+      dispatch,
+      () =>
+        syncTokenRef.current === token &&
+        store.getState().notifiche.abilitate &&
+        store.getState().connessioneRelay === 'online',
+      false,
+    );
+  }, [
+    abilitate,
+    connessioneRelay,
+    dispatch,
+    permesso,
+    pushStato,
+    store,
+    vapidPublicKey,
+  ]);
 };
 
 export const useImpostazioniNotifiche = () => {
   const dispatch = useDispatch();
+  const store = useStore();
   const notifiche = useSelector(state => state.notifiche);
   const suonoSupportato = notificationSoundSupported();
 
@@ -80,6 +166,11 @@ export const useImpostazioniNotifiche = () => {
     if (notifiche.abilitate) {
       saveNotificationsEnabled(false);
       dispatch(notificheDisabilitate());
+      if (webPushSupported()) {
+        await unsubscribeWebPush(endpoint => {
+          leggiRelay().disiscriviPush(endpoint);
+        });
+      }
       return;
     }
     const permesso =
@@ -96,6 +187,15 @@ export const useImpostazioniNotifiche = () => {
             ? 'Notifiche bloccate: abilitale dalle impostazioni del dispositivo.'
             : 'Le notifiche non sono supportate.',
         ),
+      );
+      return;
+    }
+    if (notifiche.vapidPublicKey && webPushSupported()) {
+      await sincronizzaWebPush(
+        notifiche.vapidPublicKey,
+        dispatch,
+        () => store.getState().notifiche.abilitate,
+        true,
       );
     }
   };

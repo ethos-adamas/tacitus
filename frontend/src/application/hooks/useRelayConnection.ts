@@ -26,6 +26,10 @@ import {
   statoGruppoRicevuto,
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
+import {
+  pushSincronizzazioneCompletata,
+  pushSincronizzazioneFallita,
+} from '../store/notificheSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { createRelayConnection } from '../../infrastructure/relay/relayConnection';
@@ -47,6 +51,7 @@ export const useRelayConnection = (): void => {
       onDisconnected: () => dispatch(relayDisconnesso()),
       onError: message => dispatch(erroreMostrato(message)),
       onGroupError: error => dispatch(erroreGruppoRelayRicevuto(error)),
+      onPushError: message => dispatch(pushSincronizzazioneFallita(message)),
       onFrame: frame => {
         switch (frame.tipo) {
           case 'intento-confermato':
@@ -189,14 +194,23 @@ export const useRelayConnection = (): void => {
               }),
             );
             break;
+          case 'push-iscritto':
+            dispatch(pushSincronizzazioneCompletata());
+            break;
+          case 'push-disiscritto':
+            break;
           case 'autenticazione-richiesta':
           case 'autenticazione-completata':
           case 'errore':
             throw new Error('Frame Relay instradato al livello errato.');
         }
       },
-      onStateChanged: state =>
-        dispatch(state === 'online' ? relayConnesso() : relayInConnessione()),
+      onStateChanged: (state, meta) =>
+        dispatch(
+          state === 'online'
+            ? relayConnesso({ vapidPublicKey: meta?.vapidPublicKey ?? null })
+            : relayInConnessione(),
+        ),
     });
     registraRelay(relay);
     relay.connect(leggiIdentitaLocale());
