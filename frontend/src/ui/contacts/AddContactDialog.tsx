@@ -15,16 +15,20 @@ type AddContactDialogProps = {
   open: boolean;
   onClose: () => void;
   trigger: ReactElement;
+  initialTacitusId?: string;
 };
 
 const AddContactDialog = ({
-  open,
+  initialTacitusId,
   onClose,
+  open,
   trigger,
 }: AddContactDialogProps) => {
   const dispatch = useDispatch();
   const { creaIntento } = useRelazioni();
-  const [tacitusIdInserito, setTacitusIdInserito] = useState('');
+  const [tacitusIdInserito, setTacitusIdInserito] = useState(
+    initialTacitusId ?? '',
+  );
   const [submitError, setSubmitError] = useState<string>();
 
   const changeTacitusId = (event: ChangeEvent<HTMLInputElement>) => {
@@ -60,7 +64,7 @@ const AddContactDialog = ({
       onOpenChange={changeOpen}
       trigger={trigger}
       title="Aggiungi Contatto"
-      description="Entrambe le Identità devono essere online e inserire reciprocamente il Tacitus ID. Puoi avere al massimo 5 Intenti in attesa."
+      description="Inserisci un Tacitus ID o incolla un link di contatto per inviare una richiesta (funziona anche se la persona è offline). Puoi avere al massimo 5 Intenti in attesa."
       footer={
         <div className="dialog-actions">
           <Button type="button" onClick={close}>
@@ -77,7 +81,7 @@ const AddContactDialog = ({
           <TextInput
             value={tacitusIdInserito}
             onChange={changeTacitusId}
-            placeholder="00000-00000-00000-00000-000000"
+            placeholder="00000-00000-00000-00000-000000 o link"
             required
             autoFocus
           />

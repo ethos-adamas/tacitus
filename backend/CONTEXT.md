@@ -36,8 +36,12 @@ _Avoid_: Messaggio in chiaro, contenuto
 La firma ECDSA P-256 presentata da una Sessione in fase di sincronizzazione per attestare il consenso pregresso di un’altra Identità; il relay la verifica contro il documento pubblico dell’Identità firmataria in un budget dedicato (fino a 64 voci) separato dal limite di 5 Intenti di contatto manuali.
 _Avoid_: Token di sessione, credenziale permanente
 
+**Richiesta di contatto (`contact.request` / `contact_requests`)**:
+La richiesta unilaterale e asincrona di stabilire una Relazione con un'altra Identità (funziona anche con destinatario offline, persistita in SQLite `contact_requests` con TTL di 7 giorni). Protetta da Proof-of-Work SHA-256 (`16` bit, legato a `(from_id, to_id)`), rate limit scorrevole per mittente (`10` richieste / `10` minuti, codice errore `rate_limited`), limite di `5` richieste uscenti pendenti (condiviso con gli Intenti legacy) e limite di `10` richieste entranti pendenti per destinatario (`contact_unavailable`). Chi riceve la richiesta può rispondere `accept`, `decline` o `block`; due richieste reciproche si associano automaticamente.
+_Avoid_: Richiesta di amicizia pubblica, ricerca utenti per nickname
+
 **Archivio SQLite (`SqliteStore`)**:
-Lo store locale configurato da `DATABASE_PATH` (`:memory:` se omesso, `/var/lib/tacitus/tacitus.db` su PVC K3s in produzione) che conserva esclusivamente metadati pubblici minimi (`identities_meta`), `blocks`, `verified_relationships`, stato verificato dei Gruppi, `push_subscriptions` e la `offline_queue` cifrata con TTL di 7 giorni. Non contiene mai chiavi private o messaggi in chiaro.
+Lo store locale configurato da `DATABASE_PATH` (`:memory:` se omesso, `/var/lib/tacitus/tacitus.db` su PVC K3s in produzione) che conserva esclusivamente metadati pubblici minimi (`identities_meta`), `blocks`, `verified_relationships`, `contact_requests` (TTL 7 giorni), stato verificato dei Gruppi, `push_subscriptions` e la `offline_queue` cifrata con TTL di 7 giorni. Non contiene mai chiavi private o messaggi in chiaro.
 _Avoid_: Database messaggi, archivio cronologie utente
 
 **Coda offline (`offline_queue` / `queue.drained`)**:

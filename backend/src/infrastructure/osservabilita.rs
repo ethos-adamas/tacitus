@@ -142,10 +142,11 @@ pub enum CodiceErrore {
     TooManyGroups = 10,
     PayloadTooLarge = 11,
     OfflineQueueFull = 12,
+    RateLimited = 13,
 }
 
 impl CodiceErrore {
-    const TUTTI: [(Self, &'static str); 13] = [
+    const TUTTI: [(Self, &'static str); 14] = [
         (Self::ServerBusy, "server_busy"),
         (Self::ServerUnavailable, "server_unavailable"),
         (Self::AuthenticationFailed, "authentication_failed"),
@@ -159,6 +160,7 @@ impl CodiceErrore {
         (Self::TooManyGroups, "too_many_groups"),
         (Self::PayloadTooLarge, "payload_too_large"),
         (Self::OfflineQueueFull, "offline_queue_full"),
+        (Self::RateLimited, "rate_limited"),
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -175,6 +177,7 @@ impl From<ErroreRelay> for CodiceErrore {
             ErroreRelay::RichiestaNonValida => Self::InvalidRequest,
             ErroreRelay::CapacitaEsaurita => Self::ServerBusy,
             ErroreRelay::TroppiIntenti => Self::TooManyContacts,
+            ErroreRelay::TroppeRichieste => Self::RateLimited,
             ErroreRelay::MembroGruppoRevocato => Self::GroupMemberRevoked,
             ErroreRelay::GruppoSciolto => Self::GroupDissolved,
             ErroreRelay::GruppoNonDisponibile => Self::GroupUnavailable,
@@ -284,7 +287,7 @@ struct RegistroMetriche {
     group_messages_total: AtomicU64,
     frames_routed_total: [AtomicU64; 5],
     payload_bytes: Istogramma,
-    relay_errors_total: [AtomicU64; 13],
+    relay_errors_total: [AtomicU64; CodiceErrore::TUTTI.len()],
     mailbox_dropped_total: AtomicU64,
     offline_queue_depth: AtomicU64,
     offline_queue_total: [AtomicU64; 4],

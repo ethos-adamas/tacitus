@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Copy, Settings } from 'lucide-react';
+import { Copy, QrCode, Settings } from 'lucide-react';
 import { version } from '../../../package.json';
 import { ricezioneFotoCambiata } from '../../application/store/albumSlice';
 import Brand from './Brand';
@@ -12,6 +12,7 @@ import {
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import { copyTacitusId } from '../../infrastructure/clipboard/clipboard';
 import { isIosBrowserNotInstalled } from '../../infrastructure/notifications/webPush';
+import ShareIdentityDialog from '../contacts/ShareIdentityDialog';
 import { Button } from '../kit/Button';
 import { CheckboxField } from '../kit/Fields';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
@@ -27,7 +28,11 @@ const AppHeader = () => {
   const { cambiaNotifiche, cambiaSuonoNotifiche, notifiche, suonoSupportato } =
     useImpostazioniNotifiche();
   const [notificationsPending, setNotificationsPending] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const notificationsPendingRef = useRef(false);
+
+  const openShare = () => setShareOpen(true);
+  const closeShare = () => setShareOpen(false);
 
   if (identitaState.stato !== 'pronta') {
     throw new Error('Identità locale assente nell’applicazione autenticata.');
@@ -117,10 +122,16 @@ const AppHeader = () => {
             <div className="identity">
               <strong>{identity.nickname}</strong>
               <code>{identity.tacitusId}</code>
-              <Button onClick={shareIdentity}>
-                <Copy size={18} aria-hidden="true" />
-                Copia Tacitus ID
-              </Button>
+              <div className="identity-actions">
+                <Button variant="primary" onClick={openShare}>
+                  <QrCode size={18} aria-hidden="true" />
+                  Mostra QR e Link
+                </Button>
+                <Button onClick={shareIdentity}>
+                  <Copy size={18} aria-hidden="true" />
+                  Copia Tacitus ID
+                </Button>
+              </div>
             </div>
             <ThemeSelector />
             <CheckboxField
@@ -185,12 +196,18 @@ const AppHeader = () => {
         <Button
           className="copy-identity icon-button"
           variant="ghost"
-          onClick={shareIdentity}
-          aria-label="Copia Tacitus ID"
-          title="Copia Tacitus ID">
-          <Copy size={22} aria-hidden="true" />
+          onClick={openShare}
+          aria-label="Condividi il tuo contatto"
+          title="Mostra QR e link di contatto">
+          <QrCode size={22} aria-hidden="true" />
         </Button>
       </footer>
+      <ShareIdentityDialog
+        open={shareOpen}
+        onClose={closeShare}
+        nickname={identity.nickname}
+        tacitusId={identity.tacitusId}
+      />
     </>
   );
 };

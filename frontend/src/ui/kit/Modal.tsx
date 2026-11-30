@@ -17,7 +17,7 @@ import { Button } from './Button';
 type ModalProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  trigger: ReactElement;
+  trigger?: ReactElement;
   title: string;
   description?: string;
   children: ReactNode;
@@ -34,7 +34,7 @@ export const Modal = ({
   trigger,
 }: ModalProps) => (
   <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogTrigger asChild>{trigger}</DialogTrigger>
+    {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
     <DialogPortal>
       <DialogOverlay />
       <DialogContent>

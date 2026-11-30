@@ -7,7 +7,18 @@ use crate::domain::identita::TacitusId;
 
 pub const MASSIMO_BLOCCHI_PER_IDENTITA: usize = 1_024;
 pub const MASSIMO_INTENTI_RICONNESSIONE: usize = 64;
+pub const MASSIME_RICHIESTE_CONTATTO_USCENTI: usize = 5;
+pub const MASSIME_RICHIESTE_CONTATTO_ENTRANTI: usize = 10;
+pub const MASSIME_RICHIESTE_CONTATTO_PER_FINESTRA: usize = 10;
+pub const FINESTRA_RATE_LIMIT_RICHIESTE_SECS: i64 = 600;
 const MASSIMA_LUNGHEZZA_BASE64_RICEVUTA: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RispostaRichiestaContatto {
+    Accetta,
+    Rifiuta,
+    Blocca,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RicevutaRiconnessione {

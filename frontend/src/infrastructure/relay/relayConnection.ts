@@ -5,6 +5,7 @@ import {
   OFFLINE_DELIVERY_FEATURE,
   RECONNECT_RECEIPT_FEATURE,
   type RicevutaRiconnessione,
+  type RispostaRichiestaContatto,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -101,6 +102,12 @@ type RelayConnectionOptions = {
 export type RelayCommands = {
   aggiungiContatto: (tacitusId: TacitusId) => void;
   annullaIntento: (tacitusId: TacitusId) => void;
+  inviaRichiestaContatto: (tacitusId: TacitusId, powNonce: number) => void;
+  annullaRichiestaContatto: (tacitusId: TacitusId) => void;
+  rispondiRichiestaContatto: (
+    tacitusId: TacitusId,
+    action: RispostaRichiestaContatto,
+  ) => void;
   bloccaContatto: (tacitusId: TacitusId) => void;
   rimuoviContatto: (tacitusId: TacitusId) => void;
   sbloccaContatto: (tacitusId: TacitusId) => void;
@@ -141,6 +148,8 @@ const errorLabels: Record<string, string> = {
   offline_queue_full:
     'La coda offline del contatto è piena (massimo 200 messaggi). Riprova quando torna online.',
   payload_too_large: 'Dati inviati troppo grandi.',
+  rate_limited:
+    'Hai inviato troppe richieste di contatto. Attendi qualche minuto e riprova.',
   server_busy: 'Server temporaneamente occupato.',
   server_unavailable: 'Server temporaneamente non disponibile.',
   too_many_contacts:
@@ -497,6 +506,18 @@ export const createRelayConnection = ({
         { groupId, azione: 'delete' },
       );
     },
+    annullaRichiestaContatto: tacitusId =>
+      send('contact.request.cancel', { tacitus_id: tacitusId }),
+    inviaRichiestaContatto: (tacitusId, powNonce) =>
+      send('contact.request', {
+        tacitus_id: tacitusId,
+        pow_nonce: powNonce,
+      }),
+    rispondiRichiestaContatto: (tacitusId, action) =>
+      send('contact.request.respond', {
+        tacitus_id: tacitusId,
+        action,
+      }),
     inviaHandshake: (tacitusId, body) =>
       send('handshake.send', { to_id: tacitusId, body }),
     inviaInvitoGruppo: params => {

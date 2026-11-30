@@ -47,6 +47,7 @@ enum MessaggioActor {
         risposta: oneshot::Sender<usize>,
     },
     ApplicaScadenze {
+        ora: i64,
         scaduti_coda: usize,
         inviti_scaduti: Vec<(GroupId, TacitusId)>,
         risposta: Option<oneshot::Sender<usize>>,
@@ -435,11 +436,13 @@ impl RelayActor {
                             self.avvia_pulizia_scadenze(ora, Some(risposta));
                         }
                         MessaggioActor::ApplicaScadenze {
+                            ora,
                             scaduti_coda,
                             inviti_scaduti,
                             risposta,
                         } => {
-                            let applicati = self.applica_pulizia_scadenze(scaduti_coda, inviti_scaduti);
+                            let applicati =
+                                self.applica_pulizia_scadenze(ora, scaduti_coda, inviti_scaduti);
                             if let Some(tx) = risposta {
                                 let _ = tx.send(applicati);
                             }
@@ -476,6 +479,7 @@ impl RelayActor {
                 Ok(Ok((scaduti_coda, inviti_scaduti))) => {
                     let _ = mailbox
                         .send(MessaggioActor::ApplicaScadenze {
+                            ora,
                             scaduti_coda,
                             inviti_scaduti,
                             risposta,
@@ -494,10 +498,12 @@ impl RelayActor {
 
     fn applica_pulizia_scadenze(
         &mut self,
+        ora: i64,
         scaduti_coda: usize,
         inviti_scaduti: Vec<(GroupId, TacitusId)>,
     ) -> usize {
         self.relay.applica_inviti_scaduti(inviti_scaduti);
+        self.relay.pulisci_richieste_contatto_scadute(ora);
         if scaduti_coda > 0 {
             self.metriche
                 .registra_coda_offline(EsitoCodaOffline::Expired, scaduti_coda as u64);
@@ -541,6 +547,9 @@ impl RelayActor {
             ComandoRelay::CreaIntento { sessione, .. }
             | ComandoRelay::SincronizzaRiconnessioni { sessione, .. }
             | ComandoRelay::AnnullaIntento { sessione, .. }
+            | ComandoRelay::InviaRichiestaContatto { sessione, .. }
+            | ComandoRelay::AnnullaRichiestaContatto { sessione, .. }
+            | ComandoRelay::RispondiRichiestaContatto { sessione, .. }
             | ComandoRelay::RimuoviRelazione { sessione, .. }
             | ComandoRelay::Blocca { sessione, .. }
             | ComandoRelay::Sblocca { sessione, .. }

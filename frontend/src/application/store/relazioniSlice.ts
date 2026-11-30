@@ -5,6 +5,7 @@ import {
   type Contatto,
   type IntentoDiContatto,
   type Relazione,
+  type RichiestaContattoRicevuta,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -17,11 +18,14 @@ import {
   relazioneDisattivata,
   relayConnesso,
   ricevutaRiconnessioneSalvata,
+  richiestaContattoRicevuta,
+  richiestaContattoRimossa,
 } from './eventi';
 
 export type RelazioniState = {
   blocchi: Record<TacitusId, Blocco>;
   intenti: Record<TacitusId, IntentoDiContatto>;
+  richiesteRicevute: Record<TacitusId, RichiestaContattoRicevuta>;
   contatti: Record<TacitusId, Contatto>;
   relazioni: Record<TacitusId, Relazione>;
   peerFeatures: Record<TacitusId, string[]>;
@@ -30,6 +34,7 @@ export type RelazioniState = {
 const initialState: RelazioniState = {
   blocchi: {},
   intenti: {},
+  richiesteRicevute: {},
   contatti: {},
   relazioni: {},
   peerFeatures: {},
@@ -41,10 +46,15 @@ const relazioniSlice = createSlice({
   reducers: {
     relazioniCaricate: (
       _state,
-      { payload }: PayloadAction<Omit<RelazioniState, 'peerFeatures'>>,
+      {
+        payload,
+      }: PayloadAction<
+        Omit<RelazioniState, 'peerFeatures' | 'richiesteRicevute'>
+      >,
     ) => ({
       blocchi: payload.blocchi,
       intenti: payload.intenti,
+      richiesteRicevute: {},
       contatti: payload.contatti,
       relazioni: payload.relazioni,
       peerFeatures: {},
@@ -58,8 +68,22 @@ const relazioniSlice = createSlice({
       .addCase(intentoDiContattoAnnullato, (state, { payload }) => {
         delete state.intenti[payload];
       })
+      .addCase(richiestaContattoRicevuta, (state, { payload }) => {
+        if (
+          state.blocchi[payload.tacitusId] ||
+          state.contatti[payload.tacitusId]
+        ) {
+          return;
+        }
+        state.richiesteRicevute[payload.tacitusId] = payload;
+      })
+      .addCase(richiestaContattoRimossa, (state, { payload }) => {
+        delete state.intenti[payload];
+        delete state.richiesteRicevute[payload];
+      })
       .addCase(contattoAssociato, (state, { payload }) => {
         delete state.intenti[payload.tacitusId];
+        delete state.richiesteRicevute[payload.tacitusId];
         const ricevuta =
           state.contatti[payload.tacitusId]?.ricevutaRiconnessione;
         state.contatti[payload.tacitusId] = {
@@ -93,6 +117,7 @@ const relazioniSlice = createSlice({
       })
       .addCase(relayConnesso, state => {
         state.intenti = {};
+        state.richiesteRicevute = {};
         state.peerFeatures = {};
         Object.values(state.relazioni).forEach(relazione => {
           relazione.stato = 'da-riattivare';
@@ -100,6 +125,7 @@ const relazioniSlice = createSlice({
       })
       .addCase(contattoRimosso, (state, { payload }) => {
         delete state.intenti[payload];
+        delete state.richiesteRicevute[payload];
         delete state.contatti[payload];
         delete state.relazioni[payload];
         delete state.peerFeatures[payload];
@@ -107,6 +133,7 @@ const relazioniSlice = createSlice({
       .addCase(contattoBloccato, (state, { payload }) => {
         state.blocchi[payload] = { tacitusId: payload };
         delete state.intenti[payload];
+        delete state.richiesteRicevute[payload];
         delete state.contatti[payload];
         delete state.relazioni[payload];
         delete state.peerFeatures[payload];

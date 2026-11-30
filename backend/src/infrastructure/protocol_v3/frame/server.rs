@@ -45,6 +45,27 @@ pub enum FrameServer {
         request_id: Option<String>,
         tacitus_id: String,
     },
+    #[serde(rename = "contact.request.sent")]
+    RichiestaContattoInviata {
+        v: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        tacitus_id: String,
+    },
+    #[serde(rename = "contact.request.received")]
+    RichiestaContattoRicevuta {
+        v: u8,
+        tacitus_id: String,
+        nickname: String,
+        created_at: i64,
+    },
+    #[serde(rename = "contact.request.removed")]
+    RichiestaContattoRimossa {
+        v: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        tacitus_id: String,
+    },
     #[serde(rename = "contact.matched")]
     ContattoAssociato {
         v: u8,
@@ -276,6 +297,32 @@ impl From<EventoSessione> for FrameServer {
                 richiesta,
                 tacitus_id,
             } => Self::IntentoConfermato {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.map(|id| id.as_str().to_owned()),
+                tacitus_id: tacitus_id.to_string(),
+            },
+            EventoSessione::RichiestaContattoInviata {
+                richiesta,
+                tacitus_id,
+            } => Self::RichiestaContattoInviata {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.map(|id| id.as_str().to_owned()),
+                tacitus_id: tacitus_id.to_string(),
+            },
+            EventoSessione::RichiestaContattoRicevuta {
+                tacitus_id,
+                nickname,
+                creato_il,
+            } => Self::RichiestaContattoRicevuta {
+                v: VERSIONE_PROTOCOLLO,
+                tacitus_id: tacitus_id.to_string(),
+                nickname,
+                created_at: creato_il,
+            },
+            EventoSessione::RichiestaContattoRimossa {
+                richiesta,
+                tacitus_id,
+            } => Self::RichiestaContattoRimossa {
                 v: VERSIONE_PROTOCOLLO,
                 request_id: richiesta.map(|id| id.as_str().to_owned()),
                 tacitus_id: tacitus_id.to_string(),

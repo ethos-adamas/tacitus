@@ -132,6 +132,7 @@ impl Relay {
             },
         });
         eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione));
+        eventi.extend(self.snapshot_richieste_contatto(&tacitus_id, &sessione, ora));
         if ha_offline {
             let mut inviti_gia_drenati = HashSet::new();
             if let Some(archivio) = self.archivio.as_ref() {
@@ -216,6 +217,17 @@ impl Relay {
         self.blocchi.extend(nuovi_blocchi);
         for bloccata in &identita_bloccate {
             self.rimuovi_intenti_reciproci(identita, bloccata);
+            self.richieste_contatto
+                .remove(&(identita.clone(), bloccata.clone()));
+            self.richieste_contatto
+                .remove(&(bloccata.clone(), identita.clone()));
+            if let Some(archivio) = self.archivio.as_ref()
+                && archivio
+                    .rimuovi_richieste_contatto_per_coppia(identita, bloccata)
+                    .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_rimuovi_richieste_blocco");
+            }
         }
         if let Some(archivio) = self.archivio.as_ref() {
             let coppie_bloccate: Vec<TacitusId> = self
@@ -320,6 +332,77 @@ impl Relay {
                     });
                 }
             }
+        }
+        eventi
+    }
+
+    fn snapshot_richieste_contatto(
+        &self,
+        identita: &TacitusId,
+        sessione: &SessionId,
+        ora: i64,
+    ) -> Vec<EventoRelay> {
+        let mut entranti: Vec<(i64, TacitusId, String)> = self
+            .richieste_contatto
+            .iter()
+            .filter_map(|((da, verso), req)| {
+                if verso != identita
+                    || req.scade_il <= ora
+                    || self.esiste_blocco(da, verso)
+                    || self
+                        .relazioni
+                        .contains(&crate::domain::relazioni::Relazione::new(
+                            da.clone(),
+                            verso.clone(),
+                        ))
+                {
+                    return None;
+                }
+                Some((req.creato_il, da.clone(), req.mittente_nickname.clone()))
+            })
+            .collect();
+        entranti.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut uscenti: Vec<(i64, TacitusId)> = self
+            .richieste_contatto
+            .iter()
+            .filter_map(|((da, verso), req)| {
+                if da != identita
+                    || req.scade_il <= ora
+                    || self.esiste_blocco(da, verso)
+                    || self
+                        .relazioni
+                        .contains(&crate::domain::relazioni::Relazione::new(
+                            da.clone(),
+                            verso.clone(),
+                        ))
+                {
+                    return None;
+                }
+                Some((req.creato_il, verso.clone()))
+            })
+            .collect();
+        uscenti.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut eventi = Vec::with_capacity(entranti.len() + uscenti.len());
+        for (creato_il, mittente, nickname) in entranti {
+            eventi.push(EventoRelay::Consegna {
+                sessione: sessione.clone(),
+                evento: EventoSessione::RichiestaContattoRicevuta {
+                    tacitus_id: mittente,
+                    nickname,
+                    creato_il,
+                },
+            });
+        }
+        for (_, destinatario) in uscenti {
+            eventi.push(EventoRelay::Consegna {
+                sessione: sessione.clone(),
+                evento: EventoSessione::RichiestaContattoInviata {
+                    richiesta: None,
+                    tacitus_id: destinatario,
+                },
+            });
         }
         eventi
     }

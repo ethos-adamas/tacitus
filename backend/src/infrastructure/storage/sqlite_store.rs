@@ -18,7 +18,7 @@ use crate::{
     application::{
         ports::archivio_relay::{
             ArchivioRelay, ErroreArchivio, EsitoAccodamentoOffline, InvitoGruppoPersistito,
-            MembroGruppoPersistito, MetaIdentita, RelazionePersistita,
+            MembroGruppoPersistito, MetaIdentita, RelazionePersistita, RichiestaContattoPersistita,
             ScioglimentoGruppoPersistito, StanzaGruppoPersistita, StatoPersistitoRelay,
             VoceCodaOffline,
         },
@@ -35,6 +35,7 @@ use crate::{
 
 pub const OFFLINE_QUEUE_TTL_SECS: i64 = 604_800;
 pub const GROUP_INVITE_TTL_SECS: i64 = 604_800;
+pub const CONTACT_REQUEST_TTL_SECS: i64 = 604_800;
 pub const MAX_OFFLINE_MESSAGES_PER_RECIPIENT: usize = 200;
 pub const MAX_OFFLINE_CONTROL_PER_RECIPIENT: usize = 64;
 /// Envelope ceiling wrapping up to 48 KiB `CorpoCifrato` payloads plus `OfflinePayloadWire` JSON metadata.
@@ -67,6 +68,17 @@ CREATE TABLE IF NOT EXISTS verified_relationships (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (id_a, id_b)
 );
+
+CREATE TABLE IF NOT EXISTS contact_requests (
+    from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    from_nickname TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (from_id, to_id)
+);
+CREATE INDEX IF NOT EXISTS idx_contact_requests_to ON contact_requests (to_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_contact_requests_expires ON contact_requests (expires_at);
 
 CREATE TABLE IF NOT EXISTS group_rooms (
     group_id TEXT PRIMARY KEY,
@@ -487,6 +499,10 @@ impl SqliteStore {
         };
         tx.execute(
             "DELETE FROM group_invites WHERE expires_at <= ?1",
+            params![now],
+        )?;
+        tx.execute(
+            "DELETE FROM contact_requests WHERE expires_at <= ?1",
             params![now],
         )?;
         if !expired_invites.is_empty() {
@@ -1182,6 +1198,42 @@ impl ArchivioRelay for SqliteStore {
             }
         }
 
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT from_id, to_id, from_nickname, created_at, expires_at
+                     FROM contact_requests
+                     WHERE expires_at > ?1",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map(params![ora], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            for row in rows {
+                let (from_raw, to_raw, from_nickname, creato_il, scade_il) =
+                    row.map_err(|_| ErroreArchivio)?;
+                if let (Ok(mittente), Ok(destinatario)) =
+                    (TacitusId::from_str(&from_raw), TacitusId::from_str(&to_raw))
+                {
+                    stato.richieste_contatto.push(RichiestaContattoPersistita {
+                        mittente,
+                        destinatario,
+                        mittente_nickname: from_nickname,
+                        creato_il,
+                        scade_il,
+                    });
+                }
+            }
+        }
+
         let mut stanze: HashMap<GroupId, StanzaGruppoPersistita> = HashMap::new();
         {
             let mut stmt = tx
@@ -1559,6 +1611,62 @@ impl ArchivioRelay for SqliteStore {
         conn.execute(
             "DELETE FROM verified_relationships WHERE id_a = ?1 AND id_b = ?2",
             params![id_a, id_b],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
+    fn salva_richiesta_contatto(
+        &self,
+        mittente: &TacitusId,
+        destinatario: &TacitusId,
+        mittente_nickname: &str,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let expires_at = ora.saturating_add(CONTACT_REQUEST_TTL_SECS);
+        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        conn.execute(
+            "INSERT INTO contact_requests (from_id, to_id, from_nickname, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(from_id, to_id) DO UPDATE SET
+                 from_nickname = excluded.from_nickname,
+                 expires_at = excluded.expires_at",
+            params![
+                mittente.as_str(),
+                destinatario.as_str(),
+                mittente_nickname,
+                ora,
+                expires_at
+            ],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
+    fn rimuovi_richiesta_contatto(
+        &self,
+        mittente: &TacitusId,
+        destinatario: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        conn.execute(
+            "DELETE FROM contact_requests WHERE from_id = ?1 AND to_id = ?2",
+            params![mittente.as_str(), destinatario.as_str()],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
+    fn rimuovi_richieste_contatto_per_coppia(
+        &self,
+        prima: &TacitusId,
+        seconda: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        conn.execute(
+            "DELETE FROM contact_requests
+             WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)",
+            params![prima.as_str(), seconda.as_str()],
         )
         .map_err(|_| ErroreArchivio)?;
         Ok(())

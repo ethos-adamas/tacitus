@@ -29,6 +29,14 @@ export type RelayFrame =
   | { tipo: 'push-iscritto'; richiesta: string }
   | { tipo: 'push-disiscritto'; richiesta: string }
   | { tipo: 'intento-confermato'; tacitusId: TacitusId }
+  | { tipo: 'richiesta-contatto-inviata'; tacitusId: TacitusId }
+  | {
+      tipo: 'richiesta-contatto-ricevuta';
+      tacitusId: TacitusId;
+      nickname: string;
+      creatoIl: number;
+    }
+  | { tipo: 'richiesta-contatto-rimossa'; tacitusId: TacitusId }
   | {
       tipo: 'contatto-associato';
       tacitusId: TacitusId;
@@ -346,6 +354,27 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
       optionalStringOf(record, 'request_id');
       return {
         tipo: 'intento-confermato',
+        tacitusId: tacitusIdOf(record, 'tacitus_id'),
+      };
+    case 'contact.request.sent':
+      optionalStringOf(record, 'request_id');
+      return {
+        tipo: 'richiesta-contatto-inviata',
+        tacitusId: tacitusIdOf(record, 'tacitus_id'),
+      };
+    case 'contact.request.received': {
+      const createdAt = optionalNonNegativeIntOf(record, 'created_at') ?? 0;
+      return {
+        tipo: 'richiesta-contatto-ricevuta',
+        tacitusId: tacitusIdOf(record, 'tacitus_id'),
+        nickname: nonEmptyStringOf(record, 'nickname'),
+        creatoIl: createdAt,
+      };
+    }
+    case 'contact.request.removed':
+      optionalStringOf(record, 'request_id');
+      return {
+        tipo: 'richiesta-contatto-rimossa',
         tacitusId: tacitusIdOf(record, 'tacitus_id'),
       };
     case 'contact.matched':

@@ -986,3 +986,51 @@ fn group_sender_and_receiver_keys_export_and_import_state_preserving_skipped_key
     assert_eq!(rx_restored.decrypt(&m4).unwrap().text, "msg-4");
     assert_eq!(bob_rx.decrypt(&m4).unwrap().text, "msg-4");
 }
+
+#[test]
+fn contact_request_pow_binds_sender_and_recipient_and_rejects_invalid_nonces() {
+    let (_, alice) = identity("alice");
+    let (_, bob) = identity("bob");
+    let (_, carol) = identity("carol");
+
+    let nonce = tacitus_protocol::solve_contact_request_pow(
+        alice.id(),
+        bob.id(),
+        tacitus_protocol::CONTACT_REQUEST_POW_BITS,
+    )
+    .expect("pow nonce");
+
+    assert!(tacitus_protocol::verify_contact_request_pow(
+        alice.id(),
+        bob.id(),
+        u64::from(nonce),
+        tacitus_protocol::CONTACT_REQUEST_POW_BITS,
+    ));
+    // Bound to exact pair direction and identities
+    assert!(!tacitus_protocol::verify_contact_request_pow(
+        bob.id(),
+        alice.id(),
+        u64::from(nonce),
+        tacitus_protocol::CONTACT_REQUEST_POW_BITS,
+    ));
+    assert!(!tacitus_protocol::verify_contact_request_pow(
+        alice.id(),
+        carol.id(),
+        u64::from(nonce),
+        tacitus_protocol::CONTACT_REQUEST_POW_BITS,
+    ));
+    assert!(!tacitus_protocol::verify_contact_request_pow(
+        alice.id(),
+        alice.id(),
+        u64::from(nonce),
+        tacitus_protocol::CONTACT_REQUEST_POW_BITS,
+    ));
+    assert!(
+        tacitus_protocol::solve_contact_request_pow(
+            alice.id(),
+            alice.id(),
+            tacitus_protocol::CONTACT_REQUEST_POW_BITS,
+        )
+        .is_err()
+    );
+}

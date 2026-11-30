@@ -21,6 +21,19 @@ pub enum EventoSessione {
         richiesta: Option<RichiestaId>,
         tacitus_id: TacitusId,
     },
+    RichiestaContattoInviata {
+        richiesta: Option<RichiestaId>,
+        tacitus_id: TacitusId,
+    },
+    RichiestaContattoRicevuta {
+        tacitus_id: TacitusId,
+        nickname: String,
+        creato_il: i64,
+    },
+    RichiestaContattoRimossa {
+        richiesta: Option<RichiestaId>,
+        tacitus_id: TacitusId,
+    },
     RelazioneStabilita {
         tacitus_id: TacitusId,
         nickname: String,

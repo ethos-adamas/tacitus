@@ -7,7 +7,10 @@ import type {
   RevocaGruppo,
 } from '../../domain/gruppi';
 import type { Messaggio, RiferimentoRisposta } from '../../domain/messaggi';
-import type { RicevutaRiconnessione } from '../../domain/relazioni';
+import type {
+  RicevutaRiconnessione,
+  RichiestaContattoRicevuta,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import type { ErroreGruppoRelay } from '../../infrastructure/relay/relayConnection';
 
@@ -17,6 +20,15 @@ export const intentoDiContattoCreato = createAction<TacitusId>(
 
 export const intentoDiContattoAnnullato = createAction<TacitusId>(
   'relazioni/intentoDiContattoAnnullato',
+);
+
+export const richiestaContattoRicevuta =
+  createAction<RichiestaContattoRicevuta>(
+    'relazioni/richiestaContattoRicevuta',
+  );
+
+export const richiestaContattoRimossa = createAction<TacitusId>(
+  'relazioni/richiestaContattoRimossa',
 );
 
 export const contattoAssociato = createAction<{
@@ -129,6 +141,10 @@ export const notificaMessaggioRichiesta = createAction<TacitusId>(
 
 export const notificaGruppoRichiesta = createAction<GroupId>(
   'notifiche/notificaGruppoRichiesta',
+);
+
+export const notificaRichiestaContattoRichiesta = createAction<TacitusId>(
+  'notifiche/notificaRichiestaContattoRichiesta',
 );
 
 export const gruppoSelezionato = createAction<GroupId | undefined>(

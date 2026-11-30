@@ -2,6 +2,15 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 2.3.0
+
+La versione 2.3.0 rende immediato aggiungere nuove persone su Tacitus: non serve più copiarsi il codice a vicenda nello stesso momento. Basta condividere il proprio link o QR code e l'altra persona può inviarti una richiesta anche mentre sei offline.
+
+- **Link personale fisso e QR code integrato**: dal pulsante QR in basso nella barra laterale (o dalle Impostazioni) puoi mostrare il tuo codice QR o condividere direttamente il tuo link personale con la finestra di condivisione del telefono o copiandolo negli appunti.
+- **Aggiunta in un tocco dal link**: aprendo un link di contatto Tacitus — anche prima di aver creato un'Identità — il codice viene riconosciuto automaticamente e ti propone subito di inviare la richiesta. Puoi anche incollare un intero link direttamente nel campo *Aggiungi Contatto*.
+- **Richieste di contatto asincrone con Accetta, Rifiuta e Blocca**: puoi inviare una richiesta di contatto anche quando l'altra persona è offline; la richiesta resta valida fino a 7 giorni, attiva una notifica generica e appare in cima all'elenco conversazioni (anche con barra laterale ridotta) così chi la riceve può accettare, rifiutare o bloccare in qualsiasi momento. Se vi aggiungete a vicenda, il collegamento si completa automaticamente.
+- **Protezione anti-spam invisibile**: ogni richiesta di contatto include una prova computazionale leggera sul dispositivo (pochi millisecondi per chi usa l'app normalmente, costosa per i bot), limiti di frequenza e tetti sulle richieste pendenti; bloccare un mittente silenzia definitivamente qualsiasi nuova richiesta.
+
 ## 2.2.2
 
 La versione 2.2.2 sistema il ripristino della posizione di lettura quando passi da una chat all'altra.

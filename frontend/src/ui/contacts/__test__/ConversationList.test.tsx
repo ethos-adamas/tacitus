@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
@@ -9,11 +15,13 @@ import {
   invitoGruppoRicevuto,
   membroGruppoOnlineRicevuto,
   messaggioGruppoRicevuto,
+  richiestaContattoRicevuta,
 } from '../../../application/store/eventi';
 import { gruppoCreato } from '../../../application/store/gruppiSlice';
 import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import { clearPendingContactLink } from '../../../infrastructure/contacts/contactLink';
 import {
   registraRelay,
   rimuoviRelay,
@@ -25,6 +33,9 @@ import ConversationList from '../ConversationList';
 const createMockRelay = (): RelayCommands => ({
   aggiungiContatto: vi.fn(),
   annullaIntento: vi.fn(),
+  inviaRichiestaContatto: vi.fn(),
+  annullaRichiestaContatto: vi.fn(),
+  rispondiRichiestaContatto: vi.fn(),
   bloccaContatto: vi.fn(),
   rimuoviContatto: vi.fn(),
   sbloccaContatto: vi.fn(),
@@ -268,5 +279,120 @@ describe('elenco delle Conversazioni', () => {
     });
     expect(expandButton.getAttribute('aria-expanded')).toBe('false');
     expect(expandButton.querySelector('svg')).toBe(iconSvg);
+  });
+
+  it('mostra una richiesta di contatto ricevuta e consente Accetta, Rifiuta e Blocca', () => {
+    // Given
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const relay = createMockRelay();
+    registraRelay(relay);
+    const store = createTestStore();
+    store.dispatch(
+      richiestaContattoRicevuta({
+        tacitusId: bobId,
+        nickname: 'bob',
+        creatoIl: 1_700_000_000,
+      }),
+    );
+
+    try {
+      // When
+      render(
+        <Provider store={store}>
+          <ConversationList />
+        </Provider>,
+      );
+
+      // Then
+      expect(screen.getByText('bob')).toBeDefined();
+      expect(screen.getByText('Richiesta di contatto')).toBeDefined();
+
+      // When: clicca Accetta
+      fireEvent.click(screen.getByRole('button', { name: 'Accetta' }));
+      expect(relay.rispondiRichiestaContatto).toHaveBeenCalledWith(
+        bobId,
+        'accept',
+      );
+
+      // When: clicca Rifiuta
+      fireEvent.click(screen.getByRole('button', { name: 'Rifiuta' }));
+      expect(relay.rispondiRichiestaContatto).toHaveBeenCalledWith(
+        bobId,
+        'decline',
+      );
+      expect(
+        store.getState().relazioni.richiesteRicevute[bobId],
+      ).toBeUndefined();
+
+      // Given: nuova richiesta da bloccare
+      act(() => {
+        store.dispatch(
+          richiestaContattoRicevuta({
+            tacitusId: bobId,
+            nickname: 'bob',
+            creatoIl: 1_700_000_001,
+          }),
+        );
+      });
+
+      // When: clicca Blocca
+      fireEvent.click(screen.getByRole('button', { name: 'Blocca' }));
+
+      // Then
+      expect(relay.rispondiRichiestaContatto).toHaveBeenCalledWith(
+        bobId,
+        'block',
+      );
+      expect(store.getState().relazioni.blocchi[bobId]).toBeDefined();
+    } finally {
+      rimuoviRelay(relay);
+    }
+  });
+
+  it('mostra badge ! per richiesta di contatto con sidebar ridotta e apre il dialog da #add=', () => {
+    // Given
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    window.history.replaceState(null, '', `/#add=${bobId}`);
+    const store = createTestStore();
+    store.dispatch(
+      richiestaContattoRicevuta({
+        tacitusId: bobId,
+        nickname: 'bob',
+        creatoIl: 1_700_000_000,
+      }),
+    );
+    store.dispatch(pannelloContattiAlternato());
+
+    try {
+      // When
+      render(
+        <Provider store={store}>
+          <ConversationList />
+        </Provider>,
+      );
+
+      // Then: il dialog Aggiungi Contatto si apre precompilato col deep link
+      const input = screen.getByLabelText('Tacitus ID') as HTMLInputElement;
+      expect(input.value).toBe(bobId);
+      fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
+
+      // Then: la sidebar ridotta mostra il badge ! sulla richiesta
+      const reqButton = screen.getByRole('button', {
+        name: 'Richiesta di contatto da bob, espandi per rispondere',
+      });
+      expect(reqButton.querySelector('.unread.invite-badge')?.textContent).toBe(
+        '!',
+      );
+
+      // When: clicca per espandere
+      fireEvent.click(reqButton);
+
+      // Then
+      expect(store.getState().navigazione.contattiRidotti).toBe(false);
+      expect(screen.getByRole('button', { name: 'Accetta' })).toBeDefined();
+    } finally {
+      clearPendingContactLink();
+      window.history.replaceState(null, '', '/');
+    }
   });
 });

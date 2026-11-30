@@ -17,6 +17,11 @@ export const selectIdentitaBloccate = createSelector(
   blocchi => Object.values(blocchi),
 );
 
+export const selectRichiesteContattoRicevute = createSelector(
+  [(state: RootState) => state.relazioni.richiesteRicevute],
+  richieste => Object.values(richieste),
+);
+
 const statoContatto = (
   relazioni: RootState['relazioni'],
   presenzeContatti: RootState['presenzeContatti'],

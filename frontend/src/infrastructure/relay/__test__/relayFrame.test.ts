@@ -352,4 +352,52 @@ describe('frame del Relay', () => {
       'Frame ricevuto non valido.',
     );
   });
+
+  it('parsa contact.request.sent, contact.request.received e contact.request.removed', () => {
+    // Given
+    const sent = JSON.stringify({
+      v: 3,
+      type: 'contact.request.sent',
+      request_id: 'req-cr-1',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    const received = JSON.stringify({
+      v: 3,
+      type: 'contact.request.received',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'alice',
+      created_at: 1_700_000_000,
+    });
+    const removed = JSON.stringify({
+      v: 3,
+      type: 'contact.request.removed',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    const invalidReceived = JSON.stringify({
+      v: 3,
+      type: 'contact.request.received',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'alice',
+      created_at: 'now',
+    });
+
+    // When / Then
+    expect(parseRelayFrame(sent)).toEqual({
+      tipo: 'richiesta-contatto-inviata',
+      tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    expect(parseRelayFrame(received)).toEqual({
+      tipo: 'richiesta-contatto-ricevuta',
+      tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'alice',
+      creatoIl: 1_700_000_000,
+    });
+    expect(parseRelayFrame(removed)).toEqual({
+      tipo: 'richiesta-contatto-rimossa',
+      tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    expect(() => parseRelayFrame(invalidReceived)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+  });
 });

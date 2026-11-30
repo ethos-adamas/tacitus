@@ -76,6 +76,9 @@ const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const createMockRelay = (): RelayCommands => ({
   aggiungiContatto: vi.fn(),
   annullaIntento: vi.fn(),
+  inviaRichiestaContatto: vi.fn(),
+  annullaRichiestaContatto: vi.fn(),
+  rispondiRichiestaContatto: vi.fn(),
   bloccaContatto: vi.fn(),
   rimuoviContatto: vi.fn(),
   sbloccaContatto: vi.fn(),

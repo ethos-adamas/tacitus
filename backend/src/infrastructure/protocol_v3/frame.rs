@@ -11,6 +11,7 @@ use crate::domain::{
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
     relazioni::{
         MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE, RicevutaRiconnessione,
+        RispostaRichiestaContatto,
     },
 };
 
@@ -44,6 +45,20 @@ pub enum FrameClient {
     AnnullaIntento {
         richiesta: RichiestaId,
         destinatario: TacitusId,
+    },
+    InviaRichiestaContatto {
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+        pow_nonce: u64,
+    },
+    AnnullaRichiestaContatto {
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+    },
+    RispondiRichiestaContatto {
+        richiesta: RichiestaId,
+        mittente_richiesta: TacitusId,
+        azione: RispostaRichiestaContatto,
     },
     RimuoviContatto {
         richiesta: RichiestaId,
@@ -140,6 +155,9 @@ impl FrameClient {
             Self::SincronizzaRiconnessioni { richiesta, .. }
             | Self::CreaIntento { richiesta, .. }
             | Self::AnnullaIntento { richiesta, .. }
+            | Self::InviaRichiestaContatto { richiesta, .. }
+            | Self::AnnullaRichiestaContatto { richiesta, .. }
+            | Self::RispondiRichiestaContatto { richiesta, .. }
             | Self::RimuoviContatto { richiesta, .. }
             | Self::Blocca { richiesta, .. }
             | Self::Sblocca { richiesta, .. }
@@ -175,6 +193,24 @@ struct RevocaGruppoWire {
     target_id: String,
     epoch: u64,
     revocation_signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RispostaRichiestaContattoWire {
+    Accept,
+    Decline,
+    Block,
+}
+
+impl From<RispostaRichiestaContattoWire> for RispostaRichiestaContatto {
+    fn from(value: RispostaRichiestaContattoWire) -> Self {
+        match value {
+            RispostaRichiestaContattoWire::Accept => Self::Accetta,
+            RispostaRichiestaContattoWire::Decline => Self::Rifiuta,
+            RispostaRichiestaContattoWire::Block => Self::Blocca,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -231,6 +267,26 @@ enum FrameClientWire {
         v: u8,
         request_id: String,
         tacitus_id: String,
+    },
+    #[serde(rename = "contact.request")]
+    InviaRichiestaContatto {
+        v: u8,
+        request_id: String,
+        tacitus_id: String,
+        pow_nonce: u64,
+    },
+    #[serde(rename = "contact.request.cancel")]
+    AnnullaRichiestaContatto {
+        v: u8,
+        request_id: String,
+        tacitus_id: String,
+    },
+    #[serde(rename = "contact.request.respond")]
+    RispondiRichiestaContatto {
+        v: u8,
+        request_id: String,
+        tacitus_id: String,
+        action: RispostaRichiestaContattoWire,
     },
     #[serde(rename = "contact.remove")]
     RimuoviContatto {
@@ -370,6 +426,9 @@ impl FrameClientWire {
             | Self::SincronizzaRiconnessioni { v, .. }
             | Self::CreaIntento { v, .. }
             | Self::AnnullaIntento { v, .. }
+            | Self::InviaRichiestaContatto { v, .. }
+            | Self::AnnullaRichiestaContatto { v, .. }
+            | Self::RispondiRichiestaContatto { v, .. }
             | Self::RimuoviContatto { v, .. }
             | Self::Blocca { v, .. }
             | Self::Sblocca { v, .. }
@@ -461,6 +520,34 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
         } => Ok(FrameClient::AnnullaIntento {
             richiesta: parse_richiesta(request_id)?,
             destinatario: parse_tacitus_id(tacitus_id)?,
+        }),
+        FrameClientWire::InviaRichiestaContatto {
+            request_id,
+            tacitus_id,
+            pow_nonce,
+            ..
+        } => Ok(FrameClient::InviaRichiestaContatto {
+            richiesta: parse_richiesta(request_id)?,
+            destinatario: parse_tacitus_id(tacitus_id)?,
+            pow_nonce,
+        }),
+        FrameClientWire::AnnullaRichiestaContatto {
+            request_id,
+            tacitus_id,
+            ..
+        } => Ok(FrameClient::AnnullaRichiestaContatto {
+            richiesta: parse_richiesta(request_id)?,
+            destinatario: parse_tacitus_id(tacitus_id)?,
+        }),
+        FrameClientWire::RispondiRichiestaContatto {
+            request_id,
+            tacitus_id,
+            action,
+            ..
+        } => Ok(FrameClient::RispondiRichiestaContatto {
+            richiesta: parse_richiesta(request_id)?,
+            mittente_richiesta: parse_tacitus_id(tacitus_id)?,
+            azione: action.into(),
         }),
         FrameClientWire::RimuoviContatto {
             request_id,

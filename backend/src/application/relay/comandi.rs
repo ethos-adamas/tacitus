@@ -2,7 +2,7 @@ use crate::domain::{
     gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
     identita::TacitusId,
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
-    relazioni::RicevutaRiconnessione,
+    relazioni::{RicevutaRiconnessione, RispostaRichiestaContatto},
     sessioni::SessionId,
 };
 
@@ -29,6 +29,23 @@ pub enum ComandoRelay {
         sessione: SessionId,
         richiesta: RichiestaId,
         destinatario: TacitusId,
+    },
+    InviaRichiestaContatto {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+        pow_nonce: u64,
+    },
+    AnnullaRichiestaContatto {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+    },
+    RispondiRichiestaContatto {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        mittente_richiesta: TacitusId,
+        azione: RispostaRichiestaContatto,
     },
     RimuoviRelazione {
         sessione: SessionId,

@@ -22,12 +22,15 @@ import {
   messaggioConfermatoRelay,
   messaggioGruppoCifratoRicevuto,
   messaggioGruppoConfermatoRelay,
+  notificaRichiestaContattoRichiesta,
   pairwiseGruppoRicevuto,
   presenzaContattoCambiata,
   relazioneDisattivata,
   relayConnesso,
   relayDisconnesso,
   relayInConnessione,
+  richiestaContattoRicevuta,
+  richiestaContattoRimossa,
   statoGruppoRicevuto,
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
@@ -50,10 +53,14 @@ export const useRelayConnection = (): void => {
 
   useEffect(() => {
     if (identitaState.stato !== 'pronta') return;
+    let queueDrained = false;
     const relay = createRelayConnection({
       leggiBlocchi: () =>
         Object.keys(store.getState().relazioni.blocchi) as TacitusId[],
-      onDisconnected: () => dispatch(relayDisconnesso()),
+      onDisconnected: () => {
+        queueDrained = false;
+        dispatch(relayDisconnesso());
+      },
       onError: message => dispatch(erroreMostrato(message)),
       onGroupError: error => dispatch(erroreGruppoRelayRicevuto(error)),
       onGroupMessageConfirmed: richiesta =>
@@ -68,10 +75,27 @@ export const useRelayConnection = (): void => {
       onFrame: frame => {
         switch (frame.tipo) {
           case 'coda-drenata':
+            queueDrained = true;
             dispatch(codaDrenata());
             break;
           case 'intento-confermato':
+          case 'richiesta-contatto-inviata':
             dispatch(intentoDiContattoCreato(frame.tacitusId));
+            break;
+          case 'richiesta-contatto-ricevuta':
+            dispatch(
+              richiestaContattoRicevuta({
+                tacitusId: frame.tacitusId,
+                nickname: frame.nickname,
+                creatoIl: frame.creatoIl,
+              }),
+            );
+            if (queueDrained) {
+              dispatch(notificaRichiestaContattoRichiesta(frame.tacitusId));
+            }
+            break;
+          case 'richiesta-contatto-rimossa':
+            dispatch(richiestaContattoRimossa(frame.tacitusId));
             break;
           case 'contatto-associato':
             dispatch(
@@ -229,12 +253,14 @@ export const useRelayConnection = (): void => {
             throw new Error('Frame Relay instradato al livello errato.');
         }
       },
-      onStateChanged: (state, meta) =>
+      onStateChanged: (state, meta) => {
+        queueDrained = false;
         dispatch(
           state === 'online'
             ? relayConnesso({ vapidPublicKey: meta?.vapidPublicKey ?? null })
             : relayInConnessione(),
-        ),
+        );
+      },
     });
     registraRelay(relay);
     relay.connect(leggiIdentitaLocale());

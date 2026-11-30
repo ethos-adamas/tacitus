@@ -391,6 +391,43 @@ fn comando(
                 destinatario,
             })
         }
+        FrameClient::InviaRichiestaContatto {
+            richiesta,
+            destinatario,
+            pow_nonce,
+        } => {
+            limiti.contatto(ora)?;
+            Ok(ComandoRelay::InviaRichiestaContatto {
+                sessione: sessione.clone(),
+                richiesta,
+                destinatario,
+                pow_nonce,
+            })
+        }
+        FrameClient::AnnullaRichiestaContatto {
+            richiesta,
+            destinatario,
+        } => {
+            limiti.contatto(ora)?;
+            Ok(ComandoRelay::AnnullaRichiestaContatto {
+                sessione: sessione.clone(),
+                richiesta,
+                destinatario,
+            })
+        }
+        FrameClient::RispondiRichiestaContatto {
+            richiesta,
+            mittente_richiesta,
+            azione,
+        } => {
+            limiti.contatto(ora)?;
+            Ok(ComandoRelay::RispondiRichiestaContatto {
+                sessione: sessione.clone(),
+                richiesta,
+                mittente_richiesta,
+                azione,
+            })
+        }
         FrameClient::RimuoviContatto {
             richiesta,
             destinatario,

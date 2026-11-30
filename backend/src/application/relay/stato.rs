@@ -29,6 +29,13 @@ struct IdentitaRegistrata {
 }
 
 #[derive(Clone, Debug)]
+struct RichiestaContattoPendente {
+    mittente_nickname: String,
+    creato_il: i64,
+    scade_il: i64,
+}
+
+#[derive(Clone, Debug)]
 struct InvitoGruppoPendente {
     nome: NomeGruppo,
     creatore_id: TacitusId,
@@ -88,6 +95,8 @@ pub struct Relay {
     identita_per_sessione: HashMap<SessionId, TacitusId>,
     intenti: HashSet<IntentoDiContatto>,
     intenti_riconnessione: HashSet<IntentoDiContatto>,
+    richieste_contatto: HashMap<(TacitusId, TacitusId), RichiestaContattoPendente>,
+    cronologia_richieste_contatto: HashMap<TacitusId, VecDeque<i64>>,
     relazioni: HashSet<Relazione>,
     relazioni_offline_capable: HashSet<Relazione>,
     blocchi: HashSet<Blocco>,
@@ -114,6 +123,23 @@ impl Relay {
             relay.relazioni.insert(relazione.clone());
             if rel.offline_capable {
                 relay.relazioni_offline_capable.insert(relazione);
+            }
+        }
+        for req in stato.richieste_contatto {
+            if !relay.esiste_blocco(&req.mittente, &req.destinatario)
+                && !relay.relazioni.contains(&Relazione::new(
+                    req.mittente.clone(),
+                    req.destinatario.clone(),
+                ))
+            {
+                relay.richieste_contatto.insert(
+                    (req.mittente, req.destinatario),
+                    RichiestaContattoPendente {
+                        mittente_nickname: req.mittente_nickname,
+                        creato_il: req.creato_il,
+                        scade_il: req.scade_il,
+                    },
+                );
             }
         }
         for stanza in stato.gruppi {
@@ -202,7 +228,14 @@ impl Relay {
         }
     }
 
+    /// Removes expired pending contact requests from in-memory state.
+    pub fn pulisci_richieste_contatto_scadute(&mut self, ora: i64) {
+        self.richieste_contatto
+            .retain(|_, richiesta| richiesta.scade_il > ora);
+    }
+
     pub fn pulisci_scadenze_a(&mut self, ora: i64) -> usize {
+        self.pulisci_richieste_contatto_scadute(ora);
         let Some(archivio) = self.archivio.as_ref() else {
             return 0;
         };
@@ -319,8 +352,13 @@ impl Relay {
 
     fn conserva_intento(&mut self, da: TacitusId, verso: TacitusId) -> Result<(), ErroreRelay> {
         let intento = IntentoDiContatto::new(da.clone(), verso);
+        let richieste_uscenti = self
+            .richieste_contatto
+            .keys()
+            .filter(|(from, _)| from == &da)
+            .count();
         if !self.intenti.contains(&intento)
-            && self.intenti.iter().filter(|i| i.da == da).count() >= 5
+            && self.intenti.iter().filter(|i| i.da == da).count() + richieste_uscenti >= 5
         {
             return Err(ErroreRelay::TroppiIntenti);
         }
@@ -378,6 +416,29 @@ impl Relay {
                 richiesta,
                 destinatario,
             } => self.annulla_intento(&sessione, richiesta, destinatario),
+            ComandoRelay::InviaRichiestaContatto {
+                sessione,
+                richiesta,
+                destinatario,
+                pow_nonce,
+            } => self.invia_richiesta_contatto(&sessione, richiesta, destinatario, pow_nonce),
+            ComandoRelay::AnnullaRichiestaContatto {
+                sessione,
+                richiesta,
+                destinatario,
+            } => self.annulla_richiesta_contatto(&sessione, richiesta, destinatario),
+            ComandoRelay::RispondiRichiestaContatto {
+                sessione,
+                richiesta,
+                mittente_richiesta,
+                azione,
+            } => self.rispondi_richiesta_contatto(
+                &sessione,
+                richiesta,
+                mittente_richiesta,
+                azione,
+                &mut esito_coda,
+            ),
             ComandoRelay::RimuoviRelazione {
                 sessione,
                 richiesta,
@@ -559,7 +620,7 @@ impl Relay {
             active_sessions: sessioni_attive,
             grace_period_sessions: sessioni_in_grazia,
             active_relationships: self.relazioni.len(),
-            pending_intents: self.intenti.len(),
+            pending_intents: self.intenti.len() + self.richieste_contatto.len(),
             pending_reconnect_intents: self.intenti_riconnessione.len(),
             active_groups: gruppi_attivi,
             group_online_members: membri_gruppo_online,

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   PanelLeftClose,
   Plus,
@@ -13,15 +13,25 @@ import { useGruppi } from '../../application/hooks/useGruppi';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
+import { erroreMostrato } from '../../application/store/feedbackSlice';
 import { pannelloContattiAlternato } from '../../application/store/navigazioneSlice';
 import {
   selectIdentitaBloccate,
+  selectRichiesteContattoRicevute,
   type VoceElencoConversazioni,
   type VoceElencoGruppo,
 } from '../../application/store/selectors';
 import type { GroupId, InvitoGruppoRicevuto } from '../../domain/gruppi';
-import type { StatoContatto } from '../../domain/relazioni';
+import type {
+  RichiestaContattoRicevuta,
+  StatoContatto,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
+import {
+  capturePendingContactLink,
+  clearPendingContactLink,
+  readPendingContactLink,
+} from '../../infrastructure/contacts/contactLink';
 import CreateGroupDialog from '../groups/CreateGroupDialog';
 import { Button } from '../kit/Button';
 import AddContactDialog from './AddContactDialog';
@@ -259,12 +269,88 @@ const BlockedRow = ({ tacitusId }: BlockedRowProps) => {
   );
 };
 
+type ContactRequestRowProps = {
+  collapsed: boolean;
+  richiesta: RichiestaContattoRicevuta;
+  onAccept: (tacitusId: TacitusId) => void;
+  onDecline: (tacitusId: TacitusId) => void;
+  onBlock: (tacitusId: TacitusId) => void;
+  onExpand: () => void;
+};
+
+const ContactRequestRow = ({
+  collapsed,
+  onAccept,
+  onBlock,
+  onDecline,
+  onExpand,
+  richiesta,
+}: ContactRequestRowProps) => {
+  const accept = () => onAccept(richiesta.tacitusId);
+  const decline = () => onDecline(richiesta.tacitusId);
+  const block = () => onBlock(richiesta.tacitusId);
+  const initial = richiesta.nickname[0]?.toUpperCase() ?? '?';
+  const content = (
+    <>
+      <span
+        className="avatar"
+        data-field={contactField(richiesta.tacitusId)}
+        aria-hidden="true">
+        {initial}
+      </span>
+      <span className="contact-request-info">
+        <strong>{richiesta.nickname}</strong>
+        <small>Richiesta di contatto</small>
+        <code className="contact-request-code">{richiesta.tacitusId}</code>
+      </span>
+    </>
+  );
+  if (collapsed) {
+    const expandLabel = `Richiesta di contatto da ${richiesta.nickname}, espandi per rispondere`;
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        className="!grid contact contact-request"
+        aria-label={expandLabel}
+        title={expandLabel}
+        onClick={onExpand}>
+        {content}
+        <b className="unread invite-badge" aria-hidden="true">
+          !
+        </b>
+      </Button>
+    );
+  }
+  return (
+    <div
+      className="contact contact-request"
+      title={`Richiesta di contatto da ${richiesta.nickname}`}>
+      {content}
+      <div className="contact-request-actions">
+        <Button type="button" variant="primary" onClick={accept}>
+          Accetta
+        </Button>
+        <Button type="button" onClick={decline}>
+          Rifiuta
+        </Button>
+        <Button type="button" variant="danger" onClick={block}>
+          Blocca
+        </Button>
+      </div>
+    </div>
+  );
+};
+
 const ConversationList = () => {
   const dispatch = useDispatch();
   const collapsed = useSelector(state => state.navigazione.contattiRidotti);
   const connection = useSelector(state => state.connessioneRelay);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
+  const mioTacitusId = useSelector(state =>
+    state.identitaLocale.stato === 'pronta'
+      ? state.identitaLocale.identita.tacitusId
+      : undefined,
+  );
   const { seleziona, voci } = useElencoConversazioni();
   const {
     accettaInvito,
@@ -273,17 +359,80 @@ const ConversationList = () => {
     rifiutaInvito,
     selezionaGruppo,
   } = useGruppi();
+  const { accettaRichiesta, bloccaRichiesta, rifiutaRichiesta } =
+    useRelazioni();
+  const richiesteRicevute = useSelector(selectRichiesteContattoRicevute);
   const blocchi = useSelector(selectIdentitaBloccate);
-  const openDialog = () => setDialogOpen(true);
-  const closeDialog = () => setDialogOpen(false);
+
+  const intenti = voci.filter(voce => voce.tipo === 'intento');
+  const conversazioni = voci.filter(voce => voce.tipo === 'conversazione');
+
+  const [initialLinkId] = useState<TacitusId | undefined>(
+    () => capturePendingContactLink() ?? readPendingContactLink(),
+  );
+  const [initialLinkIsContact] = useState(
+    () =>
+      !!initialLinkId &&
+      conversazioni.some(voce => voce.tacitusId === initialLinkId),
+  );
+  const shouldOpenInitialDialog =
+    !!initialLinkId && initialLinkId !== mioTacitusId && !initialLinkIsContact;
+
+  const [dialogOpen, setDialogOpen] = useState(() => shouldOpenInitialDialog);
+  const [prefilledTacitusId, setPrefilledTacitusId] = useState<
+    TacitusId | undefined
+  >(() => (shouldOpenInitialDialog ? initialLinkId : undefined));
+  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
+
+  useEffect(() => {
+    if (!initialLinkId) return;
+    clearPendingContactLink();
+    if (initialLinkId === mioTacitusId) {
+      dispatch(erroreMostrato('Questo è il tuo link di contatto.'));
+      return;
+    }
+    if (initialLinkIsContact) {
+      seleziona(initialLinkId);
+    }
+  }, [dispatch, initialLinkId, initialLinkIsContact, mioTacitusId, seleziona]);
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      const targetId = capturePendingContactLink();
+      if (!targetId) return;
+      clearPendingContactLink();
+      if (targetId === mioTacitusId) {
+        dispatch(erroreMostrato('Questo è il tuo link di contatto.'));
+        return;
+      }
+      if (conversazioni.some(voce => voce.tacitusId === targetId)) {
+        seleziona(targetId);
+        return;
+      }
+      setPrefilledTacitusId(targetId);
+      setDialogOpen(true);
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, [conversazioni, dispatch, mioTacitusId, seleziona]);
+
+  const openDialog = () => {
+    setPrefilledTacitusId(undefined);
+    setDialogOpen(true);
+  };
+  const closeDialog = () => {
+    setDialogOpen(false);
+    setPrefilledTacitusId(undefined);
+  };
   const openGroupDialog = () => setGroupDialogOpen(true);
   const closeGroupDialog = () => setGroupDialogOpen(false);
   const toggleContacts = () => dispatch(pannelloContattiAlternato());
 
-  const intenti = voci.filter(voce => voce.tipo === 'intento');
-  const conversazioni = voci.filter(voce => voce.tipo === 'conversazione');
   const isEmpty =
-    invitiRicevuti.length === 0 && gruppi.length === 0 && voci.length === 0;
+    richiesteRicevute.length === 0 &&
+    invitiRicevuti.length === 0 &&
+    gruppi.length === 0 &&
+    voci.length === 0;
 
   return (
     <aside
@@ -317,6 +466,8 @@ const ConversationList = () => {
           }
         />
         <AddContactDialog
+          key={prefilledTacitusId ?? 'manual'}
+          initialTacitusId={prefilledTacitusId}
           open={dialogOpen}
           onClose={closeDialog}
           trigger={
@@ -332,9 +483,22 @@ const ConversationList = () => {
         />
       </div>
       {isEmpty ? (
-        <p className="empty">Aggiungi il Tacitus ID di una persona online.</p>
+        <p className="empty">
+          Condividi il tuo QR o aggiungi il Tacitus ID di una persona.
+        </p>
       ) : (
         <>
+          {richiesteRicevute.map(richiesta => (
+            <ContactRequestRow
+              key={richiesta.tacitusId}
+              collapsed={collapsed}
+              richiesta={richiesta}
+              onAccept={accettaRichiesta}
+              onDecline={rifiutaRichiesta}
+              onBlock={bloccaRichiesta}
+              onExpand={toggleContacts}
+            />
+          ))}
           {invitiRicevuti.map(invito => (
             <GroupInviteRow
               key={invito.groupId}

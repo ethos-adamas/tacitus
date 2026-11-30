@@ -182,13 +182,16 @@ test.describe('use case della Messaggistica privata', () => {
 
     // Then
     await expect(alice.page.getByText('In attesa del Contatto')).toBeVisible();
-    await expect(bob.page.getByText('alice_pending')).toHaveCount(0);
+    await expect(bob.page.locator('.contact-request')).toContainText(
+      'alice_pending',
+    );
 
     // When
     await alice.page.getByRole('button', { name: 'Annulla Intento' }).click();
 
     // Then
     await expect(alice.page.getByText('In attesa del Contatto')).toHaveCount(0);
+    await expect(bob.page.locator('.contact-request')).toHaveCount(0);
     await expect(
       alice.page.getByText('Frame ricevuto non valido.'),
     ).toHaveCount(0);
@@ -1218,13 +1221,26 @@ test('il sesto Intento è rifiutato senza comparire come richiesta in attesa', a
   await expect(
     alice.page.getByRole('button', { name: 'Annulla Intento' }),
   ).toHaveCount(5);
-  // When: la disconnessione elimina gli Intenti anche dal relay
+  // When: le richieste di contatto persistenti sopravvivono al reload
   await alice.page.reload();
   await expect(alice.page.locator('.connection')).toHaveText('online');
   // Then
   await expect(
     alice.page.getByRole('button', { name: 'Annulla Intento' }),
-  ).toHaveCount(0);
+  ).toHaveCount(5);
+  // When: annullare una richiesta la rimuove anche dal relay
+  await alice.page
+    .getByRole('button', { name: 'Annulla Intento' })
+    .first()
+    .click();
+  await expect(
+    alice.page.getByRole('button', { name: 'Annulla Intento' }),
+  ).toHaveCount(4);
+  await alice.page.reload();
+  await expect(alice.page.locator('.connection')).toHaveText('online');
+  await expect(
+    alice.page.getByRole('button', { name: 'Annulla Intento' }),
+  ).toHaveCount(4);
   await closePersonas(alice);
 });
 

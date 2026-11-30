@@ -71,10 +71,20 @@ pub struct ScioglimentoGruppoPersistito {
     pub firma: Vec<u8>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RichiestaContattoPersistita {
+    pub mittente: TacitusId,
+    pub destinatario: TacitusId,
+    pub mittente_nickname: String,
+    pub creato_il: i64,
+    pub scade_il: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatoPersistitoRelay {
     pub blocchi: Vec<Blocco>,
     pub relazioni: Vec<RelazionePersistita>,
+    pub richieste_contatto: Vec<RichiestaContattoPersistita>,
     pub gruppi: Vec<StanzaGruppoPersistita>,
     pub scioglimenti: Vec<ScioglimentoGruppoPersistito>,
 }
@@ -134,6 +144,32 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         prima: &TacitusId,
         seconda: &TacitusId,
     ) -> Result<(), ErroreArchivio>;
+
+    fn salva_richiesta_contatto(
+        &self,
+        _mittente: &TacitusId,
+        _destinatario: &TacitusId,
+        _mittente_nickname: &str,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn rimuovi_richiesta_contatto(
+        &self,
+        _mittente: &TacitusId,
+        _destinatario: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn rimuovi_richieste_contatto_per_coppia(
+        &self,
+        _prima: &TacitusId,
+        _seconda: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
 
     fn salva_stanza_gruppo(
         &self,

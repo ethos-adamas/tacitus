@@ -41,6 +41,9 @@ const AUTH_DOMAIN: &[u8] = b"tacitus/auth/v2\0";
 const RECONNECT_DOMAIN: &[u8] = b"tacitus/reconnect/v1\0";
 const HANDSHAKE_DOMAIN: &[u8] = b"tacitus/handshake/v2\0";
 const MESSAGE_DOMAIN: &[u8] = b"tacitus/message/v2\0";
+const CONTACT_REQUEST_POW_DOMAIN: &[u8] = b"tacitus/contact-request-pow/v1\0";
+pub const CONTACT_REQUEST_POW_BITS: u8 = 16;
+const MAX_POW_BITS: u8 = 24;
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 type HandshakeKeys = ([u8; 32], [u8; 32], [u8; 32]);
 
@@ -1267,6 +1270,89 @@ pub fn wasm_verify_reconnect_receipt(
 ) -> Result<(), JsValue> {
     let beneficiary = parse_tacitus_id(beneficiary_id).map_err(js_error)?;
     verify_reconnect_receipt(&beneficiary, signer, signature).map_err(js_error)
+}
+
+fn has_leading_zero_bits(digest: &[u8], bits: u8) -> bool {
+    let full_bytes = usize::from(bits / 8);
+    let rem_bits = bits % 8;
+    if full_bytes > digest.len() || (full_bytes == digest.len() && rem_bits > 0) {
+        return false;
+    }
+    if digest[..full_bytes].iter().any(|&byte| byte != 0) {
+        return false;
+    }
+    if rem_bits == 0 {
+        return true;
+    }
+    let mask = 0xFF_u8 << (8 - rem_bits);
+    (digest[full_bytes] & mask) == 0
+}
+
+pub fn verify_contact_request_pow(
+    from_id: &[u8; 16],
+    to_id: &[u8; 16],
+    nonce: u64,
+    difficulty_bits: u8,
+) -> bool {
+    if from_id == to_id || difficulty_bits == 0 || difficulty_bits > MAX_POW_BITS {
+        return false;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(CONTACT_REQUEST_POW_DOMAIN);
+    hasher.update(from_id);
+    hasher.update(to_id);
+    hasher.update(nonce.to_be_bytes());
+    let digest = hasher.finalize();
+    has_leading_zero_bits(&digest, difficulty_bits)
+}
+
+pub fn solve_contact_request_pow(
+    from_id: &[u8; 16],
+    to_id: &[u8; 16],
+    difficulty_bits: u8,
+) -> Result<u32, ProtocolError> {
+    if from_id == to_id {
+        return Err(error("cannot request contact with own identity"));
+    }
+    if difficulty_bits == 0 || difficulty_bits > MAX_POW_BITS {
+        return Err(error("invalid proof-of-work difficulty"));
+    }
+    let mut base = Sha256::new();
+    base.update(CONTACT_REQUEST_POW_DOMAIN);
+    base.update(from_id);
+    base.update(to_id);
+    for nonce in 0_u32..=u32::MAX {
+        let mut hasher = base.clone();
+        hasher.update(u64::from(nonce).to_be_bytes());
+        let digest = hasher.finalize();
+        if has_leading_zero_bits(&digest, difficulty_bits) {
+            return Ok(nonce);
+        }
+    }
+    Err(error("proof-of-work solution not found"))
+}
+
+#[wasm_bindgen(js_name = solveContactRequestPow)]
+pub fn wasm_solve_contact_request_pow(from_id: &str, to_id: &str) -> Result<u32, JsValue> {
+    let from = parse_tacitus_id(from_id).map_err(js_error)?;
+    let to = parse_tacitus_id(to_id).map_err(js_error)?;
+    solve_contact_request_pow(&from, &to, CONTACT_REQUEST_POW_BITS).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = verifyContactRequestPow)]
+pub fn wasm_verify_contact_request_pow(
+    from_id: &str,
+    to_id: &str,
+    nonce: u32,
+) -> Result<bool, JsValue> {
+    let from = parse_tacitus_id(from_id).map_err(js_error)?;
+    let to = parse_tacitus_id(to_id).map_err(js_error)?;
+    Ok(verify_contact_request_pow(
+        &from,
+        &to,
+        u64::from(nonce),
+        CONTACT_REQUEST_POW_BITS,
+    ))
 }
 
 #[derive(Clone, Serialize, Deserialize)]

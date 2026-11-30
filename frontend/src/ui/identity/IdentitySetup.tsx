@@ -4,6 +4,10 @@ import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
 import { erroreMostrato } from '../../application/store/feedbackSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
+import {
+  capturePendingContactLink,
+  readPendingContactLink,
+} from '../../infrastructure/contacts/contactLink';
 import { Button } from '../kit/Button';
 import { SettingsPopover } from '../kit/SettingsPopover';
 import ThemeSelector from '../shell/ThemeSelector';
@@ -15,6 +19,9 @@ const IdentitySetup = () => {
   const { crea } = useGestioneIdentitaLocale();
   const error = useSelector(state => state.feedback.errore);
   const [nickname, setNickname] = useState('');
+  const [pendingLinkId] = useState(
+    () => capturePendingContactLink() ?? readPendingContactLink(),
+  );
 
   const changeNickname = (event: ChangeEvent<HTMLInputElement>) => {
     setNickname(event.target.value.toLowerCase());
@@ -57,6 +64,12 @@ const IdentitySetup = () => {
           <Brand />
           <h1>Messaggistica privata senza account.</h1>
           <p>Le chiavi private non lasciano mai questo dispositivo.</p>
+          {pendingLinkId && (
+            <p className="identity-link-hint" role="status">
+              Hai aperto un link di contatto: crea la tua Identità per inviare
+              subito la richiesta.
+            </p>
+          )}
           <form onSubmit={submitIdentity}>
             <label>
               Nickname immutabile

@@ -13,6 +13,7 @@ pub enum ErroreRelay {
     ContattoNonDisponibile,
     RichiestaNonValida,
     TroppiIntenti,
+    TroppeRichieste,
     CapacitaEsaurita,
     MembroGruppoRevocato,
     GruppoSciolto,

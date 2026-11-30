@@ -3,6 +3,7 @@ import {
   gruppoSelezionato,
   notificaGruppoRichiesta,
   notificaMessaggioRichiesta,
+  notificaRichiestaContattoRichiesta,
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
@@ -67,6 +68,18 @@ export const registerNotificheListeners = (
           showGroupNotification(groupId, () =>
             dispatch(gruppoSelezionato(groupId)),
           ),
+        dispatch,
+      );
+    },
+  });
+
+  startListening({
+    actionCreator: notificaRichiestaContattoRichiesta,
+    effect: async ({ payload: tacitusId }, { dispatch, getState }) => {
+      const state = getState() as Partial<RootState>;
+      await inviaNotifica(
+        state,
+        () => showMessageNotification(tacitusId, () => undefined),
         dispatch,
       );
     },

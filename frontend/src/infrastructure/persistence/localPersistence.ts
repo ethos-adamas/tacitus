@@ -58,7 +58,7 @@ export type PersistedState = {
   album?: PreferenzeAlbum;
   conversazioni: Pick<ConversazioniState, 'perContatto'>;
   gruppi?: Pick<GruppiState, 'perGruppo'>;
-  relazioni: Omit<RelazioniState, 'peerFeatures'>;
+  relazioni: Omit<RelazioniState, 'peerFeatures' | 'richiesteRicevute'>;
   sessioniSicure?: Record<TacitusId, string>;
   sessioniGruppo?: Record<GroupId, PersistedGroupSession>;
 };

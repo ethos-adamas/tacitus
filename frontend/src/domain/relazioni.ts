@@ -6,6 +6,14 @@ export const OFFLINE_DELIVERY_FEATURE = 'offline_delivery';
 
 export type IntentoDiContatto = { tacitusId: TacitusId };
 
+export type RichiestaContattoRicevuta = {
+  tacitusId: TacitusId;
+  nickname: string;
+  creatoIl: number;
+};
+
+export type RispostaRichiestaContatto = 'accept' | 'decline' | 'block';
+
 export type Blocco = { tacitusId: TacitusId };
 
 export type RicevutaRiconnessione = {
