@@ -60,9 +60,11 @@ const AuthenticatedApplication = () => {
         window.innerHeight,
         document.documentElement.clientHeight,
       );
+      const viewportScale = viewport?.scale ?? 1;
       const keyboardOpen =
         viewport !== null &&
         viewport !== undefined &&
+        Math.abs(viewportScale - 1) < 0.05 &&
         layoutHeight - viewport.height > 100;
       if (keyboardOpen) {
         document.documentElement.style.setProperty(
@@ -81,16 +83,33 @@ const AuthenticatedApplication = () => {
     const updateWindowWidth = () => {
       setViewportWidth(window.innerWidth);
     };
+    const preventPinchZoom = (event: Event) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('.photo-viewer')
+      ) {
+        return;
+      }
+      event.preventDefault();
+    };
     updateViewport();
     viewport?.addEventListener('resize', updateViewport);
     viewport?.addEventListener('scroll', updateViewport);
     window.addEventListener('resize', updateViewport);
     window.addEventListener('resize', updateWindowWidth);
+    document.addEventListener('gesturestart', preventPinchZoom, {
+      passive: false,
+    });
+    document.addEventListener('gesturechange', preventPinchZoom, {
+      passive: false,
+    });
     return () => {
       viewport?.removeEventListener('resize', updateViewport);
       viewport?.removeEventListener('scroll', updateViewport);
       window.removeEventListener('resize', updateViewport);
       window.removeEventListener('resize', updateWindowWidth);
+      document.removeEventListener('gesturestart', preventPinchZoom);
+      document.removeEventListener('gesturechange', preventPinchZoom);
       document.documentElement.style.removeProperty('--viewport-height');
       document.documentElement.style.removeProperty('--viewport-top');
     };

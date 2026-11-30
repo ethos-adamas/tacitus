@@ -313,4 +313,113 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       document.documentElement.style.getPropertyValue('--viewport-height'),
     ).toBe('');
   });
+
+  it('non imposta --viewport-height quando visualViewport.scale è diverso da 1 (pinch-zoom)', () => {
+    // Given
+    let resizeHandler: (() => void) | undefined;
+    const fakeViewport = {
+      height: 510,
+      offsetTop: 20,
+      scale: 1.25,
+      addEventListener: vi.fn((event: string, listener: () => void) => {
+        if (event === 'resize') resizeHandler = listener;
+      }),
+      removeEventListener: vi.fn(),
+    };
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: 852,
+    });
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: fakeViewport,
+    });
+
+    // When
+    renderShell(393);
+    resizeHandler?.();
+
+    // Then
+    expect(
+      document.documentElement.style.getPropertyValue('--viewport-height'),
+    ).toBe('');
+    expect(
+      document.documentElement.style.getPropertyValue('--viewport-top'),
+    ).toBe('');
+  });
+
+  it('blocca gesturestart e gesturechange fuori da .photo-viewer ma li consente dentro .photo-viewer', () => {
+    // Given: una Conversazione di Gruppo aperta con .messages visibile e un PhotoViewer montato nel portal
+    const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    const { container, store } = renderShell(393);
+    act(() => {
+      store.dispatch(
+        gruppoCreato({
+          groupId,
+          nome: 'Olivetti',
+          creatoreId: aliceId,
+          stato: 'attivo',
+          epocaCorrente: 1,
+          certificatoMembro: {
+            creatoreNickname: 'alice',
+            creatorePublicKey: 'pk-alice',
+            epoca: 1,
+            firma: 'sig-self',
+          },
+          membri: {
+            [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          },
+          invitatiInAttesa: {},
+          revoche: {},
+          messaggi: [],
+          bozza: '',
+          nonLetti: 0,
+        }),
+      );
+      store.dispatch(gruppoSelezionato(groupId));
+    });
+    const messages = container.querySelector('.messages') as HTMLElement;
+    expect(messages).not.toBeNull();
+    const viewer = document.createElement('div');
+    viewer.className = 'photo-viewer';
+    const zoomImage = document.createElement('img');
+    viewer.appendChild(zoomImage);
+    document.body.appendChild(viewer);
+
+    try {
+      // When: gesturestart su .messages
+      const outsideStart = new Event('gesturestart', {
+        bubbles: true,
+        cancelable: true,
+      });
+      messages.dispatchEvent(outsideStart);
+      const outsideChange = new Event('gesturechange', {
+        bubbles: true,
+        cancelable: true,
+      });
+      messages.dispatchEvent(outsideChange);
+
+      // Then
+      expect(outsideStart.defaultPrevented).toBe(true);
+      expect(outsideChange.defaultPrevented).toBe(true);
+
+      // When: gesturestart e gesturechange dentro .photo-viewer
+      const insideStart = new Event('gesturestart', {
+        bubbles: true,
+        cancelable: true,
+      });
+      zoomImage.dispatchEvent(insideStart);
+      const insideChange = new Event('gesturechange', {
+        bubbles: true,
+        cancelable: true,
+      });
+      zoomImage.dispatchEvent(insideChange);
+
+      // Then
+      expect(insideStart.defaultPrevented).toBe(false);
+      expect(insideChange.defaultPrevented).toBe(false);
+    } finally {
+      viewer.remove();
+    }
+  });
 });

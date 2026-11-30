@@ -55,6 +55,8 @@
     --error: #a13d3b;
     --success: #23716b;
     --toast-ink: #ffffff;
+    --selection-bg: #2f5aa8;
+    --selection-ink: #ffffff;
     --backdrop: #1c1c1a66;
     --overlay-shadow: 0 16px 48px #1c1c1a29;
     --field-0: #2f5aa8; --field-ink-0: #ffffff;
@@ -95,6 +97,8 @@
     --error: #a63a33;
     --success: #2e7a73;
     --backdrop: #000000b3;
+    --selection-bg: #8fb0f0;
+    --selection-ink: #111110;
     --overlay-shadow: 0 16px 48px #00000080;
     --field-0: #4f79c4; --field-ink-0: #ffffff;
     --field-1: #d9a13a; --field-ink-1: #1c1c1a;
@@ -129,6 +133,8 @@
     --error: #5c1d14;
     --success: #1c4d24;
     --toast-ink: #e6ffe2;
+    --selection-bg: #ffb000;
+    --selection-ink: #140e00;
     --backdrop: #000000cc;
     --overlay-shadow: 0 16px 48px #000000b3;
     --field-0: #55ffff; --field-ink-0: #03181a;
@@ -151,7 +157,7 @@
   label, select, option { font-family: var(--font-ui); }
   input, textarea, select { caret-color: var(--action); }
   input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
-  ::selection { color: var(--text); background: var(--outgoing); }
+  ::selection { color: var(--selection-ink); background: var(--selection-bg); }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
   a { text-underline-offset: .2em; }
   code { color: var(--muted); font: .8rem/1.6 var(--font-mono); overflow-wrap: anywhere; }
@@ -280,7 +286,8 @@
 .send svg { width: 22px; height: 22px; fill: currentColor; stroke: none; }
 .emoji-picker-panel, .emoji-suggestions { position: absolute; z-index: 2; bottom: calc(100% + 8px); left: 0; width: min(360px, calc(100vw - 32px)); overflow: hidden; border-radius: var(--radius-panel); background: var(--surface); box-shadow: var(--overlay-shadow); }
 .emoji-picker-panel { height: min(320px, 45dvh); }
-.emoji-picker-panel emoji-picker { width: 100%; height: 100%; --border-color: var(--line); --border-radius: var(--radius-control); --indicator-color: var(--action); --background: var(--surface); --input-font-color: var(--text); --input-placeholder-color: var(--muted); --outline-color: var(--focus); --font-family: var(--font-reading); }
+emoji-picker { --input-font-size: 16px; }
+.emoji-picker-panel emoji-picker { width: 100%; height: 100%; --border-color: var(--line); --border-radius: var(--radius-control); --indicator-color: var(--action); --background: var(--surface); --input-font-color: var(--text); --input-font-size: 16px; --input-placeholder-color: var(--muted); --outline-color: var(--focus); --font-family: var(--font-reading); }
 .emoji-suggestions { display: grid; padding: 8px; }
 .emoji-suggestions button { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; padding: 8px; border: 0; border-radius: var(--radius-control); text-align: left; }
 .emoji-suggestions button.selected { background: var(--sel); }
@@ -303,9 +310,10 @@ button { font-size: calc(14px * var(--ui)); }
 .field-label, form, label { display: grid; min-width: 0; gap: 8px; }
 form { gap: 16px; }
 label { font-size: calc(14px * var(--ui)); font-weight: 600; }
-input, select, textarea { min-width: 0; width: 100%; border-radius: var(--radius-control); }
+input, select, textarea { min-width: 0; width: 100%; border-radius: var(--radius-control); font-size: max(16px, 1rem); }
 input, select { min-height: 44px; font-weight: 400; }
 input { font-family: var(--font-reading); }
+select { font-size: max(16px, calc(14px * var(--ui))); }
 .checkbox-field { min-height: 44px; display: flex; align-items: center; gap: 12px; cursor: pointer; }
 .checkbox-field > span { min-width: 0; }
 .checkbox-control { width: 20px; height: 20px; flex: none; display: inline-grid; place-items: center; padding: 0; border: 1.5px solid var(--muted); border-radius: 6px; background: var(--input); color: var(--surface); }
@@ -414,6 +422,7 @@ input { font-family: var(--font-reading); }
 /* Phone: one view at a time; the open Conversazione's band runs under the status bar. */
 @media (max-width: 720px) {
   html, body { background: var(--rail); }
+  html, body, .app-shell { touch-action: manipulation; }
   .sidebar-resizer { display: none; }
   .app-shell { top: var(--viewport-top, 0px); left: 0; width: 100%; height: var(--viewport-height, 100%); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; column-gap: 0; background: var(--rail); }
   .app-header { min-height: 52px; padding: calc(env(safe-area-inset-top, 0px) + 6px) 8px 6px 20px; border-radius: 0; }
@@ -452,6 +461,25 @@ input { font-family: var(--font-reading); }
   .identity-card { padding: 28px 20px; }
   .emoji-picker-panel { left: -8px; }
   .album-gallery { grid-template-columns: repeat(2, minmax(0, 150px)); }
+}
+@media (pointer: coarse) {
+  html, body, .app-shell { touch-action: manipulation; }
+  .messages .message,
+  .messages .message p,
+  .messages .message time,
+  .messages .message strong {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .message-context-preview .message,
+  .message-context-preview .message p,
+  .message-context-preview [data-selectable='true'],
+  [data-selectable='true'] {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
   button, input, textarea, select { transition: background-color 160ms ease-out, color 160ms ease-out, border-color 160ms ease-out; }
