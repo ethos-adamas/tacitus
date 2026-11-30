@@ -1,6 +1,14 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
-import { contattoBloccato, contattoRimosso, relayDisconnesso } from './eventi';
+import {
+  contattoBloccato,
+  contattoRimosso,
+  gruppoSciolto,
+  membroGruppoRimosso,
+  relayDisconnesso,
+} from './eventi';
+import { gruppoEliminatoLocalmente, gruppoStatoCambiato } from './gruppiSlice';
 
 export type ConsensoFoto = 'ask' | 'allow' | 'block';
 export type PreferenzeAlbum = {
@@ -12,11 +20,12 @@ export type AnteprimaAlbumMeta = {
   preparazione: boolean;
   invio: boolean;
 };
+type AlbumScopeId = TacitusId | GroupId;
 type AlbumState = {
   preferenze: PreferenzeAlbum;
-  anteprime: Record<TacitusId, AnteprimaAlbumMeta>;
+  anteprime: Record<AlbumScopeId, AnteprimaAlbumMeta>;
   offerte: Record<TacitusId, { id: string; count: number }>;
-  progresso: Record<TacitusId, string>;
+  progresso: Record<AlbumScopeId, string>;
 };
 const initialState: AlbumState = {
   preferenze: { abilitate: true, contatti: {} },
@@ -41,11 +50,17 @@ const albumSlice = createSlice({
       state,
       {
         payload,
-      }: PayloadAction<{ tacitusId: TacitusId; anteprima: AnteprimaAlbumMeta }>,
+      }: PayloadAction<{
+        tacitusId: AlbumScopeId;
+        anteprima: AnteprimaAlbumMeta;
+      }>,
     ) => {
       state.anteprime[payload.tacitusId] = payload.anteprima;
     },
-    anteprimaAlbumEliminata: (state, { payload }: PayloadAction<TacitusId>) => {
+    anteprimaAlbumEliminata: (
+      state,
+      { payload }: PayloadAction<AlbumScopeId>,
+    ) => {
       delete state.anteprime[payload];
     },
     anteprimeAlbumSvuotate: state => {
@@ -75,14 +90,14 @@ const albumSlice = createSlice({
     },
     progressoAlbumCambiato: (
       state,
-      { payload }: PayloadAction<{ tacitusId: TacitusId; testo?: string }>,
+      { payload }: PayloadAction<{ tacitusId: AlbumScopeId; testo?: string }>,
     ) => {
       if (payload.testo) state.progresso[payload.tacitusId] = payload.testo;
       else delete state.progresso[payload.tacitusId];
     },
   },
   extraReducers: builder => {
-    const remove = (
+    const removeContact = (
       state: AlbumState,
       { payload }: PayloadAction<TacitusId>,
     ) => {
@@ -91,9 +106,29 @@ const albumSlice = createSlice({
       delete state.offerte[payload];
       delete state.progresso[payload];
     };
+    const removeGroup = (state: AlbumState, groupId: GroupId) => {
+      delete state.anteprime[groupId];
+      delete state.progresso[groupId];
+    };
     builder
-      .addCase(contattoRimosso, remove)
-      .addCase(contattoBloccato, remove)
+      .addCase(contattoRimosso, removeContact)
+      .addCase(contattoBloccato, removeContact)
+      .addCase(gruppoEliminatoLocalmente, (state, { payload }) => {
+        removeGroup(state, payload);
+      })
+      .addCase(gruppoSciolto, (state, { payload }) => {
+        removeGroup(state, payload);
+      })
+      .addCase(gruppoStatoCambiato, (state, { payload }) => {
+        if (payload.stato !== 'attivo') {
+          removeGroup(state, payload.groupId);
+        }
+      })
+      .addCase(membroGruppoRimosso, (state, { payload }) => {
+        if (payload.targetId === payload.proprioTacitusId) {
+          removeGroup(state, payload.groupId);
+        }
+      })
       .addCase(relayDisconnesso, state => {
         state.offerte = {};
         state.progresso = {};

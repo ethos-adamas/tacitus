@@ -1,4 +1,5 @@
 import { registerAlbumListeners } from '../album/trasferimentiAlbum';
+import { registerAlbumGruppoListeners } from '../album/trasferimentiAlbumGruppo';
 import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
 import { albumReducer } from './albumSlice';
 import { configureStore } from '@reduxjs/toolkit';
@@ -64,6 +65,7 @@ export const store = configureStore({
 });
 
 registerAlbumListeners(listenerMiddleware.startListening, store);
+registerAlbumGruppoListeners(listenerMiddleware.startListening, store);
 registerAnteprimeAlbum(listenerMiddleware.startListening, store);
 
 export type AppDispatch = typeof store.dispatch;

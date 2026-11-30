@@ -38,6 +38,7 @@ import { connessioneRelayReducer } from '../../store/connessioneRelaySlice';
 import {
   bozzaAggiornata,
   conversazioniReducer,
+  rispostaImpostata,
 } from '../../store/conversazioniSlice';
 import {
   codaDrenata,
@@ -46,12 +47,15 @@ import {
   handshakeRicevuto,
   invioMessaggioRichiesto,
   messaggioCifratoRicevuto,
+  messaggioConfermatoRelay,
   notificaMessaggioRichiesta,
   presenzaContattoCambiata,
+  reazioneRichiesta,
   relayConnesso,
   relayDisconnesso,
   sessioneSicuraStabilita,
   sessioniSicureRipristinate,
+  statoCrittograficoAggiornato,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
 import {
@@ -203,6 +207,7 @@ describe('ricezione dei Messaggi cifrati', () => {
       ALICE_ID,
       'ciao',
       expect.any(Number),
+      expect.any(String),
     );
     expect(relay.inviaMessaggio).toHaveBeenCalledWith(ALICE_ID, 'ciphertext');
     expect(store.getState().conversazioni.perContatto[ALICE_ID].bozza).toBe('');
@@ -1136,5 +1141,471 @@ describe('consegna offline 1-a-1, persistenza ratchet e queue.drained', () => {
 
     // Then: la notifica locale scatta regolarmente per il messaggio dal vivo
     expect(notifications).toEqual([peerId]);
+  });
+});
+
+describe('risposte e reazioni E2EE 1-a-1', () => {
+  let alice: LocalIdentity;
+  let bob: LocalIdentity;
+
+  beforeAll(async () => {
+    initSync({ module: loadWasmBytes() });
+    const raw = await Promise.all([
+      createIdentity('alicerr'),
+      createIdentity('bobrr'),
+    ]);
+    raw.sort((a, b) => (a.tacitusId < b.tacitusId ? -1 : 1));
+    [alice, bob] = raw;
+  });
+
+  afterEach(() => {
+    rimuoviIdentitaLocale();
+  });
+
+  const setupPeer = (identity: LocalIdentity, relay = createMockRelay()) => {
+    memorizzaIdentitaLocale(identity);
+    const middleware = createListenerMiddleware();
+    const notifications: string[] = [];
+    let cryptoUpdates = 0;
+    middleware.startListening({
+      actionCreator: notificaMessaggioRichiesta,
+      effect: ({ payload }) => {
+        notifications.push(payload);
+      },
+    });
+    middleware.startListening({
+      actionCreator: statoCrittograficoAggiornato,
+      effect: () => {
+        cryptoUpdates += 1;
+      },
+    });
+    const sessioni = createSessioniSicure((toId, body) =>
+      relay.inviaHandshake(toId, body),
+    );
+    registerSessioniSicureListeners(
+      middleware.startListening as StartListening,
+      sessioni,
+    );
+    registerMessaggiListeners(
+      middleware.startListening as StartListening,
+      sessioni,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        presenzeContatti: presenzeContattiReducer,
+        relazioni: relazioniReducer,
+        sessioniSicure: sessioniSicureReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: identity.nickname,
+        tacitusId: identity.tacitusId,
+      }),
+    );
+    return {
+      store,
+      relay,
+      sessioni,
+      notifications,
+      getCryptoUpdates: () => cryptoUpdates,
+    };
+  };
+
+  const establishPair = async () => {
+    const aliceRelay = createMockRelay();
+    const bobRelay = createMockRelay();
+    const alicePeer = setupPeer(alice, aliceRelay);
+    const bobPeer = setupPeer(bob, bobRelay);
+    const hq: Array<{ to: LocalIdentity; fromId: string; body: string }> = [];
+    vi.mocked(aliceRelay.inviaHandshake).mockImplementation((_to, body) =>
+      hq.push({ to: bob, fromId: alice.tacitusId, body }),
+    );
+    vi.mocked(bobRelay.inviaHandshake).mockImplementation((_to, body) =>
+      hq.push({ to: alice, fromId: bob.tacitusId, body }),
+    );
+    alicePeer.store.dispatch(relayConnesso());
+    bobPeer.store.dispatch(relayConnesso());
+    alicePeer.store.dispatch(codaDrenata());
+    bobPeer.store.dispatch(codaDrenata());
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(
+      contattoAssociato({
+        tacitusId: alice.tacitusId,
+        nickname: alice.nickname,
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'offline_delivery'],
+      }),
+    );
+
+    await vi.waitFor(async () => {
+      for (let step = 0; step < 20 && hq.length > 0; step += 1) {
+        const pkt = hq.shift()!;
+        memorizzaIdentitaLocale(pkt.to);
+        (pkt.to === alice ? alicePeer.store : bobPeer.store).dispatch(
+          handshakeRicevuto({ tacitusId: pkt.fromId as never, body: pkt.body }),
+        );
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(alicePeer.store.getState().sessioniSicure[bob.tacitusId]).toBe(
+        'pronta',
+      );
+      expect(bobPeer.store.getState().sessioniSicure[alice.tacitusId]).toBe(
+        'pronta',
+      );
+    });
+    await vi.waitFor(() => {
+      expect(aliceRelay.inviaMessaggio).toHaveBeenCalledTimes(1);
+      expect(bobRelay.inviaMessaggio).toHaveBeenCalledTimes(1);
+    });
+    const [, aliceReceipt] = vi.mocked(aliceRelay.inviaMessaggio).mock.calls[0];
+    const [, bobReceipt] = vi.mocked(bobRelay.inviaMessaggio).mock.calls[0];
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: alice.tacitusId,
+        body: aliceReceipt,
+      }),
+    );
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: bobReceipt,
+      }),
+    );
+    await flushAsync();
+    vi.mocked(aliceRelay.inviaMessaggio).mockClear();
+    vi.mocked(bobRelay.inviaMessaggio).mockClear();
+    alicePeer.notifications.length = 0;
+    bobPeer.notifications.length = 0;
+    return { alicePeer, bobPeer };
+  };
+
+  it('allinea message_id su invio testuale, invia/riceve chat.reply con notifica (soppressa in draining) e fa rollback su errore relay', async () => {
+    // Given
+    const { alicePeer, bobPeer } = await establishPair();
+    vi.mocked(alicePeer.relay.inviaMessaggio).mockReturnValue('req-text-1');
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-reply-1');
+
+    // When: Alice invia un messaggio testuale normale
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      bozzaAggiornata({ tacitusId: bob.tacitusId, bozza: 'Messaggio base' }),
+    );
+    alicePeer.store.dispatch(invioMessaggioRichiesto(bob.tacitusId));
+    const aliceMsg =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi[0];
+    const [, textCipher] = vi.mocked(alicePeer.relay.inviaMessaggio).mock
+      .calls[0];
+
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: alice.tacitusId,
+        body: textCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then: message_id coincide bit-per-bit tra mittente e destinatario
+    const bobMsg =
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggi[0];
+    expect(aliceMsg.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(bobMsg.id).toBe(aliceMsg.id);
+    expect(bobPeer.notifications).toEqual([alice.tacitusId]);
+    bobPeer.notifications.length = 0;
+
+    // When: Bob risponde al messaggio di Alice
+    const replyRef = {
+      messageId: bobMsg.id,
+      senderId: alice.tacitusId,
+      excerpt: 'Messaggio base',
+    };
+    bobPeer.store.dispatch(
+      rispostaImpostata({ tacitusId: alice.tacitusId, rispostaA: replyRef }),
+    );
+    bobPeer.store.dispatch(
+      bozzaAggiornata({ tacitusId: alice.tacitusId, bozza: 'Risposta esatta' }),
+    );
+    bobPeer.store.dispatch(invioMessaggioRichiesto(alice.tacitusId));
+
+    // Then: rispostaInCorso azzerata e messaggio locale salvato con rispostaA
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .rispostaInCorso,
+    ).toBeUndefined();
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId].bozza,
+    ).toBe('');
+    const bobReply =
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggi[1];
+    expect(bobReply.rispostaA).toEqual(replyRef);
+
+    // When: Alice riceve la reply dal vivo -> salva rispostaA con stesso id e invia notifica
+    const [, replyCipher] = vi.mocked(bobPeer.relay.inviaMessaggio).mock
+      .calls[0];
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: replyCipher,
+      }),
+    );
+    await flushAsync();
+
+    const aliceReply =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi[1];
+    expect(aliceReply).toMatchObject({
+      id: bobReply.id,
+      direzione: 'ricevuto',
+      testo: 'Risposta esatta',
+      rispostaA: replyRef,
+    });
+    expect(alicePeer.notifications).toEqual([bob.tacitusId]);
+
+    // When: reply ricevuta durante drainingOfflineQueue -> nessuna notifica
+    alicePeer.notifications.length = 0;
+    alicePeer.store.dispatch(relayConnesso());
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(
+      rispostaImpostata({ tacitusId: alice.tacitusId, rispostaA: replyRef }),
+    );
+    bobPeer.store.dispatch(
+      bozzaAggiornata({
+        tacitusId: alice.tacitusId,
+        bozza: 'Risposta accodata',
+      }),
+    );
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-reply-2');
+    bobPeer.store.dispatch(invioMessaggioRichiesto(alice.tacitusId));
+    const [, queuedReplyCipher] = vi.mocked(bobPeer.relay.inviaMessaggio).mock
+      .calls[1];
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: queuedReplyCipher,
+      }),
+    );
+    await flushAsync();
+    expect(alicePeer.notifications).toEqual([]);
+    alicePeer.store.dispatch(codaDrenata());
+
+    // When: errore relay su reply inviata -> rimuove messaggio e ripristina bozza + rispostaInCorso
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(
+      erroreMessaggioRelayRicevuto({
+        richiesta: 'req-reply-2',
+        codice: 'offline_queue_full',
+      }),
+    );
+    const bobConvAfterRollback =
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId];
+    expect(bobConvAfterRollback.messaggi).toHaveLength(2);
+    expect(bobConvAfterRollback.bozza).toBe('Risposta accodata');
+    expect(bobConvAfterRollback.rispostaInCorso).toEqual(replyRef);
+
+    alicePeer.sessioni.eliminaTutte();
+    bobPeer.sessioni.eliminaTutte();
+  });
+
+  it('invia/riceve chat.reaction, ignora silenziosamente target mancante persistendo ratchet e fa rollback su errore relay', async () => {
+    // Given
+    const { alicePeer, bobPeer } = await establishPair();
+    vi.mocked(alicePeer.relay.inviaMessaggio).mockReturnValue('req-a-1');
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      bozzaAggiornata({ tacitusId: bob.tacitusId, bozza: 'Reagisci qui' }),
+    );
+    alicePeer.store.dispatch(invioMessaggioRichiesto(bob.tacitusId));
+    const aliceMsgId =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi[0].id;
+    const [, msgCipher] = vi.mocked(alicePeer.relay.inviaMessaggio).mock
+      .calls[0];
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(
+      messaggioCifratoRicevuto({ tacitusId: alice.tacitusId, body: msgCipher }),
+    );
+    await flushAsync();
+    alicePeer.notifications.length = 0;
+
+    // When: Bob invia reazione '🔥' sul messaggio di Alice
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-react-1');
+    bobPeer.store.dispatch(
+      reazioneRichiesta({
+        tacitusId: alice.tacitusId,
+        targetMessageId: aliceMsgId,
+        emoji: '🔥',
+      }),
+    );
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggi[0].reazioni,
+    ).toEqual({ [bob.tacitusId]: '🔥' });
+
+    const [, reactAddCipher] = vi.mocked(bobPeer.relay.inviaMessaggio).mock
+      .calls[0];
+    memorizzaIdentitaLocale(alice);
+    const unreadBefore =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .nonLetti;
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: reactAddCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then: Alice aggiorna reazioni, incrementa nonLetti, accoda reazioniNonLette e notifica
+    const aliceConv =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId];
+    expect(aliceConv.messaggi[0].reazioni).toEqual({ [bob.tacitusId]: '🔥' });
+    expect(aliceConv.nonLetti).toBe(unreadBefore + 1);
+    expect(aliceConv.reazioniNonLette).toEqual([aliceMsgId]);
+    expect(alicePeer.notifications).toEqual([bob.tacitusId]);
+
+    // When: Bob rimuove la reazione (emoji: null) -> nessuna notifica né incremento nonLetti
+    alicePeer.notifications.length = 0;
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(messaggioConfermatoRelay('req-react-1'));
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-react-2');
+    bobPeer.store.dispatch(
+      reazioneRichiesta({
+        tacitusId: alice.tacitusId,
+        targetMessageId: aliceMsgId,
+        emoji: null,
+      }),
+    );
+    const [, reactRemoveCipher] = vi.mocked(bobPeer.relay.inviaMessaggio).mock
+      .calls[1];
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: reactRemoveCipher,
+      }),
+    );
+    await flushAsync();
+
+    expect(
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi[0].reazioni,
+    ).toBeUndefined();
+    expect(
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .nonLetti,
+    ).toBe(unreadBefore + 1);
+    expect(alicePeer.notifications).toEqual([]);
+
+    // When: reazione per targetMessageId mancante (pre-2.1.0) -> ignorata silenziosamente ma persiste ratchet!
+    const cryptoBeforeUnknown = alicePeer.getCryptoUpdates();
+    memorizzaIdentitaLocale(bob);
+    const unknownReactCipher = bobPeer.sessioni.cifraContenuto(
+      alice.tacitusId,
+      JSON.stringify({
+        type: 'chat.reaction',
+        targetMessageId: 'legacy-unknown-id',
+        emoji: '❤️',
+      }),
+      Date.now(),
+    );
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: unknownReactCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then: Review Focus #2
+    expect(alicePeer.store.getState().feedback.errore).toBeUndefined();
+    expect(alicePeer.notifications).toEqual([]);
+    expect(
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .nonLetti,
+    ).toBe(unreadBefore + 1);
+    expect(alicePeer.getCryptoUpdates()).toBeGreaterThan(cryptoBeforeUnknown);
+
+    // When: errore relay su reazione inviata da Bob -> ripristina reazione precedente ('🔥' poi null)
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(messaggioConfermatoRelay('req-react-2'));
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-react-3');
+    bobPeer.store.dispatch(
+      reazioneRichiesta({
+        tacitusId: alice.tacitusId,
+        targetMessageId: aliceMsgId,
+        emoji: '👍',
+      }),
+    );
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggi[0].reazioni,
+    ).toEqual({ [bob.tacitusId]: '👍' });
+    bobPeer.store.dispatch(
+      erroreMessaggioRelayRicevuto({
+        richiesta: 'req-react-3',
+        codice: 'offline_queue_full',
+      }),
+    );
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggi[0].reazioni,
+    ).toBeUndefined();
+
+    // And: reazione da '👍' sostituita con '🎉' poi fallita -> torna '👍'
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-react-4');
+    bobPeer.store.dispatch(
+      reazioneRichiesta({
+        tacitusId: alice.tacitusId,
+        targetMessageId: aliceMsgId,
+        emoji: '👍',
+      }),
+    );
+    bobPeer.store.dispatch(messaggioConfermatoRelay('req-react-4'));
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-react-5');
+    bobPeer.store.dispatch(
+      reazioneRichiesta({
+        tacitusId: alice.tacitusId,
+        targetMessageId: aliceMsgId,
+        emoji: '🎉',
+      }),
+    );
+    bobPeer.store.dispatch(
+      erroreMessaggioRelayRicevuto({
+        richiesta: 'req-react-5',
+        codice: 'offline_queue_full',
+      }),
+    );
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggi[0].reazioni,
+    ).toEqual({ [bob.tacitusId]: '👍' });
+
+    alicePeer.sessioni.eliminaTutte();
+    bobPeer.sessioni.eliminaTutte();
   });
 });

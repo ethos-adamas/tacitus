@@ -32,6 +32,7 @@ import {
   type GestoreSessioniGruppo,
 } from '../../../infrastructure/secure-session/sessioniGruppo';
 import {
+  codaDrenata,
   contattoBloccato,
   erroreGruppoRelayRicevuto,
   erroreMessaggioGruppoRelayRicevuto,
@@ -43,10 +44,13 @@ import {
   membroGruppoRimossoDaVerificare,
   membroGruppoUscitoRicevuto,
   messaggioGruppoCifratoRicevuto,
+  messaggioGruppoConfermatoRelay,
   notificaGruppoRichiesta,
   pairwiseGruppoRicevuto,
+  reazioneGruppoRichiesta,
   relayConnesso,
   relayDisconnesso,
+  statoCrittograficoAggiornato,
   statoGruppoRicevuto,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
@@ -58,7 +62,11 @@ import {
   gruppoStatoCambiato,
   invitoGruppoAccettazioneInviata,
   prontezzaGruppoCambiata,
+  rispostaGruppoImpostata,
 } from '../../store/gruppiSlice';
+import { albumReducer, ricezioneFotoCambiata } from '../../store/albumSlice';
+import { registerAlbumGruppoListeners } from '../../album/trasferimentiAlbumGruppo';
+import { serializeContenutoMessaggio } from '../../../infrastructure/messaging/contenutiMessaggio';
 import {
   identitaLocaleAssente,
   identitaLocaleDisponibile,
@@ -195,6 +203,7 @@ describe('Listener dei Gruppi', () => {
     registerNotificheListeners(middleware.startListening as StartListening);
     const store = configureStore({
       reducer: {
+        album: albumReducer,
         feedback: feedbackReducer,
         gruppi: gruppiReducer,
         identitaLocale: identitaLocaleReducer,
@@ -1957,5 +1966,607 @@ describe('Listener dei Gruppi', () => {
     aliceSessioni.eliminaTutti();
     bSessioni.eliminaTutti();
     cSessioni.eliminaTutti();
+  });
+});
+
+describe('risposte e reazioni E2EE nei Gruppi', () => {
+  let alice: LocalIdentity;
+  let bob: LocalIdentity;
+
+  beforeAll(async () => {
+    initSync({ module: loadWasmBytes() });
+    const identities = await Promise.all([
+      createIdentity('alicegrprr'),
+      createIdentity('bobgrprr'),
+    ]);
+    identities.sort((a, b) => (a.tacitusId < b.tacitusId ? -1 : 1));
+    [alice, bob] = identities;
+  });
+
+  afterEach(() => {
+    rimuoviIdentitaLocale();
+    vi.restoreAllMocks();
+  });
+
+  const setupMember = (identity: LocalIdentity, relay = createMockRelay()) => {
+    memorizzaIdentitaLocale(identity);
+    const middleware = createListenerMiddleware();
+    const notifications: string[] = [];
+    let cryptoUpdates = 0;
+    middleware.startListening({
+      actionCreator: notificaGruppoRichiesta,
+      effect: ({ payload }) => {
+        notifications.push(payload);
+      },
+    });
+    middleware.startListening({
+      actionCreator: statoCrittograficoAggiornato,
+      effect: () => {
+        cryptoUpdates += 1;
+      },
+    });
+    const sessioniGruppo = createSessioniGruppo((groupId, toId, kind, body) =>
+      relay.inviaPairwiseGruppo(groupId, toId, kind, body),
+    );
+    registerGruppiListeners(
+      middleware.startListening as StartListening,
+      sessioniGruppo,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        notifiche: notificheReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: identity.nickname,
+        tacitusId: identity.tacitusId,
+      }),
+    );
+    return {
+      store,
+      relay,
+      sessioniGruppo,
+      notifications,
+      startListening: middleware.startListening as StartListening,
+      getCryptoUpdates: () => cryptoUpdates,
+    };
+  };
+
+  const establishGroupPair = async () => {
+    const groupId = parseGroupId(generateGroupId());
+    const aliceRelay = createMockRelay();
+    const bobRelay = createMockRelay();
+    const aliceMember = setupMember(alice, aliceRelay);
+    const bobMember = setupMember(bob, bobRelay);
+
+    const aliceCert = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'RisposteGruppo',
+        ),
+      ),
+    );
+    const bobCert = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          bob.tacitusId,
+          1n,
+          'RisposteGruppo',
+        ),
+      ),
+    );
+
+    const pairwiseQueue: Array<{
+      to: LocalIdentity;
+      from: LocalIdentity;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    vi.mocked(aliceRelay.inviaPairwiseGruppo).mockImplementation(
+      (_gid, toId, kind, body) => {
+        if (toId === bob.tacitusId) {
+          pairwiseQueue.push({ to: bob, from: alice, kind, body });
+        }
+      },
+    );
+    vi.mocked(bobRelay.inviaPairwiseGruppo).mockImplementation(
+      (_gid, toId, kind, body) => {
+        if (toId === alice.tacitusId) {
+          pairwiseQueue.push({ to: alice, from: bob, kind, body });
+        }
+      },
+    );
+
+    const baseGroup = (sig: string): Gruppo => ({
+      groupId,
+      nome: 'RisposteGruppo',
+      creatoreId: alice.tacitusId,
+      stato: 'attivo',
+      epocaCorrente: 1,
+      certificatoMembro: {
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: toBase64Url(alice.publicKey),
+        epoca: 1,
+        firma: sig,
+      },
+      membri: {},
+      invitatiInAttesa: {},
+      revoche: {},
+      messaggi: [],
+      bozza: '',
+      nonLetti: 0,
+    });
+
+    aliceMember.store.dispatch(gruppoCreato(baseGroup(aliceCert)));
+    bobMember.store.dispatch(gruppoCreato(baseGroup(bobCert)));
+
+    const statePayload = {
+      groupId,
+      nome: 'RisposteGruppo',
+      creatoreId: alice.tacitusId,
+      membri: [
+        {
+          tacitusId: alice.tacitusId,
+          nickname: alice.nickname,
+          epoca: 1,
+          online: true,
+        },
+        {
+          tacitusId: bob.tacitusId,
+          nickname: bob.nickname,
+          epoca: 1,
+          online: true,
+        },
+      ],
+      revoche: [],
+    };
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(statoGruppoRicevuto(statePayload));
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(statoGruppoRicevuto(statePayload));
+
+    await vi.waitFor(async () => {
+      for (let step = 0; step < 20 && pairwiseQueue.length > 0; step += 1) {
+        const next = pairwiseQueue.shift()!;
+        memorizzaIdentitaLocale(next.to);
+        (next.to === alice ? aliceMember.store : bobMember.store).dispatch(
+          pairwiseGruppoRicevuto({
+            groupId,
+            fromId: next.from.tacitusId,
+            kind: next.kind,
+            body: next.body,
+          }),
+        );
+        await flushAsync();
+      }
+      expect(aliceMember.store.getState().gruppi.prontiPerGruppo[groupId]).toBe(
+        true,
+      );
+      expect(bobMember.store.getState().gruppi.prontiPerGruppo[groupId]).toBe(
+        true,
+      );
+      expect(pairwiseQueue).toHaveLength(0);
+    });
+    aliceMember.notifications.length = 0;
+    bobMember.notifications.length = 0;
+    return { groupId, aliceMember, bobMember };
+  };
+
+  it('allinea message_id nei gruppi, invia/riceve chat.reply (sopprimendo notifiche in draining) e fa rollback su errore relay', async () => {
+    // Given
+    const { groupId, aliceMember, bobMember } = await establishGroupPair();
+    vi.mocked(aliceMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-text-1',
+    );
+
+    // When: Alice invia un messaggio testuale nel gruppo
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'Primo messaggio gruppo' }),
+    );
+    aliceMember.store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    const aliceMsg =
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggi[0];
+    const [, textCipher] = vi.mocked(aliceMember.relay.inviaMessaggioGruppo)
+      .mock.calls[0];
+
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        body: textCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then: id allineato
+    const bobMsg =
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggi[0];
+    expect(aliceMsg.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(bobMsg.id).toBe(aliceMsg.id);
+    expect(bobMember.notifications).toEqual([groupId]);
+    bobMember.notifications.length = 0;
+
+    // When: Bob risponde al messaggio di Alice
+    const replyRef = {
+      messageId: bobMsg.id,
+      senderId: alice.tacitusId,
+      excerpt: 'Primo messaggio gruppo',
+    };
+    vi.mocked(bobMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-reply-1',
+    );
+    bobMember.store.dispatch(
+      rispostaGruppoImpostata({ groupId, rispostaA: replyRef }),
+    );
+    bobMember.store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'Risposta in gruppo' }),
+    );
+    bobMember.store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+
+    // Then: rispostaInCorso azzerata e messaggio locale conserva rispostaA
+    const bobGroup = bobMember.store.getState().gruppi.perGruppo[groupId];
+    expect(bobGroup.rispostaInCorso).toBeUndefined();
+    expect(bobGroup.bozza).toBe('');
+    expect(bobGroup.messaggi[1].rispostaA).toEqual(replyRef);
+
+    // When: Alice riceve la reply dal vivo
+    const [, replyCipher] = vi.mocked(bobMember.relay.inviaMessaggioGruppo).mock
+      .calls[0];
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: replyCipher,
+      }),
+    );
+    await flushAsync();
+
+    const aliceReply =
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggi[1];
+    expect(aliceReply).toMatchObject({
+      id: bobGroup.messaggi[1].id,
+      mittenteId: bob.tacitusId,
+      direzione: 'ricevuto',
+      testo: 'Risposta in gruppo',
+      rispostaA: replyRef,
+    });
+    expect(aliceMember.notifications).toEqual([groupId]);
+
+    // When: reply ricevuta durante drainingOfflineQueue (prima di codaDrenata) -> nessuna notifica
+    aliceMember.notifications.length = 0;
+    aliceMember.store.dispatch(relayConnesso());
+    // Simula statoGruppoRicevuto post-join per sbloccare pendingReconnectSync restando in drainingOfflineQueue
+    aliceMember.store.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'RisposteGruppo',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(
+      rispostaGruppoImpostata({ groupId, rispostaA: replyRef }),
+    );
+    bobMember.store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'Reply accodata' }),
+    );
+    vi.mocked(bobMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-reply-2',
+    );
+    bobMember.store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    const [, queuedReplyCipher] = vi.mocked(
+      bobMember.relay.inviaMessaggioGruppo,
+    ).mock.calls[1];
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: queuedReplyCipher,
+      }),
+    );
+    await flushAsync();
+    expect(aliceMember.notifications).toEqual([]);
+    aliceMember.store.dispatch(codaDrenata());
+
+    // When: errore relay su reply di gruppo -> rollback messaggio e ripristino bozza + rispostaInCorso
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(
+      erroreMessaggioGruppoRelayRicevuto({
+        richiesta: 'grp-reply-2',
+        codice: 'offline_queue_full',
+      }),
+    );
+    const bobAfterRollback =
+      bobMember.store.getState().gruppi.perGruppo[groupId];
+    expect(bobAfterRollback.messaggi).toHaveLength(2);
+    expect(bobAfterRollback.bozza).toBe('Reply accodata');
+    expect(bobAfterRollback.rispostaInCorso).toEqual(replyRef);
+
+    aliceMember.sessioniGruppo.eliminaTutti();
+    bobMember.sessioniGruppo.eliminaTutti();
+  });
+
+  it('invia/riceve chat.reaction nei gruppi, ignora target mancante persistendo stato crittografico e fa rollback su errore relay', async () => {
+    // Given
+    const { groupId, aliceMember, bobMember } = await establishGroupPair();
+    vi.mocked(aliceMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-msg-1',
+    );
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'Messaggio target' }),
+    );
+    aliceMember.store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    const targetId =
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggi[0].id;
+    const [, msgCipher] = vi.mocked(aliceMember.relay.inviaMessaggioGruppo).mock
+      .calls[0];
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        body: msgCipher,
+      }),
+    );
+    await flushAsync();
+    aliceMember.notifications.length = 0;
+
+    // When: Bob reagisce con '🎉'
+    vi.mocked(bobMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-react-1',
+    );
+    bobMember.store.dispatch(
+      reazioneGruppoRichiesta({
+        groupId,
+        targetMessageId: targetId,
+        emoji: '🎉',
+      }),
+    );
+    expect(
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggi[0].reazioni,
+    ).toEqual({ [bob.tacitusId]: '🎉' });
+
+    const [, reactAddCipher] = vi.mocked(bobMember.relay.inviaMessaggioGruppo)
+      .mock.calls[0];
+    memorizzaIdentitaLocale(alice);
+    const unreadBefore =
+      aliceMember.store.getState().gruppi.perGruppo[groupId].nonLetti;
+    aliceMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: reactAddCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then
+    const aliceGroup = aliceMember.store.getState().gruppi.perGruppo[groupId];
+    expect(aliceGroup.messaggi[0].reazioni).toEqual({ [bob.tacitusId]: '🎉' });
+    expect(aliceGroup.nonLetti).toBe(unreadBefore + 1);
+    expect(aliceGroup.reazioniNonLette).toEqual([targetId]);
+    expect(aliceMember.notifications).toEqual([groupId]);
+
+    // When: Bob rimuove reazione (emoji: null)
+    aliceMember.notifications.length = 0;
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(messaggioGruppoConfermatoRelay('grp-react-1'));
+    vi.mocked(bobMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-react-2',
+    );
+    bobMember.store.dispatch(
+      reazioneGruppoRichiesta({
+        groupId,
+        targetMessageId: targetId,
+        emoji: null,
+      }),
+    );
+    const [, reactRemoveCipher] = vi.mocked(
+      bobMember.relay.inviaMessaggioGruppo,
+    ).mock.calls[1];
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: reactRemoveCipher,
+      }),
+    );
+    await flushAsync();
+
+    expect(
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggi[0]
+        .reazioni,
+    ).toBeUndefined();
+    expect(
+      aliceMember.store.getState().gruppi.perGruppo[groupId].nonLetti,
+    ).toBe(unreadBefore + 1);
+    expect(aliceMember.notifications).toEqual([]);
+
+    // When: reazione su targetMessageId sconosciuto (Review Focus #2)
+    const cryptoBeforeUnknown = aliceMember.getCryptoUpdates();
+    memorizzaIdentitaLocale(bob);
+    const unknownReactCipher = bobMember.sessioniGruppo.cifraContenuto(
+      groupId,
+      JSON.stringify({
+        type: 'chat.reaction',
+        targetMessageId: 'legacy-missing',
+        emoji: '😮',
+      }),
+      Date.now(),
+    );
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: unknownReactCipher,
+      }),
+    );
+    await flushAsync();
+
+    expect(aliceMember.store.getState().feedback.errore).toBeUndefined();
+    expect(aliceMember.notifications).toEqual([]);
+    expect(
+      aliceMember.store.getState().gruppi.perGruppo[groupId].nonLetti,
+    ).toBe(unreadBefore + 1);
+    expect(aliceMember.getCryptoUpdates()).toBeGreaterThan(cryptoBeforeUnknown);
+
+    // When: errore relay su reazione inviata -> rollback allo stato precedente
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(messaggioGruppoConfermatoRelay('grp-react-2'));
+    vi.mocked(bobMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-react-3',
+    );
+    bobMember.store.dispatch(
+      reazioneGruppoRichiesta({
+        groupId,
+        targetMessageId: targetId,
+        emoji: '❤️',
+      }),
+    );
+    bobMember.store.dispatch(
+      erroreMessaggioGruppoRelayRicevuto({
+        richiesta: 'grp-react-3',
+        codice: 'offline_queue_full',
+      }),
+    );
+    expect(
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggi[0].reazioni,
+    ).toBeUndefined();
+
+    aliceMember.sessioniGruppo.eliminaTutti();
+    bobMember.sessioniGruppo.eliminaTutti();
+  });
+
+  it('instrada group.album.* dal vivo e ignora frame quando abilitate è false avanzando comunque SenderKey', async () => {
+    // Given: coppia gruppo reale con listener album registrato su Bob e ricezione foto disabilitata
+    const { groupId, aliceMember, bobMember } = await establishGroupPair();
+    registerAlbumGruppoListeners(
+      bobMember.startListening,
+      bobMember.store,
+      bobMember.sessioniGruppo,
+      () => bobMember.relay,
+    );
+    bobMember.store.dispatch(ricezioneFotoCambiata(false));
+
+    const albumId = crypto.randomUUID();
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 18, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+      0x38, 0x4c, 5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0,
+    ]);
+    const startCipher = aliceMember.sessioniGruppo.cifraContenuto(
+      groupId,
+      serializeContenutoMessaggio({
+        type: 'group.album.start',
+        id: albumId,
+        sizes: [webp.length],
+      }),
+      Date.now(),
+    );
+    const chunkCipher = aliceMember.sessioniGruppo.cifraContenuto(
+      groupId,
+      serializeContenutoMessaggio({
+        type: 'group.album.chunk',
+        id: albumId,
+        index: 0,
+        offset: 0,
+        data: toBase64Url(webp),
+      }),
+      Date.now(),
+    );
+
+    // When: Bob riceve i frame album con preferenza foto disabilitata e poi un messaggio testuale normale
+    const cryptoBefore = bobMember.getCryptoUpdates();
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        body: startCipher,
+      }),
+    );
+    bobMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        body: chunkCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then: nessun errore, nessun album in cronologia, stato crittografico avanzato
+    expect(bobMember.store.getState().feedback.errore).toBeUndefined();
+    expect(
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggi,
+    ).toEqual([]);
+    expect(bobMember.notifications).toEqual([]);
+    expect(bobMember.getCryptoUpdates()).toBeGreaterThanOrEqual(
+      cryptoBefore + 2,
+    );
+
+    // And: il messaggio testuale successivo decifra normalmente sulla SenderKey avanzata
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'Dopo album ignorato' }),
+    );
+    aliceMember.store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    const [, afterCipher] = vi.mocked(aliceMember.relay.inviaMessaggioGruppo)
+      .mock.calls[0];
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        body: afterCipher,
+      }),
+    );
+    await flushAsync();
+
+    expect(
+      bobMember.store
+        .getState()
+        .gruppi.perGruppo[groupId].messaggi.map(m => m.testo),
+    ).toEqual(['Dopo album ignorato']);
+
+    aliceMember.sessioniGruppo.eliminaTutti();
+    bobMember.sessioniGruppo.eliminaTutti();
   });
 });

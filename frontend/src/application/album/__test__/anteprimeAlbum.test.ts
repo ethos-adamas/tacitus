@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestStore } from '../../store/store';
-import { contattoAssociato, sessioneSicuraStabilita } from '../../store/eventi';
+import {
+  contattoAssociato,
+  gruppoSciolto,
+  relayConnesso,
+  sessioneSicuraStabilita,
+} from '../../store/eventi';
+import {
+  gruppoCreato,
+  gruppoEliminatoLocalmente,
+  prontezzaGruppoCambiata,
+} from '../../store/gruppiSlice';
 import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
 import { type StartListening } from '../../store/listenerMiddleware';
 import {
@@ -11,11 +21,13 @@ import {
   registerAnteprimeAlbum,
   svuotaAnteprime,
 } from '../anteprimeAlbum';
+import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 
-const { prepareImages, inviaAlbum } = vi.hoisted(() => ({
+const { prepareImages, inviaAlbum, inviaAlbumGruppo } = vi.hoisted(() => ({
   prepareImages: vi.fn(),
   inviaAlbum: vi.fn(),
+  inviaAlbumGruppo: vi.fn(),
 }));
 vi.mock('../../../infrastructure/album/album', () => ({
   MAX_IMAGES: 10,
@@ -24,6 +36,11 @@ vi.mock('../../../infrastructure/album/album', () => ({
 vi.mock('../trasferimentiAlbum', () => ({
   inviaAlbum,
   registerAlbumListeners: vi.fn(),
+}));
+vi.mock('../trasferimentiAlbumGruppo', () => ({
+  inviaAlbumGruppo,
+  registerAlbumGruppoListeners: vi.fn(),
+  riceviFrameAlbumGruppo: vi.fn(),
 }));
 
 const startListening = (() => undefined) as unknown as StartListening;
@@ -54,6 +71,7 @@ const setup = () => {
 beforeEach(() => {
   prepareImages.mockResolvedValue([new Uint8Array([1, 2, 3])]);
   inviaAlbum.mockResolvedValue(true);
+  inviaAlbumGruppo.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -143,5 +161,86 @@ describe('anteprime Album per Contatto', () => {
 
     // Then
     expect(leggiFotoAnteprima(alice)).toHaveLength(1);
+  });
+
+  it('supporta anteprime album per i Gruppi, instrada a inviaAlbumGruppo e pulisce su eliminazione o scioglimento', async () => {
+    // Given
+    const store = setup();
+    const localId = parseTacitusId('4G4DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const listeners: Array<{
+      matcher?: (action: unknown) => boolean;
+      actionCreator?: { match: (action: unknown) => boolean };
+      effect: (action: unknown) => void;
+    }> = [];
+    const customStartListening = ((config: (typeof listeners)[number]) => {
+      listeners.push(config);
+      return () => undefined;
+    }) as unknown as StartListening;
+    registerAnteprimeAlbum(customStartListening, store);
+    store.dispatch(relayConnesso());
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'GruppoFoto',
+        creatoreId: localId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'local',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [localId]: { tacitusId: localId, nickname: 'local', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(prontezzaGruppoCambiata({ groupId, pronto: true }));
+
+    // When
+    await aggiungiFoto(groupId, [file('gruppo.png')], 'gruppo');
+    expect(leggiFotoAnteprima(groupId)).toHaveLength(1);
+    await inviaAnteprima(groupId, 'gruppo');
+
+    // Then
+    expect(inviaAlbumGruppo).toHaveBeenCalledWith(groupId, [
+      new Uint8Array([1, 2, 3]),
+    ]);
+    expect(inviaAlbum).not.toHaveBeenCalled();
+    expect(leggiFotoAnteprima(groupId)).toEqual([]);
+
+    // When: gruppo sciolto o eliminato localmente -> pulisce eventuale anteprima residua
+    await aggiungiFoto(groupId, [file('altra.png')], 'gruppo');
+    expect(leggiFotoAnteprima(groupId)).toHaveLength(1);
+    const cleanupAction = gruppoSciolto(groupId);
+    for (const listener of listeners) {
+      if (
+        listener.matcher?.(cleanupAction) ||
+        listener.actionCreator?.match(cleanupAction)
+      ) {
+        listener.effect(cleanupAction);
+      }
+    }
+    expect(leggiFotoAnteprima(groupId)).toEqual([]);
+
+    await aggiungiFoto(groupId, [file('terza.png')], 'gruppo');
+    expect(leggiFotoAnteprima(groupId)).toHaveLength(1);
+    const deleteAction = gruppoEliminatoLocalmente(groupId);
+    for (const listener of listeners) {
+      if (
+        listener.matcher?.(deleteAction) ||
+        listener.actionCreator?.match(deleteAction)
+      ) {
+        listener.effect(deleteAction);
+      }
+    }
+    expect(leggiFotoAnteprima(groupId)).toEqual([]);
   });
 });

@@ -34,8 +34,12 @@ import type { RelayCommands } from '../../../infrastructure/relay/relayConnectio
 import {
   contattoAssociato,
   invitoGruppoRicevuto,
+  messaggioGruppoRicevuto,
+  reazioneGruppoApplicata,
+  reazioneGruppoRichiesta,
   statoGruppoApplicato,
 } from '../../store/eventi';
+import { invitoGruppoAccettazioneInviata } from '../../store/gruppiSlice';
 import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
 import { createTestStore } from '../../store/store';
 import { useGruppi } from '../useGruppi';
@@ -314,5 +318,97 @@ describe('useGruppi hook', () => {
     });
     expect(relay.abbandonaGruppo).toHaveBeenCalledWith(groupId1);
     expect(store.getState().gruppi.perGruppo[groupId1]).toBeUndefined();
+  });
+
+  it('espone impostaRispostaGruppo, reagisciGruppo e visitaReazioneGruppo', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: bob.nickname,
+        tacitusId: bob.tacitusId,
+      }),
+    );
+    const groupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC' as ReturnType<
+      typeof useGruppi
+    >['gruppi'][number]['groupId'];
+    store.dispatch(
+      invitoGruppoRicevuto({
+        groupId,
+        nome: 'Uno',
+        creatoreId: alice.tacitusId,
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: 'pk',
+        epoca: 1,
+        firma: 'sig1',
+      }),
+    );
+    store.dispatch(invitoGruppoAccettazioneInviata(groupId));
+    store.dispatch(
+      statoGruppoApplicato({
+        groupId,
+        nome: 'Uno',
+        creatoreId: alice.tacitusId,
+        membri: [
+          { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+          { tacitusId: bob.tacitusId, nickname: bob.nickname, epoca: 1 },
+        ],
+        revoche: [],
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoRicevuto({
+        groupId,
+        messaggio: {
+          id: 'gm-1',
+          mittenteId: alice.tacitusId,
+          mittenteNickname: alice.nickname,
+          direzione: 'ricevuto',
+          testo: 'salve',
+          creatoIl: 1_000,
+        },
+      }),
+    );
+    store.dispatch(
+      reazioneGruppoApplicata({
+        groupId,
+        targetMessageId: 'gm-1',
+        autoreId: alice.tacitusId,
+        emoji: '👍',
+        ricevuta: true,
+      }),
+    );
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useGruppi(), { wrapper });
+    const replyRef = {
+      messageId: 'gm-1',
+      senderId: alice.tacitusId,
+      excerpt: 'salve',
+    };
+
+    // When
+    act(() => {
+      result.current.impostaRispostaGruppo(groupId, replyRef);
+      result.current.reagisciGruppo(groupId, 'gm-1', '🔥');
+      result.current.visitaReazioneGruppo(groupId, 'gm-1');
+    });
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[groupId].rispostaInCorso).toEqual(
+      replyRef,
+    );
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      reazioneGruppoRichiesta({
+        groupId,
+        targetMessageId: 'gm-1',
+        emoji: '🔥',
+      }),
+    );
+    expect(
+      store.getState().gruppi.perGruppo[groupId].reazioniNonLette,
+    ).toBeUndefined();
   });
 });

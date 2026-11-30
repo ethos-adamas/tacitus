@@ -13,12 +13,16 @@ import {
   type Gruppo,
   type InvitoGruppoInviato,
 } from '../../domain/gruppi';
+import type { RiferimentoRisposta } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { toBase64Url } from '../../infrastructure/encoding/base64Url';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { sign } from '../../infrastructure/identity/identityProvider';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
-import { invioMessaggioGruppoRichiesto } from '../store/eventi';
+import {
+  invioMessaggioGruppoRichiesto,
+  reazioneGruppoRichiesta,
+} from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
 import {
   bozzaGruppoAggiornata,
@@ -30,6 +34,8 @@ import {
   invitoGruppoInviatoLocale,
   invitoGruppoRifiutatoLocalmente,
   membroGruppoRimossoLocalmente,
+  reazioneGruppoNonLettaVisitata,
+  rispostaGruppoImpostata,
 } from '../store/gruppiSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
 import {
@@ -436,6 +442,25 @@ export const useGruppi = () => {
     dispatch(gruppoSelezionato(groupId));
   };
 
+  const impostaRispostaGruppo = (
+    groupId: GroupId,
+    rispostaA?: RiferimentoRisposta,
+  ): void => {
+    dispatch(rispostaGruppoImpostata({ groupId, rispostaA }));
+  };
+
+  const reagisciGruppo = (
+    groupId: GroupId,
+    targetMessageId: string,
+    emoji: string | null,
+  ): void => {
+    dispatch(reazioneGruppoRichiesta({ groupId, targetMessageId, emoji }));
+  };
+
+  const visitaReazioneGruppo = (groupId: GroupId, messageId: string): void => {
+    dispatch(reazioneGruppoNonLettaVisitata({ groupId, messageId }));
+  };
+
   return {
     accettaInvito,
     aggiornaBozzaGruppo,
@@ -446,11 +471,14 @@ export const useGruppi = () => {
     esciDalGruppo,
     gruppi,
     gruppoAttivo,
+    impostaRispostaGruppo,
     inviaMessaggioGruppo,
     invitaContatto,
     invitiRicevuti,
+    reagisciGruppo,
     rifiutaInvito,
     rimuoviMembro,
     selezionaGruppo,
+    visitaReazioneGruppo,
   };
 };

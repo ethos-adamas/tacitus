@@ -6,16 +6,27 @@ import {
   verifyGroupRevoke,
 } from '../../generated/tacitus_protocol';
 import type { GroupId, RevocaGruppo } from '../../domain/gruppi';
-import { MAX_MESSAGE_LENGTH } from '../../domain/messaggi';
+import {
+  isValidReactionEmoji,
+  isValidReplyMessageId,
+  MAX_MESSAGE_LENGTH,
+  type RiferimentoRisposta,
+} from '../../domain/messaggi';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url } from '../../infrastructure/encoding/base64Url';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import {
+  parseContenutoMessaggio,
+  serializeContenutoMessaggio,
+} from '../../infrastructure/messaging/contenutiMessaggio';
+import { riceviFrameAlbumGruppo } from '../album/trasferimentiAlbumGruppo';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import type { RelayCommands } from '../../infrastructure/relay/relayConnection';
 import {
   ChiaveRicezioneGruppoAssenteError,
   type GestoreSessioniGruppo,
 } from '../../infrastructure/secure-session/sessioniGruppo';
+import { generaMessaggioId } from '../../infrastructure/secure-session/sessioniSicure';
 import {
   codaDrenata,
   contattoBloccato,
@@ -39,6 +50,8 @@ import {
   messaggioGruppoRicevuto,
   notificaGruppoRichiesta,
   pairwiseGruppoRicevuto,
+  reazioneGruppoApplicata,
+  reazioneGruppoRichiesta,
   relayConnesso,
   relayDisconnesso,
   statoCrittograficoAggiornato,
@@ -107,7 +120,21 @@ export const registerGruppiListeners = (
   const pendingReconnectFrames = new Map<GroupId, BufferedGroupFrame[]>();
   const pendingGroupSent = new Map<
     string,
-    { groupId: GroupId; messageId: string; testo: string }
+    {
+      groupId: GroupId;
+      messageId: string;
+      testo: string;
+      rispostaA?: RiferimentoRisposta;
+    }
+  >();
+  const pendingGroupReactions = new Map<
+    string,
+    {
+      groupId: GroupId;
+      targetMessageId: string;
+      autoreId: TacitusId;
+      previousEmoji: string | null;
+    }
   >();
   const pairwiseQueues = new Map<string, Promise<void>>();
   const pendingPairwiseTasks = new Map<string, number>();
@@ -127,6 +154,12 @@ export const registerGruppiListeners = (
   const clearGroupSyncState = (groupId: GroupId) => {
     pendingReconnectSync.delete(groupId);
     pendingReconnectFrames.delete(groupId);
+    pendingGroupSent.forEach((item, key) => {
+      if (item.groupId === groupId) pendingGroupSent.delete(key);
+    });
+    pendingGroupReactions.forEach((item, key) => {
+      if (item.groupId === groupId) pendingGroupReactions.delete(key);
+    });
     groupGenerations.set(groupId, (groupGenerations.get(groupId) ?? 0) + 1);
   };
 
@@ -134,6 +167,7 @@ export const registerGruppiListeners = (
     pendingReconnectSync.clear();
     pendingReconnectFrames.clear();
     pendingGroupSent.clear();
+    pendingGroupReactions.clear();
     globalGeneration += 1;
   };
 
@@ -233,6 +267,75 @@ export const registerGruppiListeners = (
         payload.fromId,
         payload.body,
       );
+      if (message.content !== undefined) {
+        const contenuto = parseContenutoMessaggio(message.content);
+        if (!contenuto) {
+          dispatch(statoCrittograficoAggiornato());
+          return;
+        }
+        if (contenuto.type === 'chat.reply') {
+          dispatch(
+            messaggioGruppoRicevuto({
+              groupId: payload.groupId,
+              messaggio: {
+                id: message.message_id,
+                mittenteId: payload.fromId,
+                mittenteNickname: peer.nickname,
+                direzione: 'ricevuto',
+                testo: contenuto.text,
+                creatoIl: message.created_at,
+                rispostaA: contenuto.replyTo,
+              },
+            }),
+          );
+          if (!suppressNotification) {
+            dispatch(notificaGruppoRichiesta(payload.groupId));
+          }
+          return;
+        }
+        if (contenuto.type === 'chat.reaction') {
+          const latestState = getState() as RootState;
+          const gruppo = latestState.gruppi.perGruppo[payload.groupId];
+          const targetExists =
+            gruppo?.messaggi.some(
+              item => item.id === contenuto.targetMessageId,
+            ) ?? false;
+          if (!targetExists) {
+            dispatch(statoCrittograficoAggiornato());
+            return;
+          }
+          dispatch(
+            reazioneGruppoApplicata({
+              groupId: payload.groupId,
+              targetMessageId: contenuto.targetMessageId,
+              autoreId: payload.fromId,
+              emoji: contenuto.emoji,
+              ricevuta: true,
+            }),
+          );
+          if (contenuto.emoji !== null && !suppressNotification) {
+            dispatch(notificaGruppoRichiesta(payload.groupId));
+          }
+          return;
+        }
+        if (
+          contenuto.type === 'group.album.start' ||
+          contenuto.type === 'group.album.chunk' ||
+          contenuto.type === 'group.album.cancel'
+        ) {
+          dispatch(statoCrittograficoAggiornato());
+          await riceviFrameAlbumGruppo(
+            payload.groupId,
+            payload.fromId,
+            peer.nickname,
+            contenuto,
+            suppressNotification,
+          );
+          return;
+        }
+        dispatch(statoCrittograficoAggiornato());
+        return;
+      }
       dispatch(
         messaggioGruppoRicevuto({
           groupId: payload.groupId,
@@ -808,35 +911,57 @@ export const registerGruppiListeners = (
     },
   });
 
+  const requireGroupMessagingReady = (state: RootState, groupId: GroupId) => {
+    if (
+      state.connessioneRelay !== undefined &&
+      state.connessioneRelay !== 'online'
+    ) {
+      throw new Error('Connessione non disponibile.');
+    }
+    const gruppo = state.gruppi.perGruppo[groupId];
+    if (!gruppo || gruppo.stato !== 'attivo') {
+      throw new Error('Il Gruppo non è attivo.');
+    }
+    if (state.gruppi.prontiPerGruppo[groupId] !== true) {
+      throw new Error('Nessun altro membro pronto a ricevere nel Gruppo.');
+    }
+    return gruppo;
+  };
+
   startListening({
     actionCreator: invioMessaggioGruppoRichiesto,
     effect: ({ payload: groupId }, { dispatch, getState }) => {
       try {
         const state = getState() as RootState;
-        if (
-          state.connessioneRelay !== undefined &&
-          state.connessioneRelay !== 'online'
-        ) {
-          throw new Error('Connessione non disponibile.');
-        }
-        const gruppo = state.gruppi.perGruppo[groupId];
-        if (!gruppo || gruppo.stato !== 'attivo') {
-          throw new Error('Il Gruppo non è attivo.');
-        }
+        const gruppo = requireGroupMessagingReady(state, groupId);
         const testo = gruppo.bozza.trim();
         if (!testo) return;
         if (testo.length > MAX_MESSAGE_LENGTH) {
           throw new Error('Il Messaggio supera il limite consentito.');
         }
-        if (state.gruppi.prontiPerGruppo[groupId] !== true) {
-          throw new Error('Nessun altro membro pronto a ricevere nel Gruppo.');
-        }
         const creatoIl = Date.now();
-        const messageId = crypto.randomUUID();
-        const body = sessioniGruppo.cifraMessaggio(groupId, testo, creatoIl);
+        const messageId = generaMessaggioId();
+        const rispostaA = gruppo.rispostaInCorso;
+        const body = rispostaA
+          ? sessioniGruppo.cifraContenuto(
+              groupId,
+              serializeContenutoMessaggio({
+                type: 'chat.reply',
+                text: testo,
+                replyTo: rispostaA,
+              }),
+              creatoIl,
+              messageId,
+            )
+          : sessioniGruppo.cifraMessaggio(groupId, testo, creatoIl, messageId);
         const richiesta = relayAttivo().inviaMessaggioGruppo(groupId, body);
         if (typeof richiesta === 'string') {
-          pendingGroupSent.set(richiesta, { groupId, messageId, testo });
+          pendingGroupSent.set(richiesta, {
+            groupId,
+            messageId,
+            testo,
+            ...(rispostaA ? { rispostaA } : {}),
+          });
         }
         const identita = leggiIdentitaLocale();
         dispatch(
@@ -849,7 +974,66 @@ export const registerGruppiListeners = (
               direzione: 'inviato',
               testo,
               creatoIl,
+              ...(rispostaA ? { rispostaA } : {}),
             },
+          }),
+        );
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            reason instanceof Error ? reason.message : 'Invio non riuscito.',
+          ),
+        );
+      }
+    },
+  });
+
+  startListening({
+    actionCreator: reazioneGruppoRichiesta,
+    effect: ({ payload }, { dispatch, getState }) => {
+      try {
+        const { emoji, groupId, targetMessageId } = payload;
+        if (
+          !isValidReplyMessageId(targetMessageId) ||
+          (emoji !== null && !isValidReactionEmoji(emoji))
+        ) {
+          throw new Error('Reazione non valida.');
+        }
+        const state = getState() as RootState;
+        const gruppo = requireGroupMessagingReady(state, groupId);
+        const target = gruppo.messaggi.find(
+          messaggio => messaggio.id === targetMessageId,
+        );
+        if (!target) return;
+        const ownId = ownIdFromState(state);
+        const previousEmoji = target.reazioni?.[ownId] ?? null;
+        const content = serializeContenutoMessaggio({
+          type: 'chat.reaction',
+          targetMessageId,
+          emoji,
+        });
+        const body = sessioniGruppo.cifraContenuto(
+          groupId,
+          content,
+          Date.now(),
+          generaMessaggioId(),
+        );
+        const richiesta = relayAttivo().inviaMessaggioGruppo(groupId, body);
+        if (typeof richiesta === 'string') {
+          pendingGroupReactions.set(richiesta, {
+            groupId,
+            targetMessageId,
+            autoreId: ownId,
+            previousEmoji,
+          });
+        }
+        dispatch(
+          reazioneGruppoApplicata({
+            groupId,
+            targetMessageId,
+            autoreId: ownId,
+            emoji,
+            ricevuta: false,
           }),
         );
       } catch (reason) {
@@ -866,6 +1050,7 @@ export const registerGruppiListeners = (
     actionCreator: messaggioGruppoConfermatoRelay,
     effect: ({ payload: richiesta }) => {
       pendingGroupSent.delete(richiesta);
+      pendingGroupReactions.delete(richiesta);
     },
   });
 
@@ -876,6 +1061,32 @@ export const registerGruppiListeners = (
       pendingGroupSent.delete(payload.richiesta);
       if (item) {
         dispatch(messaggioGruppoNonInviato(item));
+      }
+      const reaction = pendingGroupReactions.get(payload.richiesta);
+      pendingGroupReactions.delete(payload.richiesta);
+      if (reaction) {
+        let superseded = false;
+        for (const other of pendingGroupReactions.values()) {
+          if (
+            other.groupId === reaction.groupId &&
+            other.targetMessageId === reaction.targetMessageId
+          ) {
+            other.previousEmoji = reaction.previousEmoji;
+            superseded = true;
+            break;
+          }
+        }
+        if (!superseded) {
+          dispatch(
+            reazioneGruppoApplicata({
+              groupId: reaction.groupId,
+              targetMessageId: reaction.targetMessageId,
+              autoreId: reaction.autoreId,
+              emoji: reaction.previousEmoji,
+              ricevuta: false,
+            }),
+          );
+        }
       }
     },
   });

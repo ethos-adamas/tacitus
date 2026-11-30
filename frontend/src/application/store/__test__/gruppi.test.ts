@@ -5,6 +5,10 @@ import {
   type InvitoGruppoRicevuto,
 } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import {
+  anteprimaAlbumAggiornata,
+  progressoAlbumCambiato,
+} from '../albumSlice';
 import { conversazioneSelezionata } from '../conversazioniSlice';
 import {
   contattoAssociato,
@@ -644,5 +648,58 @@ describe('Store Gruppi', () => {
     ).toEqual({
       [CAROL_ID]: '🎉',
     });
+  });
+
+  it('pulisce anteprime e progresso di albumSlice quando il Gruppo viene eliminato, sciolto o si viene rimossi', () => {
+    // Given
+    const store = createTestStore();
+    const seedAlbumState = () => {
+      store.dispatch(
+        anteprimaAlbumAggiornata({
+          tacitusId: GROUP_ID,
+          anteprima: { fotoIds: ['f1'], preparazione: false, invio: false },
+        }),
+      );
+      store.dispatch(
+        progressoAlbumCambiato({ tacitusId: GROUP_ID, testo: 'Invio…' }),
+      );
+    };
+
+    // When / Then: gruppoEliminatoLocalmente
+    seedAlbumState();
+    store.dispatch(gruppoEliminatoLocalmente(GROUP_ID));
+    expect(store.getState().album.anteprime[GROUP_ID]).toBeUndefined();
+    expect(store.getState().album.progresso[GROUP_ID]).toBeUndefined();
+
+    // When / Then: gruppoSciolto
+    seedAlbumState();
+    store.dispatch(gruppoSciolto(GROUP_ID));
+    expect(store.getState().album.anteprime[GROUP_ID]).toBeUndefined();
+    expect(store.getState().album.progresso[GROUP_ID]).toBeUndefined();
+
+    // When / Then: membroGruppoRimosso su proprio ID vs altro membro
+    seedAlbumState();
+    store.dispatch(
+      membroGruppoRimosso({
+        groupId: GROUP_ID,
+        targetId: BOB_ID,
+        epoca: 2,
+        firma: 'sig',
+        proprioTacitusId: ALICE_ID,
+      }),
+    );
+    expect(store.getState().album.anteprime[GROUP_ID]).toBeDefined();
+
+    store.dispatch(
+      membroGruppoRimosso({
+        groupId: GROUP_ID,
+        targetId: ALICE_ID,
+        epoca: 2,
+        firma: 'sig',
+        proprioTacitusId: ALICE_ID,
+      }),
+    );
+    expect(store.getState().album.anteprime[GROUP_ID]).toBeUndefined();
+    expect(store.getState().album.progresso[GROUP_ID]).toBeUndefined();
   });
 });
