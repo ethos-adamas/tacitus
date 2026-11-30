@@ -12,8 +12,8 @@ const LONG_PRESS_MOVE_LIMIT_PX = 10;
 const GHOST_CLICK_SUPPRESS_MS = 400;
 
 export type MessageContextTarget =
-  | { mode: 'desktop'; messageId: string; x: number; y: number }
-  | { mode: 'mobile'; messageId: string };
+  | { mode: 'desktop'; messageId: string; x: number; y: number; openId: number }
+  | { mode: 'mobile'; messageId: string; openId: number };
 
 type TouchGesture = {
   pointerId: number;
@@ -34,6 +34,14 @@ export const useMessageContextTrigger = ({
   const [activeState, setActiveState] = useState<
     { scopeKey?: string; target: MessageContextTarget } | undefined
   >(undefined);
+  const [prevScope, setPrevScope] = useState({ disabled, scopeKey });
+  if (prevScope.disabled !== disabled || prevScope.scopeKey !== scopeKey) {
+    setPrevScope({ disabled, scopeKey });
+    if (disabled || prevScope.scopeKey !== scopeKey) {
+      setActiveState(undefined);
+    }
+  }
+  const nextOpenIdRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const ghostResetTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -155,6 +163,7 @@ export const useMessageContextTrigger = ({
           messageId,
           x: event.clientX,
           y: event.clientY,
+          openId: ++nextOpenIdRef.current,
         },
       });
     },
@@ -192,7 +201,11 @@ export const useMessageContextTrigger = ({
         navigator.vibrate?.(10);
         setActiveState({
           scopeKey,
-          target: { mode: 'mobile', messageId },
+          target: {
+            mode: 'mobile',
+            messageId,
+            openId: ++nextOpenIdRef.current,
+          },
         });
       }, LONG_PRESS_DELAY_MS);
     },

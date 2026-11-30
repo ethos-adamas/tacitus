@@ -137,7 +137,9 @@ const MessageContextMenu = ({
   const startedInsideSheetRef = useRef(false);
 
   const open = target !== undefined && message !== undefined;
-  const targetKey = target ? `${target.mode}:${target.messageId}` : '';
+  const targetKey = target
+    ? `${target.openId}:${target.mode}:${target.messageId}`
+    : '';
   const pickerOpen = open && pickerTargetKey === targetKey;
 
   const quickReactions = useMemo(
@@ -223,6 +225,7 @@ const MessageContextMenu = ({
   if (!open || !target || !message) return null;
 
   const handleChooseEmoji = (emoji: string) => {
+    setPickerTargetKey(undefined);
     if (ownReaction === emoji) {
       onReact(message.id, null);
     } else {
@@ -238,6 +241,7 @@ const MessageContextMenu = ({
     );
 
   const handleReply = () => {
+    setPickerTargetKey(undefined);
     skipFocusRestoreRef.current = true;
     onReply(message);
     onClose();

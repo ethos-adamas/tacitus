@@ -408,4 +408,82 @@ describe('MessageContextMenu', () => {
     fireEvent.contextMenu(bubble, { clientX: 100, clientY: 100 });
     expect(document.querySelector('.message-context-popover')).toBeNull();
   });
+
+  it('collassa EmojiPicker quando il menu viene chiuso (da scelta emoji o Escape) e riaperto sullo stesso messaggio', () => {
+    // Given
+    const onReact = vi.fn();
+    render(<MenuHarness onReact={onReact} />);
+    const bubbleText = screen.getByText('Ciao dal messaggio');
+
+    // When: apre menu, espande EmojiPicker e sceglie un emoji
+    fireEvent.contextMenu(bubbleText, { clientX: 80, clientY: 90 });
+    fireEvent.click(screen.getByRole('button', { name: 'Altre emoji' }));
+    expect(screen.getByTestId('mock-emoji-picker')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: '🎉' }));
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+
+    // When: riapre sullo stesso messaggio -> picker deve partire chiuso
+    fireEvent.contextMenu(bubbleText, { clientX: 80, clientY: 90 });
+    expect(screen.queryByTestId('mock-emoji-picker')).toBeNull();
+    expect(
+      screen
+        .getByRole('button', { name: 'Altre emoji' })
+        .getAttribute('aria-expanded'),
+    ).toBe('false');
+
+    // When: espande di nuovo, chiude con Escape e riapre sullo stesso messaggio
+    fireEvent.click(screen.getByRole('button', { name: 'Altre emoji' }));
+    expect(screen.getByTestId('mock-emoji-picker')).toBeDefined();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+
+    fireEvent.contextMenu(bubbleText, { clientX: 80, clientY: 90 });
+
+    // Then: picker ancora chiuso
+    expect(screen.queryByTestId('mock-emoji-picker')).toBeNull();
+  });
+
+  it('non riapre il menu contestuale dopo il ripristino di disabled o scopeKey', () => {
+    // Given
+    const FlickerHarness = () => {
+      const [scopeKey, setScopeKey] = useState('chat-a');
+      const [disabled, setDisabled] = useState(false);
+      const toggleDisabled = () => setDisabled(current => !current);
+      const toggleScope = () =>
+        setScopeKey(current => (current === 'chat-a' ? 'chat-b' : 'chat-a'));
+      return (
+        <div>
+          <button type="button" onClick={toggleDisabled}>
+            Alterna disabled
+          </button>
+          <button type="button" onClick={toggleScope}>
+            Alterna chat
+          </button>
+          <MenuHarness scopeKey={scopeKey} disabled={disabled} />
+        </div>
+      );
+    };
+    render(<FlickerHarness />);
+    const bubble = document.querySelector('.message')!;
+
+    // When: menu aperto -> disabled diventa true -> disabled torna false
+    fireEvent.contextMenu(bubble, { clientX: 100, clientY: 120 });
+    expect(document.querySelector('.message-context-popover')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Alterna disabled' }));
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Alterna disabled' }));
+
+    // Then: il menu resta chiuso
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+
+    // When: menu aperto -> cambia chat A -> B -> torna a chat A
+    fireEvent.contextMenu(bubble, { clientX: 100, clientY: 120 });
+    expect(document.querySelector('.message-context-popover')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Alterna chat' }));
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Alterna chat' }));
+
+    // Then: il menu resta chiuso
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+  });
 });
