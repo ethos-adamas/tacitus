@@ -1,7 +1,6 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -37,12 +36,14 @@ import { AlbumGallery } from './Album';
 import MessageComposer from './MessageComposer';
 import MessageContextMenu from './MessageContextMenu';
 import MessageReactions from './MessageReactions';
+import NewMessagesButton from './NewMessagesButton';
 import ReplyQuote from './ReplyQuote';
 import UnreadReactionButton from './UnreadReactionButton';
 import { useAlbumLightbox } from './useAlbumLightbox';
 import { useMessageContextTrigger } from './useMessageContextTrigger';
 import { useMessageJump } from './useMessageJump';
 import { useScrollToBottomOnKeyboard } from './useScrollToBottomOnKeyboard';
+import { useSmartConversationScroll } from './useSmartConversationScroll';
 
 const resolveReplyQuoteAuthor = (
   replyTo: RiferimentoRisposta,
@@ -371,9 +372,12 @@ const ConversationContent = ({
     );
   }, [conversation.reazioniNonLette, jumpToNextUnreadReaction, visitaReazione]);
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [conversation.messaggi.length, scrollToBottom]);
+  const { jumpToBottom, newMessagesCount } = useSmartConversationScroll({
+    messagesRef,
+    messages: conversation.messaggi,
+    scopeKey: contact.tacitusId,
+    scrollToBottom,
+  });
 
   const focusedMessage = activeTarget
     ? conversation.messaggi.find(item => item.id === activeTarget.messageId)
@@ -468,10 +472,18 @@ const ConversationContent = ({
             onPointerCancel={handlePointerCancel}
           />
         </div>
-        <UnreadReactionButton
-          count={unreadReactionCount}
-          onClick={handleJumpUnreadReaction}
-        />
+        {(unreadReactionCount > 0 || newMessagesCount > 0) && (
+          <div className="chat-jump-stack">
+            <UnreadReactionButton
+              count={unreadReactionCount}
+              onClick={handleJumpUnreadReaction}
+            />
+            <NewMessagesButton
+              count={newMessagesCount}
+              onClick={jumpToBottom}
+            />
+          </div>
+        )}
       </div>
       <MessageContextMenu
         target={activeTarget}

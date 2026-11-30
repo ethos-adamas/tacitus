@@ -657,4 +657,138 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
     expect(screen.getByRole('dialog')).toBeDefined();
     expect(screen.getByText('Impostazioni del Contatto')).toBeDefined();
   });
+
+  it('mantiene lo scroll fermo quando scrollato in alto, impila NewMessagesButton sotto UnreadReactionButton e scorre in fondo al click o invio proprio', () => {
+    // Given
+    const { container, store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+    act(() => {
+      store.dispatch(
+        conversazioniCaricate({
+          perContatto: {
+            [bobId]: {
+              tacitusId: bobId,
+              bozza: '',
+              nonLetti: 0,
+              reazioniNonLette: ['msg-1'],
+              messaggi: [
+                {
+                  id: 'msg-1',
+                  direzione: 'inviato',
+                  testo: 'Primo messaggio',
+                  creatoIl: 1000,
+                  reazioni: { [bobId]: '❤️' },
+                },
+              ],
+            },
+          },
+        }),
+      );
+      store.dispatch(conversazioneSelezionata(bobId));
+    });
+    const messagesBox = container.querySelector('.messages') as HTMLDivElement;
+    Object.defineProperty(messagesBox, 'clientHeight', {
+      configurable: true,
+      value: 500,
+    });
+    Object.defineProperty(messagesBox, 'scrollHeight', {
+      configurable: true,
+      value: 1000,
+    });
+    messagesBox.scrollTop = 100;
+    fireEvent.scroll(messagesBox);
+
+    // When: arriva un messaggio in ingresso mentre l'utente è scrollato in alto
+    Object.defineProperty(messagesBox, 'scrollHeight', {
+      configurable: true,
+      value: 1120,
+    });
+    act(() => {
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'msg-2',
+            direzione: 'ricevuto',
+            testo: 'Nuovo messaggio in arrivo',
+            creatoIl: 2000,
+          },
+        }),
+      );
+    });
+
+    // Then: scrollTop non salta, e .chat-jump-stack impila UnreadReactionButton sopra NewMessagesButton
+    expect(messagesBox.scrollTop).toBe(100);
+    const jumpStack = container.querySelector('.chat-jump-stack')!;
+    expect(jumpStack).not.toBeNull();
+    const stackButtons = Array.from(jumpStack.querySelectorAll('button'));
+    expect(
+      stackButtons.map(button => button.getAttribute('aria-label')),
+    ).toEqual(['Vai al messaggio con nuova reazione', 'Vai ai nuovi messaggi']);
+    expect(stackButtons[1].textContent).toContain('1');
+
+    // When: click su NewMessagesButton
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Vai ai nuovi messaggi' }),
+    );
+
+    // Then: scorre in fondo e nasconde NewMessagesButton
+    expect(messagesBox.scrollTop).toBe(1120);
+    expect(
+      screen.queryByRole('button', { name: 'Vai ai nuovi messaggi' }),
+    ).toBeNull();
+
+    // When: torna in alto, arriva un messaggio in ingresso e poi l'utente invia un proprio messaggio
+    messagesBox.scrollTop = 100;
+    fireEvent.scroll(messagesBox);
+    Object.defineProperty(messagesBox, 'scrollHeight', {
+      configurable: true,
+      value: 1220,
+    });
+    act(() => {
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'msg-3',
+            direzione: 'ricevuto',
+            testo: 'Altro in ingresso',
+            creatoIl: 3000,
+          },
+        }),
+      );
+    });
+    expect(
+      screen.getByRole('button', { name: 'Vai ai nuovi messaggi' }).textContent,
+    ).toContain('1');
+
+    Object.defineProperty(messagesBox, 'scrollHeight', {
+      configurable: true,
+      value: 1340,
+    });
+    act(() => {
+      store.dispatch(
+        messaggioInviato({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'msg-4',
+            direzione: 'inviato',
+            testo: 'Mio messaggio',
+            creatoIl: 4000,
+          },
+        }),
+      );
+    });
+
+    // Then: invio proprio scorre in fondo e azzera il contatore
+    expect(messagesBox.scrollTop).toBe(1340);
+    expect(
+      screen.queryByRole('button', { name: 'Vai ai nuovi messaggi' }),
+    ).toBeNull();
+  });
 });

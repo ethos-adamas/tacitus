@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
@@ -521,8 +522,17 @@ describe('GroupConversation', () => {
     });
     expect(targetArticle.classList.contains('message-highlighted')).toBe(false);
 
-    // When: click sulla pillola reazione attiva 👍 2 -> rimuove con null
+    // When: click sulla pillola reazione attiva 👍 2 -> apre popover con gli autori e toggle interno rimuove con null
     fireEvent.click(screen.getByRole('button', { name: '👍 2' }));
+    expect(mockUseGruppi.reagisciGruppo).not.toHaveBeenCalled();
+    const activePopover = within(
+      document.querySelector('.reaction-details-popover') as HTMLElement,
+    );
+    expect(activePopover.getByText('Tu')).toBeDefined();
+    expect(activePopover.getByText('alice')).toBeDefined();
+    fireEvent.click(
+      activePopover.getByRole('button', { name: 'Rimuovi la tua reazione' }),
+    );
     expect(mockUseGruppi.reagisciGruppo).toHaveBeenCalledWith(
       groupId,
       'gm-1',
@@ -555,7 +565,7 @@ describe('GroupConversation', () => {
     fireEvent.focus(screen.getByLabelText('Messaggio'));
     expect(messagesBox.scrollTop).toBe(800);
 
-    // When: gruppo in sola lettura (rimosso) -> menu contestuale chiuso e pillola disabilitata
+    // When: gruppo in sola lettura (rimosso) -> menu contestuale chiuso, pillola ispezionabile ma toggle interno disabilitato
     cleanup();
     renderGroupConversation(
       {
@@ -575,9 +585,133 @@ describe('GroupConversation', () => {
       clientY: 40,
     });
     expect(document.querySelector('.message-context-popover')).toBeNull();
+    const readonlyPill = screen.getByRole('button', {
+      name: '👍 2',
+    }) as HTMLButtonElement;
+    expect(readonlyPill.disabled).toBe(false);
+    fireEvent.click(readonlyPill);
+    const readonlyPopover = within(
+      document.querySelector('.reaction-details-popover') as HTMLElement,
+    );
+    expect(readonlyPopover.getByText('Tu')).toBeDefined();
+    expect(readonlyPopover.getByText('alice')).toBeDefined();
     expect(
-      (screen.getByRole('button', { name: '👍 2' }) as HTMLButtonElement)
-        .disabled,
+      (
+        readonlyPopover.getByRole('button', {
+          name: 'Rimuovi la tua reazione',
+        }) as HTMLButtonElement
+      ).disabled,
     ).toBe(true);
+  });
+
+  it('risolve gli autori delle reazioni con fallback (Tu, membri, cronologia, Membro) e impila NewMessagesButton nei gruppi', () => {
+    // Given
+    const formerMemberId = parseTacitusId('4J4FZ-8R397-2RL8G-S59W2-S160LE');
+    const unknownId = parseTacitusId('5K5G0-9S4A8-3SM9H-T6AX3-T271MF');
+    const initialGroup = makeGroup({
+      reazioniNonLette: ['gm-1'],
+      messaggi: [
+        {
+          id: 'gm-1',
+          mittenteId: formerMemberId,
+          mittenteNickname: 'ex-membro',
+          direzione: 'ricevuto',
+          testo: 'Messaggio storico',
+          creatoIl: 1000,
+          reazioni: {
+            [bobId]: '👍',
+            [aliceId]: '👍',
+            [formerMemberId]: '🔥',
+            [unknownId]: '🎉',
+          },
+        },
+      ],
+    });
+    const active = {
+      gruppo: initialGroup,
+      presenze: { [aliceId]: true, [bobId]: true },
+      onlineCount: 2,
+      pronto: true,
+      sonoCreatore: false,
+    };
+    const { container, rerender, store } = renderGroupConversation(
+      active,
+      true,
+    );
+
+    // When: apre il popover delle reazioni
+    fireEvent.click(screen.getByRole('button', { name: '👍 2' }));
+
+    // Then: risolve Tu, membro presente, mittente storico non più in membri, e fallback Membro
+    const detailsPopover = within(
+      document.querySelector('.reaction-details-popover') as HTMLElement,
+    );
+    expect(detailsPopover.getByText('Tu')).toBeDefined();
+    expect(detailsPopover.getByText('alice')).toBeDefined();
+    expect(detailsPopover.getByText('ex-membro')).toBeDefined();
+    expect(detailsPopover.getByText('Membro')).toBeDefined();
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    // Given: utente scrollato in alto (> 80px)
+    const messagesBox = container.querySelector('.messages') as HTMLDivElement;
+    Object.defineProperty(messagesBox, 'clientHeight', {
+      configurable: true,
+      value: 500,
+    });
+    Object.defineProperty(messagesBox, 'scrollHeight', {
+      configurable: true,
+      value: 1000,
+    });
+    messagesBox.scrollTop = 100;
+    fireEvent.scroll(messagesBox);
+
+    // When: arriva un nuovo messaggio nel gruppo
+    Object.defineProperty(messagesBox, 'scrollHeight', {
+      configurable: true,
+      value: 1140,
+    });
+    mockUseGruppi.gruppoAttivo = {
+      ...active,
+      gruppo: {
+        ...initialGroup,
+        messaggi: [
+          ...initialGroup.messaggi,
+          {
+            id: 'gm-2',
+            mittenteId: aliceId,
+            mittenteNickname: 'alice',
+            direzione: 'ricevuto',
+            testo: 'Nuovo messaggio di gruppo',
+            creatoIl: 2000,
+          },
+        ],
+      },
+    };
+    rerender(
+      <Provider store={store}>
+        <GroupConversation />
+      </Provider>,
+    );
+
+    // Then: mantiene scrollTop, impila UnreadReactionButton e NewMessagesButton in .chat-jump-stack
+    expect(messagesBox.scrollTop).toBe(100);
+    const stackButtons = Array.from(
+      container.querySelectorAll('.chat-jump-stack button'),
+    );
+    expect(
+      stackButtons.map(button => button.getAttribute('aria-label')),
+    ).toEqual(['Vai al messaggio con nuova reazione', 'Vai ai nuovi messaggi']);
+    expect(stackButtons[1].textContent).toContain('1');
+
+    // When: click su NewMessagesButton
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Vai ai nuovi messaggi' }),
+    );
+
+    // Then: scorre in fondo e nasconde NewMessagesButton
+    expect(messagesBox.scrollTop).toBe(1140);
+    expect(
+      screen.queryByRole('button', { name: 'Vai ai nuovi messaggi' }),
+    ).toBeNull();
   });
 });

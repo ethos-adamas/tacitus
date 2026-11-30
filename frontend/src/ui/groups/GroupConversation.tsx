@@ -1,7 +1,6 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -25,12 +24,14 @@ import { AlbumGallery } from '../conversation/Album';
 import MessageComposer from '../conversation/MessageComposer';
 import MessageContextMenu from '../conversation/MessageContextMenu';
 import MessageReactions from '../conversation/MessageReactions';
+import NewMessagesButton from '../conversation/NewMessagesButton';
 import ReplyQuote from '../conversation/ReplyQuote';
 import UnreadReactionButton from '../conversation/UnreadReactionButton';
 import { useAlbumLightbox } from '../conversation/useAlbumLightbox';
 import { useMessageContextTrigger } from '../conversation/useMessageContextTrigger';
 import { useMessageJump } from '../conversation/useMessageJump';
 import { useScrollToBottomOnKeyboard } from '../conversation/useScrollToBottomOnKeyboard';
+import { useSmartConversationScroll } from '../conversation/useSmartConversationScroll';
 import { Button } from '../kit/Button';
 import PhotoViewer from '../kit/PhotoViewer';
 import GroupSettingsDialog from './GroupSettingsDialog';
@@ -83,6 +84,7 @@ type GroupMessageProps = {
   showTimestamp: boolean;
   highlighted: boolean;
   reactionsDisabled: boolean;
+  resolveReactionAuthorName: (tacitusId: TacitusId) => string;
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
   onOpenPhoto: (albumId: string, index: number) => void;
   onJumpToMessage: (messageId: string) => void;
@@ -112,6 +114,7 @@ const GroupMessage = memo(
     ownId,
     reactionsDisabled,
     replyAuthor,
+    resolveReactionAuthorName,
     showSender,
     showTimestamp,
   }: GroupMessageProps) => (
@@ -162,6 +165,7 @@ const GroupMessage = memo(
         reactions={message.reazioni}
         ownId={ownId}
         disabled={reactionsDisabled}
+        resolveAuthorName={resolveReactionAuthorName}
         onToggle={onToggleReaction}
       />
     </article>
@@ -173,6 +177,7 @@ type GroupMessageHistoryProps = {
   ownId?: TacitusId;
   highlightedMessageId?: string;
   reactionsDisabled: boolean;
+  resolveReactionAuthorName: (tacitusId: TacitusId) => string;
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
   onOpenPhoto: (albumId: string, index: number) => void;
   onJumpToMessage: (messageId: string) => void;
@@ -199,6 +204,7 @@ const GroupMessageHistory = memo(
     onToggleReaction,
     ownId,
     reactionsDisabled,
+    resolveReactionAuthorName,
   }: GroupMessageHistoryProps) =>
     group.messaggi.map((message, index) => {
       const prev = group.messaggi[index - 1];
@@ -226,6 +232,7 @@ const GroupMessageHistory = memo(
           showTimestamp={showTimestamp}
           highlighted={highlightedMessageId === message.id}
           reactionsDisabled={reactionsDisabled}
+          resolveReactionAuthorName={resolveReactionAuthorName}
           onAlbumLoaded={onAlbumLoaded}
           onOpenPhoto={onOpenPhoto}
           onJumpToMessage={onJumpToMessage}
@@ -401,9 +408,25 @@ const GroupConversationContent = ({
     jumpToNextUnreadReaction(group.reazioniNonLette ?? [], onVisitReaction);
   }, [group.reazioniNonLette, jumpToNextUnreadReaction, onVisitReaction]);
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [group.messaggi.length, scrollToBottom]);
+  const resolveReactionAuthorName = useCallback(
+    (tacitusId: TacitusId): string => {
+      if (effectiveOwnId && tacitusId === effectiveOwnId) return 'Tu';
+      return (
+        group.membri[tacitusId]?.nickname ??
+        group.messaggi.find(item => item.mittenteId === tacitusId)
+          ?.mittenteNickname ??
+        'Membro'
+      );
+    },
+    [effectiveOwnId, group.membri, group.messaggi],
+  );
+
+  const { jumpToBottom, newMessagesCount } = useSmartConversationScroll({
+    messagesRef,
+    messages: group.messaggi,
+    scopeKey: group.groupId,
+    scrollToBottom,
+  });
 
   const focusedMessage = activeTarget
     ? group.messaggi.find(item => item.id === activeTarget.messageId)
@@ -495,6 +518,7 @@ const GroupConversationContent = ({
             ownId={effectiveOwnId}
             highlightedMessageId={highlightedMessageId}
             reactionsDisabled={composerDisabled}
+            resolveReactionAuthorName={resolveReactionAuthorName}
             onAlbumLoaded={rememberAlbum}
             onOpenPhoto={openPhoto}
             onJumpToMessage={handleJumpToMessage}
@@ -506,10 +530,18 @@ const GroupConversationContent = ({
             onPointerCancel={handlePointerCancel}
           />
         </div>
-        <UnreadReactionButton
-          count={unreadReactionCount}
-          onClick={handleJumpUnreadReaction}
-        />
+        {(unreadReactionCount > 0 || newMessagesCount > 0) && (
+          <div className="chat-jump-stack">
+            <UnreadReactionButton
+              count={unreadReactionCount}
+              onClick={handleJumpUnreadReaction}
+            />
+            <NewMessagesButton
+              count={newMessagesCount}
+              onClick={jumpToBottom}
+            />
+          </div>
+        )}
       </div>
 
       <MessageContextMenu
