@@ -3,6 +3,12 @@ import {
   creaConversazione,
   type Conversazione,
 } from '../../domain/conversazioni';
+import {
+  accodaReazioneNonLetta,
+  applicaReazione,
+  rimuoviReazioneNonLetta,
+  type RiferimentoRisposta,
+} from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   contattoAssociato,
@@ -12,6 +18,7 @@ import {
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
+  reazioneApplicata,
 } from './eventi';
 
 export type ConversazioniState = {
@@ -42,6 +49,31 @@ const conversazioniSlice = createSlice({
       { payload }: PayloadAction<{ tacitusId: TacitusId; bozza: string }>,
     ) => {
       state.perContatto[payload.tacitusId].bozza = payload.bozza;
+    },
+    rispostaImpostata: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        tacitusId: TacitusId;
+        rispostaA?: RiferimentoRisposta;
+      }>,
+    ) => {
+      const conversazione = state.perContatto[payload.tacitusId];
+      if (!conversazione) return;
+      if (payload.rispostaA) {
+        conversazione.rispostaInCorso = payload.rispostaA;
+      } else {
+        delete conversazione.rispostaInCorso;
+      }
+    },
+    reazioneNonLettaVisitata: (
+      state,
+      { payload }: PayloadAction<{ tacitusId: TacitusId; messageId: string }>,
+    ) => {
+      const conversazione = state.perContatto[payload.tacitusId];
+      if (!conversazione) return;
+      rimuoviReazioneNonLetta(conversazione, payload.messageId);
     },
   },
   extraReducers: builder => {
@@ -81,17 +113,42 @@ const conversazioniSlice = createSlice({
         ) {
           conversazione.messaggi.push(payload.messaggio);
         }
-        if (!payload.messaggio.album) conversazione.bozza = '';
+        if (!payload.messaggio.album) {
+          conversazione.bozza = '';
+          delete conversazione.rispostaInCorso;
+        }
       })
       .addCase(messaggioNonInviato, (state, { payload }) => {
         const conversazione = state.perContatto[payload.tacitusId];
         if (!conversazione) return;
+        const removed = conversazione.messaggi.find(
+          messaggio => messaggio.id === payload.messageId,
+        );
         conversazione.messaggi = conversazione.messaggi.filter(
           messaggio => messaggio.id !== payload.messageId,
         );
         if (conversazione.bozza === '') {
           conversazione.bozza = payload.testo;
         }
+        const risposta = payload.rispostaA ?? removed?.rispostaA;
+        if (risposta && !conversazione.rispostaInCorso) {
+          conversazione.rispostaInCorso = risposta;
+        }
+      })
+      .addCase(reazioneApplicata, (state, { payload }) => {
+        const conversazione = state.perContatto[payload.tacitusId];
+        if (!conversazione) return;
+        const applied = applicaReazione(
+          conversazione.messaggi,
+          payload.targetMessageId,
+          payload.autoreId,
+          payload.emoji,
+        );
+        if (!applied || !payload.ricevuta || payload.emoji === null) return;
+        if (state.idConversazioneAttiva !== payload.tacitusId) {
+          conversazione.nonLetti += 1;
+        }
+        accodaReazioneNonLetta(conversazione, payload.targetMessageId);
       })
       .addCase(gruppoSelezionato, (state, { payload }) => {
         if (payload !== undefined) {
@@ -105,5 +162,7 @@ export const {
   bozzaAggiornata,
   conversazioneSelezionata,
   conversazioniCaricate,
+  reazioneNonLettaVisitata,
+  rispostaImpostata,
 } = conversazioniSlice.actions;
 export const conversazioniReducer = conversazioniSlice.reducer;

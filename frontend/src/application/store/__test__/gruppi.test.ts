@@ -20,7 +20,9 @@ import {
   membroGruppoRimosso,
   membroGruppoUscitoRicevuto,
   messaggioGruppoInviato,
+  messaggioGruppoNonInviato,
   messaggioGruppoRicevuto,
+  reazioneGruppoApplicata,
   relayConnesso,
   relayDisconnesso,
   statoGruppoApplicato,
@@ -37,6 +39,8 @@ import {
   invitoGruppoInviatoLocale,
   membroGruppoRimossoLocalmente,
   prontezzaGruppoCambiata,
+  reazioneGruppoNonLettaVisitata,
+  rispostaGruppoImpostata,
 } from '../gruppiSlice';
 import { createTestStore } from '../store';
 
@@ -461,6 +465,184 @@ describe('Store Gruppi', () => {
     expect(store.getState().gruppi.presenzePerGruppo[GROUP_ID]).toEqual({
       [ALICE_ID]: true,
       [BOB_ID]: false,
+    });
+  });
+
+  it('gestisce rispostaInCorso nei gruppi, invio album vs risposta e rollback messaggioGruppoNonInviato', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(gruppoCreato(createCreatorGroup()));
+    const replyRef = {
+      messageId: 'gm-orig',
+      senderId: BOB_ID,
+      excerpt: 'messaggio nel gruppo',
+    };
+    store.dispatch(
+      bozzaGruppoAggiornata({ groupId: GROUP_ID, bozza: 'risposta' }),
+    );
+
+    // When
+    store.dispatch(
+      rispostaGruppoImpostata({ groupId: GROUP_ID, rispostaA: replyRef }),
+    );
+    store.dispatch(
+      messaggioGruppoInviato({
+        groupId: GROUP_ID,
+        messaggio: {
+          id: 'ga-1',
+          mittenteId: ALICE_ID,
+          mittenteNickname: 'alice',
+          direzione: 'inviato',
+          testo: '',
+          creatoIl: 10,
+          album: { id: crypto.randomUUID(), count: 2 },
+        },
+      }),
+    );
+
+    // Then: album inviato non cancella bozza e rispostaInCorso
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].bozza).toBe('risposta');
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].rispostaInCorso).toEqual(
+      replyRef,
+    );
+
+    // When: invio risposta testuale e poi rollback
+    store.dispatch(
+      messaggioGruppoInviato({
+        groupId: GROUP_ID,
+        messaggio: {
+          id: 'gm-rep',
+          mittenteId: ALICE_ID,
+          mittenteNickname: 'alice',
+          direzione: 'inviato',
+          testo: 'risposta',
+          creatoIl: 20,
+          rispostaA: replyRef,
+        },
+      }),
+    );
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].bozza).toBe('');
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].rispostaInCorso,
+    ).toBeUndefined();
+
+    store.dispatch(
+      messaggioGruppoNonInviato({
+        groupId: GROUP_ID,
+        messageId: 'gm-rep',
+        testo: 'risposta',
+        rispostaA: replyRef,
+      }),
+    );
+
+    // Then
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].bozza).toBe('risposta');
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].rispostaInCorso).toEqual(
+      replyRef,
+    );
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].messaggi.map(m => m.id),
+    ).toEqual(['ga-1']);
+  });
+
+  it('applica, sostituisce e rimuove reazioni nei gruppi aggiornando nonLetti e reazioniNonLette', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(gruppoCreato(createCreatorGroup()));
+    store.dispatch(
+      messaggioGruppoRicevuto({
+        groupId: GROUP_ID,
+        messaggio: {
+          id: 'gm-1',
+          mittenteId: BOB_ID,
+          mittenteNickname: 'bob',
+          direzione: 'ricevuto',
+          testo: 'ciao a tutti',
+          creatoIl: 100,
+        },
+      }),
+    );
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].nonLetti).toBe(1);
+
+    // When: reazione ricevuta su gruppo non attivo
+    store.dispatch(
+      reazioneGruppoApplicata({
+        groupId: GROUP_ID,
+        targetMessageId: 'gm-1',
+        autoreId: BOB_ID,
+        emoji: '👍',
+        ricevuta: true,
+      }),
+    );
+    store.dispatch(
+      reazioneGruppoApplicata({
+        groupId: GROUP_ID,
+        targetMessageId: 'gm-1',
+        autoreId: CAROL_ID,
+        emoji: '🎉',
+        ricevuta: true,
+      }),
+    );
+    store.dispatch(
+      reazioneGruppoApplicata({
+        groupId: GROUP_ID,
+        targetMessageId: 'gm-missing',
+        autoreId: BOB_ID,
+        emoji: '😮',
+        ricevuta: true,
+      }),
+    );
+
+    // Then
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].messaggi[0].reazioni,
+    ).toEqual({
+      [BOB_ID]: '👍',
+      [CAROL_ID]: '🎉',
+    });
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].nonLetti).toBe(3);
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].reazioniNonLette,
+    ).toEqual(['gm-1']);
+
+    // When: statoGruppoApplicato aggiorna il gruppo e poi si visita la reazione
+    store.dispatch(
+      statoGruppoApplicato({
+        groupId: GROUP_ID,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        membri: [
+          { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1, online: true },
+          { tacitusId: BOB_ID, nickname: 'bob', epoca: 1, online: true },
+        ],
+        revoche: [],
+      }),
+    );
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].reazioniNonLette,
+    ).toEqual(['gm-1']);
+
+    store.dispatch(
+      reazioneGruppoNonLettaVisitata({ groupId: GROUP_ID, messageId: 'gm-1' }),
+    );
+    store.dispatch(
+      reazioneGruppoApplicata({
+        groupId: GROUP_ID,
+        targetMessageId: 'gm-1',
+        autoreId: BOB_ID,
+        emoji: null,
+        ricevuta: true,
+      }),
+    );
+
+    // Then
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].reazioniNonLette,
+    ).toBeUndefined();
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].messaggi[0].reazioni,
+    ).toEqual({
+      [CAROL_ID]: '🎉',
     });
   });
 });

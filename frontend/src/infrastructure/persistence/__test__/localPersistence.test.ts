@@ -1,20 +1,133 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../encoding/base64Url';
+import { REACTION_FREQUENCY_KEY } from '../../emoji/reactionFrequency';
 import {
   clearLocalData,
   decryptSnapshot,
+  deleteContactAlbums,
   encryptSnapshot,
+  loadAlbum,
   parsePersistedState,
+  saveAlbum,
+  saveIdentity,
 } from '../localPersistence';
 
 const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const GROUP_ID = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const VALID_PUBLIC_KEY = toBase64Url(
   new Uint8Array([4, ...new Array(64).fill(1)]),
 );
 const VALID_SIGNATURE = toBase64Url(new Uint8Array(64).fill(2));
 
+const createMemoryIndexedDb = () => {
+  const stores = new Map<string, Map<IDBValidKey, unknown>>();
+  const ensureStore = (name: string) => {
+    let map = stores.get(name);
+    if (!map) {
+      map = new Map();
+      stores.set(name, map);
+    }
+    return map;
+  };
+  const makeRequest = <T>(executor: () => T): IDBRequest<T> => {
+    const req: {
+      result?: T;
+      error?: DOMException | null;
+      onsuccess?: () => void;
+      onerror?: () => void;
+    } = {};
+    queueMicrotask(() => {
+      try {
+        req.result = executor();
+        req.onsuccess?.();
+      } catch (err) {
+        req.error = err as DOMException;
+        req.onerror?.();
+      }
+    });
+    return req as unknown as IDBRequest<T>;
+  };
+
+  return {
+    stores,
+    indexedDB: {
+      open: () => {
+        const openReq: {
+          result?: unknown;
+          error?: DOMException | null;
+          onupgradeneeded?: () => void;
+          onsuccess?: () => void;
+          onerror?: () => void;
+        } = {};
+        const db = {
+          objectStoreNames: {
+            contains: (name: string) => stores.has(name),
+          },
+          createObjectStore: (name: string) => {
+            ensureStore(name);
+          },
+          close: () => undefined,
+          transaction: (storeName: string) => {
+            const tx: {
+              error?: DOMException | null;
+              oncomplete?: () => void;
+              onabort?: () => void;
+              objectStore: (name: string) => unknown;
+            } = {
+              objectStore: (name: string) => {
+                const map = ensureStore(name);
+                return {
+                  get: (key: IDBValidKey) => makeRequest(() => map.get(key)),
+                  getAllKeys: () => makeRequest(() => [...map.keys()]),
+                  put: (value: unknown, key: IDBValidKey) => {
+                    map.set(key, value);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  add: (value: unknown, key: IDBValidKey) => {
+                    if (map.has(key)) {
+                      tx.error = new DOMException(
+                        'Duplicate',
+                        'ConstraintError',
+                      );
+                      queueMicrotask(() => tx.onabort?.());
+                      return;
+                    }
+                    map.set(key, value);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  delete: (key: IDBValidKey) => {
+                    map.delete(key);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                };
+              },
+            };
+            void storeName;
+            return tx;
+          },
+        };
+        openReq.result = db;
+        queueMicrotask(() => {
+          openReq.onupgradeneeded?.();
+          openReq.onsuccess?.();
+        });
+        return openReq;
+      },
+      deleteDatabase: () => {
+        const request: { onsuccess?: () => void; onerror?: () => void } = {};
+        queueMicrotask(() => request.onsuccess?.());
+        return request;
+      },
+    },
+  };
+};
+
 describe('snapshot locale cifrato', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
   it('rifiuta uno snapshot manomesso', async () => {
     // Given
     const key = await crypto.subtle.generateKey(
@@ -174,38 +287,6 @@ describe('snapshot locale cifrato', () => {
     expect(parseBadSignature).toThrow('Dati locali non validi.');
   });
 
-  it('rimuove le chiavi di preferenza suono e larghezza sidebar durante clearLocalData', async () => {
-    // Given
-    const storage = new Map<string, string>([
-      ['tacitus.v3.notifications.sound', 'true'],
-      ['tacitus.v3.sidebar.width', '420'],
-    ]);
-    const removeItem = vi.fn((key: string) => storage.delete(key));
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
-      removeItem,
-      clear: () => storage.clear(),
-    });
-    vi.stubGlobal('indexedDB', {
-      deleteDatabase: () => {
-        const request: { onsuccess?: () => void; onerror?: () => void } = {};
-        queueMicrotask(() => request.onsuccess?.());
-        return request;
-      },
-    });
-
-    // When
-    await clearLocalData();
-
-    // Then
-    expect(removeItem).toHaveBeenCalledWith('tacitus.v3.notifications.sound');
-    expect(removeItem).toHaveBeenCalledWith('tacitus.v3.sidebar.width');
-    expect(storage.get('tacitus.v3.notifications.sound')).toBeUndefined();
-    expect(storage.get('tacitus.v3.sidebar.width')).toBeUndefined();
-    vi.unstubAllGlobals();
-  });
-
   it('persiste gruppi.perGruppo nello snapshot cifrato escludendo campi volatili e validando i dati', async () => {
     // Given
     const key = await crypto.subtle.generateKey(
@@ -354,5 +435,357 @@ describe('snapshot locale cifrato', () => {
     expect(parsed.sessioniGruppo).toEqual(snapshot.sessioniGruppo);
     expect(parseBadSession).toThrow('Dati locali non validi.');
     expect(parseBadOfflineCapable).toThrow('Dati locali non validi.');
+  });
+
+  it('carica snapshot legacy 2.0.0 e fa round-trip 2.1.0 per risposte, reazioni, reazioniNonLette e album di gruppo scartando rispostaInCorso', async () => {
+    // Given
+    const key = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const albumId = crypto.randomUUID();
+    const snapshot200 = {
+      conversazioni: {
+        perContatto: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            bozza: '',
+            messaggi: [
+              {
+                id: 'legacy-1',
+                direzione: 'ricevuto',
+                testo: 'messaggio 2.0.0',
+                creatoIl: 1,
+              },
+            ],
+            nonLetti: 0,
+          },
+        },
+      },
+      relazioni: { blocchi: {}, intenti: {}, contatti: {}, relazioni: {} },
+      gruppi: {
+        perGruppo: {
+          [GROUP_ID]: {
+            groupId: GROUP_ID,
+            nome: 'Squadra',
+            creatoreId: ALICE_ID,
+            stato: 'attivo',
+            epocaCorrente: 1,
+            certificatoMembro: {
+              creatoreNickname: 'alice',
+              creatorePublicKey: VALID_PUBLIC_KEY,
+              epoca: 1,
+              firma: VALID_SIGNATURE,
+            },
+            membri: {
+              [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+            },
+            invitatiInAttesa: {},
+            revoche: {},
+            messaggi: [
+              {
+                id: 'legacy-g-1',
+                mittenteId: ALICE_ID,
+                mittenteNickname: 'alice',
+                direzione: 'ricevuto',
+                testo: 'gruppo 2.0.0',
+                creatoIl: 2,
+              },
+            ],
+            bozza: '',
+            nonLetti: 0,
+          },
+        },
+      },
+    };
+    const snapshot210 = {
+      conversazioni: {
+        perContatto: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            bozza: 'bozza',
+            nonLetti: 1,
+            rispostaInCorso: {
+              messageId: 'm-1',
+              senderId: ALICE_ID,
+              excerpt: 'non persistere',
+            },
+            reazioniNonLette: ['m-1'],
+            messaggi: [
+              {
+                id: 'm-1',
+                direzione: 'inviato',
+                testo: 'ciao',
+                creatoIl: 10,
+                rispostaA: {
+                  messageId: 'm-0',
+                  senderId: ALICE_ID,
+                  excerpt: 'citazione',
+                },
+                reazioni: { [ALICE_ID]: '❤️' },
+              },
+              {
+                id: 'm-2',
+                direzione: 'ricevuto',
+                testo: 'senza mittente',
+                creatoIl: 20,
+                rispostaA: { messageId: 'm-old', excerpt: 'estratto' },
+              },
+            ],
+          },
+        },
+      },
+      relazioni: { blocchi: {}, intenti: {}, contatti: {}, relazioni: {} },
+      gruppi: {
+        perGruppo: {
+          [GROUP_ID]: {
+            ...snapshot200.gruppi.perGruppo[GROUP_ID],
+            rispostaInCorso: { messageId: 'gm-1', excerpt: 'volatile' },
+            reazioniNonLette: [],
+            messaggi: [
+              {
+                id: albumId,
+                mittenteId: ALICE_ID,
+                mittenteNickname: 'alice',
+                direzione: 'ricevuto',
+                testo: '',
+                creatoIl: 30,
+                album: { id: albumId, count: 2 },
+                rispostaA: {
+                  messageId: 'gm-0',
+                  senderId: ALICE_ID,
+                  excerpt: 'Foto',
+                },
+                reazioni: { [ALICE_ID]: '👍' },
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    // When
+    const parsedLegacy = parsePersistedState(snapshot200);
+    const encrypted210 = await encryptSnapshot(key, snapshot210);
+    const parsed210 = parsePersistedState(
+      await decryptSnapshot(key, encrypted210),
+    );
+
+    // Then
+    expect(
+      parsedLegacy.conversazioni.perContatto[ALICE_ID].messaggi[0],
+    ).toEqual(snapshot200.conversazioni.perContatto[ALICE_ID].messaggi[0]);
+    expect(
+      parsed210.conversazioni.perContatto[ALICE_ID].rispostaInCorso,
+    ).toBeUndefined();
+    expect(
+      parsed210.conversazioni.perContatto[ALICE_ID].reazioniNonLette,
+    ).toEqual(['m-1']);
+    expect(
+      parsed210.conversazioni.perContatto[ALICE_ID].messaggi[0].rispostaA,
+    ).toEqual({
+      messageId: 'm-0',
+      senderId: ALICE_ID,
+      excerpt: 'citazione',
+    });
+    expect(
+      parsed210.conversazioni.perContatto[ALICE_ID].messaggi[0].reazioni,
+    ).toEqual({ [ALICE_ID]: '❤️' });
+    expect(
+      parsed210.gruppi?.perGruppo[GROUP_ID].rispostaInCorso,
+    ).toBeUndefined();
+    expect(
+      parsed210.gruppi?.perGruppo[GROUP_ID].reazioniNonLette,
+    ).toBeUndefined();
+    expect(parsed210.gruppi?.perGruppo[GROUP_ID].messaggi[0].album).toEqual({
+      id: albumId,
+      count: 2,
+    });
+    expect(parsed210.gruppi?.perGruppo[GROUP_ID].messaggi[0].reazioni).toEqual({
+      [ALICE_ID]: '👍',
+    });
+
+    // Malformed 2.1.0 fields rejected
+    for (const badMsg of [
+      { rispostaA: { messageId: '', excerpt: 'x' } },
+      { rispostaA: { messageId: 'm-1', senderId: 'bad', excerpt: 'x' } },
+      { rispostaA: { messageId: 'm-1', excerpt: 'x'.repeat(161) } },
+      { reazioni: { 'bad-id': '👍' } },
+      { reazioni: { [ALICE_ID]: '' } },
+      { reazioni: { [ALICE_ID]: 'a'.repeat(33) } },
+      { reazioni: ['👍'] },
+    ]) {
+      expect(() =>
+        parsePersistedState({
+          ...snapshot200,
+          conversazioni: {
+            perContatto: {
+              [ALICE_ID]: {
+                ...snapshot200.conversazioni.perContatto[ALICE_ID],
+                messaggi: [
+                  {
+                    ...snapshot200.conversazioni.perContatto[ALICE_ID]
+                      .messaggi[0],
+                    ...badMsg,
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      ).toThrow('Dati locali non validi.');
+    }
+    expect(() =>
+      parsePersistedState({
+        ...snapshot200,
+        conversazioni: {
+          perContatto: {
+            [ALICE_ID]: {
+              ...snapshot200.conversazioni.perContatto[ALICE_ID],
+              reazioniNonLette: [''],
+            },
+          },
+        },
+      }),
+    ).toThrow('Dati locali non validi.');
+    expect(() =>
+      parsePersistedState({
+        ...snapshot200,
+        gruppi: {
+          perGruppo: {
+            [GROUP_ID]: {
+              ...snapshot200.gruppi.perGruppo[GROUP_ID],
+              messaggi: [
+                {
+                  ...snapshot200.gruppi.perGruppo[GROUP_ID].messaggi[0],
+                  album: { id: 'not-uuid', count: 1 },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    ).toThrow('Dati locali non validi.');
+  });
+
+  it('salva, carica ed elimina album associati sia a TacitusId che a GroupId', async () => {
+    // Given
+    const memDb = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', memDb.indexedDB);
+    const keyPair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    );
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const identity = {
+      provider: 'browser' as const,
+      nickname: 'alice',
+      tacitusId: ALICE_ID,
+      publicKey: new Uint8Array(65),
+      privateKey: keyPair.privateKey,
+      storageKey,
+    };
+    await saveIdentity(identity);
+    // Minimal 1x1 VP8L WebP bitstream matching validateWebP.
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 18, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+      0x38, 0x4c, 5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0,
+    ]);
+    const groupAlbumId = crypto.randomUUID();
+    const contactAlbumId = crypto.randomUUID();
+
+    // When
+    await saveAlbum(identity, GROUP_ID, groupAlbumId, [webp]);
+    await saveAlbum(identity, ALICE_ID, contactAlbumId, [webp]);
+    const loadedGroupAlbum = await loadAlbum(identity, GROUP_ID, groupAlbumId);
+    const loadedContactAlbum = await loadAlbum(
+      identity,
+      ALICE_ID,
+      contactAlbumId,
+    );
+
+    // Then
+    expect(loadedGroupAlbum).toHaveLength(1);
+    expect(loadedGroupAlbum[0].startsWith('data:image/webp;base64,')).toBe(
+      true,
+    );
+    expect(loadedContactAlbum).toHaveLength(1);
+    await expect(loadAlbum(identity, ALICE_ID, groupAlbumId)).rejects.toThrow(
+      'Dati locali non validi.',
+    );
+
+    // When: elimina solo gli album del gruppo
+    await deleteContactAlbums(GROUP_ID);
+
+    // Then: album del gruppo rimosso, album contatto intatto
+    await expect(loadAlbum(identity, GROUP_ID, groupAlbumId)).rejects.toThrow(
+      'Foto locali non disponibili.',
+    );
+    await expect(
+      loadAlbum(identity, ALICE_ID, contactAlbumId),
+    ).resolves.toHaveLength(1);
+
+    // When: elimina album contatto specifico e verifica retrocompatibilità record { tacitusId }
+    const legacyId = crypto.randomUUID();
+    const legacyEncrypted = await encryptSnapshot(storageKey, {
+      tacitusId: ALICE_ID,
+      id: legacyId,
+      images: [toBase64Url(webp)],
+    });
+    memDb.stores.get('assets')?.set(legacyId, legacyEncrypted);
+    await expect(loadAlbum(identity, ALICE_ID, legacyId)).resolves.toHaveLength(
+      1,
+    );
+    await deleteContactAlbums(ALICE_ID, contactAlbumId);
+    await expect(loadAlbum(identity, ALICE_ID, contactAlbumId)).rejects.toThrow(
+      'Foto locali non disponibili.',
+    );
+    await deleteContactAlbums(ALICE_ID, legacyId);
+    await expect(loadAlbum(identity, ALICE_ID, legacyId)).rejects.toThrow(
+      'Foto locali non disponibili.',
+    );
+    await expect(
+      saveAlbum(identity, 'bad-scope' as never, crypto.randomUUID(), [webp]),
+    ).rejects.toThrow('Dati locali non validi.');
+  });
+
+  it('rimuove le chiavi di preferenza suono, larghezza sidebar e frequenza emoji durante clearLocalData', async () => {
+    // Given
+    const storage = new Map<string, string>([
+      ['tacitus.v3.notifications.sound', 'true'],
+      ['tacitus.v3.sidebar.width', '420'],
+      [REACTION_FREQUENCY_KEY, '{"🔥":3}'],
+    ]);
+    const removeItem = vi.fn((key: string) => storage.delete(key));
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem,
+      clear: () => storage.clear(),
+    });
+    vi.stubGlobal('indexedDB', {
+      deleteDatabase: () => {
+        const request: { onsuccess?: () => void; onerror?: () => void } = {};
+        queueMicrotask(() => request.onsuccess?.());
+        return request;
+      },
+    });
+
+    // When
+    await clearLocalData();
+
+    // Then
+    expect(removeItem).toHaveBeenCalledWith('tacitus.v3.notifications.sound');
+    expect(removeItem).toHaveBeenCalledWith('tacitus.v3.sidebar.width');
+    expect(removeItem).toHaveBeenCalledWith(REACTION_FREQUENCY_KEY);
+    expect(storage.get('tacitus.v3.notifications.sound')).toBeUndefined();
+    expect(storage.get('tacitus.v3.sidebar.width')).toBeUndefined();
+    expect(storage.get(REACTION_FREQUENCY_KEY)).toBeUndefined();
   });
 });

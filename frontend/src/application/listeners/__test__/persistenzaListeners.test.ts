@@ -7,6 +7,8 @@ import {
   bozzaAggiornata,
   conversazioneSelezionata,
   conversazioniReducer,
+  reazioneNonLettaVisitata,
+  rispostaImpostata,
 } from '../../store/conversazioniSlice';
 import {
   contattoAssociato,
@@ -19,6 +21,8 @@ import {
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
+  reazioneApplicata,
+  reazioneGruppoApplicata,
   ricevutaRiconnessioneSalvata,
   sessioneSicuraAzzerata,
   sessioneSicuraStabilita,
@@ -29,6 +33,8 @@ import {
   bozzaGruppoAggiornata,
   gruppiReducer,
   gruppoCreato,
+  reazioneGruppoNonLettaVisitata,
+  rispostaGruppoImpostata,
 } from '../../store/gruppiSlice';
 import {
   identitaLocaleDisponibile,
@@ -488,6 +494,150 @@ describe('persistenza della Messaggistica', () => {
     expect(saved.conversazioni.perContatto[ALICE_ID].bozza).toBe('riprova');
     expect(saved.gruppi?.perGruppo[groupId].messaggi).toEqual([]);
     expect(saved.gruppi?.perGruppo[groupId].bozza).toBe('gruppo riprova');
+  });
+
+  it('persiste reazioni e reazioniNonLette escludendo rispostaInCorso e rimuovendo array vuoti', async () => {
+    // Given
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+      }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: ALICE_ID,
+        messaggio: {
+          id: 'm-1',
+          direzione: 'ricevuto',
+          testo: 'ciao',
+          creatoIl: 1,
+        },
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [
+          {
+            id: 'gm-1',
+            mittenteId: ALICE_ID,
+            mittenteNickname: 'alice',
+            direzione: 'ricevuto',
+            testo: 'salve',
+            creatoIl: 2,
+          },
+        ],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      rispostaImpostata({
+        tacitusId: ALICE_ID,
+        rispostaA: { messageId: 'm-1', excerpt: 'ciao' },
+      }),
+    );
+    store.dispatch(
+      rispostaGruppoImpostata({
+        groupId,
+        rispostaA: { messageId: 'gm-1', excerpt: 'salve' },
+      }),
+    );
+    vi.mocked(enqueueStateSave).mockClear();
+
+    // When
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'm-1',
+        autoreId: ALICE_ID,
+        emoji: '🔥',
+        ricevuta: true,
+      }),
+    );
+    store.dispatch(
+      reazioneGruppoApplicata({
+        groupId,
+        targetMessageId: 'gm-1',
+        autoreId: ALICE_ID,
+        emoji: '🎉',
+        ricevuta: true,
+      }),
+    );
+    await Promise.resolve();
+
+    // Then
+    expect(enqueueStateSave).toHaveBeenCalledTimes(2);
+    const savedWithReactions = vi.mocked(enqueueStateSave).mock.calls[1][1];
+    expect(
+      'rispostaInCorso' in
+        savedWithReactions.conversazioni.perContatto[ALICE_ID],
+    ).toBe(false);
+    expect(
+      'rispostaInCorso' in
+        (savedWithReactions.gruppi?.perGruppo[groupId] ?? {}),
+    ).toBe(false);
+    expect(
+      savedWithReactions.conversazioni.perContatto[ALICE_ID].reazioniNonLette,
+    ).toEqual(['m-1']);
+    expect(
+      savedWithReactions.gruppi?.perGruppo[groupId].reazioniNonLette,
+    ).toEqual(['gm-1']);
+
+    // When: visita reazioni
+    vi.mocked(enqueueStateSave).mockClear();
+    store.dispatch(
+      reazioneNonLettaVisitata({ tacitusId: ALICE_ID, messageId: 'm-1' }),
+    );
+    store.dispatch(
+      reazioneGruppoNonLettaVisitata({ groupId, messageId: 'gm-1' }),
+    );
+    await Promise.resolve();
+
+    // Then
+    expect(enqueueStateSave).toHaveBeenCalledTimes(2);
+    const savedCleared = vi.mocked(enqueueStateSave).mock.calls[1][1];
+    expect(
+      savedCleared.conversazioni.perContatto[ALICE_ID].reazioniNonLette,
+    ).toBeUndefined();
+    expect(
+      savedCleared.gruppi?.perGruppo[groupId].reazioniNonLette,
+    ).toBeUndefined();
   });
 });
 

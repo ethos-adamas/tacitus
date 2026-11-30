@@ -19,7 +19,13 @@ import {
   type MessaggioGruppo,
   type RevocaGruppo,
 } from '../../domain/gruppi';
-import type { Messaggio } from '../../domain/messaggi';
+import {
+  isValidReactionEmoji,
+  isValidReplyExcerpt,
+  isValidReplyMessageId,
+  type Messaggio,
+  type RiferimentoRisposta,
+} from '../../domain/messaggi';
 import type {
   Blocco,
   Contatto,
@@ -28,6 +34,7 @@ import type {
   RicevutaRiconnessione,
 } from '../../domain/relazioni';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
+import { REACTION_FREQUENCY_KEY } from '../emoji/reactionFrequency';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 import type { LocalIdentity } from '../identity/identityProvider';
 import { SIDEBAR_WIDTH_KEY } from '../layout/sidebarWidth';
@@ -127,24 +134,95 @@ const entriesByTacitusId = <T>(
   return result;
 };
 
+const parseTacitusIdStrict = (value: unknown): TacitusId => {
+  try {
+    return parseTacitusId(string(value));
+  } catch {
+    return invalidData();
+  }
+};
+
+const parseScopeIdStrict = (value: TacitusId | GroupId): string =>
+  parseTacitusIdStrict(value);
+
+const parseAlbumMeta = (
+  value: unknown,
+): { id: string; count: number } | undefined => {
+  if (value === undefined) return undefined;
+  const data = record(value);
+  const count = number(data.count);
+  if (
+    !validAlbumId(data.id) ||
+    !Number.isInteger(count) ||
+    count < 1 ||
+    count > 10
+  ) {
+    return invalidData();
+  }
+  return { id: data.id, count };
+};
+
+const parseReplyReference = (
+  value: unknown,
+): RiferimentoRisposta | undefined => {
+  if (value === undefined) return undefined;
+  const item = record(value);
+  const messageId = string(item.messageId);
+  if (!isValidReplyMessageId(messageId)) return invalidData();
+  const excerpt = string(item.excerpt);
+  if (!isValidReplyExcerpt(excerpt)) {
+    return invalidData();
+  }
+  const senderId =
+    item.senderId !== undefined
+      ? parseTacitusIdStrict(item.senderId)
+      : undefined;
+  return {
+    messageId,
+    ...(senderId !== undefined ? { senderId } : {}),
+    excerpt,
+  };
+};
+
+const parseReactions = (
+  value: unknown,
+): Record<TacitusId, string> | undefined => {
+  if (value === undefined) return undefined;
+  const entries = Object.entries(record(value));
+  if (entries.length === 0) return undefined;
+  const result: Record<TacitusId, string> = {};
+  for (const [rawId, rawEmoji] of entries) {
+    const autoreId = parseTacitusIdStrict(rawId);
+    const emoji = string(rawEmoji);
+    if (!isValidReactionEmoji(emoji)) return invalidData();
+    result[autoreId] = emoji;
+  }
+  return result;
+};
+
+const parseUnreadReactions = (value: unknown): string[] | undefined => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return invalidData();
+  const unique = new Set<string>();
+  for (const entry of value) {
+    const id = string(entry);
+    if (!isValidReplyMessageId(id)) return invalidData();
+    unique.add(id);
+  }
+  return unique.size > 0 ? [...unique] : undefined;
+};
+
 const parseMessage = (value: unknown): Messaggio => {
   const item = record(value);
   const direzione = item.direzione;
   if (direzione !== 'ricevuto' && direzione !== 'inviato') return invalidData();
-  let album: Messaggio['album'];
-  if (item.album !== undefined) {
-    const data = record(item.album);
-    if (
-      !validAlbumId(data.id) ||
-      !Number.isInteger(data.count) ||
-      number(data.count) < 1 ||
-      number(data.count) > 10
-    )
-      return invalidData();
-    album = { id: data.id, count: number(data.count) };
-  }
+  const album = parseAlbumMeta(item.album);
+  const rispostaA = parseReplyReference(item.rispostaA);
+  const reazioni = parseReactions(item.reazioni);
   return {
     ...(album ? { album } : {}),
+    ...(rispostaA ? { rispostaA } : {}),
+    ...(reazioni ? { reazioni } : {}),
     id: string(item.id),
     direzione,
     testo: string(item.testo),
@@ -162,11 +240,13 @@ const parseConversation = (
   if (!Array.isArray(value.messaggi)) return invalidData();
   const nonLetti = number(value.nonLetti);
   if (!Number.isInteger(nonLetti) || nonLetti < 0) return invalidData();
+  const reazioniNonLette = parseUnreadReactions(value.reazioniNonLette);
   return {
     tacitusId,
     bozza: string(value.bozza),
     messaggi: value.messaggi.map(parseMessage),
     nonLetti,
+    ...(reazioniNonLette ? { reazioniNonLette } : {}),
   };
 };
 
@@ -298,7 +378,13 @@ const parseGroupMessage = (value: unknown): MessaggioGruppo => {
   if (direzione !== 'ricevuto' && direzione !== 'inviato') {
     return invalidData();
   }
+  const album = parseAlbumMeta(item.album);
+  const rispostaA = parseReplyReference(item.rispostaA);
+  const reazioni = parseReactions(item.reazioni);
   return {
+    ...(album ? { album } : {}),
+    ...(rispostaA ? { rispostaA } : {}),
+    ...(reazioni ? { reazioni } : {}),
     id: string(item.id),
     mittenteId: parseTacitusId(string(item.mittenteId)),
     mittenteNickname: nonEmptyString(item.mittenteNickname),
@@ -320,6 +406,7 @@ const parseGroup = (
   if (!Array.isArray(value.messaggi)) return invalidData();
   const nonLetti = number(value.nonLetti);
   if (!Number.isInteger(nonLetti) || nonLetti < 0) return invalidData();
+  const reazioniNonLette = parseUnreadReactions(value.reazioniNonLette);
   return {
     groupId,
     nome: parseGroupNameStrict(value.nome),
@@ -336,6 +423,7 @@ const parseGroup = (
     messaggi: value.messaggi.map(parseGroupMessage),
     bozza: string(value.bozza),
     nonLetti,
+    ...(reazioniNonLette ? { reazioniNonLette } : {}),
   };
 };
 
@@ -727,7 +815,7 @@ export const enqueueStateSave = (
 
 export const saveAlbum = (
   identity: LocalIdentity,
-  tacitusId: TacitusId,
+  scopeId: TacitusId | GroupId,
   id: string,
   images: Uint8Array[],
 ): Promise<void> => {
@@ -736,11 +824,12 @@ export const saveAlbum = (
   pendingSave = pendingSave
     .catch(() => undefined)
     .then(async () => {
+      const normalizedScopeId = parseScopeIdStrict(scopeId);
       if (!validAlbumId(id) || !images.length || images.length > 10)
         return invalidData();
       images.forEach(validateWebP);
       const encrypted = await sealValue(identity, {
-        tacitusId,
+        scopeId: normalizedScopeId,
         id,
         images: images.map(toBase64Url),
       });
@@ -756,9 +845,10 @@ export const saveAlbum = (
 
 export const loadAlbum = async (
   identity: LocalIdentity,
-  tacitusId: TacitusId,
+  scopeId: TacitusId | GroupId,
   id: string,
 ): Promise<string[]> => {
+  const normalizedScopeId = parseScopeIdStrict(scopeId);
   const database = await openDatabase();
   try {
     const encrypted = await request(
@@ -766,9 +856,10 @@ export const loadAlbum = async (
     );
     if (!encrypted) throw new Error('Foto locali non disponibili.');
     const data = record(await openValue(identity, encrypted));
+    const storedScope = data.scopeId ?? data.tacitusId;
     if (
       data.id !== id ||
-      data.tacitusId !== tacitusId ||
+      storedScope !== normalizedScopeId ||
       !Array.isArray(data.images) ||
       !data.images.length ||
       data.images.length > 10
@@ -788,18 +879,19 @@ export const loadAlbum = async (
 };
 
 export const deleteContactAlbums = (
-  tacitusId: TacitusId,
+  scopeId: TacitusId | GroupId,
   id?: string,
 ): Promise<void> => {
   if (clearing) return Promise.resolve();
   pendingSave = pendingSave
     .catch(() => undefined)
     .then(async () => {
+      const normalizedScopeId = parseScopeIdStrict(scopeId);
       const identity = await loadIdentity();
       if (!identity) return;
       const database = await openDatabase();
       try {
-        // ponytail: sequential scan keeps contact IDs encrypted; add an encrypted index if deletion becomes slow.
+        // ponytail: sequential scan keeps scope IDs encrypted; add an encrypted index if deletion becomes slow.
         const keys = id
           ? [id]
           : await request(
@@ -812,11 +904,10 @@ export const deleteContactAlbums = (
           const encrypted = await request(
             database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(key),
           );
-          if (
-            !encrypted ||
-            record(await openValue(identity, encrypted)).tacitusId !== tacitusId
-          )
-            continue;
+          if (!encrypted) continue;
+          const stored = record(await openValue(identity, encrypted));
+          const storedScope = stored.scopeId ?? stored.tacitusId;
+          if (storedScope !== normalizedScopeId) continue;
           await new Promise<void>((resolve, reject) => {
             const tx = database.transaction(ASSET_STORE, 'readwrite');
             tx.oncomplete = () => resolve();
@@ -840,6 +931,7 @@ export const clearLocalData = async (): Promise<void> => {
     await deleteDatabase(DATABASE);
     localStorage.removeItem(NOTIFICATION_SOUND_KEY);
     localStorage.removeItem(SIDEBAR_WIDTH_KEY);
+    localStorage.removeItem(REACTION_FREQUENCY_KEY);
     localStorage.clear();
   } catch (reason) {
     clearing = false;

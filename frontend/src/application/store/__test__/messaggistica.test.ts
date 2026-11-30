@@ -6,8 +6,11 @@ import {
   contattoRimosso,
   intentoDiContattoAnnullato,
   intentoDiContattoCreato,
+  messaggioInviato,
+  messaggioNonInviato,
   messaggioRicevuto,
   presenzaContattoCambiata,
+  reazioneApplicata,
   relazioneDisattivata,
   relayConnesso,
   relayDisconnesso,
@@ -18,8 +21,11 @@ import { createTestStore, type RootState } from '../store';
 import { albumReducer } from '../albumSlice';
 import { connessioneRelayReducer } from '../connessioneRelaySlice';
 import {
+  bozzaAggiornata,
   conversazioneSelezionata,
   conversazioniReducer,
+  reazioneNonLettaVisitata,
+  rispostaImpostata,
 } from '../conversazioniSlice';
 import { feedbackReducer } from '../feedbackSlice';
 import { identitaLocaleReducer } from '../identitaLocaleSlice';
@@ -483,5 +489,244 @@ describe('Messaggistica privata', () => {
 
     // Then
     expect(stato(store).sessioniSicure[ALICE_ID]).toBe('pronta');
+  });
+
+  it('gestisce rispostaInCorso su impostazione, invio testo vs album e rollback messaggioNonInviato', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+      }),
+    );
+    const replyRef = {
+      messageId: 'orig-1',
+      senderId: ALICE_ID,
+      excerpt: 'messaggio originale',
+    };
+    store.dispatch(bozzaAggiornata({ tacitusId: ALICE_ID, bozza: 'risposta' }));
+
+    // When: imposta risposta e invia un album (non deve azzerare bozza o rispostaInCorso)
+    store.dispatch(
+      rispostaImpostata({ tacitusId: ALICE_ID, rispostaA: replyRef }),
+    );
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.rispostaInCorso,
+    ).toEqual(replyRef);
+    store.dispatch(
+      messaggioInviato({
+        tacitusId: ALICE_ID,
+        messaggio: {
+          id: 'alb-1',
+          direzione: 'inviato',
+          testo: '',
+          creatoIl: 10,
+          album: { id: crypto.randomUUID(), count: 1 },
+        },
+      }),
+    );
+
+    // Then
+    expect(selectConversazione(stato(store), ALICE_ID)?.bozza).toBe('risposta');
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.rispostaInCorso,
+    ).toEqual(replyRef);
+
+    // When: invia la risposta testuale e poi riceve rollback
+    store.dispatch(
+      messaggioInviato({
+        tacitusId: ALICE_ID,
+        messaggio: {
+          id: 'rep-1',
+          direzione: 'inviato',
+          testo: 'risposta',
+          creatoIl: 20,
+          rispostaA: replyRef,
+        },
+      }),
+    );
+    expect(selectConversazione(stato(store), ALICE_ID)?.bozza).toBe('');
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.rispostaInCorso,
+    ).toBeUndefined();
+
+    store.dispatch(
+      messaggioNonInviato({
+        tacitusId: ALICE_ID,
+        messageId: 'rep-1',
+        testo: 'risposta',
+        rispostaA: replyRef,
+      }),
+    );
+
+    // Then: bozza e rispostaInCorso ripristinate
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.messaggi.map(m => m.id),
+    ).toEqual(['alb-1']);
+    expect(selectConversazione(stato(store), ALICE_ID)?.bozza).toBe('risposta');
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.rispostaInCorso,
+    ).toEqual(replyRef);
+
+    // When: annulla risposta manualmente
+    store.dispatch(
+      rispostaImpostata({ tacitusId: ALICE_ID, rispostaA: undefined }),
+    );
+
+    // Then
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.rispostaInCorso,
+    ).toBeUndefined();
+  });
+
+  it('applica, sostituisce e rimuove reazioni 1-a-1 aggiornando nonLetti e reazioniNonLette', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+      }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: ALICE_ID,
+        messaggio: {
+          id: 'm-1',
+          direzione: 'ricevuto',
+          testo: 'ciao',
+          creatoIl: 1,
+        },
+      }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: ALICE_ID,
+        messaggio: {
+          id: 'm-2',
+          direzione: 'ricevuto',
+          testo: 'come va',
+          creatoIl: 2,
+        },
+      }),
+    );
+    expect(selectConversazione(stato(store), ALICE_ID)?.nonLetti).toBe(2);
+
+    // When: arriva reazione su chat inattiva -> incrementa nonLetti e accoda target deduplicato
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'm-1',
+        autoreId: ALICE_ID,
+        emoji: '👍',
+        ricevuta: true,
+      }),
+    );
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'm-1',
+        autoreId: ALICE_ID,
+        emoji: '❤️',
+        ricevuta: true,
+      }),
+    );
+
+    // Then: 1 sola reazione per autore, nonLetti incrementato per ogni reazione ricevuta, coda deduplicata
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.messaggi[0].reazioni,
+    ).toEqual({
+      [ALICE_ID]: '❤️',
+    });
+    expect(selectConversazione(stato(store), ALICE_ID)?.nonLetti).toBe(4);
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.reazioniNonLette,
+    ).toEqual(['m-1']);
+
+    // When: chat aperta, arriva reazione su m-2 + reazione locale (ricevuta: false) + target mancante + rimozione
+    store.dispatch(conversazioneSelezionata(ALICE_ID));
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'm-2',
+        autoreId: ALICE_ID,
+        emoji: '😂',
+        ricevuta: true,
+      }),
+    );
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'm-1',
+        autoreId: BOB_ID,
+        emoji: '🔥',
+        ricevuta: false,
+      }),
+    );
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'missing-id',
+        autoreId: ALICE_ID,
+        emoji: '🎉',
+        ricevuta: true,
+      }),
+    );
+
+    // Then: chat attiva non incrementa nonLetti ma accoda reazione ricevuta; locale e mancante non accodano
+    expect(selectConversazione(stato(store), ALICE_ID)?.nonLetti).toBe(0);
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.reazioniNonLette,
+    ).toEqual(['m-1', 'm-2']);
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.messaggi[0].reazioni,
+    ).toEqual({
+      [ALICE_ID]: '❤️',
+      [BOB_ID]: '🔥',
+    });
+
+    // When: rimozione reazione e visita delle reazioni non lette
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'm-1',
+        autoreId: ALICE_ID,
+        emoji: null,
+        ricevuta: true,
+      }),
+    );
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'm-1',
+        autoreId: BOB_ID,
+        emoji: null,
+        ricevuta: false,
+      }),
+    );
+    store.dispatch(
+      reazioneNonLettaVisitata({ tacitusId: ALICE_ID, messageId: 'm-1' }),
+    );
+
+    // Then
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.messaggi[0].reazioni,
+    ).toBeUndefined();
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.reazioniNonLette,
+    ).toEqual(['m-2']);
+
+    // When: visita ultima reazione non letta
+    store.dispatch(
+      reazioneNonLettaVisitata({ tacitusId: ALICE_ID, messageId: 'm-2' }),
+    );
+
+    // Then
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.reazioniNonLette,
+    ).toBeUndefined();
   });
 });

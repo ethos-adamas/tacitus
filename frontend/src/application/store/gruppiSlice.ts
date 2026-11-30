@@ -8,6 +8,12 @@ import type {
   RevocaGruppo,
   StatoGruppo,
 } from '../../domain/gruppi';
+import {
+  accodaReazioneNonLetta,
+  applicaReazione,
+  rimuoviReazioneNonLetta,
+  type RiferimentoRisposta,
+} from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { conversazioneSelezionata } from './conversazioniSlice';
 import {
@@ -26,6 +32,7 @@ import {
   messaggioGruppoInviato,
   messaggioGruppoNonInviato,
   messaggioGruppoRicevuto,
+  reazioneGruppoApplicata,
   relayConnesso,
   relayDisconnesso,
   sessioniGruppoRipristinate,
@@ -67,6 +74,9 @@ const isRevokedMember = (
 const clearActiveSessionState = (state: GruppiState, groupId: GroupId) => {
   delete state.presenzePerGruppo[groupId];
   delete state.prontiPerGruppo[groupId];
+  if (state.perGruppo[groupId]) {
+    delete state.perGruppo[groupId].rispostaInCorso;
+  }
 };
 
 const gruppiSlice = createSlice({
@@ -91,6 +101,31 @@ const gruppiSlice = createSlice({
       const gruppo = state.perGruppo[payload.groupId];
       if (!gruppo || gruppo.stato !== 'attivo') return;
       gruppo.bozza = payload.bozza;
+    },
+    rispostaGruppoImpostata: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        rispostaA?: RiferimentoRisposta;
+      }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo || gruppo.stato !== 'attivo') return;
+      if (payload.rispostaA) {
+        gruppo.rispostaInCorso = payload.rispostaA;
+      } else {
+        delete gruppo.rispostaInCorso;
+      }
+    },
+    reazioneGruppoNonLettaVisitata: (
+      state,
+      { payload }: PayloadAction<{ groupId: GroupId; messageId: string }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) return;
+      rimuoviReazioneNonLetta(gruppo, payload.messageId);
     },
     gruppoCreato: (state, { payload }: PayloadAction<Gruppo>) => {
       state.perGruppo[payload.groupId] = payload;
@@ -370,6 +405,12 @@ const gruppiSlice = createSlice({
           messaggi: existing?.messaggi ?? [],
           bozza: existing?.bozza ?? '',
           nonLetti: existing?.nonLetti ?? 0,
+          ...(existing?.rispostaInCorso
+            ? { rispostaInCorso: existing.rispostaInCorso }
+            : {}),
+          ...(existing?.reazioniNonLette?.length
+            ? { reazioniNonLette: existing.reazioniNonLette }
+            : {}),
         };
         state.presenzePerGruppo[payload.groupId] = presenze;
       })
@@ -472,17 +513,42 @@ const gruppiSlice = createSlice({
         if (!gruppo.messaggi.some(({ id }) => id === payload.messaggio.id)) {
           gruppo.messaggi.push(payload.messaggio);
         }
-        gruppo.bozza = '';
+        if (!payload.messaggio.album) {
+          gruppo.bozza = '';
+          delete gruppo.rispostaInCorso;
+        }
       })
       .addCase(messaggioGruppoNonInviato, (state, { payload }) => {
         const gruppo = state.perGruppo[payload.groupId];
         if (!gruppo || gruppo.stato !== 'attivo') return;
+        const removed = gruppo.messaggi.find(
+          messaggio => messaggio.id === payload.messageId,
+        );
         gruppo.messaggi = gruppo.messaggi.filter(
           messaggio => messaggio.id !== payload.messageId,
         );
         if (gruppo.bozza === '') {
           gruppo.bozza = payload.testo;
         }
+        const risposta = payload.rispostaA ?? removed?.rispostaA;
+        if (risposta && !gruppo.rispostaInCorso) {
+          gruppo.rispostaInCorso = risposta;
+        }
+      })
+      .addCase(reazioneGruppoApplicata, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo || gruppo.stato !== 'attivo') return;
+        const applied = applicaReazione(
+          gruppo.messaggi,
+          payload.targetMessageId,
+          payload.autoreId,
+          payload.emoji,
+        );
+        if (!applied || !payload.ricevuta || payload.emoji === null) return;
+        if (state.idGruppoAttivo !== payload.groupId) {
+          gruppo.nonLetti += 1;
+        }
+        accodaReazioneNonLetta(gruppo, payload.targetMessageId);
       })
       .addCase(sessioniGruppoRipristinate, (state, { payload }) => {
         payload.forEach(groupId => {
@@ -577,5 +643,7 @@ export const {
   invitoGruppoRifiutatoLocalmente,
   membroGruppoRimossoLocalmente,
   prontezzaGruppoCambiata,
+  reazioneGruppoNonLettaVisitata,
+  rispostaGruppoImpostata,
 } = gruppiSlice.actions;
 export const gruppiReducer = gruppiSlice.reducer;

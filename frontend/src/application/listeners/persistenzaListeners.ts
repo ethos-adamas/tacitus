@@ -27,6 +27,8 @@ import {
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
+  reazioneApplicata,
+  reazioneGruppoApplicata,
   relazioneDisattivata,
   relayConnesso,
   ricevutaRiconnessioneSalvata,
@@ -39,6 +41,7 @@ import {
   bozzaAggiornata,
   conversazioneSelezionata,
   conversazioniCaricate,
+  reazioneNonLettaVisitata,
 } from '../store/conversazioniSlice';
 import {
   bozzaGruppoAggiornata,
@@ -49,6 +52,7 @@ import {
   invitoGruppoAnnullatoLocalmente,
   invitoGruppoInviatoLocale,
   membroGruppoRimossoLocalmente,
+  reazioneGruppoNonLettaVisitata,
 } from '../store/gruppiSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
@@ -68,6 +72,24 @@ import type { GestoreSessioniSicure } from '../../infrastructure/secure-session/
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 
 const DRAFT_SAVE_DELAY_MS = 500;
+
+const sanitizeChatEntries = <
+  K extends string,
+  T extends { rispostaInCorso?: unknown; reazioniNonLette?: string[] },
+>(
+  entries: Record<K, T>,
+): Record<K, T> => {
+  const sanitized = {} as Record<K, T>;
+  for (const [id, entry] of Object.entries(entries) as Array<[K, T]>) {
+    const copy = { ...entry };
+    delete copy.rispostaInCorso;
+    if (!copy.reazioniNonLette?.length) {
+      delete copy.reazioniNonLette;
+    }
+    sanitized[id] = copy;
+  }
+  return sanitized;
+};
 
 export const registerPersistenzaListeners = (
   startListening: StartListening,
@@ -116,6 +138,10 @@ export const registerPersistenzaListeners = (
       messaggioInviato,
       messaggioNonInviato,
       messaggioRicevuto,
+      reazioneApplicata,
+      reazioneGruppoApplicata,
+      reazioneGruppoNonLettaVisitata,
+      reazioneNonLettaVisitata,
       relazioneDisattivata,
       relazioniCaricate,
       relayConnesso,
@@ -164,10 +190,14 @@ export const registerPersistenzaListeners = (
       const persisted: PersistedState = {
         album: state.album.preferenze,
         conversazioni: {
-          perContatto: state.conversazioni.perContatto,
+          perContatto: sanitizeChatEntries(state.conversazioni.perContatto),
         },
         ...(state.gruppi
-          ? { gruppi: { perGruppo: state.gruppi.perGruppo } }
+          ? {
+              gruppi: {
+                perGruppo: sanitizeChatEntries(state.gruppi.perGruppo),
+              },
+            }
           : {}),
         relazioni: {
           blocchi: state.relazioni.blocchi,

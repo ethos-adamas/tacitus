@@ -1,4 +1,4 @@
-import type { Messaggio } from './messaggi';
+import type { Messaggio, RiferimentoRisposta } from './messaggi';
 import type { TacitusId } from './tacitusId';
 
 export type Conversazione = {
@@ -6,6 +6,8 @@ export type Conversazione = {
   bozza: string;
   messaggi: Messaggio[];
   nonLetti: number;
+  rispostaInCorso?: RiferimentoRisposta;
+  reazioniNonLette?: string[];
 };
 
 export const creaConversazione = (tacitusId: TacitusId): Conversazione => ({

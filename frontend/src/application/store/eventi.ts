@@ -6,7 +6,7 @@ import type {
   MessaggioGruppo,
   RevocaGruppo,
 } from '../../domain/gruppi';
-import type { Messaggio } from '../../domain/messaggi';
+import type { Messaggio, RiferimentoRisposta } from '../../domain/messaggi';
 import type { RicevutaRiconnessione } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import type { ErroreGruppoRelay } from '../../infrastructure/relay/relayConnection';
@@ -92,7 +92,22 @@ export const messaggioNonInviato = createAction<{
   tacitusId: TacitusId;
   messageId: string;
   testo: string;
+  rispostaA?: RiferimentoRisposta;
 }>('conversazioni/messaggioNonInviato');
+
+export const reazioneRichiesta = createAction<{
+  tacitusId: TacitusId;
+  targetMessageId: string;
+  emoji: string | null;
+}>('conversazioni/reazioneRichiesta');
+
+export const reazioneApplicata = createAction<{
+  tacitusId: TacitusId;
+  targetMessageId: string;
+  autoreId: TacitusId;
+  emoji: string | null;
+  ricevuta: boolean;
+}>('conversazioni/reazioneApplicata');
 
 export const invioMessaggioRichiesto = createAction<TacitusId>(
   'conversazioni/invioMessaggioRichiesto',
@@ -249,7 +264,22 @@ export const messaggioGruppoNonInviato = createAction<{
   groupId: GroupId;
   messageId: string;
   testo: string;
+  rispostaA?: RiferimentoRisposta;
 }>('gruppi/messaggioGruppoNonInviato');
+
+export const reazioneGruppoRichiesta = createAction<{
+  groupId: GroupId;
+  targetMessageId: string;
+  emoji: string | null;
+}>('gruppi/reazioneGruppoRichiesta');
+
+export const reazioneGruppoApplicata = createAction<{
+  groupId: GroupId;
+  targetMessageId: string;
+  autoreId: TacitusId;
+  emoji: string | null;
+  ricevuta: boolean;
+}>('gruppi/reazioneGruppoApplicata');
 
 export type RelayConnessoPayload = {
   vapidPublicKey?: string | null;

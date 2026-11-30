@@ -1,3 +1,4 @@
+import { type RiferimentoRisposta } from './messaggi';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
 declare const groupIdBrand: unique symbol;
@@ -60,6 +61,9 @@ export type MessaggioGruppo = {
   direzione: 'ricevuto' | 'inviato';
   testo: string;
   creatoIl: number;
+  album?: { id: string; count: number };
+  rispostaA?: RiferimentoRisposta;
+  reazioni?: Record<TacitusId, string>;
 };
 
 export type Gruppo = {
@@ -75,6 +79,8 @@ export type Gruppo = {
   messaggi: MessaggioGruppo[];
   bozza: string;
   nonLetti: number;
+  rispostaInCorso?: RiferimentoRisposta;
+  reazioniNonLette?: string[];
 };
 
 export const parseGroupId = (value: string): GroupId => {

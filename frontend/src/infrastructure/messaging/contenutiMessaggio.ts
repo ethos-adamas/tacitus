@@ -1,0 +1,192 @@
+import {
+  isValidReactionEmoji,
+  isValidReplyExcerpt,
+  isValidReplyMessageId,
+  MAX_MESSAGE_LENGTH,
+  type RiferimentoRisposta,
+} from '../../domain/messaggi';
+import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
+import {
+  CHUNK_BYTES,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES,
+  validAlbumId,
+} from '../album/album';
+import { fromBase64Url } from '../encoding/base64Url';
+
+export const MAX_GROUP_ALBUM_CHUNKS = 160;
+const MAX_CONTENT_JSON_LENGTH = 32_000;
+const BASE64URL_CHUNK = /^[A-Za-z0-9_-]{2,24000}$/;
+
+export type ContenutoMessaggio =
+  | { type: 'chat.reply'; text: string; replyTo: RiferimentoRisposta }
+  | { type: 'chat.reaction'; targetMessageId: string; emoji: string | null }
+  | { type: 'group.album.start'; id: string; sizes: number[] }
+  | {
+      type: 'group.album.chunk';
+      id: string;
+      index: number;
+      offset: number;
+      data: string;
+    }
+  | { type: 'group.album.cancel'; id: string };
+
+const invalidContent = (): never => {
+  throw new Error('Contenuto messaggio non valido.');
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const recordOf = (value: unknown): Record<string, unknown> =>
+  isRecord(value) ? value : invalidContent();
+
+const stringOf = (value: unknown): string =>
+  typeof value === 'string' ? value : invalidContent();
+
+const integerInRange = (value: unknown, min: number, max: number): number =>
+  typeof value === 'number' &&
+  Number.isInteger(value) &&
+  value >= min &&
+  value <= max
+    ? value
+    : invalidContent();
+
+export const countGroupAlbumChunks = (sizes: readonly number[]): number =>
+  sizes.reduce((total, size) => total + Math.ceil(size / CHUNK_BYTES), 0);
+
+const parseReplyTarget = (value: unknown): RiferimentoRisposta => {
+  const reply = recordOf(value);
+  const messageId = stringOf(reply.messageId);
+  if (!isValidReplyMessageId(messageId)) return invalidContent();
+  const excerpt = stringOf(reply.excerpt);
+  if (!isValidReplyExcerpt(excerpt)) {
+    return invalidContent();
+  }
+  let senderId: TacitusId | undefined;
+  if (reply.senderId !== undefined) {
+    try {
+      senderId = parseTacitusId(stringOf(reply.senderId));
+    } catch {
+      return invalidContent();
+    }
+  }
+  return {
+    messageId,
+    ...(senderId !== undefined ? { senderId } : {}),
+    excerpt,
+  };
+};
+
+const parseKnownContenuto = (
+  item: Record<string, unknown>,
+): ContenutoMessaggio | undefined => {
+  switch (item.type) {
+    case 'chat.reply': {
+      const text = stringOf(item.text).trim();
+      if (!text || [...text].length > MAX_MESSAGE_LENGTH) {
+        return invalidContent();
+      }
+      return {
+        type: 'chat.reply',
+        text,
+        replyTo: parseReplyTarget(item.replyTo),
+      };
+    }
+    case 'chat.reaction': {
+      const targetMessageId = stringOf(item.targetMessageId);
+      if (!isValidReplyMessageId(targetMessageId)) return invalidContent();
+      const emoji = item.emoji === null ? null : stringOf(item.emoji);
+      if (emoji !== null && !isValidReactionEmoji(emoji)) {
+        return invalidContent();
+      }
+      return {
+        type: 'chat.reaction',
+        targetMessageId,
+        emoji,
+      };
+    }
+    case 'group.album.start': {
+      if (!validAlbumId(item.id) || !Array.isArray(item.sizes)) {
+        return invalidContent();
+      }
+      if (item.sizes.length < 1 || item.sizes.length > MAX_IMAGES) {
+        return invalidContent();
+      }
+      const sizes = item.sizes.map(size =>
+        integerInRange(size, 12, MAX_IMAGE_BYTES),
+      );
+      if (countGroupAlbumChunks(sizes) > MAX_GROUP_ALBUM_CHUNKS) {
+        return invalidContent();
+      }
+      return {
+        type: 'group.album.start',
+        id: item.id,
+        sizes,
+      };
+    }
+    case 'group.album.chunk': {
+      if (!validAlbumId(item.id)) return invalidContent();
+      const index = integerInRange(item.index, 0, MAX_IMAGES - 1);
+      const offset = integerInRange(item.offset, 0, MAX_IMAGE_BYTES - 1);
+      const data = stringOf(item.data);
+      if (!BASE64URL_CHUNK.test(data)) return invalidContent();
+      let decodedLength: number;
+      try {
+        decodedLength = fromBase64Url(data).length;
+      } catch {
+        return invalidContent();
+      }
+      if (
+        decodedLength < 1 ||
+        decodedLength > CHUNK_BYTES ||
+        offset + decodedLength > MAX_IMAGE_BYTES
+      ) {
+        return invalidContent();
+      }
+      return {
+        type: 'group.album.chunk',
+        id: item.id,
+        index,
+        offset,
+        data,
+      };
+    }
+    case 'group.album.cancel': {
+      if (!validAlbumId(item.id)) return invalidContent();
+      return {
+        type: 'group.album.cancel',
+        id: item.id,
+      };
+    }
+    default:
+      return undefined;
+  }
+};
+
+export const parseContenutoMessaggio = (
+  content: string,
+): ContenutoMessaggio | undefined => {
+  if (content.length > MAX_CONTENT_JSON_LENGTH) return invalidContent();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return invalidContent();
+  }
+  const item = recordOf(parsed);
+  if (typeof item.type !== 'string') return invalidContent();
+  return parseKnownContenuto(item);
+};
+
+export const serializeContenutoMessaggio = (
+  contenuto: ContenutoMessaggio,
+): string => {
+  const validated = parseKnownContenuto(
+    contenuto as unknown as Record<string, unknown>,
+  );
+  if (!validated) return invalidContent();
+  const encoded = JSON.stringify(validated);
+  if (encoded.length > MAX_CONTENT_JSON_LENGTH) return invalidContent();
+  return encoded;
+};
