@@ -37,7 +37,11 @@ class FakeResizeObserver implements ResizeObserver {
   };
 }
 
-const triggerResize = (target: HTMLElement, height: number) => {
+const triggerResize = (
+  target: HTMLElement,
+  height: number,
+  contentHeight = height,
+) => {
   Object.defineProperty(target, 'clientHeight', {
     configurable: true,
     value: height,
@@ -55,10 +59,10 @@ const triggerResize = (target: HTMLElement, height: number) => {
               x: 0,
               y: 0,
               width: 320,
-              height,
+              height: contentHeight,
               top: 0,
               right: 320,
-              bottom: height,
+              bottom: contentHeight,
               left: 0,
               toJSON: () => ({}),
             },
@@ -229,6 +233,49 @@ describe('useScrollToBottomOnKeyboard', () => {
 
     // Then
     expect(messages.scrollTop).toBe(1000);
+  });
+
+  it('usa clientHeight anziché contentRect.height con padding verticale per rilevare la soglia <= 80px', () => {
+    // Given: .messages ha 32px di padding verticale (clientHeight=500, contentRect.height=468)
+    render(
+      <ScrollHarness
+        initialClientHeight={500}
+        initialScrollHeight={1000}
+        initialScrollTop={100}
+      />,
+    );
+    const messages = screen.getByTestId('messages-box') as HTMLDivElement;
+
+    // When: prima osservazione iniziale ResizeObserver (nessuna riduzione di clientHeight)
+    act(() => triggerResize(messages, 500, 468));
+
+    // Then: nessun falso scroll
+    expect(messages.scrollTop).toBe(100);
+
+    // When: l’utente scorre entro 70px dal fondo (1000 - 500 - 430 = 70 <= 80) e si apre la tastiera
+    messages.scrollTop = 430;
+    act(() => triggerResize(messages, 260, 228));
+
+    // Then: deve scorrere in fondo usando clientHeight (500) e non contentRect.height (468)
+    expect(messages.scrollTop).toBe(1000);
+  });
+
+  it('non scatena un falso shrink alla prima osservazione ResizeObserver quando clientHeight include padding', () => {
+    // Given: utente già entro 70px dal fondo al mount (clientHeight=500, contentRect.height=468)
+    render(
+      <ScrollHarness
+        initialClientHeight={500}
+        initialScrollHeight={1000}
+        initialScrollTop={430}
+      />,
+    );
+    const messages = screen.getByTestId('messages-box') as HTMLDivElement;
+
+    // When: prima osservazione iniziale con contentRect.height inferiore a clientHeight per via del padding
+    act(() => triggerResize(messages, 500, 468));
+
+    // Then: clientHeight è rimasto 500, quindi non deve scorrere
+    expect(messages.scrollTop).toBe(430);
   });
 
   it('non scorre quando l’utente è lontano dal fondo (> 80px) e il composer non ha focus', () => {

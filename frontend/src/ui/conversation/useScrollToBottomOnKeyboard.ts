@@ -97,15 +97,8 @@ export const useScrollToBottomOnKeyboard = (
     const observer =
       typeof ResizeObserver === 'undefined'
         ? undefined
-        : new ResizeObserver(entries => {
-            const entry =
-              entries.find(item => item.target === container) ?? entries[0];
-            const measuredHeight = entry?.contentRect?.height;
-            const nextHeight =
-              typeof measuredHeight === 'number' && measuredHeight > 0
-                ? measuredHeight
-                : container.clientHeight;
-            handleHeightChange(nextHeight);
+        : new ResizeObserver(() => {
+            handleHeightChange(container.clientHeight);
           });
     observer?.observe(container);
 
