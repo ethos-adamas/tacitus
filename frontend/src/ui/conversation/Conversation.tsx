@@ -287,6 +287,7 @@ const ConversationContent = ({
   const { aggiornaBozza, impostaRisposta, invia, reagisci, visitaReazione } =
     useScambioMessaggi(contact.tacitusId);
   const messagesRef = useRef<HTMLDivElement>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const { handleComposerFocus, scrollToBottom } =
     useScrollToBottomOnKeyboard(messagesRef);
@@ -315,6 +316,7 @@ const ConversationContent = ({
     showPhoto,
   } = useAlbumLightbox(conversation.messaggi);
 
+  const openSettings = () => setSettingsOpen(true);
   const reactivate = () => riattiva(contact.tacitusId);
 
   const handleReplyFromMenu = useCallback(
@@ -420,7 +422,15 @@ const ConversationContent = ({
           {contact.nickname[0].toUpperCase()}
         </span>
         <div className="conversation-heading">
-          <h2>{contact.nickname}</h2>
+          <h2 className="group-title-heading">
+            <button
+              type="button"
+              className="group-title-trigger"
+              onClick={openSettings}
+              title="Impostazioni del Contatto">
+              {contact.nickname}
+            </button>
+          </h2>
           <small className={`contact-state ${contactState}`}>{status}</small>
         </div>
         {relationship.stato === 'da-riattivare' && !contactIntentPending && (
@@ -432,6 +442,8 @@ const ConversationContent = ({
           key={contact.tacitusId}
           tacitusId={contact.tacitusId}
           nickname={contact.nickname}
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
         />
       </div>
       <div className="messages-area">

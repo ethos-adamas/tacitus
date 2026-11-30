@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
 import { contattoAssociato } from '../../../application/store/eventi';
@@ -103,4 +104,42 @@ it('richiede una seconda conferma per rimuovere e bloccare', () => {
   expect(rimuoviContatto).not.toHaveBeenCalled();
   expect(bloccaContatto).toHaveBeenCalledTimes(1);
   expect(bloccaContatto).toHaveBeenCalledWith(tacitusId);
+});
+
+it('supporta apertura e chiusura controllate tramite open e onOpenChange', () => {
+  // Given
+  const store = createTestStore();
+  store.dispatch(
+    contattoAssociato({ tacitusId, nickname: 'alice', online: true }),
+  );
+  const ControlledHarness = () => {
+    const [open, setOpen] = useState(false);
+    const openExternally = () => setOpen(true);
+    return (
+      <Provider store={store}>
+        <button type="button" onClick={openExternally}>
+          Apri esterno
+        </button>
+        <ContactSettingsDialog
+          tacitusId={tacitusId}
+          nickname="alice"
+          open={open}
+          onOpenChange={setOpen}
+        />
+      </Provider>
+    );
+  };
+  render(<ControlledHarness />);
+
+  // When: apre tramite stato esterno
+  fireEvent.click(screen.getByRole('button', { name: 'Apri esterno' }));
+
+  // Then
+  expect(screen.getByRole('dialog')).toBeDefined();
+
+  // When: chiude tramite pulsante Chiudi
+  fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+
+  // Then
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

@@ -11,26 +11,38 @@ import { AlbumConsent } from '../conversation/Album';
 type ContactSettingsDialogProps = {
   tacitusId: TacitusId;
   nickname: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 };
 
 const ContactSettingsDialog = ({
   nickname,
+  onOpenChange,
+  open,
   tacitusId,
 }: ContactSettingsDialogProps) => {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const isControlled = open !== undefined;
+  const dialogOpen = isControlled ? open : internalOpen;
   const { bloccaContatto, rimuoviContatto } = useRelazioni();
   const ricezioneGlobale = useSelector(
     state => state.album.preferenze.abilitate,
   );
   const error = useSelector(state => state.feedback.errore);
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!isControlled) {
+      setInternalOpen(nextOpen);
+    }
+    onOpenChange?.(nextOpen);
+  };
   const removeContact = () => rimuoviContatto(tacitusId);
   const blockContact = () => bloccaContatto(tacitusId);
 
   return (
     <Modal
-      open={open}
-      onOpenChange={setOpen}
+      open={dialogOpen}
+      onOpenChange={handleOpenChange}
       trigger={
         <Button
           type="button"

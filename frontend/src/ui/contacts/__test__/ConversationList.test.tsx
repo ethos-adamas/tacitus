@@ -11,6 +11,7 @@ import {
   messaggioGruppoRicevuto,
 } from '../../../application/store/eventi';
 import { gruppoCreato } from '../../../application/store/gruppiSlice';
+import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
@@ -193,5 +194,79 @@ describe('elenco delle Conversazioni', () => {
     } finally {
       rimuoviRelay(relay);
     }
+  });
+
+  it('mostra badge e pulsante accessibile per Invito al Gruppo con sidebar ridotta ed espande al click', () => {
+    // Given
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const inviteGroupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC' as GroupId;
+    const store = createTestStore();
+    store.dispatch(
+      invitoGruppoRicevuto({
+        groupId: inviteGroupId,
+        nome: 'Invito Team',
+        creatoreId: bobId,
+        creatoreNickname: 'bob',
+        creatorePublicKey: 'pk-bob',
+        epoca: 1,
+        firma: 'sig',
+      }),
+    );
+    store.dispatch(pannelloContattiAlternato());
+    expect(store.getState().navigazione.contattiRidotti).toBe(true);
+
+    // When
+    render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    // Then
+    const inviteButton = screen.getByRole('button', {
+      name: 'Invito al Gruppo Invito Team da bob, espandi per rispondere',
+    });
+    expect(inviteButton.getAttribute('title')).toBe(
+      'Invito al Gruppo Invito Team da bob, espandi per rispondere',
+    );
+    const badge = inviteButton.querySelector('.unread.invite-badge');
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toBe('!');
+    expect(screen.queryByRole('button', { name: 'Accetta' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Rifiuta' })).toBeNull();
+
+    // When: clicca l'invito nella sidebar ridotta
+    fireEvent.click(inviteButton);
+
+    // Then: la sidebar si espande mostrando Accetta e Rifiuta
+    expect(store.getState().navigazione.contattiRidotti).toBe(false);
+    expect(screen.getByRole('button', { name: 'Accetta' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Rifiuta' })).toBeDefined();
+  });
+
+  it('mantiene la stessa icona SVG nel pulsante della sidebar durante riduzione ed espansione', () => {
+    // Given
+    const store = createTestStore();
+    render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+    const collapseButton = screen.getByRole('button', {
+      name: 'Riduci Contatti',
+    });
+    const iconSvg = collapseButton.querySelector('svg');
+    expect(iconSvg).not.toBeNull();
+    expect(collapseButton.getAttribute('aria-expanded')).toBe('true');
+
+    // When
+    fireEvent.click(collapseButton);
+
+    // Then
+    const expandButton = screen.getByRole('button', {
+      name: 'Espandi Contatti',
+    });
+    expect(expandButton.getAttribute('aria-expanded')).toBe('false');
+    expect(expandButton.querySelector('svg')).toBe(iconSvg);
   });
 });

@@ -627,4 +627,34 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
     // Then: usa direzione locale o fallback 'Contatto', mai 'Tu' per senderId ignoto su target ricevuto/assente
     expect(quotes).toEqual(['bob', 'Contatto', 'Tu']);
   });
+
+  it('apre Impostazioni del Contatto cliccando sia il nome del Contatto nell’intestazione sia il pulsante 3 puntini', () => {
+    // Given
+    const { container } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+    });
+    expect(container.querySelector('h2.group-title-heading')).not.toBeNull();
+
+    // When: click sul nome del Contatto
+    fireEvent.click(screen.getByRole('button', { name: 'bob' }));
+
+    // Then
+    expect(screen.getByRole('dialog')).toBeDefined();
+    expect(screen.getByText('Impostazioni del Contatto')).toBeDefined();
+
+    // When: chiude e clicca i 3 puntini
+    fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Impostazioni del Contatto' }),
+    );
+
+    // Then
+    expect(screen.getByRole('dialog')).toBeDefined();
+    expect(screen.getByText('Impostazioni del Contatto')).toBeDefined();
+  });
 });

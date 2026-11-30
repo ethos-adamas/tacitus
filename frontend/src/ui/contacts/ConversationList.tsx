@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import {
   PanelLeftClose,
-  PanelLeftOpen,
   Plus,
   ShieldBan,
   ShieldCheck,
@@ -108,22 +107,24 @@ const ConversationRow = ({
 };
 
 type GroupInviteRowProps = {
+  collapsed: boolean;
   invito: InvitoGruppoRicevuto;
   onAccept: (groupId: GroupId) => void;
   onDecline: (groupId: GroupId) => void;
+  onExpand: () => void;
 };
 
 const GroupInviteRow = ({
+  collapsed,
   invito,
   onAccept,
   onDecline,
+  onExpand,
 }: GroupInviteRowProps) => {
   const accept = () => onAccept(invito.groupId);
   const decline = () => onDecline(invito.groupId);
-  return (
-    <div
-      className="contact group-invite"
-      title={`Invito a ${invito.nome} da ${invito.creatoreNickname}`}>
+  const content = (
+    <>
       <span
         className="avatar"
         data-field={contactField(invito.groupId)}
@@ -134,6 +135,30 @@ const GroupInviteRow = ({
         <strong>{invito.nome}</strong>
         <small>Invito da {invito.creatoreNickname}</small>
       </span>
+    </>
+  );
+  if (collapsed) {
+    const expandLabel = `Invito al Gruppo ${invito.nome} da ${invito.creatoreNickname}, espandi per rispondere`;
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        className="!grid contact group-invite"
+        aria-label={expandLabel}
+        title={expandLabel}
+        onClick={onExpand}>
+        {content}
+        <b className="unread invite-badge" aria-hidden="true">
+          !
+        </b>
+      </Button>
+    );
+  }
+  return (
+    <div
+      className="contact group-invite"
+      title={`Invito a ${invito.nome} da ${invito.creatoreNickname}`}>
+      {content}
       <div className="group-invite-actions">
         <Button type="button" variant="primary" onClick={accept}>
           Accetta
@@ -275,11 +300,7 @@ const ConversationList = () => {
           aria-expanded={!collapsed}
           aria-label={collapsed ? 'Espandi Contatti' : 'Riduci Contatti'}
           title={collapsed ? 'Espandi Contatti' : 'Riduci Contatti'}>
-          {collapsed ? (
-            <PanelLeftOpen size={22} aria-hidden="true" />
-          ) : (
-            <PanelLeftClose size={22} aria-hidden="true" />
-          )}
+          <PanelLeftClose size={22} aria-hidden="true" />
         </Button>
         <CreateGroupDialog
           open={groupDialogOpen}
@@ -317,9 +338,11 @@ const ConversationList = () => {
           {invitiRicevuti.map(invito => (
             <GroupInviteRow
               key={invito.groupId}
+              collapsed={collapsed}
               invito={invito}
               onAccept={accettaInvito}
               onDecline={rifiutaInvito}
+              onExpand={toggleContacts}
             />
           ))}
           {intenti.map(voce => (
