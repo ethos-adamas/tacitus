@@ -431,4 +431,55 @@ describe('useSmartConversationScroll', () => {
     expect(screen.getByTestId('show-scroll-btn').textContent).toBe('yes');
     expect(screen.getByTestId('new-count').textContent).toBe('2');
   });
+
+  it('non sovrascrive con atBottom=true se il contenitore viene scollegato o azzerato durante lo smontaggio', () => {
+    // Given: chat scrollata in cima (scrollTop = 0)
+    const { unmount } = render(
+      <SmartScrollHarness
+        initialScopeKey="chat-detached"
+        initialMessages={[
+          { id: 'm1', direzione: 'ricevuto' },
+          { id: 'm2', direzione: 'inviato' },
+        ]}
+        initialClientHeight={500}
+        initialScrollHeight={1200}
+      />,
+    );
+    const firstBox = screen.getByTestId('messages-box') as HTMLDivElement;
+    firstBox.scrollTop = 0;
+    fireEvent.scroll(firstBox);
+    expect(screen.getByTestId('show-scroll-btn').textContent).toBe('yes');
+
+    // When: il browser azzera le metriche del nodo scollegato durante lo smontaggio
+    Object.defineProperty(firstBox, 'clientHeight', {
+      configurable: true,
+      value: 0,
+    });
+    Object.defineProperty(firstBox, 'scrollHeight', {
+      configurable: true,
+      value: 0,
+    });
+    unmount();
+
+    // And: si riapre la stessa chat
+    const scrollSpy = vi.fn();
+    render(
+      <SmartScrollHarness
+        initialScopeKey="chat-detached"
+        initialMessages={[
+          { id: 'm1', direzione: 'ricevuto' },
+          { id: 'm2', direzione: 'inviato' },
+        ]}
+        initialClientHeight={500}
+        initialScrollHeight={1200}
+        onScrollToBottomSpy={scrollSpy}
+      />,
+    );
+    const restoredBox = screen.getByTestId('messages-box') as HTMLDivElement;
+
+    // Then: resta in cima (scrollTop = 0) senza saltare in fondo
+    expect(scrollSpy).not.toHaveBeenCalled();
+    expect(restoredBox.scrollTop).toBe(0);
+    expect(screen.getByTestId('show-scroll-btn').textContent).toBe('yes');
+  });
 });

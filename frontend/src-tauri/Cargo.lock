@@ -3350,7 +3350,7 @@ dependencies = [
 
 [[package]]
 name = "tacitus-mobile"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "tauri",
  "tauri-build",
@@ -3546,7 +3546,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-identity"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "serde",
  "tauri",

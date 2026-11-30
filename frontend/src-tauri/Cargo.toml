@@ -1,6 +1,6 @@
 [package]
 name = "tacitus-mobile"
-version = "2.2.1"
+version = "2.2.2"
 description = "Tacitus mobile client"
 authors = ["ethos-adamas"]
 edition = "2024"

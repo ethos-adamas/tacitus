@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react';
 import {
+  type ChatScrollPosition,
   loadChatScrollPosition,
   saveChatScrollPosition,
 } from '../../infrastructure/layout/chatScrollPositions';
@@ -45,6 +46,21 @@ type MessageSnapshot = {
 const isContainerNearBottom = (container: HTMLElement): boolean =>
   container.scrollHeight - container.clientHeight - container.scrollTop <=
   NEAR_BOTTOM_THRESHOLD_PX;
+
+const readLivePosition = (
+  container: HTMLElement | null,
+  lastSeenMessageId: string | undefined,
+): ChatScrollPosition | undefined => {
+  if (!container || !container.isConnected || container.clientHeight <= 0) {
+    return undefined;
+  }
+  const nearBottom = isContainerNearBottom(container);
+  return {
+    atBottom: nearBottom,
+    scrollTop: container.scrollTop,
+    lastSeenMessageId,
+  };
+};
 
 const collectAppendedMessages = (
   messages: readonly SmartScrollMessage[],
@@ -106,6 +122,8 @@ export const useSmartConversationScroll = ({
   const lastJumpScrollTopRef = useRef(0);
   const previousSnapshotRef = useRef<MessageSnapshot | undefined>(undefined);
   const latestMessagesRef = useRef(messages);
+  const lastSeenMessageIdRef = useRef<string | undefined>(messages.at(-1)?.id);
+  const lastLivePositionRef = useRef<ChatScrollPosition | undefined>(undefined);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -133,41 +151,74 @@ export const useSmartConversationScroll = ({
     );
   }, [scopeKey]);
 
-  const persistCurrentPosition = useCallback(
+  const flushSavedPosition = useCallback(
     (container: HTMLElement | null) => {
-      if (!container) return;
-      const nearBottom = isContainerNearBottom(container);
-      saveChatScrollPosition(scopeKey, {
-        atBottom: nearBottom,
-        scrollTop: container.scrollTop,
-        lastSeenMessageId: latestMessagesRef.current.at(-1)?.id,
-      });
+      if (saveTimerRef.current !== undefined) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = undefined;
+      }
+      if (jumpingToBottomRef.current) {
+        const atBottomPosition: ChatScrollPosition = {
+          atBottom: true,
+          scrollTop:
+            container && container.isConnected && container.clientHeight > 0
+              ? Math.max(0, container.scrollHeight - container.clientHeight)
+              : (lastLivePositionRef.current?.scrollTop ?? 0),
+          lastSeenMessageId: latestMessagesRef.current.at(-1)?.id,
+        };
+        lastLivePositionRef.current = atBottomPosition;
+        saveChatScrollPosition(scopeKey, atBottomPosition);
+        return;
+      }
+      const live = readLivePosition(container, lastSeenMessageIdRef.current);
+      const toSave = live ?? lastLivePositionRef.current;
+      if (!toSave) return;
+      if (live) {
+        lastLivePositionRef.current = live;
+      }
+      saveChatScrollPosition(scopeKey, toSave);
     },
     [scopeKey],
   );
+
+  // Flush synchronously BEFORE React detaches the DOM node on unmount or scope change.
+  useLayoutEffect(() => {
+    const container = messagesRef.current;
+    return () => {
+      flushSavedPosition(container);
+    };
+  }, [flushSavedPosition, messagesRef]);
 
   useEffect(() => {
     const container = messagesRef.current;
     if (!container) return undefined;
 
-    const schedulePersist = () => {
+    const schedulePersist = (position: ChatScrollPosition) => {
+      lastLivePositionRef.current = position;
       if (saveTimerRef.current !== undefined) {
         clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = undefined;
-        persistCurrentPosition(container);
+        saveChatScrollPosition(scopeKey, position);
       }, SAVE_DEBOUNCE_MS);
     };
 
     const handleScroll = () => {
+      if (!container.isConnected || container.clientHeight <= 0) return;
       const nearBottom = isContainerNearBottom(container);
       if (nearBottom) {
         jumpingToBottomRef.current = false;
         wasNearBottomRef.current = true;
+        const latestId = latestMessagesRef.current.at(-1)?.id;
+        lastSeenMessageIdRef.current = latestId;
         setScrolledUp(false);
         resetNewMessages();
-        schedulePersist();
+        schedulePersist({
+          atBottom: true,
+          scrollTop: container.scrollTop,
+          lastSeenMessageId: latestId,
+        });
         return;
       }
 
@@ -183,21 +234,30 @@ export const useSmartConversationScroll = ({
       jumpingToBottomRef.current = false;
       wasNearBottomRef.current = false;
       setScrolledUp(true);
-      schedulePersist();
+      schedulePersist({
+        atBottom: false,
+        scrollTop: container.scrollTop,
+        lastSeenMessageId: lastSeenMessageIdRef.current,
+      });
+    };
+
+    const handlePageHide = () => {
+      flushSavedPosition(container);
     };
 
     container.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('pagehide', handlePageHide);
     return () => {
       container.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('pagehide', handlePageHide);
       if (saveTimerRef.current !== undefined) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = undefined;
       }
-      persistCurrentPosition(container);
     };
   }, [
+    flushSavedPosition,
     messagesRef,
-    persistCurrentPosition,
     resetNewMessages,
     scopeKey,
     setScrolledUp,
@@ -214,6 +274,7 @@ export const useSmartConversationScroll = ({
 
     if (!previous || previous.scopeKey !== scopeKey) {
       jumpingToBottomRef.current = false;
+      lastLivePositionRef.current = undefined;
       const container = messagesRef.current;
       const saved = loadChatScrollPosition(scopeKey);
       if (
@@ -234,18 +295,35 @@ export const useSmartConversationScroll = ({
           ? 0
           : countIncomingAfter(messages, saved.lastSeenMessageId);
         setNewMessagesState({ scopeKey, count: unseenIncoming });
+        const effectiveSeenId = restoredNearBottom
+          ? lastId
+          : (saved.lastSeenMessageId ?? lastId);
+        lastSeenMessageIdRef.current = effectiveSeenId;
+        lastLivePositionRef.current = {
+          atBottom: restoredNearBottom,
+          scrollTop: container.scrollTop,
+          lastSeenMessageId: effectiveSeenId,
+        };
         return;
       }
       wasNearBottomRef.current = true;
+      lastSeenMessageIdRef.current = lastId;
       setScrolledUp(false);
       resetNewMessages();
       scrollToBottom();
-      if (container) {
-        saveChatScrollPosition(scopeKey, {
+      if (
+        container &&
+        container.isConnected &&
+        container.clientHeight > 0 &&
+        !(saved && !saved.atBottom && messages.length === 0)
+      ) {
+        const bottomPosition: ChatScrollPosition = {
           atBottom: true,
           scrollTop: container.scrollTop,
           lastSeenMessageId: lastId,
-        });
+        };
+        lastLivePositionRef.current = bottomPosition;
+        saveChatScrollPosition(scopeKey, bottomPosition);
       }
       return;
     }
@@ -259,16 +337,19 @@ export const useSmartConversationScroll = ({
     if (hasOwnMessage) {
       jumpingToBottomRef.current = false;
       wasNearBottomRef.current = true;
+      lastSeenMessageIdRef.current = lastId;
       setScrolledUp(false);
       resetNewMessages();
       scrollToBottom();
       const container = messagesRef.current;
-      if (container) {
-        saveChatScrollPosition(scopeKey, {
+      if (container && container.isConnected && container.clientHeight > 0) {
+        const bottomPosition: ChatScrollPosition = {
           atBottom: true,
           scrollTop: container.scrollTop,
           lastSeenMessageId: lastId,
-        });
+        };
+        lastLivePositionRef.current = bottomPosition;
+        saveChatScrollPosition(scopeKey, bottomPosition);
       }
       return;
     }
@@ -276,20 +357,26 @@ export const useSmartConversationScroll = ({
     const container = messagesRef.current;
     const nearBottom =
       wasNearBottomRef.current ||
-      (container !== null && isContainerNearBottom(container));
+      (container !== null &&
+        container.isConnected &&
+        container.clientHeight > 0 &&
+        isContainerNearBottom(container));
 
     if (nearBottom) {
       jumpingToBottomRef.current = false;
       wasNearBottomRef.current = true;
+      lastSeenMessageIdRef.current = lastId;
       setScrolledUp(false);
       resetNewMessages();
       scrollToBottom();
-      if (container) {
-        saveChatScrollPosition(scopeKey, {
+      if (container && container.isConnected && container.clientHeight > 0) {
+        const bottomPosition: ChatScrollPosition = {
           atBottom: true,
           scrollTop: container.scrollTop,
           lastSeenMessageId: lastId,
-        });
+        };
+        lastLivePositionRef.current = bottomPosition;
+        saveChatScrollPosition(scopeKey, bottomPosition);
       }
       return;
     }
@@ -311,6 +398,8 @@ export const useSmartConversationScroll = ({
 
   const jumpToBottom = useCallback(() => {
     const container = messagesRef.current;
+    const latestId = latestMessagesRef.current.at(-1)?.id;
+    lastSeenMessageIdRef.current = latestId;
     if (container) {
       const reducedMotion =
         typeof window !== 'undefined' &&
@@ -327,11 +416,13 @@ export const useSmartConversationScroll = ({
         jumpingToBottomRef.current = false;
         container.scrollTop = container.scrollHeight;
       }
-      saveChatScrollPosition(scopeKey, {
+      const bottomPosition: ChatScrollPosition = {
         atBottom: true,
         scrollTop: Math.max(0, container.scrollHeight - container.clientHeight),
-        lastSeenMessageId: latestMessagesRef.current.at(-1)?.id,
-      });
+        lastSeenMessageId: latestId,
+      };
+      lastLivePositionRef.current = bottomPosition;
+      saveChatScrollPosition(scopeKey, bottomPosition);
     }
     wasNearBottomRef.current = true;
     setScrolledUp(false);

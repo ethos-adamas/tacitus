@@ -797,10 +797,12 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
   }) => {
     test.setTimeout(90_000);
 
-    // Given: Alice and Bob open a 1-to-1 chat with clickable header and enough messages to overflow vertically
+    // Given: Alice matches Bob and Carol, opens Bob's 1-to-1 chat with enough messages to overflow vertically
     const alice = await createPersona(browser, 'alice_scr220');
     const bob = await createPersona(browser, 'bob_scr220');
+    const carol = await createPersona(browser, 'carol_scr220');
     await matchContacts(alice, bob);
+    await matchContacts(alice, carol);
 
     await alice.page
       .locator('#conversation-list')
@@ -856,8 +858,33 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
     await expect(returnToBottom).toBeVisible();
     await expect(returnToBottom.locator('.new-messages-count')).toHaveCount(0);
 
-    // And: position persists locally across page reload when returning to the same chat
-    await alice.page.waitForTimeout(200);
+    // When: Alice switches to Carol's chat and returns to Bob's chat (full unmount & remount)
+    await backToListIfVisible(alice.page);
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /carol_scr220/ })
+      .click();
+    await expect(
+      alice.page
+        .locator('.conversation-title')
+        .getByRole('button', { name: 'carol_scr220', exact: true }),
+    ).toBeVisible();
+    await backToListIfVisible(alice.page);
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_scr220/ })
+      .click();
+
+    // Then: Bob's chat stays at the exact scroll position (~120) with «Torna in fondo» still visible
+    await expect
+      .poll(() => messagesBox.evaluate(el => el.scrollTop))
+      .toBeGreaterThanOrEqual(115);
+    expect(await messagesBox.evaluate(el => el.scrollTop)).toBeLessThanOrEqual(
+      125,
+    );
+    await expect(returnToBottom).toBeVisible();
+
+    // And: position also persists locally across page reload when returning to the same chat
     await alice.page.reload();
     await expect(alice.page.locator('.connection')).toHaveText('online', {
       timeout: 15_000,
@@ -910,7 +937,27 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
       }),
     ).toBeInViewport();
 
-    await closePersonas(alice, bob);
+    // And: after jumping to bottom, switching away and back keeps Bob's chat at the bottom
+    await backToListIfVisible(alice.page);
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /carol_scr220/ })
+      .click();
+    await backToListIfVisible(alice.page);
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_scr220/ })
+      .click();
+    await expect
+      .poll(() =>
+        messagesBox.evaluate(
+          el => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      )
+      .toBeLessThanOrEqual(2);
+    await expect(returnToBottom).toHaveCount(0);
+
+    await closePersonas(alice, bob, carol);
   });
 
   test('reazioni 1-a-1 vs Gruppo (Opzione A): toggle diretto 1-a-1 e popover con nomi autori e toggle interno nel Gruppo', async ({

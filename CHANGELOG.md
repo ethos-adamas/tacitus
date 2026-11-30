@@ -2,6 +2,12 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 2.2.2
+
+La versione 2.2.2 sistema il ripristino della posizione di lettura quando passi da una chat all'altra.
+
+- **Posizione salvata correttamente al cambio chat**: spostandoti su un'altra conversazione e tornando indietro, la chat riparte esattamente dal punto in cui eri rimasto senza tornare in fondo.
+
 ## 2.2.1
 
 La versione 2.2.1 risolve alcuni fastidi emersi nell'uso quotidiano dopo la 2.2.0 su reazioni, notifiche e scorrimento delle chat.
