@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-identity"
-version = "2.0.0"
+version = "2.1.0"
 authors = [ "ethos-adamas" ]
 description = "Hardware-backed Tacitus identity and device storage"
 edition = "2024"

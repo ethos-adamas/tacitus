@@ -2,6 +2,16 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 2.1.0
+
+La versione 2.1.0 rende le conversazioni più vive ed espressive nelle chat singole e nei gruppi, porta le foto anche nei gruppi e rifinisce l'uso quotidiano su telefono e computer.
+
+- **Risposte dirette ai singoli messaggi**: sia nelle chat singole sia nei gruppi puoi rispondere a un messaggio specifico in modo chiaro, vedendo l'anteprima della citazione mentre scrivi e toccando la citazione nei messaggi ricevuti per tornare subito al punto originale della conversazione.
+- **Reazioni emoji sui messaggi**: fai clic con il tasto destro su computer — oppure tieni premuto un messaggio su telefono per isolarlo su uno sfondo sfocato — per reagire con un'emoji. La barra rapida impara nel tempo le tue 6 emoji più usate, con la possibilità di aprire l'elenco completo per sceglierne qualsiasi altra. Quando qualcuno reagisce a un tuo messaggio ricevi una notifica, vedi il conteggio dei messaggi non letti e trovi un pulsante rapido in basso a destra nella chat per saltare subito al messaggio interessato.
+- **Foto e album anche nei gruppi**: puoi inviare da 1 a 10 foto direttamente dentro un gruppo, sfogliarle nella galleria o a schermo intero con ingrandimento e persino rispondere o reagire a un singolo album.
+- **Aggiornamento automatico dell'app**: quando viene pubblicata una nuova versione di Tacitus, l'app si aggiorna da sola all'apertura o al ritorno in primo piano, così usi sempre la versione più recente senza dover svuotare la cache.
+- **Sistemazioni su smartphone e leggibilità**: la chat scorre automaticamente fino all'ultimo messaggio quando si apre la tastiera sul telefono, è stato bloccato lo zoom accidentale dell'interfaccia (compreso l'ingrandimento automatico sui campi di testo su iPhone, lasciando intatto lo zoom sulle foto a schermo intero) e la selezione del testo è ora ben visibile anche dentro i tuoi messaggi inviati.
+
 ## 2.0.0
 
 La versione 2.0.0 trasforma Tacitus da chat utilizzabile solo dal vivo a messaggistica privata comoda anche da telefono, mantenendo i contenuti leggibili soltanto a chi partecipa alla conversazione.
