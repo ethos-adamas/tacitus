@@ -14,10 +14,11 @@ use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 
 use crate::{
-    DecryptedMessage, IdentityDocument, MAX_TEXT_BYTES, MAX_TEXT_CHARACTERS, MAX_TIMESTAMP_MS,
-    PADDING_BUCKETS, ProtocolError, VERSION, chain_keys, decode, decode_fixed,
-    decode_padded_plaintext, decode_secret_fixed, encode, error, fixed, format_tacitus_id,
-    js_error, padded_plaintext, parse_tacitus_id, random_array, verify_signature,
+    CONTENT_VERSION, DecryptedMessage, IdentityDocument, PADDING_BUCKETS, ProtocolError, VERSION,
+    chain_keys, decode, decode_fixed, decode_padded_plaintext, decode_secret_fixed, encode, error,
+    fixed, format_tacitus_id, js_error, padded_plaintext, padded_plaintext_with_id,
+    parse_tacitus_id, random_array, validate_message_content, validate_message_text,
+    verify_signature,
 };
 
 const MIN_GROUP_NAME_CHARS: usize = 3;
@@ -296,74 +297,121 @@ impl GroupSenderKey {
 
     /// Encrypts and signs a single padded group message, advancing and zeroizing the previous chain key.
     pub fn encrypt(&mut self, text: &str, created_at: u64) -> Result<String, ProtocolError> {
-        if text.chars().count() > MAX_TEXT_CHARACTERS
-            || text.len() > MAX_TEXT_BYTES
-            || text.is_empty()
-            || created_at > MAX_TIMESTAMP_MS
-        {
-            return Err(error("invalid message length"));
-        }
-        let next_iteration = self
-            .iteration
-            .checked_add(1)
-            .ok_or_else(|| error("sender key iteration exhausted"))?;
-        let mut plaintext = padded_plaintext(text, created_at, VERSION)?;
-        let bucket = plaintext.len() as u32;
-        let nonce = random_array::<12>()?;
-        let header = GroupMessageHeader {
-            group_id: format_group_id(&self.group_id),
-            sender_id: format_tacitus_id(&self.sender_id),
-            key_id: encode(&self.key_id),
-            iteration: self.iteration,
-            bucket,
-            nonce: encode(&nonce),
-        };
-        let associated_data = header.associated_data()?;
-        let (mut next_chain, mut message_key) = chain_keys(&self.chain_key);
-        let cipher =
-            Aes256GcmSiv::new_from_slice(&message_key).map_err(|_| error("invalid message key"))?;
-        let encrypted = cipher.encrypt(
-            &Nonce::from(nonce),
-            Payload {
-                msg: &plaintext,
-                aad: &associated_data,
-            },
-        );
+        validate_message_text(text, created_at)?;
+        self.encrypt_group_plaintext(padded_plaintext(text, created_at, VERSION)?)
+    }
+
+    /// Encrypts and signs a single padded group message bound to an explicit 16-byte base64url `message_id`.
+    pub fn encrypt_with_id(
+        &mut self,
+        text: &str,
+        created_at: u64,
+        message_id: &str,
+    ) -> Result<String, ProtocolError> {
+        validate_message_text(text, created_at)?;
+        let message_id = decode_fixed::<16>(message_id, "invalid message id")?;
+        self.encrypt_group_plaintext(padded_plaintext_with_id(
+            text, created_at, VERSION, message_id,
+        )?)
+    }
+
+    /// Encrypts and signs a structured content payload (`CONTENT_VERSION`) for the group.
+    pub fn encrypt_content(
+        &mut self,
+        content: &str,
+        created_at: u64,
+    ) -> Result<String, ProtocolError> {
+        validate_message_content(content, created_at)?;
+        self.encrypt_group_plaintext(padded_plaintext(content, created_at, CONTENT_VERSION)?)
+    }
+
+    /// Encrypts and signs a structured content payload (`CONTENT_VERSION`) bound to an explicit 16-byte base64url `message_id`.
+    pub fn encrypt_content_with_id(
+        &mut self,
+        content: &str,
+        created_at: u64,
+        message_id: &str,
+    ) -> Result<String, ProtocolError> {
+        validate_message_content(content, created_at)?;
+        let message_id = decode_fixed::<16>(message_id, "invalid message id")?;
+        self.encrypt_group_plaintext(padded_plaintext_with_id(
+            content,
+            created_at,
+            CONTENT_VERSION,
+            message_id,
+        )?)
+    }
+
+    fn encrypt_group_plaintext(&mut self, mut plaintext: Vec<u8>) -> Result<String, ProtocolError> {
+        let result = (|| {
+            let next_iteration = self
+                .iteration
+                .checked_add(1)
+                .ok_or_else(|| error("sender key iteration exhausted"))?;
+            let bucket = plaintext.len() as u32;
+            let nonce = random_array::<12>()?;
+            let header = GroupMessageHeader {
+                group_id: format_group_id(&self.group_id),
+                sender_id: format_tacitus_id(&self.sender_id),
+                key_id: encode(&self.key_id),
+                iteration: self.iteration,
+                bucket,
+                nonce: encode(&nonce),
+            };
+            let associated_data = header.associated_data()?;
+            let (mut next_chain, mut message_key) = chain_keys(&self.chain_key);
+            let cipher = match Aes256GcmSiv::new_from_slice(&message_key) {
+                Ok(cipher) => cipher,
+                Err(_) => {
+                    next_chain.zeroize();
+                    message_key.zeroize();
+                    return Err(error("invalid message key"));
+                }
+            };
+            let encrypted = cipher.encrypt(
+                &Nonce::from(nonce),
+                Payload {
+                    msg: &plaintext,
+                    aad: &associated_data,
+                },
+            );
+            message_key.zeroize();
+            let ciphertext = match encrypted {
+                Ok(ciphertext) => ciphertext,
+                Err(_) => {
+                    next_chain.zeroize();
+                    return Err(error("cannot encrypt group message"));
+                }
+            };
+            let signature: Signature = match self
+                .signing_key
+                .try_multipart_sign(&[&associated_data, &ciphertext])
+            {
+                Ok(signature) => signature,
+                Err(_) => {
+                    next_chain.zeroize();
+                    return Err(error("cannot sign group message"));
+                }
+            };
+            let body = match serde_json::to_string(&GroupMessageEnvelope {
+                header,
+                ciphertext: encode(&ciphertext),
+                signature: encode(signature.to_bytes().as_slice()),
+            }) {
+                Ok(body) => body,
+                Err(_) => {
+                    next_chain.zeroize();
+                    return Err(error("cannot encode group message"));
+                }
+            };
+            self.chain_key.zeroize();
+            self.chain_key = next_chain;
+            next_chain.zeroize();
+            self.iteration = next_iteration;
+            Ok(body)
+        })();
         plaintext.zeroize();
-        message_key.zeroize();
-        let ciphertext = match encrypted {
-            Ok(ciphertext) => ciphertext,
-            Err(_) => {
-                next_chain.zeroize();
-                return Err(error("cannot encrypt group message"));
-            }
-        };
-        let signature: Signature = match self
-            .signing_key
-            .try_multipart_sign(&[&associated_data, &ciphertext])
-        {
-            Ok(signature) => signature,
-            Err(_) => {
-                next_chain.zeroize();
-                return Err(error("cannot sign group message"));
-            }
-        };
-        let body = match serde_json::to_string(&GroupMessageEnvelope {
-            header,
-            ciphertext: encode(&ciphertext),
-            signature: encode(signature.to_bytes().as_slice()),
-        }) {
-            Ok(body) => body,
-            Err(_) => {
-                next_chain.zeroize();
-                return Err(error("cannot encode group message"));
-            }
-        };
-        self.chain_key.zeroize();
-        self.chain_key = next_chain;
-        next_chain.zeroize();
-        self.iteration = next_iteration;
-        Ok(body)
+        result
     }
 
     /// Returns the raw ciphertext byte length (padded bucket + 16-byte AEAD tag) for an encrypted group body.
@@ -742,6 +790,37 @@ impl GroupSenderKey {
         self.encrypt(text, created_at).map_err(js_error)
     }
 
+    #[wasm_bindgen(js_name = encryptWithId)]
+    pub fn wasm_encrypt_with_id(
+        &mut self,
+        text: &str,
+        created_at: u64,
+        message_id: &str,
+    ) -> Result<String, JsValue> {
+        self.encrypt_with_id(text, created_at, message_id)
+            .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = encryptContent)]
+    pub fn wasm_encrypt_content(
+        &mut self,
+        content: &str,
+        created_at: u64,
+    ) -> Result<String, JsValue> {
+        self.encrypt_content(content, created_at).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = encryptContentWithId)]
+    pub fn wasm_encrypt_content_with_id(
+        &mut self,
+        content: &str,
+        created_at: u64,
+        message_id: &str,
+    ) -> Result<String, JsValue> {
+        self.encrypt_content_with_id(content, created_at, message_id)
+            .map_err(js_error)
+    }
+
     #[wasm_bindgen(js_name = exportStateJson)]
     pub fn wasm_export_state_json(&self) -> Result<String, JsValue> {
         self.export_state_json().map_err(js_error)
@@ -953,9 +1032,76 @@ fn decrypt_group_payload(
         .map_err(|_| error("group message authentication failed"))?;
     let result = decode_padded_plaintext(&plaintext);
     plaintext.zeroize();
-    let message = result?;
-    if message.content.is_some() {
-        return Err(error("invalid group message version"));
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
+
+    fn test_member(nickname: &str) -> IdentityDocument {
+        let key = SigningKey::generate();
+        let public_key = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+        IdentityDocument::new(nickname, public_key).unwrap()
     }
-    Ok(message)
+
+    #[test]
+    fn group_sender_key_encrypt_with_id_and_content_roundtrip_via_receiver_key() {
+        let group_id = parse_group_id(&generate_group_id().unwrap()).unwrap();
+        let alice = test_member("alice");
+        let mut sender = GroupSenderKey::new(&group_id, alice.id()).unwrap();
+        let dist = sender.distribution_json().unwrap();
+        let mut receiver =
+            GroupReceiverKey::from_distribution_json(&group_id, alice.id(), &dist).unwrap();
+
+        let text_id = encode(&[0x11_u8; 16]);
+        let content_id = encode(&[0x22_u8; 16]);
+        let content_payload = r#"{"type":"chat.reaction","targetId":"abc","emoji":"👍"}"#;
+
+        let text_body = sender
+            .encrypt_with_id("ciao gruppo", 1_777_000_000_000, &text_id)
+            .unwrap();
+        let decrypted_text = receiver.decrypt(&text_body).unwrap();
+        assert_eq!(decrypted_text.message_id, text_id);
+        assert_eq!(decrypted_text.text, "ciao gruppo");
+        assert_eq!(decrypted_text.content, None);
+
+        let content_body_auto = sender
+            .encrypt_content(content_payload, 1_777_000_000_001)
+            .unwrap();
+        let decrypted_auto = receiver.decrypt(&content_body_auto).unwrap();
+        assert_eq!(decrypted_auto.message_id.len(), 22);
+        assert_eq!(decrypted_auto.text, "");
+        assert_eq!(decrypted_auto.content.as_deref(), Some(content_payload));
+
+        let content_body_with_id = sender
+            .encrypt_content_with_id(content_payload, 1_777_000_000_002, &content_id)
+            .unwrap();
+        let decrypted_content = receiver.decrypt(&content_body_with_id).unwrap();
+        assert_eq!(decrypted_content.message_id, content_id);
+        assert_eq!(decrypted_content.text, "");
+        assert_eq!(decrypted_content.content.as_deref(), Some(content_payload));
+
+        let short_id = encode(&[3_u8; 15]);
+        let long_id = encode(&[3_u8; 17]);
+        assert!(sender.encrypt_with_id("x", 1, &short_id).is_err());
+        assert!(sender.encrypt_with_id("x", 1, &long_id).is_err());
+        assert!(sender.encrypt_with_id("x", 1, "bad==").is_err());
+        assert!(
+            sender
+                .encrypt_content_with_id(content_payload, 1, &short_id)
+                .is_err()
+        );
+        assert!(
+            sender
+                .encrypt_content_with_id(content_payload, 1, &long_id)
+                .is_err()
+        );
+        assert!(sender.encrypt_content("", 1).is_err());
+        assert!(sender.encrypt_content(&"x".repeat(32_001), 1).is_err());
+
+        let after_error = sender.encrypt("ancora ok", 1_777_000_000_003).unwrap();
+        assert_eq!(receiver.decrypt(&after_error).unwrap().text, "ancora ok");
+    }
 }

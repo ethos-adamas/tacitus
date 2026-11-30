@@ -1,10 +1,14 @@
 import { PeerSession } from '../../generated/tacitus_protocol';
+import { toBase64Url } from '../encoding/base64Url';
 import {
   identityDocument,
   sign,
   type LocalIdentity,
 } from '../identity/identityProvider';
 import type { TacitusId } from '../../domain/tacitusId';
+
+export const generaMessaggioId = (): string =>
+  toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
 
 export type MessaggioDecifrato = {
   message_id: string;
@@ -24,8 +28,14 @@ export type GestoreSessioniSicure = {
     tacitusId: TacitusId,
     contenuto: string,
     creatoIl: number,
+    messageId?: string,
   ) => string;
-  cifra: (tacitusId: TacitusId, testo: string, creatoIl: number) => string;
+  cifra: (
+    tacitusId: TacitusId,
+    testo: string,
+    creatoIl: number,
+    messageId?: string,
+  ) => string;
   decifra: (tacitusId: TacitusId, body: string) => MessaggioDecifrato;
   elimina: (tacitusId: TacitusId) => void;
   eliminaTutte: () => void;
@@ -216,27 +226,38 @@ export const createSessioniSicure = (
     return sessione?.ready ? sessione.peerPublicKey : undefined;
   };
 
-  const cifra = (tacitusId: TacitusId, testo: string, creatoIl: number) => {
+  const requireReadySession = (tacitusId: TacitusId): PeerSession => {
     const sessione = sessioni.get(tacitusId);
     if (!sessione?.ready) throw new Error('Sessione sicura assente.');
-    return sessione.encrypt(testo, BigInt(creatoIl));
+    return sessione;
+  };
+
+  const cifra = (
+    tacitusId: TacitusId,
+    testo: string,
+    creatoIl: number,
+    messageId?: string,
+  ) => {
+    const sessione = requireReadySession(tacitusId);
+    return messageId !== undefined
+      ? sessione.encryptWithId(testo, BigInt(creatoIl), messageId)
+      : sessione.encrypt(testo, BigInt(creatoIl));
   };
 
   const cifraContenuto = (
     tacitusId: TacitusId,
     contenuto: string,
     creatoIl: number,
+    messageId?: string,
   ) => {
-    const sessione = sessioni.get(tacitusId);
-    if (!sessione?.ready) throw new Error('Sessione sicura assente.');
-    return sessione.encryptContent(contenuto, BigInt(creatoIl));
+    const sessione = requireReadySession(tacitusId);
+    return messageId !== undefined
+      ? sessione.encryptContentWithId(contenuto, BigInt(creatoIl), messageId)
+      : sessione.encryptContent(contenuto, BigInt(creatoIl));
   };
 
-  const decifra = (tacitusId: TacitusId, body: string) => {
-    const sessione = sessioni.get(tacitusId);
-    if (!sessione?.ready) throw new Error('Sessione sicura assente.');
-    return parseMessaggioDecifrato(sessione.decrypt(body));
-  };
+  const decifra = (tacitusId: TacitusId, body: string) =>
+    parseMessaggioDecifrato(requireReadySession(tacitusId).decrypt(body));
 
   return {
     avvia,

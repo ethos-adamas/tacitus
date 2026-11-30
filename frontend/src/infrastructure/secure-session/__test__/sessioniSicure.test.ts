@@ -262,3 +262,132 @@ describe('persistenza stati e recupero SIGMA-I', () => {
     expect(bobOut).toEqual(['offer', 'response']);
   });
 });
+
+const loadWasmBytes = (): Uint8Array => {
+  const proc = (
+    globalThis as {
+      process?: {
+        cwd: () => string;
+        getBuiltinModule: (id: string) => {
+          existsSync: (path: string) => boolean;
+          readFileSync: (path: string) => Uint8Array;
+        };
+      };
+    }
+  ).process;
+  if (!proc) throw new Error('Node process unavailable in test.');
+  const fs = proc.getBuiltinModule('node:fs');
+  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
+  const wasmPath = fs.existsSync(localPath)
+    ? localPath
+    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
+  return fs.readFileSync(wasmPath);
+};
+
+describe('allineamento message_id e cifraContenuto su WASM reale', () => {
+  it('mantiene lo stesso message_id per testo e contenuto strutturato in una sessione 1-a-1', async () => {
+    // Given
+    vi.doUnmock('../../../generated/tacitus_protocol');
+    vi.doUnmock('../../identity/identityProvider');
+    vi.resetModules();
+
+    const { initSync } = await import('../../../generated/tacitus_protocol');
+    initSync({ module: loadWasmBytes() });
+
+    const { createIdentity } = await import('../../identity/identityProvider');
+    const { createSessioniSicure, generaMessaggioId } =
+      await import('../sessioniSicure');
+
+    const identities = await Promise.all([
+      createIdentity('alice'),
+      createIdentity('bob'),
+    ]);
+    identities.sort((a, b) => (a.tacitusId < b.tacitusId ? -1 : 1));
+    const [alice, bob] = identities;
+
+    const queue: Array<{
+      fromId: typeof alice.tacitusId;
+      toId: typeof alice.tacitusId;
+      body: string;
+    }> = [];
+    const aliceSessions = createSessioniSicure((toId, body) => {
+      queue.push({ fromId: alice.tacitusId, toId, body });
+    });
+    const bobSessions = createSessioniSicure((toId, body) => {
+      queue.push({ fromId: bob.tacitusId, toId, body });
+    });
+
+    aliceSessions.avvia(alice, bob.tacitusId);
+    while (queue.length > 0) {
+      const frame = queue.shift()!;
+      if (frame.toId === bob.tacitusId) {
+        await bobSessions.ricevi(bob, frame.fromId, frame.body);
+      } else {
+        await aliceSessions.ricevi(alice, frame.fromId, frame.body);
+      }
+    }
+
+    const textId = generaMessaggioId();
+    const contentId = generaMessaggioId();
+    const contentPayload = JSON.stringify({
+      type: 'chat.reply',
+      replyTo: textId,
+      text: 'risposta citata',
+    });
+
+    // When
+    const sealedText = aliceSessions.cifra(
+      bob.tacitusId,
+      'messaggio originale',
+      1_000,
+      textId,
+    );
+    const sealedContent = aliceSessions.cifraContenuto(
+      bob.tacitusId,
+      contentPayload,
+      1_001,
+      contentId,
+    );
+    const sealedAutoContent = aliceSessions.cifraContenuto(
+      bob.tacitusId,
+      contentPayload,
+      1_002,
+    );
+    const decryptedText = bobSessions.decifra(alice.tacitusId, sealedText);
+    const decryptedContent = bobSessions.decifra(
+      alice.tacitusId,
+      sealedContent,
+    );
+    const decryptedAutoContent = bobSessions.decifra(
+      alice.tacitusId,
+      sealedAutoContent,
+    );
+
+    // Then
+    expect(textId).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(contentId).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(textId).not.toBe(contentId);
+    expect(decryptedText).toEqual({
+      message_id: textId,
+      created_at: 1_000,
+      text: 'messaggio originale',
+    });
+    expect(decryptedContent).toEqual({
+      message_id: contentId,
+      created_at: 1_001,
+      text: '',
+      content: contentPayload,
+    });
+    expect(decryptedAutoContent.message_id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(decryptedAutoContent.content).toBe(contentPayload);
+    expect(() =>
+      aliceSessions.cifra(bob.tacitusId, 'invalido', 1_003, 'corto'),
+    ).toThrow();
+    expect(() =>
+      aliceSessions.cifraContenuto(bob.tacitusId, contentPayload, 1_003, ''),
+    ).toThrow();
+
+    aliceSessions.eliminaTutte();
+    bobSessions.eliminaTutte();
+  });
+});

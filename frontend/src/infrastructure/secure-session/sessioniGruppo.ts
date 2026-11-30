@@ -41,7 +41,18 @@ type GroupSessionState = {
 
 export type GestoreSessioniGruppo = {
   chiaveMittenteId: (groupId: GroupId) => string | undefined;
-  cifraMessaggio: (groupId: GroupId, testo: string, creatoIl: number) => string;
+  cifraContenuto: (
+    groupId: GroupId,
+    contenuto: string,
+    creatoIl: number,
+    messageId?: string,
+  ) => string;
+  cifraMessaggio: (
+    groupId: GroupId,
+    testo: string,
+    creatoIl: number,
+    messageId?: string,
+  ) => string;
   decifraMessaggio: (
     groupId: GroupId,
     senderId: TacitusId,
@@ -532,16 +543,36 @@ export const createSessioniGruppo = (
   const chiaveMittenteId = (groupId: GroupId): string | undefined =>
     gruppi.get(groupId)?.senderKey?.keyId();
 
-  const cifraMessaggio = (
-    groupId: GroupId,
-    testo: string,
-    creatoIl: number,
-  ): string => {
+  const requireReadySenderKey = (groupId: GroupId): GroupSenderKey => {
     const state = gruppi.get(groupId);
     if (!state?.senderKey || !isReady(state)) {
       throw new Error('Nessun altro membro pronto a ricevere nel Gruppo.');
     }
-    return state.senderKey.encrypt(testo, BigInt(creatoIl));
+    return state.senderKey;
+  };
+
+  const cifraMessaggio = (
+    groupId: GroupId,
+    testo: string,
+    creatoIl: number,
+    messageId?: string,
+  ): string => {
+    const senderKey = requireReadySenderKey(groupId);
+    return messageId !== undefined
+      ? senderKey.encryptWithId(testo, BigInt(creatoIl), messageId)
+      : senderKey.encrypt(testo, BigInt(creatoIl));
+  };
+
+  const cifraContenuto = (
+    groupId: GroupId,
+    contenuto: string,
+    creatoIl: number,
+    messageId?: string,
+  ): string => {
+    const senderKey = requireReadySenderKey(groupId);
+    return messageId !== undefined
+      ? senderKey.encryptContentWithId(contenuto, BigInt(creatoIl), messageId)
+      : senderKey.encryptContent(contenuto, BigInt(creatoIl));
   };
 
   const decifraMessaggio = (
@@ -560,6 +591,7 @@ export const createSessioniGruppo = (
 
   return {
     chiaveMittenteId,
+    cifraContenuto,
     cifraMessaggio,
     decifraMessaggio,
     eliminaGruppo,

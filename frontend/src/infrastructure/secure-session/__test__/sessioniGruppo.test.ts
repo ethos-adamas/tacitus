@@ -10,6 +10,7 @@ import {
   createSessioniGruppo,
   type GestoreSessioniGruppo,
 } from '../sessioniGruppo';
+import { generaMessaggioId } from '../sessioniSicure';
 
 const loadWasmBytes = (): Uint8Array => {
   const proc = (
@@ -431,5 +432,105 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
     aCol.eliminaTutti();
     bCol.eliminaTutti();
     filteredRestore.eliminaTutti();
+  });
+
+  it('mantiene message_id esplicito e supporta contenuto strutturato con cifraMessaggio e cifraContenuto', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob, carol]);
+    const aliceMgr = managers.get(alice.tacitusId)!;
+    const bobMgr = managers.get(bob.tacitusId)!;
+    const carolMgr = managers.get(carol.tacitusId)!;
+
+    aliceMgr.sincronizzaMembri(alice, groupId, [
+      bob.tacitusId,
+      carol.tacitusId,
+    ]);
+    bobMgr.sincronizzaMembri(bob, groupId, [alice.tacitusId, carol.tacitusId]);
+    carolMgr.sincronizzaMembri(carol, groupId, [
+      alice.tacitusId,
+      bob.tacitusId,
+    ]);
+    await drain();
+
+    const textId = generaMessaggioId();
+    const contentId = generaMessaggioId();
+    const contentPayload = JSON.stringify({
+      type: 'chat.reply',
+      replyTo: textId,
+      text: 'risposta in gruppo',
+    });
+
+    // When
+    const sealedText = aliceMgr.cifraMessaggio(
+      groupId,
+      'messaggio in gruppo',
+      1_000,
+      textId,
+    );
+    const sealedContent = aliceMgr.cifraContenuto(
+      groupId,
+      contentPayload,
+      1_001,
+      contentId,
+    );
+    const sealedAutoContent = aliceMgr.cifraContenuto(
+      groupId,
+      contentPayload,
+      1_002,
+    );
+
+    const bobText = bobMgr.decifraMessaggio(
+      groupId,
+      alice.tacitusId,
+      sealedText,
+    );
+    const carolText = carolMgr.decifraMessaggio(
+      groupId,
+      alice.tacitusId,
+      sealedText,
+    );
+    const bobContent = bobMgr.decifraMessaggio(
+      groupId,
+      alice.tacitusId,
+      sealedContent,
+    );
+    const carolContent = carolMgr.decifraMessaggio(
+      groupId,
+      alice.tacitusId,
+      sealedContent,
+    );
+    const bobAutoContent = bobMgr.decifraMessaggio(
+      groupId,
+      alice.tacitusId,
+      sealedAutoContent,
+    );
+
+    // Then
+    expect(bobText).toEqual({
+      message_id: textId,
+      created_at: 1_000,
+      text: 'messaggio in gruppo',
+    });
+    expect(carolText).toEqual(bobText);
+    expect(bobContent).toEqual({
+      message_id: contentId,
+      created_at: 1_001,
+      text: '',
+      content: contentPayload,
+    });
+    expect(carolContent).toEqual(bobContent);
+    expect(bobAutoContent.message_id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(bobAutoContent.content).toBe(contentPayload);
+    expect(() =>
+      aliceMgr.cifraMessaggio(groupId, 'invalido', 1_003, 'corto'),
+    ).toThrow();
+    expect(() =>
+      aliceMgr.cifraContenuto(groupId, contentPayload, 1_003, ''),
+    ).toThrow();
+
+    aliceMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+    carolMgr.eliminaTutti();
   });
 });

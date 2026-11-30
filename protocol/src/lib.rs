@@ -703,14 +703,22 @@ impl PeerSession {
     }
 
     pub fn encrypt(&mut self, text: &str, created_at: u64) -> Result<String, ProtocolError> {
-        if text.chars().count() > MAX_TEXT_CHARACTERS
-            || text.len() > MAX_TEXT_BYTES
-            || text.is_empty()
-            || created_at > MAX_TIMESTAMP_MS
-        {
-            return Err(error("invalid message length"));
-        }
+        validate_message_text(text, created_at)?;
         self.encrypt_plaintext(padded_plaintext(text, created_at, VERSION)?)
+    }
+
+    /// Encrypts a padded text message bound to an explicit 16-byte base64url `message_id`.
+    pub fn encrypt_with_id(
+        &mut self,
+        text: &str,
+        created_at: u64,
+        message_id: &str,
+    ) -> Result<String, ProtocolError> {
+        validate_message_text(text, created_at)?;
+        let message_id = decode_fixed::<16>(message_id, "invalid message id")?;
+        self.encrypt_plaintext(padded_plaintext_with_id(
+            text, created_at, VERSION, message_id,
+        )?)
     }
 
     pub fn encrypt_content(
@@ -718,11 +726,25 @@ impl PeerSession {
         content: &str,
         created_at: u64,
     ) -> Result<String, ProtocolError> {
-        if content.is_empty() || content.len() > MAX_CONTENT_BYTES || created_at > MAX_TIMESTAMP_MS
-        {
-            return Err(error("invalid content length"));
-        }
+        validate_message_content(content, created_at)?;
         self.encrypt_plaintext(padded_plaintext(content, created_at, CONTENT_VERSION)?)
+    }
+
+    /// Encrypts a padded structured content payload bound to an explicit 16-byte base64url `message_id`.
+    pub fn encrypt_content_with_id(
+        &mut self,
+        content: &str,
+        created_at: u64,
+        message_id: &str,
+    ) -> Result<String, ProtocolError> {
+        validate_message_content(content, created_at)?;
+        let message_id = decode_fixed::<16>(message_id, "invalid message id")?;
+        self.encrypt_plaintext(padded_plaintext_with_id(
+            content,
+            created_at,
+            CONTENT_VERSION,
+            message_id,
+        )?)
     }
 
     fn encrypt_plaintext(&mut self, mut plaintext: Vec<u8>) -> Result<String, ProtocolError> {
@@ -1163,6 +1185,17 @@ impl PeerSession {
         self.encrypt(text, created_at).map_err(js_error)
     }
 
+    #[wasm_bindgen(js_name = encryptWithId)]
+    pub fn wasm_encrypt_with_id(
+        &mut self,
+        text: &str,
+        created_at: u64,
+        message_id: &str,
+    ) -> Result<String, JsValue> {
+        self.encrypt_with_id(text, created_at, message_id)
+            .map_err(js_error)
+    }
+
     #[wasm_bindgen(js_name = encryptContent)]
     pub fn wasm_encrypt_content(
         &mut self,
@@ -1170,6 +1203,17 @@ impl PeerSession {
         created_at: u64,
     ) -> Result<String, JsValue> {
         self.encrypt_content(content, created_at).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = encryptContentWithId)]
+    pub fn wasm_encrypt_content_with_id(
+        &mut self,
+        content: &str,
+        created_at: u64,
+        message_id: &str,
+    ) -> Result<String, JsValue> {
+        self.encrypt_content_with_id(content, created_at, message_id)
+            .map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = decrypt)]
@@ -1375,7 +1419,37 @@ fn decode_signed_identity(bytes: &[u8]) -> Result<(IdentityDocument, Vec<u8>), P
     Ok((IdentityDocument::decode(document)?, signature.to_vec()))
 }
 
+pub(crate) fn validate_message_text(text: &str, created_at: u64) -> Result<(), ProtocolError> {
+    if text.chars().count() > MAX_TEXT_CHARACTERS
+        || text.len() > MAX_TEXT_BYTES
+        || text.is_empty()
+        || created_at > MAX_TIMESTAMP_MS
+    {
+        return Err(error("invalid message length"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_message_content(
+    content: &str,
+    created_at: u64,
+) -> Result<(), ProtocolError> {
+    if content.is_empty() || content.len() > MAX_CONTENT_BYTES || created_at > MAX_TIMESTAMP_MS {
+        return Err(error("invalid content length"));
+    }
+    Ok(())
+}
+
 fn padded_plaintext(text: &str, created_at: u64, version: u8) -> Result<Vec<u8>, ProtocolError> {
+    padded_plaintext_with_id(text, created_at, version, random_array::<16>()?)
+}
+
+pub(crate) fn padded_plaintext_with_id(
+    text: &str,
+    created_at: u64,
+    version: u8,
+    message_id: [u8; 16],
+) -> Result<Vec<u8>, ProtocolError> {
     let text = text.as_bytes();
     let required = 1 + 8 + 16 + 2 + text.len();
     let bucket = PADDING_BUCKETS
@@ -1386,7 +1460,7 @@ fn padded_plaintext(text: &str, created_at: u64, version: u8) -> Result<Vec<u8>,
     let mut plaintext = vec![0_u8; bucket];
     plaintext[0] = version;
     plaintext[1..9].copy_from_slice(&created_at.to_be_bytes());
-    getrandom::fill(&mut plaintext[9..25]).map_err(|_| error("random generator unavailable"))?;
+    plaintext[9..25].copy_from_slice(&message_id);
     plaintext[25..27].copy_from_slice(&(text.len() as u16).to_be_bytes());
     plaintext[27..27 + text.len()].copy_from_slice(text);
     getrandom::fill(&mut plaintext[27 + text.len()..])
@@ -1601,4 +1675,91 @@ fn random_array<const N: usize>() -> Result<[u8; N], ProtocolError> {
 
 fn js_error(error: ProtocolError) -> JsValue {
     JsValue::from_str(&error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p256::{
+        ecdsa::{Signature, SigningKey, signature::Signer},
+        elliptic_curve::Generate,
+    };
+
+    fn test_identity(nickname: &str) -> (SigningKey, IdentityDocument) {
+        let key = SigningKey::generate();
+        let public_key = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+        (key, IdentityDocument::new(nickname, public_key).unwrap())
+    }
+
+    fn sign_handshake(session: &mut PeerSession, key: &SigningKey) {
+        let signature: Signature = key.sign(&session.signature_payload().unwrap());
+        session
+            .complete_signature(signature.to_bytes().as_slice())
+            .unwrap();
+    }
+
+    fn connected_sessions() -> (PeerSession, PeerSession) {
+        let (alice_key, alice) = test_identity("alice");
+        let (bob_key, bob) = test_identity("bob");
+        let mut alice_session = PeerSession::initiator(alice, bob.id()).unwrap();
+        let offer = alice_session.take_outbound().unwrap();
+        let mut bob_session = PeerSession::responder(bob, alice_session.own_id(), &offer).unwrap();
+        sign_handshake(&mut bob_session, &bob_key);
+        alice_session
+            .receive_handshake(&bob_session.take_outbound().unwrap())
+            .unwrap();
+        sign_handshake(&mut alice_session, &alice_key);
+        bob_session
+            .receive_handshake(&alice_session.take_outbound().unwrap())
+            .unwrap();
+        (alice_session, bob_session)
+    }
+
+    #[test]
+    fn peer_session_encrypt_with_id_preserves_exact_message_id_and_rejects_invalid_ids() {
+        let (mut alice, mut bob) = connected_sessions();
+        let expected_id = encode(&[0x42_u8; 16]);
+        let content_id = encode(&[0x99_u8; 16]);
+        let content_payload = r#"{"type":"chat.reply","replyTo":"abc","text":"risposta"}"#;
+
+        let text_envelope = alice
+            .encrypt_with_id("ciao con id", 1_777_000_000_000, &expected_id)
+            .unwrap();
+        let text_decrypted = bob.decrypt(&text_envelope).unwrap();
+        assert_eq!(text_decrypted.message_id, expected_id);
+        assert_eq!(text_decrypted.text, "ciao con id");
+        assert_eq!(text_decrypted.content, None);
+
+        let content_envelope = alice
+            .encrypt_content_with_id(content_payload, 1_777_000_000_001, &content_id)
+            .unwrap();
+        let content_decrypted = bob.decrypt(&content_envelope).unwrap();
+        assert_eq!(content_decrypted.message_id, content_id);
+        assert_eq!(content_decrypted.text, "");
+        assert_eq!(content_decrypted.content.as_deref(), Some(content_payload));
+
+        let short_id = encode(&[1_u8; 15]);
+        let long_id = encode(&[1_u8; 17]);
+        assert!(alice.encrypt_with_id("ciao", 1, &short_id).is_err());
+        assert!(alice.encrypt_with_id("ciao", 1, &long_id).is_err());
+        assert!(alice.encrypt_with_id("ciao", 1, "not!base64url==").is_err());
+        assert!(
+            alice
+                .encrypt_content_with_id(content_payload, 1, &short_id)
+                .is_err()
+        );
+        assert!(
+            alice
+                .encrypt_content_with_id(content_payload, 1, &long_id)
+                .is_err()
+        );
+        assert!(
+            alice
+                .encrypt_content_with_id(content_payload, 1, "")
+                .is_err()
+        );
+
+        let after_error = alice.encrypt("dopo errore", 1_777_000_000_002).unwrap();
+        assert_eq!(bob.decrypt(&after_error).unwrap().text, "dopo errore");
+    }
 }
