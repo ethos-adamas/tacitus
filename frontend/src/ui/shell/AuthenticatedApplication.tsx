@@ -55,16 +55,25 @@ const AuthenticatedApplication = () => {
 
   useEffect(() => {
     const viewport = window.visualViewport;
+    let previousKeyboardOpen = false;
+    let focusOutFrame: number | undefined;
+    const isViewportUnzoomed = () =>
+      Math.abs((viewport?.scale ?? 1) - 1) < 0.05;
+    const clearViewportMetrics = () => {
+      document.documentElement.style.removeProperty('--viewport-height');
+      document.documentElement.style.removeProperty('--viewport-top');
+      delete document.documentElement.dataset.keyboardOpen;
+    };
     const updateViewport = () => {
       const layoutHeight = Math.max(
         window.innerHeight,
         document.documentElement.clientHeight,
       );
-      const viewportScale = viewport?.scale ?? 1;
+      const isUnzoomed = isViewportUnzoomed();
       const keyboardOpen =
         viewport !== null &&
         viewport !== undefined &&
-        Math.abs(viewportScale - 1) < 0.05 &&
+        isUnzoomed &&
         layoutHeight - viewport.height > 100;
       if (keyboardOpen) {
         document.documentElement.style.setProperty(
@@ -75,10 +84,35 @@ const AuthenticatedApplication = () => {
           '--viewport-top',
           `${viewport.offsetTop}px`,
         );
+        document.documentElement.dataset.keyboardOpen = 'true';
       } else {
-        document.documentElement.style.removeProperty('--viewport-height');
-        document.documentElement.style.removeProperty('--viewport-top');
+        clearViewportMetrics();
       }
+      const keyboardToggled = keyboardOpen !== previousKeyboardOpen;
+      previousKeyboardOpen = keyboardOpen;
+      if (
+        isUnzoomed &&
+        (keyboardToggled ||
+          window.scrollX !== 0 ||
+          window.scrollY !== 0 ||
+          (viewport?.offsetTop ?? 0) !== 0)
+      ) {
+        window.scrollTo(0, 0);
+      }
+    };
+    const handleFocusOut = () => {
+      if (window.innerWidth > 720 || !isViewportUnzoomed()) return;
+      window.scrollTo(0, 0);
+      if (focusOutFrame !== undefined) {
+        cancelAnimationFrame(focusOutFrame);
+      }
+      // iOS Safari can nudge the layout scroll one frame after an input blurs or a modal closes.
+      focusOutFrame = requestAnimationFrame(() => {
+        focusOutFrame = undefined;
+        if (window.scrollX !== 0 || window.scrollY !== 0) {
+          window.scrollTo(0, 0);
+        }
+      });
     };
     const updateWindowWidth = () => {
       setViewportWidth(window.innerWidth);
@@ -100,6 +134,7 @@ const AuthenticatedApplication = () => {
     viewport?.addEventListener('scroll', updateViewport);
     window.addEventListener('resize', updateViewport);
     window.addEventListener('resize', updateWindowWidth);
+    document.addEventListener('focusout', handleFocusOut);
     document.addEventListener('gesturestart', preventPinchZoom, {
       passive: false,
     });
@@ -111,10 +146,13 @@ const AuthenticatedApplication = () => {
       viewport?.removeEventListener('scroll', updateViewport);
       window.removeEventListener('resize', updateViewport);
       window.removeEventListener('resize', updateWindowWidth);
+      document.removeEventListener('focusout', handleFocusOut);
       document.removeEventListener('gesturestart', preventPinchZoom);
       document.removeEventListener('gesturechange', preventPinchZoom);
-      document.documentElement.style.removeProperty('--viewport-height');
-      document.documentElement.style.removeProperty('--viewport-top');
+      if (focusOutFrame !== undefined) {
+        cancelAnimationFrame(focusOutFrame);
+      }
+      clearViewportMetrics();
     };
   }, []);
 

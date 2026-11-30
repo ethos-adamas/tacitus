@@ -61,6 +61,9 @@ it('mostra soltanto foto, contatore, download e chiusura senza istruzioni', () =
 
   // Then
   expect(shownPhoto()).toBe('Foto 1');
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.classList.contains('photo-viewer')).toBe(true);
+  expect(dialog.classList.contains('app-modal-dialog')).toBe(false);
   expect(screen.getByText('1 / 3')).toBeDefined();
   const download = screen.getByRole('link', { name: 'Scarica foto' });
   expect(download.getAttribute('download')).toBe('foto-1.webp');

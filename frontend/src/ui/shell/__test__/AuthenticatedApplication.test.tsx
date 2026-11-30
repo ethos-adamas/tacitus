@@ -18,6 +18,29 @@ import { SIDEBAR_WIDTH_KEY } from '../../../infrastructure/layout/sidebarWidth';
 import AuthenticatedApplication from '../AuthenticatedApplication';
 
 const aliceId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const originalInnerWidth = Object.getOwnPropertyDescriptor(
+  window,
+  'innerWidth',
+);
+const originalInnerHeight = Object.getOwnPropertyDescriptor(
+  window,
+  'innerHeight',
+);
+const originalVisualViewport = Object.getOwnPropertyDescriptor(
+  window,
+  'visualViewport',
+);
+
+const restoreWindowProperty = (
+  key: 'innerWidth' | 'innerHeight' | 'visualViewport',
+  descriptor: PropertyDescriptor | undefined,
+) => {
+  if (descriptor) {
+    Object.defineProperty(window, key, descriptor);
+  } else {
+    delete (window as unknown as Record<string, unknown>)[key];
+  }
+};
 
 const renderShell = (viewportWidth = 1440) => {
   Object.defineProperty(window, 'innerWidth', {
@@ -37,6 +60,8 @@ const renderShell = (viewportWidth = 1440) => {
 };
 
 describe('shell autenticata e sidebar ridimensionabile', () => {
+  let scrollToSpy: ReturnType<typeof vi.spyOn>;
+
   beforeEach(() => {
     const storage = new Map<string, string>();
     vi.stubGlobal('localStorage', {
@@ -45,10 +70,17 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       removeItem: (key: string) => storage.delete(key),
       clear: () => storage.clear(),
     });
+    scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   });
 
   afterEach(() => {
     cleanup();
+    restoreWindowProperty('innerWidth', originalInnerWidth);
+    restoreWindowProperty('innerHeight', originalInnerHeight);
+    restoreWindowProperty('visualViewport', originalVisualViewport);
+    document.documentElement.style.removeProperty('--viewport-height');
+    document.documentElement.style.removeProperty('--viewport-top');
+    delete document.documentElement.dataset.keyboardOpen;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -346,6 +378,8 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     expect(
       document.documentElement.style.getPropertyValue('--viewport-top'),
     ).toBe('');
+    expect(document.documentElement.dataset.keyboardOpen).toBeUndefined();
+    expect(scrollToSpy).not.toHaveBeenCalled();
   });
 
   it('blocca gesturestart e gesturechange fuori da .photo-viewer ma li consente dentro .photo-viewer', () => {
@@ -438,5 +472,92 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       outsideText.remove();
       viewer.remove();
     }
+  });
+
+  it('imposta data-keyboard-open e resetta window.scrollTo(0, 0) a tastiera aperta, su scroll e alla chiusura/unmount', () => {
+    // Given
+    const listeners = new Map<string, () => void>();
+    const fakeViewport = {
+      height: 793,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener: vi.fn((event: string, listener: () => void) => {
+        listeners.set(event, listener);
+      }),
+      removeEventListener: vi.fn(),
+    };
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: 852,
+    });
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: fakeViewport,
+    });
+
+    const { unmount } = renderShell(393);
+    expect(document.documentElement.dataset.keyboardOpen).toBeUndefined();
+
+    // When: tastiera virtuale aperta (scarto > 100px a scale 1)
+    fakeViewport.height = 510;
+    fakeViewport.offsetTop = 12;
+    listeners.get('resize')?.();
+
+    // Then
+    expect(document.documentElement.dataset.keyboardOpen).toBe('true');
+    expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+
+    // When: visualViewport scorre mentre la tastiera è aperta
+    scrollToSpy.mockClear();
+    fakeViewport.offsetTop = 24;
+    listeners.get('scroll')?.();
+
+    // Then
+    expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+
+    // When: la tastiera si chiude
+    scrollToSpy.mockClear();
+    fakeViewport.height = 793;
+    fakeViewport.offsetTop = 0;
+    listeners.get('resize')?.();
+
+    // Then
+    expect(document.documentElement.dataset.keyboardOpen).toBeUndefined();
+    expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+
+    // When: smonta il componente mentre la tastiera era aperta
+    fakeViewport.height = 510;
+    listeners.get('resize')?.();
+    expect(document.documentElement.dataset.keyboardOpen).toBe('true');
+    unmount();
+
+    // Then
+    expect(document.documentElement.dataset.keyboardOpen).toBeUndefined();
+  });
+
+  it('resetta window.scrollTo(0, 0) su focusout su mobile ma non su desktop', () => {
+    // Given: viewport mobile (<= 720px)
+    const { container, unmount } = renderShell(393);
+    const input = document.createElement('input');
+    container.appendChild(input);
+
+    // When
+    fireEvent.focusOut(input);
+
+    // Then
+    expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+    unmount();
+
+    // Given: viewport desktop (> 720px)
+    scrollToSpy.mockClear();
+    const desktop = renderShell(1280);
+    const desktopInput = document.createElement('input');
+    desktop.container.appendChild(desktopInput);
+
+    // When
+    fireEvent.focusOut(desktopInput);
+
+    // Then
+    expect(scrollToSpy).not.toHaveBeenCalled();
   });
 });

@@ -375,3 +375,25 @@ it('supporta scope="gruppo" per useAnteprimaAlbum e annullaAlbumGruppo', () => {
   expect(useAnteprimaAlbumSpy).toHaveBeenCalledWith(groupId, false, 'gruppo');
   expect(groupTransfers.annullaAlbumGruppo).toHaveBeenCalledWith(groupId);
 });
+
+it('imposta enterKeyHint="send" sulla textarea del compositore', () => {
+  // Given / When
+  render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  // Then
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+  expect(textarea.getAttribute('enterkeyhint')).toBe('send');
+});

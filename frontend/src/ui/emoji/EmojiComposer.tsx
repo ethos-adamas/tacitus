@@ -334,6 +334,7 @@ const EmojiComposer = ({
         <TextArea
           ref={setTextareaRef}
           aria-label="Messaggio"
+          enterKeyHint="send"
           rows={1}
           value={value}
           maxLength={maxLength}

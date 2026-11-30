@@ -83,3 +83,24 @@ it('chiude dopo il successo e ignora un secondo clic mentre è in corso', async 
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   expect(onConfirm).toHaveBeenCalledTimes(1);
 });
+
+it('applica la classe app-modal-dialog e max-height legato a --viewport-height', () => {
+  // Given
+  render(
+    <ConfirmDialog
+      trigger={<Button>Rimuovi</Button>}
+      title="Rimuovere?"
+      description="I dati verranno cancellati."
+      confirmLabel="Conferma rimozione"
+      onConfirm={vi.fn()}
+    />,
+  );
+
+  // When
+  fireEvent.click(screen.getByRole('button', { name: 'Rimuovi' }));
+
+  // Then
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog.classList.contains('app-modal-dialog')).toBe(true);
+  expect(dialog.className).toContain('--viewport-height');
+});

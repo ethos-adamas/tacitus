@@ -491,7 +491,7 @@ select { font-size: max(16px, calc(14px * var(--ui))); }
 
 /* Phone: one view at a time; the open Conversazione's band runs under the status bar. */
 @media (max-width: 720px) {
-  html, body { background: var(--rail); }
+  html, body { position: fixed; inset: 0; width: 100%; height: 100%; overflow: hidden; background: var(--rail); }
   html, body, .app-shell { touch-action: manipulation; }
   .sidebar-resizer { display: none; }
   .app-shell { top: var(--viewport-top, 0px); left: 0; width: 100%; height: var(--viewport-height, 100%); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; column-gap: 0; background: var(--rail); }
@@ -519,6 +519,7 @@ select { font-size: max(16px, calc(14px * var(--ui))); }
   .message { max-width: 82%; font-size: 15px; line-height: 20px; }
   .message time { font-size: 11px; }
   .conversation-composer { padding: 12px 8px calc(env(safe-area-inset-bottom, 0px) + 8px); }
+  :root[data-keyboard-open='true'] .conversation-composer { padding-bottom: 8px; }
   .composer { grid-template-columns: auto auto minmax(0, 1fr) 44px; min-height: 44px; border-radius: 22px; }
   .composer::before { border-radius: 22px; }
   .composer > .composer-attachment { margin-left: 2px; }
@@ -532,6 +533,8 @@ select { font-size: max(16px, calc(14px * var(--ui))); }
   .emoji-picker-panel { left: -8px; }
   .album-gallery { grid-template-columns: repeat(2, minmax(0, 150px)); }
   .chat-jump-stack { right: 12px; bottom: 12px; }
+  .app-modal-dialog { top: calc(var(--viewport-top, 0px) + env(safe-area-inset-top, 0px) + (var(--viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2); translate: -50% -50%; max-height: calc(var(--viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px); }
+  :root[data-keyboard-open='true'] .app-modal-dialog { top: calc(var(--viewport-top, 0px) + max(12px, env(safe-area-inset-top, 0px))); translate: -50% 0; max-height: calc(var(--viewport-height, 100dvh) - max(12px, env(safe-area-inset-top, 0px)) - 12px); }
 }
 @media (pointer: coarse) {
   html, body, .app-shell { touch-action: manipulation; }

@@ -50,3 +50,22 @@ it('mostra il contenuto quando è controllata come aperta e chiude con Escape', 
   expect(screen.getByText('Contenuto')).toBeDefined();
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
+
+it('applica la classe app-modal-dialog e max-height legato a --viewport-height', () => {
+  // Given / When
+  render(
+    <Modal
+      open
+      onOpenChange={vi.fn()}
+      trigger={<Button>Apri</Button>}
+      title="Titolo"
+      description="Descrizione">
+      Contenuto
+    </Modal>,
+  );
+
+  // Then
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.classList.contains('app-modal-dialog')).toBe(true);
+  expect(dialog.className).toContain('--viewport-height');
+});
