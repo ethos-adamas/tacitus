@@ -84,10 +84,13 @@ const AuthenticatedApplication = () => {
       setViewportWidth(window.innerWidth);
     };
     const preventPinchZoom = (event: Event) => {
-      if (
-        event.target instanceof Element &&
-        event.target.closest('.photo-viewer')
-      ) {
+      const target =
+        event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null;
+      if (target?.closest('.photo-viewer')) {
         return;
       }
       event.preventDefault();

@@ -105,20 +105,27 @@ export const useMessageContextTrigger = ({
       }
       if (activeLongPressPointerRef.current === event.pointerId) {
         activeLongPressPointerRef.current = undefined;
-        if (event.isTrusted) {
-          suppressGhostBackdropClickRef.current = true;
-          clearGhostTimer();
-          ghostResetTimerRef.current = setTimeout(() => {
-            suppressGhostBackdropClickRef.current = false;
-            ghostResetTimerRef.current = undefined;
-          }, GHOST_CLICK_SUPPRESS_MS);
-        }
+        suppressGhostBackdropClickRef.current = true;
+        clearGhostTimer();
+        ghostResetTimerRef.current = setTimeout(() => {
+          suppressGhostBackdropClickRef.current = false;
+          ghostResetTimerRef.current = undefined;
+        }, GHOST_CLICK_SUPPRESS_MS);
       }
+    };
+
+    const handleDocumentClick = (event: MouseEvent) => {
+      if (!suppressGhostBackdropClickRef.current) return;
+      suppressGhostBackdropClickRef.current = false;
+      clearGhostTimer();
+      event.preventDefault();
+      event.stopPropagation();
     };
 
     document.addEventListener('pointerdown', handleDocumentPointerDown, true);
     document.addEventListener('pointerup', handleDocumentPointerEnd, true);
     document.addEventListener('pointercancel', handleDocumentPointerEnd, true);
+    document.addEventListener('click', handleDocumentClick, true);
     return () => {
       document.removeEventListener(
         'pointerdown',
@@ -131,6 +138,7 @@ export const useMessageContextTrigger = ({
         handleDocumentPointerEnd,
         true,
       );
+      document.removeEventListener('click', handleDocumentClick, true);
       clearLongPressTimer();
       clearGhostTimer();
     };

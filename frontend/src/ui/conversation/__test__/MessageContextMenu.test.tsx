@@ -46,11 +46,13 @@ type HarnessProps = {
   ownReaction?: string;
   onReact?: (messageId: string, emoji: string | null) => void;
   onReply?: (message: Messaggio) => void;
+  onChildClick?: () => void;
 };
 
 const MenuHarness = ({
   disabled = false,
   message = sampleMessage,
+  onChildClick,
   onReact = vi.fn(),
   onReply = vi.fn(),
   ownReaction,
@@ -59,6 +61,7 @@ const MenuHarness = ({
   const {
     activeTarget,
     closeMenu,
+    handleBackdropClick,
     handleContextMenu,
     handlePointerCancel,
     handlePointerDown,
@@ -81,6 +84,11 @@ const MenuHarness = ({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}>
         <p>{message.testo}</p>
+        {onChildClick && (
+          <button type="button" className="album-photo" onClick={onChildClick}>
+            Apri foto
+          </button>
+        )}
       </article>
       <MessageContextMenu
         target={activeTarget}
@@ -90,6 +98,7 @@ const MenuHarness = ({
         onReact={onReact}
         onReply={handleReplyAction}
         onClose={closeMenu}
+        onBackdropDismiss={handleBackdropClick}
       />
     </div>
   );
@@ -485,5 +494,136 @@ describe('MessageContextMenu', () => {
 
     // Then: il menu resta chiuso
     expect(document.querySelector('.message-context-popover')).toBeNull();
+  });
+
+  it('ripristina il focus desktop su trigger non-composer con Escape/esterno ma mai su compositore, reazioni o mobile', () => {
+    // Given
+    vi.useFakeTimers();
+    render(
+      <div>
+        <button type="button">Azione esterna</button>
+        <MenuHarness />
+        <div className="conversation-composer">
+          <div className="composer">
+            <textarea aria-label="Messaggio" />
+          </div>
+        </div>
+      </div>,
+    );
+    const externalTrigger = screen.getByRole('button', {
+      name: 'Azione esterna',
+    });
+    const composerTextarea = screen.getByLabelText('Messaggio');
+    const bubble = document.querySelector('.message')!;
+
+    // When: trigger non-composer a fuoco -> apre desktop e chiude con Escape
+    externalTrigger.focus();
+    fireEvent.contextMenu(bubble, { clientX: 80, clientY: 90 });
+    expect(document.activeElement).toBe(
+      document.querySelector('.message-context-popover'),
+    );
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    // Then: focus ripristinato sul trigger non-composer
+    expect(document.activeElement).toBe(externalTrigger);
+
+    // When: trigger non-composer a fuoco -> apre desktop e reagisce con emoji
+    externalTrigger.focus();
+    fireEvent.contextMenu(bubble, { clientX: 80, clientY: 90 });
+    fireEvent.click(screen.getByRole('button', { name: 'Reagisci con 👍' }));
+
+    // Then: focus NON ripristinato dopo scelta emoji
+    expect(document.activeElement).not.toBe(externalTrigger);
+
+    // When: composer textarea a fuoco -> apre desktop e chiude con Escape e poi fuori
+    composerTextarea.focus();
+    fireEvent.contextMenu(bubble, { clientX: 80, clientY: 90 });
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    // Then: focus NON ripristinato sul composer
+    expect(document.activeElement).not.toBe(composerTextarea);
+
+    composerTextarea.focus();
+    fireEvent.contextMenu(bubble, { clientX: 80, clientY: 90 });
+    fireEvent.pointerDown(externalTrigger);
+
+    // Then
+    expect(document.activeElement).not.toBe(composerTextarea);
+
+    // When: trigger non-composer a fuoco -> long-press mobile e chiusura con Escape
+    externalTrigger.focus();
+    fireEvent.pointerDown(bubble, {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 200,
+    });
+    act(() => {
+      vi.advanceTimersByTime(420);
+    });
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    // Then: in modalità mobile il focus NON viene ripristinato
+    expect(document.activeElement).not.toBe(externalTrigger);
+  });
+
+  it('sopprime il click sintetico fantasma su un bottone figlio subito dopo il long-press touch', () => {
+    // Given
+    vi.useFakeTimers();
+    const onChildClick = vi.fn();
+    render(<MenuHarness onChildClick={onChildClick} />);
+    const photoButton = screen.getByRole('button', { name: 'Apri foto' });
+
+    // When: long-press touch sul bottone figlio fino all'apertura dell'overlay mobile, poi pointerUp
+    fireEvent.pointerDown(photoButton, {
+      pointerId: 7,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 200,
+    });
+    act(() => {
+      vi.advanceTimersByTime(420);
+    });
+    expect(
+      document.querySelector('.message-context-backdrop.mobile'),
+    ).not.toBeNull();
+    fireEvent.pointerUp(photoButton, {
+      pointerId: 7,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 200,
+    });
+
+    // When: WebKit emette click sintetico sul bottone figlio dietro l'overlay subito dopo pointerUp
+    const ghostClick = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      photoButton.dispatchEvent(ghostClick);
+    });
+
+    // Then: il click fantasma viene intercettato in capture phase e non attiva il bottone figlio
+    expect(ghostClick.defaultPrevented).toBe(true);
+    expect(onChildClick).not.toHaveBeenCalled();
+    expect(
+      document.querySelector('.message-context-backdrop.mobile'),
+    ).not.toBeNull();
+
+    // When: successivo tap sul backdrop chiude l'overlay e un nuovo click dopo 400ms torna normale
+    const backdrop = document.querySelector(
+      '.message-context-backdrop.mobile',
+    )!;
+    fireEvent.pointerDown(backdrop, { pointerId: 8, pointerType: 'touch' });
+    fireEvent.click(backdrop);
+    expect(
+      document.querySelector('.message-context-backdrop.mobile'),
+    ).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    fireEvent.click(photoButton);
+    expect(onChildClick).toHaveBeenCalledTimes(1);
   });
 });

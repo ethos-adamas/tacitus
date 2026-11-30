@@ -383,11 +383,15 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     const viewer = document.createElement('div');
     viewer.className = 'photo-viewer';
     const zoomImage = document.createElement('img');
+    const viewerText = document.createTextNode('1 / 2');
     viewer.appendChild(zoomImage);
+    viewer.appendChild(viewerText);
     document.body.appendChild(viewer);
+    const outsideText = document.createTextNode('fuori');
+    messages.appendChild(outsideText);
 
     try {
-      // When: gesturestart su .messages
+      // When: gesturestart su .messages e su un nodo Text fuori da .photo-viewer
       const outsideStart = new Event('gesturestart', {
         bubbles: true,
         cancelable: true,
@@ -398,12 +402,18 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
         cancelable: true,
       });
       messages.dispatchEvent(outsideChange);
+      const outsideTextStart = new Event('gesturestart', {
+        bubbles: true,
+        cancelable: true,
+      });
+      outsideText.dispatchEvent(outsideTextStart);
 
       // Then
       expect(outsideStart.defaultPrevented).toBe(true);
       expect(outsideChange.defaultPrevented).toBe(true);
+      expect(outsideTextStart.defaultPrevented).toBe(true);
 
-      // When: gesturestart e gesturechange dentro .photo-viewer
+      // When: gesturestart e gesturechange dentro .photo-viewer (incluso nodo Text)
       const insideStart = new Event('gesturestart', {
         bubbles: true,
         cancelable: true,
@@ -414,11 +424,18 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
         cancelable: true,
       });
       zoomImage.dispatchEvent(insideChange);
+      const insideTextStart = new Event('gesturestart', {
+        bubbles: true,
+        cancelable: true,
+      });
+      viewerText.dispatchEvent(insideTextStart);
 
       // Then
       expect(insideStart.defaultPrevented).toBe(false);
       expect(insideChange.defaultPrevented).toBe(false);
+      expect(insideTextStart.defaultPrevented).toBe(false);
     } finally {
+      outsideText.remove();
       viewer.remove();
     }
   });

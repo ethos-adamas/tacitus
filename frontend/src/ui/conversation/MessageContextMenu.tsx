@@ -31,6 +31,10 @@ const VIEWPORT_MARGIN_PX = 12;
 const FALLBACK_POPOVER_WIDTH = 280;
 const FALLBACK_POPOVER_HEIGHT = 120;
 const FALLBACK_PICKER_HEIGHT = 420;
+const COMPOSER_SELECTOR = '.composer, .conversation-composer';
+
+const isComposerElement = (element: HTMLElement | null): boolean =>
+  element !== null && element.closest(COMPOSER_SELECTOR) !== null;
 
 type QuickEmojiButtonProps = {
   emoji: string;
@@ -154,12 +158,17 @@ const MessageContextMenu = ({
 
   useEffect(() => {
     if (!open) return undefined;
-    previousFocusRef.current =
+    const mode = target.mode;
+    const activeElement =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+    previousFocusRef.current =
+      mode === 'desktop' && !isComposerElement(activeElement)
+        ? activeElement
+        : null;
     const focusTarget =
-      target.mode === 'desktop' ? popoverRef.current : sheetRef.current;
+      mode === 'desktop' ? popoverRef.current : sheetRef.current;
     focusTarget?.focus({ preventScroll: true });
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -172,8 +181,15 @@ const MessageContextMenu = ({
 
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true);
-      if (!skipFocusRestoreRef.current) {
-        previousFocusRef.current?.focus({ preventScroll: true });
+      const previousFocus = previousFocusRef.current;
+      if (
+        !skipFocusRestoreRef.current &&
+        mode === 'desktop' &&
+        previousFocus &&
+        previousFocus.isConnected &&
+        !isComposerElement(previousFocus)
+      ) {
+        previousFocus.focus({ preventScroll: true });
       }
       previousFocusRef.current = null;
       skipFocusRestoreRef.current = false;
@@ -226,6 +242,7 @@ const MessageContextMenu = ({
 
   const handleChooseEmoji = (emoji: string) => {
     setPickerTargetKey(undefined);
+    skipFocusRestoreRef.current = true;
     if (ownReaction === emoji) {
       onReact(message.id, null);
     } else {

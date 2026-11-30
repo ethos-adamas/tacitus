@@ -296,7 +296,7 @@
 .message-context-backdrop { position: fixed; inset: 0; z-index: 60; }
 .message-context-backdrop.desktop { pointer-events: none; }
 .message-context-backdrop.mobile { display: flex; align-items: center; justify-content: center; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); background: var(--backdrop); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
-.message-context-popover { position: fixed; pointer-events: auto; display: grid; gap: 6px; width: max-content; max-width: calc(100vw - 24px); padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); color: var(--text); box-shadow: var(--overlay-shadow); outline: none; }
+.message-context-popover { position: fixed; pointer-events: auto; display: grid; gap: 6px; width: max-content; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); color: var(--text); box-shadow: var(--overlay-shadow); outline: none; }
 .message-context-sheet { display: flex; flex-direction: column; align-items: stretch; gap: 12px; width: min(420px, 100%); max-height: 100%; overflow-y: auto; outline: none; }
 .reaction-bar { display: flex; align-items: center; gap: 2px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); box-shadow: var(--overlay-shadow); }
 .message-context-popover .reaction-bar { box-shadow: none; border: 0; padding: 2px 0; }
@@ -310,6 +310,7 @@
 .message-context-action { width: 100%; justify-content: flex-start; border-radius: var(--radius-control); font: 500 calc(15px * var(--ui))/1.2 var(--font-ui); }
 .message-context-picker { width: min(340px, calc(100vw - 32px)); height: min(300px, 40dvh); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); box-shadow: var(--overlay-shadow); }
 .message-context-picker .emoji-picker-panel { position: static; width: 100%; height: 100%; box-shadow: none; }
+.message-context-sheet .message-context-picker { align-self: center; }
 .conversation-composer, .message-composer { min-width: 0; position: relative; }
 .conversation-composer { padding: 12px clamp(24px, 9vw, 160px) 24px; }
 /* The pill holds photo, emoji and text; send sits beside it as its own circle. */

@@ -399,4 +399,232 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
     fireEvent.focus(screen.getByLabelText('Messaggio'));
     expect(messagesContainer.scrollTop).toBe(900);
   });
+
+  it('non rifocalizza il compositore né trascina lo scroll in fondo alla chiusura del menu contestuale', () => {
+    // Given: conversazione attiva con messaggi e compositore inizialmente a fuoco, poi utente scrollato in alto
+    vi.useFakeTimers();
+    const { container, store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+    act(() => {
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'msg-scroll-1',
+            direzione: 'ricevuto',
+            testo: 'Messaggio in alto',
+            creatoIl: 1000,
+          },
+        }),
+      );
+    });
+    const messagesContainer = container.querySelector(
+      '.messages',
+    ) as HTMLDivElement;
+    Object.defineProperty(messagesContainer, 'scrollHeight', {
+      configurable: true,
+      value: 1200,
+    });
+    const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+    act(() => {
+      textarea.focus();
+      vi.runAllTimers();
+    });
+    expect(messagesContainer.scrollTop).toBe(1200);
+
+    messagesContainer.scrollTop = 200;
+
+    // When: apre menu desktop sul messaggio, reagisce e chiude
+    const bubbleText = screen.getByText('Messaggio in alto');
+    fireEvent.contextMenu(bubbleText, { clientX: 80, clientY: 120 });
+    expect(document.activeElement).not.toBe(textarea);
+    fireEvent.click(screen.getByRole('button', { name: 'Reagisci con 👍' }));
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    // Then: né il compositore riprende focus né lo scroll torna in fondo
+    expect(document.activeElement).not.toBe(textarea);
+    expect(messagesContainer.scrollTop).toBe(200);
+
+    // When: rifocalizza il compositore, riscrolla in alto, apre menu e chiude con Escape
+    act(() => {
+      textarea.focus();
+      vi.runAllTimers();
+    });
+    expect(messagesContainer.scrollTop).toBe(1200);
+    messagesContainer.scrollTop = 200;
+    fireEvent.contextMenu(bubbleText, { clientX: 80, clientY: 120 });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    // Then
+    expect(document.activeElement).not.toBe(textarea);
+    expect(messagesContainer.scrollTop).toBe(200);
+
+    // When: rifocalizza il compositore, riscrolla in alto, apre menu e chiude con click fuori (pointerdown esterno)
+    act(() => {
+      textarea.focus();
+      vi.runAllTimers();
+    });
+    messagesContainer.scrollTop = 200;
+    fireEvent.contextMenu(bubbleText, { clientX: 80, clientY: 120 });
+    fireEvent.pointerDown(messagesContainer);
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    // Then
+    expect(document.activeElement).not.toBe(textarea);
+    expect(messagesContainer.scrollTop).toBe(200);
+
+    // When: rifocalizza il compositore, riscrolla in alto, apre menu mobile via long-press e chiude sul backdrop
+    class TouchPointerEvent extends MouseEvent {
+      readonly pointerId: number;
+      readonly pointerType: string;
+      readonly isPrimary: boolean;
+      constructor(
+        type: string,
+        init: MouseEventInit & {
+          pointerId?: number;
+          pointerType?: string;
+          isPrimary?: boolean;
+        } = {},
+      ) {
+        super(type, init);
+        this.pointerId = init.pointerId ?? 1;
+        this.pointerType = init.pointerType ?? 'mouse';
+        this.isPrimary = init.isPrimary ?? true;
+      }
+    }
+    vi.stubGlobal('PointerEvent', TouchPointerEvent);
+    act(() => {
+      textarea.focus();
+      vi.runAllTimers();
+    });
+    messagesContainer.scrollTop = 200;
+    const bubbleArticle = document.querySelector(
+      '[data-message-id="msg-scroll-1"]',
+    ) as HTMLElement;
+    fireEvent.pointerDown(bubbleArticle, {
+      pointerId: 11,
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 120,
+    });
+    act(() => {
+      vi.advanceTimersByTime(420);
+    });
+    const mobileBackdrop = document.querySelector(
+      '.message-context-backdrop.mobile',
+    ) as HTMLElement;
+    expect(mobileBackdrop).not.toBeNull();
+    fireEvent.pointerUp(bubbleArticle, {
+      pointerId: 11,
+      pointerType: 'touch',
+    });
+    fireEvent.pointerDown(mobileBackdrop, {
+      pointerId: 12,
+      pointerType: 'touch',
+    });
+    fireEvent.click(mobileBackdrop);
+    act(() => {
+      vi.runAllTimers();
+    });
+
+    // Then
+    expect(
+      document.querySelector('.message-context-backdrop.mobile'),
+    ).toBeNull();
+    expect(document.activeElement).not.toBe(textarea);
+    expect(messagesContainer.scrollTop).toBe(200);
+  });
+
+  it('non attribuisce a "Tu" una citazione con senderId sconosciuto o spoofato nella chat 1-a-1', () => {
+    // Given
+    const spoofedId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const { store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+    act(() => {
+      store.dispatch(
+        conversazioniCaricate({
+          perContatto: {
+            [bobId]: {
+              tacitusId: bobId,
+              bozza: '',
+              nonLetti: 0,
+              messaggi: [
+                {
+                  id: 'msg-from-bob',
+                  direzione: 'ricevuto',
+                  testo: 'Originale di Bob',
+                  creatoIl: 1000,
+                },
+                {
+                  id: 'msg-from-alice',
+                  direzione: 'inviato',
+                  testo: 'Originale mio',
+                  creatoIl: 2000,
+                },
+                {
+                  id: 'msg-spoof-bob',
+                  direzione: 'ricevuto',
+                  testo: 'Replica su Bob con senderId estraneo',
+                  creatoIl: 3000,
+                  rispostaA: {
+                    messageId: 'msg-from-bob',
+                    senderId: spoofedId,
+                    excerpt: 'Originale di Bob',
+                  },
+                },
+                {
+                  id: 'msg-spoof-missing',
+                  direzione: 'ricevuto',
+                  testo: 'Replica su target mancante con senderId estraneo',
+                  creatoIl: 4000,
+                  rispostaA: {
+                    messageId: 'missing-id',
+                    senderId: spoofedId,
+                    excerpt: 'Testo citato',
+                  },
+                },
+                {
+                  id: 'msg-spoof-alice',
+                  direzione: 'ricevuto',
+                  testo: 'Replica su mio messaggio con senderId estraneo',
+                  creatoIl: 5000,
+                  rispostaA: {
+                    messageId: 'msg-from-alice',
+                    senderId: spoofedId,
+                    excerpt: 'Originale mio',
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      );
+      store.dispatch(conversazioneSelezionata(bobId));
+    });
+
+    // When
+    const quotes = Array.from(
+      document.querySelectorAll('.reply-quote .reply-quote-author'),
+    ).map(node => node.textContent);
+
+    // Then: usa direzione locale o fallback 'Contatto', mai 'Tu' per senderId ignoto su target ricevuto/assente
+    expect(quotes).toEqual(['bob', 'Contatto', 'Tu']);
+  });
 });

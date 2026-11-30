@@ -14,19 +14,22 @@ export const DEFAULT_QUICK_REACTIONS: readonly string[] = [
 const QUICK_REACTION_COUNT = 6;
 const MAX_TRACKED_EMOJIS = 100;
 
+const createEmptyCounts = (): Record<string, number> =>
+  Object.create(null) as Record<string, number>;
+
 const readFrequencyCounts = (): Record<string, number> => {
   try {
     const raw = localStorage.getItem(REACTION_FREQUENCY_KEY);
-    if (!raw) return {};
+    if (!raw) return createEmptyCounts();
     const parsed: unknown = JSON.parse(raw);
     if (
       typeof parsed !== 'object' ||
       parsed === null ||
       Array.isArray(parsed)
     ) {
-      return {};
+      return createEmptyCounts();
     }
-    const result: Record<string, number> = {};
+    const result = createEmptyCounts();
     for (const [emoji, count] of Object.entries(parsed)) {
       if (
         isValidReactionEmoji(emoji) &&
@@ -40,7 +43,7 @@ const readFrequencyCounts = (): Record<string, number> => {
     }
     return result;
   } catch {
-    return {};
+    return createEmptyCounts();
   }
 };
 
@@ -84,8 +87,12 @@ export const registraEmojiReazione = (emoji: string): readonly string[] => {
   if (!isValidReactionEmoji(emoji)) {
     return rankQuickReactions(counts);
   }
-  const nextCount = Math.min(Number.MAX_SAFE_INTEGER, (counts[emoji] ?? 0) + 1);
-  if (!(emoji in counts) && Object.keys(counts).length >= MAX_TRACKED_EMOJIS) {
+  const hasExisting = Object.hasOwn(counts, emoji);
+  const nextCount = Math.min(
+    Number.MAX_SAFE_INTEGER,
+    (hasExisting ? counts[emoji] : 0) + 1,
+  );
+  if (!hasExisting && Object.keys(counts).length >= MAX_TRACKED_EMOJIS) {
     dropLeastUsedEntry(counts);
   }
   delete counts[emoji];

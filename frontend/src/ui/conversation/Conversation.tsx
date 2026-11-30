@@ -52,7 +52,6 @@ const resolveReplyQuoteAuthor = (
 ): string => {
   if (replyTo.senderId === contact.tacitusId) return contact.nickname;
   if (ownId && replyTo.senderId === ownId) return 'Tu';
-  if (replyTo.senderId !== undefined) return 'Tu';
   const target = messages.find(item => item.id === replyTo.messageId);
   if (target?.direzione === 'ricevuto') return contact.nickname;
   if (target?.direzione === 'inviato') return 'Tu';

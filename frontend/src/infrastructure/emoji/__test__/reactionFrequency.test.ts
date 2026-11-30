@@ -123,4 +123,30 @@ describe('frequenza emoji rapide per reazioni', () => {
     expect(fallbackResult).toEqual(DEFAULT_QUICK_REACTIONS);
     expect(saveFallback).toEqual(['🚀', '👍', '❤️', '😂', '😮', '😢']);
   });
+
+  it('gestisce in modo sicuro chiavi coincidenti con Object.prototype senza produrre NaN o collisioni', () => {
+    // Given
+    localStorage.setItem(
+      REACTION_FREQUENCY_KEY,
+      '{"toString":2,"constructor":1,"__proto__":1,"👍":3}',
+    );
+
+    // When
+    const fromStorage = leggiEmojiRapide();
+    const afterProtoKeys = registraEmojiReazione('toString');
+    registraEmojiReazione('constructor');
+    const afterProtoProperty = registraEmojiReazione('__proto__');
+
+    // Then
+    expect(fromStorage).toContain('toString');
+    expect(afterProtoKeys[0]).toBe('toString');
+    expect(afterProtoKeys[1]).toBe('👍');
+    expect(afterProtoProperty).toHaveLength(6);
+    const saved = JSON.parse(
+      localStorage.getItem(REACTION_FREQUENCY_KEY) ?? '{}',
+    ) as Record<string, number>;
+    expect(saved['toString']).toBe(3);
+    expect(saved['constructor']).toBe(2);
+    expect(Object.getOwnPropertyDescriptor(saved, '__proto__')?.value).toBe(2);
+  });
 });
