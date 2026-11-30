@@ -10,9 +10,10 @@ import {
   pushSincronizzazioneFallita,
   suonoNotificheCambiato,
 } from '../store/notificheSlice';
-import type { AppDispatch } from '../store/store';
+import type { AppDispatch, RootState } from '../store/store';
 import {
   listenForNotificationClicks,
+  listenForServiceWorkerNotificationClicks,
   notificationPermission,
   notificationSoundSupported,
   notificationsEnabled,
@@ -32,6 +33,66 @@ import {
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 
 const PUSH_SYNC_ERROR = 'Attivazione delle notifiche push non riuscita.';
+const OPEN_UNREAD_QUERY_PARAM = 'openUnread';
+const PENDING_OPEN_UNREAD_TIMEOUT_MS = 10_000;
+
+const trovaChatNonLettaPiuRecente = (
+  state: RootState,
+):
+  | { tipo: 'contatto'; id: keyof RootState['conversazioni']['perContatto'] }
+  | { tipo: 'gruppo'; id: keyof RootState['gruppi']['perGruppo'] }
+  | undefined => {
+  let latestTimestamp = -1;
+  let candidate:
+    | { tipo: 'contatto'; id: keyof RootState['conversazioni']['perContatto'] }
+    | { tipo: 'gruppo'; id: keyof RootState['gruppi']['perGruppo'] }
+    | undefined;
+
+  for (const conversazione of Object.values(state.conversazioni.perContatto)) {
+    if (conversazione.nonLetti <= 0) continue;
+    const timestamp = conversazione.messaggi.at(-1)?.creatoIl ?? 0;
+    if (timestamp >= latestTimestamp) {
+      latestTimestamp = timestamp;
+      candidate = { tipo: 'contatto', id: conversazione.tacitusId };
+    }
+  }
+  for (const gruppo of Object.values(state.gruppi.perGruppo)) {
+    if (gruppo.nonLetti <= 0) continue;
+    const timestamp = gruppo.messaggi.at(-1)?.creatoIl ?? 0;
+    if (timestamp >= latestTimestamp) {
+      latestTimestamp = timestamp;
+      candidate = { tipo: 'gruppo', id: gruppo.groupId };
+    }
+  }
+  return candidate;
+};
+
+const apriChatNonLettaPiuRecente = (
+  state: RootState,
+  dispatch: AppDispatch,
+): boolean => {
+  const target = trovaChatNonLettaPiuRecente(state);
+  if (!target) return false;
+  if (target.tipo === 'contatto') {
+    dispatch(conversazioneSelezionata(target.id));
+  } else {
+    dispatch(gruppoSelezionato(target.id));
+  }
+  return true;
+};
+
+const consumeOpenUnreadQueryFlag = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const url = new URL(window.location.href);
+  if (url.searchParams.get(OPEN_UNREAD_QUERY_PARAM) !== '1') return false;
+  url.searchParams.delete(OPEN_UNREAD_QUERY_PARAM);
+  window.history.replaceState(
+    window.history.state,
+    '',
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+  return true;
+};
 
 const sincronizzaWebPush = async (
   vapidPublicKey: string,
@@ -62,11 +123,41 @@ export const useNotifications = (): void => {
   const { abilitate, permesso, pushStato, vapidPublicKey } = useSelector(
     state => state.notifiche,
   );
+  const totalUnread = useSelector(state => {
+    let count = 0;
+    for (const conversazione of Object.values(
+      state.conversazioni.perContatto,
+    )) {
+      count += conversazione.nonLetti;
+    }
+    for (const gruppo of Object.values(state.gruppi.perGruppo)) {
+      count += gruppo.nonLetti;
+    }
+    return count;
+  });
   const syncTokenRef = useRef(0);
+  const pendingOpenUnreadUntilRef = useRef<number>(0);
 
   useEffect(() => {
     let active = true;
     let stopListening: (() => void) | undefined;
+
+    const triggerOpenUnread = () => {
+      if (apriChatNonLettaPiuRecente(store.getState(), dispatch)) {
+        pendingOpenUnreadUntilRef.current = 0;
+        return;
+      }
+      pendingOpenUnreadUntilRef.current =
+        Date.now() + PENDING_OPEN_UNREAD_TIMEOUT_MS;
+    };
+
+    if (consumeOpenUnreadQueryFlag()) {
+      triggerOpenUnread();
+    }
+
+    const stopServiceWorkerClicks =
+      listenForServiceWorkerNotificationClicks(triggerOpenUnread);
+
     void notificationPermission()
       .then(nextPermission => {
         if (!active) return;
@@ -106,8 +197,19 @@ export const useNotifications = (): void => {
     return () => {
       active = false;
       stopListening?.();
+      stopServiceWorkerClicks();
     };
-  }, [dispatch]);
+  }, [dispatch, store]);
+
+  useEffect(() => {
+    if (
+      totalUnread > 0 &&
+      pendingOpenUnreadUntilRef.current > Date.now() &&
+      apriChatNonLettaPiuRecente(store.getState(), dispatch)
+    ) {
+      pendingOpenUnreadUntilRef.current = 0;
+    }
+  }, [dispatch, store, totalUnread]);
 
   useEffect(() => {
     if (!abilitate || connessioneRelay !== 'online') {

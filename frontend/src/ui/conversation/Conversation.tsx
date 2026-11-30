@@ -372,12 +372,13 @@ const ConversationContent = ({
     );
   }, [conversation.reazioniNonLette, jumpToNextUnreadReaction, visitaReazione]);
 
-  const { jumpToBottom, newMessagesCount } = useSmartConversationScroll({
-    messagesRef,
-    messages: conversation.messaggi,
-    scopeKey: contact.tacitusId,
-    scrollToBottom,
-  });
+  const { jumpToBottom, newMessagesCount, showScrollToBottom } =
+    useSmartConversationScroll({
+      messagesRef,
+      messages: conversation.messaggi,
+      scopeKey: contact.tacitusId,
+      scrollToBottom,
+    });
 
   const focusedMessage = activeTarget
     ? conversation.messaggi.find(item => item.id === activeTarget.messageId)
@@ -472,7 +473,7 @@ const ConversationContent = ({
             onPointerCancel={handlePointerCancel}
           />
         </div>
-        {(unreadReactionCount > 0 || newMessagesCount > 0) && (
+        {(unreadReactionCount > 0 || showScrollToBottom) && (
           <div className="chat-jump-stack">
             <UnreadReactionButton
               count={unreadReactionCount}
@@ -480,6 +481,7 @@ const ConversationContent = ({
             />
             <NewMessagesButton
               count={newMessagesCount}
+              visible={showScrollToBottom}
               onClick={jumpToBottom}
             />
           </div>

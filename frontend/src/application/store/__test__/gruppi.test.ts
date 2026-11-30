@@ -549,26 +549,39 @@ describe('Store Gruppi', () => {
     ).toEqual(['ga-1']);
   });
 
-  it('applica, sostituisce e rimuove reazioni nei gruppi aggiornando nonLetti e reazioniNonLette', () => {
+  it('applica, sostituisce e rimuove reazioni nei gruppi aggiornando nonLetti e reazioniNonLette solo per i propri messaggi', () => {
     // Given
     const store = createTestStore();
     store.dispatch(gruppoCreato(createCreatorGroup()));
     store.dispatch(
-      messaggioGruppoRicevuto({
+      messaggioGruppoInviato({
         groupId: GROUP_ID,
         messaggio: {
           id: 'gm-1',
-          mittenteId: BOB_ID,
-          mittenteNickname: 'bob',
-          direzione: 'ricevuto',
+          mittenteId: ALICE_ID,
+          mittenteNickname: 'alice',
+          direzione: 'inviato',
           testo: 'ciao a tutti',
           creatoIl: 100,
         },
       }),
     );
+    store.dispatch(
+      messaggioGruppoRicevuto({
+        groupId: GROUP_ID,
+        messaggio: {
+          id: 'gm-other',
+          mittenteId: BOB_ID,
+          mittenteNickname: 'bob',
+          direzione: 'ricevuto',
+          testo: 'messaggio altrui',
+          creatoIl: 101,
+        },
+      }),
+    );
     expect(store.getState().gruppi.perGruppo[GROUP_ID].nonLetti).toBe(1);
 
-    // When: reazione ricevuta su gruppo non attivo
+    // When: reazione ricevuta sul proprio messaggio + reazione su messaggio altrui su gruppo non attivo
     store.dispatch(
       reazioneGruppoApplicata({
         groupId: GROUP_ID,
@@ -590,6 +603,15 @@ describe('Store Gruppi', () => {
     store.dispatch(
       reazioneGruppoApplicata({
         groupId: GROUP_ID,
+        targetMessageId: 'gm-other',
+        autoreId: CAROL_ID,
+        emoji: '❤️',
+        ricevuta: true,
+      }),
+    );
+    store.dispatch(
+      reazioneGruppoApplicata({
+        groupId: GROUP_ID,
         targetMessageId: 'gm-missing',
         autoreId: BOB_ID,
         emoji: '😮',
@@ -597,12 +619,17 @@ describe('Store Gruppi', () => {
       }),
     );
 
-    // Then
+    // Then: le reazioni su gm-other si vedono ma NON incrementano nonLetti né reazioniNonLette
     expect(
       store.getState().gruppi.perGruppo[GROUP_ID].messaggi[0].reazioni,
     ).toEqual({
       [BOB_ID]: '👍',
       [CAROL_ID]: '🎉',
+    });
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].messaggi[1].reazioni,
+    ).toEqual({
+      [CAROL_ID]: '❤️',
     });
     expect(store.getState().gruppi.perGruppo[GROUP_ID].nonLetti).toBe(3);
     expect(

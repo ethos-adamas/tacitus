@@ -3,22 +3,29 @@ import { Button } from '../kit/Button';
 
 type NewMessagesButtonProps = {
   count: number;
+  visible?: boolean;
   onClick: () => void;
 };
 
-const NewMessagesButton = ({ count, onClick }: NewMessagesButtonProps) => {
-  if (count <= 0) return null;
+const NewMessagesButton = ({
+  count,
+  onClick,
+  visible = false,
+}: NewMessagesButtonProps) => {
+  if (!visible && count <= 0) return null;
+
+  const label = count > 0 ? 'Vai ai nuovi messaggi' : 'Torna in fondo';
 
   return (
     <Button
       type="button"
       variant="secondary"
       className="new-messages-jump"
-      aria-label="Vai ai nuovi messaggi"
-      title="Vai ai nuovi messaggi"
+      aria-label={label}
+      title={label}
       onClick={onClick}>
       <ChevronDown size={20} aria-hidden="true" />
-      <span className="new-messages-count">{count}</span>
+      {count > 0 && <span className="new-messages-count">{count}</span>}
     </Button>
   );
 };

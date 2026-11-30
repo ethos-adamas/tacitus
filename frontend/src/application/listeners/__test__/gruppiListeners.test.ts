@@ -2472,6 +2472,73 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
       bobMember.store.getState().gruppi.perGruppo[groupId].messaggi[0].reazioni,
     ).toBeUndefined();
 
+    // When: Bob invia un proprio messaggio nel gruppo e poi ci mette una reazione ->
+    // per Alice quel messaggio ha direzione 'ricevuto', quindi niente notifica, cuore o nonLetti
+    memorizzaIdentitaLocale(bob);
+    vi.mocked(bobMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-bob-msg',
+    );
+    bobMember.store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'Messaggio di Bob' }),
+    );
+    bobMember.store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    const bobGroupMsgId =
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggi[1].id;
+    const bobGroupMsgCall = vi
+      .mocked(bobMember.relay.inviaMessaggioGruppo)
+      .mock.calls.at(-1)!;
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: bobGroupMsgCall[1],
+      }),
+    );
+    await flushAsync();
+    aliceMember.notifications.length = 0;
+    const unreadBeforePeerGroupReact =
+      aliceMember.store.getState().gruppi.perGruppo[groupId].nonLetti;
+    const unreadReactionsBeforePeerGroupReact =
+      aliceMember.store.getState().gruppi.perGruppo[groupId].reazioniNonLette;
+
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(messaggioGruppoConfermatoRelay('grp-bob-msg'));
+    vi.mocked(bobMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-bob-self-react',
+    );
+    bobMember.store.dispatch(
+      reazioneGruppoRichiesta({
+        groupId,
+        targetMessageId: bobGroupMsgId,
+        emoji: '👏',
+      }),
+    );
+    const bobGroupSelfReactCall = vi
+      .mocked(bobMember.relay.inviaMessaggioGruppo)
+      .mock.calls.at(-1)!;
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: bobGroupSelfReactCall[1],
+      }),
+    );
+    await flushAsync();
+
+    // Then: la reazione sul messaggio altrui viene applicata silenziosamente
+    const aliceAfterPeerGroupReact =
+      aliceMember.store.getState().gruppi.perGruppo[groupId];
+    expect(aliceAfterPeerGroupReact.messaggi[1].reazioni).toEqual({
+      [bob.tacitusId]: '👏',
+    });
+    expect(aliceAfterPeerGroupReact.nonLetti).toBe(unreadBeforePeerGroupReact);
+    expect(aliceAfterPeerGroupReact.reazioniNonLette).toEqual(
+      unreadReactionsBeforePeerGroupReact,
+    );
+    expect(aliceMember.notifications).toEqual([]);
+
     aliceMember.sessioniGruppo.eliminaTutti();
     bobMember.sessioniGruppo.eliminaTutti();
   });

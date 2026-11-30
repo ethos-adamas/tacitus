@@ -2,6 +2,15 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 2.2.1
+
+La versione 2.2.1 risolve alcuni fastidi emersi nell'uso quotidiano dopo la 2.2.0 su reazioni, notifiche e scorrimento delle chat.
+
+- **Reazioni sempre leggibili senza sovrapposizioni**: il pulsante rapido del cuore in basso a destra non copre più le reazioni degli ultimi messaggi inviati, sia su computer sia su smartphone.
+- **Notifiche reazioni solo per i tuoi messaggi**: il pulsante del cuore, il conteggio non letti e la notifica ora scattano soltanto quando qualcuno reagisce a un messaggio scritto da te, evitando avvisi per le reazioni messe ai messaggi di altre persone.
+- **Notifiche più discrete, generiche e cliccabili**: le notifiche del browser su computer si chiudono da sole dopo pochi secondi invece di restare fisse sullo schermo; anche per i gruppi l'avviso resta completamente generico senza rivelare il nome del gruppo; cliccando o toccando una notifica vieni portato direttamente alla conversazione interessata.
+- **Posizione di lettura salvata per ogni chat e pulsante «Torna in fondo» affidabile**: ogni conversazione ricorda localmente a che punto eri arrivato nella cronologia quando cambi chat o ricarichi l'app, e il pulsante in basso a destra è sempre disponibile e funzionante per tornare subito all'ultimo messaggio.
+
 ## 2.2.0
 
 La versione 2.2.0 cura la fluidità dell'uso quotidiano su computer e smartphone, rendendo più comodi lo scorrimento delle chat, la lettura delle reazioni nei gruppi e l'interazione su iPhone.

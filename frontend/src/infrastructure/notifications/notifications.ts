@@ -5,6 +5,11 @@ import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 
 const DENIED_KEY = 'tacitus.v3.notifications.denied';
 const ENABLED_KEY = 'tacitus.v3.notifications.enabled';
+export const DESKTOP_NOTIFICATION_AUTO_CLOSE_MS = 5_000;
+export const SW_NOTIFICATION_CLICK_MESSAGE = 'tacitus.notification-click';
+const GENERIC_NOTIFICATION_TITLE = 'Tacitus';
+const GENERIC_NOTIFICATION_BODY = 'Hai ricevuto un nuovo messaggio';
+const GENERIC_NOTIFICATION_TAG = 'tacitus-new-message';
 type NotificationTarget =
   | { tipo: 'contatto'; tacitusId: TacitusId }
   | { tipo: 'gruppo'; groupId: GroupId };
@@ -91,12 +96,18 @@ const dispatchDesktopNotification = async (
     });
     return;
   }
-  const tag =
-    target.tipo === 'contatto'
-      ? 'tacitus-new-message'
-      : `tacitus-group-${target.groupId}`;
-  const notification = new Notification(title, { body, tag });
+  const notification = new Notification(title, {
+    body,
+    tag: GENERIC_NOTIFICATION_TAG,
+  });
+  const timer = window.setTimeout(() => {
+    notification.close();
+  }, DESKTOP_NOTIFICATION_AUTO_CLOSE_MS);
+  notification.onclose = () => {
+    window.clearTimeout(timer);
+  };
   notification.onclick = () => {
+    window.clearTimeout(timer);
     window.focus();
     onClick();
     notification.close();
@@ -108,8 +119,8 @@ export const showMessageNotification = async (
   onClick: () => void,
 ): Promise<void> =>
   dispatchDesktopNotification(
-    'Tacitus',
-    'Hai ricevuto un nuovo messaggio',
+    GENERIC_NOTIFICATION_TITLE,
+    GENERIC_NOTIFICATION_BODY,
     { tipo: 'contatto', tacitusId },
     { tacitusId },
     onClick,
@@ -118,17 +129,34 @@ export const showMessageNotification = async (
 export const showGroupNotification = async (
   groupId: GroupId,
   onClick: () => void,
-  groupName?: string,
 ): Promise<void> =>
   dispatchDesktopNotification(
-    groupName ? `Tacitus · ${groupName}` : 'Tacitus',
-    groupName
-      ? `Nuovo messaggio in ${groupName}`
-      : 'Hai ricevuto un nuovo messaggio di gruppo',
+    GENERIC_NOTIFICATION_TITLE,
+    GENERIC_NOTIFICATION_BODY,
     { tipo: 'gruppo', groupId },
     { groupId },
     onClick,
   );
+
+export const listenForServiceWorkerNotificationClicks = (
+  onNotificationClick: () => void,
+): (() => void) => {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return () => undefined;
+  }
+  const handleMessage = (event: MessageEvent) => {
+    if (
+      isRecord(event.data) &&
+      event.data.type === SW_NOTIFICATION_CLICK_MESSAGE
+    ) {
+      onNotificationClick();
+    }
+  };
+  navigator.serviceWorker.addEventListener('message', handleMessage);
+  return () => {
+    navigator.serviceWorker.removeEventListener('message', handleMessage);
+  };
+};
 
 export const listenForNotificationClicks = async (
   onClick: (tacitusId: TacitusId) => void,

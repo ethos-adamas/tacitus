@@ -38,6 +38,10 @@ import { REACTION_FREQUENCY_KEY } from '../emoji/reactionFrequency';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 import type { LocalIdentity } from '../identity/identityProvider';
 import { SIDEBAR_WIDTH_KEY } from '../layout/sidebarWidth';
+import {
+  CHAT_SCROLL_POSITIONS_KEY,
+  clearChatScrollPositions,
+} from '../layout/chatScrollPositions';
 import { NOTIFICATION_SOUND_KEY } from '../notifications/notificationSound';
 import type { PersistedGroupSession } from '../secure-session/sessioniGruppo';
 
@@ -932,6 +936,8 @@ export const clearLocalData = async (): Promise<void> => {
     localStorage.removeItem(NOTIFICATION_SOUND_KEY);
     localStorage.removeItem(SIDEBAR_WIDTH_KEY);
     localStorage.removeItem(REACTION_FREQUENCY_KEY);
+    localStorage.removeItem(CHAT_SCROLL_POSITIONS_KEY);
+    clearChatScrollPositions();
     localStorage.clear();
   } catch (reason) {
     clearing = false;

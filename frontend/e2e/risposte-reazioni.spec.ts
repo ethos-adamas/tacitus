@@ -842,10 +842,34 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
       .poll(() => messagesBox.evaluate(el => el.scrollHeight - el.clientHeight))
       .toBeGreaterThan(200);
     await messagesBox.evaluate(el => {
-      el.scrollTop = 0;
+      el.scrollTop = 120;
       el.dispatchEvent(new Event('scroll'));
     });
-    await expect.poll(() => messagesBox.evaluate(el => el.scrollTop)).toBe(0);
+    await expect
+      .poll(() => messagesBox.evaluate(el => el.scrollTop))
+      .toBeGreaterThanOrEqual(118);
+
+    // Then: even before any new message arrives, «Torna in fondo» button appears without a badge
+    const returnToBottom = alice.page.getByRole('button', {
+      name: 'Torna in fondo',
+    });
+    await expect(returnToBottom).toBeVisible();
+    await expect(returnToBottom.locator('.new-messages-count')).toHaveCount(0);
+
+    // And: position persists locally across page reload when returning to the same chat
+    await alice.page.waitForTimeout(200);
+    await alice.page.reload();
+    await expect(alice.page.locator('.connection')).toHaveText('online', {
+      timeout: 15_000,
+    });
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_scr220/ })
+      .click();
+    await expect
+      .poll(() => messagesBox.evaluate(el => el.scrollTop))
+      .toBeGreaterThanOrEqual(115);
+    await expect(returnToBottom).toBeVisible();
 
     // When: Bob sends a new incoming message while Alice is scrolled up
     await sendText(bob.page, 'Nuovo messaggio mentre leggi sopra');
@@ -855,7 +879,7 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
       }),
     ).toBeVisible({ timeout: 15_000 });
 
-    // Then: Alice's scrollTop stays put and the floating jump button appears with count 1
+    // Then: Alice's scrollTop stays put and the floating jump button shows count 1
     const jumpNewMessages = alice.page.getByRole('button', {
       name: 'Vai ai nuovi messaggi',
     });
@@ -864,13 +888,15 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
       '1',
     );
     const preservedScrollTop = await messagesBox.evaluate(el => el.scrollTop);
-    expect(preservedScrollTop).toBeLessThanOrEqual(2);
+    expect(preservedScrollTop).toBeGreaterThanOrEqual(115);
+    expect(preservedScrollTop).toBeLessThanOrEqual(125);
 
     // When: Alice clicks «Nuovi messaggi»
     await jumpNewMessages.click();
 
-    // Then: view scrolls to the bottom and clears the badge
+    // Then: view scrolls to the bottom and clears the button
     await expect(jumpNewMessages).toHaveCount(0);
+    await expect(returnToBottom).toHaveCount(0);
     await expect
       .poll(() =>
         messagesBox.evaluate(
@@ -918,7 +944,7 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
     );
     await bob.page.getByRole('button', { name: 'Reagisci con 👍' }).click();
 
-    // When: Alice clears the unread-reaction jump button and clicks the 1-to-1 reaction pill directly
+    // When: Alice verifies the unread-reaction button does not overlap the reaction pill, clears it, and clicks the pill
     const aliceDirectMsg = alice.page.locator('article.message', {
       hasText: 'Messaggio 1a1 reazione diretta',
     });
@@ -926,9 +952,22 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
       hasText: '👍',
     });
     await expect(aliceDirectPill).toBeVisible({ timeout: 15_000 });
-    await alice.page
-      .getByRole('button', { name: 'Vai al messaggio con nuova reazione' })
-      .click();
+    const unreadReactionJump = alice.page.getByRole('button', {
+      name: 'Vai al messaggio con nuova reazione',
+    });
+    await expect(unreadReactionJump).toBeVisible();
+    const pillBox = await aliceDirectPill.boundingBox();
+    const jumpBox = await unreadReactionJump.boundingBox();
+    expect(pillBox).toBeTruthy();
+    expect(jumpBox).toBeTruthy();
+    const overlaps =
+      pillBox!.x < jumpBox!.x + jumpBox!.width &&
+      pillBox!.x + pillBox!.width > jumpBox!.x &&
+      pillBox!.y < jumpBox!.y + jumpBox!.height &&
+      pillBox!.y + pillBox!.height > jumpBox!.y;
+    expect(overlaps).toBe(false);
+
+    await unreadReactionJump.click();
     await aliceDirectPill.click();
 
     // Then: 1-to-1 click toggles reaction directly without opening any details popover
@@ -939,6 +978,23 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
     await expect(aliceDirectPill.locator('.reaction-count')).toHaveText('2');
     await aliceDirectPill.click();
     await expect(aliceDirectPill).toHaveAttribute('aria-pressed', 'false');
+
+    // When: Bob sends a message of his own and reacts to it -> Alice sees the pill WITHOUT the heart button
+    await sendText(bob.page, 'Messaggio di Bob senza cuore');
+    const bobOwnMsg = bob.page.locator('article.message', {
+      hasText: 'Messaggio di Bob senza cuore',
+    });
+    await expect(bobOwnMsg).toBeVisible({ timeout: 15_000 });
+    await openMessageContextMenu(bob.page, bobOwnMsg, bobOwnMsg.locator('p'));
+    await bob.page.getByRole('button', { name: 'Reagisci con 😂' }).click();
+
+    const aliceReceivedBobMsg = alice.page.locator('article.message', {
+      hasText: 'Messaggio di Bob senza cuore',
+    });
+    await expect(
+      aliceReceivedBobMsg.locator('.reaction-pill', { hasText: '😂' }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(unreadReactionJump).toHaveCount(0);
 
     // Given: Alice and Bob form a group and Bob reacts with ❤️ to Alice's group message
     await backToListIfVisible(alice.page);

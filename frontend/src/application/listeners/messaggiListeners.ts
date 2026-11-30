@@ -509,11 +509,10 @@ export const registerMessaggiListeners = (
           if (contenuto?.type === 'chat.reaction') {
             const conversazione = (getState() as RootState).conversazioni
               ?.perContatto?.[payload.tacitusId];
-            const targetExists =
-              conversazione?.messaggi.some(
-                item => item.id === contenuto.targetMessageId,
-              ) ?? false;
-            if (!targetExists) {
+            const targetMessage = conversazione?.messaggi.find(
+              item => item.id === contenuto.targetMessageId,
+            );
+            if (!targetMessage) {
               dispatch(statoCrittograficoAggiornato());
               return;
             }
@@ -526,7 +525,11 @@ export const registerMessaggiListeners = (
                 ricevuta: true,
               }),
             );
-            if (contenuto.emoji !== null && !drainingOfflineQueue) {
+            if (
+              targetMessage.direzione === 'inviato' &&
+              contenuto.emoji !== null &&
+              !drainingOfflineQueue
+            ) {
               dispatch(notificaMessaggioRichiesta(payload.tacitusId));
             }
             return;

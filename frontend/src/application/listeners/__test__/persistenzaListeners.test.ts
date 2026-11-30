@@ -528,7 +528,7 @@ describe('persistenza della Messaggistica', () => {
         tacitusId: ALICE_ID,
         messaggio: {
           id: 'm-1',
-          direzione: 'ricevuto',
+          direzione: 'inviato',
           testo: 'ciao',
           creatoIl: 1,
         },
@@ -557,7 +557,7 @@ describe('persistenza della Messaggistica', () => {
             id: 'gm-1',
             mittenteId: ALICE_ID,
             mittenteNickname: 'alice',
-            direzione: 'ricevuto',
+            direzione: 'inviato',
             testo: 'salve',
             creatoIl: 2,
           },

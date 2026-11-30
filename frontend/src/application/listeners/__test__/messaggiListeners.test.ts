@@ -1605,6 +1605,75 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
         .messaggi[0].reazioni,
     ).toEqual({ [bob.tacitusId]: '👍' });
 
+    // When: Alice (mittente) reagisce al messaggio di Bob (direzione 'ricevuto' per Alice, 'inviato' per Bob) ->
+    // se invece Bob reagisce al PROPRIO messaggio ('ricevuto' per Alice), Alice NON deve ricevere notifica/cuore/nonLetti
+    memorizzaIdentitaLocale(bob);
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-bob-msg');
+    bobPeer.store.dispatch(
+      bozzaAggiornata({
+        tacitusId: alice.tacitusId,
+        bozza: 'Messaggio di Bob',
+      }),
+    );
+    bobPeer.store.dispatch(invioMessaggioRichiesto(alice.tacitusId));
+    const bobMsgId =
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggi[1].id;
+    const bobMsgCall = vi
+      .mocked(bobPeer.relay.inviaMessaggio)
+      .mock.calls.at(-1)!;
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: bobMsgCall[1],
+      }),
+    );
+    await flushAsync();
+    alicePeer.notifications.length = 0;
+    const unreadBeforePeerReaction =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .nonLetti;
+    const unreadReactionsBeforePeerReaction =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .reazioniNonLette;
+
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(messaggioConfermatoRelay('req-bob-msg'));
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue(
+      'req-bob-self-react',
+    );
+    bobPeer.store.dispatch(
+      reazioneRichiesta({
+        tacitusId: alice.tacitusId,
+        targetMessageId: bobMsgId,
+        emoji: '😂',
+      }),
+    );
+    const bobSelfReactCall = vi
+      .mocked(bobPeer.relay.inviaMessaggio)
+      .mock.calls.at(-1)!;
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: bobSelfReactCall[1],
+      }),
+    );
+    await flushAsync();
+
+    // Then: Alice vede la reazione ma senza notifica, senza incremento nonLetti e senza aggiungere a reazioniNonLette
+    const aliceAfterPeerReact =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId];
+    expect(aliceAfterPeerReact.messaggi[1].reazioni).toEqual({
+      [bob.tacitusId]: '😂',
+    });
+    expect(aliceAfterPeerReact.nonLetti).toBe(unreadBeforePeerReaction);
+    expect(aliceAfterPeerReact.reazioniNonLette).toEqual(
+      unreadReactionsBeforePeerReaction,
+    );
+    expect(alicePeer.notifications).toEqual([]);
+
     alicePeer.sessioni.eliminaTutte();
     bobPeer.sessioni.eliminaTutte();
   });

@@ -138,13 +138,19 @@ const conversazioniSlice = createSlice({
       .addCase(reazioneApplicata, (state, { payload }) => {
         const conversazione = state.perContatto[payload.tacitusId];
         if (!conversazione) return;
-        const applied = applicaReazione(
+        const appliedDirection = applicaReazione(
           conversazione.messaggi,
           payload.targetMessageId,
           payload.autoreId,
           payload.emoji,
         );
-        if (!applied || !payload.ricevuta || payload.emoji === null) return;
+        if (
+          appliedDirection !== 'inviato' ||
+          !payload.ricevuta ||
+          payload.emoji === null
+        ) {
+          return;
+        }
         if (state.idConversazioneAttiva !== payload.tacitusId) {
           conversazione.nonLetti += 1;
         }

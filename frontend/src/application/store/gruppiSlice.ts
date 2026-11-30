@@ -538,13 +538,19 @@ const gruppiSlice = createSlice({
       .addCase(reazioneGruppoApplicata, (state, { payload }) => {
         const gruppo = state.perGruppo[payload.groupId];
         if (!gruppo || gruppo.stato !== 'attivo') return;
-        const applied = applicaReazione(
+        const appliedDirection = applicaReazione(
           gruppo.messaggi,
           payload.targetMessageId,
           payload.autoreId,
           payload.emoji,
         );
-        if (!applied || !payload.ricevuta || payload.emoji === null) return;
+        if (
+          appliedDirection !== 'inviato' ||
+          !payload.ricevuta ||
+          payload.emoji === null
+        ) {
+          return;
+        }
         if (state.idGruppoAttivo !== payload.groupId) {
           gruppo.nonLetti += 1;
         }

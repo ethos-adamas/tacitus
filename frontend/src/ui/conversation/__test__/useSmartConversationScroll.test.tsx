@@ -6,7 +6,8 @@ import {
   render,
   screen,
 } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearChatScrollPositions } from '../../../infrastructure/layout/chatScrollPositions';
 import {
   useSmartConversationScroll,
   type SmartScrollMessage,
@@ -41,12 +42,13 @@ const SmartScrollHarness = ({
     container.scrollTop = container.scrollHeight;
   };
 
-  const { jumpToBottom, newMessagesCount } = useSmartConversationScroll({
-    messagesRef,
-    messages,
-    scopeKey,
-    scrollToBottom,
-  });
+  const { jumpToBottom, newMessagesCount, showScrollToBottom } =
+    useSmartConversationScroll({
+      messagesRef,
+      messages,
+      scopeKey,
+      scrollToBottom,
+    });
 
   const attachMetrics = useCallback(
     (node: HTMLDivElement | null) => {
@@ -67,6 +69,33 @@ const SmartScrollHarness = ({
     [initialClientHeight, initialScrollHeight, initialScrollTop],
   );
 
+  const handleAppendIncoming = () => {
+    setMessages(prev => [
+      ...prev,
+      { id: `in-${prev.length + 1}`, direzione: 'ricevuto' },
+    ]);
+  };
+
+  const handleAppendOutgoing = () => {
+    setMessages(prev => [
+      ...prev,
+      { id: `out-${prev.length + 1}`, direzione: 'inviato' },
+    ]);
+  };
+
+  const handleRollbackLast = () => {
+    setMessages(prev => prev.slice(0, -1));
+  };
+
+  const handleSameMessages = () => {
+    setMessages(prev => [...prev]);
+  };
+
+  const handleSwitchScope = () => {
+    setScopeKey('chat-2');
+    setMessages([{ id: 'other-1', direzione: 'ricevuto' }]);
+  };
+
   return (
     <div>
       <div
@@ -75,43 +104,25 @@ const SmartScrollHarness = ({
         data-testid="messages-box"
       />
       <output data-testid="new-count">{newMessagesCount}</output>
+      <output data-testid="show-scroll-btn">
+        {showScrollToBottom ? 'yes' : 'no'}
+      </output>
       <button type="button" onClick={jumpToBottom}>
         Jump
       </button>
-      <button
-        type="button"
-        onClick={() =>
-          setMessages(prev => [
-            ...prev,
-            { id: `in-${prev.length + 1}`, direzione: 'ricevuto' },
-          ])
-        }>
+      <button type="button" onClick={handleAppendIncoming}>
         Append Incoming
       </button>
-      <button
-        type="button"
-        onClick={() =>
-          setMessages(prev => [
-            ...prev,
-            { id: `out-${prev.length + 1}`, direzione: 'inviato' },
-          ])
-        }>
+      <button type="button" onClick={handleAppendOutgoing}>
         Append Outgoing
       </button>
-      <button
-        type="button"
-        onClick={() => setMessages(prev => prev.slice(0, -1))}>
+      <button type="button" onClick={handleRollbackLast}>
         Rollback Last
       </button>
-      <button type="button" onClick={() => setMessages(prev => [...prev])}>
+      <button type="button" onClick={handleSameMessages}>
         Same Messages
       </button>
-      <button
-        type="button"
-        onClick={() => {
-          setScopeKey('chat-2');
-          setMessages([{ id: 'other-1', direzione: 'ricevuto' }]);
-        }}>
+      <button type="button" onClick={handleSwitchScope}>
         Switch Scope
       </button>
     </div>
@@ -126,8 +137,13 @@ const setScrollHeight = (node: HTMLElement, value: number) => {
 };
 
 describe('useSmartConversationScroll', () => {
+  beforeEach(() => {
+    clearChatScrollPositions();
+  });
+
   afterEach(() => {
     cleanup();
+    clearChatScrollPositions();
     vi.restoreAllMocks();
   });
 
@@ -341,5 +357,78 @@ describe('useSmartConversationScroll', () => {
 
     // Then
     expect(screen.getByTestId('new-count').textContent).toBe('0');
+  });
+
+  it('mostra showScrollToBottom quando si scorre in alto senza nuovi messaggi e lo nasconde su jumpToBottom', () => {
+    // Given
+    render(
+      <SmartScrollHarness
+        initialMessages={[{ id: 'm1', direzione: 'ricevuto' }]}
+        initialClientHeight={500}
+        initialScrollHeight={1000}
+      />,
+    );
+    const messagesBox = screen.getByTestId('messages-box') as HTMLDivElement;
+    expect(screen.getByTestId('show-scroll-btn').textContent).toBe('no');
+
+    // When: l'utente scorre in alto oltre la soglia di 80px senza nuovi messaggi
+    messagesBox.scrollTop = 180;
+    fireEvent.scroll(messagesBox);
+
+    // Then
+    expect(screen.getByTestId('new-count').textContent).toBe('0');
+    expect(screen.getByTestId('show-scroll-btn').textContent).toBe('yes');
+
+    // When: clicca Torna in fondo
+    fireEvent.click(screen.getByRole('button', { name: 'Jump' }));
+
+    // Then
+    expect(messagesBox.scrollTop).toBe(1000);
+    expect(screen.getByTestId('show-scroll-btn').textContent).toBe('no');
+  });
+
+  it('salva e ripristina localmente la posizione di scroll per chat al remount e conta i nuovi messaggi arrivati nel frattempo', () => {
+    // Given: chat-1 scrollata a 180px con due messaggi
+    const { unmount } = render(
+      <SmartScrollHarness
+        initialScopeKey="chat-persist"
+        initialMessages={[
+          { id: 'm1', direzione: 'ricevuto' },
+          { id: 'm2', direzione: 'inviato' },
+        ]}
+        initialClientHeight={500}
+        initialScrollHeight={1200}
+      />,
+    );
+    const firstBox = screen.getByTestId('messages-box') as HTMLDivElement;
+    firstBox.scrollTop = 180;
+    fireEvent.scroll(firstBox);
+
+    // When: l'utente lascia la chat (unmount salva posizione e ultimo messaggio visto)
+    unmount();
+
+    // And: riapre la stessa chat dopo che sono arrivati 2 nuovi messaggi ricevuti
+    const scrollSpy = vi.fn();
+    render(
+      <SmartScrollHarness
+        initialScopeKey="chat-persist"
+        initialMessages={[
+          { id: 'm1', direzione: 'ricevuto' },
+          { id: 'm2', direzione: 'inviato' },
+          { id: 'm3', direzione: 'ricevuto' },
+          { id: 'm4', direzione: 'ricevuto' },
+        ]}
+        initialClientHeight={500}
+        initialScrollHeight={1500}
+        onScrollToBottomSpy={scrollSpy}
+      />,
+    );
+    const restoredBox = screen.getByTestId('messages-box') as HTMLDivElement;
+
+    // Then: la posizione salvata è ripristinata, non fa auto-scroll in fondo, e indica 2 nuovi messaggi
+    expect(scrollSpy).not.toHaveBeenCalled();
+    expect(restoredBox.scrollTop).toBe(180);
+    expect(screen.getByTestId('show-scroll-btn').textContent).toBe('yes');
+    expect(screen.getByTestId('new-count').textContent).toBe('2');
   });
 });

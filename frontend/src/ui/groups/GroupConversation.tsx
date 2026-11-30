@@ -421,12 +421,13 @@ const GroupConversationContent = ({
     [effectiveOwnId, group.membri, group.messaggi],
   );
 
-  const { jumpToBottom, newMessagesCount } = useSmartConversationScroll({
-    messagesRef,
-    messages: group.messaggi,
-    scopeKey: group.groupId,
-    scrollToBottom,
-  });
+  const { jumpToBottom, newMessagesCount, showScrollToBottom } =
+    useSmartConversationScroll({
+      messagesRef,
+      messages: group.messaggi,
+      scopeKey: group.groupId,
+      scrollToBottom,
+    });
 
   const focusedMessage = activeTarget
     ? group.messaggi.find(item => item.id === activeTarget.messageId)
@@ -530,7 +531,7 @@ const GroupConversationContent = ({
             onPointerCancel={handlePointerCancel}
           />
         </div>
-        {(unreadReactionCount > 0 || newMessagesCount > 0) && (
+        {(unreadReactionCount > 0 || showScrollToBottom) && (
           <div className="chat-jump-stack">
             <UnreadReactionButton
               count={unreadReactionCount}
@@ -538,6 +539,7 @@ const GroupConversationContent = ({
             />
             <NewMessagesButton
               count={newMessagesCount}
+              visible={showScrollToBottom}
               onClick={jumpToBottom}
             />
           </div>

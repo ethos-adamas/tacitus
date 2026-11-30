@@ -581,7 +581,7 @@ describe('Messaggistica privata', () => {
     ).toBeUndefined();
   });
 
-  it('applica, sostituisce e rimuove reazioni 1-a-1 aggiornando nonLetti e reazioniNonLette', () => {
+  it('applica, sostituisce e rimuove reazioni 1-a-1 aggiornando nonLetti e reazioniNonLette solo per i propri messaggi', () => {
     // Given
     const store = createTestStore();
     store.dispatch(
@@ -592,13 +592,24 @@ describe('Messaggistica privata', () => {
       }),
     );
     store.dispatch(
-      messaggioRicevuto({
+      messaggioInviato({
         tacitusId: ALICE_ID,
         messaggio: {
           id: 'm-1',
-          direzione: 'ricevuto',
+          direzione: 'inviato',
           testo: 'ciao',
           creatoIl: 1,
+        },
+      }),
+    );
+    store.dispatch(
+      messaggioInviato({
+        tacitusId: ALICE_ID,
+        messaggio: {
+          id: 'm-2',
+          direzione: 'inviato',
+          testo: 'come va',
+          creatoIl: 2,
         },
       }),
     );
@@ -606,16 +617,16 @@ describe('Messaggistica privata', () => {
       messaggioRicevuto({
         tacitusId: ALICE_ID,
         messaggio: {
-          id: 'm-2',
+          id: 'm-peer',
           direzione: 'ricevuto',
-          testo: 'come va',
-          creatoIl: 2,
+          testo: 'messaggio di alice',
+          creatoIl: 3,
         },
       }),
     );
-    expect(selectConversazione(stato(store), ALICE_ID)?.nonLetti).toBe(2);
+    expect(selectConversazione(stato(store), ALICE_ID)?.nonLetti).toBe(1);
 
-    // When: arriva reazione su chat inattiva -> incrementa nonLetti e accoda target deduplicato
+    // When: arriva reazione su chat inattiva su propri messaggi e su messaggio altrui
     store.dispatch(
       reazioneApplicata({
         tacitusId: ALICE_ID,
@@ -634,14 +645,28 @@ describe('Messaggistica privata', () => {
         ricevuta: true,
       }),
     );
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'm-peer',
+        autoreId: ALICE_ID,
+        emoji: '😂',
+        ricevuta: true,
+      }),
+    );
 
-    // Then: 1 sola reazione per autore, nonLetti incrementato per ogni reazione ricevuta, coda deduplicata
+    // Then: 1 sola reazione per autore, nonLetti e coda aggiornati solo per m-1 (non per m-peer)
     expect(
       selectConversazione(stato(store), ALICE_ID)?.messaggi[0].reazioni,
     ).toEqual({
       [ALICE_ID]: '❤️',
     });
-    expect(selectConversazione(stato(store), ALICE_ID)?.nonLetti).toBe(4);
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.messaggi[2].reazioni,
+    ).toEqual({
+      [ALICE_ID]: '😂',
+    });
+    expect(selectConversazione(stato(store), ALICE_ID)?.nonLetti).toBe(3);
     expect(
       selectConversazione(stato(store), ALICE_ID)?.reazioniNonLette,
     ).toEqual(['m-1']);

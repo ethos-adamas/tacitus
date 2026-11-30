@@ -2,6 +2,14 @@ import { cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { Provider } from 'react-redux';
+import { parseGroupId } from '../../../domain/gruppi';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import {
+  contattoAssociato,
+  messaggioGruppoRicevuto,
+  messaggioRicevuto,
+} from '../../store/eventi';
+import { gruppoCreato } from '../../store/gruppiSlice';
 import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
 import {
   registraRelay,
@@ -21,6 +29,7 @@ import {
 
 const {
   listenForNotificationClicksMock,
+  listenForServiceWorkerNotificationClicksMock,
   notificationPermissionMock,
   notificationSoundEnabledMock,
   notificationSoundSupportedMock,
@@ -28,6 +37,9 @@ const {
   requestNotificationPermissionMock,
 } = vi.hoisted(() => ({
   listenForNotificationClicksMock: vi.fn(),
+  listenForServiceWorkerNotificationClicksMock: vi.fn<
+    (onNotificationClick: () => void) => () => void
+  >(() => () => undefined),
   notificationPermissionMock: vi.fn(),
   notificationSoundEnabledMock: vi.fn(),
   notificationSoundSupportedMock: vi.fn(),
@@ -37,6 +49,8 @@ const {
 
 vi.mock('../../../infrastructure/notifications/notifications', () => ({
   listenForNotificationClicks: listenForNotificationClicksMock,
+  listenForServiceWorkerNotificationClicks:
+    listenForServiceWorkerNotificationClicksMock,
   notificationPermission: notificationPermissionMock,
   notificationSoundSupported: notificationSoundSupportedMock,
   notificationsEnabled: notificationsEnabledMock,
@@ -417,5 +431,95 @@ describe('inizializzazione notifiche', () => {
         Reflect.deleteProperty(navigator, 'serviceWorker');
       }
     }
+  });
+
+  it('seleziona la conversazione o il gruppo con non letti più recente quando arriva il click da Service Worker', async () => {
+    // Given
+    const aliceId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    let swClickHandler: (() => void) | undefined;
+    notificationPermissionMock.mockResolvedValue('granted');
+    notificationsEnabledMock.mockReturnValue(true);
+    notificationSoundSupportedMock.mockReturnValue(true);
+    notificationSoundEnabledMock.mockReturnValue(false);
+    listenForNotificationClicksMock.mockResolvedValue(() => undefined);
+    listenForServiceWorkerNotificationClicksMock.mockImplementation(
+      (handler: () => void) => {
+        swClickHandler = handler;
+        return () => undefined;
+      },
+    );
+
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: aliceId,
+        nickname: 'alice',
+        online: true,
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Team',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {},
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: aliceId,
+        messaggio: {
+          id: 'm-1',
+          direzione: 'ricevuto',
+          testo: 'ciao',
+          creatoIl: 100,
+        },
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoRicevuto({
+        groupId,
+        messaggio: {
+          id: 'gm-1',
+          mittenteId: aliceId,
+          mittenteNickname: 'alice',
+          direzione: 'ricevuto',
+          testo: 'ciao gruppo',
+          creatoIl: 200,
+        },
+      }),
+    );
+
+    render(
+      <Provider store={store}>
+        <Probe />
+      </Provider>,
+    );
+    await waitFor(() => expect(swClickHandler).toBeDefined());
+
+    // When: l'utente clicca la notifica Web Push gestita dal Service Worker
+    swClickHandler!();
+
+    // Then: apre il gruppo perché il suo messaggio non letto (200) è più recente della chat 1-a-1 (100)
+    await waitFor(() =>
+      expect(store.getState().gruppi.idGruppoAttivo).toBe(groupId),
+    );
+    expect(
+      store.getState().conversazioni.idConversazioneAttiva,
+    ).toBeUndefined();
   });
 });

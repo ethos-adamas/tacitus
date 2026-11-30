@@ -296,11 +296,10 @@ export const registerGruppiListeners = (
         if (contenuto.type === 'chat.reaction') {
           const latestState = getState() as RootState;
           const gruppo = latestState.gruppi.perGruppo[payload.groupId];
-          const targetExists =
-            gruppo?.messaggi.some(
-              item => item.id === contenuto.targetMessageId,
-            ) ?? false;
-          if (!targetExists) {
+          const targetMessage = gruppo?.messaggi.find(
+            item => item.id === contenuto.targetMessageId,
+          );
+          if (!targetMessage) {
             dispatch(statoCrittograficoAggiornato());
             return;
           }
@@ -313,7 +312,11 @@ export const registerGruppiListeners = (
               ricevuta: true,
             }),
           );
-          if (contenuto.emoji !== null && !suppressNotification) {
+          if (
+            targetMessage.direzione === 'inviato' &&
+            contenuto.emoji !== null &&
+            !suppressNotification
+          ) {
             dispatch(notificaGruppoRichiesta(payload.groupId));
           }
           return;

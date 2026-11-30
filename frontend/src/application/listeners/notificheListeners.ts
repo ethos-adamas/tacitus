@@ -61,14 +61,11 @@ export const registerNotificheListeners = (
     actionCreator: notificaGruppoRichiesta,
     effect: async ({ payload: groupId }, { dispatch, getState }) => {
       const state = getState() as Partial<RootState>;
-      const groupName = state.gruppi?.perGruppo?.[groupId]?.nome;
       await inviaNotifica(
         state,
         () =>
-          showGroupNotification(
-            groupId,
-            () => dispatch(gruppoSelezionato(groupId)),
-            groupName,
+          showGroupNotification(groupId, () =>
+            dispatch(gruppoSelezionato(groupId)),
           ),
         dispatch,
       );

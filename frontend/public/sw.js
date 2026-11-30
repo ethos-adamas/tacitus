@@ -46,9 +46,14 @@ self.addEventListener('notificationclick', event => {
         if (existingClient && 'focus' in existingClient) {
           return existingClient
             .focus()
-            .catch(() => self.clients.openWindow('/'));
+            .then(focusedClient => {
+              (focusedClient ?? existingClient).postMessage({
+                type: 'tacitus.notification-click',
+              });
+            })
+            .catch(() => self.clients.openWindow('/?openUnread=1'));
         }
-        return self.clients.openWindow('/');
+        return self.clients.openWindow('/?openUnread=1');
       }),
   );
 });

@@ -54,13 +54,17 @@ export const estrattoRisposta = (messaggio: {
 };
 
 export const applicaReazione = (
-  messaggi: ReadonlyArray<{ id: string; reazioni?: Record<TacitusId, string> }>,
+  messaggi: ReadonlyArray<{
+    id: string;
+    direzione: 'ricevuto' | 'inviato';
+    reazioni?: Record<TacitusId, string>;
+  }>,
   targetMessageId: string,
   autoreId: TacitusId,
   emoji: string | null,
-): boolean => {
+): 'ricevuto' | 'inviato' | undefined => {
   const messaggio = messaggi.find(item => item.id === targetMessageId);
-  if (!messaggio) return false;
+  if (!messaggio) return undefined;
   if (emoji === null) {
     if (messaggio.reazioni) {
       delete messaggio.reazioni[autoreId];
@@ -68,11 +72,11 @@ export const applicaReazione = (
         delete messaggio.reazioni;
       }
     }
-    return true;
+    return messaggio.direzione;
   }
   messaggio.reazioni ??= {};
   messaggio.reazioni[autoreId] = emoji;
-  return true;
+  return messaggio.direzione;
 };
 
 export const accodaReazioneNonLetta = (
