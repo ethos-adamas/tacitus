@@ -1,0 +1,411 @@
+import { useState } from 'react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Messaggio } from '../../../domain/messaggi';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import {
+  DEFAULT_QUICK_REACTIONS,
+  REACTION_FREQUENCY_KEY,
+} from '../../../infrastructure/emoji/reactionFrequency';
+import MessageContextMenu from '../MessageContextMenu';
+import { useMessageContextTrigger } from '../useMessageContextTrigger';
+
+vi.mock('../../kit/EmojiPicker', () => ({
+  default: ({ onChoose }: { onChoose: (unicode: string) => void }) => {
+    const chooseParty = () => onChoose('🎉');
+    return (
+      <div data-testid="mock-emoji-picker">
+        <button type="button" onClick={chooseParty}>
+          🎉
+        </button>
+      </div>
+    );
+  },
+}));
+
+const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+const sampleMessage: Messaggio = {
+  id: 'msg-1',
+  direzione: 'ricevuto',
+  testo: 'Ciao dal messaggio',
+  creatoIl: 1_700_000_000_000,
+};
+
+type HarnessProps = {
+  disabled?: boolean;
+  scopeKey?: string;
+  message?: Messaggio;
+  ownReaction?: string;
+  onReact?: (messageId: string, emoji: string | null) => void;
+  onReply?: (message: Messaggio) => void;
+};
+
+const MenuHarness = ({
+  disabled = false,
+  message = sampleMessage,
+  onReact = vi.fn(),
+  onReply = vi.fn(),
+  ownReaction,
+  scopeKey = 'chat-1',
+}: HarnessProps) => {
+  const {
+    activeTarget,
+    closeMenu,
+    handleContextMenu,
+    handlePointerCancel,
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+  } = useMessageContextTrigger({ disabled, scopeKey });
+
+  const handleReplyAction = (targetMessage: typeof message) => {
+    onReply(targetMessage as Messaggio);
+  };
+
+  return (
+    <div>
+      <article
+        className="message incoming"
+        data-message-id={message.id}
+        onContextMenu={handleContextMenu}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}>
+        <p>{message.testo}</p>
+      </article>
+      <MessageContextMenu
+        target={activeTarget}
+        message={activeTarget?.messageId === message.id ? message : undefined}
+        ownReaction={ownReaction}
+        theme="light"
+        onReact={onReact}
+        onReply={handleReplyAction}
+        onClose={closeMenu}
+      />
+    </div>
+  );
+};
+
+class FakePointerEvent extends MouseEvent {
+  readonly pointerId: number;
+  readonly pointerType: string;
+  readonly isPrimary: boolean;
+
+  constructor(
+    type: string,
+    init: MouseEventInit & {
+      pointerId?: number;
+      pointerType?: string;
+      isPrimary?: boolean;
+    } = {},
+  ) {
+    super(type, init);
+    this.pointerId = init.pointerId ?? 1;
+    this.pointerType = init.pointerType ?? 'mouse';
+    this.isPrimary = init.isPrimary ?? true;
+  }
+}
+
+describe('MessageContextMenu', () => {
+  beforeEach(() => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+      clear: () => storage.clear(),
+    });
+    vi.stubGlobal('PointerEvent', FakePointerEvent);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('apre popover desktop con 6 emoji rapide, bottone espansione e solo Rispondi al tasto destro senza selezione', () => {
+    // Given
+    const onReact = vi.fn();
+    const onReply = vi.fn();
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => '',
+    } as Selection);
+    render(<MenuHarness onReact={onReact} onReply={onReply} />);
+    const bubbleText = screen.getByText('Ciao dal messaggio');
+
+    // When
+    const event = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 120,
+      clientY: 160,
+    });
+    act(() => {
+      bubbleText.dispatchEvent(event);
+    });
+
+    // Then
+    expect(event.defaultPrevented).toBe(true);
+    const popover = document.querySelector('.message-context-popover');
+    expect(popover).not.toBeNull();
+    for (const emoji of DEFAULT_QUICK_REACTIONS) {
+      expect(
+        screen.getByRole('button', { name: `Reagisci con ${emoji}` }),
+      ).toBeDefined();
+    }
+    expect(screen.getByRole('button', { name: 'Altre emoji' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Rispondi' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: /Copia/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Elimina/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Inoltra/i })).toBeNull();
+
+    // When: clicca un'emoji -> registra frequenza e invoca onReact
+    fireEvent.click(screen.getByRole('button', { name: 'Reagisci con 😂' }));
+
+    // Then
+    expect(onReact).toHaveBeenCalledWith('msg-1', '😂');
+    expect(localStorage.getItem(REACTION_FREQUENCY_KEY)).toContain('"😂":1');
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+
+    // When: riapre e clicca Rispondi
+    fireEvent.contextMenu(bubbleText, { clientX: 100, clientY: 100 });
+    fireEvent.click(screen.getByRole('button', { name: 'Rispondi' }));
+
+    // Then
+    expect(onReply).toHaveBeenCalledWith(sampleMessage);
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+  });
+
+  it('mantiene il menu nativo del browser su desktop quando c’è testo selezionato', () => {
+    // Given
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => 'testo evidenziato',
+    } as Selection);
+    render(<MenuHarness />);
+    const bubbleText = screen.getByText('Ciao dal messaggio');
+
+    // When
+    const event = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 100,
+      clientY: 120,
+    });
+    act(() => {
+      bubbleText.dispatchEvent(event);
+    });
+
+    // Then
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+  });
+
+  it('rimuove la propria reazione attiva senza incrementare la frequenza e supporta il picker espanso', () => {
+    // Given
+    const onReact = vi.fn();
+    render(<MenuHarness ownReaction="👍" onReact={onReact} />);
+    const bubbleText = screen.getByText('Ciao dal messaggio');
+
+    // When: apre menu e clicca sulla stessa emoji già attiva
+    fireEvent.contextMenu(bubbleText, { clientX: 80, clientY: 90 });
+    const activeButton = screen.getByRole('button', {
+      name: 'Reagisci con 👍',
+    });
+    expect(activeButton.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(activeButton);
+
+    // Then: rimuove con null e non incrementa la frequenza
+    expect(onReact).toHaveBeenCalledWith('msg-1', null);
+    expect(localStorage.getItem(REACTION_FREQUENCY_KEY)).toBeNull();
+
+    // When: riapre, espande picker completo e sceglie 🎉
+    fireEvent.contextMenu(bubbleText, { clientX: 80, clientY: 90 });
+    fireEvent.click(screen.getByRole('button', { name: 'Altre emoji' }));
+    expect(screen.getByTestId('mock-emoji-picker')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: '🎉' }));
+
+    // Then
+    expect(onReact).toHaveBeenLastCalledWith('msg-1', '🎉');
+    expect(localStorage.getItem(REACTION_FREQUENCY_KEY)).toContain('"🎉":1');
+  });
+
+  it('apre overlay mobile sfocato con bolla isolata selezionabile dopo long-press >= 420ms', () => {
+    // Given
+    vi.useFakeTimers();
+    const vibrate = vi.fn();
+    Object.defineProperty(navigator, 'vibrate', {
+      configurable: true,
+      value: vibrate,
+    });
+    render(
+      <MenuHarness
+        message={{
+          ...sampleMessage,
+          reazioni: { [aliceId]: '👍', [bobId]: '❤️' },
+        }}
+      />,
+    );
+    const bubble = document.querySelector('.message')!;
+
+    // When: pressione touch per 420ms
+    fireEvent.pointerDown(bubble, {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 200,
+    });
+    act(() => {
+      vi.advanceTimersByTime(419);
+    });
+    expect(
+      document.querySelector('.message-context-backdrop.mobile'),
+    ).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+
+    // Then
+    expect(vibrate).toHaveBeenCalledWith(10);
+    const backdrop = document.querySelector('.message-context-backdrop.mobile');
+    expect(backdrop).not.toBeNull();
+    expect(document.querySelector('.message-context-sheet')).not.toBeNull();
+    const selectable = document.querySelector(
+      '.message-context-preview [data-selectable="true"]',
+    );
+    expect(selectable).not.toBeNull();
+    expect(selectable?.textContent).toContain('Ciao dal messaggio');
+    expect(screen.getByRole('button', { name: 'Rispondi' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Altre emoji' })).toBeDefined();
+
+    // When: drag selezione testo da dentro la bolla fino al backdrop -> resta aperto
+    fireEvent.pointerDown(selectable!);
+    fireEvent.click(backdrop!);
+    expect(document.querySelector('.message-context-backdrop')).not.toBeNull();
+
+    // When: tap sul backdrop chiude l'overlay
+    fireEvent.pointerDown(backdrop!);
+    fireEvent.click(backdrop!);
+    expect(document.querySelector('.message-context-backdrop')).toBeNull();
+  });
+
+  it('annulla il timer long-press mobile se il dito si sposta di oltre 10px (scroll) ma non sotto soglia', () => {
+    // Given
+    vi.useFakeTimers();
+    const vibrate = vi.fn();
+    Object.defineProperty(navigator, 'vibrate', {
+      configurable: true,
+      value: vibrate,
+    });
+    render(<MenuHarness />);
+    const bubble = document.querySelector('.message')!;
+
+    // When: pointerdown seguito da movimento > 10px prima dei 420ms
+    fireEvent.pointerDown(bubble, {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 200,
+    });
+    fireEvent.pointerMove(bubble, {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 215,
+    });
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+
+    // Then: annullato
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(document.querySelector('.message-context-backdrop')).toBeNull();
+    expect(document.querySelector('.message-context-sheet')).toBeNull();
+
+    // When: micro-movimento <= 10px (es. 5px) -> non annulla il long-press
+    fireEvent.pointerDown(bubble, {
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 200,
+    });
+    fireEvent.pointerMove(bubble, {
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 103,
+      clientY: 204,
+    });
+    act(() => {
+      vi.advanceTimersByTime(420);
+    });
+
+    // Then: overlay aperto
+    expect(vibrate).toHaveBeenCalledWith(10);
+    expect(
+      document.querySelector('.message-context-backdrop.mobile'),
+    ).not.toBeNull();
+  });
+
+  it('limita le coordinate del popover desktop dentro la viewport e chiude con Escape, cambio chat o disabled', () => {
+    // Given
+    const SwitchHarness = () => {
+      const [scopeKey, setScopeKey] = useState('chat-a');
+      const [disabled, setDisabled] = useState(false);
+      const switchScope = () => setScopeKey('chat-b');
+      const disableMenu = () => setDisabled(true);
+      return (
+        <div>
+          <button type="button" onClick={switchScope}>
+            Cambia chat
+          </button>
+          <button type="button" onClick={disableMenu}>
+            Disabilita
+          </button>
+          <MenuHarness scopeKey={scopeKey} disabled={disabled} />
+        </div>
+      );
+    };
+    render(<SwitchHarness />);
+    const bubble = document.querySelector('.message')!;
+
+    // When: click vicino al bordo destro/inferiore fuori viewport
+    fireEvent.contextMenu(bubble, { clientX: 5000, clientY: 5000 });
+    const popover = document.querySelector(
+      '.message-context-popover',
+    ) as HTMLElement;
+
+    // Then: clampato dentro la viewport
+    expect(Number.parseFloat(popover.style.left)).toBeLessThan(
+      window.innerWidth,
+    );
+    expect(Number.parseFloat(popover.style.top)).toBeLessThan(
+      window.innerHeight,
+    );
+
+    // When: Escape chiude
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+
+    // When: cambio conversazione chiude il menu aperto
+    fireEvent.contextMenu(bubble, { clientX: 100, clientY: 100 });
+    expect(document.querySelector('.message-context-popover')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cambia chat' }));
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+
+    // When: disabled=true impedisce apertura
+    fireEvent.click(screen.getByRole('button', { name: 'Disabilita' }));
+    fireEvent.contextMenu(bubble, { clientX: 100, clientY: 100 });
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+  });
+});

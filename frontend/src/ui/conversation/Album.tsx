@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { ImagePlus, X } from 'lucide-react';
+import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   annullaAlbum,
   rifiutaFoto,
   rispondiAlbum,
 } from '../../application/album/trasferimentiAlbum';
+import { annullaAlbumGruppo } from '../../application/album/trasferimentiAlbumGruppo';
 import { consensoFotoCambiato } from '../../application/store/albumSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import { MAX_IMAGES } from '../../infrastructure/album/album';
@@ -35,7 +37,7 @@ const AlbumThumbnail = ({ index, onOpen, src }: AlbumThumbnailProps) => {
 };
 
 type AlbumGalleryProps = {
-  tacitusId: TacitusId;
+  tacitusId: TacitusId | GroupId;
   id: string;
   onLoaded: (id: string, images: readonly string[]) => void;
   onOpen: (id: string, index: number) => void;
@@ -233,15 +235,28 @@ export const AlbumPreview = ({
 };
 
 export const AlbumTransferStatus = ({
+  scope = 'contatto',
   tacitusId,
 }: {
-  tacitusId: TacitusId;
+  tacitusId: TacitusId | GroupId;
+  scope?: 'contatto' | 'gruppo';
 }) => {
-  const offer = useSelector(state => state.album.offerte[tacitusId]);
+  const offer = useSelector(state =>
+    scope === 'contatto'
+      ? state.album.offerte[tacitusId as TacitusId]
+      : undefined,
+  );
   const progress = useSelector(state => state.album.progresso[tacitusId]);
-  const accept = () => rispondiAlbum(tacitusId, true);
-  const reject = () => rifiutaFoto(tacitusId);
-  const cancelTransfer = () => annullaAlbum(tacitusId);
+  const accept = () => {
+    if (scope === 'contatto') rispondiAlbum(tacitusId as TacitusId, true);
+  };
+  const reject = () => {
+    if (scope === 'contatto') rifiutaFoto(tacitusId as TacitusId);
+  };
+  const cancelTransfer = () => {
+    if (scope === 'gruppo') annullaAlbumGruppo(tacitusId as GroupId);
+    else annullaAlbum(tacitusId as TacitusId);
+  };
   if (!offer && !progress) return null;
   return (
     <div className="album-transfer-status">

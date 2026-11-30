@@ -6,35 +6,53 @@ import {
   offertaAlbumRicevuta,
   progressoAlbumCambiato,
 } from '../../../application/store/albumSlice';
+import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import MessageComposer from '../MessageComposer';
 
-const { album, transfers } = vi.hoisted(() => ({
-  album: {
-    foto: [{ id: 'foto-1', src: 'data:image/webp;base64,AAAA' }],
-    preparing: false,
-    sending: false,
-    photosDisabled: false,
-    sendDisabled: false,
-    onFiles: vi.fn(),
-    onRemove: vi.fn(),
-    onCancel: vi.fn(),
-    onSend: vi.fn(),
-  },
-  transfers: {
-    annullaAlbum: vi.fn(),
-    rifiutaFoto: vi.fn(),
-    rispondiAlbum: vi.fn(),
-  },
-}));
+const { album, groupTransfers, transfers, useAnteprimaAlbumSpy } = vi.hoisted(
+  () => ({
+    album: {
+      foto: [{ id: 'foto-1', src: 'data:image/webp;base64,AAAA' }],
+      preparing: false,
+      sending: false,
+      photosDisabled: false,
+      sendDisabled: false,
+      onFiles: vi.fn(),
+      onFilesError: vi.fn(),
+      onRemove: vi.fn(),
+      onCancel: vi.fn(),
+      onSend: vi.fn(),
+    },
+    groupTransfers: {
+      annullaAlbumGruppo: vi.fn(),
+    },
+    transfers: {
+      annullaAlbum: vi.fn(),
+      rifiutaFoto: vi.fn(),
+      rispondiAlbum: vi.fn(),
+    },
+    useAnteprimaAlbumSpy: vi.fn(),
+  }),
+);
 vi.mock('../../../application/hooks/useAnteprimaAlbum', () => ({
-  useAnteprimaAlbum: () => album,
+  useAnteprimaAlbum: (...args: unknown[]) => {
+    useAnteprimaAlbumSpy(...args);
+    return album;
+  },
 }));
 vi.mock(
   '../../../application/album/trasferimentiAlbum',
   async importOriginal => ({
     ...(await importOriginal()),
     ...transfers,
+  }),
+);
+vi.mock(
+  '../../../application/album/trasferimentiAlbumGruppo',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    ...groupTransfers,
   }),
 );
 
@@ -257,4 +275,103 @@ it('nasconde controllo foto e dropzone quando allowPhotos è false', () => {
       .querySelector('.composer')
       ?.classList.contains('composer-no-attachment'),
   ).toBe(true);
+});
+
+it('mostra ReplyBanner, annulla con × o Escape idle e mette a fuoco su focusSignal', () => {
+  // Given
+  album.foto = [];
+  const onCancelReply = vi.fn();
+  const onFocusInput = vi.fn();
+  const { rerender } = render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        replyTo={{ messageId: 'm-1', senderId: tacitusId, excerpt: 'Ciao Bob' }}
+        replyAuthor="Bob"
+        onCancelReply={onCancelReply}
+        onFocusInput={onFocusInput}
+        focusSignal={0}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  // Then
+  expect(screen.getByText('Rispondi a Bob')).toBeDefined();
+  expect(screen.getByText('Ciao Bob')).toBeDefined();
+
+  // When: clicca ×
+  fireEvent.click(screen.getByRole('button', { name: 'Annulla risposta' }));
+  expect(onCancelReply).toHaveBeenCalledTimes(1);
+
+  // When: Escape con textarea a riposo
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+  fireEvent.keyDown(textarea, { key: 'Escape' });
+  expect(onCancelReply).toHaveBeenCalledTimes(2);
+
+  // When: focusSignal incrementa
+  rerender(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        replyTo={{ messageId: 'm-1', senderId: tacitusId, excerpt: 'Ciao Bob' }}
+        replyAuthor="Bob"
+        onCancelReply={onCancelReply}
+        onFocusInput={onFocusInput}
+        focusSignal={1}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  // Then
+  expect(document.activeElement).toBe(textarea);
+  expect(onFocusInput).toHaveBeenCalled();
+});
+
+it('supporta scope="gruppo" per useAnteprimaAlbum e annullaAlbumGruppo', () => {
+  // Given
+  album.foto = [];
+  const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+  const store = createTestStore();
+  store.dispatch(
+    progressoAlbumCambiato({
+      tacitusId: groupId,
+      testo: 'Invio foto 1/2 · 50%',
+    }),
+  );
+  render(
+    <Provider store={store}>
+      <MessageComposer
+        scope="gruppo"
+        tacitusId={groupId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  // When
+  fireEvent.click(screen.getByRole('button', { name: 'Interrompi album' }));
+
+  // Then
+  expect(useAnteprimaAlbumSpy).toHaveBeenCalledWith(groupId, false, 'gruppo');
+  expect(groupTransfers.annullaAlbumGruppo).toHaveBeenCalledWith(groupId);
 });

@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -7,6 +8,7 @@ import {
   type ClipboardEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import {
   EMOJI_DATA_SOURCE,
@@ -30,8 +32,11 @@ type Props = {
   theme: Tema;
   value: string;
   attachment?: ReactNode;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
   onFiles?: (files: File[]) => void;
   onFilesError?: (reason: unknown) => void;
+  onFocus?: () => void;
+  onEscapeWhenIdle?: () => void;
   onChange: (value: string) => void;
   onSend: () => void;
 };
@@ -70,13 +75,16 @@ const SuggestionButton = ({
 
 const EmojiComposer = ({
   disabled,
+  inputRef,
   maxLength,
   placeholder,
   theme,
   value,
   attachment,
+  onEscapeWhenIdle,
   onFiles,
   onFilesError,
+  onFocus,
   onChange,
   onSend,
 }: Props) => {
@@ -90,6 +98,14 @@ const EmojiComposer = ({
   const searchRef = useRef(0);
   const pickerVisible = pickerOpen && !disabled;
   const visibleSuggestions = disabled ? [] : suggestions;
+
+  const setTextareaRef = useCallback(
+    (node: HTMLTextAreaElement | null) => {
+      textareaRef.current = node;
+      if (inputRef) inputRef.current = node;
+    },
+    [inputRef],
+  );
 
   const rememberSelection = () => {
     const textarea = textareaRef.current;
@@ -175,6 +191,9 @@ const EmojiComposer = ({
     if (event.key === 'Escape' && pickerOpen) {
       event.preventDefault();
       setPickerOpen(false);
+    } else if (event.key === 'Escape' && onEscapeWhenIdle) {
+      event.preventDefault();
+      onEscapeWhenIdle();
     } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       onSend();
@@ -313,7 +332,7 @@ const EmojiComposer = ({
       </Button>
       <div className="message-input">
         <TextArea
-          ref={textareaRef}
+          ref={setTextareaRef}
           aria-label="Messaggio"
           rows={1}
           value={value}
@@ -326,6 +345,7 @@ const EmojiComposer = ({
               ? `emoji-suggestion-${selected}`
               : undefined
           }
+          onFocus={onFocus}
           onSelect={rememberSelection}
           onChange={changeMessage}
           onKeyDown={onKeyDown}

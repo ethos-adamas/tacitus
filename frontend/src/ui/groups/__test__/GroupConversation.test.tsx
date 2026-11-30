@@ -1,39 +1,84 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import {
   relayConnesso,
   relayDisconnesso,
 } from '../../../application/store/eventi';
+import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
 import { createTestStore } from '../../../application/store/store';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import { contactField } from '../../contacts/contactField';
 import GroupConversation from '../GroupConversation';
 
-const mockUseGruppi = vi.hoisted(() => ({
-  aggiornaBozzaGruppo: vi.fn(),
-  annullaInvito: vi.fn(),
-  eliminaCronologiaLocale: vi.fn(),
-  eliminaGruppo: vi.fn(),
-  esciDalGruppo: vi.fn(),
-  gruppoAttivo: undefined as
-    | {
-        gruppo: Gruppo;
-        presenze: Record<TacitusId, boolean>;
-        onlineCount: number;
-        pronto: boolean;
-        sonoCreatore: boolean;
-      }
-    | undefined,
-  inviaMessaggioGruppo: vi.fn(),
-  invitaContatto: vi.fn(),
-  rimuoviMembro: vi.fn(),
-  selezionaGruppo: vi.fn(),
+const { loadAlbum, mockAlbumHook, mockUseGruppi } = vi.hoisted(() => ({
+  loadAlbum: vi.fn(),
+  mockAlbumHook: {
+    foto: [] as { id: string; src: string }[],
+    preparing: false,
+    sending: false,
+    photosDisabled: false,
+    sendDisabled: false,
+    onFiles: vi.fn(),
+    onFilesError: vi.fn(),
+    onRemove: vi.fn(),
+    onCancel: vi.fn(),
+    onSend: vi.fn(),
+  },
+  mockUseGruppi: {
+    aggiornaBozzaGruppo: vi.fn(),
+    annullaInvito: vi.fn(),
+    eliminaCronologiaLocale: vi.fn(),
+    eliminaGruppo: vi.fn(),
+    esciDalGruppo: vi.fn(),
+    gruppoAttivo: undefined as
+      | {
+          gruppo: Gruppo;
+          presenze: Record<TacitusId, boolean>;
+          onlineCount: number;
+          pronto: boolean;
+          sonoCreatore: boolean;
+        }
+      | undefined,
+    impostaRispostaGruppo: vi.fn(),
+    inviaMessaggioGruppo: vi.fn(),
+    invitaContatto: vi.fn(),
+    reagisciGruppo: vi.fn(),
+    rimuoviMembro: vi.fn(),
+    selezionaGruppo: vi.fn(),
+    visitaReazioneGruppo: vi.fn(),
+  },
 }));
 
 vi.mock('../../../application/hooks/useGruppi', () => ({
   useGruppi: () => mockUseGruppi,
+}));
+vi.mock('../../../application/hooks/useAnteprimaAlbum', () => ({
+  useAnteprimaAlbum: (_scopeId: unknown, disabled: boolean) => ({
+    ...mockAlbumHook,
+    photosDisabled: disabled || mockAlbumHook.photosDisabled,
+  }),
+}));
+vi.mock(
+  '../../../infrastructure/persistence/localPersistence',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    loadAlbum,
+  }),
+);
+vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
+  leggiIdentitaLocale: vi.fn(() => ({
+    nickname: 'bob',
+    tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+  })),
 }));
 
 const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
@@ -72,22 +117,43 @@ const renderGroupConversation = (
 ) => {
   mockUseGruppi.gruppoAttivo = active;
   const store = createTestStore();
+  store.dispatch(
+    identitaLocaleDisponibile({ nickname: 'bob', tacitusId: bobId }),
+  );
   if (relayOnline) {
     store.dispatch(relayConnesso());
   } else {
     store.dispatch(relayDisconnesso());
   }
-  return render(
-    <Provider store={store}>
-      <GroupConversation />
-    </Provider>,
-  );
+  return {
+    store,
+    ...render(
+      <Provider store={store}>
+        <GroupConversation />
+      </Provider>,
+    ),
+  };
 };
 
 describe('GroupConversation', () => {
+  beforeEach(() => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+      clear: () => storage.clear(),
+    });
+  });
+
   afterEach(() => {
     cleanup();
     mockUseGruppi.gruppoAttivo = undefined;
+    mockAlbumHook.foto = [];
+    mockAlbumHook.photosDisabled = false;
+    loadAlbum.mockReset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
 
@@ -210,9 +276,9 @@ describe('GroupConversation', () => {
     expect(mockUseGruppi.selezionaGruppo).toHaveBeenCalledWith(undefined);
   });
 
-  it('nasconde il controllo foto e disabilita il compositore quando si è soli online', () => {
+  it('disabilita il controllo foto e il compositore quando si è soli online e non pronti', () => {
     // Given / When
-    const { container } = renderGroupConversation({
+    renderGroupConversation({
       gruppo: makeGroup(),
       presenze: { [bobId]: true },
       onlineCount: 1,
@@ -222,8 +288,10 @@ describe('GroupConversation', () => {
 
     // Then
     expect(screen.getByText('Solo tu online')).toBeDefined();
-    expect(screen.queryByRole('button', { name: 'Aggiungi foto' })).toBeNull();
-    expect(container.querySelector('[data-photo-dropzone]')).toBeNull();
+    const photoButton = screen.getByRole('button', {
+      name: 'Aggiungi foto',
+    }) as HTMLButtonElement;
+    expect(photoButton.disabled).toBe(true);
     const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
     expect(textarea.disabled).toBe(true);
     expect(textarea.placeholder).toBe('In attesa di altri membri online');
@@ -310,5 +378,206 @@ describe('GroupConversation', () => {
       'Messaggio',
     ) as HTMLTextAreaElement;
     expect(offlineTextarea.disabled).toBe(true);
+  });
+
+  it('abilita foto, anteprima, AlbumGallery e PhotoViewer nei gruppi', async () => {
+    // Given
+    mockAlbumHook.foto = [{ id: 'prev-1', src: 'data:image/webp;base64,AAAA' }];
+    loadAlbum.mockResolvedValue([
+      'data:image/webp;base64,BBBB',
+      'data:image/webp;base64,CCCC',
+    ]);
+    const gruppo = makeGroup({
+      messaggi: [
+        {
+          id: 'alb-1',
+          mittenteId: aliceId,
+          mittenteNickname: 'alice',
+          direzione: 'ricevuto',
+          testo: '',
+          creatoIl: 1000,
+          album: { id: 'alb-1', count: 2 },
+        },
+      ],
+    });
+
+    // When
+    renderGroupConversation(
+      {
+        gruppo,
+        presenze: { [aliceId]: true, [bobId]: true },
+        onlineCount: 2,
+        pronto: true,
+        sonoCreatore: false,
+      },
+      true,
+    );
+
+    // Then: picker abilitato, anteprima visibile, AlbumGallery caricato
+    const photoButton = screen.getByRole('button', {
+      name: 'Aggiungi foto',
+    }) as HTMLButtonElement;
+    expect(photoButton.disabled).toBe(false);
+    expect(
+      screen.getByRole('region', { name: 'Anteprima Album' }),
+    ).toBeDefined();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Apri Foto 1' })).toBeDefined(),
+    );
+
+    // When: apre una foto dell'album
+    fireEvent.click(screen.getByRole('button', { name: 'Apri Foto 1' }));
+
+    // Then: si apre PhotoViewer lightbox
+    expect(screen.getByRole('dialog', { name: 'Foto 1' })).toBeDefined();
+  });
+
+  it('supporta menu contestuale, ReplyBanner, ReplyQuote, reazioni, UnreadReactionButton, sola lettura e scroll focus nei gruppi', () => {
+    // Given
+    vi.useFakeTimers();
+    const gruppo = makeGroup({
+      rispostaInCorso: {
+        messageId: 'gm-1',
+        senderId: aliceId,
+        excerpt: 'Messaggio di Alice',
+      },
+      reazioniNonLette: ['missing-gm', 'gm-1'],
+      messaggi: [
+        {
+          id: 'gm-1',
+          mittenteId: aliceId,
+          mittenteNickname: 'alice',
+          direzione: 'ricevuto',
+          testo: 'Messaggio di Alice',
+          creatoIl: 1000,
+          reazioni: { [aliceId]: '👍', [bobId]: '👍' },
+        },
+        {
+          id: 'gm-2',
+          mittenteId: bobId,
+          mittenteNickname: 'bob',
+          direzione: 'inviato',
+          testo: 'Mia risposta',
+          creatoIl: 2000,
+          rispostaA: {
+            messageId: 'gm-1',
+            senderId: aliceId,
+            excerpt: 'Messaggio di Alice',
+          },
+        },
+      ],
+    });
+
+    const { container } = renderGroupConversation(
+      {
+        gruppo,
+        presenze: { [aliceId]: true, [bobId]: true },
+        onlineCount: 2,
+        pronto: true,
+        sonoCreatore: false,
+      },
+      true,
+    );
+    const targetArticle = document.querySelector(
+      '[data-message-id="gm-1"]',
+    ) as HTMLElement;
+    const scrollIntoView = vi.fn();
+    targetArticle.scrollIntoView = scrollIntoView;
+
+    // Then: ReplyBanner visibile con autore alice
+    expect(screen.getByText('Rispondi a alice')).toBeDefined();
+
+    // When: annulla risposta dal banner
+    fireEvent.click(screen.getByRole('button', { name: 'Annulla risposta' }));
+    expect(mockUseGruppi.impostaRispostaGruppo).toHaveBeenCalledWith(
+      groupId,
+      undefined,
+    );
+
+    // When: tasto destro su gm-2 e click Rispondi
+    fireEvent.contextMenu(screen.getByText('Mia risposta'), {
+      clientX: 100,
+      clientY: 120,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Rispondi' }));
+    expect(mockUseGruppi.impostaRispostaGruppo).toHaveBeenLastCalledWith(
+      groupId,
+      {
+        messageId: 'gm-2',
+        senderId: bobId,
+        excerpt: 'Mia risposta',
+      },
+    );
+
+    // When: click su ReplyQuote dentro gm-2
+    fireEvent.click(document.querySelector('.reply-quote')!);
+    expect(scrollIntoView).toHaveBeenCalledWith({
+      behavior: 'smooth',
+      block: 'center',
+    });
+    expect(targetArticle.classList.contains('message-highlighted')).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(targetArticle.classList.contains('message-highlighted')).toBe(false);
+
+    // When: click sulla pillola reazione attiva 👍 2 -> rimuove con null
+    fireEvent.click(screen.getByRole('button', { name: '👍 2' }));
+    expect(mockUseGruppi.reagisciGruppo).toHaveBeenCalledWith(
+      groupId,
+      'gm-1',
+      null,
+    );
+
+    // When: click su UnreadReactionButton -> scarta missing-gm e visita gm-1
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Vai al messaggio con nuova reazione',
+      }),
+    );
+    expect(mockUseGruppi.visitaReazioneGruppo).toHaveBeenCalledWith(
+      groupId,
+      'missing-gm',
+    );
+    expect(mockUseGruppi.visitaReazioneGruppo).toHaveBeenCalledWith(
+      groupId,
+      'gm-1',
+    );
+    expect(targetArticle.classList.contains('message-highlighted')).toBe(true);
+
+    // When: focus sul compositore scorre in fondo
+    const messagesBox = container.querySelector('.messages') as HTMLDivElement;
+    Object.defineProperty(messagesBox, 'scrollHeight', {
+      configurable: true,
+      value: 800,
+    });
+    messagesBox.scrollTop = 50;
+    fireEvent.focus(screen.getByLabelText('Messaggio'));
+    expect(messagesBox.scrollTop).toBe(800);
+
+    // When: gruppo in sola lettura (rimosso) -> menu contestuale chiuso e pillola disabilitata
+    cleanup();
+    renderGroupConversation(
+      {
+        gruppo: makeGroup({
+          stato: 'rimosso',
+          messaggi: gruppo.messaggi,
+        }),
+        presenze: {},
+        onlineCount: 0,
+        pronto: false,
+        sonoCreatore: false,
+      },
+      true,
+    );
+    fireEvent.contextMenu(screen.getAllByText('Messaggio di Alice')[0], {
+      clientX: 40,
+      clientY: 40,
+    });
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: '👍 2' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 });

@@ -1,7 +1,13 @@
-import { AlbumGallery } from './Album';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { ArrowLeft } from 'lucide-react';
-import type { TacitusId } from '../../domain/tacitusId';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useConversazioneAttiva } from '../../application/hooks/useConversazioneAttiva';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useScambioMessaggi } from '../../application/hooks/useScambioMessaggi';
@@ -9,37 +15,119 @@ import { useSessioniSicure } from '../../application/hooks/useSessioniSicure';
 import { useSelector } from '../../application/store/hooks';
 import { selectStatoContatto } from '../../application/store/selectors';
 import type { Conversazione as ConversazioneModel } from '../../domain/conversazioni';
-import { MAX_MESSAGE_LENGTH, type Messaggio } from '../../domain/messaggi';
+import type { MessaggioGruppo } from '../../domain/gruppi';
+import {
+  estrattoRisposta,
+  MAX_MESSAGE_LENGTH,
+  type Messaggio,
+  type RiferimentoRisposta,
+} from '../../domain/messaggi';
 import type {
   Contatto,
   PresenzaContatto,
   Relazione,
 } from '../../domain/relazioni';
+import type { TacitusId } from '../../domain/tacitusId';
+import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import ContactSettingsDialog from '../contacts/ContactSettingsDialog';
 import { contactField } from '../contacts/contactField';
 import { Button } from '../kit/Button';
-import PhotoViewer, { type Photo } from '../kit/PhotoViewer';
+import PhotoViewer from '../kit/PhotoViewer';
+import { AlbumGallery } from './Album';
 import MessageComposer from './MessageComposer';
+import MessageContextMenu from './MessageContextMenu';
+import MessageReactions from './MessageReactions';
+import ReplyQuote from './ReplyQuote';
+import UnreadReactionButton from './UnreadReactionButton';
+import { useAlbumLightbox } from './useAlbumLightbox';
+import { useMessageContextTrigger } from './useMessageContextTrigger';
+import { useMessageJump } from './useMessageJump';
+import { useScrollToBottomOnKeyboard } from './useScrollToBottomOnKeyboard';
+
+const resolveReplyQuoteAuthor = (
+  replyTo: RiferimentoRisposta,
+  contact: Contatto,
+  ownId: TacitusId | undefined,
+  messages: readonly Messaggio[],
+): string => {
+  if (replyTo.senderId === contact.tacitusId) return contact.nickname;
+  if (ownId && replyTo.senderId === ownId) return 'Tu';
+  if (replyTo.senderId !== undefined) return 'Tu';
+  const target = messages.find(item => item.id === replyTo.messageId);
+  if (target?.direzione === 'ricevuto') return contact.nickname;
+  if (target?.direzione === 'inviato') return 'Tu';
+  return 'Contatto';
+};
+
+const resolveReplyBannerAuthor = (
+  replyTo: RiferimentoRisposta,
+  contact: Contatto,
+  ownId: TacitusId | undefined,
+  messages: readonly Messaggio[],
+): string => {
+  const quoteAuthor = resolveReplyQuoteAuthor(
+    replyTo,
+    contact,
+    ownId,
+    messages,
+  );
+  return quoteAuthor === 'Tu' ? 'te stesso' : quoteAuthor;
+};
 
 type MessageProps = {
   message: Messaggio;
   tacitusId: TacitusId;
+  ownId?: TacitusId;
+  replyAuthor?: string;
   showTimestamp: boolean;
+  highlighted: boolean;
+  reactionsDisabled: boolean;
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
   onOpenPhoto: (albumId: string, index: number) => void;
+  onJumpToMessage: (messageId: string) => void;
+  onToggleReaction: (messageId: string, emoji: string) => void;
+  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
 };
 
 // Memoized: a new Messaggio must not re-render the ones already in the history.
 const Message = memo(
   ({
+    highlighted,
     message,
     onAlbumLoaded,
+    onContextMenu,
+    onJumpToMessage,
     onOpenPhoto,
+    onPointerCancel,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onToggleReaction,
+    ownId,
+    reactionsDisabled,
+    replyAuthor,
     showTimestamp,
     tacitusId,
   }: MessageProps) => (
     <article
-      className={`message ${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}`}>
+      data-message-id={message.id}
+      className={`message ${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}${highlighted ? ' message-highlighted' : ''}`}
+      onContextMenu={onContextMenu}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}>
+      {message.rispostaA && (
+        <ReplyQuote
+          replyTo={message.rispostaA}
+          authorName={replyAuthor ?? 'Contatto'}
+          onJump={onJumpToMessage}
+        />
+      )}
       {message.album ? (
         <AlbumGallery
           key={`${tacitusId}-${message.album.id}`}
@@ -60,51 +148,83 @@ const Message = memo(
           })}
         </time>
       )}
+      <MessageReactions
+        messageId={message.id}
+        reactions={message.reazioni}
+        ownId={ownId}
+        disabled={reactionsDisabled}
+        onToggle={onToggleReaction}
+      />
     </article>
   ),
 );
 
 type MessageHistoryProps = {
   messages: readonly Messaggio[];
-  tacitusId: TacitusId;
+  contact: Contatto;
+  ownId?: TacitusId;
+  highlightedMessageId?: string;
+  reactionsDisabled: boolean;
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
   onOpenPhoto: (albumId: string, index: number) => void;
+  onJumpToMessage: (messageId: string) => void;
+  onToggleReaction: (messageId: string, emoji: string) => void;
+  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
 };
 
 // Memoized: every keystroke stores the draft and re-renders the Conversazione, the history must not follow.
 const MessageHistory = memo(
-  ({ messages, onAlbumLoaded, onOpenPhoto, tacitusId }: MessageHistoryProps) =>
+  ({
+    contact,
+    highlightedMessageId,
+    messages,
+    onAlbumLoaded,
+    onContextMenu,
+    onJumpToMessage,
+    onOpenPhoto,
+    onPointerCancel,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onToggleReaction,
+    ownId,
+    reactionsDisabled,
+  }: MessageHistoryProps) =>
     messages.map((message, index) => (
       <Message
         key={message.id}
         message={message}
-        tacitusId={tacitusId}
+        tacitusId={contact.tacitusId}
+        ownId={ownId}
+        replyAuthor={
+          message.rispostaA
+            ? resolveReplyQuoteAuthor(
+                message.rispostaA,
+                contact,
+                ownId,
+                messages,
+              )
+            : undefined
+        }
         showTimestamp={messages[index + 1]?.direzione !== message.direzione}
+        highlighted={highlightedMessageId === message.id}
+        reactionsDisabled={reactionsDisabled}
         onAlbumLoaded={onAlbumLoaded}
         onOpenPhoto={onOpenPhoto}
+        onJumpToMessage={onJumpToMessage}
+        onToggleReaction={onToggleReaction}
+        onContextMenu={onContextMenu}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
       />
     )),
 );
-
-type AlbumPhoto = Photo & Readonly<{ albumId: string; index: number }>;
-
-type PhotoSelection = Readonly<{ albumId: string; index: number }>;
-
-const albumPhotos = (
-  messages: readonly Messaggio[],
-  albums: Readonly<Record<string, readonly string[]>>,
-): AlbumPhoto[] =>
-  messages.flatMap(message => {
-    const album = message.album;
-    if (!album) return [];
-    return (albums[album.id] ?? []).map((src, index) => ({
-      albumId: album.id,
-      index,
-      src,
-      alt: `Foto ${index + 1}`,
-      downloadName: `foto-${index + 1}.webp`,
-    }));
-  });
 
 type ConversationContentProps = {
   contact: Contatto;
@@ -125,6 +245,11 @@ const ConversationContent = ({
 }: ConversationContentProps) => {
   const connection = useSelector(state => state.connessioneRelay);
   const theme = useSelector(state => state.tema.effettivo);
+  const ownId = useSelector(state =>
+    state.identitaLocale.stato === 'pronta'
+      ? state.identitaLocale.identita.tacitusId
+      : undefined,
+  );
   const secureSession = useSessioniSicure(contact.tacitusId);
   const contactState = useSelector(state =>
     selectStatoContatto(state, contact.tacitusId),
@@ -160,41 +285,125 @@ const ConversationContent = ({
             ? 'In attesa del Contatto'
             : 'Riattivazione necessaria';
   const { riattiva } = useRelazioni();
-  const { aggiornaBozza, invia } = useScambioMessaggi(contact.tacitusId);
-  const messagesEnd = useRef<HTMLDivElement>(null);
-  const [albums, setAlbums] = useState<
-    Readonly<Record<string, readonly string[]>>
-  >({});
-  const [selectedPhoto, setSelectedPhoto] = useState<PhotoSelection>();
-  const photos = useMemo(
-    () => albumPhotos(conversation.messaggi, albums),
-    [albums, conversation.messaggi],
-  );
-  const selectedIndex = selectedPhoto
-    ? photos.findIndex(
-        photo =>
-          photo.albumId === selectedPhoto.albumId &&
-          photo.index === selectedPhoto.index,
-      )
-    : -1;
+  const { aggiornaBozza, impostaRisposta, invia, reagisci, visitaReazione } =
+    useScambioMessaggi(contact.tacitusId);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const [focusSignal, setFocusSignal] = useState(0);
+  const { handleComposerFocus, scrollToBottom } =
+    useScrollToBottomOnKeyboard(messagesRef);
+  const { highlightedMessageId, jumpToMessage, jumpToNextUnreadReaction } =
+    useMessageJump(messagesRef, contact.tacitusId);
+  const {
+    activeTarget,
+    closeMenu,
+    handleBackdropClick,
+    handleContextMenu,
+    handlePointerCancel,
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+  } = useMessageContextTrigger({
+    disabled: !canSendText,
+    scopeKey: contact.tacitusId,
+  });
+  const {
+    albums,
+    closePhoto,
+    openPhoto,
+    photos,
+    rememberAlbum,
+    selectedIndex,
+    showPhoto,
+  } = useAlbumLightbox(conversation.messaggi);
 
   const reactivate = () => riattiva(contact.tacitusId);
-  const rememberAlbum = useCallback(
-    (id: string, images: readonly string[]) =>
-      setAlbums(current => ({ ...current, [id]: images })),
-    [],
+
+  const handleReplyFromMenu = useCallback(
+    (message: Messaggio | MessaggioGruppo) => {
+      const senderId =
+        message.direzione === 'ricevuto' ? contact.tacitusId : ownId;
+      impostaRisposta({
+        messageId: message.id,
+        ...(senderId ? { senderId } : {}),
+        excerpt: estrattoRisposta(message),
+      });
+      setFocusSignal(count => count + 1);
+    },
+    [contact.tacitusId, impostaRisposta, ownId],
   );
-  const openPhoto = useCallback(
-    (albumId: string, index: number) => setSelectedPhoto({ albumId, index }),
-    [],
+
+  const handleCancelReply = useCallback(
+    () => impostaRisposta(undefined),
+    [impostaRisposta],
   );
-  const showPhoto = (index: number) => setSelectedPhoto(photos[index]);
-  const closePhoto = () => setSelectedPhoto(undefined);
+
+  const handleReactFromMenu = useCallback(
+    (messageId: string, emoji: string | null) => reagisci(messageId, emoji),
+    [reagisci],
+  );
+
+  const handleToggleReactionPill = useCallback(
+    (messageId: string, emoji: string) => {
+      const target = conversation.messaggi.find(item => item.id === messageId);
+      const currentOwnEmoji = ownId ? target?.reazioni?.[ownId] : undefined;
+      if (currentOwnEmoji === emoji) {
+        reagisci(messageId, null);
+      } else {
+        registraEmojiReazione(emoji);
+        reagisci(messageId, emoji);
+      }
+    },
+    [conversation.messaggi, ownId, reagisci],
+  );
+
+  const handleJumpToMessage = useCallback(
+    (messageId: string) => {
+      jumpToMessage(messageId);
+    },
+    [jumpToMessage],
+  );
+
+  const handleJumpUnreadReaction = useCallback(() => {
+    jumpToNextUnreadReaction(
+      conversation.reazioniNonLette ?? [],
+      visitaReazione,
+    );
+  }, [conversation.reazioniNonLette, jumpToNextUnreadReaction, visitaReazione]);
 
   useEffect(() => {
-    const history = messagesEnd.current?.parentElement;
-    if (history) history.scrollTop = history.scrollHeight;
-  }, [conversation.messaggi]);
+    scrollToBottom();
+  }, [conversation.messaggi.length, scrollToBottom]);
+
+  const focusedMessage = activeTarget
+    ? conversation.messaggi.find(item => item.id === activeTarget.messageId)
+    : undefined;
+  const focusedOwnReaction =
+    ownId && focusedMessage?.reazioni
+      ? focusedMessage.reazioni[ownId]
+      : undefined;
+  const focusedReplyQuote = focusedMessage?.rispostaA
+    ? {
+        replyTo: focusedMessage.rispostaA,
+        authorName: resolveReplyQuoteAuthor(
+          focusedMessage.rispostaA,
+          contact,
+          ownId,
+          conversation.messaggi,
+        ),
+      }
+    : undefined;
+  const focusedAlbumImages = focusedMessage?.album
+    ? albums[focusedMessage.album.id]
+    : undefined;
+  const replyAuthor = conversation.rispostaInCorso
+    ? resolveReplyBannerAuthor(
+        conversation.rispostaInCorso,
+        contact,
+        ownId,
+        conversation.messaggi,
+      )
+    : undefined;
+  const unreadReactionCount = conversation.reazioniNonLette?.length ?? 0;
 
   return (
     <>
@@ -226,18 +435,45 @@ const ConversationContent = ({
           nickname={contact.nickname}
         />
       </div>
-      <div className="messages">
-        {conversation.messaggi.length === 0 && (
-          <p className="empty">La Conversazione è vuota.</p>
-        )}
-        <MessageHistory
-          messages={conversation.messaggi}
-          tacitusId={contact.tacitusId}
-          onAlbumLoaded={rememberAlbum}
-          onOpenPhoto={openPhoto}
+      <div className="messages-area">
+        <div className="messages" ref={messagesRef}>
+          {conversation.messaggi.length === 0 && (
+            <p className="empty">La Conversazione è vuota.</p>
+          )}
+          <MessageHistory
+            messages={conversation.messaggi}
+            contact={contact}
+            ownId={ownId}
+            highlightedMessageId={highlightedMessageId}
+            reactionsDisabled={!canSendText}
+            onAlbumLoaded={rememberAlbum}
+            onOpenPhoto={openPhoto}
+            onJumpToMessage={handleJumpToMessage}
+            onToggleReaction={handleToggleReactionPill}
+            onContextMenu={handleContextMenu}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+          />
+        </div>
+        <UnreadReactionButton
+          count={unreadReactionCount}
+          onClick={handleJumpUnreadReaction}
         />
-        <div ref={messagesEnd} />
       </div>
+      <MessageContextMenu
+        target={activeTarget}
+        message={focusedMessage}
+        replyQuote={focusedReplyQuote}
+        albumImages={focusedAlbumImages}
+        ownReaction={focusedOwnReaction}
+        theme={theme}
+        onReact={handleReactFromMenu}
+        onReply={handleReplyFromMenu}
+        onClose={closeMenu}
+        onBackdropDismiss={handleBackdropClick}
+      />
       <PhotoViewer
         photos={photos}
         index={selectedIndex === -1 ? undefined : selectedIndex}
@@ -255,6 +491,11 @@ const ConversationContent = ({
           photosDisabled={photosDisabled}
           photosDisabledTitle={photosDisabledTitle}
           theme={theme}
+          replyTo={conversation.rispostaInCorso}
+          replyAuthor={replyAuthor}
+          onCancelReply={handleCancelReply}
+          onFocusInput={handleComposerFocus}
+          focusSignal={focusSignal}
           onChange={aggiornaBozza}
           onSend={invia}
         />
