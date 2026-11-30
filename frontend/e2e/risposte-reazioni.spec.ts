@@ -699,3 +699,394 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     await closePersonas(alice, bob);
   });
 });
+
+const backToListIfVisible = async (page: Page): Promise<void> => {
+  const backButton = page.getByRole('button', {
+    name: 'Torna alle Conversazioni',
+  });
+  if (await backButton.isVisible()) {
+    await backButton.click();
+  }
+};
+
+test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stabilità Mobile', () => {
+  test('sidebar desktop: invito di gruppo visibile a barra ridotta, espansione al clic e impostazioni contatto dal titolo 1-a-1', async ({
+    browser,
+  }) => {
+    test.skip(
+      test.info().project.name !== 'chromium-desktop',
+      'La sidebar desktop riducibile è attiva sopra 720px.',
+    );
+    test.setTimeout(90_000);
+
+    // Given: Alice and Bob match; Bob collapses his sidebar before Alice creates a group inviting him
+    const alice = await createPersona(browser, 'alice_220hdr');
+    const bob = await createPersona(browser, 'bob_220hdr');
+    await matchContacts(alice, bob);
+
+    await bob.page
+      .getByRole('button', { name: 'Riduci Contatti', exact: true })
+      .click();
+    await expect(
+      bob.page.getByRole('button', { name: 'Espandi Contatti', exact: true }),
+    ).toHaveAttribute('aria-expanded', 'false');
+
+    // When: Alice opens Bob's 1-to-1 chat and clicks Bob's name in the conversation header
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_220hdr/ })
+      .click();
+    await alice.page
+      .locator('.conversation-title')
+      .getByRole('button', { name: 'bob_220hdr', exact: true })
+      .click();
+
+    // Then: Contact settings dialog opens with Bob's details
+    const contactSettingsDialog = alice.page.getByRole('dialog', {
+      name: 'Impostazioni del Contatto',
+    });
+    await expect(contactSettingsDialog).toBeVisible();
+    await expect(contactSettingsDialog.getByText(bob.tacitusId)).toBeVisible();
+    await alice.page.keyboard.press('Escape');
+    await expect(contactSettingsDialog).toHaveCount(0);
+
+    // When: Alice creates a group inviting Bob while Bob's sidebar is collapsed
+    await alice.page
+      .getByRole('button', { name: 'Crea Gruppo', exact: true })
+      .click();
+    await alice.page.getByLabel('Nome del Gruppo').fill('Gruppo Barra 220');
+    await alice.page.getByRole('checkbox', { name: 'bob_220hdr' }).check();
+    await alice.page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Crea Gruppo' })
+      .click();
+
+    // Then: Bob sees a visible invite button with the '!' badge in the collapsed sidebar
+    const collapsedInviteButton = bob.page
+      .locator('#conversation-list')
+      .getByRole('button', {
+        name: 'Invito al Gruppo Gruppo Barra 220 da alice_220hdr, espandi per rispondere',
+      });
+    await expect(collapsedInviteButton).toBeVisible({ timeout: 15_000 });
+    const inviteBadge = collapsedInviteButton.locator('.invite-badge');
+    await expect(inviteBadge).toBeVisible();
+    await expect(inviteBadge).toHaveText('!');
+
+    // When: Bob clicks the collapsed invite indicator
+    await collapsedInviteButton.click();
+
+    // Then: the sidebar expands and reveals Accetta and Rifiuta buttons
+    await expect(
+      bob.page.getByRole('button', { name: 'Riduci Contatti', exact: true }),
+    ).toHaveAttribute('aria-expanded', 'true');
+    const expandedInvite = bob.page.locator('.group-invite', {
+      hasText: 'Gruppo Barra 220',
+    });
+    await expect(
+      expandedInvite.getByRole('button', { name: 'Accetta', exact: true }),
+    ).toBeVisible();
+    await expect(
+      expandedInvite.getByRole('button', { name: 'Rifiuta', exact: true }),
+    ).toBeVisible();
+
+    await closePersonas(alice, bob);
+  });
+
+  test('scroll intelligente 1-a-1: mantiene posizione se scrollato in alto, mostra «Nuovi messaggi» (1) e scorre in fondo al clic', async ({
+    browser,
+  }) => {
+    test.setTimeout(90_000);
+
+    // Given: Alice and Bob open a 1-to-1 chat with clickable header and enough messages to overflow vertically
+    const alice = await createPersona(browser, 'alice_scr220');
+    const bob = await createPersona(browser, 'bob_scr220');
+    await matchContacts(alice, bob);
+
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_scr220/ })
+      .click();
+    await bob.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /alice_scr220/ })
+      .click();
+
+    await expect(
+      alice.page.getByLabel('Messaggio', { exact: true }),
+    ).toHaveAttribute('enterkeyhint', 'send');
+
+    await alice.page
+      .locator('.conversation-title')
+      .getByRole('button', { name: 'bob_scr220', exact: true })
+      .click();
+    const contactSettingsDialog = alice.page.getByRole('dialog', {
+      name: 'Impostazioni del Contatto',
+    });
+    await expect(contactSettingsDialog).toBeVisible();
+    await alice.page.keyboard.press('Escape');
+    await expect(contactSettingsDialog).toHaveCount(0);
+
+    for (let index = 1; index <= 14; index += 1) {
+      await sendText(
+        alice.page,
+        `Messaggio storico ${index}\nSeconda riga\nTerza riga`,
+      );
+    }
+    await expect(bob.page.getByText(/Messaggio storico 14/)).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // Scroll Alice up to read older messages (well above the 80px near-bottom threshold)
+    const messagesBox = alice.page.locator('.messages');
+    await expect
+      .poll(() => messagesBox.evaluate(el => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(200);
+    await messagesBox.evaluate(el => {
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event('scroll'));
+    });
+    await expect.poll(() => messagesBox.evaluate(el => el.scrollTop)).toBe(0);
+
+    // When: Bob sends a new incoming message while Alice is scrolled up
+    await sendText(bob.page, 'Nuovo messaggio mentre leggi sopra');
+    await expect(
+      alice.page.getByText('Nuovo messaggio mentre leggi sopra', {
+        exact: true,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    // Then: Alice's scrollTop stays put and the floating jump button appears with count 1
+    const jumpNewMessages = alice.page.getByRole('button', {
+      name: 'Vai ai nuovi messaggi',
+    });
+    await expect(jumpNewMessages).toBeVisible();
+    await expect(jumpNewMessages.locator('.new-messages-count')).toHaveText(
+      '1',
+    );
+    const preservedScrollTop = await messagesBox.evaluate(el => el.scrollTop);
+    expect(preservedScrollTop).toBeLessThanOrEqual(2);
+
+    // When: Alice clicks «Nuovi messaggi»
+    await jumpNewMessages.click();
+
+    // Then: view scrolls to the bottom and clears the badge
+    await expect(jumpNewMessages).toHaveCount(0);
+    await expect
+      .poll(() =>
+        messagesBox.evaluate(
+          el => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      )
+      .toBeLessThanOrEqual(2);
+    await expect(
+      alice.page.getByText('Nuovo messaggio mentre leggi sopra', {
+        exact: true,
+      }),
+    ).toBeInViewport();
+
+    await closePersonas(alice, bob);
+  });
+
+  test('reazioni 1-a-1 vs Gruppo (Opzione A): toggle diretto 1-a-1 e popover con nomi autori e toggle interno nel Gruppo', async ({
+    browser,
+  }) => {
+    test.setTimeout(90_000);
+
+    // Given: Alice and Bob exchange a 1-to-1 message and Bob reacts with 👍
+    const alice = await createPersona(browser, 'alice_rx220');
+    const bob = await createPersona(browser, 'bob_rx220');
+    await matchContacts(alice, bob);
+
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_rx220/ })
+      .click();
+    await bob.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /alice_rx220/ })
+      .click();
+
+    await sendText(alice.page, 'Messaggio 1a1 reazione diretta');
+    const bobDirectMsg = bob.page.locator('article.message', {
+      hasText: 'Messaggio 1a1 reazione diretta',
+    });
+    await expect(bobDirectMsg).toBeVisible({ timeout: 15_000 });
+    await openMessageContextMenu(
+      bob.page,
+      bobDirectMsg,
+      bobDirectMsg.locator('p'),
+    );
+    await bob.page.getByRole('button', { name: 'Reagisci con 👍' }).click();
+
+    // When: Alice clears the unread-reaction jump button and clicks the 1-to-1 reaction pill directly
+    const aliceDirectMsg = alice.page.locator('article.message', {
+      hasText: 'Messaggio 1a1 reazione diretta',
+    });
+    const aliceDirectPill = aliceDirectMsg.locator('.reaction-pill', {
+      hasText: '👍',
+    });
+    await expect(aliceDirectPill).toBeVisible({ timeout: 15_000 });
+    await alice.page
+      .getByRole('button', { name: 'Vai al messaggio con nuova reazione' })
+      .click();
+    await aliceDirectPill.click();
+
+    // Then: 1-to-1 click toggles reaction directly without opening any details popover
+    await expect(alice.page.locator('.reaction-details-popover')).toHaveCount(
+      0,
+    );
+    await expect(aliceDirectPill).toHaveAttribute('aria-pressed', 'true');
+    await expect(aliceDirectPill.locator('.reaction-count')).toHaveText('2');
+    await aliceDirectPill.click();
+    await expect(aliceDirectPill).toHaveAttribute('aria-pressed', 'false');
+
+    // Given: Alice and Bob form a group and Bob reacts with ❤️ to Alice's group message
+    await backToListIfVisible(alice.page);
+    await backToListIfVisible(bob.page);
+
+    await alice.page
+      .getByRole('button', { name: 'Crea Gruppo', exact: true })
+      .click();
+    await alice.page.getByLabel('Nome del Gruppo').fill('Gruppo Reazioni 220');
+    await alice.page.getByRole('checkbox', { name: 'bob_rx220' }).check();
+    await alice.page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Crea Gruppo' })
+      .click();
+
+    const bobInvite = bob.page.locator('.group-invite', {
+      hasText: 'Gruppo Reazioni 220',
+    });
+    await expect(bobInvite).toBeVisible({ timeout: 15_000 });
+    await bobInvite.getByRole('button', { name: 'Accetta' }).click();
+    await openGroupIfClosed(bob.page, 'Gruppo Reazioni 220');
+
+    await expect(
+      alice.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      bob.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      alice.page.getByLabel('Messaggio', { exact: true }),
+    ).toBeEnabled({ timeout: 15_000 });
+    await expect(bob.page.getByLabel('Messaggio', { exact: true })).toBeEnabled(
+      { timeout: 15_000 },
+    );
+
+    await sendText(alice.page, 'Messaggio di gruppo per reazioni');
+    const bobGroupMsg = bob.page.locator('article.message', {
+      hasText: 'Messaggio di gruppo per reazioni',
+    });
+    await expect(bobGroupMsg).toBeVisible({ timeout: 15_000 });
+    await openMessageContextMenu(
+      bob.page,
+      bobGroupMsg,
+      bobGroupMsg.locator('p'),
+    );
+    await bob.page.getByRole('button', { name: 'Reagisci con ❤️' }).click();
+
+    const aliceGroupMsg = alice.page.locator('article.message', {
+      hasText: 'Messaggio di gruppo per reazioni',
+    });
+    const aliceGroupPill = aliceGroupMsg.locator('.reaction-pill', {
+      hasText: '❤️',
+    });
+    await expect(aliceGroupPill).toBeVisible({ timeout: 15_000 });
+    await alice.page
+      .getByRole('button', { name: 'Vai al messaggio con nuova reazione' })
+      .click();
+
+    // When: Alice clicks the group reaction pill
+    await aliceGroupPill.click();
+
+    // Then: popover opens listing Bob's name and lets Alice react from inside without prior toggle
+    const detailsPopover = alice.page.locator('.reaction-details-popover');
+    await expect(detailsPopover).toBeVisible();
+    await expect(
+      detailsPopover.locator('.reaction-details-authors'),
+    ).toContainText('bob_rx220');
+    await expect(aliceGroupPill).toHaveAttribute('aria-pressed', 'false');
+
+    await detailsPopover
+      .getByRole('button', { name: 'Reagisci con ❤️', exact: true })
+      .click();
+    await expect(detailsPopover).toHaveCount(0);
+    await expect(aliceGroupPill).toHaveAttribute('aria-pressed', 'true');
+    await expect(aliceGroupPill.locator('.reaction-count')).toHaveText('2');
+
+    // When: Alice opens the group reaction popover again and removes her reaction from inside
+    await aliceGroupPill.click();
+    await expect(detailsPopover).toBeVisible();
+    await expect(
+      detailsPopover.locator('.reaction-details-authors'),
+    ).toContainText('Tu');
+    await expect(
+      detailsPopover.locator('.reaction-details-authors'),
+    ).toContainText('bob_rx220');
+
+    await detailsPopover
+      .getByRole('button', { name: 'Rimuovi la tua reazione', exact: true })
+      .click();
+
+    // Then: popover closes and Alice's reaction is removed
+    await expect(detailsPopover).toHaveCount(0);
+    await expect(aliceGroupPill).toHaveAttribute('aria-pressed', 'false');
+    await expect(aliceGroupPill.locator('.reaction-count')).toHaveCount(0);
+
+    await closePersonas(alice, bob);
+  });
+
+  test('mobile: modale Aggiungi Contatto resta visibile sotto bordo superiore al ridursi del viewport e body resta fisso', async ({
+    browser,
+  }) => {
+    test.skip(
+      test.info().project.name !== 'chromium-mobile',
+      'Verifica blocco body e ancoraggio modale su viewport mobile.',
+    );
+    test.setTimeout(60_000);
+
+    // Given: an authenticated mobile session with fixed body
+    const alice = await createPersona(browser, 'alice_mob220');
+    expect(
+      await alice.page.evaluate(() => getComputedStyle(document.body).position),
+    ).toBe('fixed');
+
+    // When: Alice opens Aggiungi Contatto and viewport height shrinks (simulating virtual keyboard)
+    await alice.page.locator('.panel-title .add').click();
+    const addDialog = alice.page.getByRole('dialog', {
+      name: 'Aggiungi Contatto',
+    });
+    await expect(addDialog).toBeVisible();
+
+    await alice.page.setViewportSize({ width: 412, height: 380 });
+
+    // Then: modal stays cleanly below top edge (y >= 0) inside the reduced height and body stays fixed
+    await expect
+      .poll(async () => (await addDialog.boundingBox())?.y ?? -1)
+      .toBeGreaterThanOrEqual(0);
+    const box = await addDialog.boundingBox();
+    expect(box).toBeTruthy();
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(380);
+    await expect(
+      addDialog.getByRole('textbox', { name: 'Tacitus ID', exact: true }),
+    ).toBeVisible();
+    expect(
+      await alice.page.evaluate(() => ({
+        htmlPosition: getComputedStyle(document.documentElement).position,
+        scrollY: window.scrollY,
+      })),
+    ).toEqual({ htmlPosition: 'fixed', scrollY: 0 });
+
+    await addDialog
+      .getByRole('button', { name: 'Annulla', exact: true })
+      .click();
+    await expect(addDialog).toHaveCount(0);
+    expect(
+      await alice.page.evaluate(() => getComputedStyle(document.body).position),
+    ).toBe('fixed');
+
+    await closePersonas(alice);
+  });
+});

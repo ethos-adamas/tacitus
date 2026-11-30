@@ -30,32 +30,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  rust-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup target add wasm32-unknown-unknown aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            frontend/src-tauri
+          cache-on-failure: true
+      - run: cargo test -p tacitus-protocol --locked
+      - run: cargo fmt --manifest-path frontend/src-tauri/Cargo.toml --all --check
+      - run: cargo fmt --manifest-path frontend/src-tauri/plugins/identity/Cargo.toml --all --check
+      - run: cargo clippy --manifest-path frontend/src-tauri/Cargo.toml --target aarch64-linux-android --locked -- -D warnings
+
+  web-test-build:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: rustup target add wasm32-unknown-unknown aarch64-linux-android
-      - run: cargo install wasm-pack --version 0.15.0 --locked
-      - run: cargo test -p tacitus-protocol --locked
-      - run: cargo fmt --manifest-path frontend/src-tauri/Cargo.toml --all --check
-      - run: cargo fmt --manifest-path frontend/src-tauri/plugins/identity/Cargo.toml --all --check
-      - run: cargo clippy --manifest-path frontend/src-tauri/Cargo.toml --target aarch64-linux-android --locked -- -D warnings
-      - run: npm install --registry=https://registry.npmjs.org
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: protocol-wasm
+          cache-on-failure: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-pack
+          key: wasm-pack-0.15.0-${{ runner.os }}
+      - run: |
+          if ! command -v wasm-pack >/dev/null; then
+            cargo install wasm-pack --version 0.15.0 --locked
+          fi
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
+          restore-keys: npm-${{ runner.os }}-
+      - run: npm install --registry=https://registry.npmjs.org --prefer-offline
+        working-directory: frontend
+      - run: npm run protocol:build
+        working-directory: frontend
+      - run: npm run format:check
         working-directory: frontend
       - run: npm run lint
         working-directory: frontend
-      - run: npm test
+      - run: npx vitest run
         working-directory: frontend
-      - run: npm run typecheck
+      - run: npx tsc -b --pretty false
         working-directory: frontend
-      - run: npx playwright install --with-deps chromium
-        working-directory: frontend
-      - run: npm run test:e2e
-        working-directory: frontend
-      - run: npm run build
+      - run: npx vite build
         working-directory: frontend
       - uses: docker/setup-buildx-action@v4
       - if: github.event_name == 'push'
@@ -72,8 +100,53 @@ jobs:
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
 
+  e2e:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium-desktop, chromium-mobile]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e-backend-wasm
+          cache-on-failure: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-pack
+          key: wasm-pack-0.15.0-${{ runner.os }}
+      - run: |
+          if ! command -v wasm-pack >/dev/null; then
+            cargo install wasm-pack --version 0.15.0 --locked
+          fi
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
+          restore-keys: npm-${{ runner.os }}-
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
+      - run: npm install --registry=https://registry.npmjs.org --prefer-offline
+        working-directory: frontend
+      - run: npx playwright install-deps chromium
+        working-directory: frontend
+      - run: npx playwright install chromium
+        working-directory: frontend
+      - run: npm run protocol:build
+        working-directory: frontend
+      - run: cargo build -p tacitus-backend --locked
+      - run: npx playwright test --project=${{ matrix.project }}
+        working-directory: frontend
+
   deploy:
-    needs: build
+    needs: [rust-checks, web-test-build, e2e]
     if: github.event_name == 'push' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-24.04
     environment: production

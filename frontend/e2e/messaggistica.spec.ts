@@ -207,9 +207,11 @@ test.describe('use case della Messaggistica privata', () => {
     // When
     await bob.page.getByLabel('Messaggio').fill('ciao Alice');
     await bob.page.getByRole('button', { name: 'Invia' }).click();
-    const bobConversation = alice.page.getByRole('button', {
-      name: /bob_message/,
-    });
+    const bobConversation = alice.page
+      .locator('#conversation-list')
+      .getByRole('button', {
+        name: /bob_message/,
+      });
     await expect(bobConversation.locator('.unread')).toHaveText('1');
     await bobConversation.click();
     await expect(bobConversation.locator('.unread')).toHaveCount(0);
@@ -222,10 +224,14 @@ test.describe('use case della Messaggistica privata', () => {
     });
     await expect(
       alice.page
+        .locator('#conversation-list')
         .getByRole('button', { name: /bob_message/ })
         .locator('.unread'),
     ).toHaveCount(0);
-    await alice.page.getByRole('button', { name: /bob_message/ }).click();
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_message/ })
+      .click();
     await expect(alice.page.getByText('ciao Alice')).toBeVisible();
     await closePersonas(alice, bob);
   });
@@ -957,12 +963,20 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
     await expect(alice.page.getByLabel('Messaggio')).toHaveValue(
       'Bozza da conservare',
     );
-    const sidebar = await alice.page
-      .getByRole('complementary', { name: 'Conversazioni' })
-      .boundingBox();
-    expect(sidebar!.width).toBe(76);
+    await expect
+      .poll(
+        async () =>
+          (
+            await alice.page
+              .getByRole('complementary', { name: 'Conversazioni' })
+              .boundingBox()
+          )?.width,
+      )
+      .toBe(76);
     await expect(
-      alice.page.getByRole('button', { name: /bob_catene/ }),
+      alice.page
+        .locator('#conversation-list')
+        .getByRole('button', { name: /bob_catene/ }),
     ).toBeVisible();
     await alice.page
       .getByRole('button', { name: 'Espandi Contatti', exact: true })
@@ -979,19 +993,30 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
     .getByRole('button', { name: 'Torna alle Conversazioni' })
     .click();
   await expect(
-    alice.page.getByRole('button', { name: /bob_catene/ }),
+    alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_catene/ }),
   ).toBeVisible();
   await alice.page.setViewportSize({ width: 1280, height: 800 });
   await alice.page
     .getByRole('button', { name: 'Espandi Contatti', exact: true })
     .click();
-  const sidebar = await alice.page
-    .getByRole('complementary', { name: 'Conversazioni' })
-    .boundingBox();
-  expect(sidebar!.width).toBeGreaterThanOrEqual(280);
+  await expect
+    .poll(
+      async () =>
+        (
+          await alice.page
+            .getByRole('complementary', { name: 'Conversazioni' })
+            .boundingBox()
+        )?.width,
+    )
+    .toBeGreaterThanOrEqual(280);
 
   // Then: the reduced rail keeps the unblock action within its bounds in rétro.
-  await alice.page.getByRole('button', { name: /bob_catene/ }).click();
+  await alice.page
+    .locator('#conversation-list')
+    .getByRole('button', { name: /bob_catene/ })
+    .click();
   await alice.page
     .getByLabel('Impostazioni del Contatto', { exact: true })
     .click();

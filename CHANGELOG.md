@@ -2,6 +2,16 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 2.2.0
+
+La versione 2.2.0 cura la fluidità dell'uso quotidiano su computer e smartphone, rendendo più comodi lo scorrimento delle chat, la lettura delle reazioni nei gruppi e l'interazione su iPhone.
+
+- **Barra laterale più fluida e inviti ai gruppi sempre visibili**: aprire e chiudere l'elenco delle conversazioni su computer avviene ora con una transizione fluida; quando la barra è ridotta, eventuali inviti ai gruppi mostrano subito un segnale evidente e si espandono con un clic per farti accettare o rifiutare.
+- **Opzioni del contatto direttamente dal nome in alto**: anche nelle chat singole, proprio come già nei gruppi, puoi cliccare o toccare il nome del contatto nell'intestazione della conversazione per aprire subito le relative impostazioni.
+- **Scorrimento intelligente e pulsante «Nuovi messaggi»**: se stai leggendo vecchi messaggi più in alto in una chat o in un gruppo, i nuovi messaggi in arrivo non spostano più la schermata; in basso a destra compare invece un pulsante rapido con il conteggio dei messaggi arrivati per tornare subito all'ultimo messaggio.
+- **Elenco di chi ha reagito nei gruppi**: toccando o cliccando una reazione emoji in un gruppo puoi vedere quali partecipanti hanno aggiunto ciascuna emoji e mettere o togliere la tua reazione direttamente da lì (mentre nelle chat singole il clic continua ad aggiungere o togliere subito la reazione).
+- **Smartphone e iOS più stabili sotto la tastiera**: su telefono la schermata resta ancorata senza scorrimenti accidentali della pagina, sparisce lo spazio extra sotto la barra di scrittura quando si apre la tastiera, il tasto di conferma suggerisce l'invio del messaggio e finestre come *Aggiungi Contatto* o *Crea Gruppo* restano ben visibili sotto la barra di stato.
+
 ## 2.1.0
 
 La versione 2.1.0 rende le conversazioni più vive ed espressive nelle chat singole e nei gruppi, porta le foto anche nei gruppi e rifinisce l'uso quotidiano su telefono e computer.
