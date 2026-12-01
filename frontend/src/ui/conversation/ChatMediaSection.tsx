@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type UIEvent,
+} from 'react';
 import { CornerUpLeft, Image as ImageIcon } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -6,6 +13,9 @@ import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocal
 import { loadAlbum } from '../../infrastructure/persistence/localPersistence';
 import { Button } from '../kit/Button';
 import PhotoViewer, { type Photo } from '../kit/PhotoViewer';
+
+const ALBUM_BATCH_SIZE = 12;
+const SCROLL_LOAD_THRESHOLD_PX = 120;
 
 export type MediaMessage = Readonly<{
   id: string;
@@ -67,7 +77,7 @@ const MediaTile = ({ index, item, onJump, onOpen }: MediaTileProps) => {
         aria-label={item.alt}
         title={`${item.author} · ${item.formattedDate}`}
         onClick={handleOpen}>
-        <img src={item.src} alt={item.alt} loading="lazy" />
+        <img src={item.src} alt={item.alt} loading="lazy" decoding="async" />
       </Button>
       {onJump && (
         <Button
@@ -94,8 +104,21 @@ const ChatMediaSection = ({
   const [loadedAlbums, setLoadedAlbums] = useState<
     Readonly<Record<string, readonly string[]>>
   >({});
+  const [visibleAlbumLimit, setVisibleAlbumLimit] = useState(ALBUM_BATCH_SIZE);
   const [loading, setLoading] = useState(false);
   const [viewerIndex, setViewerIndex] = useState<number>();
+  const [trackedOpenState, setTrackedOpenState] = useState({ open, scopeId });
+  const fetchedIdsRef = useRef<Set<string>>(new Set());
+
+  if (trackedOpenState.open !== open || trackedOpenState.scopeId !== scopeId) {
+    setTrackedOpenState({ open, scopeId });
+    if (!open || trackedOpenState.scopeId !== scopeId) {
+      setLoadedAlbums({});
+      setVisibleAlbumLimit(ALBUM_BATCH_SIZE);
+      setViewerIndex(undefined);
+      setLoading(false);
+    }
+  }
 
   const albumMessages = useMemo(
     () =>
@@ -112,13 +135,31 @@ const ChatMediaSection = ({
     [messages],
   );
 
+  const visibleAlbumMessages = useMemo(
+    () => albumMessages.slice(0, visibleAlbumLimit),
+    [albumMessages, visibleAlbumLimit],
+  );
+
+  const hasMoreAlbums = visibleAlbumMessages.length < albumMessages.length;
+
   const totalDeclaredPhotos = useMemo(
     () => albumMessages.reduce((sum, message) => sum + message.album.count, 0),
     [albumMessages],
   );
 
   useEffect(() => {
-    if (!open || albumMessages.length === 0) return undefined;
+    if (!open) {
+      fetchedIdsRef.current.clear();
+    }
+  }, [open, scopeId]);
+
+  useEffect(() => {
+    if (!open || visibleAlbumMessages.length === 0) return undefined;
+    const missingAlbums = visibleAlbumMessages.filter(
+      message => !fetchedIdsRef.current.has(message.album.id),
+    );
+    if (missingAlbums.length === 0) return undefined;
+
     let active = true;
     const identity = (() => {
       try {
@@ -129,35 +170,39 @@ const ChatMediaSection = ({
     })();
     if (!identity) return undefined;
 
-    const loadAll = async () => {
+    const loadBatch = async () => {
       setLoading(true);
       const next: Record<string, readonly string[]> = {};
       await Promise.all(
-        albumMessages.map(async message => {
+        missingAlbums.map(async message => {
           try {
             const images = await loadAlbum(identity, scopeId, message.album.id);
             if (active) {
+              fetchedIdsRef.current.add(message.album.id);
               next[message.album.id] = images;
             }
           } catch {
-            // Skip locally unavailable album without breaking the rest of the gallery.
+            if (active) {
+              fetchedIdsRef.current.add(message.album.id);
+              next[message.album.id] = [];
+            }
           }
         }),
       );
       if (active) {
-        setLoadedAlbums(next);
+        setLoadedAlbums(current => ({ ...current, ...next }));
         setLoading(false);
       }
     };
-    void loadAll();
+    void loadBatch();
     return () => {
       active = false;
     };
-  }, [albumMessages, open, scopeId]);
+  }, [open, scopeId, visibleAlbumMessages]);
 
   const items = useMemo<MediaTileItem[]>(() => {
     const result: MediaTileItem[] = [];
-    for (const message of albumMessages) {
+    for (const message of visibleAlbumMessages) {
       const images = loadedAlbums[message.album.id];
       if (!images || images.length === 0) continue;
       const author = resolveMediaAuthor(message, contactName);
@@ -175,12 +220,40 @@ const ChatMediaSection = ({
       });
     }
     return result;
-  }, [albumMessages, contactName, loadedAlbums]);
+  }, [contactName, loadedAlbums, visibleAlbumMessages]);
 
-  const openViewer = useCallback((index: number) => setViewerIndex(index), []);
+  const loadMoreAlbums = useCallback(() => {
+    setVisibleAlbumLimit(current =>
+      Math.min(albumMessages.length, current + ALBUM_BATCH_SIZE),
+    );
+  }, [albumMessages.length]);
+
+  const handleScroll = useCallback(
+    (event: UIEvent<HTMLDivElement>) => {
+      if (!hasMoreAlbums || loading) return;
+      const target = event.currentTarget;
+      const distanceFromBottom =
+        target.scrollHeight - target.clientHeight - target.scrollTop;
+      if (distanceFromBottom <= SCROLL_LOAD_THRESHOLD_PX) {
+        loadMoreAlbums();
+      }
+    },
+    [hasMoreAlbums, loadMoreAlbums, loading],
+  );
+
+  const openViewer = useCallback(
+    (index: number) => {
+      setViewerIndex(index);
+      if (hasMoreAlbums && index >= items.length - 3) {
+        loadMoreAlbums();
+      }
+    },
+    [hasMoreAlbums, items.length, loadMoreAlbums],
+  );
   const closeViewer = useCallback(() => setViewerIndex(undefined), []);
 
-  const headingCount = items.length > 0 ? items.length : totalDeclaredPhotos;
+  const headingCount =
+    !hasMoreAlbums && items.length > 0 ? items.length : totalDeclaredPhotos;
 
   return (
     <section className="chat-media-section" aria-label="Media condivisi">
@@ -201,16 +274,29 @@ const ChatMediaSection = ({
           Foto locali non disponibili su questo dispositivo.
         </p>
       ) : (
-        <div className="chat-media-grid">
-          {items.map((item, index) => (
-            <MediaTile
-              key={item.key}
-              item={item}
-              index={index}
-              onOpen={openViewer}
-              onJump={onJumpToMessage}
-            />
-          ))}
+        <div className="chat-media-scroll" onScroll={handleScroll}>
+          <div className="chat-media-grid">
+            {items.map((item, index) => (
+              <MediaTile
+                key={item.key}
+                item={item}
+                index={index}
+                onOpen={openViewer}
+                onJump={onJumpToMessage}
+              />
+            ))}
+          </div>
+          {hasMoreAlbums && (
+            <div className="chat-media-more">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={loading}
+                onClick={loadMoreAlbums}>
+                {loading ? 'Caricamento…' : 'Carica altre foto'}
+              </Button>
+            </div>
+          )}
         </div>
       )}
       <PhotoViewer

@@ -118,5 +118,70 @@ describe('ChatMediaSection', () => {
       screen.getByRole('button', { name: 'Mostra foto di Bob nella chat' }),
     );
     expect(onJump).toHaveBeenCalledWith('m-old');
+
+    // Then: la griglia è racchiusa nel container scrollabile dedicato (evita compressione righe)
+    const scrollWrapper = document.querySelector('.chat-media-scroll');
+    expect(scrollWrapper).not.toBeNull();
+    expect(scrollWrapper?.querySelector('.chat-media-grid')).not.toBeNull();
+  });
+
+  it('carica gli album a batch incrementali e rilascia le immagini alla chiusura del pannello', async () => {
+    // Given: 18 album (oltre il primo batch di 12)
+    const messages: MediaMessage[] = Array.from({ length: 18 }, (_, index) => ({
+      id: `m-${index}`,
+      creatoIl: 1_700_000_000_000 + index * 1000,
+      direzione: index % 2 === 0 ? 'ricevuto' : 'inviato',
+      album: { id: `album-${index}`, count: 1 },
+    }));
+    loadAlbum.mockImplementation(
+      async (_identity: unknown, _scope: unknown, albumId: string) => [
+        `data:image/webp;base64,${albumId}`,
+      ],
+    );
+
+    // When: si apre il pannello media
+    const { rerender } = render(
+      <ChatMediaSection
+        scopeId={bobId}
+        messages={messages}
+        contactName="Bob"
+        open={true}
+      />,
+    );
+
+    // Then: carica solo il primo batch (12 album), non tutti i 18 subito
+    expect(screen.getByText('Media (18)')).toBeDefined();
+    await waitFor(() => {
+      expect(screen.getAllByRole('img')).toHaveLength(12);
+    });
+    expect(loadAlbum).toHaveBeenCalledTimes(12);
+
+    // When: clicca su "Carica altre foto"
+    fireEvent.click(screen.getByRole('button', { name: 'Carica altre foto' }));
+
+    // Then: carica i rimanenti 6 album e mostra ogni singola foto individualmente
+    await waitFor(() => {
+      expect(screen.getAllByRole('img')).toHaveLength(18);
+    });
+    expect(loadAlbum).toHaveBeenCalledTimes(18);
+
+    // When: apre una foto specifica (la 15ª)
+    const thumbs =
+      document.querySelectorAll<HTMLButtonElement>('.chat-media-thumb');
+    expect(thumbs).toHaveLength(18);
+    fireEvent.click(thumbs[14]);
+    expect(screen.getByText('15 / 18')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
+
+    // When: si chiude la modale -> rilascia dalla memoria le immagini caricate
+    rerender(
+      <ChatMediaSection
+        scopeId={bobId}
+        messages={messages}
+        contactName="Bob"
+        open={false}
+      />,
+    );
+    expect(screen.queryAllByRole('img')).toHaveLength(0);
   });
 });
