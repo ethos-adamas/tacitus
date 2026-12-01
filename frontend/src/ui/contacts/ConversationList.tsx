@@ -14,6 +14,7 @@ import { useGruppi } from '../../application/hooks/useGruppi';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
+import { messaggiSalvatiSelezionati } from '../../application/store/eventi';
 import { erroreMostrato } from '../../application/store/feedbackSlice';
 import {
   navigazioneMessaggioRichiesta,
@@ -407,18 +408,22 @@ const ConversationList = () => {
 
   const handleGlobalSelectChat = useCallback(
     (scopeId: string, kind: SearchChatKind) => {
-      if (kind === 'gruppo') {
+      if (kind === 'salvati') {
+        dispatch(messaggiSalvatiSelezionati(true));
+      } else if (kind === 'gruppo') {
         selezionaGruppo(scopeId as GroupId);
       } else {
         seleziona(scopeId as TacitusId);
       }
     },
-    [seleziona, selezionaGruppo],
+    [dispatch, seleziona, selezionaGruppo],
   );
 
   const handleGlobalSelectMessage = useCallback(
     (scopeId: string, kind: SearchChatKind, messageId: string) => {
-      if (kind === 'gruppo') {
+      if (kind === 'salvati') {
+        dispatch(messaggiSalvatiSelezionati(true));
+      } else if (kind === 'gruppo') {
         selezionaGruppo(scopeId as GroupId);
       } else {
         seleziona(scopeId as TacitusId);

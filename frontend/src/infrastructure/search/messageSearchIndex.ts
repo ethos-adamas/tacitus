@@ -1,4 +1,4 @@
-export type SearchChatKind = 'contatto' | 'gruppo';
+export type SearchChatKind = 'contatto' | 'gruppo' | 'salvati';
 
 export type SearchMatchRange = Readonly<{
   start: number;

@@ -2,11 +2,22 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
-import { useSelector } from '../../application/store/hooks';
+import { conversazioneSelezionata } from '../../application/store/conversazioniSlice';
+import {
+  gruppoSelezionato,
+  messaggiSalvatiSelezionati,
+} from '../../application/store/eventi';
+import {
+  useDispatch,
+  useSelector,
+  useStore,
+} from '../../application/store/hooks';
 import {
   clampSidebarWidth,
   DEFAULT_SIDEBAR_WIDTH,
@@ -16,11 +27,16 @@ import {
   saveSidebarWidth,
 } from '../../infrastructure/layout/sidebarWidth';
 import Conversation from '../conversation/Conversation';
+import SavedMessagesConversation from '../conversation/SavedMessagesConversation';
 import ConversationList from '../contacts/ConversationList';
 import Feedback from '../feedback/Feedback';
 import GroupConversation from '../groups/GroupConversation';
 import { usePhotoDropProtection } from '../kit/PhotoDropzone';
 import AppHeader from './AppHeader';
+import {
+  useMobileSwipeNavigation,
+  type MobileChatScope,
+} from './useMobileSwipeNavigation';
 
 const SIDEBAR_KEYBOARD_STEP = 16;
 
@@ -33,15 +49,71 @@ type DragState = {
 
 const AuthenticatedApplication = () => {
   usePhotoDropProtection();
-  const activeConversationOpen = useSelector(
-    state => state.conversazioni.idConversazioneAttiva !== undefined,
+  const dispatch = useDispatch();
+  const store = useStore();
+  const activeConversationId = useSelector(
+    state => state.conversazioni.idConversazioneAttiva,
   );
-  const activeGroupOpen = useSelector(
-    state =>
-      state.gruppi.idGruppoAttivo !== undefined &&
-      state.gruppi.perGruppo[state.gruppi.idGruppoAttivo] !== undefined,
+  const activeGroupId = useSelector(state =>
+    state.gruppi.idGruppoAttivo !== undefined &&
+    state.gruppi.perGruppo[state.gruppi.idGruppoAttivo] !== undefined
+      ? state.gruppi.idGruppoAttivo
+      : undefined,
   );
-  const conversationOpen = activeConversationOpen || activeGroupOpen;
+  const savedMessagesOpen = useSelector(state => state.messaggiSalvati.aperta);
+  const activeConversationOpen = activeConversationId !== undefined;
+  const activeGroupOpen = activeGroupId !== undefined;
+  const conversationOpen =
+    activeConversationOpen || activeGroupOpen || savedMessagesOpen;
+  const activeScope = useMemo<MobileChatScope | undefined>(() => {
+    if (savedMessagesOpen) return { kind: 'salvati' };
+    if (activeGroupId) return { kind: 'gruppo', id: activeGroupId };
+    if (activeConversationId)
+      return { kind: 'contatto', id: activeConversationId };
+    return undefined;
+  }, [activeConversationId, activeGroupId, savedMessagesOpen]);
+
+  const handleCloseActiveChat = useCallback(() => {
+    if (savedMessagesOpen) {
+      dispatch(messaggiSalvatiSelezionati(false));
+    } else if (activeGroupOpen) {
+      dispatch(gruppoSelezionato(undefined));
+    } else if (activeConversationOpen) {
+      dispatch(conversazioneSelezionata(undefined));
+    }
+  }, [activeConversationOpen, activeGroupOpen, dispatch, savedMessagesOpen]);
+
+  const handleReopenChat = useCallback(
+    (scope: MobileChatScope) => {
+      if (scope.kind === 'salvati') {
+        dispatch(messaggiSalvatiSelezionati(true));
+        return;
+      }
+      const state = store.getState();
+      if (scope.kind === 'gruppo') {
+        if (state.gruppi.perGruppo[scope.id]) {
+          dispatch(gruppoSelezionato(scope.id));
+        }
+        return;
+      }
+      if (state.conversazioni.perContatto[scope.id]) {
+        dispatch(conversazioneSelezionata(scope.id));
+      }
+    },
+    [dispatch, store],
+  );
+
+  const {
+    handleTouchCancel,
+    handleTouchEnd,
+    handleTouchMove,
+    handleTouchStart,
+    swipeOffsetX,
+  } = useMobileSwipeNavigation({
+    activeScope,
+    onClose: handleCloseActiveChat,
+    onReopen: handleReopenChat,
+  });
   const contactsCollapsed = useSelector(
     state => state.navigazione.contattiRidotti,
   );
@@ -234,12 +306,17 @@ const AuthenticatedApplication = () => {
 
   const shellStyle = {
     '--sidebar-width': `${effectiveSidebarWidth}px`,
+    '--swipe-offset-x': `${swipeOffsetX}px`,
   } as CSSProperties;
 
   return (
     <main
       className={`app-shell ${conversationOpen ? 'conversation-open' : ''} ${contactsCollapsed ? 'sidebar-collapsed' : ''} ${isDragging ? 'resizing-sidebar' : ''}`}
-      style={shellStyle}>
+      style={shellStyle}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}>
       <AppHeader />
       <Feedback />
       <section
@@ -265,7 +342,13 @@ const AuthenticatedApplication = () => {
             onKeyDown={handleResizerKeyDown}
           />
         )}
-        {activeGroupOpen ? <GroupConversation /> : <Conversation />}
+        {savedMessagesOpen ? (
+          <SavedMessagesConversation />
+        ) : activeGroupOpen ? (
+          <GroupConversation />
+        ) : (
+          <Conversation />
+        )}
       </section>
     </main>
   );

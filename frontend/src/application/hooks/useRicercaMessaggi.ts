@@ -30,6 +30,10 @@ type GlobalSearchCache = {
     GroupId,
     { source: readonly MessaggioGruppo[]; mapped: SearchableMessage[] }
   >;
+  saved: Map<
+    string,
+    { source: readonly Messaggio[]; mapped: SearchableMessage[] }
+  >;
 };
 
 const MAX_GLOBAL_MESSAGE_HITS = 50;
@@ -89,6 +93,7 @@ export const useRicercaGlobale = (
     index: createMessageSearchIndex(),
     direct: new Map(),
     groups: new Map(),
+    saved: new Map(),
   }));
 
   useEffect(() => {
@@ -96,6 +101,7 @@ export const useRicercaGlobale = (
       cache.index.clear();
       cache.direct.clear();
       cache.groups.clear();
+      cache.saved.clear();
     }
   }, [active, cache]);
 
@@ -156,6 +162,31 @@ export const useRicercaGlobale = (
     }
     for (const id of Array.from(cache.groups.keys())) {
       if (!seenGroups.has(id)) cache.groups.delete(id);
+    }
+
+    if (
+      state.identitaLocale.stato === 'pronta' &&
+      state.messaggiSalvati?.dati
+    ) {
+      const savedMessages = state.messaggiSalvati.dati.messaggi;
+      const savedScopeId = state.identitaLocale.identita.tacitusId;
+      const cachedSaved = cache.saved.get(savedScopeId);
+      let mappedSaved: SearchableMessage[];
+      if (cachedSaved && cachedSaved.source === savedMessages) {
+        mappedSaved = cachedSaved.mapped;
+      } else {
+        mappedSaved = toSearchableDirectMessages(savedMessages, 'Tu');
+        cache.saved.set(savedScopeId, {
+          source: savedMessages,
+          mapped: mappedSaved,
+        });
+      }
+      chats.push({
+        scopeId: savedScopeId,
+        kind: 'salvati',
+        title: 'Messaggi salvati',
+        messages: mappedSaved,
+      });
     }
 
     cache.index.syncChats(chats);

@@ -6,7 +6,7 @@ import {
   type ChangeEvent,
   type KeyboardEvent,
 } from 'react';
-import { Search, Users, X } from 'lucide-react';
+import { Bookmark, Search, Users, X } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -77,13 +77,21 @@ const ChatResultRow = ({ active, chat, onSelect }: ChatResultRowProps) => {
         aria-hidden="true">
         {chat.kind === 'gruppo' ? (
           <Users size={18} />
+        ) : chat.kind === 'salvati' ? (
+          <Bookmark size={18} />
         ) : (
           (chat.title[0]?.toUpperCase() ?? '?')
         )}
       </span>
       <span className="global-search-chat-meta">
         <strong>{chat.title}</strong>
-        <small>{chat.kind === 'gruppo' ? 'Gruppo' : 'Contatto'}</small>
+        <small>
+          {chat.kind === 'gruppo'
+            ? 'Gruppo'
+            : chat.kind === 'salvati'
+              ? 'Spazio personale'
+              : 'Contatto'}
+        </small>
       </span>
     </Button>
   );
@@ -120,6 +128,8 @@ const MessageResultRow = ({ active, hit, onSelect }: MessageResultRowProps) => {
         aria-hidden="true">
         {hit.kind === 'gruppo' ? (
           <Users size={18} />
+        ) : hit.kind === 'salvati' ? (
+          <Bookmark size={18} />
         ) : (
           (hit.chatTitle[0]?.toUpperCase() ?? '?')
         )}
@@ -136,7 +146,11 @@ const MessageResultRow = ({ active, hit, onSelect }: MessageResultRowProps) => {
             <span className="global-search-sender">{senderPrefix}</span>
           )}
           {snippet.truncatedStart && '…'}
-          <HighlightedText text={snippet.text} ranges={snippet.ranges} />
+          <HighlightedText
+            text={snippet.text}
+            ranges={snippet.ranges}
+            linkify={false}
+          />
           {snippet.truncatedEnd && '…'}
         </span>
       </span>

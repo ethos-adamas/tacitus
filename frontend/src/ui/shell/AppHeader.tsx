@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Copy, QrCode, Settings } from 'lucide-react';
 import { version } from '../../../package.json';
 import { ricezioneFotoCambiata } from '../../application/store/albumSlice';
+import { messaggiSalvatiSelezionati } from '../../application/store/eventi';
 import Brand from './Brand';
 import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
 import { useImpostazioniNotifiche } from '../../application/hooks/useNotifications';
@@ -24,6 +25,7 @@ const AppHeader = () => {
   const fotoAbilitate = useSelector(state => state.album.preferenze.abilitate);
   const connection = useSelector(state => state.connessioneRelay);
   const identitaState = useSelector(state => state.identitaLocale);
+  const savedMessagesOpen = useSelector(state => state.messaggiSalvati.aperta);
   const { cancella } = useGestioneIdentitaLocale();
   const { cambiaNotifiche, cambiaSuonoNotifiche, notifiche, suonoSupportato } =
     useImpostazioniNotifiche();
@@ -33,6 +35,7 @@ const AppHeader = () => {
 
   const openShare = () => setShareOpen(true);
   const closeShare = () => setShareOpen(false);
+  const openSavedMessages = () => dispatch(messaggiSalvatiSelezionati(true));
 
   if (identitaState.stato !== 'pronta') {
     throw new Error('Identità locale assente nell’applicazione autenticata.');
@@ -179,20 +182,29 @@ const AppHeader = () => {
           </div>
         </SettingsPopover>
       </header>
-      <footer className="local-identity">
-        <span className="avatar" aria-hidden="true">
-          {identity.nickname[0].toUpperCase()}
-        </span>
-        <div className="identity-summary">
-          <strong>{identity.nickname}</strong>
-          <span className={`connection ${connection}`}>
-            {connection === 'online'
-              ? 'online'
-              : connection === 'connecting'
-                ? 'Connessione…'
-                : 'Offline'}
+      <footer
+        className={`local-identity${savedMessagesOpen ? ' selected' : ''}`}>
+        <button
+          type="button"
+          className="local-identity-trigger"
+          onClick={openSavedMessages}
+          aria-label="Messaggi salvati"
+          aria-pressed={savedMessagesOpen}
+          title="Apri Messaggi salvati">
+          <span className="avatar" aria-hidden="true">
+            {identity.nickname[0].toUpperCase()}
           </span>
-        </div>
+          <div className="identity-summary">
+            <strong>{identity.nickname}</strong>
+            <span className={`connection ${connection}`}>
+              {connection === 'online'
+                ? 'online'
+                : connection === 'connecting'
+                  ? 'Connessione…'
+                  : 'Offline'}
+            </span>
+          </div>
+        </button>
         <Button
           className="copy-identity icon-button"
           variant="ghost"
