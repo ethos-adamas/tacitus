@@ -2,6 +2,14 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 2.4.1
+
+La versione 2.4.1 rende istantanea l'apertura delle conversazioni molto lunghe, corregge la visualizzazione delle foto nella sezione Media e uniforma l'interfaccia nel passaggio al tema Rétro.
+
+- **Apertura istantanea anche nelle chat con migliaia di messaggi**: all'apertura di una conversazione vengono caricati subito soltanto gli ultimi messaggi (o la finestra attorno al punto salvato o al messaggio cercato) e gli album visibili, caricando il resto della cronologia su richiesta durante lo scorrimento e liberando la memoria dei media fuori schermo.
+- **Foto individuali e nitide nella sezione Media**: ogni foto condivisa appare ora come miniatura quadrata ben separata senza sovrapposizioni, con caricamento progressivo a blocchi, apertura singola a schermo intero e rilascio della memoria alla chiusura del pannello.
+- **Nessuno spostamento dell'interfaccia cambiando tema**: passare tra tema Chiaro, Scuro e Rétro mantiene ora identiche le altezze delle barre, delle righe e dei controlli senza movimenti dell'interfaccia.
+
 ## 2.4.0
 
 La versione 2.4.0 introduce la ricerca istantanea su tutte le conversazioni e dentro ogni singola chat, insieme alla nuova sezione Media per sfogliare tutte le foto scambiate in un contatto o in un gruppo.
