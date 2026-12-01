@@ -1350,7 +1350,9 @@ test.describe('Tacitus 2.0.0', () => {
       .getByRole('button', { name: /Dispositivi collegati/i })
       .click();
     await phone.page.getByRole('tab', { name: 'Passa a un altro ID' }).click();
-    await phone.page.getByLabel(/Tacitus ID da mantenere/i).fill(pc.tacitusId);
+    await phone.page
+      .getByRole('textbox', { name: /Tacitus ID da mantenere/i })
+      .fill(pc.tacitusId);
     await phone.page
       .getByLabel(/Nome di questo dispositivo/i)
       .fill('Telefono unito');
