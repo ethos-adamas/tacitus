@@ -33,11 +33,25 @@ const THEME_COLOR_BY_THEME: Record<Tema, string> = {
 
 export const applyTheme = (theme: Tema): void => {
   const root = document.documentElement;
+  const color = THEME_COLOR_BY_THEME[theme];
   root.dataset.theme = theme;
   root.classList.toggle('dark', theme !== 'light');
   root.style.colorScheme = theme === 'light' ? 'light' : 'dark';
+  root.style.backgroundColor = color;
+  if (document.body) {
+    document.body.style.backgroundColor = color;
+  }
   const themeColorMeta = document.querySelector('meta[name="theme-color"]');
   if (themeColorMeta) {
-    themeColorMeta.setAttribute('content', THEME_COLOR_BY_THEME[theme]);
+    themeColorMeta.setAttribute('content', color);
+  }
+  const appleStatusBarMeta = document.querySelector(
+    'meta[name="apple-mobile-web-app-status-bar-style"]',
+  );
+  if (appleStatusBarMeta) {
+    appleStatusBarMeta.setAttribute(
+      'content',
+      theme === 'light' ? 'default' : 'black-translucent',
+    );
   }
 };

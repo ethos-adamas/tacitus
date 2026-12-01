@@ -61,12 +61,16 @@ describe('tema', () => {
     expect(loadThemeChoice()).toBe('system');
   });
 
-  it('applica tema, classe dark, color scheme e meta theme-color al documento', () => {
+  it('applica tema, classe dark, color scheme, background e meta PWA status bar al documento', () => {
     // Given
     const meta = document.createElement('meta');
     meta.name = 'theme-color';
     meta.content = '#000000';
     document.head.appendChild(meta);
+    const appleStatusBar = document.createElement('meta');
+    appleStatusBar.name = 'apple-mobile-web-app-status-bar-style';
+    appleStatusBar.content = 'default';
+    document.head.appendChild(appleStatusBar);
 
     // When
     applyTheme('retro');
@@ -76,7 +80,19 @@ describe('tema', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(document.documentElement.style.colorScheme).toBe('dark');
     expect(meta.getAttribute('content')).toBe('#0b130d');
+    expect(appleStatusBar.getAttribute('content')).toBe('black-translucent');
+    expect(document.documentElement.style.backgroundColor).toBe(
+      'rgb(11, 19, 13)',
+    );
+
+    // When: torna al tema chiaro
+    applyTheme('light');
+
+    // Then
+    expect(meta.getAttribute('content')).toBe('#dfe5e2');
+    expect(appleStatusBar.getAttribute('content')).toBe('default');
 
     meta.remove();
+    appleStatusBar.remove();
   });
 });
