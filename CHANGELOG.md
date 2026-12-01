@@ -2,6 +2,18 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.0.0
+
+Tacitus 3.0.0 inaugura l'architettura **Multi-Device con Passkey e sincronizzazione eventual-consistent (zero storico sul server)**, il **Blocco locale cifrato con Passcode**, le **menzioni `@nickname` e `@all`** con **mute selettivo nei gruppi**, la **condivisione contatti in-app** e il **drag & drop a doppia zona** per foto compresse o file originali non compressi.
+
+- **Multi-Device senza storico sul server (Passkey + Eventual Consistency)**: collega più dispositivi allo stesso Tacitus ID autorizzandoli e revocandoli tramite **Passkey WebAuthn sincronizzata** (iCloud Keychain, Google Password Manager, Bitwarden, 1Password o YubiKey) verificata crittograficamente in Rust. I dispositivi operano alla pari e si sincronizzano direttamente tra loro in E2EE tramite log CRDT con Hybrid Logical Clock e anti-entropy delta-sync, senza mai salvare cronologia sul server.
+- **Blocco locale cifrato con Passcode (App Lock)**: opzione nelle Impostazioni per proteggere l'accesso su PC e smartphone con un passcode locale (PBKDF2 + doppio strato AES-GCM sui dati in IndexedDB), blocco manuale immediato e blocco automatico per inattività (1, 5, 15 o 30 minuti) con pulizia della memoria.
+- **Menzioni `@nickname` e `@all` nei Gruppi**: digitando `@` nel compositore di gruppo appare il selettore dei membri con **`@all`** per taggare tutti; le menzioni viaggiano cifrate E2EE e sono evidenziate nella conversazione.
+- **Mute selettivo dei Gruppi**: nelle impostazioni del gruppo puoi silenziare le notifiche per 1 ora, 8 ore, 24 ore o sempre, con indicatore dedicato in sidebar e opzione per continuare a ricevere le notifiche quando vieni menzionato (`@tuonome` o `@all`).
+- **Condivisione Contatti direttamente in Tacitus**: dal pulsante *Condividi contatto* nel compositore puoi inoltrare una scheda contatto cifrata E2EE in chat 1-a-1 o in gruppo; il destinatario può cliccare **Aggiungi Contatto** direttamente dalla scheda per inviare la richiesta di contatto senza uscire dall'app.
+- **Drag & Drop a doppia zona (Foto vs File originale) e terminologia "Dati"**: trascinando file sulla chat puoi scegliere tra **Invia come Foto (compresso)** e **Invia come File (non compresso)** (anche per immagini originali in alta qualità); i consensi sono stati uniformati in **Dati** (foto e file).
+- **Correzione layout sidebar ridotta**: risolti gli overflow verticali dei controlli e del footer identità quando la barra laterale desktop è collassata, con test di regressione dedicato.
+
 ## 2.5.0
 
 La versione 2.5.0 introduce lo spazio personale **Messaggi salvati**, l'invio cifrato di file di qualsiasi tipo, i link cliccabili nei messaggi e le gesture swipe per smartphone e PWA, oltre a due correzioni importanti su foto e notifiche delle reazioni.
