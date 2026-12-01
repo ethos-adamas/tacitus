@@ -19,6 +19,8 @@ export type Photo = Readonly<{
   src: string;
   alt: string;
   downloadName: string;
+  loading?: boolean;
+  unavailable?: boolean;
 }>;
 
 type PhotoViewerProps = {
@@ -134,9 +136,13 @@ const PhotoViewer = ({
                 onClick={closeOnBackground}
                 onTouchStart={startSwipe}
                 onTouchEnd={endSwipe}>
-                {failed === photo.src ? (
+                {photo.unavailable || failed === photo.src ? (
                   <p className="photo-viewer-error" role="alert">
                     Impossibile visualizzare questa foto.
+                  </p>
+                ) : photo.loading || !photo.src ? (
+                  <p className="photo-viewer-error" role="status">
+                    Caricamento foto…
                   </p>
                 ) : (
                   <TransformWrapper
@@ -169,14 +175,16 @@ const PhotoViewer = ({
                     {index + 1} / {photos.length}
                   </span>
                 )}
-                <DownloadLink
-                  className="photo-viewer-action"
-                  href={photo.src}
-                  download={photo.downloadName}
-                  aria-label="Scarica foto"
-                  title="Scarica foto">
-                  <Download size={22} aria-hidden="true" />
-                </DownloadLink>
+                {photo.src && !photo.unavailable && (
+                  <DownloadLink
+                    className="photo-viewer-action"
+                    href={photo.src}
+                    download={photo.downloadName}
+                    aria-label="Scarica foto"
+                    title="Scarica foto">
+                    <Download size={22} aria-hidden="true" />
+                  </DownloadLink>
+                )}
                 <DialogPrimitive.Dialog.Close asChild>
                   <Button
                     variant="ghost"

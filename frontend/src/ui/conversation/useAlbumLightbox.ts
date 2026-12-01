@@ -1,11 +1,18 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { GroupId } from '../../domain/gruppi';
+import type { TacitusId } from '../../domain/tacitusId';
+import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import { loadAlbum } from '../../infrastructure/persistence/localPersistence';
 import type { Photo } from '../kit/PhotoViewer';
 
 type AlbumPhoto = Photo & Readonly<{ albumId: string; index: number }>;
 type PhotoSelection = Readonly<{ albumId: string; index: number }>;
+type AlbumAwareMessage = Readonly<{ album?: { id: string; count: number } }>;
 
-const collectAlbumPhotos = (
-  messages: readonly { album?: { id: string; count: number } }[],
+const PREFETCH_NEIGHBOR_ALBUMS = 2;
+
+const collectLoadedAlbumPhotos = (
+  messages: readonly AlbumAwareMessage[],
   albums: Readonly<Record<string, readonly string[]>>,
 ): AlbumPhoto[] =>
   messages.flatMap(message => {
@@ -20,6 +27,37 @@ const collectAlbumPhotos = (
     }));
   });
 
+const collectFullChatPhotoSlots = (
+  messages: readonly AlbumAwareMessage[],
+  albums: Readonly<Record<string, readonly string[]>>,
+  unavailableAlbums: Readonly<Record<string, true>>,
+): AlbumPhoto[] =>
+  messages.flatMap(message => {
+    const album = message.album;
+    if (!album) return [];
+    const loaded = albums[album.id];
+    if (loaded && loaded.length > 0) {
+      return loaded.map((src, index) => ({
+        albumId: album.id,
+        index,
+        src,
+        alt: `Foto ${index + 1}`,
+        downloadName: `foto-${index + 1}.webp`,
+      }));
+    }
+    const unavailable = unavailableAlbums[album.id] === true;
+    const count = Math.max(1, album.count);
+    return Array.from({ length: count }, (_, index) => ({
+      albumId: album.id,
+      index,
+      src: '',
+      alt: `Foto ${index + 1}`,
+      downloadName: `foto-${index + 1}.webp`,
+      loading: !unavailable,
+      unavailable,
+    }));
+  });
+
 const sameImages = (
   left: readonly string[] | undefined,
   right: readonly string[],
@@ -30,7 +68,7 @@ const sameImages = (
 
 const pruneOffWindowAlbums = (
   current: Readonly<Record<string, readonly string[]>>,
-  messages: readonly { album?: { id: string; count: number } }[],
+  messages: readonly AlbumAwareMessage[],
 ): Readonly<Record<string, readonly string[]>> => {
   const keys = Object.keys(current);
   if (keys.length === 0) return current;
@@ -53,28 +91,55 @@ const pruneOffWindowAlbums = (
 };
 
 export const useAlbumLightbox = (
-  messages: readonly { album?: { id: string; count: number } }[],
+  allMessages: readonly AlbumAwareMessage[],
+  visibleMessages: readonly AlbumAwareMessage[] = allMessages,
+  scopeId?: TacitusId | GroupId,
 ) => {
   const [albums, setAlbums] = useState<
     Readonly<Record<string, readonly string[]>>
   >({});
+  const [unavailableAlbums, setUnavailableAlbums] = useState<
+    Readonly<Record<string, true>>
+  >({});
   const [selectedPhoto, setSelectedPhoto] = useState<PhotoSelection>();
-  const [trackedMessages, setTrackedMessages] = useState(messages);
+  const [trackedVisibleMessages, setTrackedVisibleMessages] =
+    useState(visibleMessages);
+  const inFlightRef = useRef<Set<string>>(new Set());
 
-  // Release decoded album images as soon as they leave the active message window.
-  if (trackedMessages !== messages) {
-    setTrackedMessages(messages);
+  // Release decoded album images as soon as they leave the active message window (when lightbox is closed).
+  if (trackedVisibleMessages !== visibleMessages) {
+    setTrackedVisibleMessages(visibleMessages);
     if (selectedPhoto === undefined) {
-      const pruned = pruneOffWindowAlbums(albums, messages);
+      const pruned = pruneOffWindowAlbums(albums, visibleMessages);
       if (pruned !== albums) {
         setAlbums(pruned);
       }
     }
   }
 
+  const albumIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const message of allMessages) {
+      if (message.album) {
+        ids.push(message.album.id);
+      }
+    }
+    return ids;
+  }, [allMessages]);
+
   const photos = useMemo(
-    () => collectAlbumPhotos(messages, albums),
-    [albums, messages],
+    () =>
+      selectedPhoto !== undefined && scopeId !== undefined
+        ? collectFullChatPhotoSlots(allMessages, albums, unavailableAlbums)
+        : collectLoadedAlbumPhotos(visibleMessages, albums),
+    [
+      allMessages,
+      albums,
+      scopeId,
+      selectedPhoto,
+      unavailableAlbums,
+      visibleMessages,
+    ],
   );
 
   const selectedIndex = selectedPhoto
@@ -84,6 +149,71 @@ export const useAlbumLightbox = (
           photo.index === selectedPhoto.index,
       )
     : -1;
+
+  // Lazy-load the selected album and its immediate neighbors across the full chat while PhotoViewer is open.
+  useEffect(() => {
+    if (!selectedPhoto || !scopeId) return undefined;
+    const currentAlbumPos = albumIds.indexOf(selectedPhoto.albumId);
+    if (currentAlbumPos < 0) return undefined;
+
+    const start = Math.max(0, currentAlbumPos - PREFETCH_NEIGHBOR_ALBUMS);
+    const end = Math.min(
+      albumIds.length - 1,
+      currentAlbumPos + PREFETCH_NEIGHBOR_ALBUMS,
+    );
+    const toLoad: string[] = [];
+    for (let i = start; i <= end; i += 1) {
+      const id = albumIds[i];
+      if (
+        albums[id] === undefined &&
+        unavailableAlbums[id] !== true &&
+        !inFlightRef.current.has(id)
+      ) {
+        toLoad.push(id);
+      }
+    }
+    if (toLoad.length === 0) return undefined;
+
+    const identity = (() => {
+      try {
+        return leggiIdentitaLocale();
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!identity) return undefined;
+
+    let active = true;
+    toLoad.forEach(id => inFlightRef.current.add(id));
+
+    void Promise.all(
+      toLoad.map(async id => {
+        try {
+          const images = await loadAlbum(identity, scopeId, id);
+          if (!active) return;
+          if (images.length > 0) {
+            setAlbums(current =>
+              sameImages(current[id], images)
+                ? current
+                : { ...current, [id]: images },
+            );
+          } else {
+            setUnavailableAlbums(current => ({ ...current, [id]: true }));
+          }
+        } catch {
+          if (active) {
+            setUnavailableAlbums(current => ({ ...current, [id]: true }));
+          }
+        } finally {
+          inFlightRef.current.delete(id);
+        }
+      }),
+    );
+
+    return () => {
+      active = false;
+    };
+  }, [albumIds, albums, scopeId, selectedPhoto, unavailableAlbums]);
 
   const rememberAlbum = useCallback(
     (id: string, images: readonly string[]) =>
@@ -101,14 +231,20 @@ export const useAlbumLightbox = (
   );
 
   const showPhoto = useCallback(
-    (index: number) => setSelectedPhoto(photos[index]),
+    (index: number) => {
+      const target = photos[index];
+      if (target) {
+        setSelectedPhoto({ albumId: target.albumId, index: target.index });
+      }
+    },
     [photos],
   );
 
   const closePhoto = useCallback(() => {
     setSelectedPhoto(undefined);
-    setAlbums(current => pruneOffWindowAlbums(current, messages));
-  }, [messages]);
+    setUnavailableAlbums({});
+    setAlbums(current => pruneOffWindowAlbums(current, visibleMessages));
+  }, [visibleMessages]);
 
   return {
     albums,
