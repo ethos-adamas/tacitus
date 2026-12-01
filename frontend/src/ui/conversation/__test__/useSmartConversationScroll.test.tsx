@@ -7,7 +7,11 @@ import {
   screen,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearChatScrollPositions } from '../../../infrastructure/layout/chatScrollPositions';
+import {
+  clearChatScrollPositions,
+  loadChatScrollPosition,
+  saveChatScrollPosition,
+} from '../../../infrastructure/layout/chatScrollPositions';
 import {
   useSmartConversationScroll,
   type SmartScrollMessage,
@@ -98,11 +102,13 @@ const SmartScrollHarness = ({
 
   return (
     <div>
-      <div
-        ref={attachMetrics}
-        className="messages"
-        data-testid="messages-box"
-      />
+      <div ref={attachMetrics} className="messages" data-testid="messages-box">
+        {messages.map(message => (
+          <article key={message.id} data-message-id={message.id}>
+            <p>{message.id}</p>
+          </article>
+        ))}
+      </div>
       <output data-testid="new-count">{newMessagesCount}</output>
       <output data-testid="show-scroll-btn">
         {showScrollToBottom ? 'yes' : 'no'}
@@ -481,5 +487,251 @@ describe('useSmartConversationScroll', () => {
     expect(scrollSpy).not.toHaveBeenCalled();
     expect(restoredBox.scrollTop).toBe(0);
     expect(screen.getByTestId('show-scroll-btn').textContent).toBe('yes');
+  });
+
+  it('non sovrascrive la posizione salvata se inizialmente non c’è overflow prima del caricamento foto e la ripristina appena le foto caricano', () => {
+    // Given: posizione salvata a scrollTop = 620 in una chat con foto
+    saveChatScrollPosition('chat-albums-overflow', {
+      atBottom: false,
+      scrollTop: 620,
+      lastSeenMessageId: 'm4',
+    });
+
+    // When: la chat si monta con scrollHeight iniziale <= clientHeight (AlbumGallery ancora a 0px)
+    const scrollSpy = vi.fn();
+    render(
+      <SmartScrollHarness
+        initialScopeKey="chat-albums-overflow"
+        initialMessages={[
+          { id: 'm1', direzione: 'ricevuto' },
+          { id: 'm2', direzione: 'inviato' },
+          { id: 'm3', direzione: 'ricevuto' },
+          { id: 'm4', direzione: 'inviato' },
+        ]}
+        initialClientHeight={500}
+        initialScrollHeight={400}
+        onScrollToBottomSpy={scrollSpy}
+      />,
+    );
+    const messagesBox = screen.getByTestId('messages-box') as HTMLDivElement;
+
+    // Then: NON deve aver sovrascritto localStorage con atBottom = true né chiamato scrollToBottom
+    expect(scrollSpy).not.toHaveBeenCalled();
+    expect(loadChatScrollPosition('chat-albums-overflow')?.atBottom).toBe(
+      false,
+    );
+
+    // When: un'immagine dell'album completa il caricamento e lo scrollHeight cresce a 1600
+    setScrollHeight(messagesBox, 1600);
+    const img = document.createElement('img');
+    messagesBox.appendChild(img);
+    fireEvent.load(img);
+
+    // Then: ripristina esattamente 620 e mostra il bottone Torna in fondo
+    expect(messagesBox.scrollTop).toBe(620);
+    expect(screen.getByTestId('show-scroll-btn').textContent).toBe('yes');
+  });
+
+  it('ancora lo scroll al messaggio visibile quando le foto sopra crescono di altezza dopo il mount', () => {
+    // Given: chat con 4 messaggi; con album caricato m3 era visibile a +10px dal top (scrollTop = 500)
+    const messages: SmartScrollMessage[] = [
+      { id: 'm1', direzione: 'ricevuto' },
+      { id: 'm2', direzione: 'inviato' },
+      { id: 'm3', direzione: 'ricevuto' },
+      { id: 'm4', direzione: 'inviato' },
+    ];
+    let phase: 'initial' | 'before-album' | 'after-album-taller' = 'initial';
+    const mockLayout = (container: HTMLDivElement) => {
+      const containerTop = 100;
+      const contentTops = () =>
+        phase === 'initial'
+          ? { m1: 0, m2: 400, m3: 510, m4: 700 }
+          : phase === 'before-album'
+            ? { m1: 0, m2: 80, m3: 190, m4: 380 }
+            : { m1: 0, m2: 480, m3: 590, m4: 780 };
+      container.getBoundingClientRect = () =>
+        ({
+          top: containerTop,
+          bottom: containerTop + 500,
+          left: 0,
+          right: 400,
+          width: 400,
+          height: 500,
+          x: 0,
+          y: containerTop,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      for (const id of ['m1', 'm2', 'm3', 'm4'] as const) {
+        const node = container.querySelector(
+          `[data-message-id="${id}"]`,
+        ) as HTMLElement;
+        node.getBoundingClientRect = () => {
+          const top = containerTop + contentTops()[id] - container.scrollTop;
+          const height =
+            id === 'm1' && phase !== 'before-album'
+              ? phase === 'initial'
+                ? 380
+                : 460
+              : 80;
+          return {
+            top,
+            bottom: top + height,
+            left: 0,
+            right: 400,
+            width: 400,
+            height,
+            x: 0,
+            y: top,
+            toJSON: () => ({}),
+          } as DOMRect;
+        };
+      }
+    };
+
+    const { unmount } = render(
+      <SmartScrollHarness
+        initialScopeKey="chat-albums-anchor"
+        initialMessages={messages}
+        initialClientHeight={500}
+        initialScrollHeight={1600}
+      />,
+    );
+    const firstBox = screen.getByTestId('messages-box') as HTMLDivElement;
+    mockLayout(firstBox);
+    firstBox.scrollTop = 500;
+    fireEvent.scroll(firstBox);
+    unmount();
+
+    // When: si riapre la chat mentre l'album m1 non è ancora caricato (scrollHeight = 700 -> maxScrollTop = 200)
+    phase = 'before-album';
+    render(
+      <SmartScrollHarness
+        initialScopeKey="chat-albums-anchor"
+        initialMessages={messages}
+        initialClientHeight={500}
+        initialScrollHeight={700}
+      />,
+    );
+    const restoredBox = screen.getByTestId('messages-box') as HTMLDivElement;
+    mockLayout(restoredBox);
+
+    // And: poi l'album m1 carica e spinge m3 fino a 590px dal top (scrollHeight = 1680)
+    phase = 'after-album-taller';
+    setScrollHeight(restoredBox, 1680);
+    const img = document.createElement('img');
+    restoredBox.appendChild(img);
+    fireEvent.load(img);
+
+    // Then: m3 viene ri-ancorato esattamente a +10px dal top (scrollTop = 580, non 200 né 500)
+    expect(restoredBox.scrollTop).toBe(580);
+    expect(screen.getByTestId('show-scroll-btn').textContent).toBe('yes');
+  });
+
+  it('mantiene lo scroll in fondo quando le foto caricano asincronamente in una chat salvata atBottom=true', () => {
+    // Given: chat salvata in fondo
+    saveChatScrollPosition('chat-albums-bottom', {
+      atBottom: true,
+      scrollTop: 1500,
+      lastSeenMessageId: 'm2',
+    });
+    render(
+      <SmartScrollHarness
+        initialScopeKey="chat-albums-bottom"
+        initialMessages={[
+          { id: 'm1', direzione: 'ricevuto' },
+          { id: 'm2', direzione: 'inviato' },
+        ]}
+        initialClientHeight={500}
+        initialScrollHeight={900}
+      />,
+    );
+    const messagesBox = screen.getByTestId('messages-box') as HTMLDivElement;
+    expect(messagesBox.scrollTop).toBe(900);
+
+    // When: le foto caricano e scrollHeight cresce a 1800
+    setScrollHeight(messagesBox, 1800);
+    const img = document.createElement('img');
+    messagesBox.appendChild(img);
+    fireEvent.load(img);
+
+    // Then: resta ancorata al nuovo fondo (1800) senza mostrare Torna in fondo
+    expect(messagesBox.scrollTop).toBe(1800);
+    expect(screen.getByTestId('show-scroll-btn').textContent).toBe('no');
+  });
+
+  it('annulla il ripristino pendente appena l’utente interagisce manualmente così non combatte lo scroll utente', () => {
+    // Given: chat con posizione salvata a 600
+    saveChatScrollPosition('chat-user-override', {
+      atBottom: false,
+      scrollTop: 600,
+      lastSeenMessageId: 'm2',
+    });
+    render(
+      <SmartScrollHarness
+        initialScopeKey="chat-user-override"
+        initialMessages={[
+          { id: 'm1', direzione: 'ricevuto' },
+          { id: 'm2', direzione: 'inviato' },
+        ]}
+        initialClientHeight={500}
+        initialScrollHeight={1400}
+      />,
+    );
+    const messagesBox = screen.getByTestId('messages-box') as HTMLDivElement;
+    expect(messagesBox.scrollTop).toBe(600);
+
+    // When: l'utente scorre manualmente a 100 prima che carichino le foto
+    fireEvent.wheel(messagesBox);
+    messagesBox.scrollTop = 100;
+    fireEvent.scroll(messagesBox);
+
+    // And: subito dopo una foto carica e cambia lo scrollHeight
+    setScrollHeight(messagesBox, 1800);
+    const img = document.createElement('img');
+    messagesBox.appendChild(img);
+    fireEvent.load(img);
+
+    // Then: resta a 100 dove l'utente ha scelto di stare
+    expect(messagesBox.scrollTop).toBe(100);
+  });
+
+  it('salva subito la posizione su visibilitychange hidden senza attendere il debounce', () => {
+    // Given: chat scrollata a 240ms=0 (prima dello scadere del debounce di 120ms)
+    vi.useFakeTimers();
+    try {
+      render(
+        <SmartScrollHarness
+          initialScopeKey="chat-visibility"
+          initialMessages={[
+            { id: 'm1', direzione: 'ricevuto' },
+            { id: 'm2', direzione: 'inviato' },
+          ]}
+          initialClientHeight={500}
+          initialScrollHeight={1400}
+        />,
+      );
+      const messagesBox = screen.getByTestId('messages-box') as HTMLDivElement;
+      messagesBox.scrollTop = 240;
+      fireEvent.scroll(messagesBox);
+
+      // When: la PWA/scheda passa in background (visibilityState = hidden)
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'hidden',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      // Then: la posizione 240 è già salvata in storage
+      expect(loadChatScrollPosition('chat-visibility')).toMatchObject({
+        atBottom: false,
+        scrollTop: 240,
+      });
+    } finally {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible',
+      });
+      vi.useRealTimers();
+    }
   });
 });

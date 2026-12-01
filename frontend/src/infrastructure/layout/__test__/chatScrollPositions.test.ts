@@ -69,4 +69,27 @@ describe('chatScrollPositions', () => {
     expect(loadChatScrollPosition('chat-a')).toBeUndefined();
     expect(localStorage.getItem(CHAT_SCROLL_POSITIONS_KEY)).toBeNull();
   });
+
+  it('salva e ripristina l’ancora al messaggio visibile (anche con offset negativo) da localStorage', () => {
+    // Given / When
+    saveChatScrollPosition('chat-anchor', {
+      atBottom: false,
+      scrollTop: 520,
+      lastSeenMessageId: 'm-9',
+      anchorMessageId: 'm-4',
+      anchorOffset: -18.4,
+    });
+    const raw = localStorage.getItem(CHAT_SCROLL_POSITIONS_KEY);
+    clearChatScrollPositions();
+    localStorage.setItem(CHAT_SCROLL_POSITIONS_KEY, raw!);
+
+    // Then
+    expect(loadChatScrollPosition('chat-anchor')).toEqual({
+      atBottom: false,
+      scrollTop: 520,
+      lastSeenMessageId: 'm-9',
+      anchorMessageId: 'm-4',
+      anchorOffset: -18,
+    });
+  });
 });

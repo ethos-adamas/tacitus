@@ -1,11 +1,14 @@
 export const CHAT_SCROLL_POSITIONS_KEY = 'tacitus.chat-scroll-positions';
 
 const MAX_TRACKED_CHATS = 100;
+const MAX_ANCHOR_OFFSET = 100_000;
 
 export type ChatScrollPosition = {
   atBottom: boolean;
   scrollTop: number;
   lastSeenMessageId?: string;
+  anchorMessageId?: string;
+  anchorOffset?: number;
 };
 
 type StoredPositions = Record<string, ChatScrollPosition>;
@@ -15,6 +18,9 @@ let hydrated = false;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isValidMessageId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 64;
 
 const parsePosition = (value: unknown): ChatScrollPosition | undefined => {
   if (!isRecord(value)) return undefined;
@@ -28,9 +34,21 @@ const parsePosition = (value: unknown): ChatScrollPosition | undefined => {
   }
   if (
     value.lastSeenMessageId !== undefined &&
-    (typeof value.lastSeenMessageId !== 'string' ||
-      value.lastSeenMessageId.length === 0 ||
-      value.lastSeenMessageId.length > 64)
+    !isValidMessageId(value.lastSeenMessageId)
+  ) {
+    return undefined;
+  }
+  if (
+    value.anchorMessageId !== undefined &&
+    !isValidMessageId(value.anchorMessageId)
+  ) {
+    return undefined;
+  }
+  if (
+    value.anchorOffset !== undefined &&
+    (typeof value.anchorOffset !== 'number' ||
+      !Number.isFinite(value.anchorOffset) ||
+      Math.abs(value.anchorOffset) > MAX_ANCHOR_OFFSET)
   ) {
     return undefined;
   }
@@ -39,6 +57,12 @@ const parsePosition = (value: unknown): ChatScrollPosition | undefined => {
     scrollTop: value.scrollTop,
     ...(value.lastSeenMessageId !== undefined
       ? { lastSeenMessageId: value.lastSeenMessageId }
+      : {}),
+    ...(value.anchorMessageId !== undefined
+      ? { anchorMessageId: value.anchorMessageId }
+      : {}),
+    ...(value.anchorMessageId !== undefined && value.anchorOffset !== undefined
+      ? { anchorOffset: Math.round(value.anchorOffset) }
       : {}),
   };
 };
@@ -95,6 +119,15 @@ export const saveChatScrollPosition = (
     scrollTop: Math.max(0, Math.round(position.scrollTop)),
     ...(position.lastSeenMessageId
       ? { lastSeenMessageId: position.lastSeenMessageId }
+      : {}),
+    ...(position.anchorMessageId
+      ? {
+          anchorMessageId: position.anchorMessageId,
+          ...(position.anchorOffset !== undefined &&
+          Number.isFinite(position.anchorOffset)
+            ? { anchorOffset: Math.round(position.anchorOffset) }
+            : {}),
+        }
       : {}),
   };
   if (memoryPositions.has(scopeKey)) {

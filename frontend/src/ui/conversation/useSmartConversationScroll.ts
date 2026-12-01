@@ -14,6 +14,7 @@ import {
 
 const NEAR_BOTTOM_THRESHOLD_PX = 80;
 const SAVE_DEBOUNCE_MS = 120;
+const RESTORE_SETTLE_WINDOW_MS = 2500;
 
 export type SmartScrollMessage = {
   id: string;
@@ -43,9 +44,53 @@ type MessageSnapshot = {
   lastId: string | undefined;
 };
 
+type PendingRestore = {
+  scopeKey: string;
+  target: ChatScrollPosition;
+  settleUntil: number;
+};
+
+type RestoreOutcome = {
+  nearBottom: boolean;
+  incomplete: boolean;
+};
+
 const isContainerNearBottom = (container: HTMLElement): boolean =>
   container.scrollHeight - container.clientHeight - container.scrollTop <=
   NEAR_BOTTOM_THRESHOLD_PX;
+
+const captureAnchor = (
+  container: HTMLElement,
+): { anchorMessageId: string; anchorOffset: number } | undefined => {
+  const nodes = container.querySelectorAll<HTMLElement>('[data-message-id]');
+  if (nodes.length === 0) return undefined;
+  const containerRect = container.getBoundingClientRect();
+  if (containerRect.height <= 0) return undefined;
+  for (const node of nodes) {
+    const id = node.dataset.messageId;
+    if (!id) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.height <= 0 && rect.width <= 0) continue;
+    if (rect.bottom > containerRect.top + 1) {
+      return {
+        anchorMessageId: id,
+        anchorOffset: Math.round(rect.top - containerRect.top),
+      };
+    }
+  }
+  return undefined;
+};
+
+const findMessageNode = (
+  container: HTMLElement,
+  messageId: string,
+): HTMLElement | undefined => {
+  const nodes = container.querySelectorAll<HTMLElement>('[data-message-id]');
+  for (const node of nodes) {
+    if (node.dataset.messageId === messageId) return node;
+  }
+  return undefined;
+};
 
 const readLivePosition = (
   container: HTMLElement | null,
@@ -55,11 +100,56 @@ const readLivePosition = (
     return undefined;
   }
   const nearBottom = isContainerNearBottom(container);
+  const anchor = nearBottom ? undefined : captureAnchor(container);
   return {
     atBottom: nearBottom,
     scrollTop: container.scrollTop,
     lastSeenMessageId,
+    ...(anchor ?? {}),
   };
+};
+
+const applySavedPosition = (
+  container: HTMLElement,
+  target: ChatScrollPosition,
+  scrollToBottom: () => void,
+): RestoreOutcome => {
+  if (target.atBottom) {
+    scrollToBottom();
+    return { nearBottom: true, incomplete: false };
+  }
+
+  const maxScrollTop = Math.max(
+    0,
+    container.scrollHeight - container.clientHeight,
+  );
+  if (maxScrollTop <= 0) {
+    return { nearBottom: false, incomplete: true };
+  }
+
+  let desiredTop = target.scrollTop;
+  if (target.anchorMessageId) {
+    const node = findMessageNode(container, target.anchorMessageId);
+    if (node) {
+      const containerRect = container.getBoundingClientRect();
+      const nodeRect = node.getBoundingClientRect();
+      if (
+        containerRect.height > 0 &&
+        (nodeRect.height > 0 || nodeRect.width > 0)
+      ) {
+        desiredTop =
+          container.scrollTop +
+          (nodeRect.top - containerRect.top) -
+          (target.anchorOffset ?? 0);
+      }
+    }
+  }
+
+  const clampedTop = Math.min(Math.max(0, desiredTop), maxScrollTop);
+  const clampedAtBottom = desiredTop > maxScrollTop + 1;
+  container.scrollTop = clampedTop;
+  const nearBottom = !clampedAtBottom && isContainerNearBottom(container);
+  return { nearBottom, incomplete: clampedAtBottom };
 };
 
 const collectAppendedMessages = (
@@ -124,6 +214,8 @@ export const useSmartConversationScroll = ({
   const latestMessagesRef = useRef(messages);
   const lastSeenMessageIdRef = useRef<string | undefined>(messages.at(-1)?.id);
   const lastLivePositionRef = useRef<ChatScrollPosition | undefined>(undefined);
+  const pendingRestoreRef = useRef<PendingRestore | undefined>(undefined);
+  const programmaticScrollTopRef = useRef<number | undefined>(undefined);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -151,6 +243,11 @@ export const useSmartConversationScroll = ({
     );
   }, [scopeKey]);
 
+  const cancelPendingRestore = useCallback(() => {
+    pendingRestoreRef.current = undefined;
+    programmaticScrollTopRef.current = undefined;
+  }, []);
+
   const flushSavedPosition = useCallback(
     (container: HTMLElement | null) => {
       if (saveTimerRef.current !== undefined) {
@@ -168,6 +265,16 @@ export const useSmartConversationScroll = ({
         };
         lastLivePositionRef.current = atBottomPosition;
         saveChatScrollPosition(scopeKey, atBottomPosition);
+        return;
+      }
+      const pending = pendingRestoreRef.current;
+      if (
+        pending &&
+        pending.scopeKey === scopeKey &&
+        !pending.target.atBottom
+      ) {
+        lastLivePositionRef.current = pending.target;
+        saveChatScrollPosition(scopeKey, pending.target);
         return;
       }
       const live = readLivePosition(container, lastSeenMessageIdRef.current);
@@ -204,8 +311,79 @@ export const useSmartConversationScroll = ({
       }, SAVE_DEBOUNCE_MS);
     };
 
+    const reapplyPendingRestore = () => {
+      const pending = pendingRestoreRef.current;
+      if (!pending || pending.scopeKey !== scopeKey) return;
+      if (Date.now() > pending.settleUntil) {
+        pendingRestoreRef.current = undefined;
+        programmaticScrollTopRef.current = undefined;
+        return;
+      }
+      if (!container.isConnected || container.clientHeight <= 0) return;
+
+      const outcome = applySavedPosition(
+        container,
+        pending.target,
+        scrollToBottom,
+      );
+      programmaticScrollTopRef.current = container.scrollTop;
+
+      if (pending.target.atBottom) {
+        wasNearBottomRef.current = true;
+        setScrolledUp(false);
+        const latestId = latestMessagesRef.current.at(-1)?.id;
+        lastSeenMessageIdRef.current = latestId;
+        lastLivePositionRef.current = {
+          atBottom: true,
+          scrollTop: container.scrollTop,
+          lastSeenMessageId: latestId,
+        };
+        return;
+      }
+
+      wasNearBottomRef.current = outcome.nearBottom;
+      setScrolledUp(!outcome.nearBottom);
+      const latestId = latestMessagesRef.current.at(-1)?.id;
+      const effectiveSeenId = outcome.nearBottom
+        ? latestId
+        : (pending.target.lastSeenMessageId ?? latestId);
+      lastSeenMessageIdRef.current = effectiveSeenId;
+      if (!outcome.incomplete) {
+        const anchor = outcome.nearBottom
+          ? undefined
+          : (captureAnchor(container) ??
+            (pending.target.anchorMessageId
+              ? {
+                  anchorMessageId: pending.target.anchorMessageId,
+                  ...(pending.target.anchorOffset !== undefined
+                    ? { anchorOffset: pending.target.anchorOffset }
+                    : {}),
+                }
+              : undefined));
+        lastLivePositionRef.current = {
+          atBottom: outcome.nearBottom,
+          scrollTop: container.scrollTop,
+          lastSeenMessageId: effectiveSeenId,
+          ...(anchor ?? {}),
+        };
+      }
+    };
+
+    const handleUserInteraction = () => {
+      cancelPendingRestore();
+    };
+
     const handleScroll = () => {
       if (!container.isConnected || container.clientHeight <= 0) return;
+      if (
+        programmaticScrollTopRef.current !== undefined &&
+        Math.abs(container.scrollTop - programmaticScrollTopRef.current) <= 2
+      ) {
+        programmaticScrollTopRef.current = undefined;
+        return;
+      }
+      cancelPendingRestore();
+
       const nearBottom = isContainerNearBottom(container);
       if (nearBottom) {
         jumpingToBottomRef.current = false;
@@ -234,10 +412,12 @@ export const useSmartConversationScroll = ({
       jumpingToBottomRef.current = false;
       wasNearBottomRef.current = false;
       setScrolledUp(true);
+      const anchor = captureAnchor(container);
       schedulePersist({
         atBottom: false,
         scrollTop: container.scrollTop,
         lastSeenMessageId: lastSeenMessageIdRef.current,
+        ...(anchor ?? {}),
       });
     };
 
@@ -245,21 +425,70 @@ export const useSmartConversationScroll = ({
       flushSavedPosition(container);
     };
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushSavedPosition(container);
+      }
+    };
+
+    let active = true;
+    const handleFontsReady = () => {
+      if (active) reapplyPendingRestore();
+    };
+    void document.fonts?.ready.then(handleFontsReady);
+
+    const mutationObserver =
+      typeof MutationObserver === 'undefined'
+        ? undefined
+        : new MutationObserver(() => {
+            reapplyPendingRestore();
+          });
+    mutationObserver?.observe(container, { childList: true, subtree: true });
+
+    const resizeObserver =
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(() => {
+            reapplyPendingRestore();
+          });
+    resizeObserver?.observe(container);
+
     container.addEventListener('scroll', handleScroll, { passive: true });
+    container.addEventListener('load', reapplyPendingRestore, true);
+    container.addEventListener('wheel', handleUserInteraction, {
+      passive: true,
+    });
+    container.addEventListener('touchstart', handleUserInteraction, {
+      passive: true,
+    });
+    container.addEventListener('pointerdown', handleUserInteraction, {
+      passive: true,
+    });
     window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
+      active = false;
+      mutationObserver?.disconnect();
+      resizeObserver?.disconnect();
       container.removeEventListener('scroll', handleScroll);
+      container.removeEventListener('load', reapplyPendingRestore, true);
+      container.removeEventListener('wheel', handleUserInteraction);
+      container.removeEventListener('touchstart', handleUserInteraction);
+      container.removeEventListener('pointerdown', handleUserInteraction);
       window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (saveTimerRef.current !== undefined) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = undefined;
       }
     };
   }, [
+    cancelPendingRestore,
     flushSavedPosition,
     messagesRef,
     resetNewMessages,
     scopeKey,
+    scrollToBottom,
     setScrolledUp,
   ]);
 
@@ -277,40 +506,58 @@ export const useSmartConversationScroll = ({
       lastLivePositionRef.current = undefined;
       const container = messagesRef.current;
       const saved = loadChatScrollPosition(scopeKey);
-      if (
-        container &&
-        saved &&
-        !saved.atBottom &&
-        container.scrollHeight > container.clientHeight
-      ) {
-        const maxScrollTop = Math.max(
-          0,
-          container.scrollHeight - container.clientHeight,
-        );
-        container.scrollTop = Math.min(saved.scrollTop, maxScrollTop);
-        const restoredNearBottom = isContainerNearBottom(container);
-        wasNearBottomRef.current = restoredNearBottom;
-        setScrolledUp(!restoredNearBottom);
-        const unseenIncoming = restoredNearBottom
+      if (container && saved && !saved.atBottom) {
+        pendingRestoreRef.current = {
+          scopeKey,
+          target: saved,
+          settleUntil: Date.now() + RESTORE_SETTLE_WINDOW_MS,
+        };
+        const outcome = applySavedPosition(container, saved, scrollToBottom);
+        programmaticScrollTopRef.current = container.scrollTop;
+        wasNearBottomRef.current = outcome.nearBottom;
+        setScrolledUp(!outcome.nearBottom);
+        const unseenIncoming = outcome.nearBottom
           ? 0
           : countIncomingAfter(messages, saved.lastSeenMessageId);
         setNewMessagesState({ scopeKey, count: unseenIncoming });
-        const effectiveSeenId = restoredNearBottom
+        const effectiveSeenId = outcome.nearBottom
           ? lastId
           : (saved.lastSeenMessageId ?? lastId);
         lastSeenMessageIdRef.current = effectiveSeenId;
-        lastLivePositionRef.current = {
-          atBottom: restoredNearBottom,
-          scrollTop: container.scrollTop,
-          lastSeenMessageId: effectiveSeenId,
-        };
+        lastLivePositionRef.current = outcome.incomplete
+          ? saved
+          : {
+              atBottom: outcome.nearBottom,
+              scrollTop: container.scrollTop,
+              lastSeenMessageId: effectiveSeenId,
+              ...(saved.anchorMessageId
+                ? {
+                    anchorMessageId: saved.anchorMessageId,
+                    ...(saved.anchorOffset !== undefined
+                      ? { anchorOffset: saved.anchorOffset }
+                      : {}),
+                  }
+                : {}),
+            };
         return;
       }
+      pendingRestoreRef.current = {
+        scopeKey,
+        target: {
+          atBottom: true,
+          scrollTop: container?.scrollHeight ?? 0,
+          lastSeenMessageId: lastId,
+        },
+        settleUntil: Date.now() + RESTORE_SETTLE_WINDOW_MS,
+      };
       wasNearBottomRef.current = true;
       lastSeenMessageIdRef.current = lastId;
       setScrolledUp(false);
       resetNewMessages();
       scrollToBottom();
+      if (container) {
+        programmaticScrollTopRef.current = container.scrollTop;
+      }
       if (
         container &&
         container.isConnected &&
@@ -335,6 +582,7 @@ export const useSmartConversationScroll = ({
       message => message.direzione === 'inviato',
     );
     if (hasOwnMessage) {
+      cancelPendingRestore();
       jumpingToBottomRef.current = false;
       wasNearBottomRef.current = true;
       lastSeenMessageIdRef.current = lastId;
@@ -343,6 +591,7 @@ export const useSmartConversationScroll = ({
       scrollToBottom();
       const container = messagesRef.current;
       if (container && container.isConnected && container.clientHeight > 0) {
+        programmaticScrollTopRef.current = container.scrollTop;
         const bottomPosition: ChatScrollPosition = {
           atBottom: true,
           scrollTop: container.scrollTop,
@@ -370,6 +619,7 @@ export const useSmartConversationScroll = ({
       resetNewMessages();
       scrollToBottom();
       if (container && container.isConnected && container.clientHeight > 0) {
+        programmaticScrollTopRef.current = container.scrollTop;
         const bottomPosition: ChatScrollPosition = {
           atBottom: true,
           scrollTop: container.scrollTop,
@@ -388,6 +638,7 @@ export const useSmartConversationScroll = ({
         (current.scopeKey === scopeKey ? current.count : 0) + appended.length,
     }));
   }, [
+    cancelPendingRestore,
     messages,
     messagesRef,
     resetNewMessages,
@@ -397,6 +648,7 @@ export const useSmartConversationScroll = ({
   ]);
 
   const jumpToBottom = useCallback(() => {
+    cancelPendingRestore();
     const container = messagesRef.current;
     const latestId = latestMessagesRef.current.at(-1)?.id;
     lastSeenMessageIdRef.current = latestId;
@@ -427,7 +679,13 @@ export const useSmartConversationScroll = ({
     wasNearBottomRef.current = true;
     setScrolledUp(false);
     resetNewMessages();
-  }, [messagesRef, resetNewMessages, scopeKey, setScrolledUp]);
+  }, [
+    cancelPendingRestore,
+    messagesRef,
+    resetNewMessages,
+    scopeKey,
+    setScrolledUp,
+  ]);
 
   const newMessagesCount =
     newMessagesState.scopeKey === scopeKey ? newMessagesState.count : 0;
