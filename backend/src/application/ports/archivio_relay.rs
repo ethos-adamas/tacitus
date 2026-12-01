@@ -3,6 +3,7 @@ use std::fmt;
 use crate::{
     application::relay::EventoSessione,
     domain::{
+        dispositivi::{CertificatoDispositivo, PasskeyIdentita, RevocaDispositivo},
         gruppi::{GroupId, NomeGruppo, RevocaGruppo},
         identita::TacitusId,
         relazioni::Blocco,
@@ -87,6 +88,9 @@ pub struct StatoPersistitoRelay {
     pub richieste_contatto: Vec<RichiestaContattoPersistita>,
     pub gruppi: Vec<StanzaGruppoPersistita>,
     pub scioglimenti: Vec<ScioglimentoGruppoPersistito>,
+    pub passkey: Vec<(TacitusId, PasskeyIdentita)>,
+    pub dispositivi_collegati: Vec<(TacitusId, CertificatoDispositivo)>,
+    pub revoche_dispositivi: Vec<(TacitusId, RevocaDispositivo)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +163,33 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         &self,
         _mittente: &TacitusId,
         _destinatario: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_passkey(
+        &self,
+        _tacitus_id: &TacitusId,
+        _passkey: &PasskeyIdentita,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_dispositivo_collegato(
+        &self,
+        _tacitus_id: &TacitusId,
+        _certificato: &CertificatoDispositivo,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_revoca_dispositivo(
+        &self,
+        _tacitus_id: &TacitusId,
+        _revoca: &RevocaDispositivo,
+        _ora: i64,
     ) -> Result<(), ErroreArchivio> {
         Ok(())
     }

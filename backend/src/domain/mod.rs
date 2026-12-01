@@ -1,3 +1,4 @@
+pub mod dispositivi;
 pub mod gruppi;
 pub mod identita;
 pub mod relay;

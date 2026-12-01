@@ -1,3 +1,4 @@
+mod dispositivi;
 mod gruppi;
 mod registrazione;
 mod relazioni;
@@ -12,12 +13,15 @@ use std::{
 use crate::{
     application::ports::archivio_relay::{ArchivioRelay, ErroreArchivio, EsitoAccodamentoOffline},
     domain::{
+        dispositivi::{DeviceId, PasskeyIdentita, RevocaDispositivo},
         gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo},
         identita::{IdentitaAutenticata, TacitusId},
         relazioni::{Blocco, IntentoDiContatto, Relazione},
         sessioni::{SessionId, StatoSessione, has_offline_delivery},
     },
 };
+
+use self::dispositivi::DispositivoCollegatoRuntime;
 
 use super::{ComandoRelay, ErroreRelay, EventoRelay, EventoSessione};
 
@@ -93,6 +97,10 @@ pub struct EsitoCodaRelay {
 pub struct Relay {
     identita: HashMap<TacitusId, IdentitaRegistrata>,
     identita_per_sessione: HashMap<SessionId, TacitusId>,
+    sessione_dispositivo: HashMap<SessionId, (TacitusId, DeviceId)>,
+    dispositivi_per_identita: HashMap<TacitusId, HashMap<DeviceId, DispositivoCollegatoRuntime>>,
+    passkey_per_identita: HashMap<TacitusId, PasskeyIdentita>,
+    revoche_dispositivi: HashMap<TacitusId, HashMap<DeviceId, RevocaDispositivo>>,
     intenti: HashSet<IntentoDiContatto>,
     intenti_riconnessione: HashSet<IntentoDiContatto>,
     richieste_contatto: HashMap<(TacitusId, TacitusId), RichiestaContattoPendente>,
@@ -193,6 +201,39 @@ impl Relay {
                     firma: scioglimento.firma,
                 },
             );
+        }
+        for (tid, passkey) in stato.passkey {
+            relay.passkey_per_identita.insert(tid, passkey);
+        }
+        for (tid, revoca) in stato.revoche_dispositivi {
+            relay
+                .revoche_dispositivi
+                .entry(tid)
+                .or_default()
+                .insert(revoca.target_device_id.clone(), revoca);
+        }
+        for (tid, cert) in stato.dispositivi_collegati {
+            let revoked = relay
+                .revoche_dispositivi
+                .get(&tid)
+                .and_then(|map| map.get(&cert.device_id))
+                .is_some_and(|rev| rev.epoch >= cert.epoch);
+            if !revoked {
+                relay
+                    .dispositivi_per_identita
+                    .entry(tid)
+                    .or_default()
+                    .insert(
+                        cert.device_id.clone(),
+                        DispositivoCollegatoRuntime {
+                            device_id: cert.device_id,
+                            label: cert.label,
+                            device_public_key: cert.device_public_key,
+                            epoch: cert.epoch,
+                            sessione: None,
+                        },
+                    );
+            }
         }
         relay.pulisci_stanze_gruppo_dopo_scadenza();
         Ok((relay, scaduti_coda))
@@ -592,6 +633,38 @@ impl Relay {
                 group_id,
                 corpo,
                 &mut esito_coda,
+            ),
+            ComandoRelay::RegistraPasskey {
+                sessione,
+                richiesta,
+                passkey,
+            } => self.registra_passkey(&sessione, richiesta, passkey),
+            ComandoRelay::AutorizzaDispositivo {
+                sessione,
+                richiesta,
+                certificato,
+            } => self.autorizza_dispositivo(&sessione, richiesta, certificato),
+            ComandoRelay::RevocaDispositivo {
+                sessione,
+                richiesta,
+                revoca,
+            } => self.revoca_dispositivo(&sessione, richiesta, revoca),
+            ComandoRelay::ElencaDispositivi {
+                sessione,
+                richiesta,
+            } => self.elenca_dispositivi(&sessione, richiesta),
+            ComandoRelay::InstradaSyncDispositivo {
+                sessione,
+                richiesta,
+                destinatario_device_id,
+                tipo,
+                corpo,
+            } => self.instrada_sync_dispositivo(
+                &sessione,
+                richiesta,
+                destinatario_device_id,
+                tipo,
+                corpo,
             ),
         };
         (risultato, None, esito_coda)

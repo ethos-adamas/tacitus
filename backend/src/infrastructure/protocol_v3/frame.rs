@@ -1,8 +1,13 @@
 use std::str::FromStr;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 
 use crate::domain::{
+    dispositivi::{
+        CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo,
+        valida_etichetta_dispositivo,
+    },
     gruppi::{
         GroupId, MASSIME_REVOCHE_PER_GRUPPO, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo,
         decodifica_chiave_pubblica, decodifica_firma,
@@ -29,6 +34,8 @@ pub enum FrameClient {
         chiave_pubblica: String,
         firma: String,
         features: Vec<String>,
+        device_id: Option<DeviceId>,
+        tacitus_id: Option<TacitusId>,
     },
     SincronizzaBlocchi {
         blocchi: Vec<TacitusId>,
@@ -147,6 +154,27 @@ pub enum FrameClient {
         richiesta: RichiestaId,
         endpoint: String,
     },
+    RegistraPasskey {
+        richiesta: RichiestaId,
+        passkey: PasskeyIdentita,
+    },
+    AutorizzaDispositivo {
+        richiesta: RichiestaId,
+        certificato: CertificatoDispositivo,
+    },
+    RevocaDispositivo {
+        richiesta: RichiestaId,
+        revoca: RevocaDispositivo,
+    },
+    ElencaDispositivi {
+        richiesta: RichiestaId,
+    },
+    InstradaSyncDispositivo {
+        richiesta: RichiestaId,
+        destinatario_device_id: Option<DeviceId>,
+        tipo: TipoSyncDispositivo,
+        corpo: CorpoCifrato,
+    },
 }
 
 impl FrameClient {
@@ -172,7 +200,12 @@ impl FrameClient {
             | Self::InstradaPairwiseGruppo { richiesta, .. }
             | Self::InstradaMessaggioGruppo { richiesta, .. }
             | Self::IscriviPush { richiesta, .. }
-            | Self::DisiscriviPush { richiesta, .. } => Some(richiesta),
+            | Self::DisiscriviPush { richiesta, .. }
+            | Self::RegistraPasskey { richiesta, .. }
+            | Self::AutorizzaDispositivo { richiesta, .. }
+            | Self::RevocaDispositivo { richiesta, .. }
+            | Self::ElencaDispositivi { richiesta, .. }
+            | Self::InstradaSyncDispositivo { richiesta, .. } => Some(richiesta),
             Self::RispostaAutenticazione { .. } | Self::SincronizzaBlocchi { .. } => None,
         }
     }
@@ -247,6 +280,10 @@ enum FrameClientWire {
         signature: String,
         #[serde(default)]
         features: Vec<String>,
+        #[serde(default)]
+        device_id: Option<String>,
+        #[serde(default)]
+        tacitus_id: Option<String>,
     },
     #[serde(rename = "contact.blocks.sync")]
     SincronizzaBlocchi { v: u8, tacitus_ids: Vec<String> },
@@ -416,6 +453,53 @@ enum FrameClientWire {
         request_id: String,
         endpoint: String,
     },
+    #[serde(rename = "device.passkey.register")]
+    RegistraPasskey {
+        v: u8,
+        request_id: String,
+        credential_id: String,
+        public_key: String,
+        rp_id: String,
+    },
+    #[serde(rename = "device.authorize")]
+    AutorizzaDispositivo {
+        v: u8,
+        request_id: String,
+        device_id: String,
+        label: String,
+        device_public_key: String,
+        epoch: u64,
+        auth_kind: String,
+        signature: String,
+        #[serde(default)]
+        authenticator_data: Option<String>,
+        #[serde(default)]
+        client_data_json: Option<String>,
+    },
+    #[serde(rename = "device.revoke")]
+    RevocaDispositivo {
+        v: u8,
+        request_id: String,
+        target_device_id: String,
+        epoch: u64,
+        auth_kind: String,
+        signature: String,
+        #[serde(default)]
+        authenticator_data: Option<String>,
+        #[serde(default)]
+        client_data_json: Option<String>,
+    },
+    #[serde(rename = "device.list")]
+    ElencaDispositivi { v: u8, request_id: String },
+    #[serde(rename = "device.sync.send")]
+    InstradaSyncDispositivo {
+        v: u8,
+        request_id: String,
+        #[serde(default)]
+        to_device_id: Option<String>,
+        sync_kind: String,
+        body: String,
+    },
 }
 
 impl FrameClientWire {
@@ -444,7 +528,12 @@ impl FrameClientWire {
             | Self::InstradaPairwiseGruppo { v, .. }
             | Self::InstradaMessaggioGruppo { v, .. }
             | Self::IscriviPush { v, .. }
-            | Self::DisiscriviPush { v, .. } => *v,
+            | Self::DisiscriviPush { v, .. }
+            | Self::RegistraPasskey { v, .. }
+            | Self::AutorizzaDispositivo { v, .. }
+            | Self::RevocaDispositivo { v, .. }
+            | Self::ElencaDispositivi { v, .. }
+            | Self::InstradaSyncDispositivo { v, .. } => *v,
         }
     }
 }
@@ -460,12 +549,19 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             public_key,
             signature,
             features,
+            device_id,
+            tacitus_id,
             ..
         } => Ok(FrameClient::RispostaAutenticazione {
             nickname,
             chiave_pubblica: public_key,
             firma: signature,
             features: valida_features(features)?,
+            device_id: device_id
+                .as_deref()
+                .map(|raw| DeviceId::parse(raw).map_err(|_| ErroreFrame::NonValido))
+                .transpose()?,
+            tacitus_id: tacitus_id.map(parse_tacitus_id).transpose()?,
         }),
         FrameClientWire::SincronizzaBlocchi { tacitus_ids, .. } => {
             if tacitus_ids.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
@@ -756,7 +852,134 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             richiesta: parse_richiesta(request_id)?,
             endpoint,
         }),
+        FrameClientWire::RegistraPasskey {
+            request_id,
+            credential_id,
+            public_key,
+            rp_id,
+            ..
+        } => {
+            let pk = decodifica_chiave_pubblica(&public_key).map_err(|_| ErroreFrame::NonValido)?;
+            let passkey = PasskeyIdentita::new(credential_id, pk, rp_id)
+                .map_err(|_| ErroreFrame::NonValido)?;
+            Ok(FrameClient::RegistraPasskey {
+                richiesta: parse_richiesta(request_id)?,
+                passkey,
+            })
+        }
+        FrameClientWire::AutorizzaDispositivo {
+            request_id,
+            device_id,
+            label,
+            device_public_key,
+            epoch,
+            auth_kind,
+            signature,
+            authenticator_data,
+            client_data_json,
+            ..
+        } => {
+            if epoch == 0 {
+                return Err(ErroreFrame::NonValido);
+            }
+            let device_id = DeviceId::parse(&device_id).map_err(|_| ErroreFrame::NonValido)?;
+            let label = valida_etichetta_dispositivo(&label).map_err(|_| ErroreFrame::NonValido)?;
+            let device_public_key = decodifica_chiave_pubblica(&device_public_key)
+                .map_err(|_| ErroreFrame::NonValido)?;
+            let signature = decodifica_bytes_b64(&signature, 1, 128)?;
+            let authenticator_data = authenticator_data
+                .as_deref()
+                .map(|raw| decodifica_bytes_b64(raw, 37, 1024))
+                .transpose()?;
+            let client_data_json = client_data_json
+                .as_deref()
+                .map(|raw| decodifica_bytes_b64(raw, 16, 2048))
+                .transpose()?;
+            Ok(FrameClient::AutorizzaDispositivo {
+                richiesta: parse_richiesta(request_id)?,
+                certificato: CertificatoDispositivo {
+                    device_id,
+                    label,
+                    device_public_key,
+                    epoch,
+                    auth_kind,
+                    signature,
+                    authenticator_data,
+                    client_data_json,
+                },
+            })
+        }
+        FrameClientWire::RevocaDispositivo {
+            request_id,
+            target_device_id,
+            epoch,
+            auth_kind,
+            signature,
+            authenticator_data,
+            client_data_json,
+            ..
+        } => {
+            if epoch == 0 {
+                return Err(ErroreFrame::NonValido);
+            }
+            let target_device_id =
+                DeviceId::parse(&target_device_id).map_err(|_| ErroreFrame::NonValido)?;
+            let signature = decodifica_bytes_b64(&signature, 1, 128)?;
+            let authenticator_data = authenticator_data
+                .as_deref()
+                .map(|raw| decodifica_bytes_b64(raw, 37, 1024))
+                .transpose()?;
+            let client_data_json = client_data_json
+                .as_deref()
+                .map(|raw| decodifica_bytes_b64(raw, 16, 2048))
+                .transpose()?;
+            Ok(FrameClient::RevocaDispositivo {
+                richiesta: parse_richiesta(request_id)?,
+                revoca: RevocaDispositivo {
+                    target_device_id,
+                    epoch,
+                    auth_kind,
+                    signature,
+                    authenticator_data,
+                    client_data_json,
+                },
+            })
+        }
+        FrameClientWire::ElencaDispositivi { request_id, .. } => {
+            Ok(FrameClient::ElencaDispositivi {
+                richiesta: parse_richiesta(request_id)?,
+            })
+        }
+        FrameClientWire::InstradaSyncDispositivo {
+            request_id,
+            to_device_id,
+            sync_kind,
+            body,
+            ..
+        } => {
+            let destinatario_device_id = to_device_id
+                .as_deref()
+                .map(|raw| DeviceId::parse(raw).map_err(|_| ErroreFrame::NonValido))
+                .transpose()?;
+            let tipo = TipoSyncDispositivo::parse(&sync_kind).ok_or(ErroreFrame::NonValido)?;
+            Ok(FrameClient::InstradaSyncDispositivo {
+                richiesta: parse_richiesta(request_id)?,
+                destinatario_device_id,
+                tipo,
+                corpo: parse_corpo(body)?,
+            })
+        }
     }
+}
+
+fn decodifica_bytes_b64(raw: &str, min: usize, max: usize) -> Result<Vec<u8>, ErroreFrame> {
+    let decoded = URL_SAFE_NO_PAD
+        .decode(raw.as_bytes())
+        .map_err(|_| ErroreFrame::NonValido)?;
+    if decoded.len() < min || decoded.len() > max {
+        return Err(ErroreFrame::NonValido);
+    }
+    Ok(decoded)
 }
 
 fn valida_features(features: Vec<String>) -> Result<Vec<String>, ErroreFrame> {

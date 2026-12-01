@@ -57,29 +57,60 @@ pub(super) async fn gestisci_connessione(
     };
     permesso.autenticata();
     let sessione = nuova_sessione();
-    let tacitus_id = esito.identita.tacitus_id().clone();
     let vapid_abilitato = vapid_public_key.is_some();
-    let blocchi = esito
-        .blocchi
-        .into_iter()
-        .map(|destinatario| Blocco::new(tacitus_id.clone(), destinatario))
-        .collect();
     let (destinatario, ricevitore) =
         nuovo_canale_sessione_tracciato(sessione.clone(), CAPACITA_MAILBOX_SESSIONE);
-    let iniziali = match relay
-        .registra_con_drenaggio(RegistrazioneSessione {
-            identita: esito.identita,
-            sessione: sessione.clone(),
+    let (tacitus_id, iniziali) = match esito {
+        super::autenticazione::EsitoAutenticazione::Principale {
+            identita,
+            features,
             blocchi,
-            features: esito.features,
-            destinatario,
-        })
-        .await
-    {
-        Ok(iniziali) => iniziali,
-        Err(errore) => {
-            let _ = invia_errore(&mut socket, None, codice_errore(errore)).await;
-            return;
+        } => {
+            let tacitus_id = identita.tacitus_id().clone();
+            let blocchi = blocchi
+                .into_iter()
+                .map(|destinatario| Blocco::new(tacitus_id.clone(), destinatario))
+                .collect();
+            let iniziali = match relay
+                .registra_con_drenaggio(RegistrazioneSessione {
+                    identita,
+                    sessione: sessione.clone(),
+                    blocchi,
+                    features,
+                    destinatario,
+                })
+                .await
+            {
+                Ok(iniziali) => iniziali,
+                Err(errore) => {
+                    let _ = invia_errore(&mut socket, None, codice_errore(errore)).await;
+                    return;
+                }
+            };
+            (tacitus_id, iniziali)
+        }
+        super::autenticazione::EsitoAutenticazione::DispositivoCollegato {
+            tacitus_id,
+            device_id,
+            device_public_key,
+        } => {
+            let iniziali = match relay
+                .registra_dispositivo_collegato(
+                    tacitus_id.clone(),
+                    device_id,
+                    device_public_key,
+                    sessione.clone(),
+                    destinatario,
+                )
+                .await
+            {
+                Ok(iniziali) => iniziali,
+                Err(errore) => {
+                    let _ = invia_errore(&mut socket, None, codice_errore(errore)).await;
+                    return;
+                }
+            };
+            (tacitus_id, iniziali)
         }
     };
     info!(evento = "sessione_aperta");
@@ -621,6 +652,55 @@ fn comando(
                 corpo,
             })
         }
+        FrameClient::RegistraPasskey { richiesta, passkey } => {
+            limiti.contatto(ora)?;
+            Ok(ComandoRelay::RegistraPasskey {
+                sessione: sessione.clone(),
+                richiesta,
+                passkey,
+            })
+        }
+        FrameClient::AutorizzaDispositivo {
+            richiesta,
+            certificato,
+        } => {
+            limiti.contatto(ora)?;
+            Ok(ComandoRelay::AutorizzaDispositivo {
+                sessione: sessione.clone(),
+                richiesta,
+                certificato,
+            })
+        }
+        FrameClient::RevocaDispositivo { richiesta, revoca } => {
+            limiti.contatto(ora)?;
+            Ok(ComandoRelay::RevocaDispositivo {
+                sessione: sessione.clone(),
+                richiesta,
+                revoca,
+            })
+        }
+        FrameClient::ElencaDispositivi { richiesta } => {
+            limiti.contatto(ora)?;
+            Ok(ComandoRelay::ElencaDispositivi {
+                sessione: sessione.clone(),
+                richiesta,
+            })
+        }
+        FrameClient::InstradaSyncDispositivo {
+            richiesta,
+            destinatario_device_id,
+            tipo,
+            corpo,
+        } => {
+            limiti.messaggio(ora, corpo.as_str().len())?;
+            Ok(ComandoRelay::InstradaSyncDispositivo {
+                sessione: sessione.clone(),
+                richiesta,
+                destinatario_device_id,
+                tipo,
+                corpo,
+            })
+        }
         FrameClient::RispostaAutenticazione { .. }
         | FrameClient::SincronizzaBlocchi { .. }
         | FrameClient::IscriviPush { .. }
@@ -657,6 +737,7 @@ async fn chiudi_socket(socket: &mut WebSocket, motivo: MotivoChiusura) -> Result
         MotivoChiusura::RiavvioServizio => (1012, "service restart"),
         MotivoChiusura::SessioneLenta => (1013, "slow session"),
         MotivoChiusura::SessioneSostituita => (close_code::NORMAL, "session replaced"),
+        MotivoChiusura::DispositivoRevocato => (4001, "device revoked"),
     };
     timeout(
         TIMEOUT_SCRITTURA,

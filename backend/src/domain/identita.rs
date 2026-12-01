@@ -12,6 +12,10 @@ impl TacitusId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn to_bytes(&self) -> [u8; 16] {
+        parse_tacitus_id(&self.0).expect("valid TacitusId")
+    }
 }
 
 impl FromStr for TacitusId {

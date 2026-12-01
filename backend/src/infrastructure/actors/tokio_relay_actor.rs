@@ -18,6 +18,7 @@ use crate::{
         },
     },
     domain::{
+        dispositivi::DeviceId,
         gruppi::{GroupId, TipoPayloadPairwiseGruppo},
         identita::TacitusId,
         relay::TipoPayload,
@@ -39,6 +40,14 @@ enum MessaggioActor {
     Registra {
         registrazione: RegistrazioneSessione,
         separa_iniziali: bool,
+        risposta: oneshot::Sender<Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>>,
+    },
+    RegistraDispositivo {
+        tacitus_id: TacitusId,
+        device_id: DeviceId,
+        device_public_key: Vec<u8>,
+        sessione: SessionId,
+        destinatario: Arc<dyn DestinatarioSessione>,
         risposta: oneshot::Sender<Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>>,
     },
     Scadenza(ComandoRelay),
@@ -87,6 +96,51 @@ impl RelayHandle {
             if let Err(errore) = mailbox.try_send(MessaggioActor::Registra {
                 registrazione,
                 separa_iniziali: true,
+                risposta,
+            }) {
+                metriche.registra_auth(EsitoAuth::Capacity);
+                return Err(match errore {
+                    mpsc::error::TrySendError::Full(_) => {
+                        metriche.incrementa_mailbox_droppate();
+                        metriche.registra_errore(CodiceErrore::ServerBusy);
+                        ErroreCoordinatore::ServerOccupato
+                    }
+                    mpsc::error::TrySendError::Closed(_) => {
+                        metriche.registra_errore(CodiceErrore::ServerUnavailable);
+                        ErroreCoordinatore::ActorTerminato
+                    }
+                });
+            }
+            match ricevitore.await {
+                Ok(risultato) => risultato,
+                Err(_) => {
+                    metriche.registra_auth(EsitoAuth::Capacity);
+                    metriche.registra_errore(CodiceErrore::ServerUnavailable);
+                    Err(ErroreCoordinatore::ActorTerminato)
+                }
+            }
+        }
+    }
+
+    pub fn registra_dispositivo_collegato(
+        &self,
+        tacitus_id: TacitusId,
+        device_id: DeviceId,
+        device_public_key: Vec<u8>,
+        sessione: SessionId,
+        destinatario: Arc<dyn DestinatarioSessione>,
+    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
+    {
+        let mailbox = self.mailbox.clone();
+        let metriche = self.metriche.clone();
+        async move {
+            let (risposta, ricevitore) = oneshot::channel();
+            if let Err(errore) = mailbox.try_send(MessaggioActor::RegistraDispositivo {
+                tacitus_id,
+                device_id,
+                device_public_key,
+                sessione,
+                destinatario,
                 risposta,
             }) {
                 metriche.registra_auth(EsitoAuth::Capacity);
@@ -429,6 +483,23 @@ impl RelayActor {
                             let risultato = self.registra(registrazione, separa_iniziali);
                             let _ = risposta.send(risultato);
                         }
+                        MessaggioActor::RegistraDispositivo {
+                            tacitus_id,
+                            device_id,
+                            device_public_key,
+                            sessione,
+                            destinatario,
+                            risposta,
+                        } => {
+                            let risultato = self.registra_dispositivo(
+                                tacitus_id,
+                                device_id,
+                                device_public_key,
+                                sessione,
+                                destinatario,
+                            );
+                            let _ = risposta.send(risultato);
+                        }
                         MessaggioActor::Scadenza(comando) => {
                             let _ = self.processa(comando);
                         }
@@ -559,12 +630,17 @@ impl RelayActor {
             | ComandoRelay::RispondiInvitoGruppo { sessione, .. }
             | ComandoRelay::RimuoviMembroGruppo { sessione, .. }
             | ComandoRelay::EliminaGruppo { sessione, .. }
-            | ComandoRelay::AbbandonaGruppo { sessione, .. } => Some(sessione.clone()),
+            | ComandoRelay::AbbandonaGruppo { sessione, .. }
+            | ComandoRelay::RegistraPasskey { sessione, .. }
+            | ComandoRelay::AutorizzaDispositivo { sessione, .. }
+            | ComandoRelay::RevocaDispositivo { sessione, .. }
+            | ComandoRelay::ElencaDispositivi { sessione, .. } => Some(sessione.clone()),
             ComandoRelay::Disconnetti { .. }
             | ComandoRelay::ScadenzaSessione { .. }
             | ComandoRelay::Instrada { .. }
             | ComandoRelay::InstradaPairwiseGruppo { .. }
-            | ComandoRelay::InstradaMessaggioGruppo { .. } => None,
+            | ComandoRelay::InstradaMessaggioGruppo { .. }
+            | ComandoRelay::InstradaSyncDispositivo { .. } => None,
         };
         let (risultato, esito_riconnessioni, esito_coda) = self.relay.esegui_con_dettagli(comando);
         if let Some(esito) = esito_riconnessioni {
@@ -598,6 +674,52 @@ impl RelayActor {
             }
             ErroreCoordinatore::Relay(errore)
         })
+    }
+
+    fn registra_dispositivo(
+        &mut self,
+        tacitus_id: TacitusId,
+        device_id: DeviceId,
+        device_public_key: Vec<u8>,
+        sessione: SessionId,
+        destinatario: Arc<dyn DestinatarioSessione>,
+    ) -> Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore> {
+        self.destinatari
+            .insert(sessione.clone(), Arc::clone(&destinatario));
+        let eventi = match self.relay.registra_dispositivo_collegato(
+            tacitus_id,
+            device_id,
+            device_public_key,
+            sessione.clone(),
+        ) {
+            Ok(eventi) => eventi,
+            Err(errore) => {
+                self.destinatari.remove(&sessione);
+                self.aggiorna_metriche_stato();
+                self.registra_errore_registrazione(errore);
+                return Err(ErroreCoordinatore::Relay(errore));
+            }
+        };
+        let mut iniziali = Vec::new();
+        let mut restanti = Vec::with_capacity(eventi.len());
+        for evento in eventi {
+            match evento {
+                EventoRelay::Consegna {
+                    sessione: target,
+                    evento,
+                } if target == sessione => {
+                    iniziali.push(EventoSessioneAccodabile {
+                        queue_id: None,
+                        evento,
+                    });
+                }
+                altro => restanti.push(altro),
+            }
+        }
+        let _ = self.processa_eventi(restanti, ModalitaConsegna::MigliorSforzo);
+        self.aggiorna_metriche_stato();
+        self.metriche.registra_auth(EsitoAuth::Ok);
+        Ok(iniziali)
     }
 
     fn registra(

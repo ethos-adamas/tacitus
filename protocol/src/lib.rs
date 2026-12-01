@@ -1,7 +1,14 @@
 //! Protocollo crittografico Tacitus V2 condiviso da Web, mobile e test nativi.
 
+mod devices;
 mod groups;
 mod images;
+pub use devices::{
+    device_auth_payload, device_certificate_payload, device_revocation_payload, format_device_id,
+    generate_device_id, normalize_device_label, parse_device_id, verify_device_certificate,
+    verify_device_revocation, verify_direct_p256_signature, verify_webauthn_p256_signature,
+    webauthn_challenge_for_payload,
+};
 pub use groups::{
     GroupReceiverKey, GroupSenderKey, format_group_id, generate_group_id, group_dissolve_payload,
     group_member_payload, group_revoke_payload, normalize_group_name, parse_group_id,

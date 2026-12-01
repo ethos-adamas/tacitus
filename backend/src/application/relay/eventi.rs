@@ -1,6 +1,9 @@
 use std::time::Duration;
 
 use crate::domain::{
+    dispositivi::{
+        DeviceId, PasskeyIdentita, RevocaDispositivo, StatoDispositivoOnline, TipoSyncDispositivo,
+    },
     gruppi::{
         GroupId, MembroGruppoOnline, MembroStatoGruppo, NomeGruppo, RevocaGruppo,
         TipoPayloadPairwiseGruppo,
@@ -160,6 +163,38 @@ pub enum EventoSessione {
         richiesta: RichiestaId,
         group_id: GroupId,
     },
+    PasskeyRegistrata {
+        richiesta: Option<RichiestaId>,
+        passkey: PasskeyIdentita,
+    },
+    DispositivoAutorizzato {
+        richiesta: Option<RichiestaId>,
+        dispositivo: StatoDispositivoOnline,
+    },
+    DispositivoRevocato {
+        richiesta: Option<RichiestaId>,
+        revoca: RevocaDispositivo,
+    },
+    StatoDispositivi {
+        richiesta: RichiestaId,
+        dispositivi: Vec<StatoDispositivoOnline>,
+        passkey: Option<PasskeyIdentita>,
+        revoche: Vec<RevocaDispositivo>,
+    },
+    PresenzaDispositivoCambiata {
+        device_id: DeviceId,
+        label: String,
+        online: bool,
+    },
+    SyncDispositivoInviato {
+        richiesta: RichiestaId,
+        consegnati: u32,
+    },
+    SyncDispositivoRicevuto {
+        mittente_device_id: DeviceId,
+        tipo: TipoSyncDispositivo,
+        corpo: CorpoCifrato,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +206,7 @@ pub struct EventoSessioneAccodabile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MotivoChiusura {
     SessioneSostituita,
+    DispositivoRevocato,
     SessioneLenta,
     RiavvioServizio,
 }

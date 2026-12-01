@@ -25,6 +25,7 @@ use crate::{
         relay::EventoSessione,
     },
     domain::{
+        dispositivi::{CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo},
         gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
         identita::TacitusId,
         relay::{CorpoCifrato, TipoPayload},
@@ -155,6 +156,40 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 );
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_tacitus_id
     ON push_subscriptions (tacitus_id, updated_at, id);
+
+CREATE TABLE IF NOT EXISTS identity_passkeys (
+    tacitus_id TEXT PRIMARY KEY,
+    credential_id TEXT NOT NULL,
+    public_key BLOB NOT NULL,
+    rp_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS linked_devices (
+    tacitus_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    device_public_key BLOB NOT NULL,
+    epoch INTEGER NOT NULL,
+    auth_kind TEXT NOT NULL,
+    signature BLOB NOT NULL,
+    authenticator_data BLOB,
+    client_data_json BLOB,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (tacitus_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS device_revocations (
+    tacitus_id TEXT NOT NULL,
+    target_device_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    auth_kind TEXT NOT NULL,
+    signature BLOB NOT NULL,
+    authenticator_data BLOB,
+    client_data_json BLOB,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (tacitus_id, target_device_id)
+);
 "#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1467,9 +1502,250 @@ impl ArchivioRelay for SqliteStore {
             }
         }
 
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT tacitus_id, credential_id, public_key, rp_id FROM identity_passkeys",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            for row in rows {
+                let (tid_raw, credential_id, public_key, rp_id) =
+                    row.map_err(|_| ErroreArchivio)?;
+                if let Ok(tid) = TacitusId::from_str(&tid_raw)
+                    && let Ok(passkey) = PasskeyIdentita::new(credential_id, public_key, rp_id)
+                {
+                    stato.passkey.push((tid, passkey));
+                }
+            }
+        }
+
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT tacitus_id, device_id, label, device_public_key, epoch, auth_kind, signature, authenticator_data, client_data_json
+                     FROM linked_devices",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Vec<u8>>(6)?,
+                        row.get::<_, Option<Vec<u8>>>(7)?,
+                        row.get::<_, Option<Vec<u8>>>(8)?,
+                    ))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            for row in rows {
+                let (
+                    tid_raw,
+                    did_raw,
+                    label,
+                    device_public_key,
+                    epoch_raw,
+                    auth_kind,
+                    signature,
+                    authenticator_data,
+                    client_data_json,
+                ) = row.map_err(|_| ErroreArchivio)?;
+                if let (Ok(tid), Ok(device_id), Ok(epoch)) = (
+                    TacitusId::from_str(&tid_raw),
+                    DeviceId::parse(&did_raw),
+                    u64::try_from(epoch_raw),
+                ) {
+                    stato.dispositivi_collegati.push((
+                        tid,
+                        CertificatoDispositivo {
+                            device_id,
+                            label,
+                            device_public_key,
+                            epoch,
+                            auth_kind,
+                            signature,
+                            authenticator_data,
+                            client_data_json,
+                        },
+                    ));
+                }
+            }
+        }
+
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT tacitus_id, target_device_id, epoch, auth_kind, signature, authenticator_data, client_data_json
+                     FROM device_revocations",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Vec<u8>>(4)?,
+                        row.get::<_, Option<Vec<u8>>>(5)?,
+                        row.get::<_, Option<Vec<u8>>>(6)?,
+                    ))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            for row in rows {
+                let (
+                    tid_raw,
+                    did_raw,
+                    epoch_raw,
+                    auth_kind,
+                    signature,
+                    authenticator_data,
+                    client_data_json,
+                ) = row.map_err(|_| ErroreArchivio)?;
+                if let (Ok(tid), Ok(target_device_id), Ok(epoch)) = (
+                    TacitusId::from_str(&tid_raw),
+                    DeviceId::parse(&did_raw),
+                    u64::try_from(epoch_raw),
+                ) {
+                    stato.revoche_dispositivi.push((
+                        tid,
+                        RevocaDispositivo {
+                            target_device_id,
+                            epoch,
+                            auth_kind,
+                            signature,
+                            authenticator_data,
+                            client_data_json,
+                        },
+                    ));
+                }
+            }
+        }
+
         tx.commit().map_err(|_| ErroreArchivio)?;
         stato.gruppi = stanze.into_values().collect();
         Ok((stato, expired_queue))
+    }
+
+    fn salva_passkey(
+        &self,
+        tacitus_id: &TacitusId,
+        passkey: &PasskeyIdentita,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        conn.execute(
+            "INSERT INTO identity_passkeys (tacitus_id, credential_id, public_key, rp_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(tacitus_id) DO UPDATE SET
+                 credential_id = excluded.credential_id,
+                 public_key = excluded.public_key,
+                 rp_id = excluded.rp_id,
+                 updated_at = excluded.updated_at",
+            params![
+                tacitus_id.as_str(),
+                &passkey.credential_id,
+                &passkey.public_key,
+                &passkey.rp_id,
+                ora
+            ],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
+    fn salva_dispositivo_collegato(
+        &self,
+        tacitus_id: &TacitusId,
+        certificato: &CertificatoDispositivo,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let epoch = i64::try_from(certificato.epoch).map_err(|_| ErroreArchivio)?;
+        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        conn.execute(
+            "INSERT INTO linked_devices (
+                 tacitus_id, device_id, label, device_public_key, epoch, auth_kind,
+                 signature, authenticator_data, client_data_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
+                 label = excluded.label,
+                 device_public_key = excluded.device_public_key,
+                 epoch = excluded.epoch,
+                 auth_kind = excluded.auth_kind,
+                 signature = excluded.signature,
+                 authenticator_data = excluded.authenticator_data,
+                 client_data_json = excluded.client_data_json,
+                 updated_at = excluded.updated_at",
+            params![
+                tacitus_id.as_str(),
+                certificato.device_id.as_str(),
+                &certificato.label,
+                &certificato.device_public_key,
+                epoch,
+                &certificato.auth_kind,
+                &certificato.signature,
+                certificato.authenticator_data.as_deref(),
+                certificato.client_data_json.as_deref(),
+                ora
+            ],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
+    fn salva_revoca_dispositivo(
+        &self,
+        tacitus_id: &TacitusId,
+        revoca: &RevocaDispositivo,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let epoch = i64::try_from(revoca.epoch).map_err(|_| ErroreArchivio)?;
+        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "DELETE FROM linked_devices WHERE tacitus_id = ?1 AND device_id = ?2",
+            params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "INSERT INTO device_revocations (
+                 tacitus_id, target_device_id, epoch, auth_kind,
+                 signature, authenticator_data, client_data_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(tacitus_id, target_device_id) DO UPDATE SET
+                 epoch = excluded.epoch,
+                 auth_kind = excluded.auth_kind,
+                 signature = excluded.signature,
+                 authenticator_data = excluded.authenticator_data,
+                 client_data_json = excluded.client_data_json,
+                 updated_at = excluded.updated_at",
+            params![
+                tacitus_id.as_str(),
+                revoca.target_device_id.as_str(),
+                epoch,
+                &revoca.auth_kind,
+                &revoca.signature,
+                revoca.authenticator_data.as_deref(),
+                revoca.client_data_json.as_deref(),
+                ora
+            ],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.commit().map_err(|_| ErroreArchivio)?;
+        Ok(())
     }
 
     fn salva_meta_identita(

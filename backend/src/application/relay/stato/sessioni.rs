@@ -17,6 +17,9 @@ impl Relay {
         &mut self,
         sessione: &SessionId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        if let Some(eventi) = self.disconnetti_dispositivo_secondario(sessione) {
+            return Ok(eventi);
+        }
         let identita = self.identita_della_sessione(sessione)?.clone();
         self.identita_per_sessione.remove(sessione);
         self.rimuovi_intenti_uscenti(&identita);

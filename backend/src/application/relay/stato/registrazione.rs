@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use crate::domain::{
+    dispositivi::DeviceId,
     gruppi::GroupId,
     identita::{IdentitaAutenticata, TacitusId},
     relazioni::{Blocco, MASSIMO_BLOCCHI_PER_IDENTITA},
@@ -190,6 +191,54 @@ impl Relay {
             ));
         }
         (Ok(eventi), esito_coda)
+    }
+
+    pub fn registra_dispositivo_collegato(
+        &mut self,
+        tacitus_id: TacitusId,
+        device_id: DeviceId,
+        device_public_key: Vec<u8>,
+        sessione: SessionId,
+    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        if device_id.is_primary() {
+            return Err(ErroreRelay::AutenticazioneFallita);
+        }
+        let device = self
+            .dispositivi_per_identita
+            .get(&tacitus_id)
+            .and_then(|map| map.get(&device_id))
+            .ok_or(ErroreRelay::AutenticazioneFallita)?;
+        if device.device_public_key != device_public_key {
+            return Err(ErroreRelay::AutenticazioneFallita);
+        }
+        if self
+            .revoche_dispositivi
+            .get(&tacitus_id)
+            .and_then(|map| map.get(&device_id))
+            .is_some_and(|rev| rev.epoch >= device.epoch)
+        {
+            return Err(ErroreRelay::AutenticazioneFallita);
+        }
+
+        let nickname = self
+            .meta_identita(&tacitus_id)
+            .map(|(nick, _)| nick)
+            .unwrap_or_else(|| "tacitus".to_owned());
+
+        let mut eventi = self.collega_sessione_dispositivo(&tacitus_id, &device_id, &sessione);
+        eventi.push(EventoRelay::Consegna {
+            sessione: sessione.clone(),
+            evento: EventoSessione::AutenticazioneCompletata {
+                nickname,
+                tacitus_id: tacitus_id.clone(),
+            },
+        });
+        eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione));
+        eventi.push(EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::CodaOfflineDrenata,
+        });
+        Ok(eventi)
     }
 
     fn valida_blocchi(&self, identita: &TacitusId, blocchi: &[Blocco]) -> Result<(), ErroreRelay> {

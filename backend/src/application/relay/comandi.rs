@@ -1,4 +1,7 @@
 use crate::domain::{
+    dispositivi::{
+        CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo,
+    },
     gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
     identita::TacitusId,
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
@@ -135,6 +138,32 @@ pub enum ComandoRelay {
         sessione: SessionId,
         richiesta: RichiestaId,
         group_id: GroupId,
+        corpo: CorpoCifrato,
+    },
+    RegistraPasskey {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        passkey: PasskeyIdentita,
+    },
+    AutorizzaDispositivo {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        certificato: CertificatoDispositivo,
+    },
+    RevocaDispositivo {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        revoca: RevocaDispositivo,
+    },
+    ElencaDispositivi {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+    },
+    InstradaSyncDispositivo {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        destinatario_device_id: Option<DeviceId>,
+        tipo: TipoSyncDispositivo,
         corpo: CorpoCifrato,
     },
 }
