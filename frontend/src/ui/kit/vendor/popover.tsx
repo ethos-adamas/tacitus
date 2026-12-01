@@ -13,7 +13,7 @@ export const PopoverContent = forwardRef<
   <PopoverPrimitive.Popover.Content
     ref={ref}
     className={cn(
-      'z-50 w-[min(300px,calc(100vw-2rem))] rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-xl outline-none',
+      'z-50 max-h-[min(var(--radix-popover-content-available-height,calc(var(--viewport-height,100dvh)-2rem)),calc(var(--viewport-height,100dvh)-2rem))] w-[min(300px,calc(100vw-2rem))] overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-xl outline-none',
       className,
     )}
     {...props}

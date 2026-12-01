@@ -68,4 +68,6 @@ it('applica la classe app-modal-dialog e max-height legato a --viewport-height',
   const dialog = screen.getByRole('dialog');
   expect(dialog.classList.contains('app-modal-dialog')).toBe(true);
   expect(dialog.className).toContain('--viewport-height');
+  expect(dialog.className).toContain('overflow-y-auto');
+  expect(dialog.className).toContain('overscroll-contain');
 });

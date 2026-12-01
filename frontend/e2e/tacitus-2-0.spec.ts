@@ -1116,4 +1116,76 @@ test.describe('Tacitus 2.0.0', () => {
 
     await closePersonas(alice, bob, carol);
   });
+
+  test('scroll su mobile nel pannello Impostazioni e nelle modali aperte', async ({
+    browser,
+  }) => {
+    // Given: utente su viewport mobile compatta
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 560 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const alice = await createPersonaInContext(context, 'alice_scroll');
+
+    // When: apre il pannello Impostazioni Tacitus
+    await alice.page
+      .getByLabel('Impostazioni Tacitus', { exact: true })
+      .click();
+    const settingsPanel = alice.page.locator('.settings-panel');
+    await expect(settingsPanel).toBeVisible();
+
+    // Then: il pannello resta dentro il viewport ed è effettivamente scrollabile fino in fondo
+    const settingsMetrics = await settingsPanel.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      el.scrollTop = el.scrollHeight;
+      return {
+        bottom: rect.bottom,
+        viewportHeight: window.innerHeight,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        scrollTopAfter: el.scrollTop,
+        overflowY: getComputedStyle(el).overflowY,
+      };
+    });
+    expect(settingsMetrics.overflowY).toBe('auto');
+    expect(settingsMetrics.bottom).toBeLessThanOrEqual(
+      settingsMetrics.viewportHeight + 1,
+    );
+    expect(settingsMetrics.scrollHeight).toBeGreaterThan(
+      settingsMetrics.clientHeight,
+    );
+    expect(settingsMetrics.scrollTopAfter).toBeGreaterThan(0);
+
+    // When: apre la modale Dispositivi collegati & Passkey
+    await settingsPanel
+      .getByRole('button', { name: /Dispositivi collegati/i })
+      .click();
+
+    // Then: il pannello impostazioni si chiude e la modale aperta resta entro il viewport con scroll abilitato
+    await expect(settingsPanel).toHaveCount(0);
+    const modal = alice.page.locator('.app-modal-dialog');
+    await expect(modal).toBeVisible();
+    const modalMetrics = await modal.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const canScroll = el.scrollHeight > el.clientHeight;
+      el.scrollTop = el.scrollHeight;
+      return {
+        bottom: rect.bottom,
+        viewportHeight: window.innerHeight,
+        canScroll,
+        scrollTopAfter: el.scrollTop,
+        overflowY: getComputedStyle(el).overflowY,
+      };
+    });
+    expect(modalMetrics.overflowY).toBe('auto');
+    expect(modalMetrics.bottom).toBeLessThanOrEqual(
+      modalMetrics.viewportHeight + 1,
+    );
+    if (modalMetrics.canScroll) {
+      expect(modalMetrics.scrollTopAfter).toBeGreaterThan(0);
+    }
+
+    await closePersonas(alice);
+  });
 });

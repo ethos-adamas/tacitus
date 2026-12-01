@@ -33,7 +33,7 @@ export const AlertDialogContent = forwardRef<
   <AlertDialogPrimitive.AlertDialog.Content
     ref={ref}
     className={cn(
-      'app-modal-dialog fixed left-1/2 top-1/2 z-[60] grid max-h-[calc(var(--viewport-height,100dvh)-env(safe-area-inset-top,0px)-2rem)] w-[min(500px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-border bg-card p-4 text-card-foreground shadow-xl focus:outline-none sm:p-6',
+      'app-modal-dialog fixed left-1/2 top-1/2 z-[60] grid max-h-[calc(var(--viewport-height,100dvh)-env(safe-area-inset-top,0px)-2rem)] w-[min(500px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 content-start gap-4 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-4 text-card-foreground shadow-xl focus:outline-none sm:p-6',
       className,
     )}
     {...props}

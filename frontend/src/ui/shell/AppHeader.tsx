@@ -32,17 +32,31 @@ const AppHeader = () => {
   const { cambiaNotifiche, cambiaSuonoNotifiche, notifiche, suonoSupportato } =
     useImpostazioniNotifiche();
   const [notificationsPending, setNotificationsPending] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [appLockOpen, setAppLockOpen] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const notificationsPendingRef = useRef(false);
 
-  const openShare = () => setShareOpen(true);
+  const openShare = () => {
+    setSettingsOpen(false);
+    setShareOpen(true);
+  };
   const closeShare = () => setShareOpen(false);
-  const openAppLock = () => setAppLockOpen(true);
+  const openAppLock = () => {
+    setSettingsOpen(false);
+    setAppLockOpen(true);
+  };
   const closeAppLock = () => setAppLockOpen(false);
-  const openDevices = () => setDevicesOpen(true);
+  const openDevices = () => {
+    setSettingsOpen(false);
+    setDevicesOpen(true);
+  };
   const closeDevices = () => setDevicesOpen(false);
+  const lockNow = () => {
+    setSettingsOpen(false);
+    blocca();
+  };
   const openSavedMessages = () => dispatch(messaggiSalvatiSelezionati(true));
 
   if (identitaState.stato !== 'pronta') {
@@ -121,6 +135,8 @@ const AppHeader = () => {
       <header className="app-header">
         <Brand />
         <SettingsPopover
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
           trigger={
             <Button
               variant="ghost"
@@ -190,7 +206,7 @@ const AppHeader = () => {
                   : 'Blocco con Passcode'}
               </Button>
               {appLockEnabled && (
-                <Button type="button" variant="ghost" onClick={blocca}>
+                <Button type="button" variant="ghost" onClick={lockNow}>
                   Blocca ora
                 </Button>
               )}

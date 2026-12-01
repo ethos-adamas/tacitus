@@ -309,7 +309,7 @@
 .unread-reaction-jump, .new-messages-jump { position: relative; width: 48px; min-width: 48px; height: 48px; min-height: 48px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--text); box-shadow: var(--overlay-shadow); }
 .unread-reaction-jump:hover, .new-messages-jump:hover { background: var(--sel); }
 .unread-reaction-count, .new-messages-count { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; display: inline-grid; place-items: center; border-radius: 999px; background: var(--action); color: var(--on-action); font: 600 calc(11px * var(--ui))/1 var(--font-ui); }
-.reaction-details-popover { width: min(280px, calc(100vw - 24px)); max-height: min(320px, 50dvh); overflow-y: auto; display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); color: var(--text); box-shadow: var(--overlay-shadow); }
+.reaction-details-popover { width: min(280px, calc(100vw - 24px)); max-height: min(320px, 50dvh); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); color: var(--text); box-shadow: var(--overlay-shadow); }
 .reaction-details-heading { margin: 0; font: 600 calc(12px * var(--ui))/1.2 var(--font-ui); color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
 .reaction-details-list { display: grid; gap: 8px; }
 .reaction-details-group { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--rail); }
@@ -334,8 +334,8 @@
 .message-context-backdrop { position: fixed; inset: 0; z-index: 60; }
 .message-context-backdrop.desktop { pointer-events: none; }
 .message-context-backdrop.mobile { display: flex; align-items: center; justify-content: center; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); background: var(--backdrop); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
-.message-context-popover { position: fixed; pointer-events: auto; display: grid; gap: 6px; width: max-content; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); color: var(--text); box-shadow: var(--overlay-shadow); outline: none; }
-.message-context-sheet { display: flex; flex-direction: column; align-items: stretch; gap: 12px; width: min(420px, 100%); max-height: 100%; overflow-y: auto; outline: none; }
+.message-context-popover { position: fixed; pointer-events: auto; display: grid; gap: 6px; width: max-content; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); color: var(--text); box-shadow: var(--overlay-shadow); outline: none; }
+.message-context-sheet { display: flex; flex-direction: column; align-items: stretch; gap: 12px; width: min(420px, 100%); max-height: 100%; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; outline: none; }
 .reaction-bar { display: flex; align-items: center; gap: 2px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); box-shadow: var(--overlay-shadow); }
 .message-context-popover .reaction-bar { box-shadow: none; border: 0; padding: 2px 0; }
 .message-context-sheet .reaction-bar { align-self: center; max-width: 100%; overflow-x: auto; }
@@ -391,7 +391,7 @@ emoji-picker { --input-font-size: 16px; }
 /* Shared controls and overlays. Radix owns focus, portals, dismissal and semantics. */
 button { font-size: calc(14px * var(--ui)); line-height: 20px; }
 .icon-button { width: 44px; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 50%; }
-.settings-panel { width: min(360px, calc(100vw - 32px)); padding: 20px; border: 0; border-radius: var(--radius-panel); background: var(--surface); box-shadow: var(--overlay-shadow); }
+.settings-panel { width: min(360px, calc(100vw - 32px)); max-height: min(calc(var(--radix-popover-content-available-height, 100dvh) - env(safe-area-inset-bottom, 0px)), calc(var(--viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 32px)); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 20px; border: 0; border-radius: var(--radius-panel); background: var(--surface); box-shadow: var(--overlay-shadow); }
 .settings-heading { margin-bottom: 20px; font-size: calc(16px * var(--ui)); line-height: 22px; font-weight: 600; }
 .settings-content { display: grid; gap: 14px; }
 .settings-content > button { width: 100%; }
@@ -415,6 +415,7 @@ select { font-size: 16px; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; min-width: 0; }
 .modal-description, .alert-dialog-description, .contact-settings-description { margin: 0; color: var(--muted); font: 14px/22px var(--font-reading); }
 .modal-body { display: grid; min-width: 0; gap: 18px; }
+.app-modal-dialog { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; align-content: start; }
 [role='dialog'], [role='alertdialog'] { border: 0; border-radius: var(--radius-panel); box-shadow: var(--overlay-shadow); }
 .identity-actions { display: grid; gap: 8px; }
 .share-identity-body { display: grid; justify-items: center; gap: 16px; min-width: 0; }
@@ -430,7 +431,7 @@ select { font-size: 16px; }
 .contact-management { display: grid; gap: 10px; margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--line); }
 .contact-management h3 { margin: 0; color: var(--muted); font-size: calc(12px * var(--ui)); line-height: 16px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
 .contact-photo-select { min-width: 0; max-width: 100%; }
-.group-member-picker { display: grid; gap: 4px; margin: 0; padding: 6px 8px; max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--rail); }
+.group-member-picker { display: grid; gap: 4px; margin: 0; padding: 6px 8px; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--rail); }
 .field-legend { padding: 0 4px; font: 600 calc(13px * var(--ui))/18px var(--font-ui); color: var(--muted); }
 .group-section-first { display: grid; gap: 10px; }
 .group-section { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
@@ -440,7 +441,7 @@ select { font-size: 16px; }
 .group-tab:hover { color: var(--text); background: var(--hover); }
 .group-tab:focus-visible { outline-offset: 2px; }
 .group-tab[aria-selected='true'] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px #0000001a; }
-.group-member-list { display: grid; gap: 8px; max-height: 220px; overflow-y: auto; }
+.group-member-list { display: grid; gap: 8px; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .group-member-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--rail); }
 .group-member-meta { min-width: 0; display: grid; gap: 2px; }
 .group-member-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -453,7 +454,7 @@ select { font-size: 16px; }
 .toast[role='alert'] { color: var(--toast-ink); }
 
 /* The same language applies before the first conversation. */
-.landing { height: 100%; overflow-y: auto; overscroll-behavior: contain; display: grid; place-items: center; padding: calc(env(safe-area-inset-top, 0px) + 32px) 16px calc(env(safe-area-inset-bottom, 0px) + 32px); }
+.landing { height: 100%; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; display: grid; place-items: center; padding: calc(env(safe-area-inset-top, 0px) + 32px) 16px calc(env(safe-area-inset-bottom, 0px) + 32px); }
 .landing-settings { position: fixed; top: max(16px, env(safe-area-inset-top)); right: 16px; z-index: 1; }
 .identity-card { width: min(440px, 100%); padding: 32px; border-radius: var(--radius-panel); background: var(--surface); }
 .identity-card h1 { margin: 24px 0 12px; font-size: calc(28px * var(--ui)); font-weight: 600; line-height: 34px; letter-spacing: -.01em; text-wrap: balance; overflow-wrap: anywhere; }
@@ -529,7 +530,7 @@ select { font-size: 16px; }
 /* Chat Media gallery inside Contact & Group Settings: scroll container wraps an unconstrained square grid so tiles never compress or overlap. */
 .chat-media-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
 .chat-media-heading { margin: 0; display: flex; align-items: center; gap: 6px; color: var(--muted); font: 600 calc(12px * var(--ui))/16px var(--font-ui); letter-spacing: .08em; text-transform: uppercase; }
-.chat-media-scroll { max-height: min(360px, 45dvh); overflow-y: auto; overscroll-behavior: contain; padding: 2px; }
+.chat-media-scroll { max-height: min(360px, 45dvh); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 2px; }
 .chat-media-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 8px; }
 .chat-media-tile { position: relative; width: 100%; aspect-ratio: 1 / 1; min-height: 0; border-radius: var(--radius-control); overflow: hidden; background: var(--rail); }
 .chat-media-thumb { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-control); overflow: hidden; display: block; }

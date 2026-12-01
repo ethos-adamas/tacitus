@@ -120,4 +120,37 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     expect(collapsedPanelTitle).toMatch(/height:\s*auto\s*;/);
     expect(collapsedLocalIdentity).toMatch(/overflow:\s*hidden\s*;/);
   });
+
+  it('rende scrollabili su mobile sia il pannello Impostazioni (.settings-panel) sia le modali (.app-modal-dialog)', async () => {
+    // Given: le regole CSS di pannello impostazioni e modali in index.css
+    const css = await loadIndexCss();
+    const settingsPanelBlock = extractRuleBody(
+      css,
+      /\.settings-panel\s*\{([^}]+)\}/,
+    );
+    const modalDialogBlock = extractRuleBody(
+      css,
+      /\n\.app-modal-dialog\s*\{([^}]+)\}/,
+    );
+
+    // Then: .settings-panel limita l'altezza al viewport/popover disponibile e abilita lo scroll touch verticale
+    expect(settingsPanelBlock).toMatch(/max-height:/);
+    expect(settingsPanelBlock).toContain(
+      '--radix-popover-content-available-height',
+    );
+    expect(settingsPanelBlock).toContain('--viewport-height');
+    expect(settingsPanelBlock).toMatch(/overflow-y:\s*auto\s*;/);
+    expect(settingsPanelBlock).toMatch(/overscroll-behavior:\s*contain\s*;/);
+    expect(settingsPanelBlock).toMatch(
+      /-webkit-overflow-scrolling:\s*touch\s*;/,
+    );
+    expect(settingsPanelBlock).toMatch(/touch-action:\s*pan-y\s*;/);
+
+    // Then: .app-modal-dialog mantiene lo scroll touch verticale isolato e senza clipping
+    expect(modalDialogBlock).toMatch(/overflow-y:\s*auto\s*;/);
+    expect(modalDialogBlock).toMatch(/overscroll-behavior:\s*contain\s*;/);
+    expect(modalDialogBlock).toMatch(/-webkit-overflow-scrolling:\s*touch\s*;/);
+    expect(modalDialogBlock).toMatch(/touch-action:\s*pan-y\s*;/);
+    expect(modalDialogBlock).toMatch(/align-content:\s*start\s*;/);
+  });
 });

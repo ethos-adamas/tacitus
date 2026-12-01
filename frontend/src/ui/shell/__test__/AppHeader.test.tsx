@@ -550,3 +550,18 @@ it('mostra lo stato e il messaggio di errore push nelle impostazioni quando push
     screen.getByText('Server temporaneamente non disponibile.'),
   ).toBeDefined();
 });
+
+it('chiude il pannello impostazioni quando apre una sotto-modale come Blocco con Passcode', () => {
+  // Given
+  renderHeader();
+  expect(screen.getByText('Impostazioni Tacitus')).toBeDefined();
+
+  // When
+  fireEvent.click(screen.getByRole('button', { name: /Blocco con Passcode/i }));
+
+  // Then: la modale Blocco con Passcode si apre e il pannello impostazioni sottostante si chiude
+  expect(
+    screen.getByRole('heading', { name: /Blocco con Passcode/i }),
+  ).toBeDefined();
+  expect(screen.queryByText('Impostazioni Tacitus')).toBeNull();
+});
