@@ -2,6 +2,14 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 2.4.0
+
+La versione 2.4.0 introduce la ricerca istantanea su tutte le conversazioni e dentro ogni singola chat, insieme alla nuova sezione Media per sfogliare tutte le foto scambiate in un contatto o in un gruppo.
+
+- **Ricerca globale in tutte le chat**: dal pulsante di ricerca nella barra laterale (o con `Ctrl+K` / `⌘+K`) puoi trovare istantaneamente contatti, gruppi e messaggi in tutta la cronologia locale, tollerando accenti, maiuscole, parole parziali e piccoli errori di battitura, e saltare subito al messaggio trovato.
+- **Ricerca all'interno della singola chat**: dall'icona lente nell'intestazione della conversazione (o con `Ctrl+F` / `⌘+F`) puoi cercare dentro la chat attiva con evidenziazione immediata delle corrispondenze, contatore dei risultati e navigazione rapida avanti e indietro tra un messaggio e l'altro.
+- **Sezione Media in contatti e gruppi**: aprendo i dettagli di un contatto o di un gruppo trovi la nuova sezione *Media* con la galleria ordinata di tutte le foto scambiate in quella conversazione, apribili a schermo intero con ingrandimento e con il pulsante rapido per tornare direttamente al messaggio originale nella chat.
+
 ## 2.3.1
 
 La versione 2.3.1 risolve due problemi di fluidità e lettura emersi nelle conversazioni lunghe e ricche di foto.
