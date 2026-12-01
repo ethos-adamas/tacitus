@@ -2,6 +2,13 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 2.3.1
+
+La versione 2.3.1 risolve due problemi di fluidità e lettura emersi nelle conversazioni lunghe e ricche di foto.
+
+- **Digitazione fluida anche nelle chat lunghe**: scrivere un messaggio nella casella di testo aggiorna ora soltanto il compositore senza ri-renderizzare l'intera cronologia dei messaggi né la barra laterale, eliminando i rallentamenti sia nelle chat singole sia nei gruppi.
+- **Posizione di lettura affidabile anche con foto e album**: cambiando chat su computer e smartphone — o mettendo l'app in background — la posizione resta ancorata esattamente al messaggio che stavi leggendo anche mentre foto e album terminano di caricarsi.
+
 ## 2.3.0
 
 La versione 2.3.0 rende immediato aggiungere nuove persone su Tacitus: non serve più copiarsi il codice a vicenda nello stesso momento. Basta condividere il proprio link o QR code e l'altra persona può inviarti una richiesta anche mentre sei offline.

@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "tacitus-backend"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "tacitus-protocol"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "aes-gcm-siv",
  "base64",
