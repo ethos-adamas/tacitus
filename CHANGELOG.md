@@ -2,6 +2,17 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 2.5.0
+
+La versione 2.5.0 introduce lo spazio personale **Messaggi salvati**, l'invio cifrato di file di qualsiasi tipo, i link cliccabili nei messaggi e le gesture swipe per smartphone e PWA, oltre a due correzioni importanti su foto e notifiche delle reazioni.
+
+- **Messaggi salvati (chat con te stesso)**: toccando o cliccando sulla tua identità in basso a sinistra apri uno spazio personale cifrato sul dispositivo — disponibile anche offline — dove salvare note, link, foto e file, completo di ricerca globale/interna, risposte, reazioni e galleria Media.
+- **Invio di qualsiasi file**: accanto al selettore foto nel compositore trovi ora il pulsante graffetta per inviare e scaricare in modo cifrato documenti, archivi o qualsiasi altro file (fino a 10 MB nelle chat singole e nei Messaggi salvati, fino a 2 MB nei gruppi).
+- **Link cliccabili nei messaggi**: gli indirizzi web (`https://`, `http://`, `www.`) diventano automaticamente link sicuri apribili in una nuova scheda, mantenendo anche le evidenziazioni della ricerca.
+- **Gesture swipe su mobile e PWA**: su smartphone puoi scorrere con il dito verso destra dentro una conversazione per tornare all'elenco chat, e scorrere verso sinistra sull'elenco per rientrare subito nell'ultima chat aperta.
+- **Navigazione completa tra tutte le foto della chat**: aprendo una foto dentro una conversazione puoi ora scorrere tra tutte le foto dell'intera cronologia della chat (con caricamento on-demand degli album fuori finestra), proprio come nella sezione Media.
+- **Nessuna notifica per reazioni già viste dal vivo**: le reazioni sui tuoi messaggi non mostrano più notifiche né il pulsante del cuore quando stai già guardando quel messaggio in tempo reale nella chat aperta (e restano comunque silenziate le reazioni sui messaggi altrui).
+
 ## 2.4.1
 
 La versione 2.4.1 rende istantanea l'apertura delle conversazioni molto lunghe, corregge la visualizzazione delle foto nella sezione Media e uniforma l'interfaccia nel passaggio al tema Rétro.
