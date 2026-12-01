@@ -1,23 +1,81 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type { IdentitaLocale } from '../../domain/identitaLocale';
+import type { AutoLockMinutes } from '../../infrastructure/security/appLock';
 
 export type IdentitaLocaleState =
   | { stato: 'caricamento' }
   | { stato: 'assente' }
-  | { stato: 'pronta'; identita: IdentitaLocale };
+  | {
+      stato: 'bloccata';
+      identita: IdentitaLocale;
+      autoLockMinutes: AutoLockMinutes;
+    }
+  | {
+      stato: 'pronta';
+      identita: IdentitaLocale;
+      appLockAttivo: boolean;
+      autoLockMinutes: AutoLockMinutes;
+    };
 
 const identitaLocaleSlice = createSlice({
   name: 'identitaLocale',
   initialState: { stato: 'caricamento' } as IdentitaLocaleState,
   reducers: {
     identitaLocaleAssente: () => ({ stato: 'assente' }) as const,
+    identitaLocaleBloccata: (
+      _state,
+      {
+        payload,
+      }: PayloadAction<{
+        identita: IdentitaLocale;
+        autoLockMinutes: AutoLockMinutes;
+      }>,
+    ) =>
+      ({
+        stato: 'bloccata',
+        identita: payload.identita,
+        autoLockMinutes: payload.autoLockMinutes,
+      }) as const,
     identitaLocaleDisponibile: (
       _state,
-      { payload }: PayloadAction<IdentitaLocale>,
-    ) => ({ stato: 'pronta', identita: payload }) as const,
+      {
+        payload,
+      }: PayloadAction<
+        IdentitaLocale & {
+          appLockAttivo?: boolean;
+          autoLockMinutes?: AutoLockMinutes;
+        }
+      >,
+    ) =>
+      ({
+        stato: 'pronta',
+        identita: {
+          nickname: payload.nickname,
+          tacitusId: payload.tacitusId,
+        },
+        appLockAttivo: payload.appLockAttivo ?? false,
+        autoLockMinutes: payload.autoLockMinutes ?? 0,
+      }) as const,
+    appLockStatoAggiornato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        appLockAttivo: boolean;
+        autoLockMinutes: AutoLockMinutes;
+      }>,
+    ) => {
+      if (state.stato !== 'pronta') return;
+      state.appLockAttivo = payload.appLockAttivo;
+      state.autoLockMinutes = payload.autoLockMinutes;
+    },
   },
 });
 
-export const { identitaLocaleAssente, identitaLocaleDisponibile } =
-  identitaLocaleSlice.actions;
+export const {
+  appLockStatoAggiornato,
+  identitaLocaleAssente,
+  identitaLocaleBloccata,
+  identitaLocaleDisponibile,
+} = identitaLocaleSlice.actions;
 export const identitaLocaleReducer = identitaLocaleSlice.reducer;

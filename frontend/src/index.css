@@ -539,19 +539,19 @@ select { font-size: 16px; }
 .chat-media-more { display: flex; justify-content: center; margin-top: 10px; }
 
 @media (min-width: 721px) {
-  .sidebar-collapsed { grid-template-columns: 76px minmax(0, 1fr); }
+  .sidebar-collapsed { grid-template-columns: 76px minmax(0, 1fr); grid-template-rows: 60px minmax(0, 1fr) auto; }
   .sidebar-collapsed .app-header { justify-content: center; padding: 8px 0 0; }
   .sidebar-collapsed .brand, .sidebar-collapsed .panel-title h1 { display: none; }
   .sidebar-collapsed .conversation-list { padding-inline: 6px; }
-  .sidebar-collapsed .panel-title { display: grid; justify-content: center; gap: 4px; padding: 4px 0; }
+  .sidebar-collapsed .panel-title { height: auto; display: grid; justify-content: center; gap: 4px; padding: 4px 0; }
   .sidebar-collapsed .sidebar-toggle svg { transform: rotate(180deg); }
   .sidebar-collapsed .contact { position: relative; grid-template-columns: minmax(0, 1fr); justify-items: center; min-height: 60px; gap: 8px; padding: 10px 0; }
   .sidebar-collapsed .contact.group-invite, .sidebar-collapsed .contact.contact-request { grid-template-columns: minmax(0, 1fr); cursor: pointer; }
   .sidebar-collapsed .group-invite-actions, .sidebar-collapsed .contact-request-actions { display: none; }
   .sidebar-collapsed .contact > span:nth-child(2), .sidebar-collapsed .identity-summary, .sidebar-collapsed .blocked-identities h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .sidebar-collapsed .contact .unread { position: absolute; top: 4px; right: 2px; }
-  .sidebar-collapsed .local-identity { height: auto; flex-direction: column; gap: 4px; padding: 8px 0; }
-  .sidebar-collapsed .local-identity-trigger { flex: none; justify-content: center; width: 44px; height: 44px; padding: 0; gap: 0; }
+  .sidebar-collapsed .local-identity { height: auto; flex-direction: column; gap: 4px; padding: 8px 0; overflow: hidden; }
+  .sidebar-collapsed .local-identity-trigger { position: relative; flex: none; justify-content: center; width: 44px; height: 44px; padding: 0; gap: 0; }
   .sidebar-collapsed .copy-identity { margin: 0; }
   .sidebar-collapsed .blocked-contact button { width: 44px; padding: 0; }
   .sidebar-collapsed .blocked-contact button span { display: none; }
@@ -649,3 +649,47 @@ select { font-size: 16px; }
   .reaction-pill[aria-pressed='true'], .reaction-bar-emoji[aria-pressed='true'], .reaction-details-group.active, .message-highlighted { outline: 2px solid Highlight; }
   .sidebar-resizer:hover::after, .sidebar-resizer:focus-visible::after, .sidebar-resizer[data-dragging='true']::after { background: Highlight; }
 }
+
+/* Tacitus 3.0.0 — App Lock, Group Mentions, Group Mute, Multi-Device & Passkey */
+.app-lock-card { display: grid; gap: 18px; width: min(100%, 420px); }
+.app-lock-identity { display: flex; align-items: center; gap: 12px; }
+.app-lock-identity p { display: inline-flex; align-items: center; gap: 6px; margin: 2px 0 0; font-size: 13px; }
+.app-lock-form, .app-lock-settings-form, .device-pair-form { display: grid; gap: 10px; }
+.app-lock-footer { display: flex; justify-content: center; }
+.app-lock-settings-active { display: grid; gap: 16px; }
+.app-lock-status-row, .device-section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.app-lock-badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--accent); }
+.settings-security-actions { display: grid; gap: 8px; }
+.mention-token { display: inline-block; padding: 0 4px; border-radius: 4px; font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.mention-token-self { color: var(--bg); background: var(--accent); }
+.mention-suggestions { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); max-height: 200px; overflow-y: auto; }
+.mention-suggestion-item { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.mention-suggestion-item:hover, .mention-suggestion-item:focus-visible { background: var(--hover); }
+.mention-suggestion-at { color: var(--accent); font-weight: 700; }
+.group-row-name { display: inline-flex; align-items: center; gap: 6px; }
+.group-muted-icon { opacity: 0.7; flex-shrink: 0; }
+.unread.muted { opacity: 0.55; background: var(--muted); color: var(--bg); }
+.device-section { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
+.device-section:first-of-type { padding-top: 0; border-top: 0; }
+.device-section h3 { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
+.device-passkey-active { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; font-size: 13px; color: var(--accent); }
+.device-list { display: grid; gap: 8px; }
+.device-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.device-row-meta { display: grid; gap: 2px; min-width: 0; }
+.device-row-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.device-generated-code { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.device-generated-code code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+
+/* Tacitus 3.0.0 — Dual-zone Drag & Drop & Shared Contact Card */
+.mention-suggestion-sub { margin-inline-start: auto; font-size: 12px; color: var(--muted); }
+.photo-dropzone-dual { position: absolute; inset: 0; z-index: 4; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 6px; border-radius: var(--radius-control); background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(4px); }
+.drop-zone-option { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 10px 8px; border: 2px dashed var(--line); border-radius: var(--radius-control); color: var(--muted); font: 600 13px/16px var(--font-ui); text-align: center; transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease; }
+.drop-zone-option.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
+.shared-contact-card { display: grid; gap: 10px; min-width: 220px; max-width: 300px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: color-mix(in srgb, var(--surface) 65%, transparent); }
+.shared-contact-header { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.shared-contact-header .avatar { width: 36px; height: 36px; font-size: 15px; }
+.shared-contact-meta { display: grid; gap: 2px; min-width: 0; }
+.shared-contact-meta strong { font-size: 14px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shared-contact-meta code { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shared-contact-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.shared-contact-status { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }

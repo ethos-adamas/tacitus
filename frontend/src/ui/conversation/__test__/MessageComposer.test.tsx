@@ -242,6 +242,7 @@ it('mette la foto a sinistra del testo e le emoji dentro il compositore, solo co
   expect(controls).toEqual([
     'Aggiungi foto',
     'Allega file',
+    'Condividi contatto',
     'Choose an emoji',
     'Messaggio',
     'Invia',

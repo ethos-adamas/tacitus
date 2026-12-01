@@ -171,3 +171,41 @@ it('protegge la pagina dai file rilasciati fuori dal compositore', () => {
   // Then
   expect(event.defaultPrevented).toBe(true);
 });
+
+it('instrada file generici e immagini rilasciate nella zona File (non compresso) verso onFile', async () => {
+  // Given
+  const onFiles = vi.fn();
+  const onFile = vi.fn();
+  const rawImage = new File(['raw-png'], 'originale.png', {
+    type: 'image/png',
+  });
+  const pdf = new File(['pdf-bytes'], 'contratto.pdf', {
+    type: 'application/pdf',
+  });
+  render(
+    <PhotoDropzone
+      disabled={false}
+      onFiles={onFiles}
+      onFile={onFile}
+      onFilesError={vi.fn()}>
+      <textarea aria-label="Messaggio" />
+    </PhotoDropzone>,
+  );
+  const root = screen.getByRole('presentation');
+
+  // When: si trascina sulla zona File non compresso e si rilascia un'immagine originale
+  fireEvent.dragEnter(root, { dataTransfer: dataTransferFor([rawImage]) });
+  const fileZone = await screen.findByText('Invia come File (non compresso)');
+  fireEvent.dragEnter(fileZone, { dataTransfer: dataTransferFor([rawImage]) });
+  fireEvent.drop(fileZone, { dataTransfer: dataTransferFor([rawImage]) });
+
+  // Then: l'immagine viene inviata come file non compresso tramite onFile
+  await waitFor(() => expect(onFile).toHaveBeenCalledWith(rawImage));
+  expect(onFiles).not.toHaveBeenCalled();
+
+  // When: si rilascia un PDF direttamente sul contenitore
+  fireEvent.drop(root, { dataTransfer: dataTransferFor([pdf]) });
+
+  // Then: il PDF viene instradato a onFile automaticamente
+  await waitFor(() => expect(onFile).toHaveBeenCalledWith(pdf));
+});

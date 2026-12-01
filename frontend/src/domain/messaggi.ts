@@ -19,6 +19,11 @@ export type AllegatoFile = {
   size: number;
 };
 
+export type ContattoCondiviso = {
+  tacitusId: TacitusId;
+  nickname: string;
+};
+
 export type RiferimentoRisposta = {
   messageId: string;
   senderId?: TacitusId;
@@ -32,6 +37,7 @@ export type Messaggio = {
   creatoIl: number;
   album?: { id: string; count: number };
   file?: AllegatoFile;
+  contattoCondiviso?: ContattoCondiviso;
   rispostaA?: RiferimentoRisposta;
   reazioni?: Record<TacitusId, string>;
 };
@@ -87,6 +93,7 @@ export const estrattoRisposta = (messaggio: {
   testo: string;
   album?: { count: number };
   file?: { name: string };
+  contattoCondiviso?: { nickname: string };
 }): string => {
   if (messaggio.album) {
     return messaggio.album.count > 1
@@ -101,6 +108,9 @@ export const estrattoRisposta = (messaggio: {
       excerpt += char;
     }
     return excerpt;
+  }
+  if (messaggio.contattoCondiviso) {
+    return `Contatto: ${messaggio.contattoCondiviso.nickname}`;
   }
   const normalized = messaggio.testo.replace(/\s+/g, ' ').trim();
   let excerpt = '';

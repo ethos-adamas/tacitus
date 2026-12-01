@@ -45,6 +45,7 @@ import { AlbumGallery } from './Album';
 import ChatSearchBar from './ChatSearchBar';
 import { FileAttachmentCard } from './FileAttachment';
 import HighlightedText from './HighlightedText';
+import { SharedContactCard } from './SharedContactCard';
 import MessageComposer from './MessageComposer';
 import MessageContextMenu from './MessageContextMenu';
 import MessageReactions from './MessageReactions';
@@ -153,6 +154,8 @@ const Message = memo(
         />
       ) : message.file ? (
         <FileAttachmentCard scopeId={tacitusId} file={message.file} />
+      ) : message.contattoCondiviso ? (
+        <SharedContactCard contatto={message.contattoCondiviso} />
       ) : (
         <p>
           <HighlightedText text={message.testo} ranges={highlightRanges} />

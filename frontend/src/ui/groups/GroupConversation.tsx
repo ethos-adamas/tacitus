@@ -39,7 +39,10 @@ import { AlbumGallery } from '../conversation/Album';
 import ChatSearchBar from '../conversation/ChatSearchBar';
 import { FileAttachmentCard } from '../conversation/FileAttachment';
 import HighlightedText from '../conversation/HighlightedText';
-import MessageComposer from '../conversation/MessageComposer';
+import { SharedContactCard } from '../conversation/SharedContactCard';
+import MessageComposer, {
+  type MentionCandidate,
+} from '../conversation/MessageComposer';
 import MessageContextMenu from '../conversation/MessageContextMenu';
 import MessageReactions from '../conversation/MessageReactions';
 import NewMessagesButton from '../conversation/NewMessagesButton';
@@ -131,6 +134,8 @@ type GroupMessageProps = {
   showTimestamp: boolean;
   highlighted: boolean;
   highlightRanges?: readonly SearchMatchRange[];
+  mentionNicknames: readonly string[];
+  selfNickname?: string;
   reactionsDisabled: boolean;
   resolveReactionAuthorName: (tacitusId: TacitusId) => string;
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
@@ -150,6 +155,7 @@ const GroupMessage = memo(
     groupId,
     highlighted,
     highlightRanges,
+    mentionNicknames,
     message,
     onAlbumLoaded,
     onContextMenu,
@@ -164,6 +170,7 @@ const GroupMessage = memo(
     reactionsDisabled,
     replyAuthor,
     resolveReactionAuthorName,
+    selfNickname,
     showSender,
     showTimestamp,
   }: GroupMessageProps) => (
@@ -199,9 +206,16 @@ const GroupMessage = memo(
         />
       ) : message.file ? (
         <FileAttachmentCard scopeId={groupId} file={message.file} />
+      ) : message.contattoCondiviso ? (
+        <SharedContactCard contatto={message.contattoCondiviso} />
       ) : (
         <p>
-          <HighlightedText text={message.testo} ranges={highlightRanges} />
+          <HighlightedText
+            text={message.testo}
+            ranges={highlightRanges}
+            mentionNicknames={mentionNicknames}
+            selfNickname={selfNickname}
+          />
         </p>
       )}
       {showTimestamp && (
@@ -233,6 +247,8 @@ type GroupMessageHistoryProps = {
   nextBoundaryMessage?: MessaggioGruppo;
   members: Readonly<Record<TacitusId, MembroGruppo>>;
   ownId?: TacitusId;
+  mentionNicknames: readonly string[];
+  selfNickname?: string;
   highlightedMessageId?: string;
   rangesByMessageId?: ReadonlyMap<string, readonly SearchMatchRange[]>;
   reactionsDisabled: boolean;
@@ -253,6 +269,7 @@ const GroupMessageHistory = memo(
     groupId,
     highlightedMessageId,
     members,
+    mentionNicknames,
     messageLookup,
     messages,
     nextBoundaryMessage,
@@ -270,6 +287,7 @@ const GroupMessageHistory = memo(
     rangesByMessageId,
     reactionsDisabled,
     resolveReactionAuthorName,
+    selfNickname,
   }: GroupMessageHistoryProps) =>
     messages.map((message, index) => {
       const prev = index === 0 ? previousBoundaryMessage : messages[index - 1];
@@ -302,6 +320,8 @@ const GroupMessageHistory = memo(
           showTimestamp={showTimestamp}
           highlighted={highlightedMessageId === message.id}
           highlightRanges={rangesByMessageId?.get(message.id)}
+          mentionNicknames={mentionNicknames}
+          selfNickname={selfNickname}
           reactionsDisabled={reactionsDisabled}
           resolveReactionAuthorName={resolveReactionAuthorName}
           onAlbumLoaded={onAlbumLoaded}
@@ -325,6 +345,7 @@ type GroupConversationComposerProps = {
   theme: Tema;
   replyTo?: RiferimentoRisposta;
   replyAuthor?: string;
+  mentionCandidates: readonly MentionCandidate[];
   onCancelReply: () => void;
   onFocusInput: () => void;
   focusSignal: number;
@@ -338,6 +359,7 @@ const GroupConversationComposer = memo(
     disabled,
     focusSignal,
     groupId,
+    mentionCandidates,
     onCancelReply,
     onChange,
     onFocusInput,
@@ -359,6 +381,7 @@ const GroupConversationComposer = memo(
         theme={theme}
         replyTo={replyTo}
         replyAuthor={replyAuthor}
+        mentionCandidates={mentionCandidates}
         onCancelReply={onCancelReply}
         onFocusInput={onFocusInput}
         focusSignal={focusSignal}
@@ -429,6 +452,11 @@ const GroupConversationContent = ({
       ? state.identitaLocale.identita.tacitusId
       : undefined,
   );
+  const ownNickname = useSelector(state =>
+    state.identitaLocale.stato === 'pronta'
+      ? state.identitaLocale.identita.nickname
+      : undefined,
+  );
   const pendingJump = useSelector(state =>
     state.navigazione.messaggioDaRaggiungere?.scopeId === group.groupId
       ? state.navigazione.messaggioDaRaggiungere
@@ -439,6 +467,18 @@ const GroupConversationContent = ({
       ownId ??
       group.messaggi.find(item => item.direzione === 'inviato')?.mittenteId,
     [group.messaggi, ownId],
+  );
+  const mentionCandidates = useMemo<MentionCandidate[]>(
+    () =>
+      Object.values(group.membri)
+        .filter(member => member.tacitusId !== effectiveOwnId)
+        .map(member => ({ id: member.tacitusId, nickname: member.nickname }))
+        .sort((a, b) => a.nickname.localeCompare(b.nickname)),
+    [effectiveOwnId, group.membri],
+  );
+  const mentionNicknames = useMemo<string[]>(
+    () => Object.values(group.membri).map(member => member.nickname),
+    [group.membri],
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
@@ -810,6 +850,8 @@ const GroupConversationContent = ({
             nextBoundaryMessage={nextBoundaryMessage}
             members={group.membri}
             ownId={effectiveOwnId}
+            mentionNicknames={mentionNicknames}
+            selfNickname={ownNickname}
             highlightedMessageId={highlightedMessageId}
             rangesByMessageId={rangesByMessageId}
             reactionsDisabled={composerDisabled}
@@ -888,6 +930,7 @@ const GroupConversationContent = ({
           theme={theme}
           replyTo={group.rispostaInCorso}
           replyAuthor={replyAuthor}
+          mentionCandidates={mentionCandidates}
           onCancelReply={handleCancelReply}
           onFocusInput={handleComposerFocus}
           focusSignal={focusSignal}

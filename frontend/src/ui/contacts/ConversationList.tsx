@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  BellOff,
   PanelLeftClose,
   Plus,
   Search,
@@ -223,6 +224,7 @@ const GroupRow = ({
   nonLetti,
   onSelect,
   onlineCount,
+  silenziato,
   stato,
 }: GroupRowProps) => {
   const { label, stateClass } = groupRowStatus(stato, onlineCount, connection);
@@ -233,8 +235,8 @@ const GroupRow = ({
       variant="ghost"
       className={`!grid contact ${stateClass} ${attiva ? 'selected' : ''}`}
       aria-current={attiva ? 'true' : undefined}
-      aria-label={`${nome}, ${label}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-      title={`${nome} · ${label}`}
+      aria-label={`${nome}, ${label}${silenziato ? ', silenziato' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+      title={`${nome} · ${label}${silenziato ? ' · Silenziato' : ''}`}
       onClick={select}>
       <span
         className="avatar"
@@ -243,10 +245,21 @@ const GroupRow = ({
         <Users size={20} />
       </span>
       <span>
-        <strong>{nome}</strong>
+        <strong className="group-row-name">
+          {nome}
+          {silenziato && (
+            <BellOff
+              size={13}
+              className="group-muted-icon"
+              aria-hidden="true"
+            />
+          )}
+        </strong>
         <small className={`contact-state ${stateClass}`}>{label}</small>
       </span>
-      {nonLetti > 0 && <b className="unread">{nonLetti}</b>}
+      {nonLetti > 0 && (
+        <b className={`unread${silenziato ? ' muted' : ''}`}>{nonLetti}</b>
+      )}
     </Button>
   );
 };

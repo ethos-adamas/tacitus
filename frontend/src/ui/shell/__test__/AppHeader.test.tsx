@@ -202,7 +202,7 @@ it('mostra due checkbox con aiuto senza chiedere permessi all’apertura', () =>
 
   // When / Then
   expect(
-    screen.getByRole('checkbox', { name: 'Ricevi foto e album' }),
+    screen.getByRole('checkbox', { name: 'Ricevi dati (foto e file)' }),
   ).toBeDefined();
   expect(
     screen

@@ -2,23 +2,28 @@ import {
   useId,
   useRef,
   useState,
+  type ChangeEvent,
   type KeyboardEvent,
   type ReactElement,
 } from 'react';
+import { BellOff } from 'lucide-react';
 import { useGruppi } from '../../application/hooks/useGruppi';
 import { useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
 import {
+  isGruppoSilenziato,
   MAX_GROUP_PENDING_INVITES,
   type GroupId,
   type Gruppo,
   type InvitoGruppoInviato,
   type MembroGruppo,
+  type MuteGruppo,
 } from '../../domain/gruppi';
 import type { Contatto } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
+import { CheckboxField, SelectField } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
 import ChatMediaSection from '../conversation/ChatMediaSection';
 
@@ -196,6 +201,7 @@ const GroupSettingsDialog = ({
   const pendingPanelId = useId();
 
   const {
+    aggiornaMuteGruppo,
     annullaInvito,
     eliminaCronologiaLocale,
     eliminaGruppo,
@@ -280,6 +286,30 @@ const GroupSettingsDialog = ({
   const handleLeaveGroup = () => esciDalGruppo(group.groupId);
   const handleDeleteLocalHistory = () =>
     eliminaCronologiaLocale(group.groupId as GroupId);
+
+  const isMuted = isGruppoSilenziato(group);
+  const allowMentionsWhenMuted =
+    group.notificaMenzioniQuandoSilenziato !== false;
+  const currentMuteSelectValue = !isMuted
+    ? 'attive'
+    : group.silenziatoFinoA === 'sempre'
+      ? 'sempre'
+      : 'temporaneo';
+
+  const handleMuteChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    const choice = event.target.value;
+    let nextMute: MuteGruppo | undefined;
+    if (choice === '1h') nextMute = Date.now() + 60 * 60_000;
+    else if (choice === '8h') nextMute = Date.now() + 8 * 60 * 60_000;
+    else if (choice === '24h') nextMute = Date.now() + 24 * 60 * 60_000;
+    else if (choice === 'sempre') nextMute = 'sempre';
+    else nextMute = undefined;
+    aggiornaMuteGruppo(group.groupId, nextMute, allowMentionsWhenMuted);
+  };
+
+  const handleMuteMentionsToggle = (checked: boolean) => {
+    aggiornaMuteGruppo(group.groupId, group.silenziatoFinoA, checked);
+  };
 
   const inviteLimitReached = pendingInvites.length >= MAX_GROUP_PENDING_INVITES;
 
@@ -412,6 +442,43 @@ const GroupSettingsDialog = ({
         open={open}
         onJumpToMessage={onJumpToMessage}
       />
+
+      {group.stato === 'attivo' && (
+        <section className="group-section">
+          <h3>
+            <BellOff size={15} aria-hidden="true" /> Notifiche del Gruppo
+          </h3>
+          <SelectField
+            label="Stato notifiche"
+            value={currentMuteSelectValue}
+            onChange={handleMuteChange}>
+            <option value="attive">Notifiche attive</option>
+            {currentMuteSelectValue === 'temporaneo' && (
+              <option value="temporaneo">
+                Silenziato fino alle{' '}
+                {typeof group.silenziatoFinoA === 'number'
+                  ? new Date(group.silenziatoFinoA).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: false,
+                    })
+                  : ''}
+              </option>
+            )}
+            <option value="1h">Silenzia per 1 ora</option>
+            <option value="8h">Silenzia per 8 ore</option>
+            <option value="24h">Silenzia per 24 ore</option>
+            <option value="sempre">Silenzia sempre</option>
+          </SelectField>
+          {isMuted && (
+            <CheckboxField
+              label="Notifica comunque se vengo menzionato (@)"
+              checked={allowMentionsWhenMuted}
+              onCheckedChange={handleMuteMentionsToggle}
+            />
+          )}
+        </section>
+      )}
 
       {error && <p role="alert">{error}</p>}
 

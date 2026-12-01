@@ -1,0 +1,123 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applicaDeltaIdempotente,
+  avanzaHlc,
+  calcolaDeltaMancante,
+  confrontaHlc,
+  creaCodiceAccoppiamento,
+  fondiHlc,
+  parseCodiceAccoppiamento,
+  type EventoLogSync,
+} from '../sincronizzazioneDispositivi';
+import { extractRawP256FromSpki } from '../../infrastructure/identity/passkeyProvider';
+
+describe('Eventual Consistency & Multi-Device Sync (CRDT / HLC)', () => {
+  it('mantiene ordinamento totale deterministico via Hybrid Logical Clock anche con clock disallineati', () => {
+    // Given
+    const hlcPhone = avanzaHlc(undefined, 1_700_000_005_000, 'dev-phone');
+    const hlcLaptopBehind = fondiHlc(
+      undefined,
+      hlcPhone,
+      1_700_000_000_000,
+      'dev-laptop',
+    );
+
+    // When / Then
+    expect(hlcLaptopBehind.wallMs).toBe(1_700_000_005_000);
+    expect(hlcLaptopBehind.counter).toBe(1);
+    expect(confrontaHlc(hlcPhone, hlcLaptopBehind)).toBe(-1);
+  });
+
+  it('calcola il delta mancante via anti-entropy state vector e converge in modo idempotente e commutativo', () => {
+    // Given
+    const e1: EventoLogSync = {
+      originDeviceId: 'dev-a',
+      seq: 1,
+      hlc: { wallMs: 1_000, counter: 0, deviceId: 'dev-a' },
+      op: {
+        kind: 'messaggio.salvato',
+        messaggio: {
+          id: 'm-1',
+          direzione: 'inviato',
+          testo: 'Nota dal telefono',
+          creatoIl: 1_000,
+        },
+      },
+    };
+    const e2: EventoLogSync = {
+      originDeviceId: 'dev-b',
+      seq: 1,
+      hlc: { wallMs: 1_000, counter: 0, deviceId: 'dev-b' },
+      op: {
+        kind: 'messaggio.salvato',
+        messaggio: {
+          id: 'm-2',
+          direzione: 'inviato',
+          testo: 'Nota dal PC',
+          creatoIl: 1_000,
+        },
+      },
+    };
+
+    // When: devA and devB exchange missing deltas in opposite orders and replay duplicates
+    const deltaForB = calcolaDeltaMancante([e1], { 'dev-b': 1 });
+    const deltaForA = calcolaDeltaMancante([e2], { 'dev-a': 1 });
+
+    const stateA = applicaDeltaIdempotente([e1], { 'dev-a': 1 }, [
+      ...deltaForA,
+      e1,
+    ]);
+    const stateB = applicaDeltaIdempotente([e2], { 'dev-b': 1 }, [
+      ...deltaForB,
+      e2,
+    ]);
+
+    // Then: both devices converge to the exact same ordered log and state vector
+    expect(stateA.log).toEqual(stateB.log);
+    expect(stateA.vettore).toEqual({ 'dev-a': 1, 'dev-b': 1 });
+    expect(stateB.vettore).toEqual({ 'dev-a': 1, 'dev-b': 1 });
+    expect(stateA.nuoviEventi).toHaveLength(1);
+    expect(stateB.nuoviEventi).toHaveLength(1);
+  });
+
+  it('codifica e valida il codice di accoppiamento dispositivo tacitus-pair://v1', () => {
+    // Given
+    const rawCode = creaCodiceAccoppiamento({
+      version: 1,
+      deviceId: '0AAAAAAAAAAAAAAAAAAAAAAAAA',
+      devicePublicKey: 'BPUBKEY_EXAMPLE_BASE64URL',
+      label: 'MacBook Pro',
+    });
+
+    // When
+    const parsed = parseCodiceAccoppiamento(rawCode);
+
+    // Then
+    expect(parsed.deviceId).toBe('0AAAAAAAAAAAAAAAAAAAAAAAAA');
+    expect(parsed.label).toBe('MacBook Pro');
+    expect(() => parseCodiceAccoppiamento('invalid://code')).toThrow();
+  });
+
+  it('estrae correttamente una chiave pubblica P-256 non compressa da SPKI WebAuthn', () => {
+    // Given
+    const spkiPrefix = new Uint8Array([
+      0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+      0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03,
+      0x42, 0x00,
+    ]);
+    const rawPoint = new Uint8Array(65);
+    rawPoint[0] = 0x04;
+    rawPoint.fill(0xab, 1);
+    const spki = new Uint8Array(spkiPrefix.length + rawPoint.length);
+    spki.set(spkiPrefix, 0);
+    spki.set(rawPoint, spkiPrefix.length);
+
+    // When
+    const extracted = extractRawP256FromSpki(spki.buffer);
+
+    // Then
+    expect(extracted.length).toBe(65);
+    expect(extracted[0]).toBe(0x04);
+    expect(extracted[64]).toBe(0xab);
+  });
+});

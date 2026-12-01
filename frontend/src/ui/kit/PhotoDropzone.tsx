@@ -1,14 +1,24 @@
-import { useEffect, type DragEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode,
+} from 'react';
+import { FileUp, Image as ImageIcon } from 'lucide-react';
 import {
   useDropzone,
   type DropEvent,
   type FileRejection,
 } from 'react-dropzone';
 
+type DropMode = 'photo' | 'file';
+
 type PhotoDropzoneProps = {
   children: ReactNode;
   disabled: boolean;
   onFiles: (files: File[]) => void;
+  onFile?: (file: File) => void;
   onFilesError: (reason: unknown) => void;
 };
 
@@ -43,7 +53,7 @@ export const getFilesFromEvent = (
       return entry?.isDirectory === true;
     });
     if (hasDirectory)
-      return Promise.reject(new Error('Trascina file foto, non cartelle.'));
+      return Promise.reject(new Error('Trascina file, non cartelle.'));
     return Promise.resolve(Array.from(dataTransfer.files));
   } catch (reason) {
     return Promise.reject(reason);
@@ -51,21 +61,42 @@ export const getFilesFromEvent = (
 };
 
 const firstRejectionReason = (rejections: FileRejection[]) =>
-  rejections[0]?.errors[0]?.message ?? 'Trascina file foto non validi.';
+  rejections[0]?.errors[0]?.message ?? 'File trascinati non validi.';
+
+const areAllImages = (files: readonly File[]): boolean =>
+  files.length > 0 && files.every(file => file.type.startsWith('image/'));
 
 export const PhotoDropzone = ({
   children,
   disabled,
+  onFile,
   onFiles,
   onFilesError,
 }: PhotoDropzoneProps) => {
+  const [hoverZone, setHoverZone] = useState<DropMode>('photo');
+  const dropZoneRef = useRef<DropMode | undefined>(undefined);
+
   const onDrop = (acceptedFiles: File[], fileRejections: FileRejection[]) => {
+    const explicitZone = dropZoneRef.current;
+    dropZoneRef.current = undefined;
+    setHoverZone('photo');
     if (fileRejections.length) {
       onFilesError(new Error(firstRejectionReason(fileRejections)));
       return;
     }
-    if (acceptedFiles.length) onFiles(acceptedFiles);
+    if (!acceptedFiles.length) return;
+    if (onFile) {
+      const sendAsFile =
+        explicitZone === 'file' ||
+        (explicitZone === undefined && !areAllImages(acceptedFiles));
+      if (sendAsFile) {
+        acceptedFiles.forEach(file => onFile(file));
+        return;
+      }
+    }
+    onFiles(acceptedFiles);
   };
+
   const { getRootProps, isDragActive } = useDropzone({
     disabled,
     getFilesFromEvent,
@@ -81,27 +112,72 @@ export const PhotoDropzone = ({
     preventDropOnDocument: false,
   });
   const rootProps = getRootProps();
+
+  const resolveZoneFromTarget = (
+    target: EventTarget | null,
+  ): DropMode | undefined => {
+    if (!(target instanceof Element)) return undefined;
+    const mode =
+      target.closest<HTMLElement>('[data-drop-mode]')?.dataset.dropMode;
+    return mode === 'file' || mode === 'photo' ? mode : undefined;
+  };
+
   const onDragEnter = (event: DragEvent<HTMLDivElement>) => {
     if (!contieneFile(event.dataTransfer)) return;
     event.preventDefault();
+    const zone = resolveZoneFromTarget(event.target);
+    if (zone) {
+      dropZoneRef.current = zone;
+      setHoverZone(zone);
+    }
     rootProps.onDragEnter?.(event);
   };
+
   const onDragOver = (event: DragEvent<HTMLDivElement>) => {
     if (!contieneFile(event.dataTransfer)) return;
     event.preventDefault();
+    const zone = resolveZoneFromTarget(event.target);
+    if (zone) {
+      dropZoneRef.current = zone;
+      setHoverZone(zone);
+    }
     rootProps.onDragOver?.(event);
   };
+
   const onDropEvent = (event: DragEvent<HTMLDivElement>) => {
     if (!contieneFile(event.dataTransfer)) return;
     event.preventDefault();
+    const zone = resolveZoneFromTarget(event.target);
+    if (zone) {
+      dropZoneRef.current = zone;
+    }
     if (disabled) {
-      onFilesError(new Error('Il Contatto non è pronto per ricevere foto.'));
+      dropZoneRef.current = undefined;
+      onFilesError(new Error('Il Contatto non è pronto per ricevere dati.'));
       return;
     }
     rootProps.onDrop?.(event);
   };
+
   const onDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (
+      event.relatedTarget instanceof Node &&
+      event.currentTarget.contains(event.relatedTarget)
+    ) {
+      return;
+    }
+    dropZoneRef.current = undefined;
     rootProps.onDragLeave?.(event);
+  };
+
+  const handlePhotoZoneEnter = () => {
+    dropZoneRef.current = 'photo';
+    setHoverZone('photo');
+  };
+
+  const handleFileZoneEnter = () => {
+    dropZoneRef.current = 'file';
+    setHoverZone('file');
   };
 
   return (
@@ -115,11 +191,30 @@ export const PhotoDropzone = ({
       onDragOver={onDragOver}
       onDrop={onDropEvent}>
       {children}
-      {isDragActive && !disabled && (
-        <div className="photo-dropzone-active" role="status">
-          Rilascia le foto per aggiungerle all&apos;Album
-        </div>
-      )}
+      {isDragActive &&
+        !disabled &&
+        (onFile ? (
+          <div className="photo-dropzone-dual" role="status">
+            <div
+              className={`drop-zone-option${hoverZone === 'photo' ? ' active' : ''}`}
+              data-drop-mode="photo"
+              onDragEnter={handlePhotoZoneEnter}>
+              <ImageIcon size={20} aria-hidden="true" />
+              <span>Invia come Foto (compresso)</span>
+            </div>
+            <div
+              className={`drop-zone-option${hoverZone === 'file' ? ' active' : ''}`}
+              data-drop-mode="file"
+              onDragEnter={handleFileZoneEnter}>
+              <FileUp size={20} aria-hidden="true" />
+              <span>Invia come File (non compresso)</span>
+            </div>
+          </div>
+        ) : (
+          <div className="photo-dropzone-active" role="status">
+            Rilascia le foto per aggiungerle all&apos;Album
+          </div>
+        ))}
     </div>
   );
 };

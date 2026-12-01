@@ -39,6 +39,7 @@ const {
 
 vi.mock('../../../infrastructure/persistence/localPersistence', () => ({
   clearLocalData: clearLocalDataMock,
+  loadAppLockRecord: vi.fn(async () => undefined),
   loadIdentity: loadIdentityMock,
   loadState: loadStateMock,
   resetLegacyData: resetLegacyDataMock,

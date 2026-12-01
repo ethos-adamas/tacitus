@@ -5,6 +5,7 @@ import type {
   InvitoGruppoInviato,
   InvitoGruppoRicevuto,
   MembroGruppo,
+  MuteGruppo,
   RevocaGruppo,
   StatoGruppo,
 } from '../../domain/gruppi';
@@ -239,6 +240,28 @@ const gruppiSlice = createSlice({
         return;
       }
       state.prontiPerGruppo[payload.groupId] = payload.pronto;
+    },
+    muteGruppoAggiornato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        silenziatoFinoA?: MuteGruppo;
+        notificaMenzioniQuandoSilenziato?: boolean;
+      }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) return;
+      if (payload.silenziatoFinoA === undefined) {
+        delete gruppo.silenziatoFinoA;
+      } else {
+        gruppo.silenziatoFinoA = payload.silenziatoFinoA;
+      }
+      if (payload.notificaMenzioniQuandoSilenziato !== undefined) {
+        gruppo.notificaMenzioniQuandoSilenziato =
+          payload.notificaMenzioniQuandoSilenziato;
+      }
     },
   },
   extraReducers: builder => {
@@ -657,6 +680,7 @@ export const {
   invitoGruppoInviatoLocale,
   invitoGruppoRifiutatoLocalmente,
   membroGruppoRimossoLocalmente,
+  muteGruppoAggiornato,
   prontezzaGruppoCambiata,
   reazioneGruppoNonLettaVisitata,
   rispostaGruppoImpostata,

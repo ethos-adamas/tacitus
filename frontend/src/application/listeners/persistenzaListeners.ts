@@ -52,6 +52,7 @@ import {
   invitoGruppoAnnullatoLocalmente,
   invitoGruppoInviatoLocale,
   membroGruppoRimossoLocalmente,
+  muteGruppoAggiornato,
   reazioneGruppoNonLettaVisitata,
 } from '../store/gruppiSlice';
 import {
@@ -97,6 +98,76 @@ const sanitizeChatEntries = <
   return sanitized;
 };
 
+export const buildPersistedState = (
+  state: RootState,
+  sessioniSicure: Pick<
+    GestoreSessioniSicure,
+    'esportaStati'
+  > = sessioniSicureAttive,
+  sessioniGruppo: Pick<
+    GestoreSessioniGruppo,
+    'esportaStati'
+  > = sessioniGruppoAttive,
+): PersistedState => {
+  const exportedSecure = sessioniSicure.esportaStati();
+  const filteredSecure: Record<TacitusId, string> = {};
+  (Object.entries(exportedSecure) as Array<[TacitusId, string]>).forEach(
+    ([tacitusId, json]) => {
+      if (
+        state.relazioni.contatti[tacitusId] &&
+        !state.relazioni.blocchi[tacitusId] &&
+        state.relazioni.relazioni[tacitusId]?.offlineCapable === true
+      ) {
+        filteredSecure[tacitusId] = json;
+      }
+    },
+  );
+  const exportedGroup = sessioniGruppo.esportaStati();
+  const filteredGroup: Record<GroupId, PersistedGroupSession> = {};
+  (
+    Object.entries(exportedGroup) as Array<[GroupId, PersistedGroupSession]>
+  ).forEach(([groupId, sessionState]) => {
+    if (state.gruppi?.perGruppo[groupId]?.stato === 'attivo') {
+      filteredGroup[groupId] = sessionState;
+    }
+  });
+  return {
+    album: state.album.preferenze,
+    conversazioni: {
+      perContatto: sanitizeChatEntries(state.conversazioni.perContatto),
+    },
+    ...(state.gruppi
+      ? {
+          gruppi: {
+            perGruppo: sanitizeChatEntries(state.gruppi.perGruppo),
+          },
+        }
+      : {}),
+    ...(state.messaggiSalvati &&
+    (state.messaggiSalvati.dati.messaggi.length > 0 ||
+      state.messaggiSalvati.dati.bozza.length > 0)
+      ? {
+          messaggiSalvati: {
+            bozza: state.messaggiSalvati.dati.bozza,
+            messaggi: state.messaggiSalvati.dati.messaggi,
+          },
+        }
+      : {}),
+    relazioni: {
+      blocchi: state.relazioni.blocchi,
+      intenti: state.relazioni.intenti,
+      contatti: state.relazioni.contatti,
+      relazioni: state.relazioni.relazioni,
+    },
+    ...(Object.keys(filteredSecure).length > 0
+      ? { sessioniSicure: filteredSecure }
+      : {}),
+    ...(Object.keys(filteredGroup).length > 0
+      ? { sessioniGruppo: filteredGroup }
+      : {}),
+  };
+};
+
 export const registerPersistenzaListeners = (
   startListening: StartListening,
   sessioniSicure: Pick<
@@ -139,6 +210,7 @@ export const registerPersistenzaListeners = (
       membroGruppoRimosso,
       membroGruppoRimossoLocalmente,
       membroGruppoUscitoRicevuto,
+      muteGruppoAggiornato,
       messaggioGruppoInviato,
       messaggioGruppoNonInviato,
       messaggioGruppoRicevuto,
@@ -176,63 +248,11 @@ export const registerPersistenzaListeners = (
       }
       const state = getState() as RootState;
       if (state.identitaLocale.stato !== 'pronta') return;
-      const exportedSecure = sessioniSicure.esportaStati();
-      const filteredSecure: Record<TacitusId, string> = {};
-      (Object.entries(exportedSecure) as Array<[TacitusId, string]>).forEach(
-        ([tacitusId, json]) => {
-          if (
-            state.relazioni.contatti[tacitusId] &&
-            !state.relazioni.blocchi[tacitusId] &&
-            state.relazioni.relazioni[tacitusId]?.offlineCapable === true
-          ) {
-            filteredSecure[tacitusId] = json;
-          }
-        },
+      const persisted = buildPersistedState(
+        state,
+        sessioniSicure,
+        sessioniGruppo,
       );
-      const exportedGroup = sessioniGruppo.esportaStati();
-      const filteredGroup: Record<GroupId, PersistedGroupSession> = {};
-      (
-        Object.entries(exportedGroup) as Array<[GroupId, PersistedGroupSession]>
-      ).forEach(([groupId, sessionState]) => {
-        if (state.gruppi?.perGruppo[groupId]?.stato === 'attivo') {
-          filteredGroup[groupId] = sessionState;
-        }
-      });
-      const persisted: PersistedState = {
-        album: state.album.preferenze,
-        conversazioni: {
-          perContatto: sanitizeChatEntries(state.conversazioni.perContatto),
-        },
-        ...(state.gruppi
-          ? {
-              gruppi: {
-                perGruppo: sanitizeChatEntries(state.gruppi.perGruppo),
-              },
-            }
-          : {}),
-        ...(state.messaggiSalvati &&
-        (state.messaggiSalvati.dati.messaggi.length > 0 ||
-          state.messaggiSalvati.dati.bozza.length > 0)
-          ? {
-              messaggiSalvati: {
-                bozza: state.messaggiSalvati.dati.bozza,
-                messaggi: state.messaggiSalvati.dati.messaggi,
-              },
-            }
-          : {}),
-        relazioni: {
-          blocchi: state.relazioni.blocchi,
-          intenti: state.relazioni.intenti,
-          contatti: state.relazioni.contatti,
-          relazioni: state.relazioni.relazioni,
-        },
-        ...(Object.keys(filteredSecure).length > 0
-          ? { sessioniSicure: filteredSecure }
-          : {}),
-        ...(Object.keys(filteredGroup).length > 0
-          ? { sessioniGruppo: filteredGroup }
-          : {}),
-      };
       void enqueueStateSave(leggiIdentitaLocale(), persisted).catch(reason => {
         const message =
           reason instanceof DOMException && reason.name === 'QuotaExceededError'

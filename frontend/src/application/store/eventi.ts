@@ -6,7 +6,11 @@ import type {
   MessaggioGruppo,
   RevocaGruppo,
 } from '../../domain/gruppi';
-import type { Messaggio, RiferimentoRisposta } from '../../domain/messaggi';
+import type {
+  ContattoCondiviso,
+  Messaggio,
+  RiferimentoRisposta,
+} from '../../domain/messaggi';
 import type {
   RicevutaRiconnessione,
   RichiestaContattoRicevuta,
@@ -142,6 +146,10 @@ export const notificaMessaggioRichiesta = createAction<TacitusId>(
 
 export const notificaGruppoRichiesta = createAction<GroupId>(
   'notifiche/notificaGruppoRichiesta',
+);
+
+export const notificaMenzioneGruppoRichiesta = createAction<GroupId>(
+  'notifiche/notificaMenzioneGruppoRichiesta',
 );
 
 export const notificaRichiestaContattoRichiesta = createAction<TacitusId>(
@@ -316,3 +324,22 @@ export const relayDisconnesso = createAction('relay/disconnesso');
 export const statoCrittograficoAggiornato = createAction(
   'persistenza/statoCrittograficoAggiornato',
 );
+export const statoApplicazioneBloccato = createAction(
+  'sicurezza/statoApplicazioneBloccato',
+);
+export const syncDispositivoRicevuto = createAction<{
+  fromDeviceId: string;
+  syncKind:
+    'handshake' | 'delta' | 'webrtc.offer' | 'webrtc.answer' | 'webrtc.ice';
+  body: string;
+}>('dispositivi/syncDispositivoRicevuto');
+
+export const invioContattoCondivisoRichiesto = createAction<{
+  tacitusId: TacitusId;
+  contatto: ContattoCondiviso;
+}>('messaggi/invioContattoCondivisoRichiesto');
+
+export const invioContattoCondivisoGruppoRichiesto = createAction<{
+  groupId: GroupId;
+  contatto: ContattoCondiviso;
+}>('gruppi/invioContattoCondivisoGruppoRichiesto');

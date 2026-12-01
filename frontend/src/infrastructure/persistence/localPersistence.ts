@@ -9,6 +9,7 @@ import type { GruppiState } from '../../application/store/gruppiSlice';
 import type { RelazioniState } from '../../application/store/relazioniSlice';
 import type { Conversazione } from '../../domain/conversazioni';
 import {
+  MAX_GROUP_MENTIONS,
   parseGroupId,
   parseNomeGruppo,
   type CertificatoMembroGruppo,
@@ -17,6 +18,7 @@ import {
   type InvitoGruppoInviato,
   type MembroGruppo,
   type MessaggioGruppo,
+  type MuteGruppo,
   type RevocaGruppo,
 } from '../../domain/gruppi';
 import {
@@ -27,6 +29,7 @@ import {
   isValidReplyMessageId,
   MAX_FILE_BYTES,
   type AllegatoFile,
+  type ContattoCondiviso,
   type Messaggio,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
@@ -48,6 +51,16 @@ import {
   clearChatScrollPositions,
 } from '../layout/chatScrollPositions';
 import { NOTIFICATION_SOUND_KEY } from '../notifications/notificationSound';
+import {
+  clearActiveLockKey,
+  getActiveLockKey,
+  isLockWrappedSnapshot,
+  openWithLockKey,
+  parseAppLockRecord,
+  sealWithLockKey,
+  type AppLockRecord,
+  type LockWrappedSnapshot,
+} from '../security/appLock';
 import type { PersistedGroupSession } from '../secure-session/sessioniGruppo';
 
 const DATABASE = 'tacitus-v3';
@@ -74,7 +87,8 @@ export type EncryptedSnapshot = {
   ciphertext: Uint8Array;
 };
 
-type StoredSnapshot = EncryptedSnapshot | { native: string };
+type StoredSnapshot =
+  EncryptedSnapshot | { native: string } | LockWrappedSnapshot;
 
 let pendingSave = Promise.resolve();
 let clearing = false;
@@ -241,17 +255,34 @@ const parseFileMeta = (value: unknown): AllegatoFile | undefined => {
   return { id: data.id, name, mimeType, size };
 };
 
+const parseSharedContactMeta = (
+  value: unknown,
+): ContattoCondiviso | undefined => {
+  if (value === undefined) return undefined;
+  const data = record(value);
+  const nickname = nonEmptyString(data.nickname);
+  if ([...nickname].length > 24 || /\p{Cc}/u.test(nickname)) {
+    return invalidData();
+  }
+  return {
+    tacitusId: parseTacitusId(string(data.tacitusId)),
+    nickname,
+  };
+};
+
 const parseMessage = (value: unknown): Messaggio => {
   const item = record(value);
   const direzione = item.direzione;
   if (direzione !== 'ricevuto' && direzione !== 'inviato') return invalidData();
   const album = parseAlbumMeta(item.album);
   const file = parseFileMeta(item.file);
+  const contattoCondiviso = parseSharedContactMeta(item.contattoCondiviso);
   const rispostaA = parseReplyReference(item.rispostaA);
   const reazioni = parseReactions(item.reazioni);
   return {
     ...(album ? { album } : {}),
     ...(file ? { file } : {}),
+    ...(contattoCondiviso ? { contattoCondiviso } : {}),
     ...(rispostaA ? { rispostaA } : {}),
     ...(reazioni ? { reazioni } : {}),
     id: string(item.id),
@@ -403,6 +434,26 @@ const parseGroupRevocation = (
   };
 };
 
+const parseGroupMentions = (value: unknown): TacitusId[] | undefined => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_GROUP_MENTIONS) {
+    return invalidData();
+  }
+  const unique = new Set<TacitusId>();
+  for (const item of value) {
+    unique.add(parseTacitusId(string(item)));
+  }
+  return unique.size > 0 ? Array.from(unique) : undefined;
+};
+
+const parseGroupMute = (value: unknown): MuteGruppo | undefined => {
+  if (value === undefined) return undefined;
+  if (value === 'sempre') return 'sempre';
+  const until = number(value);
+  if (!Number.isInteger(until) || until <= 0) return invalidData();
+  return until;
+};
+
 const parseGroupMessage = (value: unknown): MessaggioGruppo => {
   const item = record(value);
   const direzione = item.direzione;
@@ -411,13 +462,17 @@ const parseGroupMessage = (value: unknown): MessaggioGruppo => {
   }
   const album = parseAlbumMeta(item.album);
   const file = parseFileMeta(item.file);
+  const contattoCondiviso = parseSharedContactMeta(item.contattoCondiviso);
   const rispostaA = parseReplyReference(item.rispostaA);
   const reazioni = parseReactions(item.reazioni);
+  const menzioni = parseGroupMentions(item.menzioni);
   return {
     ...(album ? { album } : {}),
     ...(file ? { file } : {}),
+    ...(contattoCondiviso ? { contattoCondiviso } : {}),
     ...(rispostaA ? { rispostaA } : {}),
     ...(reazioni ? { reazioni } : {}),
+    ...(menzioni ? { menzioni } : {}),
     id: string(item.id),
     mittenteId: parseTacitusId(string(item.mittenteId)),
     mittenteNickname: nonEmptyString(item.mittenteNickname),
@@ -440,6 +495,13 @@ const parseGroup = (
   const nonLetti = number(value.nonLetti);
   if (!Number.isInteger(nonLetti) || nonLetti < 0) return invalidData();
   const reazioniNonLette = parseUnreadReactions(value.reazioniNonLette);
+  const silenziatoFinoA = parseGroupMute(value.silenziatoFinoA);
+  const notificaMenzioniQuandoSilenziato =
+    value.notificaMenzioniQuandoSilenziato === undefined
+      ? undefined
+      : typeof value.notificaMenzioniQuandoSilenziato === 'boolean'
+        ? value.notificaMenzioniQuandoSilenziato
+        : invalidData();
   return {
     groupId,
     nome: parseGroupNameStrict(value.nome),
@@ -457,6 +519,10 @@ const parseGroup = (
     bozza: string(value.bozza),
     nonLetti,
     ...(reazioniNonLette ? { reazioniNonLette } : {}),
+    ...(silenziatoFinoA !== undefined ? { silenziatoFinoA } : {}),
+    ...(notificaMenzioniQuandoSilenziato !== undefined
+      ? { notificaMenzioniQuandoSilenziato }
+      : {}),
   };
 };
 
@@ -787,6 +853,53 @@ export const saveIdentity = async (identity: LocalIdentity): Promise<void> => {
   }
 };
 
+export const loadAppLockRecord = async (): Promise<
+  AppLockRecord | undefined
+> => {
+  const database = await openDatabase();
+  try {
+    const value = await request(
+      database
+        .transaction(IDENTITY_STORE)
+        .objectStore(IDENTITY_STORE)
+        .get('app-lock'),
+    );
+    if (!value) return undefined;
+    return parseAppLockRecord(value);
+  } finally {
+    database.close();
+  }
+};
+
+export const saveAppLockRecord = async (
+  appLockRecord: AppLockRecord,
+): Promise<void> => {
+  const database = await openDatabase();
+  try {
+    await write(database, IDENTITY_STORE, appLockRecord, 'app-lock');
+  } finally {
+    database.close();
+  }
+};
+
+export const deleteAppLockRecord = async (): Promise<void> => {
+  const database = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = database.transaction(IDENTITY_STORE, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () =>
+        reject(
+          tx.error ??
+            new Error('Rimozione configurazione blocco non riuscita.'),
+        );
+      tx.objectStore(IDENTITY_STORE).delete('app-lock');
+    });
+  } finally {
+    database.close();
+  }
+};
+
 export const loadState = async (
   identity: LocalIdentity,
 ): Promise<PersistedState | undefined> => {
@@ -809,24 +922,29 @@ const openValue = async (
   identity: LocalIdentity,
   encrypted: unknown,
 ): Promise<unknown> => {
+  let inner: unknown = encrypted;
+  if (isLockWrappedSnapshot(encrypted)) {
+    const lockKey = getActiveLockKey();
+    if (!lockKey) {
+      throw new Error('Applicazione bloccata: inserisci il passcode locale.');
+    }
+    inner = await openWithLockKey(lockKey, encrypted);
+  }
   if (identity.provider === 'native') {
-    const stored = record(encrypted);
+    const stored = record(inner);
     const response = await invoke<{ value: string }>('plugin:identity|open', {
       payload: { value: string(stored.native) },
     });
     return JSON.parse(new TextDecoder().decode(fromBase64Url(response.value)));
   }
-  return decryptSnapshot(
-    identity.storageKey,
-    parseEncryptedSnapshot(encrypted),
-  );
+  return decryptSnapshot(identity.storageKey, parseEncryptedSnapshot(inner));
 };
 
 const sealValue = async (
   identity: LocalIdentity,
   state: unknown,
 ): Promise<StoredSnapshot> => {
-  let encrypted: StoredSnapshot;
+  let encrypted: EncryptedSnapshot | { native: string };
   if (identity.provider === 'native') {
     const plaintext = new TextEncoder().encode(JSON.stringify(state));
     const response = await invoke<{ value: string }>('plugin:identity|seal', {
@@ -835,6 +953,10 @@ const sealValue = async (
     encrypted = { native: response.value };
   } else {
     encrypted = await encryptSnapshot(identity.storageKey, state);
+  }
+  const lockKey = getActiveLockKey();
+  if (lockKey) {
+    return sealWithLockKey(lockKey, encrypted);
   }
   return encrypted;
 };
@@ -1053,6 +1175,7 @@ export const deleteContactAlbums = (
 
 export const clearLocalData = async (): Promise<void> => {
   clearing = true;
+  clearActiveLockKey();
   try {
     await pendingSave.catch(() => undefined);
     if (isTauri()) await invoke('plugin:identity|delete');

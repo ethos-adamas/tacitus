@@ -13,6 +13,7 @@ import {
   gruppoSelezionato,
   messaggiSalvatiSelezionati,
 } from '../../application/store/eventi';
+import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
 import {
   useDispatch,
   useSelector,
@@ -51,6 +52,54 @@ const AuthenticatedApplication = () => {
   usePhotoDropProtection();
   const dispatch = useDispatch();
   const store = useStore();
+  const { blocca } = useGestioneIdentitaLocale();
+  const identitaState = useSelector(state => state.identitaLocale);
+  const autoLockMinutes =
+    identitaState.stato === 'pronta' && identitaState.appLockAttivo
+      ? identitaState.autoLockMinutes
+      : 0;
+  const lastActivityRef = useRef(0);
+
+  useEffect(() => {
+    if (autoLockMinutes <= 0) return;
+    const timeoutMs = autoLockMinutes * 60_000;
+    lastActivityRef.current = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const scheduleLock = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        blocca();
+      }, timeoutMs);
+    };
+
+    const handleActivity = () => {
+      lastActivityRef.current = Date.now();
+      scheduleLock();
+    };
+
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastActivityRef.current >= timeoutMs
+      ) {
+        blocca();
+      }
+    };
+
+    scheduleLock();
+    window.addEventListener('pointerdown', handleActivity, { passive: true });
+    window.addEventListener('keydown', handleActivity);
+    window.addEventListener('touchstart', handleActivity, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      window.removeEventListener('pointerdown', handleActivity);
+      window.removeEventListener('keydown', handleActivity);
+      window.removeEventListener('touchstart', handleActivity);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [autoLockMinutes, blocca]);
   const activeConversationId = useSelector(
     state => state.conversazioni.idConversazioneAttiva,
   );

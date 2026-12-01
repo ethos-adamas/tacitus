@@ -1,7 +1,9 @@
+import { isGruppoSilenziato } from '../../domain/gruppi';
 import { conversazioneSelezionata } from '../store/conversazioniSlice';
 import {
   gruppoSelezionato,
   notificaGruppoRichiesta,
+  notificaMenzioneGruppoRichiesta,
   notificaMessaggioRichiesta,
   notificaRichiestaContattoRichiesta,
 } from '../store/eventi';
@@ -62,6 +64,33 @@ export const registerNotificheListeners = (
     actionCreator: notificaGruppoRichiesta,
     effect: async ({ payload: groupId }, { dispatch, getState }) => {
       const state = getState() as Partial<RootState>;
+      const gruppo = state.gruppi?.perGruppo[groupId];
+      if (gruppo && isGruppoSilenziato(gruppo)) {
+        return;
+      }
+      await inviaNotifica(
+        state,
+        () =>
+          showGroupNotification(groupId, () =>
+            dispatch(gruppoSelezionato(groupId)),
+          ),
+        dispatch,
+      );
+    },
+  });
+
+  startListening({
+    actionCreator: notificaMenzioneGruppoRichiesta,
+    effect: async ({ payload: groupId }, { dispatch, getState }) => {
+      const state = getState() as Partial<RootState>;
+      const gruppo = state.gruppi?.perGruppo[groupId];
+      if (
+        gruppo &&
+        isGruppoSilenziato(gruppo) &&
+        gruppo.notificaMenzioniQuandoSilenziato === false
+      ) {
+        return;
+      }
       await inviaNotifica(
         state,
         () =>

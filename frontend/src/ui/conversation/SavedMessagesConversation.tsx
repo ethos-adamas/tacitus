@@ -263,6 +263,7 @@ const SavedComposer = memo(
         <PhotoDropzone
           disabled={false}
           onFiles={onSendPhotos}
+          onFile={onSendFile}
           onFilesError={onAttachmentError}>
           <EmojiComposer
             value={draft}

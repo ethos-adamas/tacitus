@@ -3,7 +3,13 @@ import { registerAlbumGruppoListeners } from '../album/trasferimentiAlbumGruppo'
 import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
 import { registerFileListeners } from '../files/trasferimentiFile';
 import { albumReducer } from './albumSlice';
-import { configureStore } from '@reduxjs/toolkit';
+import {
+  combineReducers,
+  configureStore,
+  type UnknownAction,
+} from '@reduxjs/toolkit';
+import { statoApplicazioneBloccato } from './eventi';
+import { registerDispositiviSyncListeners } from '../listeners/dispositiviSyncListeners';
 import { registerGruppiListeners } from '../listeners/gruppiListeners';
 import { registerMessaggiListeners } from '../listeners/messaggiListeners';
 import { registerNotificheListeners } from '../listeners/notificheListeners';
@@ -13,6 +19,7 @@ import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessio
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 import { connessioneRelayReducer } from './connessioneRelaySlice';
 import { conversazioniReducer } from './conversazioniSlice';
+import { dispositiviReducer } from './dispositiviSlice';
 import { feedbackReducer } from './feedbackSlice';
 import { gruppiReducer } from './gruppiSlice';
 import { identitaLocaleReducer } from './identitaLocaleSlice';
@@ -29,6 +36,7 @@ const reducers = {
   album: albumReducer,
   connessioneRelay: connessioneRelayReducer,
   conversazioni: conversazioniReducer,
+  dispositivi: dispositiviReducer,
   feedback: feedbackReducer,
   gruppi: gruppiReducer,
   identitaLocale: identitaLocaleReducer,
@@ -41,9 +49,29 @@ const reducers = {
   tema: temaReducer,
 };
 
+const combinedReducer = combineReducers(reducers);
+
+const rootReducer = (
+  state: ReturnType<typeof combinedReducer> | undefined,
+  action: UnknownAction,
+) => {
+  if (statoApplicazioneBloccato.match(action) && state) {
+    return combinedReducer(
+      {
+        identitaLocale: state.identitaLocale,
+        tema: state.tema,
+        notifiche: state.notifiche,
+        feedback: state.feedback,
+      } as ReturnType<typeof combinedReducer>,
+      action,
+    );
+  }
+  return combinedReducer(state, action);
+};
+
 export const createTestStore = () =>
   configureStore({
-    reducer: reducers,
+    reducer: rootReducer,
   });
 
 registerSessioniSicureListeners(
@@ -59,10 +87,11 @@ registerGruppiListeners(
   sessioniGruppoAttive,
 );
 registerNotificheListeners(listenerMiddleware.startListening);
+registerDispositiviSyncListeners(listenerMiddleware.startListening);
 registerPersistenzaListeners(listenerMiddleware.startListening);
 
 export const store = configureStore({
-  reducer: reducers,
+  reducer: rootReducer,
   middleware: getDefaultMiddleware =>
     getDefaultMiddleware().prepend(listenerMiddleware.middleware),
 });

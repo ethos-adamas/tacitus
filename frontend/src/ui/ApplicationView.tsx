@@ -1,5 +1,6 @@
 import { useSelector } from '../application/store/hooks';
 import AuthenticatedApplication from './shell/AuthenticatedApplication';
+import AppLockScreen from './identity/AppLockScreen';
 import IdentitySetup from './identity/IdentitySetup';
 
 const LoadingView = () => (
@@ -13,6 +14,9 @@ const ApplicationView = () => {
 
   if (identita.stato === 'caricamento') return <LoadingView />;
   if (identita.stato === 'assente') return <IdentitySetup />;
+  if (identita.stato === 'bloccata') {
+    return <AppLockScreen identita={identita.identita} />;
+  }
   return <AuthenticatedApplication />;
 };
 

@@ -1457,11 +1457,11 @@ test('Album: consenso iniziale, accettazione successiva, persistenza e revoca', 
   await bob.page
     .getByLabel('Impostazioni del Contatto', { exact: true })
     .click();
-  await expect(bob.page.getByLabel('Foto da questo Contatto')).toHaveValue(
+  await expect(bob.page.getByLabel('Dati da questo Contatto')).toHaveValue(
     'allow',
   );
   // When: revoke this contact
-  await bob.page.getByLabel('Foto da questo Contatto').selectOption('block');
+  await bob.page.getByLabel('Dati da questo Contatto').selectOption('block');
   await bob.page.getByRole('button', { name: 'Chiudi' }).last().click();
   await alice.page.getByLabel('Scegli foto').setInputFiles(files.slice(0, 1));
   await alice.page.getByRole('button', { name: 'Invia album' }).click();
@@ -1474,10 +1474,12 @@ test('Album: consenso iniziale, accettazione successiva, persistenza e revoca', 
   await bob.page
     .getByLabel('Impostazioni del Contatto', { exact: true })
     .click();
-  await bob.page.getByLabel('Foto da questo Contatto').selectOption('allow');
+  await bob.page.getByLabel('Dati da questo Contatto').selectOption('allow');
   await bob.page.getByRole('button', { name: 'Chiudi' }).last().click();
   const returnToAlice = await openSettings(bob.page);
-  await bob.page.getByText('Ricevi foto e album', { exact: true }).click();
+  await bob.page
+    .getByText('Ricevi dati (foto e file)', { exact: true })
+    .click();
   await bob.page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
   await returnToAlice();
   await alice.page.getByLabel('Scegli foto').setInputFiles(files.slice(0, 1));
@@ -1535,7 +1537,7 @@ test('Regressione UI #19/#25: anteprima foto minimale, centrata e navigabile', a
   await bob.page
     .getByRole('button', { name: 'Impostazioni del Contatto' })
     .click();
-  await bob.page.getByLabel('Foto da questo Contatto').selectOption('allow');
+  await bob.page.getByLabel('Dati da questo Contatto').selectOption('allow');
   await bob.page.getByRole('button', { name: 'Chiudi' }).last().click();
   await alice.page.getByRole('button', { name: /bob_viewer/ }).click();
   const files = [];
@@ -1678,7 +1680,7 @@ test('Album: anteprima pinch emulato su Chromium mobile', async ({
   await bob.page
     .getByRole('button', { name: 'Impostazioni del Contatto' })
     .click();
-  await bob.page.getByLabel('Foto da questo Contatto').selectOption('allow');
+  await bob.page.getByLabel('Dati da questo Contatto').selectOption('allow');
   await bob.page.getByRole('button', { name: 'Chiudi' }).last().click();
   await alice.page.getByRole('button', { name: /bob_pinch/ }).click();
   const png = await createPng(alice.page, '#4b65b5', 1200);

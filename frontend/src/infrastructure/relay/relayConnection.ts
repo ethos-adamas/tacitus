@@ -99,6 +99,35 @@ type RelayConnectionOptions = {
   ) => void;
 };
 
+export type RegistraPasskeyPayload = {
+  credentialId: string;
+  publicKey: string;
+  rpId: string;
+};
+
+export type AutorizzaDispositivoPayload = {
+  deviceId: string;
+  label: string;
+  devicePublicKey: string;
+  epoch: number;
+  authKind: 'direct' | 'webauthn';
+  signature: string;
+  authenticatorData?: string;
+  clientDataJson?: string;
+};
+
+export type RevocaDispositivoPayload = {
+  targetDeviceId: string;
+  epoch: number;
+  authKind: 'direct' | 'webauthn';
+  signature: string;
+  authenticatorData?: string;
+  clientDataJson?: string;
+};
+
+export type TipoSyncDispositivoWire =
+  'handshake' | 'delta' | 'webrtc.offer' | 'webrtc.answer' | 'webrtc.ice';
+
 export type RelayCommands = {
   aggiungiContatto: (tacitusId: TacitusId) => void;
   annullaIntento: (tacitusId: TacitusId) => void;
@@ -130,6 +159,15 @@ export type RelayCommands = {
   inviaMessaggioGruppo: (groupId: GroupId, body: string) => string | void;
   iscriviPush: (endpoint: string, keys: ChiaviPush) => void;
   disiscriviPush: (endpoint: string) => void;
+  registraPasskey?: (params: RegistraPasskeyPayload) => void;
+  autorizzaDispositivo?: (params: AutorizzaDispositivoPayload) => void;
+  revocaDispositivo?: (params: RevocaDispositivoPayload) => void;
+  elencaDispositivi?: () => void;
+  inviaSyncDispositivo?: (
+    syncKind: TipoSyncDispositivoWire,
+    body: string,
+    toDeviceId?: string,
+  ) => void;
 };
 
 export type RelayConnection = RelayCommands & {
@@ -629,6 +667,53 @@ export const createRelayConnection = ({
         },
         { groupId: params.groupId, azione: 'join' },
       );
+    },
+    registraPasskey: params => {
+      send('device.passkey.register', {
+        credential_id: params.credentialId,
+        public_key: params.publicKey,
+        rp_id: params.rpId,
+      });
+    },
+    autorizzaDispositivo: params => {
+      send('device.authorize', {
+        device_id: params.deviceId,
+        label: params.label,
+        device_public_key: params.devicePublicKey,
+        epoch: params.epoch,
+        auth_kind: params.authKind,
+        signature: params.signature,
+        ...(params.authenticatorData
+          ? { authenticator_data: params.authenticatorData }
+          : {}),
+        ...(params.clientDataJson
+          ? { client_data_json: params.clientDataJson }
+          : {}),
+      });
+    },
+    revocaDispositivo: params => {
+      send('device.revoke', {
+        target_device_id: params.targetDeviceId,
+        epoch: params.epoch,
+        auth_kind: params.authKind,
+        signature: params.signature,
+        ...(params.authenticatorData
+          ? { authenticator_data: params.authenticatorData }
+          : {}),
+        ...(params.clientDataJson
+          ? { client_data_json: params.clientDataJson }
+          : {}),
+      });
+    },
+    elencaDispositivi: () => {
+      send('device.list', {});
+    },
+    inviaSyncDispositivo: (syncKind, body, toDeviceId) => {
+      send('device.sync.send', {
+        sync_kind: syncKind,
+        body,
+        ...(toDeviceId ? { to_device_id: toDeviceId } : {}),
+      });
     },
   };
 };

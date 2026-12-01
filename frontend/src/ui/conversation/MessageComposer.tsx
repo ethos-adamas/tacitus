@@ -13,6 +13,50 @@ import PhotoDropzone from '../kit/PhotoDropzone';
 import { AlbumPreview, AlbumTransferStatus, PhotoPicker } from './Album';
 import { FilePicker } from './FileAttachment';
 import ReplyBanner from './ReplyBanner';
+import { ShareContactPicker } from './SharedContactCard';
+
+export type MentionCandidate = Readonly<{
+  id: TacitusId;
+  nickname: string;
+}>;
+
+const TRAILING_MENTION_QUERY = /(?:^|\s)@([a-zA-Z0-9._-]{0,24})$/;
+
+const findActiveMentionQuery = (
+  value: string,
+): { query: string; startIndex: number } | undefined => {
+  const match = TRAILING_MENTION_QUERY.exec(value);
+  if (!match) return undefined;
+  const atIndex = value.lastIndexOf('@');
+  if (atIndex < 0) return undefined;
+  return { query: match[1].toLowerCase(), startIndex: atIndex };
+};
+
+type MentionOptionProps = {
+  nickname: string;
+  subtitle?: string;
+  onSelect: (nickname: string) => void;
+};
+
+const MentionOption = ({
+  nickname,
+  onSelect,
+  subtitle,
+}: MentionOptionProps) => {
+  const handleSelect = () => onSelect(nickname);
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={false}
+      className="mention-suggestion-item"
+      onClick={handleSelect}>
+      <span className="mention-suggestion-at">@</span>
+      <span>{nickname}</span>
+      {subtitle && <small className="mention-suggestion-sub">{subtitle}</small>}
+    </button>
+  );
+};
 
 type CommonMessageComposerProps = {
   value: string;
@@ -22,6 +66,7 @@ type CommonMessageComposerProps = {
   maxLength: number;
   replyTo?: RiferimentoRisposta;
   replyAuthor?: string;
+  mentionCandidates?: readonly MentionCandidate[];
   onCancelReply?: () => void;
   onFocusInput?: () => void;
   focusSignal?: number;
@@ -52,6 +97,7 @@ type PhotoMessageComposerProps = CommonMessageComposerProps & {
   photosDisabled?: boolean;
   photosDisabledTitle?: string;
   replyBanner?: ReactNode;
+  mentionMenu?: ReactNode;
   onEscapeWhenIdle?: () => void;
 };
 
@@ -59,6 +105,7 @@ const PhotoMessageComposer = ({
   disabled,
   inputRef,
   maxLength,
+  mentionMenu,
   onChange,
   onEscapeWhenIdle,
   onFocusInput,
@@ -107,6 +154,11 @@ const PhotoMessageComposer = ({
         title={photosDisabledTitle ?? 'Allega file'}
         onFile={handleSendFile}
       />
+      <ShareContactPicker
+        scope={scope}
+        targetId={tacitusId}
+        disabled={disabled}
+      />
     </>
   );
 
@@ -123,9 +175,11 @@ const PhotoMessageComposer = ({
         onSend={sendAlbum}
       />
       {replyBanner}
+      {mentionMenu}
       <PhotoDropzone
         disabled={photosDisabled}
         onFiles={onFiles}
+        onFile={handleSendFile}
         onFilesError={onFilesError}>
         <EmojiComposer
           value={value}
@@ -167,10 +221,59 @@ const MessageComposer = (props: MessageComposerProps) => {
     />
   ) : undefined;
 
+  const activeMention =
+    !props.disabled && props.mentionCandidates?.length
+      ? findActiveMentionQuery(props.value)
+      : undefined;
+  const includeAllOption =
+    activeMention !== undefined &&
+    ('all'.startsWith(activeMention.query) ||
+      'tutti'.startsWith(activeMention.query));
+  const matchingMentions = activeMention
+    ? (props.mentionCandidates ?? [])
+        .filter(candidate =>
+          candidate.nickname.toLowerCase().includes(activeMention.query),
+        )
+        .slice(0, includeAllOption ? 5 : 6)
+    : [];
+
+  const handleSelectMention = (nickname: string) => {
+    if (!activeMention) return;
+    const prefix = props.value.slice(0, activeMention.startIndex);
+    const nextValue = `${prefix}@${nickname} `;
+    props.onChange(nextValue.slice(0, props.maxLength));
+    inputRef.current?.focus();
+  };
+
+  const mentionMenu =
+    includeAllOption || matchingMentions.length > 0 ? (
+      <div
+        className="mention-suggestions"
+        role="listbox"
+        aria-label="Menziona un membro del Gruppo">
+        {includeAllOption && (
+          <MentionOption
+            key="all"
+            nickname="all"
+            subtitle="Tutti i membri"
+            onSelect={handleSelectMention}
+          />
+        )}
+        {matchingMentions.map(candidate => (
+          <MentionOption
+            key={candidate.id}
+            nickname={candidate.nickname}
+            onSelect={handleSelectMention}
+          />
+        ))}
+      </div>
+    ) : undefined;
+
   if (props.allowPhotos === false) {
     return (
       <div className="message-composer">
         {replyBanner}
+        {mentionMenu}
         <EmojiComposer
           value={props.value}
           maxLength={props.maxLength}
@@ -200,6 +303,7 @@ const MessageComposer = (props: MessageComposerProps) => {
       placeholder={props.placeholder}
       maxLength={props.maxLength}
       replyBanner={replyBanner}
+      mentionMenu={mentionMenu}
       onFocusInput={onFocusInput}
       onEscapeWhenIdle={escapeCancelReply}
       onChange={props.onChange}

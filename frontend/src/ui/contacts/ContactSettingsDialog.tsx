@@ -74,7 +74,7 @@ const ContactSettingsDialog = ({
       </p>
       {!ricezioneGlobale && (
         <p role="status" className="contact-settings-description">
-          La ricezione di foto e album è disattivata nelle impostazioni
+          La ricezione di dati (foto e file) è disattivata nelle impostazioni
           generali.
         </p>
       )}

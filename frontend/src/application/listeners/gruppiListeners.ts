@@ -5,7 +5,12 @@ import {
   verifyGroupMember,
   verifyGroupRevoke,
 } from '../../generated/tacitus_protocol';
-import type { GroupId, RevocaGruppo } from '../../domain/gruppi';
+import {
+  estraiMenzioniGruppo,
+  isUtenteMenzionato,
+  type GroupId,
+  type RevocaGruppo,
+} from '../../domain/gruppi';
 import {
   isValidReactionEmoji,
   isValidReplyMessageId,
@@ -36,6 +41,7 @@ import {
   erroreMessaggioGruppoRelayRicevuto,
   gruppoSciolto,
   gruppoScioltoDaVerificare,
+  invioContattoCondivisoGruppoRichiesto,
   invioMessaggioGruppoRichiesto,
   invitoGruppoAccettatoRicevuto,
   invitoGruppoDaVerificare,
@@ -50,6 +56,7 @@ import {
   messaggioGruppoNonInviato,
   messaggioGruppoRicevuto,
   notificaGruppoRichiesta,
+  notificaMenzioneGruppoRichiesta,
   pairwiseGruppoRicevuto,
   reazioneGruppoApplicata,
   reazioneGruppoRichiesta,
@@ -275,6 +282,39 @@ export const registerGruppiListeners = (
           return;
         }
         if (contenuto.type === 'chat.reply') {
+          const ownId = ownIdFromState(state);
+          const ownNickname =
+            state.identitaLocale.stato === 'pronta'
+              ? state.identitaLocale.identita.nickname
+              : undefined;
+          const messaggio = {
+            id: message.message_id,
+            mittenteId: payload.fromId,
+            mittenteNickname: peer.nickname,
+            direzione: 'ricevuto' as const,
+            testo: contenuto.text,
+            creatoIl: message.created_at,
+            rispostaA: contenuto.replyTo,
+            ...(contenuto.mentions?.length
+              ? { menzioni: contenuto.mentions }
+              : {}),
+          };
+          dispatch(
+            messaggioGruppoRicevuto({
+              groupId: payload.groupId,
+              messaggio,
+            }),
+          );
+          if (!suppressNotification) {
+            dispatch(
+              isUtenteMenzionato(messaggio, ownId, ownNickname)
+                ? notificaMenzioneGruppoRichiesta(payload.groupId)
+                : notificaGruppoRichiesta(payload.groupId),
+            );
+          }
+          return;
+        }
+        if (contenuto.type === 'chat.contact') {
           dispatch(
             messaggioGruppoRicevuto({
               groupId: payload.groupId,
@@ -283,14 +323,47 @@ export const registerGruppiListeners = (
                 mittenteId: payload.fromId,
                 mittenteNickname: peer.nickname,
                 direzione: 'ricevuto',
-                testo: contenuto.text,
+                testo: '',
                 creatoIl: message.created_at,
-                rispostaA: contenuto.replyTo,
+                contattoCondiviso: {
+                  tacitusId: contenuto.tacitusId,
+                  nickname: contenuto.nickname,
+                },
               },
             }),
           );
           if (!suppressNotification) {
             dispatch(notificaGruppoRichiesta(payload.groupId));
+          }
+          return;
+        }
+        if (contenuto.type === 'chat.mention') {
+          const ownId = ownIdFromState(state);
+          const ownNickname =
+            state.identitaLocale.stato === 'pronta'
+              ? state.identitaLocale.identita.nickname
+              : undefined;
+          const messaggio = {
+            id: message.message_id,
+            mittenteId: payload.fromId,
+            mittenteNickname: peer.nickname,
+            direzione: 'ricevuto' as const,
+            testo: contenuto.text,
+            creatoIl: message.created_at,
+            menzioni: contenuto.mentions,
+          };
+          dispatch(
+            messaggioGruppoRicevuto({
+              groupId: payload.groupId,
+              messaggio,
+            }),
+          );
+          if (!suppressNotification) {
+            dispatch(
+              isUtenteMenzionato(messaggio, ownId, ownNickname)
+                ? notificaMenzioneGruppoRichiesta(payload.groupId)
+                : notificaGruppoRichiesta(payload.groupId),
+            );
           }
           return;
         }
@@ -387,21 +460,31 @@ export const registerGruppiListeners = (
         dispatch(statoCrittograficoAggiornato());
         return;
       }
+      const ownId = ownIdFromState(state);
+      const ownNickname =
+        state.identitaLocale.stato === 'pronta'
+          ? state.identitaLocale.identita.nickname
+          : undefined;
+      const messaggio = {
+        id: message.message_id,
+        mittenteId: payload.fromId,
+        mittenteNickname: peer.nickname,
+        direzione: 'ricevuto' as const,
+        testo: message.text,
+        creatoIl: message.created_at,
+      };
       dispatch(
         messaggioGruppoRicevuto({
           groupId: payload.groupId,
-          messaggio: {
-            id: message.message_id,
-            mittenteId: payload.fromId,
-            mittenteNickname: peer.nickname,
-            direzione: 'ricevuto',
-            testo: message.text,
-            creatoIl: message.created_at,
-          },
+          messaggio,
         }),
       );
       if (!suppressNotification) {
-        dispatch(notificaGruppoRichiesta(payload.groupId));
+        dispatch(
+          isUtenteMenzionato(messaggio, ownId, ownNickname)
+            ? notificaMenzioneGruppoRichiesta(payload.groupId)
+            : notificaGruppoRichiesta(payload.groupId),
+        );
       }
     } catch (reason) {
       if (reason instanceof ChiaveRicezioneGruppoAssenteError) {
@@ -993,6 +1076,12 @@ export const registerGruppiListeners = (
         const creatoIl = Date.now();
         const messageId = generaMessaggioId();
         const rispostaA = gruppo.rispostaInCorso;
+        const identita = leggiIdentitaLocale();
+        const menzioni = estraiMenzioniGruppo(
+          testo,
+          gruppo.membri,
+          identita.tacitusId,
+        );
         const body = rispostaA
           ? sessioniGruppo.cifraContenuto(
               groupId,
@@ -1000,11 +1089,28 @@ export const registerGruppiListeners = (
                 type: 'chat.reply',
                 text: testo,
                 replyTo: rispostaA,
+                ...(menzioni.length > 0 ? { mentions: menzioni } : {}),
               }),
               creatoIl,
               messageId,
             )
-          : sessioniGruppo.cifraMessaggio(groupId, testo, creatoIl, messageId);
+          : menzioni.length > 0
+            ? sessioniGruppo.cifraContenuto(
+                groupId,
+                serializeContenutoMessaggio({
+                  type: 'chat.mention',
+                  text: testo,
+                  mentions: menzioni,
+                }),
+                creatoIl,
+                messageId,
+              )
+            : sessioniGruppo.cifraMessaggio(
+                groupId,
+                testo,
+                creatoIl,
+                messageId,
+              );
         const richiesta = relayAttivo().inviaMessaggioGruppo(groupId, body);
         if (typeof richiesta === 'string') {
           pendingGroupSent.set(richiesta, {
@@ -1014,7 +1120,6 @@ export const registerGruppiListeners = (
             ...(rispostaA ? { rispostaA } : {}),
           });
         }
-        const identita = leggiIdentitaLocale();
         dispatch(
           messaggioGruppoInviato({
             groupId,
@@ -1026,6 +1131,7 @@ export const registerGruppiListeners = (
               testo,
               creatoIl,
               ...(rispostaA ? { rispostaA } : {}),
+              ...(menzioni.length > 0 ? { menzioni } : {}),
             },
           }),
         );
@@ -1033,6 +1139,52 @@ export const registerGruppiListeners = (
         dispatch(
           erroreMostrato(
             reason instanceof Error ? reason.message : 'Invio non riuscito.',
+          ),
+        );
+      }
+    },
+  });
+
+  startListening({
+    actionCreator: invioContattoCondivisoGruppoRichiesto,
+    effect: ({ payload }, { dispatch, getState }) => {
+      try {
+        const state = getState() as RootState;
+        requireGroupMessagingReady(state, payload.groupId);
+        const creatoIl = Date.now();
+        const messageId = generaMessaggioId();
+        const identita = leggiIdentitaLocale();
+        const body = sessioniGruppo.cifraContenuto(
+          payload.groupId,
+          serializeContenutoMessaggio({
+            type: 'chat.contact',
+            tacitusId: payload.contatto.tacitusId,
+            nickname: payload.contatto.nickname,
+          }),
+          creatoIl,
+          messageId,
+        );
+        relayAttivo().inviaMessaggioGruppo(payload.groupId, body);
+        dispatch(
+          messaggioGruppoInviato({
+            groupId: payload.groupId,
+            messaggio: {
+              id: messageId,
+              mittenteId: identita.tacitusId,
+              mittenteNickname: identita.nickname,
+              direzione: 'inviato',
+              testo: '',
+              creatoIl,
+              contattoCondiviso: payload.contatto,
+            },
+          }),
+        );
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            reason instanceof Error
+              ? reason.message
+              : 'Condivisione contatto non riuscita.',
           ),
         );
       }

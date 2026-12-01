@@ -32,7 +32,15 @@ import {
   richiestaContattoRicevuta,
   richiestaContattoRimossa,
   statoGruppoRicevuto,
+  syncDispositivoRicevuto,
 } from '../store/eventi';
+import {
+  dispositivoCollegatoAggiunto,
+  dispositivoRevocatoRegistrato,
+  passkeyAggiornata,
+  presenzaDispositivoAggiornata,
+  statoDispositiviAggiornato,
+} from '../store/dispositiviSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
 import {
   pushSincronizzazioneCompletata,
@@ -49,10 +57,14 @@ import {
 export const useRelayConnection = (): void => {
   const dispatch = useDispatch();
   const store = useStore();
-  const identitaState = useSelector(state => state.identitaLocale);
+  const activeTacitusId = useSelector(state =>
+    state.identitaLocale.stato === 'pronta'
+      ? state.identitaLocale.identita.tacitusId
+      : undefined,
+  );
 
   useEffect(() => {
-    if (identitaState.stato !== 'pronta') return;
+    if (!activeTacitusId) return;
     let queueDrained = false;
     const relay = createRelayConnection({
       leggiBlocchi: () =>
@@ -247,6 +259,42 @@ export const useRelayConnection = (): void => {
             break;
           case 'push-disiscritto':
             break;
+          case 'passkey-registrata':
+            dispatch(passkeyAggiornata(frame.passkey));
+            break;
+          case 'dispositivo-autorizzato':
+            dispatch(dispositivoCollegatoAggiunto(frame.dispositivo));
+            break;
+          case 'dispositivo-revocato':
+            dispatch(dispositivoRevocatoRegistrato(frame.revoca));
+            break;
+          case 'dispositivi-stato':
+            dispatch(
+              statoDispositiviAggiornato({
+                dispositivi: frame.dispositivi,
+                passkey: frame.passkey,
+                revoche: frame.revoche,
+              }),
+            );
+            break;
+          case 'presenza-dispositivo':
+            dispatch(
+              presenzaDispositivoAggiornata({
+                deviceId: frame.deviceId,
+                label: frame.label,
+                online: frame.online,
+              }),
+            );
+            break;
+          case 'sync-dispositivo-ricevuto':
+            dispatch(
+              syncDispositivoRicevuto({
+                fromDeviceId: frame.fromDeviceId,
+                syncKind: frame.syncKind,
+                body: frame.body,
+              }),
+            );
+            break;
           case 'autenticazione-richiesta':
           case 'autenticazione-completata':
           case 'errore':
@@ -268,5 +316,5 @@ export const useRelayConnection = (): void => {
       rimuoviRelay(relay);
       relay.close();
     };
-  }, [dispatch, identitaState, store]);
+  }, [activeTacitusId, dispatch, store]);
 };

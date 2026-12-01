@@ -10,6 +10,7 @@ import {
   contattoBloccato,
   contattoRimosso,
   erroreMessaggioRelayRicevuto,
+  invioContattoCondivisoRichiesto,
   invioMessaggioRichiesto,
   messaggioCifratoRicevuto,
   messaggioConfermatoRelay,
@@ -520,6 +521,27 @@ export const registerMessaggiListeners = (
             return;
           }
           const contenuto = parseContenutoMessaggio(message.content);
+          if (contenuto?.type === 'chat.contact') {
+            dispatch(
+              messaggioRicevuto({
+                tacitusId: payload.tacitusId,
+                messaggio: {
+                  id: message.message_id,
+                  direzione: 'ricevuto',
+                  testo: '',
+                  creatoIl: message.created_at,
+                  contattoCondiviso: {
+                    tacitusId: contenuto.tacitusId,
+                    nickname: contenuto.nickname,
+                  },
+                },
+              }),
+            );
+            if (!drainingOfflineQueue) {
+              dispatch(notificaMessaggioRichiesta(payload.tacitusId));
+            }
+            return;
+          }
           if (contenuto?.type === 'chat.reply') {
             dispatch(
               messaggioRicevuto({
@@ -599,6 +621,54 @@ export const registerMessaggiListeners = (
         }
       } catch {
         dispatch(erroreMostrato('Messaggio ricevuto non valido.'));
+      }
+    },
+  });
+
+  startListening({
+    actionCreator: invioContattoCondivisoRichiesto,
+    effect: ({ payload }, { dispatch, getState }) => {
+      try {
+        const state = getState() as RootState;
+        if (state.connessioneRelay !== 'online') {
+          throw new Error('Connessione non disponibile.');
+        }
+        if (state.sessioniSicure[payload.tacitusId] !== 'pronta') {
+          throw new Error('La Sessione sicura non è pronta.');
+        }
+        const creatoIl = Date.now();
+        const messageId = generaMessaggioId();
+        const body = sessioni.cifraContenuto(
+          payload.tacitusId,
+          serializeContenutoMessaggio({
+            type: 'chat.contact',
+            tacitusId: payload.contatto.tacitusId,
+            nickname: payload.contatto.nickname,
+          }),
+          creatoIl,
+          messageId,
+        );
+        relayAttivo().inviaMessaggio(payload.tacitusId, body);
+        dispatch(
+          messaggioInviato({
+            tacitusId: payload.tacitusId,
+            messaggio: {
+              id: messageId,
+              direzione: 'inviato',
+              testo: '',
+              creatoIl,
+              contattoCondiviso: payload.contatto,
+            },
+          }),
+        );
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            reason instanceof Error
+              ? reason.message
+              : 'Condivisione contatto non riuscita.',
+          ),
+        );
       }
     },
   });

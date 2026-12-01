@@ -1,3 +1,4 @@
+import { MAX_GROUP_MENTIONS } from '../../domain/gruppi';
 import {
   isValidFileMimeType,
   isValidFileName,
@@ -22,7 +23,14 @@ const MAX_CONTENT_JSON_LENGTH = 32_000;
 const BASE64URL_CHUNK = /^[A-Za-z0-9_-]{2,24000}$/;
 
 export type ContenutoMessaggio =
-  | { type: 'chat.reply'; text: string; replyTo: RiferimentoRisposta }
+  | {
+      type: 'chat.reply';
+      text: string;
+      replyTo: RiferimentoRisposta;
+      mentions?: TacitusId[];
+    }
+  | { type: 'chat.mention'; text: string; mentions: TacitusId[] }
+  | { type: 'chat.contact'; tacitusId: TacitusId; nickname: string }
   | { type: 'chat.reaction'; targetMessageId: string; emoji: string | null }
   | { type: 'group.album.start'; id: string; sizes: number[] }
   | {
@@ -95,6 +103,21 @@ const parseReplyTarget = (value: unknown): RiferimentoRisposta => {
   };
 };
 
+const parseMentionsList = (value: unknown): TacitusId[] => {
+  if (!Array.isArray(value) || value.length > MAX_GROUP_MENTIONS) {
+    return invalidContent();
+  }
+  const unique = new Set<TacitusId>();
+  for (const item of value) {
+    try {
+      unique.add(parseTacitusId(stringOf(item)));
+    } catch {
+      return invalidContent();
+    }
+  }
+  return Array.from(unique);
+};
+
 const parseKnownContenuto = (
   item: Record<string, unknown>,
 ): ContenutoMessaggio | undefined => {
@@ -104,10 +127,45 @@ const parseKnownContenuto = (
       if (!text || [...text].length > MAX_MESSAGE_LENGTH) {
         return invalidContent();
       }
+      const mentions =
+        item.mentions !== undefined
+          ? parseMentionsList(item.mentions)
+          : undefined;
       return {
         type: 'chat.reply',
         text,
         replyTo: parseReplyTarget(item.replyTo),
+        ...(mentions && mentions.length > 0 ? { mentions } : {}),
+      };
+    }
+    case 'chat.mention': {
+      const text = stringOf(item.text).trim();
+      if (!text || [...text].length > MAX_MESSAGE_LENGTH) {
+        return invalidContent();
+      }
+      const mentions = parseMentionsList(item.mentions);
+      if (mentions.length === 0) return invalidContent();
+      return {
+        type: 'chat.mention',
+        text,
+        mentions,
+      };
+    }
+    case 'chat.contact': {
+      let tacitusId: TacitusId;
+      try {
+        tacitusId = parseTacitusId(stringOf(item.tacitusId));
+      } catch {
+        return invalidContent();
+      }
+      const nickname = stringOf(item.nickname).trim();
+      if (!nickname || [...nickname].length > 24 || /\p{Cc}/u.test(nickname)) {
+        return invalidContent();
+      }
+      return {
+        type: 'chat.contact',
+        tacitusId,
+        nickname,
       };
     }
     case 'chat.reaction': {

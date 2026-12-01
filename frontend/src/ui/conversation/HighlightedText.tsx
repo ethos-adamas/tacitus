@@ -5,13 +5,13 @@ type HighlightedTextProps = {
   text: string;
   ranges?: readonly SearchMatchRange[];
   linkify?: boolean;
+  mentionNicknames?: readonly string[];
+  selfNickname?: string;
 };
 
-type LinkRange = Readonly<{
-  start: number;
-  end: number;
-  href: string;
-}>;
+type InlineToken =
+  | Readonly<{ kind: 'link'; start: number; end: number; href: string }>
+  | Readonly<{ kind: 'mention'; start: number; end: number; isSelf: boolean }>;
 
 const URL_CANDIDATE_PATTERN =
   /(?:https?:\/\/|(?<![\w@./-])www\.)[^\s<>"{}|\\^`[\]]+/gi;
@@ -54,8 +54,8 @@ const toSafeHref = (raw: string): string | undefined => {
   }
 };
 
-const extractLinkRanges = (text: string): LinkRange[] => {
-  const links: LinkRange[] = [];
+const extractLinkRanges = (text: string): InlineToken[] => {
+  const links: InlineToken[] = [];
   URL_CANDIDATE_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = URL_CANDIDATE_PATTERN.exec(text)) !== null) {
@@ -64,12 +64,49 @@ const extractLinkRanges = (text: string): LinkRange[] => {
     const href = toSafeHref(raw);
     if (!href) continue;
     links.push({
+      kind: 'link',
       start: match.index,
       end: match.index + raw.length,
       href,
     });
   }
   return links;
+};
+
+const MENTION_RENDER_PATTERN = /(^|[\s([{"'`])(@([a-zA-Z0-9._-]{1,24}))\b/g;
+
+const extractMentionTokens = (
+  text: string,
+  mentionNicknames: readonly string[] | undefined,
+  selfNickname: string | undefined,
+  links: readonly InlineToken[],
+): InlineToken[] => {
+  if (!mentionNicknames?.length || !text.includes('@')) return [];
+  const allowed = new Set(mentionNicknames.map(name => name.toLowerCase()));
+  const selfLower = selfNickname?.toLowerCase();
+  const tokens: InlineToken[] = [];
+  MENTION_RENDER_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_RENDER_PATTERN.exec(text)) !== null) {
+    const prefix = match[1];
+    const tokenText = match[2];
+    const nick = match[3].toLowerCase();
+    const isAll = nick === 'all';
+    if (!isAll && !allowed.has(nick)) continue;
+    const start = match.index + prefix.length;
+    const end = start + tokenText.length;
+    const overlapsLink = links.some(
+      link => start < link.end && end > link.start,
+    );
+    if (overlapsLink) continue;
+    tokens.push({
+      kind: 'mention',
+      start,
+      end,
+      isSelf: isAll || (selfLower !== undefined && nick === selfLower),
+    });
+  }
+  return tokens;
 };
 
 const renderHighlightedSlice = (
@@ -113,36 +150,59 @@ const renderHighlightedSlice = (
 
 const HighlightedText = ({
   linkify = true,
+  mentionNicknames,
   ranges,
+  selfNickname,
   text,
 }: HighlightedTextProps) => {
   const links = linkify ? extractLinkRanges(text) : [];
-  if (links.length === 0) {
+  const mentions = extractMentionTokens(
+    text,
+    mentionNicknames,
+    selfNickname,
+    links,
+  );
+  const tokens =
+    mentions.length === 0
+      ? links
+      : [...links, ...mentions].sort((a, b) => a.start - b.start);
+
+  if (tokens.length === 0) {
     return <>{renderHighlightedSlice(text, 0, text.length, ranges)}</>;
   }
 
   const nodes: ReactNode[] = [];
   let cursor = 0;
-  for (let i = 0; i < links.length; i += 1) {
-    const { end, href, start } = links[i];
-    if (start > cursor) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.start > cursor) {
       nodes.push(
         <Fragment key={`s-${cursor}`}>
-          {renderHighlightedSlice(text, cursor, start, ranges)}
+          {renderHighlightedSlice(text, cursor, token.start, ranges)}
         </Fragment>,
       );
     }
-    nodes.push(
-      <a
-        key={`a-${start}`}
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="message-link">
-        {renderHighlightedSlice(text, start, end, ranges)}
-      </a>,
-    );
-    cursor = end;
+    if (token.kind === 'link') {
+      nodes.push(
+        <a
+          key={`a-${token.start}`}
+          href={token.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="message-link">
+          {renderHighlightedSlice(text, token.start, token.end, ranges)}
+        </a>,
+      );
+    } else {
+      nodes.push(
+        <span
+          key={`at-${token.start}`}
+          className={`mention-token${token.isSelf ? ' mention-token-self' : ''}`}>
+          {renderHighlightedSlice(text, token.start, token.end, ranges)}
+        </span>,
+      );
+    }
+    cursor = token.end;
   }
   if (cursor < text.length) {
     nodes.push(

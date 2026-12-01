@@ -1,4 +1,8 @@
-import { type AllegatoFile, type RiferimentoRisposta } from './messaggi';
+import {
+  type AllegatoFile,
+  type ContattoCondiviso,
+  type RiferimentoRisposta,
+} from './messaggi';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
 declare const groupIdBrand: unique symbol;
@@ -11,6 +15,9 @@ export const MAX_ACTIVE_GROUPS = 16;
 export const MAX_GROUP_MEMBERS = 32;
 export const MAX_GROUP_PENDING_INVITES = 32;
 export const MAX_GROUP_REVOCATIONS = 256;
+export const MAX_GROUP_MENTIONS = MAX_GROUP_MEMBERS;
+
+export type MuteGruppo = number | 'sempre';
 
 export type StatoGruppo = 'attivo' | 'rimosso' | 'eliminato';
 
@@ -63,8 +70,10 @@ export type MessaggioGruppo = {
   creatoIl: number;
   album?: { id: string; count: number };
   file?: AllegatoFile;
+  contattoCondiviso?: ContattoCondiviso;
   rispostaA?: RiferimentoRisposta;
   reazioni?: Record<TacitusId, string>;
+  menzioni?: TacitusId[];
 };
 
 export type Gruppo = {
@@ -82,6 +91,8 @@ export type Gruppo = {
   nonLetti: number;
   rispostaInCorso?: RiferimentoRisposta;
   reazioniNonLette?: string[];
+  silenziatoFinoA?: MuteGruppo;
+  notificaMenzioniQuandoSilenziato?: boolean;
 };
 
 export const parseGroupId = (value: string): GroupId => {
@@ -109,4 +120,71 @@ export const parseNomeGruppo = (name: string): string => {
     );
   }
   return trimmed;
+};
+
+export const isGruppoSilenziato = (
+  gruppo: Pick<Gruppo, 'silenziatoFinoA'>,
+  oraMs = Date.now(),
+): boolean => {
+  const mute = gruppo.silenziatoFinoA;
+  if (mute === undefined) return false;
+  if (mute === 'sempre') return true;
+  return mute > oraMs;
+};
+
+const MENTION_TOKEN_PATTERN = /(?:^|[\s([{"'`])@([a-zA-Z0-9._-]{1,24})\b/g;
+
+export const estraiMenzioniGruppo = (
+  testo: string,
+  membri: Readonly<Record<TacitusId, MembroGruppo>>,
+  excludeId?: TacitusId,
+): TacitusId[] => {
+  if (!testo.includes('@')) return [];
+  const byNickname = new Map<string, TacitusId>();
+  const allOtherIds: TacitusId[] = [];
+  for (const membro of Object.values(membri)) {
+    if (excludeId && membro.tacitusId === excludeId) continue;
+    byNickname.set(membro.nickname.toLowerCase(), membro.tacitusId);
+    allOtherIds.push(membro.tacitusId);
+  }
+  if (allOtherIds.length === 0) return [];
+  const found = new Set<TacitusId>();
+  MENTION_TOKEN_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_TOKEN_PATTERN.exec(testo)) !== null) {
+    const token = match[1].toLowerCase();
+    if (token === 'all') {
+      for (const id of allOtherIds) {
+        found.add(id);
+        if (found.size >= MAX_GROUP_MENTIONS) break;
+      }
+      if (found.size >= MAX_GROUP_MENTIONS) break;
+      continue;
+    }
+    const id = byNickname.get(token);
+    if (id) {
+      found.add(id);
+      if (found.size >= MAX_GROUP_MENTIONS) break;
+    }
+  }
+  return Array.from(found);
+};
+
+export const isUtenteMenzionato = (
+  messaggio: Pick<MessaggioGruppo, 'menzioni' | 'testo'>,
+  ownId?: TacitusId,
+  ownNickname?: string,
+): boolean => {
+  if (ownId && messaggio.menzioni?.includes(ownId)) return true;
+  if (!messaggio.testo.includes('@')) return false;
+  const target = ownNickname?.toLowerCase();
+  MENTION_TOKEN_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_TOKEN_PATTERN.exec(messaggio.testo)) !== null) {
+    const token = match[1].toLowerCase();
+    if (token === 'all' || (target !== undefined && token === target)) {
+      return true;
+    }
+  }
+  return false;
 };

@@ -1,6 +1,11 @@
 import { createSelector } from '@reduxjs/toolkit';
 import type { Conversazione } from '../../domain/conversazioni';
-import type { GroupId, Gruppo, StatoGruppo } from '../../domain/gruppi';
+import {
+  isGruppoSilenziato,
+  type GroupId,
+  type Gruppo,
+  type StatoGruppo,
+} from '../../domain/gruppi';
 import type { StatoContatto } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import type { RootState } from './store';
@@ -231,6 +236,7 @@ export type VoceElencoGruppo = {
   attiva: boolean;
   onlineCount: number;
   pronto: boolean;
+  silenziato: boolean;
 };
 
 export const selectGruppo = (state: RootState, groupId: GroupId) =>
@@ -255,6 +261,7 @@ export const selectElencoGruppi = createSelector(
         gruppi.presenzePerGruppo[gruppo.groupId] ?? {},
       ).filter(Boolean).length,
       pronto: gruppi.prontiPerGruppo[gruppo.groupId] === true,
+      silenziato: isGruppoSilenziato(gruppo),
     })),
   {
     memoizeOptions: {
@@ -316,6 +323,16 @@ export const selectGruppoAttivo = createSelector(
     },
     (state: RootState) => {
       const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.silenziatoFinoA : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id
+        ? state.gruppi.perGruppo[id]?.notificaMenzioniQuandoSilenziato
+        : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
       return id ? state.gruppi.presenzePerGruppo[id] : undefined;
     },
     (state: RootState) => {
@@ -341,6 +358,8 @@ export const selectGruppoAttivo = createSelector(
     nonLetti,
     rispostaInCorso,
     reazioniNonLette,
+    silenziatoFinoA,
+    notificaMenzioniQuandoSilenziato,
     presenze,
     pronto,
     ownId,
@@ -377,6 +396,10 @@ export const selectGruppoAttivo = createSelector(
       nonLetti,
       ...(rispostaInCorso !== undefined ? { rispostaInCorso } : {}),
       ...(reazioniNonLette !== undefined ? { reazioniNonLette } : {}),
+      ...(silenziatoFinoA !== undefined ? { silenziatoFinoA } : {}),
+      ...(notificaMenzioniQuandoSilenziato !== undefined
+        ? { notificaMenzioniQuandoSilenziato }
+        : {}),
     };
     return {
       gruppo,

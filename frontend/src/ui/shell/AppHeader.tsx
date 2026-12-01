@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Copy, QrCode, Settings } from 'lucide-react';
+import { Copy, Laptop, Lock, QrCode, Settings } from 'lucide-react';
 import { version } from '../../../package.json';
 import { ricezioneFotoCambiata } from '../../application/store/albumSlice';
 import { messaggiSalvatiSelezionati } from '../../application/store/eventi';
@@ -14,6 +14,8 @@ import { useDispatch, useSelector } from '../../application/store/hooks';
 import { copyTacitusId } from '../../infrastructure/clipboard/clipboard';
 import { isIosBrowserNotInstalled } from '../../infrastructure/notifications/webPush';
 import ShareIdentityDialog from '../contacts/ShareIdentityDialog';
+import LinkedDevicesDialog from '../devices/LinkedDevicesDialog';
+import AppLockSettingsDialog from '../identity/AppLockSettingsDialog';
 import { Button } from '../kit/Button';
 import { CheckboxField } from '../kit/Fields';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
@@ -26,21 +28,28 @@ const AppHeader = () => {
   const connection = useSelector(state => state.connessioneRelay);
   const identitaState = useSelector(state => state.identitaLocale);
   const savedMessagesOpen = useSelector(state => state.messaggiSalvati.aperta);
-  const { cancella } = useGestioneIdentitaLocale();
+  const { blocca, cancella } = useGestioneIdentitaLocale();
   const { cambiaNotifiche, cambiaSuonoNotifiche, notifiche, suonoSupportato } =
     useImpostazioniNotifiche();
   const [notificationsPending, setNotificationsPending] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [appLockOpen, setAppLockOpen] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
   const notificationsPendingRef = useRef(false);
 
   const openShare = () => setShareOpen(true);
   const closeShare = () => setShareOpen(false);
+  const openAppLock = () => setAppLockOpen(true);
+  const closeAppLock = () => setAppLockOpen(false);
+  const openDevices = () => setDevicesOpen(true);
+  const closeDevices = () => setDevicesOpen(false);
   const openSavedMessages = () => dispatch(messaggiSalvatiSelezionati(true));
 
   if (identitaState.stato !== 'pronta') {
     throw new Error('Identità locale assente nell’applicazione autenticata.');
   }
   const identity = identitaState.identita;
+  const appLockEnabled = identitaState.appLockAttivo;
 
   const shareIdentity = async () => {
     try {
@@ -139,7 +148,7 @@ const AppHeader = () => {
             <ThemeSelector />
             <CheckboxField
               checked={fotoAbilitate}
-              label="Ricevi foto e album"
+              label="Ricevi dati (foto e file)"
               onCheckedChange={togglePhotos}
             />
             <CheckboxField
@@ -169,6 +178,23 @@ const AppHeader = () => {
                 </p>
               </>
             )}
+            <div className="settings-security-actions">
+              <Button type="button" onClick={openDevices}>
+                <Laptop size={16} aria-hidden="true" />
+                Dispositivi collegati & Passkey
+              </Button>
+              <Button type="button" onClick={openAppLock}>
+                <Lock size={16} aria-hidden="true" />
+                {appLockEnabled
+                  ? 'Blocco con Passcode (attivo)'
+                  : 'Blocco con Passcode'}
+              </Button>
+              {appLockEnabled && (
+                <Button type="button" variant="ghost" onClick={blocca}>
+                  Blocca ora
+                </Button>
+              )}
+            </div>
             <ConfirmDialog
               trigger={<Button variant="danger">Cancella dati</Button>}
               title="Cancellare definitivamente i dati?"
@@ -220,6 +246,8 @@ const AppHeader = () => {
         nickname={identity.nickname}
         tacitusId={identity.tacitusId}
       />
+      <AppLockSettingsDialog open={appLockOpen} onClose={closeAppLock} />
+      <LinkedDevicesDialog open={devicesOpen} onClose={closeDevices} />
     </>
   );
 };

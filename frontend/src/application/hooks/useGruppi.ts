@@ -13,6 +13,7 @@ import {
   type GroupId,
   type Gruppo,
   type InvitoGruppoInviato,
+  type MuteGruppo,
 } from '../../domain/gruppi';
 import type { RiferimentoRisposta } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -35,6 +36,7 @@ import {
   invitoGruppoInviatoLocale,
   invitoGruppoRifiutatoLocalmente,
   membroGruppoRimossoLocalmente,
+  muteGruppoAggiornato,
   reazioneGruppoNonLettaVisitata,
   rispostaGruppoImpostata,
 } from '../store/gruppiSlice';
@@ -497,9 +499,27 @@ export const useGruppi = () => {
     [dispatch],
   );
 
+  const aggiornaMuteGruppo = useCallback(
+    (
+      groupId: GroupId,
+      silenziatoFinoA?: MuteGruppo,
+      notificaMenzioniQuandoSilenziato?: boolean,
+    ): void => {
+      dispatch(
+        muteGruppoAggiornato({
+          groupId,
+          silenziatoFinoA,
+          notificaMenzioniQuandoSilenziato,
+        }),
+      );
+    },
+    [dispatch],
+  );
+
   return {
     accettaInvito,
     aggiornaBozzaGruppo,
+    aggiornaMuteGruppo,
     annullaInvito,
     creaGruppo,
     eliminaCronologiaLocale,

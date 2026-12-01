@@ -127,6 +127,63 @@ export type RelayFrame =
       groupId: GroupId;
       fromId: TacitusId;
       body: string;
+    }
+  | {
+      tipo: 'passkey-registrata';
+      richiesta?: string;
+      passkey: { credentialId: string; publicKey: string; rpId: string };
+    }
+  | {
+      tipo: 'dispositivo-autorizzato';
+      richiesta?: string;
+      dispositivo: {
+        deviceId: string;
+        label: string;
+        devicePublicKey: string;
+        epoch: number;
+        online: boolean;
+      };
+    }
+  | {
+      tipo: 'dispositivo-revocato';
+      richiesta?: string;
+      revoca: {
+        targetDeviceId: string;
+        epoch: number;
+        authKind: string;
+        signature: string;
+      };
+    }
+  | {
+      tipo: 'dispositivi-stato';
+      richiesta: string;
+      dispositivi: Array<{
+        deviceId: string;
+        label: string;
+        devicePublicKey: string;
+        epoch: number;
+        online: boolean;
+      }>;
+      passkey?: { credentialId: string; publicKey: string; rpId: string };
+      revoche: Array<{
+        targetDeviceId: string;
+        epoch: number;
+        authKind: string;
+        signature: string;
+      }>;
+    }
+  | {
+      tipo: 'presenza-dispositivo';
+      deviceId: string;
+      label: string;
+      online: boolean;
+    }
+  | {
+      tipo: 'sync-dispositivo-ricevuto';
+      fromDeviceId: string;
+      syncKind:
+        'handshake' | 'delta' | 'webrtc.offer' | 'webrtc.answer' | 'webrtc.ice';
+      body: string;
     };
 
 const BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
@@ -551,6 +608,119 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         tipo: 'push-disiscritto',
         richiesta: nonEmptyStringOf(record, 'request_id'),
       };
+    case 'device.passkey.registered': {
+      const pk = recordOf(record.passkey);
+      return {
+        tipo: 'passkey-registrata',
+        richiesta: optionalStringOf(record, 'request_id'),
+        passkey: {
+          credentialId: nonEmptyStringOf(pk, 'credential_id'),
+          publicKey: nonEmptyStringOf(pk, 'public_key'),
+          rpId: nonEmptyStringOf(pk, 'rp_id'),
+        },
+      };
+    }
+    case 'device.authorized': {
+      const dev = recordOf(record.device);
+      return {
+        tipo: 'dispositivo-autorizzato',
+        richiesta: optionalStringOf(record, 'request_id'),
+        dispositivo: {
+          deviceId: nonEmptyStringOf(dev, 'device_id'),
+          label: nonEmptyStringOf(dev, 'label'),
+          devicePublicKey: nonEmptyStringOf(dev, 'device_public_key'),
+          epoch: positiveEpochOf(dev, 'epoch'),
+          online: booleanOf(dev, 'online'),
+        },
+      };
+    }
+    case 'device.revoked': {
+      const rev = recordOf(record.revocation);
+      return {
+        tipo: 'dispositivo-revocato',
+        richiesta: optionalStringOf(record, 'request_id'),
+        revoca: {
+          targetDeviceId: nonEmptyStringOf(rev, 'target_device_id'),
+          epoch: positiveEpochOf(rev, 'epoch'),
+          authKind: nonEmptyStringOf(rev, 'auth_kind'),
+          signature: nonEmptyStringOf(rev, 'signature'),
+        },
+      };
+    }
+    case 'device.list.state': {
+      const devicesRaw = record.devices;
+      const revocationsRaw = record.revocations;
+      if (!Array.isArray(devicesRaw) || !Array.isArray(revocationsRaw)) {
+        throw invalidFrame();
+      }
+      const dispositivi = devicesRaw.map(item => {
+        const dev = recordOf(item);
+        return {
+          deviceId: nonEmptyStringOf(dev, 'device_id'),
+          label: nonEmptyStringOf(dev, 'label'),
+          devicePublicKey: nonEmptyStringOf(dev, 'device_public_key'),
+          epoch: positiveEpochOf(dev, 'epoch'),
+          online: booleanOf(dev, 'online'),
+        };
+      });
+      const revoche = revocationsRaw.map(item => {
+        const rev = recordOf(item);
+        return {
+          targetDeviceId: nonEmptyStringOf(rev, 'target_device_id'),
+          epoch: positiveEpochOf(rev, 'epoch'),
+          authKind: nonEmptyStringOf(rev, 'auth_kind'),
+          signature: nonEmptyStringOf(rev, 'signature'),
+        };
+      });
+      const passkey =
+        record.passkey !== undefined && record.passkey !== null
+          ? (() => {
+              const pk = recordOf(record.passkey);
+              return {
+                credentialId: nonEmptyStringOf(pk, 'credential_id'),
+                publicKey: nonEmptyStringOf(pk, 'public_key'),
+                rpId: nonEmptyStringOf(pk, 'rp_id'),
+              };
+            })()
+          : undefined;
+      return {
+        tipo: 'dispositivi-stato',
+        richiesta: nonEmptyStringOf(record, 'request_id'),
+        dispositivi,
+        ...(passkey ? { passkey } : {}),
+        revoche,
+      };
+    }
+    case 'device.presence':
+      return {
+        tipo: 'presenza-dispositivo',
+        deviceId: nonEmptyStringOf(record, 'device_id'),
+        label: nonEmptyStringOf(record, 'label'),
+        online: booleanOf(record, 'online'),
+      };
+    case 'device.sync.sent':
+      return {
+        tipo: 'conferma',
+        richiesta: nonEmptyStringOf(record, 'request_id'),
+      };
+    case 'device.sync.received': {
+      const syncKind = stringOf(record, 'sync_kind');
+      if (
+        syncKind !== 'handshake' &&
+        syncKind !== 'delta' &&
+        syncKind !== 'webrtc.offer' &&
+        syncKind !== 'webrtc.answer' &&
+        syncKind !== 'webrtc.ice'
+      ) {
+        throw invalidFrame();
+      }
+      return {
+        tipo: 'sync-dispositivo-ricevuto',
+        fromDeviceId: nonEmptyStringOf(record, 'from_device_id'),
+        syncKind,
+        body: stringOf(record, 'body'),
+      };
+    }
     default:
       throw invalidFrame();
   }

@@ -96,4 +96,28 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     expect(thumbBlock).toMatch(/position:\s*absolute\s*;/);
     expect(thumbBlock).toMatch(/inset:\s*0\s*;/);
   });
+
+  it('evita sovrapposizioni nella sidebar ridotta (.sidebar-collapsed) per i pulsanti verticali e il footer identità', async () => {
+    // Given: le regole CSS per .sidebar-collapsed
+    const css = await loadIndexCss();
+    const collapsedShell = extractRuleBody(
+      css,
+      /\.sidebar-collapsed\s*\{([^}]+)\}/,
+    );
+    const collapsedPanelTitle = extractRuleBody(
+      css,
+      /\.sidebar-collapsed\s+\.panel-title\s*\{([^}]+)\}/,
+    );
+    const collapsedLocalIdentity = extractRuleBody(
+      css,
+      /\.sidebar-collapsed\s+\.local-identity\s*\{([^}]+)\}/,
+    );
+
+    // Then: in modalità collassata .panel-title e il footer crescono verticalmente senza sovrapporsi ai contatti o uscire dal bordo
+    expect(collapsedShell).toMatch(
+      /grid-template-rows:\s*60px\s+minmax\(0,\s*1fr\)\s+auto\s*;/,
+    );
+    expect(collapsedPanelTitle).toMatch(/height:\s*auto\s*;/);
+    expect(collapsedLocalIdentity).toMatch(/overflow:\s*hidden\s*;/);
+  });
 });

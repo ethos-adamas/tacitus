@@ -45,14 +45,14 @@ it('aggiorna il consenso subito e lo conserva alla riapertura', () => {
   );
 
   // When
-  fireEvent.change(screen.getByLabelText('Foto da questo Contatto'), {
+  fireEvent.change(screen.getByLabelText('Dati da questo Contatto'), {
     target: { value: 'allow' },
   });
 
   // Then
   expect(store.getState().album.preferenze.contatti[tacitusId]).toBe('allow');
   expect(
-    (screen.getByLabelText('Foto da questo Contatto') as HTMLSelectElement)
+    (screen.getByLabelText('Dati da questo Contatto') as HTMLSelectElement)
       .value,
   ).toBe('allow');
 
@@ -64,7 +64,7 @@ it('aggiorna il consenso subito e lo conserva alla riapertura', () => {
 
   // Then
   expect(
-    (screen.getByLabelText('Foto da questo Contatto') as HTMLSelectElement)
+    (screen.getByLabelText('Dati da questo Contatto') as HTMLSelectElement)
       .value,
   ).toBe('allow');
 });

@@ -103,8 +103,8 @@ export const AlbumConsent = ({ tacitusId }: { tacitusId: TacitusId }) => {
   return (
     <SelectField
       className="contact-photo-select"
-      label="Foto"
-      aria-label="Foto da questo Contatto"
+      label="Dati"
+      aria-label="Dati da questo Contatto"
       value={consent}
       onChange={change}>
       <option value="ask">Chiedi consenso</option>
