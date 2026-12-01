@@ -26,6 +26,9 @@ type UseSmartConversationScrollParams = {
   messages: readonly SmartScrollMessage[];
   scopeKey: string;
   scrollToBottom: () => void;
+  hasNewer?: boolean;
+  onSnapToTail?: () => void;
+  isAdjustingScrollRef?: RefObject<boolean>;
 };
 
 type NewMessagesState = {
@@ -95,11 +98,12 @@ const findMessageNode = (
 const readLivePosition = (
   container: HTMLElement | null,
   lastSeenMessageId: string | undefined,
+  hasNewer = false,
 ): ChatScrollPosition | undefined => {
   if (!container || !container.isConnected || container.clientHeight <= 0) {
     return undefined;
   }
-  const nearBottom = isContainerNearBottom(container);
+  const nearBottom = !hasNewer && isContainerNearBottom(container);
   const anchor = nearBottom ? undefined : captureAnchor(container);
   return {
     atBottom: nearBottom,
@@ -182,8 +186,11 @@ const countIncomingAfter = (
 };
 
 export const useSmartConversationScroll = ({
+  hasNewer = false,
+  isAdjustingScrollRef,
   messages,
   messagesRef,
+  onSnapToTail,
   scopeKey,
   scrollToBottom,
 }: UseSmartConversationScrollParams): {
@@ -210,9 +217,11 @@ export const useSmartConversationScroll = ({
 
   const wasNearBottomRef = useRef(true);
   const jumpingToBottomRef = useRef(false);
+  const pendingTailScrollRef = useRef(false);
   const lastJumpScrollTopRef = useRef(0);
   const previousSnapshotRef = useRef<MessageSnapshot | undefined>(undefined);
   const latestMessagesRef = useRef(messages);
+  const hasNewerRef = useRef(hasNewer);
   const lastSeenMessageIdRef = useRef<string | undefined>(messages.at(-1)?.id);
   const lastLivePositionRef = useRef<ChatScrollPosition | undefined>(undefined);
   const pendingRestoreRef = useRef<PendingRestore | undefined>(undefined);
@@ -224,6 +233,28 @@ export const useSmartConversationScroll = ({
   useEffect(() => {
     latestMessagesRef.current = messages;
   }, [messages]);
+
+  useEffect(() => {
+    hasNewerRef.current = hasNewer;
+  }, [hasNewer]);
+
+  useLayoutEffect(() => {
+    if (!pendingTailScrollRef.current || hasNewer) return;
+    pendingTailScrollRef.current = false;
+    const container = messagesRef.current;
+    scrollToBottom();
+    if (container && container.isConnected && container.clientHeight > 0) {
+      programmaticScrollTopRef.current = container.scrollTop;
+      const latestId = latestMessagesRef.current.at(-1)?.id;
+      const bottomPosition: ChatScrollPosition = {
+        atBottom: true,
+        scrollTop: container.scrollTop,
+        lastSeenMessageId: latestId,
+      };
+      lastLivePositionRef.current = bottomPosition;
+      saveChatScrollPosition(scopeKey, bottomPosition);
+    }
+  }, [hasNewer, messagesRef, scopeKey, scrollToBottom]);
 
   const setScrolledUp = useCallback(
     (scrolledUp: boolean) => {
@@ -278,7 +309,11 @@ export const useSmartConversationScroll = ({
         saveChatScrollPosition(scopeKey, pending.target);
         return;
       }
-      const live = readLivePosition(container, lastSeenMessageIdRef.current);
+      const live = readLivePosition(
+        container,
+        lastSeenMessageIdRef.current,
+        hasNewerRef.current,
+      );
       const toSave = live ?? lastLivePositionRef.current;
       if (!toSave) return;
       if (live) {
@@ -375,6 +410,7 @@ export const useSmartConversationScroll = ({
     };
 
     const handleScroll = () => {
+      if (isAdjustingScrollRef?.current) return;
       if (!container.isConnected || container.clientHeight <= 0) return;
       if (
         programmaticScrollTopRef.current !== undefined &&
@@ -385,7 +421,8 @@ export const useSmartConversationScroll = ({
       }
       cancelPendingRestore();
 
-      const nearBottom = isContainerNearBottom(container);
+      const nearBottom =
+        !hasNewerRef.current && isContainerNearBottom(container);
       if (nearBottom) {
         jumpingToBottomRef.current = false;
         wasNearBottomRef.current = true;
@@ -486,6 +523,7 @@ export const useSmartConversationScroll = ({
   }, [
     cancelPendingRestore,
     flushSavedPosition,
+    isAdjustingScrollRef,
     messagesRef,
     resetNewMessages,
     scopeKey,
@@ -589,6 +627,11 @@ export const useSmartConversationScroll = ({
       lastSeenMessageIdRef.current = lastId;
       setScrolledUp(false);
       resetNewMessages();
+      if (hasNewerRef.current) {
+        pendingTailScrollRef.current = true;
+        onSnapToTail?.();
+        return;
+      }
       scrollToBottom();
       const container = messagesRef.current;
       if (container && container.isConnected && container.clientHeight > 0) {
@@ -606,11 +649,12 @@ export const useSmartConversationScroll = ({
 
     const container = messagesRef.current;
     const nearBottom =
-      wasNearBottomRef.current ||
-      (container !== null &&
-        container.isConnected &&
-        container.clientHeight > 0 &&
-        isContainerNearBottom(container));
+      !hasNewerRef.current &&
+      (wasNearBottomRef.current ||
+        (container !== null &&
+          container.isConnected &&
+          container.clientHeight > 0 &&
+          isContainerNearBottom(container)));
 
     if (nearBottom) {
       jumpingToBottomRef.current = false;
@@ -642,6 +686,7 @@ export const useSmartConversationScroll = ({
     cancelPendingRestore,
     messages,
     messagesRef,
+    onSnapToTail,
     resetNewMessages,
     scopeKey,
     scrollToBottom,
@@ -653,6 +698,14 @@ export const useSmartConversationScroll = ({
     const container = messagesRef.current;
     const latestId = latestMessagesRef.current.at(-1)?.id;
     lastSeenMessageIdRef.current = latestId;
+    if (hasNewerRef.current) {
+      pendingTailScrollRef.current = true;
+      onSnapToTail?.();
+      wasNearBottomRef.current = true;
+      setScrolledUp(false);
+      resetNewMessages();
+      return;
+    }
     if (container) {
       const reducedMotion =
         typeof window !== 'undefined' &&
@@ -683,6 +736,7 @@ export const useSmartConversationScroll = ({
   }, [
     cancelPendingRestore,
     messagesRef,
+    onSnapToTail,
     resetNewMessages,
     scopeKey,
     setScrolledUp,
@@ -691,7 +745,10 @@ export const useSmartConversationScroll = ({
   const newMessagesCount =
     newMessagesState.scopeKey === scopeKey ? newMessagesState.count : 0;
   const isScrolledUp =
-    scrolledUpState.scopeKey === scopeKey ? scrolledUpState.scrolledUp : false;
+    hasNewer ||
+    (scrolledUpState.scopeKey === scopeKey
+      ? scrolledUpState.scrolledUp
+      : false);
   const showScrollToBottom = isScrolledUp || newMessagesCount > 0;
 
   return {

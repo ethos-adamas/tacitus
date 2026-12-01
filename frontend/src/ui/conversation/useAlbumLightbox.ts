@@ -20,6 +20,38 @@ const collectAlbumPhotos = (
     }));
   });
 
+const sameImages = (
+  left: readonly string[] | undefined,
+  right: readonly string[],
+): boolean =>
+  left !== undefined &&
+  left.length === right.length &&
+  left.every((value, index) => value === right[index]);
+
+const pruneOffWindowAlbums = (
+  current: Readonly<Record<string, readonly string[]>>,
+  messages: readonly { album?: { id: string; count: number } }[],
+): Readonly<Record<string, readonly string[]>> => {
+  const keys = Object.keys(current);
+  if (keys.length === 0) return current;
+  const activeIds = new Set<string>();
+  for (const message of messages) {
+    if (message.album) {
+      activeIds.add(message.album.id);
+    }
+  }
+  if (keys.every(key => activeIds.has(key))) {
+    return current;
+  }
+  const next: Record<string, readonly string[]> = {};
+  for (const key of keys) {
+    if (activeIds.has(key)) {
+      next[key] = current[key];
+    }
+  }
+  return next;
+};
+
 export const useAlbumLightbox = (
   messages: readonly { album?: { id: string; count: number } }[],
 ) => {
@@ -27,6 +59,18 @@ export const useAlbumLightbox = (
     Readonly<Record<string, readonly string[]>>
   >({});
   const [selectedPhoto, setSelectedPhoto] = useState<PhotoSelection>();
+  const [trackedMessages, setTrackedMessages] = useState(messages);
+
+  // Release decoded album images as soon as they leave the active message window.
+  if (trackedMessages !== messages) {
+    setTrackedMessages(messages);
+    if (selectedPhoto === undefined) {
+      const pruned = pruneOffWindowAlbums(albums, messages);
+      if (pruned !== albums) {
+        setAlbums(pruned);
+      }
+    }
+  }
 
   const photos = useMemo(
     () => collectAlbumPhotos(messages, albums),
@@ -43,7 +87,11 @@ export const useAlbumLightbox = (
 
   const rememberAlbum = useCallback(
     (id: string, images: readonly string[]) =>
-      setAlbums(current => ({ ...current, [id]: images })),
+      setAlbums(current =>
+        sameImages(current[id], images)
+          ? current
+          : { ...current, [id]: images },
+      ),
     [],
   );
 
@@ -57,7 +105,10 @@ export const useAlbumLightbox = (
     [photos],
   );
 
-  const closePhoto = useCallback(() => setSelectedPhoto(undefined), []);
+  const closePhoto = useCallback(() => {
+    setSelectedPhoto(undefined);
+    setAlbums(current => pruneOffWindowAlbums(current, messages));
+  }, [messages]);
 
   return {
     albums,

@@ -55,16 +55,17 @@ import { useMessageContextTrigger } from './useMessageContextTrigger';
 import { useMessageJump } from './useMessageJump';
 import { useScrollToBottomOnKeyboard } from './useScrollToBottomOnKeyboard';
 import { useSmartConversationScroll } from './useSmartConversationScroll';
+import { useWindowedMessages } from './useWindowedMessages';
 
 const resolveReplyQuoteAuthor = (
   replyTo: RiferimentoRisposta,
   contact: Contatto,
   ownId: TacitusId | undefined,
-  messages: readonly Messaggio[],
+  messagesById: ReadonlyMap<string, Messaggio>,
 ): string => {
   if (replyTo.senderId === contact.tacitusId) return contact.nickname;
   if (ownId && replyTo.senderId === ownId) return 'Tu';
-  const target = messages.find(item => item.id === replyTo.messageId);
+  const target = messagesById.get(replyTo.messageId);
   if (target?.direzione === 'ricevuto') return contact.nickname;
   if (target?.direzione === 'inviato') return 'Tu';
   return 'Contatto';
@@ -74,13 +75,13 @@ const resolveReplyBannerAuthor = (
   replyTo: RiferimentoRisposta,
   contact: Contatto,
   ownId: TacitusId | undefined,
-  messages: readonly Messaggio[],
+  messagesById: ReadonlyMap<string, Messaggio>,
 ): string => {
   const quoteAuthor = resolveReplyQuoteAuthor(
     replyTo,
     contact,
     ownId,
-    messages,
+    messagesById,
   );
   return quoteAuthor === 'Tu' ? 'te stesso' : quoteAuthor;
 };
@@ -176,6 +177,8 @@ const Message = memo(
 
 type MessageHistoryProps = {
   messages: readonly Messaggio[];
+  messagesById: ReadonlyMap<string, Messaggio>;
+  nextBoundaryMessage?: Messaggio;
   contact: Contatto;
   ownId?: TacitusId;
   highlightedMessageId?: string;
@@ -198,6 +201,8 @@ const MessageHistory = memo(
     contact,
     highlightedMessageId,
     messages,
+    messagesById,
+    nextBoundaryMessage,
     onAlbumLoaded,
     onContextMenu,
     onJumpToMessage,
@@ -211,37 +216,40 @@ const MessageHistory = memo(
     rangesByMessageId,
     reactionsDisabled,
   }: MessageHistoryProps) =>
-    messages.map((message, index) => (
-      <Message
-        key={message.id}
-        message={message}
-        tacitusId={contact.tacitusId}
-        ownId={ownId}
-        replyAuthor={
-          message.rispostaA
-            ? resolveReplyQuoteAuthor(
-                message.rispostaA,
-                contact,
-                ownId,
-                messages,
-              )
-            : undefined
-        }
-        showTimestamp={messages[index + 1]?.direzione !== message.direzione}
-        highlighted={highlightedMessageId === message.id}
-        highlightRanges={rangesByMessageId?.get(message.id)}
-        reactionsDisabled={reactionsDisabled}
-        onAlbumLoaded={onAlbumLoaded}
-        onOpenPhoto={onOpenPhoto}
-        onJumpToMessage={onJumpToMessage}
-        onToggleReaction={onToggleReaction}
-        onContextMenu={onContextMenu}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
-      />
-    )),
+    messages.map((message, index) => {
+      const next = messages[index + 1] ?? nextBoundaryMessage;
+      return (
+        <Message
+          key={message.id}
+          message={message}
+          tacitusId={contact.tacitusId}
+          ownId={ownId}
+          replyAuthor={
+            message.rispostaA
+              ? resolveReplyQuoteAuthor(
+                  message.rispostaA,
+                  contact,
+                  ownId,
+                  messagesById,
+                )
+              : undefined
+          }
+          showTimestamp={next?.direzione !== message.direzione}
+          highlighted={highlightedMessageId === message.id}
+          highlightRanges={rangesByMessageId?.get(message.id)}
+          reactionsDisabled={reactionsDisabled}
+          onAlbumLoaded={onAlbumLoaded}
+          onOpenPhoto={onOpenPhoto}
+          onJumpToMessage={onJumpToMessage}
+          onToggleReaction={onToggleReaction}
+          onContextMenu={onContextMenu}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+        />
+      );
+    }),
 );
 
 type ConversationComposerProps = {
@@ -390,10 +398,33 @@ const ConversationContent = ({
   );
   const boundedSearchIndex =
     searchHits.length > 0 ? Math.min(searchIndex, searchHits.length - 1) : 0;
+  const messagesById = useMemo(() => {
+    const map = new Map<string, Messaggio>();
+    for (const message of conversation.messaggi) {
+      map.set(message.id, message);
+    }
+    return map;
+  }, [conversation.messaggi]);
+  const {
+    hasNewer,
+    hasOlder,
+    isCompensatingScrollRef,
+    loadNewer,
+    loadOlder,
+    nextBoundaryMessage,
+    revealMessage,
+    snapToTail,
+    visibleMessages,
+  } = useWindowedMessages({
+    messages: conversation.messaggi,
+    messagesRef,
+    scopeKey: contact.tacitusId,
+    pendingJumpMessageId: pendingJump?.messageId,
+  });
   const { handleComposerFocus, scrollToBottom } =
     useScrollToBottomOnKeyboard(messagesRef);
   const { highlightedMessageId, jumpToMessage, jumpToNextUnreadReaction } =
-    useMessageJump(messagesRef, contact.tacitusId);
+    useMessageJump(messagesRef, contact.tacitusId, revealMessage);
   const {
     activeTarget,
     closeMenu,
@@ -415,7 +446,7 @@ const ConversationContent = ({
     rememberAlbum,
     selectedIndex,
     showPhoto,
-  } = useAlbumLightbox(conversation.messaggi);
+  } = useAlbumLightbox(visibleMessages);
 
   const openSettings = useCallback(() => setSettingsOpen(true), []);
   const reactivate = useCallback(
@@ -487,6 +518,9 @@ const ConversationContent = ({
     messages: conversation.messaggi,
     scopeKey: contact.tacitusId,
     scrollToBottom,
+    hasNewer,
+    onSnapToTail: snapToTail,
+    isAdjustingScrollRef: isCompensatingScrollRef,
   });
 
   const openSearch = useCallback(() => {
@@ -563,7 +597,7 @@ const ConversationContent = ({
   );
 
   const focusedMessage = activeTarget
-    ? conversation.messaggi.find(item => item.id === activeTarget.messageId)
+    ? messagesById.get(activeTarget.messageId)
     : undefined;
   const focusedOwnReaction =
     ownId && focusedMessage?.reazioni
@@ -576,7 +610,7 @@ const ConversationContent = ({
           focusedMessage.rispostaA,
           contact,
           ownId,
-          conversation.messaggi,
+          messagesById,
         ),
       }
     : undefined;
@@ -590,10 +624,10 @@ const ConversationContent = ({
             conversation.rispostaInCorso,
             contact,
             ownId,
-            conversation.messaggi,
+            messagesById,
           )
         : undefined,
-    [contact, conversation.messaggi, conversation.rispostaInCorso, ownId],
+    [contact, conversation.rispostaInCorso, messagesById, ownId],
   );
   const unreadReactionCount = conversation.reazioniNonLette?.length ?? 0;
 
@@ -664,8 +698,17 @@ const ConversationContent = ({
           {conversation.messaggi.length === 0 && (
             <p className="empty">La Conversazione è vuota.</p>
           )}
+          {hasOlder && (
+            <div className="history-window-control">
+              <Button type="button" variant="ghost" onClick={loadOlder}>
+                Carica messaggi precedenti
+              </Button>
+            </div>
+          )}
           <MessageHistory
-            messages={conversation.messaggi}
+            messages={visibleMessages}
+            messagesById={messagesById}
+            nextBoundaryMessage={nextBoundaryMessage}
             contact={contact}
             ownId={ownId}
             highlightedMessageId={highlightedMessageId}
@@ -681,6 +724,13 @@ const ConversationContent = ({
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerCancel}
           />
+          {hasNewer && (
+            <div className="history-window-control">
+              <Button type="button" variant="ghost" onClick={loadNewer}>
+                Carica messaggi successivi
+              </Button>
+            </div>
+          )}
         </div>
         {(unreadReactionCount > 0 || showScrollToBottom) && (
           <div className="chat-jump-stack">

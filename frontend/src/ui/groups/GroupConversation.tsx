@@ -49,50 +49,72 @@ import { useMessageContextTrigger } from '../conversation/useMessageContextTrigg
 import { useMessageJump } from '../conversation/useMessageJump';
 import { useScrollToBottomOnKeyboard } from '../conversation/useScrollToBottomOnKeyboard';
 import { useSmartConversationScroll } from '../conversation/useSmartConversationScroll';
+import { useWindowedMessages } from '../conversation/useWindowedMessages';
 import { Button } from '../kit/Button';
 import PhotoViewer from '../kit/PhotoViewer';
 import GroupSettingsDialog from './GroupSettingsDialog';
 
+type GroupMessageLookup = Readonly<{
+  byId: ReadonlyMap<string, MessaggioGruppo>;
+  ownSenderIds: ReadonlySet<TacitusId>;
+  senderNicknameById: ReadonlyMap<TacitusId, string>;
+}>;
+
+const buildGroupMessageLookup = (
+  messages: readonly MessaggioGruppo[],
+): GroupMessageLookup => {
+  const byId = new Map<string, MessaggioGruppo>();
+  const ownSenderIds = new Set<TacitusId>();
+  const senderNicknameById = new Map<TacitusId, string>();
+  for (const item of messages) {
+    byId.set(item.id, item);
+    if (item.direzione === 'inviato') {
+      ownSenderIds.add(item.mittenteId);
+    }
+    if (!senderNicknameById.has(item.mittenteId)) {
+      senderNicknameById.set(item.mittenteId, item.mittenteNickname);
+    }
+  }
+  return { byId, ownSenderIds, senderNicknameById };
+};
+
 const isOwnGroupSender = (
   senderId: TacitusId,
   ownId: TacitusId | undefined,
-  messages: readonly MessaggioGruppo[],
+  lookup: GroupMessageLookup,
 ): boolean => {
   if (ownId && senderId === ownId) return true;
-  return messages.some(
-    item => item.mittenteId === senderId && item.direzione === 'inviato',
-  );
+  return lookup.ownSenderIds.has(senderId);
 };
 
 const resolveGroupReplyQuoteAuthor = (
   replyTo: RiferimentoRisposta,
-  messages: readonly MessaggioGruppo[],
+  lookup: GroupMessageLookup,
   members: Readonly<Record<TacitusId, MembroGruppo>>,
   ownId: TacitusId | undefined,
 ): string => {
   if (!replyTo.senderId) {
-    const target = messages.find(item => item.id === replyTo.messageId);
+    const target = lookup.byId.get(replyTo.messageId);
     if (!target) return 'Membro';
     return target.direzione === 'inviato' ? 'Tu' : target.mittenteNickname;
   }
-  if (isOwnGroupSender(replyTo.senderId, ownId, messages)) return 'Tu';
+  if (isOwnGroupSender(replyTo.senderId, ownId, lookup)) return 'Tu';
   return (
     members[replyTo.senderId]?.nickname ??
-    messages.find(item => item.mittenteId === replyTo.senderId)
-      ?.mittenteNickname ??
+    lookup.senderNicknameById.get(replyTo.senderId) ??
     'Membro'
   );
 };
 
 const resolveGroupReplyBannerAuthor = (
   replyTo: RiferimentoRisposta,
-  messages: readonly MessaggioGruppo[],
+  lookup: GroupMessageLookup,
   members: Readonly<Record<TacitusId, MembroGruppo>>,
   ownId: TacitusId | undefined,
 ): string => {
   const quoteAuthor = resolveGroupReplyQuoteAuthor(
     replyTo,
-    messages,
+    lookup,
     members,
     ownId,
   );
@@ -203,6 +225,9 @@ const GroupMessage = memo(
 type GroupMessageHistoryProps = {
   groupId: GroupId;
   messages: readonly MessaggioGruppo[];
+  messageLookup: GroupMessageLookup;
+  previousBoundaryMessage?: MessaggioGruppo;
+  nextBoundaryMessage?: MessaggioGruppo;
   members: Readonly<Record<TacitusId, MembroGruppo>>;
   ownId?: TacitusId;
   highlightedMessageId?: string;
@@ -225,7 +250,9 @@ const GroupMessageHistory = memo(
     groupId,
     highlightedMessageId,
     members,
+    messageLookup,
     messages,
+    nextBoundaryMessage,
     onAlbumLoaded,
     onContextMenu,
     onJumpToMessage,
@@ -236,16 +263,17 @@ const GroupMessageHistory = memo(
     onPointerUp,
     onToggleReaction,
     ownId,
+    previousBoundaryMessage,
     rangesByMessageId,
     reactionsDisabled,
     resolveReactionAuthorName,
   }: GroupMessageHistoryProps) =>
     messages.map((message, index) => {
-      const prev = messages[index - 1];
-      const next = messages[index + 1];
+      const prev = index === 0 ? previousBoundaryMessage : messages[index - 1];
+      const next = messages[index + 1] ?? nextBoundaryMessage;
       const showSender =
         message.direzione === 'ricevuto' &&
-        (index === 0 ||
+        (!prev ||
           prev.direzione !== 'ricevuto' ||
           prev.mittenteId !== message.mittenteId);
       const showTimestamp =
@@ -261,7 +289,7 @@ const GroupMessageHistory = memo(
             message.rispostaA
               ? resolveGroupReplyQuoteAuthor(
                   message.rispostaA,
-                  messages,
+                  messageLookup,
                   members,
                   ownId,
                 )
@@ -446,10 +474,32 @@ const GroupConversationContent = ({
             ? 'Scrivi un messaggio (consegna al rientro dei membri)'
             : 'Scrivi un messaggio';
 
+  const messageLookup = useMemo(
+    () => buildGroupMessageLookup(group.messaggi),
+    [group.messaggi],
+  );
+  const {
+    hasNewer,
+    hasOlder,
+    isCompensatingScrollRef,
+    loadNewer,
+    loadOlder,
+    nextBoundaryMessage,
+    previousBoundaryMessage,
+    revealMessage,
+    snapToTail,
+    visibleMessages,
+  } = useWindowedMessages({
+    messages: group.messaggi,
+    messagesRef,
+    scopeKey: group.groupId,
+    pendingJumpMessageId: pendingJump?.messageId,
+  });
+
   const { handleComposerFocus, scrollToBottom } =
     useScrollToBottomOnKeyboard(messagesRef);
   const { highlightedMessageId, jumpToMessage, jumpToNextUnreadReaction } =
-    useMessageJump(messagesRef, group.groupId);
+    useMessageJump(messagesRef, group.groupId, revealMessage);
   const {
     activeTarget,
     closeMenu,
@@ -471,7 +521,7 @@ const GroupConversationContent = ({
     rememberAlbum,
     selectedIndex,
     showPhoto,
-  } = useAlbumLightbox(group.messaggi);
+  } = useAlbumLightbox(visibleMessages);
 
   const openSettings = useCallback(() => setSettingsOpen(true), []);
 
@@ -551,6 +601,9 @@ const GroupConversationContent = ({
     messages: group.messaggi,
     scopeKey: group.groupId,
     scrollToBottom,
+    hasNewer,
+    onSnapToTail: snapToTail,
+    isAdjustingScrollRef: isCompensatingScrollRef,
   });
 
   const openSearch = useCallback(() => {
@@ -627,7 +680,7 @@ const GroupConversationContent = ({
   );
 
   const focusedMessage = activeTarget
-    ? group.messaggi.find(item => item.id === activeTarget.messageId)
+    ? messageLookup.byId.get(activeTarget.messageId)
     : undefined;
   const focusedOwnReaction =
     effectiveOwnId && focusedMessage?.reazioni
@@ -642,7 +695,7 @@ const GroupConversationContent = ({
         replyTo: focusedMessage.rispostaA,
         authorName: resolveGroupReplyQuoteAuthor(
           focusedMessage.rispostaA,
-          group.messaggi,
+          messageLookup,
           group.membri,
           effectiveOwnId,
         ),
@@ -656,12 +709,12 @@ const GroupConversationContent = ({
       group.rispostaInCorso
         ? resolveGroupReplyBannerAuthor(
             group.rispostaInCorso,
-            group.messaggi,
+            messageLookup,
             group.membri,
             effectiveOwnId,
           )
         : undefined,
-    [effectiveOwnId, group.membri, group.messaggi, group.rispostaInCorso],
+    [effectiveOwnId, group.membri, group.rispostaInCorso, messageLookup],
   );
   const unreadReactionCount = group.reazioniNonLette?.length ?? 0;
 
@@ -739,9 +792,19 @@ const GroupConversationContent = ({
           {group.messaggi.length === 0 && (
             <p className="empty">La Conversazione è vuota.</p>
           )}
+          {hasOlder && (
+            <div className="history-window-control">
+              <Button type="button" variant="ghost" onClick={loadOlder}>
+                Carica messaggi precedenti
+              </Button>
+            </div>
+          )}
           <GroupMessageHistory
             groupId={group.groupId}
-            messages={group.messaggi}
+            messages={visibleMessages}
+            messageLookup={messageLookup}
+            previousBoundaryMessage={previousBoundaryMessage}
+            nextBoundaryMessage={nextBoundaryMessage}
             members={group.membri}
             ownId={effectiveOwnId}
             highlightedMessageId={highlightedMessageId}
@@ -758,6 +821,13 @@ const GroupConversationContent = ({
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerCancel}
           />
+          {hasNewer && (
+            <div className="history-window-control">
+              <Button type="button" variant="ghost" onClick={loadNewer}>
+                Carica messaggi successivi
+              </Button>
+            </div>
+          )}
         </div>
         {(unreadReactionCount > 0 || showScrollToBottom) && (
           <div className="chat-jump-stack">
