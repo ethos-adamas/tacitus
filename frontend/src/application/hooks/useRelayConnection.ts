@@ -42,7 +42,10 @@ import {
   statoDispositiviAggiornato,
 } from '../store/dispositiviSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
-import { nicknameLocaleAggiornato } from '../store/identitaLocaleSlice';
+import {
+  identitaLocaleSostituitaDaAltraScheda,
+  nicknameLocaleAggiornato,
+} from '../store/identitaLocaleSlice';
 import {
   pushSincronizzazioneCompletata,
   pushSincronizzazioneFallita,
@@ -52,12 +55,15 @@ import {
   leggiIdentitaLocale,
   memorizzaIdentitaLocale,
 } from '../../infrastructure/identity/identitaLocaleCorrente';
+import { startTabSessionGuard } from '../../infrastructure/layout/tabSessionGuard';
 import { saveIdentity } from '../../infrastructure/persistence/localPersistence';
 import { createRelayConnection } from '../../infrastructure/relay/relayConnection';
 import {
   registraRelay,
   rimuoviRelay,
 } from '../../infrastructure/relay/relayAttivo';
+import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
+import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 
 export const useRelayConnection = (): void => {
   const dispatch = useDispatch();
@@ -71,7 +77,21 @@ export const useRelayConnection = (): void => {
   useEffect(() => {
     if (!activeTacitusId) return;
     let queueDrained = false;
-    const relay = createRelayConnection({
+    let superseded = false;
+    let relay: ReturnType<typeof createRelayConnection> | undefined;
+    const handleSuperseded = () => {
+      if (superseded) return;
+      superseded = true;
+      relay?.close();
+      sessioniSicureAttive.eliminaTutte();
+      sessioniGruppoAttive.eliminaTutti();
+      dispatch(identitaLocaleSostituitaDaAltraScheda());
+    };
+    const stopTabGuard = startTabSessionGuard({
+      tacitusId: activeTacitusId,
+      onSuperseded: handleSuperseded,
+    });
+    relay = createRelayConnection({
       leggiBlocchi: () =>
         Object.keys(store.getState().relazioni.blocchi) as TacitusId[],
       onDisconnected: () => {
@@ -89,6 +109,7 @@ export const useRelayConnection = (): void => {
       onMessageRejected: (richiesta, codice) =>
         dispatch(erroreMessaggioRelayRicevuto({ richiesta, codice })),
       onPushError: message => dispatch(pushSincronizzazioneFallita(message)),
+      onSessionReplaced: handleSuperseded,
       onFrame: frame => {
         switch (frame.tipo) {
           case 'coda-drenata':
@@ -335,6 +356,7 @@ export const useRelayConnection = (): void => {
     registraRelay(relay);
     relay.connect(leggiIdentitaLocale());
     return () => {
+      stopTabGuard();
       rimuoviRelay(relay);
       relay.close();
     };

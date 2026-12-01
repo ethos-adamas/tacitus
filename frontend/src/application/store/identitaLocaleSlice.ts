@@ -11,6 +11,10 @@ export type IdentitaLocaleState =
       autoLockMinutes: AutoLockMinutes;
     }
   | {
+      stato: 'altra-scheda';
+      identita: IdentitaLocale;
+    }
+  | {
       stato: 'pronta';
       identita: IdentitaLocale;
       appLockAttivo: boolean;
@@ -73,6 +77,13 @@ const identitaLocaleSlice = createSlice({
       if (state.stato !== 'pronta') return;
       state.identita.nickname = payload;
     },
+    identitaLocaleSostituitaDaAltraScheda: state => {
+      if (state.stato !== 'pronta') return state;
+      return {
+        stato: 'altra-scheda',
+        identita: state.identita,
+      } as const;
+    },
   },
 });
 
@@ -81,6 +92,7 @@ export const {
   identitaLocaleAssente,
   identitaLocaleBloccata,
   identitaLocaleDisponibile,
+  identitaLocaleSostituitaDaAltraScheda,
   nicknameLocaleAggiornato,
 } = identitaLocaleSlice.actions;
 export const identitaLocaleReducer = identitaLocaleSlice.reducer;

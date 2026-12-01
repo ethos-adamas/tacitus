@@ -1473,4 +1473,42 @@ test.describe('Tacitus 2.0.0', () => {
 
     await closePersonas(pc, phone, piero);
   });
+
+  test('più schede aperte sullo stesso browser: rileva la seconda scheda e disconnette automaticamente la prima', async ({
+    browser,
+  }) => {
+    // Given: Alice è connessa nella scheda 1
+    const alice = await createPersona(browser, 'alice_tabs');
+
+    // When: apre una seconda scheda nello stesso browser (stesso BrowserContext)
+    const secondTab = await alice.context.newPage();
+    await secondTab.goto('/');
+
+    // Then: la scheda 2 diventa online e la scheda 1 viene disconnessa automaticamente senza ping-pong
+    await expect(secondTab.locator('.connection')).toHaveText('online', {
+      timeout: 15_000,
+    });
+    await expect(
+      alice.page.getByRole('heading', {
+        name: /Tacitus è aperto in un’altra scheda/i,
+      }),
+    ).toBeVisible({ timeout: 10_000 });
+
+    // When: l'utente clicca "Usa Tacitus in questa scheda" sulla scheda 1
+    await alice.page
+      .getByRole('button', { name: /Usa Tacitus in questa scheda/i })
+      .click();
+
+    // Then: la scheda 1 torna online e la scheda 2 viene disconnessa
+    await expect(alice.page.locator('.connection')).toHaveText('online', {
+      timeout: 15_000,
+    });
+    await expect(
+      secondTab.getByRole('heading', {
+        name: /Tacitus è aperto in un’altra scheda/i,
+      }),
+    ).toBeVisible({ timeout: 10_000 });
+
+    await closePersonas(alice);
+  });
 });

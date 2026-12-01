@@ -93,6 +93,8 @@ type RelayConnectionOptions = {
   onMessageConfirmed?: (richiesta: string) => void;
   onMessageRejected?: (richiesta: string, codice: string) => void;
   onPushError?: (message: string) => void;
+  onSessionReplaced?: () => void;
+  onDeviceRevoked?: () => void;
   onFrame: (frame: Exclude<RelayFrame, { tipo: 'conferma' }>) => void;
   onStateChanged: (
     state: RelayState,
@@ -309,6 +311,8 @@ export const createRelayConnection = ({
   onMessageConfirmed,
   onMessageRejected,
   onPushError,
+  onSessionReplaced,
+  onDeviceRevoked,
   onFrame,
   onStateChanged,
 }: RelayConnectionOptions): RelayConnection => {
@@ -525,13 +529,35 @@ export const createRelayConnection = ({
     nextSocket.onerror = () => {
       if (socket === nextSocket) recordFailure();
     };
-    nextSocket.onclose = () => {
+    nextSocket.onclose = event => {
       if (socket !== nextSocket) return;
       socket = undefined;
       richiesteMessaggiPendenti.clear();
       richiesteGruppoPendenti.clear();
       richiestePushPendenti.clear();
       onDisconnected();
+      const closeReason = event?.reason;
+      const closeCode = event?.code;
+      if (closeReason === 'session replaced') {
+        currentIdentity = undefined;
+        detachLifecycleListeners();
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+        onSessionReplaced?.();
+        return;
+      }
+      if (closeCode === 4001 || closeReason === 'device revoked') {
+        currentIdentity = undefined;
+        detachLifecycleListeners();
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+        if (onDeviceRevoked) {
+          onDeviceRevoked();
+        } else {
+          onError('Questo dispositivo è stato revocato.');
+        }
+        return;
+      }
       if (currentIdentity === identity) {
         recordFailure();
         reconnectTimer = window.setTimeout(
