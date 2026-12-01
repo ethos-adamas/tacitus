@@ -26,6 +26,7 @@ import { TextArea } from '../kit/Fields';
 import EmojiPicker from '../kit/EmojiPicker';
 
 type Props = {
+  canSendWithoutText?: boolean;
   disabled: boolean;
   maxLength: number;
   placeholder: string;
@@ -74,6 +75,7 @@ const SuggestionButton = ({
 };
 
 const EmojiComposer = ({
+  canSendWithoutText = false,
   disabled,
   inputRef,
   maxLength,
@@ -369,7 +371,7 @@ const EmojiComposer = ({
         variant="primary"
         className="send"
         aria-label="Invia"
-        disabled={disabled || !value.trim()}
+        disabled={disabled || (!value.trim() && !canSendWithoutText)}
         onClick={onSend}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 3 22 12 3 21v-7h10v-4H3Z" />

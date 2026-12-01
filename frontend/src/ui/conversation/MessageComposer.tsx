@@ -135,6 +135,46 @@ const PhotoMessageComposer = ({
     disabled || Boolean(forcePhotosDisabled),
     scope,
   );
+  const hasReadyAlbum = foto.length > 0 && !sendDisabled;
+  const handleComposerSend = () => {
+    const hasText = value.trim().length > 0;
+    if (hasReadyAlbum) {
+      sendAlbum();
+    }
+    if (hasText) {
+      onSend();
+    }
+  };
+
+  useEffect(() => {
+    if (!hasReadyAlbum) return;
+    const handleWindowEnter = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Enter' || event.shiftKey || event.defaultPrevented) {
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[role="dialog"], [role="alertdialog"]')) return;
+      if (
+        target &&
+        (target.tagName === 'BUTTON' ||
+          target.tagName === 'A' ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'TEXTAREA')
+      ) {
+        return;
+      }
+      event.preventDefault();
+      sendAlbum();
+      if (value.trim().length > 0) {
+        onSend();
+      }
+    };
+    window.addEventListener('keydown', handleWindowEnter);
+    return () => window.removeEventListener('keydown', handleWindowEnter);
+  }, [hasReadyAlbum, onSend, sendAlbum, value]);
+
   const handleSendFile = (file: File) => {
     if (scope === 'gruppo') {
       void inviaFileGruppo(tacitusId as GroupId, file);
@@ -182,6 +222,7 @@ const PhotoMessageComposer = ({
         onFile={handleSendFile}
         onFilesError={onFilesError}>
         <EmojiComposer
+          canSendWithoutText={hasReadyAlbum}
           value={value}
           maxLength={maxLength}
           placeholder={placeholder}
@@ -194,7 +235,7 @@ const PhotoMessageComposer = ({
           onFocus={onFocusInput}
           onEscapeWhenIdle={onEscapeWhenIdle}
           onChange={onChange}
-          onSend={onSend}
+          onSend={handleComposerSend}
         />
       </PhotoDropzone>
     </div>

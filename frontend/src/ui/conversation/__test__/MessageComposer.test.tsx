@@ -399,3 +399,42 @@ it('imposta enterKeyHint="send" sulla textarea del compositore', () => {
   const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
   expect(textarea.getAttribute('enterkeyhint')).toBe('send');
 });
+
+it('abilita il pulsante Invia e spedisce l immagine pronta premendo Invio anche senza testo', () => {
+  // Given: immagine pronta nell anteprima e nessun testo scritto
+  const onSendText = vi.fn();
+  render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={onSendText}
+      />
+    </Provider>,
+  );
+
+  // Then: il pulsante Invia principale è abilitato e l anteprima segnala "Pronto · premi Invio"
+  const sendButton = screen.getByRole('button', {
+    name: 'Invia',
+  }) as HTMLButtonElement;
+  expect(sendButton.disabled).toBe(false);
+  expect(screen.getByText('Pronto · premi Invio')).toBeDefined();
+
+  // When: si preme Invio nella textarea
+  fireEvent.keyDown(screen.getByLabelText('Messaggio'), { key: 'Enter' });
+
+  // Then: invia l album pronto senza inviare testo vuoto
+  expect(album.onSend).toHaveBeenCalledTimes(1);
+  expect(onSendText).not.toHaveBeenCalled();
+
+  // When: si preme Invio anche con il focus fuori dalla textarea (es. dopo drop o selezione file)
+  fireEvent.keyDown(document.body, { key: 'Enter' });
+
+  // Then: invia l album pronto
+  expect(album.onSend).toHaveBeenCalledTimes(2);
+});

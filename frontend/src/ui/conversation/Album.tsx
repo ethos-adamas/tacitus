@@ -211,7 +211,11 @@ export const AlbumPreview = ({
         <strong>
           {foto.length}/{MAX_IMAGES} foto
         </strong>
-        {preparing && <span role="status">Preparazione foto…</span>}
+        {preparing ? (
+          <span role="status">Preparazione foto…</span>
+        ) : !sending && !sendDisabled ? (
+          <span role="status">Pronto · premi Invio</span>
+        ) : null}
       </div>
       <div className="album-preview-list">
         {foto.map((item, index) => (
