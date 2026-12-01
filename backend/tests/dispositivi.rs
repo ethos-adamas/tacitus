@@ -62,7 +62,7 @@ fn passkey_authorizes_concurrent_device_routes_e2ee_sync_and_revokes() {
 
     relay
         .registra(
-            identita,
+            identita.clone(),
             s1.clone(),
             Vec::new(),
             vec!["offline_delivery".to_owned()],
@@ -160,12 +160,69 @@ fn passkey_authorizes_concurrent_device_routes_e2ee_sync_and_revokes() {
         } if *sessione == s2
     )));
 
+    // 4b. Secondary can route sync back to primary and receives primary disconnect presence
+    let sync_back = relay
+        .esegui(ComandoRelay::InstradaSyncDispositivo {
+            sessione: s2.clone(),
+            richiesta: RichiestaId::new("req-sync-back".to_owned()).unwrap(),
+            destinatario_device_id: Some(DeviceId::primary()),
+            tipo: TipoSyncDispositivo::Delta,
+            corpo: CorpoCifrato::new("ciphertext-back-payload".to_owned()).unwrap(),
+        })
+        .unwrap();
+    assert!(sync_back.iter().any(|ev| matches!(
+        ev,
+        EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::SyncDispositivoRicevuto {
+                tipo: TipoSyncDispositivo::Delta,
+                ..
+            },
+        } if *sessione == s1
+    )));
+    let primary_disc = relay
+        .esegui(ComandoRelay::Disconnetti {
+            sessione: s1.clone(),
+        })
+        .unwrap();
+    assert!(primary_disc.iter().any(|ev| matches!(
+        ev,
+        EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::PresenzaDispositivoCambiata {
+                device_id,
+                online: false,
+                ..
+            },
+        } if *sessione == s2 && device_id.is_primary()
+    )));
+    let s1_reconnected = SessionId::new("sess-primary-reconnected".to_owned()).unwrap();
+    let primary_reconn = relay
+        .registra(
+            identita,
+            s1_reconnected.clone(),
+            Vec::new(),
+            vec!["offline_delivery".to_owned()],
+        )
+        .unwrap();
+    assert!(primary_reconn.iter().any(|ev| matches!(
+        ev,
+        EventoRelay::Consegna {
+            sessione,
+            evento: EventoSessione::PresenzaDispositivoCambiata {
+                device_id,
+                online: true,
+                ..
+            },
+        } if *sessione == s2 && device_id.is_primary()
+    )));
+
     // 5. Revoke second device via Passkey -> immediately disconnects s2 and rejects reconnect
     let rev_payload = device_revocation_payload(&tid.to_bytes(), &dev2_bytes, 2).unwrap();
     let (rev_sig, rev_auth, rev_client) = sign_webauthn(&passkey_sk, &rev_payload);
     let rev_events = relay
         .esegui(ComandoRelay::RevocaDispositivo {
-            sessione: s1,
+            sessione: s1_reconnected,
             richiesta: RichiestaId::new("req-rev".to_owned()).unwrap(),
             revoca: RevocaDispositivo {
                 target_device_id: dev2_id.clone(),

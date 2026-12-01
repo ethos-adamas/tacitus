@@ -3,6 +3,7 @@ use std::time::Duration;
 use crate::{
     application::relay::{ErroreRelay, EventoRelay, EventoSessione},
     domain::{
+        dispositivi::DeviceId,
         identita::TacitusId,
         sessioni::{Presenza, SessionId, StatoSessione, has_offline_delivery},
     },
@@ -31,6 +32,18 @@ impl Relay {
 
         let mut eventi = self.notifica_presenza(&identita, Presenza::Offline);
         eventi.extend(self.disconnetti_da_gruppi(&identita));
+        for attiva in self.tutte_sessioni_attive_identita(&identita) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::PresenzaDispositivoCambiata {
+                        device_id: DeviceId::primary(),
+                        label: "Dispositivo principale".to_owned(),
+                        online: false,
+                    },
+                });
+            }
+        }
         eventi.push(EventoRelay::PianificaScadenza {
             identita,
             sessione: sessione.clone(),

@@ -124,6 +124,18 @@ impl Relay {
         );
         self.identita_per_sessione
             .insert(sessione.clone(), tacitus_id.clone());
+        for attiva in self.tutte_sessioni_attive_identita(&tacitus_id) {
+            if attiva != sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::PresenzaDispositivoCambiata {
+                        device_id: DeviceId::primary(),
+                        label: "Dispositivo principale".to_owned(),
+                        online: true,
+                    },
+                });
+            }
+        }
         eventi.extend(self.sincronizza_blocchi(&tacitus_id, blocchi, &mut esito_coda));
         eventi.push(EventoRelay::Consegna {
             sessione: sessione.clone(),
@@ -233,7 +245,14 @@ impl Relay {
                 tacitus_id: tacitus_id.clone(),
             },
         });
+        let ora = Self::ora_unix_corrente();
         eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione));
+        eventi.extend(self.snapshot_richieste_contatto(&tacitus_id, &sessione, ora));
+        eventi.extend(self.snapshot_inviti_gruppo_escludendo(
+            &tacitus_id,
+            &sessione,
+            &HashSet::<(GroupId, u64)>::new(),
+        ));
         eventi.push(EventoRelay::Consegna {
             sessione,
             evento: EventoSessione::CodaOfflineDrenata,
