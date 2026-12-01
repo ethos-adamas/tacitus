@@ -81,6 +81,29 @@ const closePersonas = async (...personas: Persona[]): Promise<void> => {
   await Promise.all(personas.map(persona => persona.context.close()));
 };
 
+const backToListIfVisible = async (page: Page): Promise<void> => {
+  const backButton = page.getByRole('button', {
+    name: 'Torna alle Conversazioni',
+  });
+  if (await backButton.isVisible()) {
+    await backButton.click();
+  }
+};
+
+const leaveActiveConversation = async (page: Page): Promise<void> => {
+  const backButton = page.getByRole('button', {
+    name: 'Torna alle Conversazioni',
+  });
+  if (await backButton.isVisible()) {
+    await backButton.click();
+    return;
+  }
+  await page.getByRole('button', { name: 'Messaggi salvati' }).click();
+  await expect(page.locator('.conversation-title')).toContainText(
+    'Messaggi salvati',
+  );
+};
+
 const openGroupIfClosed = async (
   page: Page,
   groupName: string,
@@ -429,7 +452,9 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     await viewer.getByRole('button', { name: 'Chiudi' }).click();
     await expect(viewer).toHaveCount(0);
 
-    // When: Bob replies to the group album and reacts to it
+    // When: Alice leaves the group chat before Bob replies to the group album and reacts to it
+    await leaveActiveConversation(alice.page);
+
     const bobAlbumMessage = bob.page.locator('article.message', {
       has: bob.page.locator('.album-gallery'),
     });
@@ -456,7 +481,15 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     );
     await bob.page.getByRole('button', { name: 'Reagisci con ❤️' }).click();
 
-    // Then: Alice sees the reply quoting 'Album (2 foto)', the ❤️ reaction pill, and the jump button
+    // Then: Alice sees the unread badge (1 reply + 1 reaction), reopens the group, and sees the quote, ❤️ pill, and jump button
+    const aliceGroupButton = alice.page.getByRole('button', {
+      name: /^Gruppo Album 210,/,
+    });
+    await expect(aliceGroupButton.locator('.unread')).toHaveText('2', {
+      timeout: 15_000,
+    });
+    await aliceGroupButton.click();
+
     const aliceReply = alice.page.locator('article.message', {
       hasText: 'Foto ricevute nel gruppo!',
     });
@@ -699,15 +732,6 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     await closePersonas(alice, bob);
   });
 });
-
-const backToListIfVisible = async (page: Page): Promise<void> => {
-  const backButton = page.getByRole('button', {
-    name: 'Torna alle Conversazioni',
-  });
-  if (await backButton.isVisible()) {
-    await backButton.click();
-  }
-};
 
 test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stabilità Mobile', () => {
   test('sidebar desktop: invito di gruppo visibile a barra ridotta, espansione al clic e impostazioni contatto dal titolo 1-a-1', async ({
@@ -984,6 +1008,8 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
       hasText: 'Messaggio 1a1 reazione diretta',
     });
     await expect(bobDirectMsg).toBeVisible({ timeout: 15_000 });
+
+    await leaveActiveConversation(alice.page);
     await openMessageContextMenu(
       bob.page,
       bobDirectMsg,
@@ -991,7 +1017,15 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
     );
     await bob.page.getByRole('button', { name: 'Reagisci con 👍' }).click();
 
-    // When: Alice verifies the unread-reaction button does not overlap the reaction pill, clears it, and clicks the pill
+    // When: Alice reopens Bob's chat, verifies the unread-reaction button does not overlap the reaction pill, clears it, and clicks the pill
+    const bobSidebarButton = alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_rx220/ });
+    await expect(bobSidebarButton.locator('.unread')).toHaveText('1', {
+      timeout: 15_000,
+    });
+    await bobSidebarButton.click();
+
     const aliceDirectMsg = alice.page.locator('article.message', {
       hasText: 'Messaggio 1a1 reazione diretta',
     });
@@ -1026,6 +1060,18 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
     await aliceDirectPill.click();
     await expect(aliceDirectPill).toHaveAttribute('aria-pressed', 'false');
 
+    // When: Bob reacts while Alice is already viewing the message in real time -> pill appears WITHOUT the heart button
+    await openMessageContextMenu(
+      bob.page,
+      bobDirectMsg,
+      bobDirectMsg.locator('p'),
+    );
+    await bob.page.getByRole('button', { name: 'Reagisci con ❤️' }).click();
+    await expect(
+      aliceDirectMsg.locator('.reaction-pill', { hasText: '❤️' }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(unreadReactionJump).toHaveCount(0);
+
     // When: Bob sends a message of his own and reacts to it -> Alice sees the pill WITHOUT the heart button
     await sendText(bob.page, 'Messaggio di Bob senza cuore');
     const bobOwnMsg = bob.page.locator('article.message', {
@@ -1043,7 +1089,7 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
     ).toBeVisible({ timeout: 15_000 });
     await expect(unreadReactionJump).toHaveCount(0);
 
-    // Given: Alice and Bob form a group and Bob reacts with ❤️ to Alice's group message
+    // Given: Alice and Bob form a group and Bob reacts with ❤️ to Alice's group message while Alice is viewing it live
     await backToListIfVisible(alice.page);
     await backToListIfVisible(bob.page);
 
@@ -1096,9 +1142,7 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
       hasText: '❤️',
     });
     await expect(aliceGroupPill).toBeVisible({ timeout: 15_000 });
-    await alice.page
-      .getByRole('button', { name: 'Vai al messaggio con nuova reazione' })
-      .click();
+    await expect(unreadReactionJump).toHaveCount(0);
 
     // When: Alice clicks the group reaction pill
     await aliceGroupPill.click();
