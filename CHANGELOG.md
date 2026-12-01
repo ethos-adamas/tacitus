@@ -2,6 +2,15 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.1.0
+
+Tacitus 3.1.0 completa l'esperienza **Multi-Device end-to-end**: ora un nuovo dispositivo può unirsi a un Tacitus ID esistente direttamente dalla schermata di accesso, due dispositivi già esistenti possono fondersi sotto un unico Tacitus ID unendo tutte le chat senza perdere messaggi, e tutte le modali sono scrollabili comodamente su mobile.
+
+- **Accesso da nuovo dispositivo su Tacitus ID esistente**: nella schermata iniziale è ora presente la scheda **Collega dispositivo** per collegare un nuovo smartphone, tablet o PC a un dispositivo già autenticato tramite codice/QR, autenticazione `device_id` crittografica e sincronizzazione automatica E2EE delle chat e dei Messaggi salvati.
+- **Unione di due dispositivi già autenticati con merge cronologico senza perdite**: in *Dispositivi collegati & Passkey* puoi scegliere quale Tacitus ID mantenere (*Tieni questo ID* oppure *Passa a un altro ID*); le chat 1-a-1 con gli stessi contatti, i gruppi e i Messaggi salvati di entrambi i dispositivi vengono fusi in ordine cronologico senza duplicati né perdite, mentre ai contatti presenti solo sul dispositivo migrato viene inviata automaticamente la richiesta di contatto dal Tacitus ID scelto.
+- **Canale di sincronizzazione E2EE tra dispositivi + invio coordinato**: gli scambi `device.sync` tra dispositivi dello stesso Tacitus ID sono cifrati end-to-end tramite ECDH P-256 firmato + HKDF-SHA-256 + AES-256-GCM (zero testo in chiaro sul server), con supporto per inviare messaggi anche dal dispositivo collegato.
+- **Scroll fluido su mobile per Impostazioni e tutte le modali**: risolto il blocco dello scroll nel pannello *Impostazioni Tacitus* e in tutte le finestre modali su smartphone, con chiusura automatica del pannello impostazioni all'apertura di una sotto-modale.
+
 ## 3.0.0
 
 Tacitus 3.0.0 inaugura l'architettura **Multi-Device con Passkey e sincronizzazione eventual-consistent (zero storico sul server)**, il **Blocco locale cifrato con Passcode**, le **menzioni `@nickname` e `@all`** con **mute selettivo nei gruppi**, la **condivisione contatti in-app** e il **drag & drop a doppia zona** per foto compresse o file originali non compressi.
