@@ -2,8 +2,10 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   IdentityDocument,
   authenticationPayload,
+  deviceAuthPayload,
+  generateDeviceId,
 } from '../../generated/tacitus_protocol';
-import { parseTacitusId } from '../../domain/tacitusId';
+import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 
 type BrowserIdentity = {
@@ -22,7 +24,19 @@ type NativeIdentity = {
   publicKey: Uint8Array;
 };
 
-export type LocalIdentity = BrowserIdentity | NativeIdentity;
+export type LinkedDeviceIdentity = {
+  provider: 'linked-device';
+  nickname: string;
+  tacitusId: TacitusId;
+  deviceId: string;
+  label: string;
+  publicKey: Uint8Array;
+  privateKey: CryptoKey;
+  storageKey: CryptoKey;
+};
+
+export type LocalIdentity =
+  BrowserIdentity | NativeIdentity | LinkedDeviceIdentity;
 
 type IdentityProvider = {
   create: (nickname: string) => Promise<LocalIdentity>;
@@ -65,7 +79,7 @@ const browserIdentityProvider: IdentityProvider = {
     };
   },
   sign: async (identity, payload) => {
-    if (identity.provider !== 'browser') {
+    if (identity.provider === 'native') {
       throw new Error('Provider di Identità non valido.');
     }
     return new Uint8Array(
@@ -104,8 +118,41 @@ const provider = (): IdentityProvider =>
 
 export const createIdentity = (nickname: string) => provider().create(nickname);
 
+export const createLinkedDeviceIdentity = async (
+  tacitusId: TacitusId,
+  label: string,
+  nickname = 'tacitus',
+): Promise<LinkedDeviceIdentity> => {
+  const normalizedLabel = label.trim().slice(0, 32) || 'Nuovo dispositivo';
+  const pair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign', 'verify'],
+  );
+  const publicKey = new Uint8Array(
+    await crypto.subtle.exportKey('raw', pair.publicKey),
+  );
+  const storageKey = await crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+  return {
+    provider: 'linked-device',
+    nickname: nickname.trim().toLowerCase() || 'tacitus',
+    tacitusId: parseTacitusId(tacitusId),
+    deviceId: generateDeviceId(),
+    label: normalizedLabel,
+    publicKey,
+    privateKey: pair.privateKey,
+    storageKey,
+  };
+};
+
 export const sign = (identity: LocalIdentity, payload: Uint8Array) =>
-  provider().sign(identity, payload);
+  identity.provider === 'linked-device'
+    ? browserIdentityProvider.sign(identity, payload)
+    : provider().sign(identity, payload);
 
 export const identityDocument = (identity: LocalIdentity) =>
   new IdentityDocument(identity.nickname, identity.publicKey);
@@ -116,5 +163,12 @@ export const authenticationSignature = (
 ) =>
   sign(
     identity,
-    authenticationPayload(identity.nickname, identity.publicKey, nonce),
+    identity.provider === 'linked-device'
+      ? deviceAuthPayload(
+          identity.tacitusId,
+          identity.deviceId,
+          identity.publicKey,
+          nonce,
+        )
+      : authenticationPayload(identity.nickname, identity.publicKey, nonce),
   );

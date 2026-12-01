@@ -53,6 +53,19 @@ const dispositiviSlice = createSlice({
   name: 'dispositivi',
   initialState,
   reducers: {
+    dispositivoLocaleImpostato: (state, { payload }: PayloadAction<string>) => {
+      state.deviceIdLocale = payload;
+    },
+    statoDispositiviResettato: (state, { payload }: PayloadAction<string>) => {
+      state.deviceIdLocale = payload;
+      state.passkey = undefined;
+      state.dispositivi = [];
+      state.revoche = [];
+      state.vettoreSync = {};
+      state.logSync = [];
+      state.hlc = undefined;
+      state.ultimoSyncIl = undefined;
+    },
     statoDispositiviAggiornato: (
       state,
       {
@@ -155,10 +168,12 @@ const dispositiviSlice = createSlice({
 export const {
   deltaSyncRemotoApplicato,
   dispositivoCollegatoAggiunto,
+  dispositivoLocaleImpostato,
   dispositivoRevocatoRegistrato,
   operazioneSyncLocaleAccodata,
   passkeyAggiornata,
   presenzaDispositivoAggiornata,
   statoDispositiviAggiornato,
+  statoDispositiviResettato,
 } = dispositiviSlice.actions;
 export const dispositiviReducer = dispositiviSlice.reducer;

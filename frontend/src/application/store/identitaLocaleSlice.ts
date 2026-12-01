@@ -69,6 +69,10 @@ const identitaLocaleSlice = createSlice({
       state.appLockAttivo = payload.appLockAttivo;
       state.autoLockMinutes = payload.autoLockMinutes;
     },
+    nicknameLocaleAggiornato: (state, { payload }: PayloadAction<string>) => {
+      if (state.stato !== 'pronta') return;
+      state.identita.nickname = payload;
+    },
   },
 });
 
@@ -77,5 +81,6 @@ export const {
   identitaLocaleAssente,
   identitaLocaleBloccata,
   identitaLocaleDisponibile,
+  nicknameLocaleAggiornato,
 } = identitaLocaleSlice.actions;
 export const identitaLocaleReducer = identitaLocaleSlice.reducer;

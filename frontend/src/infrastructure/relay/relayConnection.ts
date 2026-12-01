@@ -10,6 +10,7 @@ import {
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   authenticationSignature,
+  type LinkedDeviceIdentity,
   type LocalIdentity,
 } from '../identity/identityProvider';
 import { toBase64Url } from '../encoding/base64Url';
@@ -95,7 +96,7 @@ type RelayConnectionOptions = {
   onFrame: (frame: Exclude<RelayFrame, { tipo: 'conferma' }>) => void;
   onStateChanged: (
     state: RelayState,
-    meta?: { vapidPublicKey: string | null },
+    meta?: { vapidPublicKey: string | null; nickname?: string },
   ) => void;
 };
 
@@ -204,6 +205,100 @@ const socketUrl = () =>
     ? 'wss://tacitus.ethos-adamas.it/ws'
     : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
 
+export type LinkedDeviceAuthProbe =
+  | { authorized: true; nickname: string }
+  | { authorized: false; reason: string };
+
+export const probeLinkedDeviceAuthorization = (
+  identity: LinkedDeviceIdentity,
+): Promise<LinkedDeviceAuthProbe> =>
+  new Promise(resolve => {
+    let settled = false;
+    const probeSocket = new WebSocket(socketUrl());
+    const finish = (result: LinkedDeviceAuthProbe) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        probeSocket.close();
+      } catch {
+        // Ignore close errors.
+      }
+      resolve(result);
+    };
+    const timer = window.setTimeout(
+      () =>
+        finish({
+          authorized: false,
+          reason: 'Server non raggiungibile. Riprova tra qualche secondo.',
+        }),
+      8_000,
+    );
+    probeSocket.onmessage = ({ data }) => {
+      void (async () => {
+        try {
+          const frame = parseRelayFrame(String(data));
+          if (frame.tipo === 'autenticazione-richiesta') {
+            const signature = await authenticationSignature(
+              identity,
+              frame.nonce,
+            );
+            if (settled || probeSocket.readyState !== WebSocket.OPEN) return;
+            probeSocket.send(
+              JSON.stringify({
+                v: 3,
+                type: 'auth.respond',
+                nickname: identity.nickname,
+                public_key: toBase64Url(identity.publicKey),
+                signature: toBase64Url(signature),
+                features: [...CLIENT_FEATURES],
+                device_id: identity.deviceId,
+                tacitus_id: identity.tacitusId,
+              }),
+            );
+            probeSocket.send(
+              JSON.stringify({
+                v: 3,
+                type: 'contact.blocks.sync',
+                tacitus_ids: [],
+              }),
+            );
+            return;
+          }
+          if (frame.tipo === 'autenticazione-completata') {
+            finish({ authorized: true, nickname: frame.nickname });
+            return;
+          }
+          if (frame.tipo === 'errore') {
+            finish({
+              authorized: false,
+              reason:
+                frame.codice === 'authentication_failed'
+                  ? 'Dispositivo non ancora autorizzato. Approva il codice sull’altro dispositivo e riprova.'
+                  : (errorLabels[frame.codice] ??
+                    'Autorizzazione non completata.'),
+            });
+          }
+        } catch {
+          finish({
+            authorized: false,
+            reason: 'Risposta del server non valida.',
+          });
+        }
+      })();
+    };
+    probeSocket.onerror = () =>
+      finish({
+        authorized: false,
+        reason: 'Connessione al server non riuscita.',
+      });
+    probeSocket.onclose = () =>
+      finish({
+        authorized: false,
+        reason: 'In attesa di autorizzazione sull’altro dispositivo.',
+      });
+  });
+
 export const createRelayConnection = ({
   leggiBlocchi,
   onDisconnected,
@@ -293,6 +388,12 @@ export const createRelayConnection = ({
           public_key: toBase64Url(identity.publicKey),
           signature: toBase64Url(signature),
           features: [...CLIENT_FEATURES],
+          ...(identity.provider === 'linked-device'
+            ? {
+                device_id: identity.deviceId,
+                tacitus_id: identity.tacitusId,
+              }
+            : {}),
         }),
       );
       socket.send(
@@ -309,6 +410,7 @@ export const createRelayConnection = ({
       reportedConnectionError = false;
       onStateChanged('online', {
         vapidPublicKey: frame.vapidPublicKey ?? null,
+        nickname: frame.nickname,
       });
       return;
     }

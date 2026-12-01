@@ -7,8 +7,10 @@ import {
   accodaReazioneNonLetta,
   applicaReazione,
   rimuoviReazioneNonLetta,
+  type Messaggio,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
+import { unisciMessaggiCronologici } from '../../domain/mergeIdentita';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   contattoAssociato,
@@ -75,6 +77,43 @@ const conversazioniSlice = createSlice({
       const conversazione = state.perContatto[payload.tacitusId];
       if (!conversazione) return;
       rimuoviReazioneNonLetta(conversazione, payload.messageId);
+    },
+    messaggiConversazioneUniti: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{ tacitusId: TacitusId; messaggi: Messaggio[] }>,
+    ) => {
+      const conversazione =
+        state.perContatto[payload.tacitusId] ??
+        (state.perContatto[payload.tacitusId] = creaConversazione(
+          payload.tacitusId,
+        ));
+      const { uniti } = unisciMessaggiCronologici(
+        conversazione.messaggi,
+        payload.messaggi,
+      );
+      conversazione.messaggi = uniti;
+    },
+    reazioneSincronizzataApplicata: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        tacitusId: TacitusId;
+        targetMessageId: string;
+        autoreId: TacitusId;
+        emoji: string | null;
+      }>,
+    ) => {
+      const conversazione = state.perContatto[payload.tacitusId];
+      if (!conversazione) return;
+      applicaReazione(
+        conversazione.messaggi,
+        payload.targetMessageId,
+        payload.autoreId,
+        payload.emoji,
+      );
     },
   },
   extraReducers: builder => {
@@ -177,7 +216,9 @@ export const {
   bozzaAggiornata,
   conversazioneSelezionata,
   conversazioniCaricate,
+  messaggiConversazioneUniti,
   reazioneNonLettaVisitata,
+  reazioneSincronizzataApplicata,
   rispostaImpostata,
 } = conversazioniSlice.actions;
 export const conversazioniReducer = conversazioniSlice.reducer;

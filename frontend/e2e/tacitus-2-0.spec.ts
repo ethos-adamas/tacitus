@@ -1188,4 +1188,232 @@ test.describe('Tacitus 2.0.0', () => {
 
     await closePersonas(alice);
   });
+
+  test('multi-device da login: un nuovo dispositivo si collega al Tacitus ID esistente e sincronizza le chat in E2EE', async ({
+    browser,
+  }) => {
+    // Given: Alice sul portatile ha già messaggi salvati e una chat attiva con Bob
+    const laptop = await createPersona(browser, 'alice_md1');
+    const bob = await createPersona(browser, 'bob_md1');
+    await matchContacts(laptop, bob);
+
+    await laptop.page.getByRole('button', { name: /bob_md1/ }).click();
+    await laptop.page.getByLabel('Messaggio').fill('ciao bob dal portatile');
+    await laptop.page
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
+    await expect(
+      laptop.page.getByText('ciao bob dal portatile', { exact: true }),
+    ).toBeVisible();
+    await bob.page.getByRole('button', { name: /alice_md1/ }).click();
+    await expect(
+      bob.page.getByText('ciao bob dal portatile', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await ensureConversationListVisible(laptop.page);
+    await laptop.page.getByLabel('Messaggi salvati', { exact: true }).click();
+    await laptop.page.getByLabel('Messaggio').fill('nota dal portatile');
+    await laptop.page
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
+    await expect(
+      laptop.page.getByText('nota dal portatile', { exact: true }),
+    ).toBeVisible();
+
+    // When: un dispositivo nuovo apre la schermata iniziale e sceglie "Collega dispositivo"
+    const { viewport, isMobile, hasTouch, deviceScaleFactor, userAgent } =
+      test.info().project.use;
+    const phoneContext = await browser.newContext({
+      viewport,
+      isMobile,
+      hasTouch,
+      deviceScaleFactor,
+      userAgent,
+    });
+    const phonePage = await phoneContext.newPage();
+    await phonePage.goto('/');
+    await phonePage.getByRole('tab', { name: 'Collega dispositivo' }).click();
+    await phonePage.getByLabel(/Tacitus ID \(o link\)/i).fill(laptop.tacitusId);
+    await phonePage.getByLabel(/Nome di questo dispositivo/i).fill('Telefono');
+    await phonePage
+      .getByRole('button', { name: /Genera codice di collegamento/i })
+      .click();
+    const pairingCode = await phonePage
+      .getByTestId('login-pairing-code')
+      .innerText();
+    expect(pairingCode).toMatch(/^tacitus-pair:\/\/v1\//);
+
+    // And: Alice sul portatile approva il codice del telefono
+    await ensureConversationListVisible(laptop.page);
+    await laptop.page
+      .getByLabel('Impostazioni Tacitus', { exact: true })
+      .click();
+    await laptop.page
+      .getByRole('button', { name: /Dispositivi collegati/i })
+      .click();
+    await laptop.page.getByLabel(/Codice di accoppiamento/i).fill(pairingCode);
+    await laptop.page
+      .getByRole('button', { name: /Autorizza dispositivo/i })
+      .click();
+    await expect(
+      laptop.page.getByText('Telefono', { exact: true }),
+    ).toBeVisible({ timeout: 10_000 });
+
+    // And: il telefono completa il collegamento
+    await phonePage.getByRole('button', { name: /Ho autorizzato/i }).click();
+
+    // Then: il telefono entra con lo stesso nickname/Tacitus ID e riceve in E2EE sia Messaggi salvati sia chat con Bob
+    await expect(phonePage.locator('.connection')).toHaveText('online', {
+      timeout: 15_000,
+    });
+    await expect(phonePage.locator('.identity-summary strong')).toHaveText(
+      'alice_md1',
+      { timeout: 15_000 },
+    );
+    await phonePage.getByLabel('Messaggi salvati', { exact: true }).click();
+    await expect(
+      phonePage.getByText('nota dal portatile', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await ensureConversationListVisible(phonePage);
+    await phonePage.getByRole('button', { name: /bob_md1/ }).click();
+    await expect(
+      phonePage.getByText('ciao bob dal portatile', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    // And: il telefono può inviare un messaggio a Bob tramite cifratura E2EE coordinata
+    await phonePage.getByLabel('Messaggio').fill('saluto dal telefono');
+    await phonePage.getByRole('button', { name: 'Invia', exact: true }).click();
+    await expect(
+      bob.page.getByText('saluto dal telefono', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      phonePage.getByText('saluto dal telefono', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await phoneContext.close();
+    await closePersonas(laptop, bob);
+  });
+
+  test('fusione di due dispositivi con Tacitus ID diversi: unisce le chat di entrambi senza perdere messaggi', async ({
+    browser,
+  }) => {
+    // Given: Portatile (ID A) e Telefono (ID B) hanno chat diverse con Piero e note salvate diverse
+    const pc = await createPersona(browser, 'daniele_pc');
+    const phone = await createPersona(browser, 'daniele_ph');
+    const piero = await createPersona(browser, 'piero_merge');
+    await matchContacts(pc, piero);
+    await matchContacts(phone, piero);
+
+    // Chat PC <-> Piero
+    await pc.page.getByRole('button', { name: /piero_merge/ }).click();
+    await pc.page.getByLabel('Messaggio').fill('messaggio da PC a Piero');
+    await pc.page.getByRole('button', { name: 'Invia', exact: true }).click();
+    await expect(
+      pc.page.getByText('messaggio da PC a Piero', { exact: true }),
+    ).toBeVisible();
+    await ensureConversationListVisible(pc.page);
+    await pc.page.getByLabel('Messaggi salvati', { exact: true }).click();
+    await pc.page.getByLabel('Messaggio').fill('nota solo su PC');
+    await pc.page.getByRole('button', { name: 'Invia', exact: true }).click();
+    await expect(
+      pc.page.getByText('nota solo su PC', { exact: true }),
+    ).toBeVisible();
+
+    // Chat Telefono <-> Piero
+    await phone.page.getByRole('button', { name: /piero_merge/ }).click();
+    await phone.page
+      .getByLabel('Messaggio')
+      .fill('messaggio da Telefono a Piero');
+    await phone.page
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
+    await expect(
+      phone.page.getByText('messaggio da Telefono a Piero', { exact: true }),
+    ).toBeVisible();
+    await ensureConversationListVisible(phone.page);
+    await phone.page.getByLabel('Messaggi salvati', { exact: true }).click();
+    await phone.page.getByLabel('Messaggio').fill('nota solo su Telefono');
+    await phone.page
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
+    await expect(
+      phone.page.getByText('nota solo su Telefono', { exact: true }),
+    ).toBeVisible();
+
+    // When: l'utente sceglie di tenere il Tacitus ID del PC e avvia l'unione dal Telefono
+    await ensureConversationListVisible(phone.page);
+    await phone.page
+      .getByLabel('Impostazioni Tacitus', { exact: true })
+      .click();
+    await phone.page
+      .getByRole('button', { name: /Dispositivi collegati/i })
+      .click();
+    await phone.page.getByRole('tab', { name: 'Passa a un altro ID' }).click();
+    await phone.page.getByLabel(/Tacitus ID da mantenere/i).fill(pc.tacitusId);
+    await phone.page
+      .getByLabel(/Nome di questo dispositivo/i)
+      .fill('Telefono unito');
+    await phone.page
+      .getByRole('button', { name: /Prepara unione e genera codice/i })
+      .click();
+    const mergeCode = await phone.page
+      .getByTestId('merge-pairing-code')
+      .innerText();
+    expect(mergeCode).toMatch(/^tacitus-pair:\/\/v1\//);
+
+    // And: il PC autorizza il Telefono
+    await ensureConversationListVisible(pc.page);
+    await pc.page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+    await pc.page
+      .getByRole('button', { name: /Dispositivi collegati/i })
+      .click();
+    await pc.page.getByLabel(/Codice di accoppiamento/i).fill(mergeCode);
+    await pc.page
+      .getByRole('button', { name: /Autorizza dispositivo/i })
+      .click();
+    await expect(
+      pc.page.getByText('Telefono unito', { exact: true }),
+    ).toBeVisible({ timeout: 10_000 });
+    await pc.page.keyboard.press('Escape');
+
+    // And: il Telefono completa la migrazione
+    await phone.page
+      .getByRole('button', { name: /Ho autorizzato — Completa unione chat/i })
+      .click();
+
+    // Then: entrambi i dispositivi hanno l'identità unica del PC e TUTTI i messaggi di entrambi (zero perdite)
+    await expect(phone.page.locator('.identity-summary strong')).toHaveText(
+      'daniele_pc',
+      { timeout: 15_000 },
+    );
+
+    await pc.page.getByLabel('Messaggi salvati', { exact: true }).click();
+    await expect(
+      pc.page.getByText('nota solo su PC', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      pc.page.getByText('nota solo su Telefono', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await ensureConversationListVisible(pc.page);
+    await pc.page.getByRole('button', { name: /piero_merge/ }).click();
+    await expect(
+      pc.page.getByText('messaggio da PC a Piero', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      pc.page.getByText('messaggio da Telefono a Piero', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await ensureConversationListVisible(phone.page);
+    await phone.page.getByRole('button', { name: /piero_merge/ }).click();
+    await expect(
+      phone.page.getByText('messaggio da PC a Piero', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      phone.page.getByText('messaggio da Telefono a Piero', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await closePersonas(pc, phone, piero);
+  });
 });

@@ -41,29 +41,39 @@ import {
   bozzaAggiornata,
   conversazioneSelezionata,
   conversazioniCaricate,
+  messaggiConversazioneUniti,
   reazioneNonLettaVisitata,
+  reazioneSincronizzataApplicata,
 } from '../store/conversazioniSlice';
 import {
   bozzaGruppoAggiornata,
   gruppiCaricati,
   gruppoCreato,
   gruppoEliminatoLocalmente,
+  gruppoSincronizzatoUnito,
   gruppoStatoCambiato,
   invitoGruppoAnnullatoLocalmente,
   invitoGruppoInviatoLocale,
   membroGruppoRimossoLocalmente,
   muteGruppoAggiornato,
+  muteGruppoSincronizzatoApplicato,
   reazioneGruppoNonLettaVisitata,
+  reazioneGruppoSincronizzataApplicata,
 } from '../store/gruppiSlice';
 import {
   bozzaSalvatiAggiornata,
   messaggiSalvatiCaricati,
+  messaggiSalvatiUniti,
   messaggioSalvatoAggiunto,
   reazioneSalvataApplicata,
+  reazioneSalvataSincronizzataApplicata,
 } from '../store/messaggiSalvatiSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
-import { relazioniCaricate } from '../store/relazioniSlice';
+import {
+  contattiSincronizzatiUniti,
+  relazioniCaricate,
+} from '../store/relazioniSlice';
 import type { RootState } from '../store/store';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import {
@@ -190,12 +200,15 @@ export const registerPersistenzaListeners = (
       contattoBloccato,
       contattoRimosso,
       contattoSbloccato,
+      contattiSincronizzatiUniti,
       conversazioneSelezionata,
       conversazioniCaricate,
+      messaggiConversazioneUniti,
       erroreGruppoRelayRicevuto,
       gruppiCaricati,
       gruppoCreato,
       gruppoEliminatoLocalmente,
+      gruppoSincronizzatoUnito,
       gruppoSciolto,
       gruppoSelezionato,
       gruppoStatoCambiato,
@@ -211,6 +224,7 @@ export const registerPersistenzaListeners = (
       membroGruppoRimossoLocalmente,
       membroGruppoUscitoRicevuto,
       muteGruppoAggiornato,
+      muteGruppoSincronizzatoApplicato,
       messaggioGruppoInviato,
       messaggioGruppoNonInviato,
       messaggioGruppoRicevuto,
@@ -218,10 +232,14 @@ export const registerPersistenzaListeners = (
       messaggioNonInviato,
       messaggioRicevuto,
       messaggiSalvatiCaricati,
+      messaggiSalvatiUniti,
       messaggioSalvatoAggiunto,
       reazioneApplicata,
+      reazioneSincronizzataApplicata,
       reazioneGruppoApplicata,
+      reazioneGruppoSincronizzataApplicata,
       reazioneSalvataApplicata,
+      reazioneSalvataSincronizzataApplicata,
       reazioneGruppoNonLettaVisitata,
       reazioneNonLettaVisitata,
       relazioneDisattivata,

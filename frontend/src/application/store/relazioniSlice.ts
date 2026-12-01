@@ -59,6 +59,28 @@ const relazioniSlice = createSlice({
       relazioni: payload.relazioni,
       peerFeatures: {},
     }),
+    contattiSincronizzatiUniti: (
+      state,
+      {
+        payload,
+      }: PayloadAction<Array<{ tacitusId: TacitusId; nickname: string }>>,
+    ) => {
+      for (const item of payload) {
+        if (state.blocchi[item.tacitusId]) continue;
+        if (!state.contatti[item.tacitusId]) {
+          state.contatti[item.tacitusId] = {
+            tacitusId: item.tacitusId,
+            nickname: item.nickname,
+          };
+        }
+        if (!state.relazioni[item.tacitusId]) {
+          state.relazioni[item.tacitusId] = {
+            tacitusId: item.tacitusId,
+            stato: 'da-riattivare',
+          };
+        }
+      }
+    },
   },
   extraReducers: builder => {
     builder
@@ -144,5 +166,6 @@ const relazioniSlice = createSlice({
   },
 });
 
-export const { relazioniCaricate } = relazioniSlice.actions;
+export const { contattiSincronizzatiUniti, relazioniCaricate } =
+  relazioniSlice.actions;
 export const relazioniReducer = relazioniSlice.reducer;

@@ -51,8 +51,12 @@ export const registerSessioniSicureListeners = (
     if (sessioni.pronta(tacitusId) || sessioni.inNegoziazione(tacitusId)) {
       return;
     }
+    const localIdentity = leggiIdentitaLocale();
+    if (localIdentity.provider === 'linked-device') {
+      return;
+    }
     const offlineCapable = rel.offlineCapable === true;
-    sessioni.avvia(leggiIdentitaLocale(), tacitusId, { forza: offlineCapable });
+    sessioni.avvia(localIdentity, tacitusId, { forza: offlineCapable });
     if (
       sessioni.inNegoziazione(tacitusId) &&
       state.sessioniSicure?.[tacitusId] !== 'negoziazione'

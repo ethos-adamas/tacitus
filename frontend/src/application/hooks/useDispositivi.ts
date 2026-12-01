@@ -21,6 +21,7 @@ import {
 } from '../../infrastructure/identity/passkeyProvider';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import { avvisoMostrato, erroreMostrato } from '../store/feedbackSlice';
+import { sincronizzazioneManualeRichiesta } from '../store/eventi';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
 
 export const useDispositivi = () => {
@@ -87,6 +88,11 @@ export const useDispositivi = () => {
           clientDataJson: toBase64Url(assertion.clientDataJson),
         });
       } else {
+        if (identita.provider === 'linked-device') {
+          throw new Error(
+            'Registra una Passkey sincronizzata (oppure usa il dispositivo principale) per autorizzare o revocare dispositivi da questo device.',
+          );
+        }
         const signature = await sign(identita, payload);
         leggiRelay().autorizzaDispositivo?.({
           deviceId: parsed.deviceId,
@@ -133,6 +139,11 @@ export const useDispositivi = () => {
           clientDataJson: toBase64Url(assertion.clientDataJson),
         });
       } else {
+        if (identita.provider === 'linked-device') {
+          throw new Error(
+            'Registra una Passkey sincronizzata (oppure usa il dispositivo principale) per autorizzare o revocare dispositivi da questo device.',
+          );
+        }
         const signature = await sign(identita, payload);
         leggiRelay().revocaDispositivo?.({
           targetDeviceId,
@@ -165,18 +176,8 @@ export const useDispositivi = () => {
   }, []);
 
   const sincronizzaOra = useCallback(() => {
-    const state = store.getState();
-    const payload = JSON.stringify({
-      kind: 'sync.vector',
-      vector: state.dispositivi.vettoreSync,
-    });
-    leggiRelay().inviaSyncDispositivo?.('delta', payload);
-    dispatch(
-      avvisoMostrato(
-        'Richiesta sincronizzazione E2EE inviata ai tuoi dispositivi.',
-      ),
-    );
-  }, [dispatch, store]);
+    dispatch(sincronizzazioneManualeRichiesta());
+  }, [dispatch]);
 
   return {
     aggiornaDispositivi,

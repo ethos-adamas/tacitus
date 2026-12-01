@@ -343,3 +343,13 @@ export const invioContattoCondivisoGruppoRichiesto = createAction<{
   groupId: GroupId;
   contatto: ContattoCondiviso;
 }>('gruppi/invioContattoCondivisoGruppoRichiesto');
+
+export const invioRemotoDispositivoRichiesto = createAction<{
+  tacitusId: TacitusId;
+  testo: string;
+  rispostaA?: RiferimentoRisposta;
+}>('dispositivi/invioRemotoDispositivoRichiesto');
+
+export const sincronizzazioneManualeRichiesta = createAction(
+  'dispositivi/sincronizzazioneManualeRichiesta',
+);

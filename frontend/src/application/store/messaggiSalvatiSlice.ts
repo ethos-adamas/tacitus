@@ -4,6 +4,7 @@ import {
   type Messaggio,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
+import { unisciMessaggiCronologici } from '../../domain/mergeIdentita';
 import {
   creaMessaggiSalvati,
   type MessaggiSalvati,
@@ -79,6 +80,27 @@ const messaggiSalvatiSlice = createSlice({
         payload.emoji,
       );
     },
+    messaggiSalvatiUniti: (state, { payload }: PayloadAction<Messaggio[]>) => {
+      const { uniti } = unisciMessaggiCronologici(state.dati.messaggi, payload);
+      state.dati.messaggi = uniti;
+    },
+    reazioneSalvataSincronizzataApplicata: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        targetMessageId: string;
+        autoreId: TacitusId;
+        emoji: string | null;
+      }>,
+    ) => {
+      applicaReazione(
+        state.dati.messaggi,
+        payload.targetMessageId,
+        payload.autoreId,
+        payload.emoji,
+      );
+    },
   },
   extraReducers: builder => {
     builder
@@ -102,8 +124,10 @@ const messaggiSalvatiSlice = createSlice({
 export const {
   bozzaSalvatiAggiornata,
   messaggiSalvatiCaricati,
+  messaggiSalvatiUniti,
   messaggioSalvatoAggiunto,
   reazioneSalvataApplicata,
+  reazioneSalvataSincronizzataApplicata,
   rispostaSalvatiImpostata,
 } = messaggiSalvatiSlice.actions;
 export const messaggiSalvatiReducer = messaggiSalvatiSlice.reducer;

@@ -680,6 +680,8 @@ select { font-size: 16px; }
 .device-row-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .device-generated-code { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .device-generated-code code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.identity-setup-tabs { margin-bottom: 18px; }
+.device-qr-card { justify-self: center; }
 
 /* Tacitus 3.0.0 — Dual-zone Drag & Drop & Shared Contact Card */
 .mention-suggestion-sub { margin-inline-start: auto; font-size: 12px; color: var(--muted); }

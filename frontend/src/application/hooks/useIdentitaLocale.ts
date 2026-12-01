@@ -1,11 +1,17 @@
 import { useEffect } from 'react';
 import type { GroupId } from '../../domain/gruppi';
+import { creaBundleMigrazione } from '../../domain/mergeIdentita';
+import { PRIMARY_DEVICE_ID } from '../../domain/sincronizzazioneDispositivi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { annullaAlbum } from '../album/trasferimentiAlbum';
 import { svuotaAnteprime } from '../album/anteprimeAlbum';
 import { buildPersistedState } from '../listeners/persistenzaListeners';
 import { preferenzeAlbumCaricate } from '../store/albumSlice';
 import { conversazioniCaricate } from '../store/conversazioniSlice';
+import {
+  dispositivoLocaleImpostato,
+  statoDispositiviResettato,
+} from '../store/dispositiviSlice';
 import {
   sessioniGruppoRipristinate,
   sessioniSicureRipristinate,
@@ -30,6 +36,7 @@ import {
 } from '../../infrastructure/identity/identitaLocaleCorrente';
 import {
   createIdentity,
+  type LinkedDeviceIdentity,
   type LocalIdentity,
 } from '../../infrastructure/identity/identityProvider';
 import {
@@ -46,6 +53,8 @@ import {
   resetLegacyData,
   saveAppLockRecord,
   saveIdentity,
+  savePendingMigration,
+  saveState,
 } from '../../infrastructure/persistence/localPersistence';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import {
@@ -122,6 +131,13 @@ const hydratePersistedState = async (
     }
   }
   dispatch(
+    dispositivoLocaleImpostato(
+      identity.provider === 'linked-device'
+        ? identity.deviceId
+        : PRIMARY_DEVICE_ID,
+    ),
+  );
+  dispatch(
     identitaLocaleDisponibile({
       nickname: identity.nickname,
       tacitusId: identity.tacitusId,
@@ -186,6 +202,7 @@ export const useGestioneIdentitaLocale = () => {
     const identity = await createIdentity(nickname);
     await saveIdentity(identity);
     memorizzaIdentitaLocale(identity);
+    dispatch(statoDispositiviResettato(PRIMARY_DEVICE_ID));
     dispatch(
       identitaLocaleDisponibile({
         nickname: identity.nickname,
@@ -193,6 +210,77 @@ export const useGestioneIdentitaLocale = () => {
         appLockAttivo: false,
         autoLockMinutes: 0,
       }),
+    );
+  };
+
+  const collegaDispositivo = async (identity: LinkedDeviceIdentity) => {
+    await saveIdentity(identity);
+    memorizzaIdentitaLocale(identity);
+    dispatch(statoDispositiviResettato(identity.deviceId));
+    dispatch(
+      identitaLocaleDisponibile({
+        nickname: identity.nickname,
+        tacitusId: identity.tacitusId,
+        appLockAttivo: false,
+        autoLockMinutes: 0,
+      }),
+    );
+  };
+
+  const migraSuDispositivoCollegato = async (
+    identity: LinkedDeviceIdentity,
+  ) => {
+    const currentState = store.getState();
+    if (currentState.identitaLocale.stato !== 'pronta') {
+      throw new Error('Identità locale non disponibile per la migrazione.');
+    }
+    const sourceTacitusId = currentState.identitaLocale.identita.tacitusId;
+    const bundle = creaBundleMigrazione({
+      sorgenteTacitusId: sourceTacitusId,
+      contatti: currentState.relazioni.contatti,
+      conversazioni: currentState.conversazioni.perContatto,
+      gruppi: currentState.gruppi.perGruppo,
+      messaggiSalvati: currentState.messaggiSalvati.dati.messaggi,
+    });
+    const currentPersisted = buildPersistedState(currentState);
+    const preservedState = {
+      ...currentPersisted,
+      relazioni: {
+        ...currentPersisted.relazioni,
+        intenti: {},
+        relazioni: Object.fromEntries(
+          Object.entries(currentPersisted.relazioni.relazioni).map(
+            ([id, rel]) => [
+              id,
+              { tacitusId: rel.tacitusId, stato: 'da-riattivare' as const },
+            ],
+          ),
+        ),
+      },
+      sessioniSicure: undefined,
+      sessioniGruppo: undefined,
+    };
+    annullaAlbum();
+    svuotaAnteprime();
+    sessioniSicureAttive.eliminaTutte();
+    sessioniGruppoAttive.eliminaTutti();
+    await saveIdentity(identity);
+    await saveState(identity, preservedState);
+    await savePendingMigration(identity, bundle);
+    memorizzaIdentitaLocale(identity);
+    dispatch(statoDispositiviResettato(identity.deviceId));
+    dispatch(
+      identitaLocaleDisponibile({
+        nickname: identity.nickname,
+        tacitusId: identity.tacitusId,
+        appLockAttivo: currentState.identitaLocale.appLockAttivo,
+        autoLockMinutes: currentState.identitaLocale.autoLockMinutes,
+      }),
+    );
+    dispatch(
+      avvisoMostrato(
+        'Dispositivo collegato al nuovo Tacitus ID: unione e sincronizzazione E2EE delle chat avviate.',
+      ),
     );
   };
 
@@ -324,9 +412,11 @@ export const useGestioneIdentitaLocale = () => {
     blocca,
     cambiaPasscode,
     cancella,
+    collegaDispositivo,
     crea,
     disattivaPasscode,
     impostaAutoLock,
+    migraSuDispositivoCollegato,
     sblocca,
   };
 };

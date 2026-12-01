@@ -5,6 +5,7 @@ import type {
   InvitoGruppoInviato,
   InvitoGruppoRicevuto,
   MembroGruppo,
+  MessaggioGruppo,
   MuteGruppo,
   RevocaGruppo,
   StatoGruppo,
@@ -15,6 +16,7 @@ import {
   rimuoviReazioneNonLetta,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
+import { unisciMessaggiCronologici } from '../../domain/mergeIdentita';
 import type { TacitusId } from '../../domain/tacitusId';
 import { conversazioneSelezionata } from './conversazioniSlice';
 import {
@@ -262,6 +264,95 @@ const gruppiSlice = createSlice({
         gruppo.notificaMenzioniQuandoSilenziato =
           payload.notificaMenzioniQuandoSilenziato;
       }
+    },
+    gruppoSincronizzatoUnito: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        nome: string;
+        creatoreId: TacitusId;
+        messaggi: MessaggioGruppo[];
+        silenziatoFinoA?: MuteGruppo;
+      }>,
+    ) => {
+      let gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) {
+        gruppo = {
+          groupId: payload.groupId,
+          nome: payload.nome,
+          creatoreId: payload.creatoreId,
+          certificatoMembro: {
+            creatoreNickname: '',
+            creatorePublicKey: '',
+            epoca: 1,
+            firma: '',
+          },
+          stato: 'rimosso',
+          epocaCorrente: 1,
+          membri: {},
+          invitatiInAttesa: {},
+          revoche: {},
+          messaggi: [],
+          nonLetti: 0,
+          bozza: '',
+          ...(payload.silenziatoFinoA !== undefined
+            ? { silenziatoFinoA: payload.silenziatoFinoA }
+            : {}),
+        };
+        state.perGruppo[payload.groupId] = gruppo;
+      }
+      const { uniti } = unisciMessaggiCronologici(
+        gruppo.messaggi,
+        payload.messaggi,
+      );
+      gruppo.messaggi = uniti;
+      if (payload.silenziatoFinoA !== undefined && !gruppo.silenziatoFinoA) {
+        gruppo.silenziatoFinoA = payload.silenziatoFinoA;
+      }
+    },
+    muteGruppoSincronizzatoApplicato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        silenziatoFinoA?: MuteGruppo;
+        notificaMenzioniQuandoSilenziato?: boolean;
+      }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) return;
+      if (payload.silenziatoFinoA === undefined) {
+        delete gruppo.silenziatoFinoA;
+      } else {
+        gruppo.silenziatoFinoA = payload.silenziatoFinoA;
+      }
+      if (payload.notificaMenzioniQuandoSilenziato !== undefined) {
+        gruppo.notificaMenzioniQuandoSilenziato =
+          payload.notificaMenzioniQuandoSilenziato;
+      }
+    },
+    reazioneGruppoSincronizzataApplicata: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        targetMessageId: string;
+        autoreId: TacitusId;
+        emoji: string | null;
+      }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) return;
+      applicaReazione(
+        gruppo.messaggi,
+        payload.targetMessageId,
+        payload.autoreId,
+        payload.emoji,
+      );
     },
   },
   extraReducers: builder => {
@@ -674,6 +765,7 @@ export const {
   gruppiCaricati,
   gruppoCreato,
   gruppoEliminatoLocalmente,
+  gruppoSincronizzatoUnito,
   gruppoStatoCambiato,
   invitoGruppoAccettazioneInviata,
   invitoGruppoAnnullatoLocalmente,
@@ -681,8 +773,10 @@ export const {
   invitoGruppoRifiutatoLocalmente,
   membroGruppoRimossoLocalmente,
   muteGruppoAggiornato,
+  muteGruppoSincronizzatoApplicato,
   prontezzaGruppoCambiata,
   reazioneGruppoNonLettaVisitata,
+  reazioneGruppoSincronizzataApplicata,
   rispostaGruppoImpostata,
 } = gruppiSlice.actions;
 export const gruppiReducer = gruppiSlice.reducer;

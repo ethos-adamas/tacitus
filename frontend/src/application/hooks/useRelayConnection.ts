@@ -42,12 +42,17 @@ import {
   statoDispositiviAggiornato,
 } from '../store/dispositiviSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
+import { nicknameLocaleAggiornato } from '../store/identitaLocaleSlice';
 import {
   pushSincronizzazioneCompletata,
   pushSincronizzazioneFallita,
 } from '../store/notificheSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
-import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import {
+  leggiIdentitaLocale,
+  memorizzaIdentitaLocale,
+} from '../../infrastructure/identity/identitaLocaleCorrente';
+import { saveIdentity } from '../../infrastructure/persistence/localPersistence';
 import { createRelayConnection } from '../../infrastructure/relay/relayConnection';
 import {
   registraRelay,
@@ -303,6 +308,23 @@ export const useRelayConnection = (): void => {
       },
       onStateChanged: (state, meta) => {
         queueDrained = false;
+        if (state === 'online' && meta?.nickname) {
+          const current = store.getState().identitaLocale;
+          if (
+            current.stato === 'pronta' &&
+            current.identita.nickname !== meta.nickname
+          ) {
+            dispatch(nicknameLocaleAggiornato(meta.nickname));
+            try {
+              const local = leggiIdentitaLocale();
+              const updated = { ...local, nickname: meta.nickname };
+              memorizzaIdentitaLocale(updated);
+              void saveIdentity(updated);
+            } catch {
+              // Ignore if identity changed mid-flight.
+            }
+          }
+        }
         dispatch(
           state === 'online'
             ? relayConnesso({ vapidPublicKey: meta?.vapidPublicKey ?? null })

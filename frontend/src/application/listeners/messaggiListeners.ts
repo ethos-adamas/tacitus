@@ -12,6 +12,7 @@ import {
   erroreMessaggioRelayRicevuto,
   invioContattoCondivisoRichiesto,
   invioMessaggioRichiesto,
+  invioRemotoDispositivoRichiesto,
   messaggioCifratoRicevuto,
   messaggioConfermatoRelay,
   messaggioInviato,
@@ -316,6 +317,26 @@ export const registerMessaggiListeners = (
         const creatoIl = Date.now();
         const messageId = generaMessaggioId();
         const rispostaA = conversazione.rispostaInCorso;
+        const localIdentity = (() => {
+          try {
+            return leggiIdentitaLocale();
+          } catch {
+            return undefined;
+          }
+        })();
+        if (
+          localIdentity?.provider === 'linked-device' &&
+          !sessioni.pronta(tacitusId)
+        ) {
+          dispatch(
+            invioRemotoDispositivoRichiesto({
+              tacitusId,
+              testo,
+              ...(rispostaA ? { rispostaA } : {}),
+            }),
+          );
+          return;
+        }
         const body = rispostaA
           ? sessioni.cifraContenuto(
               tacitusId,

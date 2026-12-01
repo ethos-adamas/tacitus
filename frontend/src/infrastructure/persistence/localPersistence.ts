@@ -41,6 +41,10 @@ import type {
   Relazione,
   RicevutaRiconnessione,
 } from '../../domain/relazioni';
+import {
+  parseBundleMigrazione,
+  type BundleMigrazione,
+} from '../../domain/mergeIdentita';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { REACTION_FREQUENCY_KEY } from '../emoji/reactionFrequency';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
@@ -730,6 +734,21 @@ const parseLocalIdentity = (value: unknown): LocalIdentity => {
   };
   if (provider === 'native') return { ...base, provider };
   if (
+    provider === 'linked-device' &&
+    typeof CryptoKey !== 'undefined' &&
+    identity.privateKey instanceof CryptoKey &&
+    identity.storageKey instanceof CryptoKey
+  ) {
+    return {
+      ...base,
+      provider,
+      deviceId: string(identity.deviceId),
+      label: string(identity.label),
+      privateKey: identity.privateKey,
+      storageKey: identity.storageKey,
+    };
+  }
+  if (
     provider !== 'browser' ||
     typeof CryptoKey === 'undefined' ||
     !(identity.privateKey instanceof CryptoKey) ||
@@ -969,6 +988,55 @@ export const saveState = async (
   const database = await openDatabase();
   try {
     await write(database, SNAPSHOT_STORE, encrypted);
+  } finally {
+    database.close();
+  }
+};
+
+export const savePendingMigration = async (
+  identity: LocalIdentity,
+  bundle: BundleMigrazione,
+): Promise<void> => {
+  const encrypted = await sealValue(identity, bundle);
+  const database = await openDatabase();
+  try {
+    await write(database, SNAPSHOT_STORE, encrypted, 'pending-migration');
+  } finally {
+    database.close();
+  }
+};
+
+export const loadPendingMigration = async (
+  identity: LocalIdentity,
+): Promise<BundleMigrazione | undefined> => {
+  const database = await openDatabase();
+  try {
+    const encrypted = await request(
+      database
+        .transaction(SNAPSHOT_STORE)
+        .objectStore(SNAPSHOT_STORE)
+        .get('pending-migration'),
+    );
+    if (!encrypted) return undefined;
+    return parseBundleMigrazione(await openValue(identity, encrypted));
+  } finally {
+    database.close();
+  }
+};
+
+export const deletePendingMigration = async (): Promise<void> => {
+  const database = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = database.transaction(SNAPSHOT_STORE, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () =>
+        reject(
+          tx.error ??
+            new Error('Rimozione pacchetto di migrazione non riuscita.'),
+        );
+      tx.objectStore(SNAPSHOT_STORE).delete('pending-migration');
+    });
   } finally {
     database.close();
   }
