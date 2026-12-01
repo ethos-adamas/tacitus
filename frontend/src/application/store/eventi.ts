@@ -350,6 +350,13 @@ export const invioRemotoDispositivoRichiesto = createAction<{
   rispostaA?: RiferimentoRisposta;
 }>('dispositivi/invioRemotoDispositivoRichiesto');
 
+export const invioRemotoGruppoDispositivoRichiesto = createAction<{
+  groupId: GroupId;
+  testo: string;
+  rispostaA?: RiferimentoRisposta;
+  menzioni?: TacitusId[];
+}>('dispositivi/invioRemotoGruppoDispositivoRichiesto');
+
 export const sincronizzazioneManualeRichiesta = createAction(
   'dispositivi/sincronizzazioneManualeRichiesta',
 );

@@ -37,6 +37,7 @@ import {
   gruppoCreato,
   gruppoEliminatoLocalmente,
   gruppoSelezionato,
+  gruppoSincronizzatoUnito,
   gruppoStatoCambiato,
   invitoGruppoAccettazioneInviata,
   invitoGruppoAnnullatoLocalmente,
@@ -728,5 +729,42 @@ describe('Store Gruppi', () => {
     );
     expect(store.getState().album.anteprime[GROUP_ID]).toBeUndefined();
     expect(store.getState().album.progresso[GROUP_ID]).toBeUndefined();
+  });
+
+  it('sincronizza i metadati completi del Gruppo tra dispositivi e promuove a attivo un Gruppo prima archiviato', () => {
+    // Given: un dispositivo collegato ha ricevuto prima uno stato parziale (rimosso)
+    const store = createTestStore();
+    store.dispatch(
+      gruppoSincronizzatoUnito({
+        groupId: GROUP_ID,
+        nome: 'Gruppo Famiglia',
+        creatoreId: ALICE_ID,
+        messaggi: [],
+      }),
+    );
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].stato).toBe('rimosso');
+
+    // When: arriva lo snapshot completo dal dispositivo principale con stato attivo, certificato e membri
+    const fullGroup = createCreatorGroup();
+    store.dispatch(
+      gruppoSincronizzatoUnito({
+        groupId: GROUP_ID,
+        nome: fullGroup.nome,
+        creatoreId: fullGroup.creatoreId,
+        stato: fullGroup.stato,
+        epocaCorrente: fullGroup.epocaCorrente,
+        certificatoMembro: fullGroup.certificatoMembro,
+        membri: fullGroup.membri,
+        invitatiInAttesa: fullGroup.invitatiInAttesa,
+        revoche: fullGroup.revoche,
+        messaggi: [],
+      }),
+    );
+
+    // Then: il Gruppo diventa attivo con membri e certificato reale (non più "Rimosso")
+    const synced = store.getState().gruppi.perGruppo[GROUP_ID];
+    expect(synced.stato).toBe('attivo');
+    expect(synced.certificatoMembro).toEqual(fullGroup.certificatoMembro);
+    expect(Object.keys(synced.membri)).toEqual(Object.keys(fullGroup.membri));
   });
 });

@@ -385,8 +385,24 @@ const parseGroupNameStrict = (value: unknown): string => {
   }
 };
 
-const parseGroupCertificate = (value: unknown): CertificatoMembroGruppo => {
+const parseGroupCertificate = (
+  value: unknown,
+  allowArchivedEmpty = false,
+): CertificatoMembroGruppo => {
   const item = record(value);
+  if (
+    allowArchivedEmpty &&
+    item.creatoreNickname === '' &&
+    item.creatorePublicKey === '' &&
+    item.firma === ''
+  ) {
+    return {
+      creatoreNickname: '',
+      creatorePublicKey: '',
+      epoca: positiveInteger(item.epoca),
+      firma: '',
+    };
+  }
   return {
     creatoreNickname: nonEmptyString(item.creatoreNickname),
     creatorePublicKey: parseBase64UrlLengths(item.creatorePublicKey, [33, 65]),
@@ -512,7 +528,10 @@ const parseGroup = (
     creatoreId: parseTacitusId(string(value.creatoreId)),
     stato,
     epocaCorrente: positiveInteger(value.epocaCorrente),
-    certificatoMembro: parseGroupCertificate(value.certificatoMembro),
+    certificatoMembro: parseGroupCertificate(
+      value.certificatoMembro,
+      stato !== 'attivo',
+    ),
     membri: entriesByTacitusId(value.membri, parseGroupMember),
     invitatiInAttesa: entriesByTacitusId(
       value.invitatiInAttesa ?? {},

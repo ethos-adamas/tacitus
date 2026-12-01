@@ -1,5 +1,6 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type {
+  CertificatoMembroGruppo,
   GroupId,
   Gruppo,
   InvitoGruppoInviato,
@@ -273,8 +274,15 @@ const gruppiSlice = createSlice({
         groupId: GroupId;
         nome: string;
         creatoreId: TacitusId;
+        stato?: StatoGruppo;
+        epocaCorrente?: number;
+        certificatoMembro?: CertificatoMembroGruppo;
+        membri?: Record<TacitusId, MembroGruppo>;
+        invitatiInAttesa?: Record<TacitusId, InvitoGruppoInviato>;
+        revoche?: Record<TacitusId, RevocaGruppo>;
         messaggi: MessaggioGruppo[];
         silenziatoFinoA?: MuteGruppo;
+        notificaMenzioniQuandoSilenziato?: boolean;
       }>,
     ) => {
       let gruppo = state.perGruppo[payload.groupId];
@@ -283,25 +291,58 @@ const gruppiSlice = createSlice({
           groupId: payload.groupId,
           nome: payload.nome,
           creatoreId: payload.creatoreId,
-          certificatoMembro: {
+          certificatoMembro: payload.certificatoMembro ?? {
             creatoreNickname: '',
             creatorePublicKey: '',
             epoca: 1,
             firma: '',
           },
-          stato: 'rimosso',
-          epocaCorrente: 1,
-          membri: {},
-          invitatiInAttesa: {},
-          revoche: {},
+          stato: payload.stato ?? 'rimosso',
+          epocaCorrente: payload.epocaCorrente ?? 1,
+          membri: payload.membri ?? {},
+          invitatiInAttesa: payload.invitatiInAttesa ?? {},
+          revoche: payload.revoche ?? {},
           messaggi: [],
           nonLetti: 0,
           bozza: '',
           ...(payload.silenziatoFinoA !== undefined
             ? { silenziatoFinoA: payload.silenziatoFinoA }
             : {}),
+          ...(payload.notificaMenzioniQuandoSilenziato !== undefined
+            ? {
+                notificaMenzioniQuandoSilenziato:
+                  payload.notificaMenzioniQuandoSilenziato,
+              }
+            : {}),
         };
         state.perGruppo[payload.groupId] = gruppo;
+      } else {
+        gruppo.nome = payload.nome;
+        if (payload.stato !== undefined) {
+          gruppo.stato = payload.stato;
+        }
+        if (payload.epocaCorrente !== undefined) {
+          gruppo.epocaCorrente = Math.max(
+            gruppo.epocaCorrente,
+            payload.epocaCorrente,
+          );
+        }
+        if (payload.certificatoMembro) {
+          gruppo.certificatoMembro = payload.certificatoMembro;
+        }
+        if (payload.membri) {
+          gruppo.membri = payload.membri;
+        }
+        if (payload.invitatiInAttesa) {
+          gruppo.invitatiInAttesa = payload.invitatiInAttesa;
+        }
+        if (payload.revoche) {
+          gruppo.revoche = payload.revoche;
+        }
+        if (payload.notificaMenzioniQuandoSilenziato !== undefined) {
+          gruppo.notificaMenzioniQuandoSilenziato =
+            payload.notificaMenzioniQuandoSilenziato;
+        }
       }
       const { uniti } = unisciMessaggiCronologici(
         gruppo.messaggi,

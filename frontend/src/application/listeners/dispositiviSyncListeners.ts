@@ -1,6 +1,15 @@
 import { isAnyOf } from '@reduxjs/toolkit';
 import { solveContactRequestPow } from '../../generated/tacitus_protocol';
-import type { GroupId, MessaggioGruppo, MuteGruppo } from '../../domain/gruppi';
+import type {
+  CertificatoMembroGruppo,
+  GroupId,
+  InvitoGruppoInviato,
+  MembroGruppo,
+  MessaggioGruppo,
+  MuteGruppo,
+  RevocaGruppo,
+  StatoGruppo,
+} from '../../domain/gruppi';
 import type { Messaggio, RiferimentoRisposta } from '../../domain/messaggi';
 import {
   calcolaContattiDaRichiedere,
@@ -34,6 +43,7 @@ import {
   type SyncHandshakeMessage,
 } from '../../infrastructure/security/deviceSyncCrypto';
 import { generaMessaggioId } from '../../infrastructure/secure-session/sessioniSicure';
+import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 import {
   bozzaAggiornata,
@@ -51,6 +61,7 @@ import {
 import {
   codaDrenata,
   invioRemotoDispositivoRichiesto,
+  invioRemotoGruppoDispositivoRichiesto,
   messaggioGruppoInviato,
   messaggioGruppoRicevuto,
   messaggioInviato,
@@ -62,14 +73,20 @@ import {
   sessioneSicuraStabilita,
   sincronizzazioneManualeRichiesta,
   statoApplicazioneBloccato,
+  statoGruppoApplicato,
   syncDispositivoRicevuto,
 } from '../store/eventi';
 import { avvisoMostrato, erroreMostrato } from '../store/feedbackSlice';
 import {
+  bozzaGruppoAggiornata,
+  gruppoCreato,
   gruppoSincronizzatoUnito,
+  gruppoStatoCambiato,
   muteGruppoAggiornato,
   muteGruppoSincronizzatoApplicato,
+  prontezzaGruppoCambiata,
   reazioneGruppoSincronizzataApplicata,
+  rispostaGruppoImpostata,
 } from '../store/gruppiSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import {
@@ -96,11 +113,19 @@ type DeviceSyncEnvelope =
       groupId: GroupId;
       nome: string;
       creatoreId: TacitusId;
+      stato?: StatoGruppo;
+      epocaCorrente?: number;
+      certificatoMembro?: CertificatoMembroGruppo;
+      membri?: Record<TacitusId, MembroGruppo>;
+      invitatiInAttesa?: Record<TacitusId, InvitoGruppoInviato>;
+      revoche?: Record<TacitusId, RevocaGruppo>;
       messaggi: MessaggioGruppo[];
       silenziatoFinoA?: MuteGruppo;
+      notificaMenzioniQuandoSilenziato?: boolean;
     }
   | { kind: 'sync.snapshot_saved'; messaggi: Messaggio[] }
   | { kind: 'sync.snapshot_ready_contacts'; contatti: TacitusId[] }
+  | { kind: 'sync.snapshot_ready_groups'; gruppi: GroupId[] }
   | { kind: 'sync.migration_contacts'; contatti: ContattoMigrazione[] }
   | {
       kind: 'sync.migration_conv';
@@ -127,6 +152,13 @@ type DeviceSyncEnvelope =
       tacitusId: TacitusId;
       testo: string;
       rispostaA?: RiferimentoRisposta;
+    }
+  | {
+      kind: 'sync.remote_send_group';
+      groupId: GroupId;
+      testo: string;
+      rispostaA?: RiferimentoRisposta;
+      menzioni?: TacitusId[];
     };
 
 const MAX_CHUNK_ITEMS = 25;
@@ -216,27 +248,37 @@ const sendFullSnapshotToPeer = async (
   for (const groupId of Object.keys(state.gruppi.perGruppo) as GroupId[]) {
     const gruppo = state.gruppi.perGruppo[groupId];
     if (!gruppo) continue;
+    const groupMeta = {
+      groupId,
+      nome: gruppo.nome,
+      creatoreId: gruppo.creatoreId,
+      stato: gruppo.stato,
+      epocaCorrente: gruppo.epocaCorrente,
+      certificatoMembro: gruppo.certificatoMembro,
+      membri: gruppo.membri,
+      invitatiInAttesa: gruppo.invitatiInAttesa,
+      revoche: gruppo.revoche,
+      ...(gruppo.silenziatoFinoA !== undefined
+        ? { silenziatoFinoA: gruppo.silenziatoFinoA }
+        : {}),
+      ...(gruppo.notificaMenzioniQuandoSilenziato !== undefined
+        ? {
+            notificaMenzioniQuandoSilenziato:
+              gruppo.notificaMenzioniQuandoSilenziato,
+          }
+        : {}),
+    };
     if (gruppo.messaggi.length === 0) {
       await sendEncryptedEnvelope(targetDeviceId, {
         kind: 'sync.snapshot_group',
-        groupId,
-        nome: gruppo.nome,
-        creatoreId: gruppo.creatoreId,
+        ...groupMeta,
         messaggi: [],
-        ...(gruppo.silenziatoFinoA !== undefined
-          ? { silenziatoFinoA: gruppo.silenziatoFinoA }
-          : {}),
       });
     } else {
       await sendChunkedItems(targetDeviceId, gruppo.messaggi, chunk => ({
         kind: 'sync.snapshot_group',
-        groupId,
-        nome: gruppo.nome,
-        creatoreId: gruppo.creatoreId,
+        ...groupMeta,
         messaggi: chunk,
-        ...(gruppo.silenziatoFinoA !== undefined
-          ? { silenziatoFinoA: gruppo.silenziatoFinoA }
-          : {}),
       }));
     }
   }
@@ -262,6 +304,19 @@ const sendFullSnapshotToPeer = async (
     await sendEncryptedEnvelope(targetDeviceId, {
       kind: 'sync.snapshot_ready_contacts',
       contatti: readyContacts,
+    });
+  }
+  const readyGroups = (
+    Object.keys(state.gruppi.prontiPerGruppo) as GroupId[]
+  ).filter(
+    groupId =>
+      state.gruppi.prontiPerGruppo[groupId] === true &&
+      sessioniGruppoAttive.pronto(groupId),
+  );
+  if (readyGroups.length > 0) {
+    await sendEncryptedEnvelope(targetDeviceId, {
+      kind: 'sync.snapshot_ready_groups',
+      gruppi: readyGroups,
     });
   }
 };
@@ -508,6 +563,13 @@ export const registerDispositiviSyncListeners = (
                 dispatch(sessioneSicuraAzzerata(tacitusId));
               }
             }
+            for (const groupId of Object.keys(
+              state.gruppi.prontiPerGruppo,
+            ) as GroupId[]) {
+              if (!sessioniGruppoAttive.pronto(groupId)) {
+                dispatch(prontezzaGruppoCambiata({ groupId, pronto: false }));
+              }
+            }
           }
         }
         return;
@@ -553,6 +615,113 @@ export const registerDispositiviSyncListeners = (
           contatti: readyContacts,
         });
       }
+    },
+  });
+
+  startListening({
+    matcher: isAnyOf(
+      gruppoCreato,
+      statoGruppoApplicato,
+      gruppoStatoCambiato,
+      prontezzaGruppoCambiata,
+    ),
+    effect: async (_action, { getState }) => {
+      const state = getState() as RootState;
+      const localIdentity = (() => {
+        try {
+          return leggiIdentitaLocale();
+        } catch {
+          return undefined;
+        }
+      })();
+      if (!localIdentity || localIdentity.provider === 'linked-device') return;
+      const peers = getOnlineSiblingDevices(state);
+      if (peers.length === 0) return;
+      const readyGroups = (
+        Object.keys(state.gruppi.prontiPerGruppo) as GroupId[]
+      ).filter(
+        groupId =>
+          state.gruppi.prontiPerGruppo[groupId] === true &&
+          sessioniGruppoAttive.pronto(groupId),
+      );
+      for (const peer of peers) {
+        for (const groupId of Object.keys(
+          state.gruppi.perGruppo,
+        ) as GroupId[]) {
+          const gruppo = state.gruppi.perGruppo[groupId];
+          if (!gruppo) continue;
+          await sendEncryptedEnvelope(peer.deviceId, {
+            kind: 'sync.snapshot_group',
+            groupId,
+            nome: gruppo.nome,
+            creatoreId: gruppo.creatoreId,
+            stato: gruppo.stato,
+            epocaCorrente: gruppo.epocaCorrente,
+            certificatoMembro: gruppo.certificatoMembro,
+            membri: gruppo.membri,
+            invitatiInAttesa: gruppo.invitatiInAttesa,
+            revoche: gruppo.revoche,
+            messaggi: [],
+            ...(gruppo.silenziatoFinoA !== undefined
+              ? { silenziatoFinoA: gruppo.silenziatoFinoA }
+              : {}),
+            ...(gruppo.notificaMenzioniQuandoSilenziato !== undefined
+              ? {
+                  notificaMenzioniQuandoSilenziato:
+                    gruppo.notificaMenzioniQuandoSilenziato,
+                }
+              : {}),
+          });
+        }
+        if (readyGroups.length > 0) {
+          await sendEncryptedEnvelope(peer.deviceId, {
+            kind: 'sync.snapshot_ready_groups',
+            gruppi: readyGroups,
+          });
+        }
+      }
+    },
+  });
+
+  startListening({
+    actionCreator: invioRemotoGruppoDispositivoRichiesto,
+    effect: async ({ payload }, { dispatch, getState }) => {
+      const state = getState() as RootState;
+      const siblings = getOnlineSiblingDevices(state);
+      const primary =
+        siblings.find(d => d.deviceId === PRIMARY_DEVICE_ID) ?? siblings[0];
+      if (!primary || !getPeerSyncKey(primary.deviceId)) {
+        dispatch(
+          erroreMostrato(
+            'Per inviare nel Gruppo da questo dispositivo collegato, tieni online il dispositivo principale per completare la cifratura E2EE.',
+          ),
+        );
+        return;
+      }
+      const sent = await sendEncryptedEnvelope(primary.deviceId, {
+        kind: 'sync.remote_send_group',
+        groupId: payload.groupId,
+        testo: payload.testo,
+        ...(payload.rispostaA ? { rispostaA: payload.rispostaA } : {}),
+        ...(payload.menzioni && payload.menzioni.length > 0
+          ? { menzioni: payload.menzioni }
+          : {}),
+      });
+      if (!sent) {
+        dispatch(
+          erroreMostrato(
+            'Invio nel Gruppo tramite dispositivo principale non riuscito.',
+          ),
+        );
+        return;
+      }
+      dispatch(bozzaGruppoAggiornata({ groupId: payload.groupId, bozza: '' }));
+      dispatch(
+        rispostaGruppoImpostata({
+          groupId: payload.groupId,
+          rispostaA: undefined,
+        }),
+      );
     },
   });
 
@@ -741,7 +910,44 @@ export const registerDispositiviSyncListeners = (
           );
           return;
         }
-        case 'sync.snapshot_group':
+        case 'sync.snapshot_group': {
+          dispatch(
+            gruppoSincronizzatoUnito({
+              groupId: envelope.groupId,
+              nome: envelope.nome,
+              creatoreId: envelope.creatoreId,
+              ...(envelope.stato !== undefined
+                ? { stato: envelope.stato }
+                : {}),
+              ...(envelope.epocaCorrente !== undefined
+                ? { epocaCorrente: envelope.epocaCorrente }
+                : {}),
+              ...(envelope.certificatoMembro !== undefined
+                ? { certificatoMembro: envelope.certificatoMembro }
+                : {}),
+              ...(envelope.membri !== undefined
+                ? { membri: envelope.membri }
+                : {}),
+              ...(envelope.invitatiInAttesa !== undefined
+                ? { invitatiInAttesa: envelope.invitatiInAttesa }
+                : {}),
+              ...(envelope.revoche !== undefined
+                ? { revoche: envelope.revoche }
+                : {}),
+              messaggi: envelope.messaggi,
+              ...(envelope.silenziatoFinoA !== undefined
+                ? { silenziatoFinoA: envelope.silenziatoFinoA }
+                : {}),
+              ...(envelope.notificaMenzioniQuandoSilenziato !== undefined
+                ? {
+                    notificaMenzioniQuandoSilenziato:
+                      envelope.notificaMenzioniQuandoSilenziato,
+                  }
+                : {}),
+            }),
+          );
+          return;
+        }
         case 'sync.migration_group': {
           dispatch(
             gruppoSincronizzatoUnito({
@@ -773,6 +979,22 @@ export const registerDispositiviSyncListeners = (
           for (const tacitusId of envelope.contatti) {
             if (state.relazioni.relazioni[tacitusId]?.stato === 'attiva') {
               dispatch(sessioneSicuraStabilita(tacitusId));
+            }
+          }
+          return;
+        }
+        case 'sync.snapshot_ready_groups': {
+          const localIdentity = (() => {
+            try {
+              return leggiIdentitaLocale();
+            } catch {
+              return undefined;
+            }
+          })();
+          if (localIdentity?.provider !== 'linked-device') return;
+          for (const groupId of envelope.gruppi) {
+            if (state.gruppi.perGruppo[groupId]?.stato === 'attivo') {
+              dispatch(prontezzaGruppoCambiata({ groupId, pronto: true }));
             }
           }
           return;
@@ -858,6 +1080,72 @@ export const registerDispositiviSyncListeners = (
                 ...(envelope.rispostaA
                   ? { rispostaA: envelope.rispostaA }
                   : {}),
+              },
+            }),
+          );
+          return;
+        }
+        case 'sync.remote_send_group': {
+          if (!sessioniGruppoAttive.pronto(envelope.groupId)) return;
+          const localIdentity = (() => {
+            try {
+              return leggiIdentitaLocale();
+            } catch {
+              return undefined;
+            }
+          })();
+          if (!localIdentity) return;
+          const creatoIl = Date.now();
+          const messageId = generaMessaggioId();
+          const menzioni = envelope.menzioni ?? [];
+          const body = envelope.rispostaA
+            ? sessioniGruppoAttive.cifraContenuto(
+                envelope.groupId,
+                serializeContenutoMessaggio({
+                  type: 'chat.reply',
+                  text: envelope.testo,
+                  replyTo: envelope.rispostaA,
+                  ...(menzioni.length > 0 ? { mentions: menzioni } : {}),
+                }),
+                creatoIl,
+                messageId,
+              )
+            : menzioni.length > 0
+              ? sessioniGruppoAttive.cifraContenuto(
+                  envelope.groupId,
+                  serializeContenutoMessaggio({
+                    type: 'chat.mention',
+                    text: envelope.testo,
+                    mentions: menzioni,
+                  }),
+                  creatoIl,
+                  messageId,
+                )
+              : sessioniGruppoAttive.cifraMessaggio(
+                  envelope.groupId,
+                  envelope.testo,
+                  creatoIl,
+                  messageId,
+                );
+          try {
+            leggiRelay().inviaMessaggioGruppo(envelope.groupId, body);
+          } catch {
+            return;
+          }
+          dispatch(
+            messaggioGruppoInviato({
+              groupId: envelope.groupId,
+              messaggio: {
+                id: messageId,
+                mittenteId: localIdentity.tacitusId,
+                mittenteNickname: localIdentity.nickname,
+                direzione: 'inviato',
+                testo: envelope.testo,
+                creatoIl,
+                ...(envelope.rispostaA
+                  ? { rispostaA: envelope.rispostaA }
+                  : {}),
+                ...(menzioni.length > 0 ? { menzioni } : {}),
               },
             }),
           );

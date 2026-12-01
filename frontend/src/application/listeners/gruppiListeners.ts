@@ -43,6 +43,7 @@ import {
   gruppoScioltoDaVerificare,
   invioContattoCondivisoGruppoRichiesto,
   invioMessaggioGruppoRichiesto,
+  invioRemotoGruppoDispositivoRichiesto,
   invitoGruppoAccettatoRicevuto,
   invitoGruppoDaVerificare,
   invitoGruppoRicevuto,
@@ -648,6 +649,16 @@ export const registerGruppiListeners = (
     effect: (_action, { getState }) => {
       drainingOfflineQueue = true;
       clearAllGroupSyncState();
+      const localIdentity = (() => {
+        try {
+          return leggiIdentitaLocale();
+        } catch {
+          return undefined;
+        }
+      })();
+      if (localIdentity?.provider === 'linked-device') {
+        return;
+      }
       const state = getState() as RootState;
       const activeGroups = Object.values(state.gruppi.perGruppo).filter(
         gruppo => gruppo.stato === 'attivo',
@@ -1082,6 +1093,20 @@ export const registerGruppiListeners = (
           gruppo.membri,
           identita.tacitusId,
         );
+        if (
+          identita.provider === 'linked-device' &&
+          !sessioniGruppo.pronto(groupId)
+        ) {
+          dispatch(
+            invioRemotoGruppoDispositivoRichiesto({
+              groupId,
+              testo,
+              ...(rispostaA ? { rispostaA } : {}),
+              ...(menzioni.length > 0 ? { menzioni } : {}),
+            }),
+          );
+          return;
+        }
         const body = rispostaA
           ? sessioniGruppo.cifraContenuto(
               groupId,
