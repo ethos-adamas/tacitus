@@ -22,6 +22,17 @@ use crate::{
 use super::{EsitoCodaRelay, GruppoScioltoTombstone, InvitoGruppoPendente, Relay, StanzaGruppo};
 
 impl Relay {
+    fn identita_principale_della_sessione(
+        &self,
+        sessione: &SessionId,
+    ) -> Result<TacitusId, ErroreRelay> {
+        let identita = self.identita_della_sessione(sessione)?.clone();
+        if !self.device_id_della_sessione(sessione).is_primary() {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+        Ok(identita)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn unisciti_al_gruppo(
         &mut self,
@@ -37,7 +48,7 @@ impl Relay {
         revoche: Vec<RevocaGruppo>,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(sessione)?.clone();
+        let mittente = self.identita_principale_della_sessione(sessione)?;
         if epoca == 0 || revoche.len() > MASSIME_REVOCHE_PER_GRUPPO {
             return Err(ErroreRelay::RichiestaNonValida);
         }
@@ -383,7 +394,7 @@ impl Relay {
         firma: Vec<u8>,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(sessione)?.clone();
+        let mittente = self.identita_principale_della_sessione(sessione)?;
         if destinatario == mittente || epoca == 0 {
             return Err(ErroreRelay::RichiestaNonValida);
         }
@@ -557,7 +568,7 @@ impl Relay {
         destinatario: TacitusId,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(sessione)?.clone();
+        let mittente = self.identita_principale_della_sessione(sessione)?;
         if self
             .gruppi_sciolti
             .contains_key(&(group_id.clone(), mittente.clone()))
@@ -648,7 +659,7 @@ impl Relay {
         accettato: bool,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(sessione)?.clone();
+        let mittente = self.identita_principale_della_sessione(sessione)?;
 
         let (creatore_id, invito) = {
             let stanza = self.stanza_attiva(&group_id)?;
@@ -874,7 +885,7 @@ impl Relay {
         firma: Vec<u8>,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(sessione)?.clone();
+        let mittente = self.identita_principale_della_sessione(sessione)?;
         let identita_mittente = self
             .identita
             .get(&mittente)
@@ -1045,7 +1056,7 @@ impl Relay {
         firma: Vec<u8>,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(sessione)?.clone();
+        let mittente = self.identita_principale_della_sessione(sessione)?;
         if firma.len() != 64 {
             return Err(ErroreRelay::RichiestaNonValida);
         }
@@ -1184,7 +1195,7 @@ impl Relay {
         group_id: GroupId,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(sessione)?.clone();
+        let mittente = self.identita_principale_della_sessione(sessione)?;
         {
             let stanza = self.stanza_attiva(&group_id)?;
             if stanza.creatore_id == mittente {
@@ -1245,7 +1256,7 @@ impl Relay {
         corpo: CorpoCifrato,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(&sessione)?.clone();
+        let mittente = self.identita_principale_della_sessione(&sessione)?;
         if destinatario == mittente {
             return Err(ErroreRelay::RichiestaNonValida);
         }
@@ -1317,7 +1328,7 @@ impl Relay {
         corpo: CorpoCifrato,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(&sessione)?.clone();
+        let mittente = self.identita_principale_della_sessione(&sessione)?;
         let stanza = self.stanza_attiva(&group_id)?;
         if !stanza.membri_online.contains_key(&mittente) {
             return Err(ErroreRelay::GruppoNonDisponibile);

@@ -94,6 +94,16 @@ export const useRelayConnection = (): void => {
     relay = createRelayConnection({
       leggiBlocchi: () =>
         Object.keys(store.getState().relazioni.blocchi) as TacitusId[],
+      onDeviceRevoked: () => {
+        sessioniSicureAttive.eliminaTutte();
+        sessioniGruppoAttive.eliminaTutti();
+        relay?.close();
+        dispatch(
+          erroreMostrato(
+            'Questo dispositivo è stato revocato dal dispositivo principale.',
+          ),
+        );
+      },
       onDisconnected: () => {
         queueDrained = false;
         dispatch(relayDisconnesso());

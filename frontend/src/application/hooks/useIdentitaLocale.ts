@@ -54,7 +54,6 @@ import {
   saveAppLockRecord,
   saveIdentity,
   savePendingMigration,
-  saveState,
 } from '../../infrastructure/persistence/localPersistence';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import {
@@ -243,6 +242,25 @@ export const useGestioneIdentitaLocale = () => {
       messaggiSalvati: currentState.messaggiSalvati.dati.messaggi,
     });
     const currentPersisted = buildPersistedState(currentState);
+    const archivedPerGruppo = {} as NonNullable<
+      typeof currentPersisted.gruppi
+    >['perGruppo'];
+    const sourceGroups = currentPersisted.gruppi?.perGruppo ?? {};
+    for (const groupId of Object.keys(sourceGroups) as GroupId[]) {
+      const gruppo = sourceGroups[groupId];
+      if (!gruppo) continue;
+      archivedPerGruppo[groupId] = {
+        ...gruppo,
+        stato: gruppo.stato === 'eliminato' ? 'eliminato' : 'rimosso',
+        certificatoMembro: {
+          creatoreNickname: '',
+          creatorePublicKey: '',
+          epoca: Math.max(1, Math.trunc(gruppo.certificatoMembro.epoca || 1)),
+          firma: '',
+        },
+        invitatiInAttesa: {},
+      };
+    }
     const preservedState = {
       ...currentPersisted,
       relazioni: {
@@ -257,6 +275,7 @@ export const useGestioneIdentitaLocale = () => {
           ),
         ),
       },
+      gruppi: { perGruppo: archivedPerGruppo },
       sessioniSicure: undefined,
       sessioniGruppo: undefined,
     };
@@ -264,10 +283,14 @@ export const useGestioneIdentitaLocale = () => {
     svuotaAnteprime();
     sessioniSicureAttive.eliminaTutte();
     sessioniGruppoAttive.eliminaTutti();
-    await saveIdentity(identity);
-    await saveState(identity, preservedState);
-    await savePendingMigration(identity, bundle);
     memorizzaIdentitaLocale(identity);
+    await saveIdentity(identity);
+    await enqueueStateSave(identity, preservedState);
+    await savePendingMigration(identity, bundle);
+    dispatch(relazioniCaricate(preservedState.relazioni));
+    dispatch(gruppiCaricati({ perGruppo: archivedPerGruppo }));
+    dispatch(sessioniSicureRipristinate([]));
+    dispatch(sessioniGruppoRipristinate([]));
     dispatch(statoDispositiviResettato(identity.deviceId));
     dispatch(
       identitaLocaleDisponibile({

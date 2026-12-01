@@ -31,6 +31,7 @@ import {
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
+import { PRIMARY_DEVICE_ID } from '../../domain/sincronizzazioneDispositivi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
@@ -396,10 +397,12 @@ const groupStatusSubtitle = (
   stato: Gruppo['stato'],
   onlineCount: number,
   connection: ConnessioneRelay,
+  primaryOffline: boolean,
 ): string => {
   if (stato === 'rimosso') return 'Sei stato rimosso dal Gruppo';
   if (stato === 'eliminato') return 'Il Gruppo è stato eliminato dal Creatore';
   if (onlineCount === 0 && connection === 'offline') return 'Offline';
+  if (onlineCount === 0 && primaryOffline) return 'Principale offline';
   if (onlineCount === 0) return 'Connessione sicura…';
   if (onlineCount === 1) return 'Solo tu online';
   return `${onlineCount} online`;
@@ -409,9 +412,12 @@ const groupStateClass = (
   stato: Gruppo['stato'],
   onlineCount: number,
   connection: ConnessioneRelay,
+  primaryOffline: boolean,
 ): string => {
   if (stato !== 'attivo') return 'offline';
-  if (onlineCount === 0 && connection === 'offline') return 'offline';
+  if (onlineCount === 0 && (connection === 'offline' || primaryOffline)) {
+    return 'offline';
+  }
   if (onlineCount === 0) return 'negoziazione';
   if (onlineCount === 1) return 'solo';
   return 'sessione-sicura';
@@ -446,6 +452,12 @@ const GroupConversationContent = ({
 }: GroupConversationContentProps) => {
   const dispatch = useDispatch();
   const connection = useSelector(state => state.connessioneRelay);
+  const primaryOffline = useSelector(state => {
+    if (state.dispositivi.deviceIdLocale === PRIMARY_DEVICE_ID) return false;
+    return !state.dispositivi.dispositivi.some(
+      d => d.deviceId === PRIMARY_DEVICE_ID && d.online,
+    );
+  });
   const theme = useSelector(state => state.tema.effettivo);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
@@ -502,20 +514,35 @@ const GroupConversationContent = ({
     messagesListRef.current = group.messaggi;
   }, [group.messaggi]);
 
-  const subtitle = groupStatusSubtitle(group.stato, onlineCount, connection);
-  const stateClass = groupStateClass(group.stato, onlineCount, connection);
+  const subtitle = groupStatusSubtitle(
+    group.stato,
+    onlineCount,
+    connection,
+    primaryOffline,
+  );
+  const stateClass = groupStateClass(
+    group.stato,
+    onlineCount,
+    connection,
+    primaryOffline,
+  );
   const composerDisabled =
-    group.stato !== 'attivo' || !ready || connection !== 'online';
+    group.stato !== 'attivo' ||
+    !ready ||
+    connection !== 'online' ||
+    primaryOffline;
   const composerPlaceholder =
     group.stato !== 'attivo'
       ? 'Cronologia in sola lettura'
-      : !ready
-        ? 'In attesa di altri membri online'
-        : connection !== 'online'
-          ? 'In attesa della connessione…'
-          : onlineCount <= 1
-            ? 'Scrivi un messaggio (consegna al rientro dei membri)'
-            : 'Scrivi un messaggio';
+      : primaryOffline && connection === 'online'
+        ? 'Tieni online il dispositivo principale per scrivere'
+        : !ready
+          ? 'In attesa di altri membri online'
+          : connection !== 'online'
+            ? 'In attesa della connessione…'
+            : onlineCount <= 1
+              ? 'Scrivi un messaggio (consegna al rientro dei membri)'
+              : 'Scrivi un messaggio';
 
   const messageLookup = useMemo(
     () => buildGroupMessageLookup(group.messaggi),

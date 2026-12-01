@@ -144,7 +144,7 @@ impl Relay {
                 tacitus_id: tacitus_id.clone(),
             },
         });
-        eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione));
+        eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione, true));
         eventi.extend(self.snapshot_richieste_contatto(&tacitus_id, &sessione, ora));
         if ha_offline {
             let mut inviti_gia_drenati = HashSet::new();
@@ -246,13 +246,8 @@ impl Relay {
             },
         });
         let ora = Self::ora_unix_corrente();
-        eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione));
+        eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione, false));
         eventi.extend(self.snapshot_richieste_contatto(&tacitus_id, &sessione, ora));
-        eventi.extend(self.snapshot_inviti_gruppo_escludendo(
-            &tacitus_id,
-            &sessione,
-            &HashSet::<(GroupId, u64)>::new(),
-        ));
         eventi.push(EventoRelay::Consegna {
             sessione,
             evento: EventoSessione::CodaOfflineDrenata,
@@ -355,7 +350,12 @@ impl Relay {
         eventi
     }
 
-    fn snapshot_relazioni(&self, identita: &TacitusId, sessione: &SessionId) -> Vec<EventoRelay> {
+    fn snapshot_relazioni(
+        &self,
+        identita: &TacitusId,
+        sessione: &SessionId,
+        notifica_presenza_peer: bool,
+    ) -> Vec<EventoRelay> {
         let mut peers: Vec<&TacitusId> = self
             .relazioni
             .iter()
@@ -374,7 +374,9 @@ impl Relay {
                         peer_features: altra.features.clone(),
                     },
                 });
-                if let StatoSessione::Attiva(altra_sessione) = &altra.sessione {
+                if notifica_presenza_peer
+                    && let StatoSessione::Attiva(altra_sessione) = &altra.sessione
+                {
                     eventi.push(EventoRelay::Consegna {
                         sessione: altra_sessione.clone(),
                         evento: EventoSessione::PresenzaCambiata {

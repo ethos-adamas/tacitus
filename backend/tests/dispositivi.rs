@@ -250,3 +250,148 @@ fn passkey_authorizes_concurrent_device_routes_e2ee_sync_and_revokes() {
             .is_err()
     );
 }
+
+#[test]
+fn linked_device_cannot_steal_groups_or_broadcast_fake_peer_presence() {
+    use tacitus_backend::{
+        application::relay::ErroreRelay,
+        domain::gruppi::{GroupId, NomeGruppo},
+    };
+    use tacitus_protocol::{generate_group_id, group_member_payload, parse_group_id};
+
+    let store = Arc::new(SqliteStore::open(None).unwrap());
+    let (mut relay, _) = Relay::con_archivio(store).unwrap();
+
+    // Primary Alice
+    let (alice_sk, alice_pk) = keypair(41);
+    let alice_doc = IdentityDocument::new("alice", alice_pk.clone()).unwrap();
+    let alice_tid = TacitusId::from_bytes(*alice_doc.id());
+    let alice_id =
+        IdentitaAutenticata::new(alice_tid.clone(), "alice".to_owned(), alice_pk.clone()).unwrap();
+    let s_alice_primary = SessionId::new("sess-alice-primary".to_owned()).unwrap();
+    relay
+        .registra(
+            alice_id,
+            s_alice_primary.clone(),
+            Vec::new(),
+            vec!["offline_delivery".to_owned()],
+        )
+        .unwrap();
+
+    // Authorize linked phone for Alice via master key
+    let (_phone_sk, phone_pk) = keypair(42);
+    let phone_id_str = generate_device_id().unwrap();
+    let phone_id = DeviceId::parse(&phone_id_str).unwrap();
+    let phone_bytes = parse_device_id(&phone_id_str).unwrap();
+    let cert_payload = device_certificate_payload(
+        &alice_tid.to_bytes(),
+        &phone_bytes,
+        &phone_pk,
+        "Telefono",
+        1,
+    )
+    .unwrap();
+    let sig: Signature = alice_sk.sign(&cert_payload);
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: s_alice_primary.clone(),
+            richiesta: RichiestaId::new("req-auth-phone".to_owned()).unwrap(),
+            certificato: CertificatoDispositivo {
+                device_id: phone_id.clone(),
+                label: "Telefono".to_owned(),
+                device_public_key: phone_pk.clone(),
+                epoch: 1,
+                auth_kind: "direct".to_owned(),
+                signature: sig.to_bytes().to_vec(),
+                authenticator_data: None,
+                client_data_json: None,
+            },
+        })
+        .unwrap();
+
+    // Primary Alice joins a group
+    let group_id_str = generate_group_id().unwrap();
+    let group_id_bytes = parse_group_id(&group_id_str).unwrap();
+    let group_id = GroupId::from_bytes(group_id_bytes);
+    let group_name = NomeGruppo::parse("GANG").unwrap();
+    let member_payload = group_member_payload(
+        &group_id_bytes,
+        &alice_tid.to_bytes(),
+        &alice_tid.to_bytes(),
+        1,
+        "GANG",
+    )
+    .unwrap();
+    let member_sig: Signature = alice_sk.sign(&member_payload);
+    relay
+        .esegui(ComandoRelay::UniscitiAlGruppo {
+            sessione: s_alice_primary.clone(),
+            richiesta: RichiestaId::new("req-join-primary".to_owned()).unwrap(),
+            group_id: group_id.clone(),
+            nome: group_name.clone(),
+            creatore_id: alice_tid.clone(),
+            creatore_nickname: "alice".to_owned(),
+            creatore_chiave_pubblica: alice_pk.clone(),
+            epoca: 1,
+            firma: member_sig.to_bytes().to_vec(),
+            revoche: Vec::new(),
+        })
+        .unwrap();
+
+    // Linked phone connects concurrently -> grace_period_sessions must stay 0
+    let s_alice_phone = SessionId::new("sess-alice-phone".to_owned()).unwrap();
+    let phone_conn_events = relay
+        .registra_dispositivo_collegato(
+            alice_tid.clone(),
+            phone_id.clone(),
+            phone_pk.clone(),
+            s_alice_phone.clone(),
+        )
+        .unwrap();
+    assert!(!phone_conn_events.iter().any(|ev| matches!(
+        ev,
+        EventoRelay::Consegna {
+            evento: EventoSessione::PresenzaCambiata { .. },
+            ..
+        }
+    )));
+    assert_eq!(relay.snapshot_stato().grace_period_sessions, 0);
+
+    // Linked phone MUST be rejected on direct group commands
+    let join_err = relay.esegui(ComandoRelay::UniscitiAlGruppo {
+        sessione: s_alice_phone.clone(),
+        richiesta: RichiestaId::new("req-join-phone".to_owned()).unwrap(),
+        group_id: group_id.clone(),
+        nome: group_name,
+        creatore_id: alice_tid.clone(),
+        creatore_nickname: "alice".to_owned(),
+        creatore_chiave_pubblica: alice_pk,
+        epoca: 1,
+        firma: member_sig.to_bytes().to_vec(),
+        revoche: Vec::new(),
+    });
+    assert!(matches!(join_err, Err(ErroreRelay::RichiestaNonValida)));
+
+    let send_err = relay.esegui(ComandoRelay::InstradaMessaggioGruppo {
+        sessione: s_alice_phone.clone(),
+        richiesta: RichiestaId::new("req-send-phone".to_owned()).unwrap(),
+        group_id: group_id.clone(),
+        corpo: CorpoCifrato::new("payload".to_owned()).unwrap(),
+    });
+    assert!(matches!(send_err, Err(ErroreRelay::RichiestaNonValida)));
+
+    let leave_err = relay.esegui(ComandoRelay::AbbandonaGruppo {
+        sessione: s_alice_phone,
+        richiesta: RichiestaId::new("req-leave-phone".to_owned()).unwrap(),
+        group_id,
+    });
+    assert!(matches!(leave_err, Err(ErroreRelay::RichiestaNonValida)));
+
+    // Primary disconnects into grace -> grace_period_sessions must be 1 even while phone is connected
+    relay
+        .esegui(ComandoRelay::Disconnetti {
+            sessione: s_alice_primary,
+        })
+        .unwrap();
+    assert_eq!(relay.snapshot_stato().grace_period_sessions, 1);
+}

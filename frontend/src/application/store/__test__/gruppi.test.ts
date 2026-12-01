@@ -744,27 +744,51 @@ describe('Store Gruppi', () => {
     );
     expect(store.getState().gruppi.perGruppo[GROUP_ID].stato).toBe('rimosso');
 
-    // When: arriva lo snapshot completo dal dispositivo principale con stato attivo, certificato e membri
+    // When: arriva lo snapshot autorevole dal dispositivo principale con stato attivo, certificato, membri e presenze
     const fullGroup = createCreatorGroup();
     store.dispatch(
       gruppoSincronizzatoUnito({
         groupId: GROUP_ID,
         nome: fullGroup.nome,
         creatoreId: fullGroup.creatoreId,
+        autorevole: true,
         stato: fullGroup.stato,
         epocaCorrente: fullGroup.epocaCorrente,
         certificatoMembro: fullGroup.certificatoMembro,
         membri: fullGroup.membri,
         invitatiInAttesa: fullGroup.invitatiInAttesa,
         revoche: fullGroup.revoche,
+        presenze: { [ALICE_ID]: true, [BOB_ID]: true },
         messaggi: [],
       }),
     );
 
-    // Then: il Gruppo diventa attivo con membri e certificato reale (non più "Rimosso")
+    // Then: il Gruppo diventa attivo con membri, presenze e certificato reale (non più "Rimosso")
     const synced = store.getState().gruppi.perGruppo[GROUP_ID];
     expect(synced.stato).toBe('attivo');
     expect(synced.certificatoMembro).toEqual(fullGroup.certificatoMembro);
     expect(Object.keys(synced.membri)).toEqual(Object.keys(fullGroup.membri));
+    expect(store.getState().gruppi.presenzePerGruppo[GROUP_ID]).toEqual({
+      [ALICE_ID]: true,
+      [BOB_ID]: true,
+    });
+
+    // When: arriva uno snapshot NON autorevole (es. migrazione/delta) con stato rimosso
+    store.dispatch(
+      gruppoSincronizzatoUnito({
+        groupId: GROUP_ID,
+        nome: fullGroup.nome,
+        creatoreId: fullGroup.creatoreId,
+        autorevole: false,
+        stato: 'rimosso',
+        messaggi: [],
+      }),
+    );
+
+    // Then: lo stato attivo e il certificato NON vengono mai sovrascritti
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].stato).toBe('attivo');
+    expect(
+      store.getState().gruppi.perGruppo[GROUP_ID].certificatoMembro,
+    ).toEqual(fullGroup.certificatoMembro);
   });
 });

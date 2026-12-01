@@ -33,6 +33,7 @@ import type {
   RichiestaContattoRicevuta,
   StatoContatto,
 } from '../../domain/relazioni';
+import { PRIMARY_DEVICE_ID } from '../../domain/sincronizzazioneDispositivi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   capturePendingContactLink,
@@ -194,6 +195,7 @@ const groupRowStatus = (
   stato: VoceElencoGruppo['stato'],
   onlineCount: number,
   connection: ConnessioneRelay,
+  primaryOffline: boolean,
 ): { label: string; stateClass: string } => {
   if (stato === 'rimosso') return { label: 'Rimosso', stateClass: 'offline' };
   if (stato === 'eliminato') {
@@ -201,6 +203,9 @@ const groupRowStatus = (
   }
   if (onlineCount === 0 && connection === 'offline') {
     return { label: 'Offline', stateClass: 'offline' };
+  }
+  if (onlineCount === 0 && primaryOffline) {
+    return { label: 'Principale offline', stateClass: 'offline' };
   }
   if (onlineCount === 0) {
     return { label: 'Connessione sicura…', stateClass: 'negoziazione' };
@@ -213,6 +218,7 @@ const groupRowStatus = (
 
 type GroupRowProps = VoceElencoGruppo & {
   connection: ConnessioneRelay;
+  primaryOffline: boolean;
   onSelect: (groupId: GroupId) => void;
 };
 
@@ -224,10 +230,16 @@ const GroupRow = ({
   nonLetti,
   onSelect,
   onlineCount,
+  primaryOffline,
   silenziato,
   stato,
 }: GroupRowProps) => {
-  const { label, stateClass } = groupRowStatus(stato, onlineCount, connection);
+  const { label, stateClass } = groupRowStatus(
+    stato,
+    onlineCount,
+    connection,
+    primaryOffline,
+  );
   const select = () => onSelect(groupId);
   return (
     <Button
@@ -367,6 +379,12 @@ const ConversationList = () => {
   const dispatch = useDispatch();
   const collapsed = useSelector(state => state.navigazione.contattiRidotti);
   const connection = useSelector(state => state.connessioneRelay);
+  const primaryOffline = useSelector(state => {
+    if (state.dispositivi.deviceIdLocale === PRIMARY_DEVICE_ID) return false;
+    return !state.dispositivi.dispositivi.some(
+      d => d.deviceId === PRIMARY_DEVICE_ID && d.online,
+    );
+  });
   const mioTacitusId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
       ? state.identitaLocale.identita.tacitusId
@@ -611,6 +629,7 @@ const ConversationList = () => {
               key={gruppo.groupId}
               {...gruppo}
               connection={connection}
+              primaryOffline={primaryOffline}
               onSelect={selezionaGruppo}
             />
           ))}

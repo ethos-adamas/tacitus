@@ -1287,6 +1287,7 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(
       laptop.page.getByText('Telefono', { exact: true }),
     ).toBeVisible({ timeout: 10_000 });
+    await laptop.page.keyboard.press('Escape');
 
     // And: il telefono completa il collegamento
     await phonePage.getByRole('button', { name: /Ho autorizzato/i }).click();
@@ -1322,13 +1323,14 @@ test.describe('Tacitus 2.0.0', () => {
       phonePage.getByText('saluto dal telefono', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
 
-    // And: il Gruppo sincronizzato è ATTIVO sul telefono (non "Rimosso") e può inviare messaggi di gruppo
+    // And: il Gruppo sincronizzato è ATTIVO sul telefono (con presenze online, non "Rimosso" né "Connessione sicura…") e può inviare messaggi di gruppo
     await ensureConversationListVisible(phonePage);
     const phoneGroupRow = phonePage.getByRole('button', {
       name: /^Gruppo MultiDevice,/,
     });
     await expect(phoneGroupRow).toBeVisible({ timeout: 15_000 });
     await expect(phoneGroupRow).not.toContainText('Rimosso');
+    await expect(phoneGroupRow).toContainText('2 online', { timeout: 15_000 });
     await phoneGroupRow.click();
     await expect(
       phonePage.getByText('ciao gruppo dal portatile', { exact: true }),
@@ -1344,6 +1346,39 @@ test.describe('Tacitus 2.0.0', () => {
     await openGroupIfClosed(bob.page, 'Gruppo MultiDevice');
     await expect(
       bob.page.getByText('saluto al gruppo dal telefono', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    // Regressione: chiudendo e riaprendo il telefono più volte, NÉ portatile NÉ telefono perdono o si rubano il Gruppo
+    await phonePage.close();
+    const phoneReopened = await phoneContext.newPage();
+    await phoneReopened.goto('/');
+    await ensureConversationListVisible(phoneReopened);
+    const reopenedGroupRow = phoneReopened.getByRole('button', {
+      name: /^Gruppo MultiDevice,/,
+    });
+    await expect(reopenedGroupRow).toBeVisible({ timeout: 15_000 });
+    await expect(reopenedGroupRow).not.toContainText('Rimosso');
+    await expect(reopenedGroupRow).toContainText('2 online', {
+      timeout: 15_000,
+    });
+
+    await ensureConversationListVisible(laptop.page);
+    const laptopGroupRow = laptop.page.getByRole('button', {
+      name: /^Gruppo MultiDevice,/,
+    });
+    await expect(laptopGroupRow).toBeVisible({ timeout: 15_000 });
+    await expect(laptopGroupRow).not.toContainText('Rimosso');
+    await expect(laptopGroupRow).toContainText('2 online', { timeout: 15_000 });
+
+    await reopenedGroupRow.click();
+    await phoneReopened
+      .getByLabel('Messaggio')
+      .fill('dopo riapertura telefono');
+    await phoneReopened
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
+    await expect(
+      bob.page.getByText('dopo riapertura telefono', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
 
     await phoneContext.close();

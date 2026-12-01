@@ -274,38 +274,71 @@ const gruppiSlice = createSlice({
         groupId: GroupId;
         nome: string;
         creatoreId: TacitusId;
+        autorevole?: boolean;
         stato?: StatoGruppo;
         epocaCorrente?: number;
         certificatoMembro?: CertificatoMembroGruppo;
         membri?: Record<TacitusId, MembroGruppo>;
         invitatiInAttesa?: Record<TacitusId, InvitoGruppoInviato>;
         revoche?: Record<TacitusId, RevocaGruppo>;
+        presenze?: Record<TacitusId, boolean>;
         messaggi: MessaggioGruppo[];
-        silenziatoFinoA?: MuteGruppo;
+        silenziatoFinoA?: MuteGruppo | null;
         notificaMenzioniQuandoSilenziato?: boolean;
+        incrementaNonLetti?: boolean;
       }>,
     ) => {
+      const hasValidCertificate = (cert?: CertificatoMembroGruppo): boolean =>
+        Boolean(
+          cert &&
+          cert.creatoreNickname.trim() &&
+          cert.creatorePublicKey.trim() &&
+          cert.firma.trim() &&
+          Number.isSafeInteger(cert.epoca) &&
+          cert.epoca >= 1,
+        );
+      const canonicalArchivedCertificate = (
+        cert?: CertificatoMembroGruppo,
+      ): CertificatoMembroGruppo => ({
+        creatoreNickname: '',
+        creatorePublicKey: '',
+        epoca:
+          cert && Number.isSafeInteger(cert.epoca) && cert.epoca >= 1
+            ? cert.epoca
+            : 1,
+        firma: '',
+      });
+      const safeEpoch = (value?: number): number | undefined =>
+        value !== undefined && Number.isSafeInteger(value) && value >= 1
+          ? value
+          : undefined;
       let gruppo = state.perGruppo[payload.groupId];
       if (!gruppo) {
+        const requestedStato = payload.autorevole
+          ? (payload.stato ?? 'rimosso')
+          : 'rimosso';
+        const certValid = hasValidCertificate(payload.certificatoMembro);
+        const effectiveStato: StatoGruppo =
+          requestedStato === 'attivo' && !certValid
+            ? 'rimosso'
+            : requestedStato;
         gruppo = {
           groupId: payload.groupId,
           nome: payload.nome,
           creatoreId: payload.creatoreId,
-          certificatoMembro: payload.certificatoMembro ?? {
-            creatoreNickname: '',
-            creatorePublicKey: '',
-            epoca: 1,
-            firma: '',
-          },
-          stato: payload.stato ?? 'rimosso',
-          epocaCorrente: payload.epocaCorrente ?? 1,
+          certificatoMembro:
+            certValid && payload.certificatoMembro
+              ? payload.certificatoMembro
+              : canonicalArchivedCertificate(payload.certificatoMembro),
+          stato: effectiveStato,
+          epocaCorrente: safeEpoch(payload.epocaCorrente) ?? 1,
           membri: payload.membri ?? {},
           invitatiInAttesa: payload.invitatiInAttesa ?? {},
           revoche: payload.revoche ?? {},
           messaggi: [],
           nonLetti: 0,
           bozza: '',
-          ...(payload.silenziatoFinoA !== undefined
+          ...(payload.silenziatoFinoA != null
             ? { silenziatoFinoA: payload.silenziatoFinoA }
             : {}),
           ...(payload.notificaMenzioniQuandoSilenziato !== undefined
@@ -316,19 +349,35 @@ const gruppiSlice = createSlice({
             : {}),
         };
         state.perGruppo[payload.groupId] = gruppo;
-      } else {
-        gruppo.nome = payload.nome;
-        if (payload.stato !== undefined) {
-          gruppo.stato = payload.stato;
+        if (effectiveStato === 'attivo' && payload.presenze) {
+          state.presenzePerGruppo[payload.groupId] = { ...payload.presenze };
         }
-        if (payload.epocaCorrente !== undefined) {
-          gruppo.epocaCorrente = Math.max(
-            gruppo.epocaCorrente,
-            payload.epocaCorrente,
-          );
+      } else if (payload.autorevole) {
+        gruppo.nome = payload.nome;
+        const nextCert = payload.certificatoMembro ?? gruppo.certificatoMembro;
+        const nextCertValid = hasValidCertificate(nextCert);
+        if (payload.stato !== undefined) {
+          const nextStato: StatoGruppo =
+            payload.stato === 'attivo' && !nextCertValid
+              ? 'rimosso'
+              : payload.stato;
+          gruppo.stato = nextStato;
+          if (nextStato !== 'attivo') {
+            clearActiveSessionState(state, payload.groupId);
+          }
+        }
+        const incomingEpoch = safeEpoch(payload.epocaCorrente);
+        if (incomingEpoch !== undefined) {
+          gruppo.epocaCorrente = Math.max(gruppo.epocaCorrente, incomingEpoch);
         }
         if (payload.certificatoMembro) {
-          gruppo.certificatoMembro = payload.certificatoMembro;
+          if (hasValidCertificate(payload.certificatoMembro)) {
+            gruppo.certificatoMembro = payload.certificatoMembro;
+          } else if (gruppo.stato !== 'attivo') {
+            gruppo.certificatoMembro = canonicalArchivedCertificate(
+              payload.certificatoMembro,
+            );
+          }
         }
         if (payload.membri) {
           gruppo.membri = payload.membri;
@@ -343,15 +392,37 @@ const gruppiSlice = createSlice({
           gruppo.notificaMenzioniQuandoSilenziato =
             payload.notificaMenzioniQuandoSilenziato;
         }
+        if (payload.silenziatoFinoA === null) {
+          delete gruppo.silenziatoFinoA;
+        } else if (payload.silenziatoFinoA !== undefined) {
+          gruppo.silenziatoFinoA = payload.silenziatoFinoA;
+        }
+        if (gruppo.stato === 'attivo' && payload.presenze) {
+          state.presenzePerGruppo[payload.groupId] = { ...payload.presenze };
+        }
+      } else if (payload.silenziatoFinoA != null && !gruppo.silenziatoFinoA) {
+        gruppo.silenziatoFinoA = payload.silenziatoFinoA;
       }
+      const existingIds = new Set(gruppo.messaggi.map(m => m.id));
       const { uniti } = unisciMessaggiCronologici(
         gruppo.messaggi,
         payload.messaggi,
       );
       gruppo.messaggi = uniti;
-      if (payload.silenziatoFinoA !== undefined && !gruppo.silenziatoFinoA) {
-        gruppo.silenziatoFinoA = payload.silenziatoFinoA;
+      if (
+        payload.incrementaNonLetti &&
+        state.idGruppoAttivo !== payload.groupId
+      ) {
+        const nuoviRicevuti = payload.messaggi.filter(
+          m => m.direzione === 'ricevuto' && !existingIds.has(m.id),
+        ).length;
+        if (nuoviRicevuti > 0) {
+          gruppo.nonLetti += nuoviRicevuti;
+        }
       }
+    },
+    presenzeGruppiAzzerate: state => {
+      state.presenzePerGruppo = {};
     },
     muteGruppoSincronizzatoApplicato: (
       state,
@@ -815,6 +886,7 @@ export const {
   membroGruppoRimossoLocalmente,
   muteGruppoAggiornato,
   muteGruppoSincronizzatoApplicato,
+  presenzeGruppiAzzerate,
   prontezzaGruppoCambiata,
   reazioneGruppoNonLettaVisitata,
   reazioneGruppoSincronizzataApplicata,

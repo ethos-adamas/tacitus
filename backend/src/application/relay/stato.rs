@@ -672,7 +672,11 @@ impl Relay {
 
     pub fn snapshot_stato(&self) -> SnapshotStatoRelay {
         let sessioni_attive = self.identita_per_sessione.len();
-        let sessioni_in_grazia = self.identita.len().saturating_sub(sessioni_attive);
+        let sessioni_in_grazia = self
+            .identita
+            .values()
+            .filter(|runtime| !runtime.sessione.attiva())
+            .count();
         let gruppi_attivi = self
             .gruppi
             .values()

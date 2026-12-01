@@ -93,6 +93,7 @@ export const creaBundleMigrazione = (params: {
       creatoreId: TacitusId;
       messaggi: MessaggioGruppo[];
       mute?: MuteGruppo;
+      silenziatoFinoA?: MuteGruppo;
     }
   >;
   messaggiSalvati: Messaggio[];
@@ -125,16 +126,18 @@ export const creaBundleMigrazione = (params: {
           creatoreId: TacitusId;
           messaggi: MessaggioGruppo[];
           mute?: MuteGruppo;
+          silenziatoFinoA?: MuteGruppo;
         },
       ]
     >
   ).forEach(([groupId, gruppo]) => {
+    const effectiveMute = gruppo.silenziatoFinoA ?? gruppo.mute;
     gruppi[groupId] = {
       groupId: gruppo.groupId,
       nome: gruppo.nome,
       creatoreId: gruppo.creatoreId,
       messaggi: [...gruppo.messaggi],
-      ...(gruppo.mute ? { mute: gruppo.mute } : {}),
+      ...(effectiveMute ? { mute: effectiveMute } : {}),
     };
   });
   return {
@@ -222,8 +225,9 @@ export const parseBundleMigrazione = (
         nome: parseNomeGruppo(value.nome),
         creatoreId: parseTacitusId(value.creatoreId),
         messaggi: value.messaggi as MessaggioGruppo[],
-        ...(isRecord(value.mute)
-          ? { mute: value.mute as unknown as MuteGruppo }
+        ...(value.mute === 'sempre' ||
+        (typeof value.mute === 'number' && Number.isFinite(value.mute))
+          ? { mute: value.mute as MuteGruppo }
           : {}),
       };
     }

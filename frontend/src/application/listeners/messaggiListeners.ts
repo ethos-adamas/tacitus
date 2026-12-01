@@ -10,6 +10,7 @@ import {
   contattoBloccato,
   contattoRimosso,
   erroreMessaggioRelayRicevuto,
+  invioContattoCondivisoRemotoDispositivoRichiesto,
   invioContattoCondivisoRichiesto,
   invioMessaggioRichiesto,
   invioRemotoDispositivoRichiesto,
@@ -20,6 +21,7 @@ import {
   messaggioRicevuto,
   notificaMessaggioRichiesta,
   reazioneApplicata,
+  reazioneRemotaDispositivoRichiesta,
   reazioneRichiesta,
   relayConnesso,
   relayDisconnesso,
@@ -400,6 +402,26 @@ export const registerMessaggiListeners = (
         if (!target) return;
         requireMessagingReady(state, tacitusId);
         const ownId = ownIdFromState(state);
+        const identita = (() => {
+          try {
+            return leggiIdentitaLocale();
+          } catch {
+            return undefined;
+          }
+        })();
+        if (
+          identita?.provider === 'linked-device' &&
+          !sessioni.pronta(tacitusId)
+        ) {
+          dispatch(
+            reazioneRemotaDispositivoRichiesta({
+              tacitusId,
+              targetMessageId,
+              emoji,
+            }),
+          );
+          return;
+        }
         const previousEmoji = target.reazioni?.[ownId] ?? null;
         const content = serializeContenutoMessaggio({
           type: 'chat.reaction',
@@ -657,6 +679,25 @@ export const registerMessaggiListeners = (
         if (state.sessioniSicure[payload.tacitusId] !== 'pronta') {
           throw new Error('La Sessione sicura non è pronta.');
         }
+        const identita = (() => {
+          try {
+            return leggiIdentitaLocale();
+          } catch {
+            return undefined;
+          }
+        })();
+        if (
+          identita?.provider === 'linked-device' &&
+          !sessioni.pronta(payload.tacitusId)
+        ) {
+          dispatch(
+            invioContattoCondivisoRemotoDispositivoRichiesto({
+              tacitusId: payload.tacitusId,
+              contatto: payload.contatto,
+            }),
+          );
+          return;
+        }
         const creatoIl = Date.now();
         const messageId = generaMessaggioId();
         const body = sessioni.cifraContenuto(
@@ -697,6 +738,11 @@ export const registerMessaggiListeners = (
   startListening({
     actionCreator: sessioneSicuraStabilita,
     effect: async ({ payload: tacitusId }, { dispatch, getState }) => {
+      try {
+        if (leggiIdentitaLocale().provider === 'linked-device') return;
+      } catch {
+        return;
+      }
       await inviaRicevutaRiconnessione(
         tacitusId,
         sessioni,

@@ -50,6 +50,24 @@ import {
 const errorMessage = (reason: unknown, fallback: string): string =>
   reason instanceof Error ? reason.message : fallback;
 
+const requirePrimaryDeviceForGroupAdmin = (
+  identita: ReturnType<typeof leggiIdentitaLocale>,
+): void => {
+  if (identita.provider === 'linked-device') {
+    throw new Error('Gestisci i Gruppi dal dispositivo principale.');
+  }
+};
+
+const rejectIfLinkedDevice = (): void => {
+  let identita: ReturnType<typeof leggiIdentitaLocale> | undefined;
+  try {
+    identita = leggiIdentitaLocale();
+  } catch {
+    return;
+  }
+  requirePrimaryDeviceForGroupAdmin(identita);
+};
+
 export const useGruppi = () => {
   const dispatch = useDispatch();
   const store = useStore();
@@ -64,6 +82,7 @@ export const useGruppi = () => {
     ): Promise<GroupId> => {
       try {
         const identita = leggiIdentitaLocale();
+        requirePrimaryDeviceForGroupAdmin(identita);
         const nome = parseNomeGruppo(nomeInserito);
         const state = store.getState();
         const activeCount = Object.values(state.gruppi.perGruppo).filter(
@@ -201,6 +220,7 @@ export const useGruppi = () => {
     async (groupId: GroupId, targetId: TacitusId): Promise<void> => {
       try {
         const identita = leggiIdentitaLocale();
+        requirePrimaryDeviceForGroupAdmin(identita);
         const state = store.getState();
         const gruppo = state.gruppi.perGruppo[groupId];
         if (!gruppo || gruppo.stato !== 'attivo') {
@@ -284,6 +304,7 @@ export const useGruppi = () => {
     (groupId: GroupId, targetId: TacitusId): void => {
       try {
         const identita = leggiIdentitaLocale();
+        requirePrimaryDeviceForGroupAdmin(identita);
         const gruppo = store.getState().gruppi.perGruppo[groupId];
         if (
           !gruppo ||
@@ -309,6 +330,7 @@ export const useGruppi = () => {
   const accettaInvito = useCallback(
     (groupId: GroupId): void => {
       try {
+        rejectIfLinkedDevice();
         const state = store.getState();
         const invito = state.gruppi.invitiRicevuti[groupId];
         if (!invito) return;
@@ -336,6 +358,7 @@ export const useGruppi = () => {
   const rifiutaInvito = useCallback(
     (groupId: GroupId): void => {
       try {
+        rejectIfLinkedDevice();
         if (!store.getState().gruppi.invitiRicevuti[groupId]) return;
         leggiRelay().rispondiInvitoGruppo(groupId, false);
         dispatch(invitoGruppoRifiutatoLocalmente(groupId));
@@ -352,6 +375,7 @@ export const useGruppi = () => {
     async (groupId: GroupId, targetId: TacitusId): Promise<void> => {
       try {
         const identita = leggiIdentitaLocale();
+        requirePrimaryDeviceForGroupAdmin(identita);
         const gruppo = store.getState().gruppi.perGruppo[groupId];
         if (
           !gruppo ||
@@ -409,6 +433,7 @@ export const useGruppi = () => {
     async (groupId: GroupId): Promise<void> => {
       try {
         const identita = leggiIdentitaLocale();
+        requirePrimaryDeviceForGroupAdmin(identita);
         const gruppo = store.getState().gruppi.perGruppo[groupId];
         if (!gruppo || gruppo.creatoreId !== identita.tacitusId) return;
         if (gruppo.stato === 'attivo') {
@@ -434,17 +459,26 @@ export const useGruppi = () => {
 
   const esciDalGruppo = useCallback(
     (groupId: GroupId): void => {
-      const identita = leggiIdentitaLocale();
-      const gruppo = store.getState().gruppi.perGruppo[groupId];
-      if (!gruppo || gruppo.creatoreId === identita.tacitusId) return;
-      if (gruppo.stato === 'attivo') {
-        try {
-          leggiRelay().abbandonaGruppo(groupId);
-        } catch {
-          // Consente l'uscita locale anche se la connessione è assente.
+      try {
+        const identita = leggiIdentitaLocale();
+        requirePrimaryDeviceForGroupAdmin(identita);
+        const gruppo = store.getState().gruppi.perGruppo[groupId];
+        if (!gruppo || gruppo.creatoreId === identita.tacitusId) return;
+        if (gruppo.stato === 'attivo') {
+          try {
+            leggiRelay().abbandonaGruppo(groupId);
+          } catch {
+            // Consente l'uscita locale anche se la connessione è assente.
+          }
         }
+        dispatch(gruppoEliminatoLocalmente(groupId));
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            errorMessage(reason, 'Uscita dal Gruppo non riuscita.'),
+          ),
+        );
       }
-      dispatch(gruppoEliminatoLocalmente(groupId));
     },
     [dispatch, store],
   );

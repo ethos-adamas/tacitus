@@ -39,8 +39,10 @@ import {
   contattoSbloccato,
   erroreGruppoRelayRicevuto,
   erroreMessaggioGruppoRelayRicevuto,
+  gruppoRecuperatoDaSync,
   gruppoSciolto,
   gruppoScioltoDaVerificare,
+  invioContattoCondivisoGruppoRemotoDispositivoRichiesto,
   invioContattoCondivisoGruppoRichiesto,
   invioMessaggioGruppoRichiesto,
   invioRemotoGruppoDispositivoRichiesto,
@@ -60,6 +62,7 @@ import {
   notificaMenzioneGruppoRichiesta,
   pairwiseGruppoRicevuto,
   reazioneGruppoApplicata,
+  reazioneGruppoRemotaDispositivoRichiesta,
   reazioneGruppoRichiesta,
   relayConnesso,
   relayDisconnesso,
@@ -83,6 +86,14 @@ const ownIdFromState = (state: RootState): TacitusId =>
   state.identitaLocale?.stato === 'pronta'
     ? state.identitaLocale.identita.tacitusId
     : leggiIdentitaLocale().tacitusId;
+
+const isLinkedDevice = (): boolean => {
+  try {
+    return leggiIdentitaLocale().provider === 'linked-device';
+  } catch {
+    return false;
+  }
+};
 
 const isMembershipChangeEvent = isAnyOf(
   membroGruppoOnlineRicevuto,
@@ -222,6 +233,7 @@ export const registerGruppiListeners = (
     getState: () => unknown,
     token: SyncToken,
   ) => {
+    if (isLinkedDevice()) return;
     if (!isTokenCurrent(payload.groupId, token)) return;
     const state = getState() as RootState;
     if (
@@ -265,6 +277,7 @@ export const registerGruppiListeners = (
     token: SyncToken,
     suppressNotification: boolean,
   ) => {
+    if (isLinkedDevice()) return;
     if (!isTokenCurrent(payload.groupId, token)) return;
     try {
       const state = getState() as RootState;
@@ -618,6 +631,7 @@ export const registerGruppiListeners = (
     state: RootState,
     dispatch: (action: UnknownAction) => unknown,
   ) => {
+    if (isLinkedDevice()) return;
     const gruppo = state.gruppi.perGruppo[groupId];
     if (!gruppo || gruppo.stato !== 'attivo') {
       sessioniGruppo.eliminaGruppo(groupId);
@@ -644,19 +658,38 @@ export const registerGruppiListeners = (
     syncProntezza(groupId, state, pronto, dispatch);
   };
 
+  const joinActiveGroupOnRelay = (
+    gruppo: NonNullable<RootState['gruppi']['perGruppo'][GroupId]>,
+  ): boolean => {
+    pendingReconnectSync.add(gruppo.groupId);
+    try {
+      relayAttivo().uniscitiAlGruppo({
+        groupId: gruppo.groupId,
+        groupName: gruppo.nome,
+        creatorId: gruppo.creatoreId,
+        creatorNickname: gruppo.certificatoMembro.creatoreNickname,
+        creatorPublicKey: gruppo.certificatoMembro.creatorePublicKey,
+        memberEpoch: gruppo.certificatoMembro.epoca,
+        memberSignature: gruppo.certificatoMembro.firma,
+        revocations: Object.values(gruppo.revoche).map(rev => ({
+          targetId: rev.targetId,
+          epoch: rev.epoca,
+          revocationSignature: rev.firma,
+        })),
+      });
+      return true;
+    } catch {
+      pendingReconnectSync.delete(gruppo.groupId);
+      return false;
+    }
+  };
+
   startListening({
     actionCreator: relayConnesso,
     effect: (_action, { getState }) => {
       drainingOfflineQueue = true;
       clearAllGroupSyncState();
-      const localIdentity = (() => {
-        try {
-          return leggiIdentitaLocale();
-        } catch {
-          return undefined;
-        }
-      })();
-      if (localIdentity?.provider === 'linked-device') {
+      if (isLinkedDevice()) {
         return;
       }
       const state = getState() as RootState;
@@ -664,27 +697,22 @@ export const registerGruppiListeners = (
         gruppo => gruppo.stato === 'attivo',
       );
       for (const gruppo of activeGroups) {
-        pendingReconnectSync.add(gruppo.groupId);
-        try {
-          relayAttivo().uniscitiAlGruppo({
-            groupId: gruppo.groupId,
-            groupName: gruppo.nome,
-            creatorId: gruppo.creatoreId,
-            creatorNickname: gruppo.certificatoMembro.creatoreNickname,
-            creatorPublicKey: gruppo.certificatoMembro.creatorePublicKey,
-            memberEpoch: gruppo.certificatoMembro.epoca,
-            memberSignature: gruppo.certificatoMembro.firma,
-            revocations: Object.values(gruppo.revoche).map(rev => ({
-              targetId: rev.targetId,
-              epoch: rev.epoca,
-              revocationSignature: rev.firma,
-            })),
-          });
-        } catch {
-          pendingReconnectSync.delete(gruppo.groupId);
+        if (!joinActiveGroupOnRelay(gruppo)) {
           return;
         }
       }
+    },
+  });
+
+  startListening({
+    actionCreator: gruppoRecuperatoDaSync,
+    effect: ({ payload: groupId }, { getState }) => {
+      if (isLinkedDevice()) return;
+      const state = getState() as RootState;
+      if (state.connessioneRelay !== 'online') return;
+      const gruppo = state.gruppi.perGruppo[groupId];
+      if (!gruppo || gruppo.stato !== 'attivo') return;
+      joinActiveGroupOnRelay(gruppo);
     },
   });
 
@@ -743,6 +771,7 @@ export const registerGruppiListeners = (
   startListening({
     actionCreator: statoGruppoRicevuto,
     effect: ({ payload }, { dispatch, getState }) => {
+      if (isLinkedDevice()) return;
       const state = getState() as RootState;
       const pendingInvite = state.gruppi.invitiInAccettazione[payload.groupId];
       const existing = state.gruppi.perGruppo[payload.groupId];
@@ -879,6 +908,7 @@ export const registerGruppiListeners = (
   startListening({
     matcher: isMembershipChangeEvent,
     effect: (action, { dispatch, getState }) => {
+      if (isLinkedDevice()) return;
       if (!isMembershipChangeEvent(action)) return;
       const state = getState() as RootState;
       syncGroupSessions(action.payload.groupId, state, dispatch);
@@ -1015,6 +1045,8 @@ export const registerGruppiListeners = (
   startListening({
     actionCreator: erroreGruppoRelayRicevuto,
     effect: ({ payload }, { dispatch, getState }) => {
+      pendingReconnectSync.delete(payload.groupId);
+      pendingReconnectFrames.delete(payload.groupId);
       const state = getState() as RootState;
       const gruppo = state.gruppi.perGruppo[payload.groupId];
       if (!gruppo || gruppo.stato !== 'attivo') {
@@ -1179,6 +1211,18 @@ export const registerGruppiListeners = (
         const creatoIl = Date.now();
         const messageId = generaMessaggioId();
         const identita = leggiIdentitaLocale();
+        if (
+          identita.provider === 'linked-device' &&
+          !sessioniGruppo.pronto(payload.groupId)
+        ) {
+          dispatch(
+            invioContattoCondivisoGruppoRemotoDispositivoRichiesto({
+              groupId: payload.groupId,
+              contatto: payload.contatto,
+            }),
+          );
+          return;
+        }
         const body = sessioniGruppo.cifraContenuto(
           payload.groupId,
           serializeContenutoMessaggio({
@@ -1234,6 +1278,16 @@ export const registerGruppiListeners = (
         );
         if (!target) return;
         const ownId = ownIdFromState(state);
+        if (isLinkedDevice() && !sessioniGruppo.pronto(groupId)) {
+          dispatch(
+            reazioneGruppoRemotaDispositivoRichiesta({
+              groupId,
+              targetMessageId,
+              emoji,
+            }),
+          );
+          return;
+        }
         const previousEmoji = target.reazioni?.[ownId] ?? null;
         const content = serializeContenutoMessaggio({
           type: 'chat.reaction',

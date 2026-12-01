@@ -357,6 +357,33 @@ export const invioRemotoGruppoDispositivoRichiesto = createAction<{
   menzioni?: TacitusId[];
 }>('dispositivi/invioRemotoGruppoDispositivoRichiesto');
 
+export const invioContattoCondivisoRemotoDispositivoRichiesto = createAction<{
+  tacitusId: TacitusId;
+  contatto: ContattoCondiviso;
+}>('dispositivi/invioContattoCondivisoRemotoDispositivoRichiesto');
+
+export const invioContattoCondivisoGruppoRemotoDispositivoRichiesto =
+  createAction<{
+    groupId: GroupId;
+    contatto: ContattoCondiviso;
+  }>('dispositivi/invioContattoCondivisoGruppoRemotoDispositivoRichiesto');
+
+export const reazioneRemotaDispositivoRichiesta = createAction<{
+  tacitusId: TacitusId;
+  targetMessageId: string;
+  emoji: string | null;
+}>('dispositivi/reazioneRemotaDispositivoRichiesta');
+
+export const reazioneGruppoRemotaDispositivoRichiesta = createAction<{
+  groupId: GroupId;
+  targetMessageId: string;
+  emoji: string | null;
+}>('dispositivi/reazioneGruppoRemotaDispositivoRichiesta');
+
+export const gruppoRecuperatoDaSync = createAction<GroupId>(
+  'gruppi/gruppoRecuperatoDaSync',
+);
+
 export const sincronizzazioneManualeRichiesta = createAction(
   'dispositivi/sincronizzazioneManualeRichiesta',
 );

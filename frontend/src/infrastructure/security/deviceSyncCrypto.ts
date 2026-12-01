@@ -68,6 +68,10 @@ export const resetDeviceSyncCrypto = (): void => {
   peerSyncKeys.clear();
 };
 
+export const deletePeerSyncKey = (peerDeviceId: string): void => {
+  peerSyncKeys.delete(peerDeviceId);
+};
+
 export const getPeerSyncKey = (peerDeviceId: string): CryptoKey | undefined =>
   peerSyncKeys.get(peerDeviceId);
 

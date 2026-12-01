@@ -112,6 +112,11 @@ export const registerSessioniSicureListeners = (
     dispatch: (action: { type: string; payload?: unknown }) => unknown,
     getState: () => unknown,
   ) => {
+    try {
+      if (leggiIdentitaLocale().provider === 'linked-device') return;
+    } catch {
+      return;
+    }
     const currentState = getState() as RootState;
     if (
       !currentState.relazioni?.contatti?.[tacitusId] ||
