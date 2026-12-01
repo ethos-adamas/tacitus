@@ -1,0 +1,122 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import ChatMediaSection, { type MediaMessage } from '../ChatMediaSection';
+
+const { loadAlbum } = vi.hoisted(() => ({ loadAlbum: vi.fn() }));
+
+vi.mock('../../../infrastructure/persistence/localPersistence', () => ({
+  loadAlbum,
+}));
+vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
+  leggiIdentitaLocale: vi.fn(() => ({ provider: 'browser' })),
+}));
+
+const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+describe('ChatMediaSection', () => {
+  afterEach(() => {
+    cleanup();
+    loadAlbum.mockReset();
+  });
+
+  it('mostra lo stato vuoto senza caricare nulla quando non ci sono foto', () => {
+    // Given / When
+    render(
+      <ChatMediaSection
+        scopeId={bobId}
+        messages={[
+          {
+            id: 'm1',
+            creatoIl: 1_700_000_000_000,
+            direzione: 'ricevuto',
+          },
+        ]}
+        contactName="Bob"
+        open={true}
+      />,
+    );
+
+    // Then
+    expect(screen.getByText('Media')).toBeDefined();
+    expect(
+      screen.getByText('Nessuna foto condivisa in questa conversazione.'),
+    ).toBeDefined();
+    expect(loadAlbum).not.toHaveBeenCalled();
+  });
+
+  it('carica le foto solo quando aperto, le ordina dalla più recente, apre PhotoViewer e permette di saltare al messaggio', async () => {
+    // Given: due album nella conversazione (uno vecchio di Bob, uno recente tuo)
+    const messages: MediaMessage[] = [
+      {
+        id: 'm-old',
+        creatoIl: 1_700_000_000_000,
+        direzione: 'ricevuto',
+        album: { id: 'album-old', count: 1 },
+      },
+      {
+        id: 'm-new',
+        creatoIl: 1_700_000_500_000,
+        direzione: 'inviato',
+        album: { id: 'album-new', count: 2 },
+      },
+    ];
+    loadAlbum.mockImplementation(
+      async (_identity: unknown, _scope: unknown, albumId: string) =>
+        albumId === 'album-new'
+          ? ['data:image/webp;base64,NEW1', 'data:image/webp;base64,NEW2']
+          : ['data:image/webp;base64,OLD1'],
+    );
+    const onJump = vi.fn();
+
+    // When: montato chiuso -> nessun caricamento IndexedDB
+    const { rerender } = render(
+      <ChatMediaSection
+        scopeId={bobId}
+        messages={messages}
+        contactName="Bob"
+        open={false}
+        onJumpToMessage={onJump}
+      />,
+    );
+    expect(loadAlbum).not.toHaveBeenCalled();
+
+    // When: si apre il pannello impostazioni
+    rerender(
+      <ChatMediaSection
+        scopeId={bobId}
+        messages={messages}
+        contactName="Bob"
+        open={true}
+        onJumpToMessage={onJump}
+      />,
+    );
+
+    // Then: mostra il conteggio totale (3) e carica tutte le miniature in ordine più recente prima
+    expect(screen.getByText('Media (3)')).toBeDefined();
+    await waitFor(() => {
+      const imgs = screen.getAllByRole('img');
+      expect(imgs).toHaveLength(3);
+      expect(imgs[0].getAttribute('src')).toBe('data:image/webp;base64,NEW1');
+      expect(imgs[1].getAttribute('src')).toBe('data:image/webp;base64,NEW2');
+      expect(imgs[2].getAttribute('src')).toBe('data:image/webp;base64,OLD1');
+    });
+
+    // When: clicca sulla prima foto -> apre PhotoViewer
+    fireEvent.click(screen.getByRole('button', { name: /Foto 1 di Tu/ }));
+    expect(screen.getByText('1 / 3')).toBeDefined();
+
+    // When: chiude PhotoViewer e clicca Mostra nella chat sull'album vecchio di Bob
+    fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Mostra foto di Bob nella chat' }),
+    );
+    expect(onJump).toHaveBeenCalledWith('m-old');
+  });
+});

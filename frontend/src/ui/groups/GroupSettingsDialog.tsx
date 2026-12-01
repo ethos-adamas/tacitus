@@ -20,6 +20,7 @@ import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { Modal } from '../kit/Modal';
+import ChatMediaSection from '../conversation/ChatMediaSection';
 
 type CreatorTab = 'added' | 'pending';
 
@@ -172,12 +173,14 @@ type GroupSettingsDialogProps = {
   isCreator: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onJumpToMessage?: (messageId: string) => void;
   trigger: ReactElement;
 };
 
 const GroupSettingsDialog = ({
   group,
   isCreator,
+  onJumpToMessage,
   onOpenChange,
   open,
   presences,
@@ -402,6 +405,13 @@ const GroupSettingsDialog = ({
           </div>
         </section>
       )}
+
+      <ChatMediaSection
+        scopeId={group.groupId}
+        messages={group.messaggi}
+        open={open}
+        onJumpToMessage={onJumpToMessage}
+      />
 
       {error && <p role="alert">{error}</p>}
 

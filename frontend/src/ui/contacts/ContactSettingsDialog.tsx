@@ -2,21 +2,27 @@ import { useState } from 'react';
 import { Ellipsis } from 'lucide-react';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useSelector } from '../../application/store/hooks';
+import type { Messaggio } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { Modal } from '../kit/Modal';
 import { AlbumConsent } from '../conversation/Album';
+import ChatMediaSection from '../conversation/ChatMediaSection';
+
+const EMPTY_MESSAGES: readonly Messaggio[] = [];
 
 type ContactSettingsDialogProps = {
   tacitusId: TacitusId;
   nickname: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onJumpToMessage?: (messageId: string) => void;
 };
 
 const ContactSettingsDialog = ({
   nickname,
+  onJumpToMessage,
   onOpenChange,
   open,
   tacitusId,
@@ -27,6 +33,10 @@ const ContactSettingsDialog = ({
   const { bloccaContatto, rimuoviContatto } = useRelazioni();
   const ricezioneGlobale = useSelector(
     state => state.album.preferenze.abilitate,
+  );
+  const messages = useSelector(
+    state =>
+      state.conversazioni.perContatto[tacitusId]?.messaggi ?? EMPTY_MESSAGES,
   );
   const error = useSelector(state => state.feedback.errore);
 
@@ -68,6 +78,13 @@ const ContactSettingsDialog = ({
           generali.
         </p>
       )}
+      <ChatMediaSection
+        scopeId={tacitusId}
+        messages={messages}
+        contactName={nickname}
+        open={dialogOpen}
+        onJumpToMessage={onJumpToMessage}
+      />
       {error && <p role="alert">{error}</p>}
       <section className="contact-management">
         <h3>Gestione del Contatto</h3>
