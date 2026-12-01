@@ -8,9 +8,11 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowLeft, Ellipsis, Users } from 'lucide-react';
+import { ArrowLeft, Ellipsis, Search, Users } from 'lucide-react';
 import { useGruppi } from '../../application/hooks/useGruppi';
-import { useSelector } from '../../application/store/hooks';
+import { useRicercaInChat } from '../../application/hooks/useRicercaMessaggi';
+import { useDispatch, useSelector } from '../../application/store/hooks';
+import { navigazioneMessaggioCompletata } from '../../application/store/navigazioneSlice';
 import {
   selectBozzaGruppo,
   type GruppoAttivoView,
@@ -31,8 +33,11 @@ import {
 import type { Tema } from '../../domain/preferenze';
 import type { TacitusId } from '../../domain/tacitusId';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
+import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
 import { contactField } from '../contacts/contactField';
 import { AlbumGallery } from '../conversation/Album';
+import ChatSearchBar from '../conversation/ChatSearchBar';
+import HighlightedText from '../conversation/HighlightedText';
 import MessageComposer from '../conversation/MessageComposer';
 import MessageContextMenu from '../conversation/MessageContextMenu';
 import MessageReactions from '../conversation/MessageReactions';
@@ -102,6 +107,7 @@ type GroupMessageProps = {
   showSender: boolean;
   showTimestamp: boolean;
   highlighted: boolean;
+  highlightRanges?: readonly SearchMatchRange[];
   reactionsDisabled: boolean;
   resolveReactionAuthorName: (tacitusId: TacitusId) => string;
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
@@ -120,6 +126,7 @@ const GroupMessage = memo(
   ({
     groupId,
     highlighted,
+    highlightRanges,
     message,
     onAlbumLoaded,
     onContextMenu,
@@ -168,7 +175,9 @@ const GroupMessage = memo(
           onOpen={onOpenPhoto}
         />
       ) : (
-        <p>{message.testo}</p>
+        <p>
+          <HighlightedText text={message.testo} ranges={highlightRanges} />
+        </p>
       )}
       {showTimestamp && (
         <time dateTime={new Date(message.creatoIl).toISOString()}>
@@ -197,6 +206,7 @@ type GroupMessageHistoryProps = {
   members: Readonly<Record<TacitusId, MembroGruppo>>;
   ownId?: TacitusId;
   highlightedMessageId?: string;
+  rangesByMessageId?: ReadonlyMap<string, readonly SearchMatchRange[]>;
   reactionsDisabled: boolean;
   resolveReactionAuthorName: (tacitusId: TacitusId) => string;
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
@@ -226,6 +236,7 @@ const GroupMessageHistory = memo(
     onPointerUp,
     onToggleReaction,
     ownId,
+    rangesByMessageId,
     reactionsDisabled,
     resolveReactionAuthorName,
   }: GroupMessageHistoryProps) =>
@@ -259,6 +270,7 @@ const GroupMessageHistory = memo(
           showSender={showSender}
           showTimestamp={showTimestamp}
           highlighted={highlightedMessageId === message.id}
+          highlightRanges={rangesByMessageId?.get(message.id)}
           reactionsDisabled={reactionsDisabled}
           resolveReactionAuthorName={resolveReactionAuthorName}
           onAlbumLoaded={onAlbumLoaded}
@@ -378,11 +390,17 @@ const GroupConversationContent = ({
   presences,
   ready,
 }: GroupConversationContentProps) => {
+  const dispatch = useDispatch();
   const connection = useSelector(state => state.connessioneRelay);
   const theme = useSelector(state => state.tema.effettivo);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
       ? state.identitaLocale.identita.tacitusId
+      : undefined,
+  );
+  const pendingJump = useSelector(state =>
+    state.navigazione.messaggioDaRaggiungere?.scopeId === group.groupId
+      ? state.navigazione.messaggioDaRaggiungere
       : undefined,
   );
   const effectiveOwnId = useMemo(
@@ -393,6 +411,20 @@ const GroupConversationContent = ({
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [searchFocusTrigger, setSearchFocusTrigger] = useState(0);
+  const { hits: searchHits, rangesByMessageId } = useRicercaInChat(
+    group.groupId,
+    'gruppo',
+    group.nome,
+    group.messaggi,
+    searchQuery,
+    searchOpen,
+  );
+  const boundedSearchIndex =
+    searchHits.length > 0 ? Math.min(searchIndex, searchHits.length - 1) : 0;
   const messagesRef = useRef<HTMLDivElement>(null);
   const messagesListRef = useRef(group.messaggi);
   useEffect(() => {
@@ -509,13 +541,90 @@ const GroupConversationContent = ({
     [effectiveOwnId, group.membri],
   );
 
-  const { jumpToBottom, newMessagesCount, showScrollToBottom } =
-    useSmartConversationScroll({
-      messagesRef,
-      messages: group.messaggi,
-      scopeKey: group.groupId,
-      scrollToBottom,
+  const {
+    cancelPendingRestore,
+    jumpToBottom,
+    newMessagesCount,
+    showScrollToBottom,
+  } = useSmartConversationScroll({
+    messagesRef,
+    messages: group.messaggi,
+    scopeKey: group.groupId,
+    scrollToBottom,
+  });
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    setSearchFocusTrigger(count => count + 1);
+  }, []);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchIndex(0);
+  }, []);
+
+  const handleSearchQueryChange = useCallback((value: string) => {
+    setSearchQuery(value);
+    setSearchIndex(0);
+  }, []);
+
+  const handleSearchPrevious = useCallback(() => {
+    if (searchHits.length === 0) return;
+    setSearchIndex(current => {
+      const next = (current + 1) % searchHits.length;
+      cancelPendingRestore();
+      jumpToMessage(searchHits[next].messageId);
+      return next;
     });
+  }, [cancelPendingRestore, jumpToMessage, searchHits]);
+
+  const handleSearchNext = useCallback(() => {
+    if (searchHits.length === 0) return;
+    setSearchIndex(current => {
+      const next = (current - 1 + searchHits.length) % searchHits.length;
+      cancelPendingRestore();
+      jumpToMessage(searchHits[next].messageId);
+      return next;
+    });
+  }, [cancelPendingRestore, jumpToMessage, searchHits]);
+
+  useEffect(() => {
+    if (!searchOpen || searchHits.length === 0) return;
+    cancelPendingRestore();
+    jumpToMessage(searchHits[0].messageId);
+  }, [cancelPendingRestore, jumpToMessage, searchHits, searchOpen]);
+
+  useEffect(() => {
+    if (!pendingJump) return;
+    cancelPendingRestore();
+    jumpToMessage(pendingJump.messageId);
+    dispatch(navigazioneMessaggioCompletata());
+  }, [cancelPendingRestore, dispatch, jumpToMessage, pendingJump]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'f'
+      ) {
+        event.preventDefault();
+        openSearch();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [openSearch]);
+
+  const handleJumpFromSettings = useCallback(
+    (messageId: string) => {
+      setSettingsOpen(false);
+      cancelPendingRestore();
+      jumpToMessage(messageId);
+    },
+    [cancelPendingRestore, jumpToMessage],
+  );
 
   const focusedMessage = activeTarget
     ? group.messaggi.find(item => item.id === activeTarget.messageId)
@@ -583,6 +692,15 @@ const GroupConversationContent = ({
           </h2>
           <small className={`contact-state ${stateClass}`}>{subtitle}</small>
         </div>
+        <Button
+          type="button"
+          variant="ghost"
+          className="chat-search-trigger icon-button"
+          onClick={openSearch}
+          aria-label="Cerca nella conversazione"
+          title="Cerca nella conversazione (Ctrl+F)">
+          <Search size={20} aria-hidden="true" />
+        </Button>
         <GroupSettingsDialog
           key={group.groupId}
           group={group}
@@ -590,6 +708,7 @@ const GroupConversationContent = ({
           isCreator={isCreator}
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
+          onJumpToMessage={handleJumpFromSettings}
           trigger={
             <Button
               type="button"
@@ -604,6 +723,18 @@ const GroupConversationContent = ({
       </div>
 
       <div className="messages-area">
+        {searchOpen && (
+          <ChatSearchBar
+            query={searchQuery}
+            totalMatches={searchHits.length}
+            activeIndex={boundedSearchIndex}
+            focusTrigger={searchFocusTrigger}
+            onQueryChange={handleSearchQueryChange}
+            onPrevious={handleSearchPrevious}
+            onNext={handleSearchNext}
+            onClose={closeSearch}
+          />
+        )}
         <div className="messages" ref={messagesRef}>
           {group.messaggi.length === 0 && (
             <p className="empty">La Conversazione è vuota.</p>
@@ -614,6 +745,7 @@ const GroupConversationContent = ({
             members={group.membri}
             ownId={effectiveOwnId}
             highlightedMessageId={highlightedMessageId}
+            rangesByMessageId={rangesByMessageId}
             reactionsDisabled={composerDisabled}
             resolveReactionAuthorName={resolveReactionAuthorName}
             onAlbumLoaded={rememberAlbum}

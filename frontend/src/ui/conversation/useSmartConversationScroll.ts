@@ -190,6 +190,7 @@ export const useSmartConversationScroll = ({
   newMessagesCount: number;
   showScrollToBottom: boolean;
   jumpToBottom: () => void;
+  cancelPendingRestore: () => void;
 } => {
   const [trackedScopeKey, setTrackedScopeKey] = useState(scopeKey);
   const [newMessagesState, setNewMessagesState] = useState<NewMessagesState>({
@@ -693,5 +694,10 @@ export const useSmartConversationScroll = ({
     scrolledUpState.scopeKey === scopeKey ? scrolledUpState.scrolledUp : false;
   const showScrollToBottom = isScrolledUp || newMessagesCount > 0;
 
-  return { newMessagesCount, showScrollToBottom, jumpToBottom };
+  return {
+    newMessagesCount,
+    showScrollToBottom,
+    jumpToBottom,
+    cancelPendingRestore,
+  };
 };

@@ -8,12 +8,14 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Search } from 'lucide-react';
 import { useConversazioneAttiva } from '../../application/hooks/useConversazioneAttiva';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
+import { useRicercaInChat } from '../../application/hooks/useRicercaMessaggi';
 import { useScambioMessaggi } from '../../application/hooks/useScambioMessaggi';
 import { useSessioniSicure } from '../../application/hooks/useSessioniSicure';
-import { useSelector } from '../../application/store/hooks';
+import { useDispatch, useSelector } from '../../application/store/hooks';
+import { navigazioneMessaggioCompletata } from '../../application/store/navigazioneSlice';
 import {
   selectBozzaConversazione,
   selectStatoContatto,
@@ -34,11 +36,14 @@ import type {
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
+import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
 import ContactSettingsDialog from '../contacts/ContactSettingsDialog';
 import { contactField } from '../contacts/contactField';
 import { Button } from '../kit/Button';
 import PhotoViewer from '../kit/PhotoViewer';
 import { AlbumGallery } from './Album';
+import ChatSearchBar from './ChatSearchBar';
+import HighlightedText from './HighlightedText';
 import MessageComposer from './MessageComposer';
 import MessageContextMenu from './MessageContextMenu';
 import MessageReactions from './MessageReactions';
@@ -87,6 +92,7 @@ type MessageProps = {
   replyAuthor?: string;
   showTimestamp: boolean;
   highlighted: boolean;
+  highlightRanges?: readonly SearchMatchRange[];
   reactionsDisabled: boolean;
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
   onOpenPhoto: (albumId: string, index: number) => void;
@@ -103,6 +109,7 @@ type MessageProps = {
 const Message = memo(
   ({
     highlighted,
+    highlightRanges,
     message,
     onAlbumLoaded,
     onContextMenu,
@@ -143,7 +150,9 @@ const Message = memo(
           onOpen={onOpenPhoto}
         />
       ) : (
-        <p>{message.testo}</p>
+        <p>
+          <HighlightedText text={message.testo} ranges={highlightRanges} />
+        </p>
       )}
       {showTimestamp && (
         <time dateTime={new Date(message.creatoIl).toISOString()}>
@@ -170,6 +179,7 @@ type MessageHistoryProps = {
   contact: Contatto;
   ownId?: TacitusId;
   highlightedMessageId?: string;
+  rangesByMessageId?: ReadonlyMap<string, readonly SearchMatchRange[]>;
   reactionsDisabled: boolean;
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
   onOpenPhoto: (albumId: string, index: number) => void;
@@ -198,6 +208,7 @@ const MessageHistory = memo(
     onPointerUp,
     onToggleReaction,
     ownId,
+    rangesByMessageId,
     reactionsDisabled,
   }: MessageHistoryProps) =>
     messages.map((message, index) => (
@@ -218,6 +229,7 @@ const MessageHistory = memo(
         }
         showTimestamp={messages[index + 1]?.direzione !== message.direzione}
         highlighted={highlightedMessageId === message.id}
+        highlightRanges={rangesByMessageId?.get(message.id)}
         reactionsDisabled={reactionsDisabled}
         onAlbumLoaded={onAlbumLoaded}
         onOpenPhoto={onOpenPhoto}
@@ -307,11 +319,17 @@ const ConversationContent = ({
   relationship,
   onBack,
 }: ConversationContentProps) => {
+  const dispatch = useDispatch();
   const connection = useSelector(state => state.connessioneRelay);
   const theme = useSelector(state => state.tema.effettivo);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
       ? state.identitaLocale.identita.tacitusId
+      : undefined,
+  );
+  const pendingJump = useSelector(state =>
+    state.navigazione.messaggioDaRaggiungere?.scopeId === contact.tacitusId
+      ? state.navigazione.messaggioDaRaggiungere
       : undefined,
   );
   const secureSession = useSessioniSicure(contact.tacitusId);
@@ -358,6 +376,20 @@ const ConversationContent = ({
   }, [conversation.messaggi]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [searchFocusTrigger, setSearchFocusTrigger] = useState(0);
+  const { hits: searchHits, rangesByMessageId } = useRicercaInChat(
+    contact.tacitusId,
+    'contatto',
+    contact.nickname,
+    conversation.messaggi,
+    searchQuery,
+    searchOpen,
+  );
+  const boundedSearchIndex =
+    searchHits.length > 0 ? Math.min(searchIndex, searchHits.length - 1) : 0;
   const { handleComposerFocus, scrollToBottom } =
     useScrollToBottomOnKeyboard(messagesRef);
   const { highlightedMessageId, jumpToMessage, jumpToNextUnreadReaction } =
@@ -445,13 +477,90 @@ const ConversationContent = ({
     );
   }, [conversation.reazioniNonLette, jumpToNextUnreadReaction, visitaReazione]);
 
-  const { jumpToBottom, newMessagesCount, showScrollToBottom } =
-    useSmartConversationScroll({
-      messagesRef,
-      messages: conversation.messaggi,
-      scopeKey: contact.tacitusId,
-      scrollToBottom,
+  const {
+    cancelPendingRestore,
+    jumpToBottom,
+    newMessagesCount,
+    showScrollToBottom,
+  } = useSmartConversationScroll({
+    messagesRef,
+    messages: conversation.messaggi,
+    scopeKey: contact.tacitusId,
+    scrollToBottom,
+  });
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    setSearchFocusTrigger(count => count + 1);
+  }, []);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchIndex(0);
+  }, []);
+
+  const handleSearchQueryChange = useCallback((value: string) => {
+    setSearchQuery(value);
+    setSearchIndex(0);
+  }, []);
+
+  const handleSearchPrevious = useCallback(() => {
+    if (searchHits.length === 0) return;
+    setSearchIndex(current => {
+      const next = (current + 1) % searchHits.length;
+      cancelPendingRestore();
+      jumpToMessage(searchHits[next].messageId);
+      return next;
     });
+  }, [cancelPendingRestore, jumpToMessage, searchHits]);
+
+  const handleSearchNext = useCallback(() => {
+    if (searchHits.length === 0) return;
+    setSearchIndex(current => {
+      const next = (current - 1 + searchHits.length) % searchHits.length;
+      cancelPendingRestore();
+      jumpToMessage(searchHits[next].messageId);
+      return next;
+    });
+  }, [cancelPendingRestore, jumpToMessage, searchHits]);
+
+  useEffect(() => {
+    if (!searchOpen || searchHits.length === 0) return;
+    cancelPendingRestore();
+    jumpToMessage(searchHits[0].messageId);
+  }, [cancelPendingRestore, jumpToMessage, searchHits, searchOpen]);
+
+  useEffect(() => {
+    if (!pendingJump) return;
+    cancelPendingRestore();
+    jumpToMessage(pendingJump.messageId);
+    dispatch(navigazioneMessaggioCompletata());
+  }, [cancelPendingRestore, dispatch, jumpToMessage, pendingJump]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'f'
+      ) {
+        event.preventDefault();
+        openSearch();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [openSearch]);
+
+  const handleJumpFromSettings = useCallback(
+    (messageId: string) => {
+      setSettingsOpen(false);
+      cancelPendingRestore();
+      jumpToMessage(messageId);
+    },
+    [cancelPendingRestore, jumpToMessage],
+  );
 
   const focusedMessage = activeTarget
     ? conversation.messaggi.find(item => item.id === activeTarget.messageId)
@@ -520,15 +629,37 @@ const ConversationContent = ({
             Riattiva
           </Button>
         )}
+        <Button
+          type="button"
+          variant="ghost"
+          className="chat-search-trigger icon-button"
+          onClick={openSearch}
+          aria-label="Cerca nella conversazione"
+          title="Cerca nella conversazione (Ctrl+F)">
+          <Search size={20} aria-hidden="true" />
+        </Button>
         <ContactSettingsDialog
           key={contact.tacitusId}
           tacitusId={contact.tacitusId}
           nickname={contact.nickname}
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
+          onJumpToMessage={handleJumpFromSettings}
         />
       </div>
       <div className="messages-area">
+        {searchOpen && (
+          <ChatSearchBar
+            query={searchQuery}
+            totalMatches={searchHits.length}
+            activeIndex={boundedSearchIndex}
+            focusTrigger={searchFocusTrigger}
+            onQueryChange={handleSearchQueryChange}
+            onPrevious={handleSearchPrevious}
+            onNext={handleSearchNext}
+            onClose={closeSearch}
+          />
+        )}
         <div className="messages" ref={messagesRef}>
           {conversation.messaggi.length === 0 && (
             <p className="empty">La Conversazione è vuota.</p>
@@ -538,6 +669,7 @@ const ConversationContent = ({
             contact={contact}
             ownId={ownId}
             highlightedMessageId={highlightedMessageId}
+            rangesByMessageId={rangesByMessageId}
             reactionsDisabled={!canSendText}
             onAlbumLoaded={rememberAlbum}
             onOpenPhoto={openPhoto}

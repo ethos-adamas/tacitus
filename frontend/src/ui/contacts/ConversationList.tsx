@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   PanelLeftClose,
   Plus,
+  Search,
   ShieldBan,
   ShieldCheck,
   UserRound,
@@ -14,7 +15,11 @@ import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
 import { erroreMostrato } from '../../application/store/feedbackSlice';
-import { pannelloContattiAlternato } from '../../application/store/navigazioneSlice';
+import {
+  navigazioneMessaggioRichiesta,
+  pannelloContattiAlternato,
+  pannelloContattiImpostato,
+} from '../../application/store/navigazioneSlice';
 import {
   selectIdentitaBloccate,
   selectRichiesteContattoRicevute,
@@ -32,6 +37,8 @@ import {
   clearPendingContactLink,
   readPendingContactLink,
 } from '../../infrastructure/contacts/contactLink';
+import type { SearchChatKind } from '../../infrastructure/search/messageSearchIndex';
+import GlobalSearchPanel from '../conversation/GlobalSearchPanel';
 import CreateGroupDialog from '../groups/CreateGroupDialog';
 import { Button } from '../kit/Button';
 import AddContactDialog from './AddContactDialog';
@@ -383,6 +390,58 @@ const ConversationList = () => {
     TacitusId | undefined
   >(() => (shouldOpenInitialDialog ? initialLinkId : undefined));
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [globalSearchFocusTrigger, setGlobalSearchFocusTrigger] = useState(0);
+
+  const openGlobalSearch = useCallback(() => {
+    if (collapsed) {
+      dispatch(pannelloContattiImpostato(false));
+    }
+    setGlobalSearchOpen(true);
+    setGlobalSearchFocusTrigger(count => count + 1);
+  }, [collapsed, dispatch]);
+
+  const closeGlobalSearch = useCallback(() => {
+    setGlobalSearchOpen(false);
+  }, []);
+
+  const handleGlobalSelectChat = useCallback(
+    (scopeId: string, kind: SearchChatKind) => {
+      if (kind === 'gruppo') {
+        selezionaGruppo(scopeId as GroupId);
+      } else {
+        seleziona(scopeId as TacitusId);
+      }
+    },
+    [seleziona, selezionaGruppo],
+  );
+
+  const handleGlobalSelectMessage = useCallback(
+    (scopeId: string, kind: SearchChatKind, messageId: string) => {
+      if (kind === 'gruppo') {
+        selezionaGruppo(scopeId as GroupId);
+      } else {
+        seleziona(scopeId as TacitusId);
+      }
+      dispatch(navigazioneMessaggioRichiesta({ scopeId, messageId }));
+    },
+    [dispatch, seleziona, selezionaGruppo],
+  );
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'k'
+      ) {
+        event.preventDefault();
+        openGlobalSearch();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [openGlobalSearch]);
 
   useEffect(() => {
     if (!initialLinkId) return;
@@ -451,6 +510,14 @@ const ConversationList = () => {
           title={collapsed ? 'Espandi Contatti' : 'Riduci Contatti'}>
           <PanelLeftClose size={22} aria-hidden="true" />
         </Button>
+        <Button
+          variant="ghost"
+          className="global-search-trigger icon-button"
+          onClick={openGlobalSearch}
+          aria-label="Cerca in tutte le chat"
+          title="Cerca in tutte le chat (Ctrl+K)">
+          <Search size={20} aria-hidden="true" />
+        </Button>
         <CreateGroupDialog
           open={groupDialogOpen}
           onClose={closeGroupDialog}
@@ -482,6 +549,15 @@ const ConversationList = () => {
           }
         />
       </div>
+      {!collapsed && (
+        <GlobalSearchPanel
+          open={globalSearchOpen}
+          focusTrigger={globalSearchFocusTrigger}
+          onClose={closeGlobalSearch}
+          onSelectChat={handleGlobalSelectChat}
+          onSelectMessage={handleGlobalSelectMessage}
+        />
+      )}
       {isEmpty ? (
         <p className="empty">
           Condividi il tuo QR o aggiungi il Tacitus ID di una persona.

@@ -1,0 +1,229 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
+import { Provider } from 'react-redux';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  conversazioneSelezionata,
+  conversazioniCaricate,
+} from '../../../application/store/conversazioniSlice';
+import {
+  contattoAssociato,
+  relayConnesso,
+  sessioneSicuraStabilita,
+} from '../../../application/store/eventi';
+import {
+  gruppoCreato,
+  prontezzaGruppoCambiata,
+} from '../../../application/store/gruppiSlice';
+import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { pannelloContattiImpostato } from '../../../application/store/navigazioneSlice';
+import { createTestStore } from '../../../application/store/store';
+import type { GroupId, Gruppo } from '../../../domain/gruppi';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import AuthenticatedApplication from '../../shell/AuthenticatedApplication';
+
+const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+
+const setupAppWithChats = () => {
+  const store = createTestStore();
+  store.dispatch(
+    identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+  );
+  store.dispatch(relayConnesso());
+  store.dispatch(
+    contattoAssociato({
+      tacitusId: bobId,
+      nickname: 'bob',
+      online: true,
+      peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+    }),
+  );
+  store.dispatch(
+    contattoAssociato({
+      tacitusId: carolId,
+      nickname: 'carol',
+      online: true,
+      peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+    }),
+  );
+  store.dispatch(sessioneSicuraStabilita(bobId));
+  store.dispatch(sessioneSicuraStabilita(carolId));
+  store.dispatch(
+    conversazioniCaricate({
+      perContatto: {
+        [bobId]: {
+          tacitusId: bobId,
+          bozza: '',
+          nonLetti: 0,
+          messaggi: [
+            {
+              id: 'bob-1',
+              direzione: 'ricevuto',
+              testo: 'Primo messaggio sulla ricetta segreta della focaccia',
+              creatoIl: 1_700_000_001_000,
+            },
+            {
+              id: 'bob-2',
+              direzione: 'inviato',
+              testo: 'Perfetto, la focaccia è ottima!',
+              creatoIl: 1_700_000_002_000,
+            },
+          ],
+        },
+        [carolId]: {
+          tacitusId: carolId,
+          bozza: '',
+          nonLetti: 0,
+          messaggi: [
+            {
+              id: 'carol-1',
+              direzione: 'ricevuto',
+              testo: 'Appuntamento in città venerdì',
+              creatoIl: 1_700_000_003_000,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  const gruppo: Gruppo = {
+    groupId,
+    nome: 'Olivetti',
+    creatoreId: aliceId,
+    stato: 'attivo',
+    epocaCorrente: 1,
+    certificatoMembro: {
+      creatoreNickname: 'alice',
+      creatorePublicKey: 'pk-alice',
+      epoca: 1,
+      firma: 'sig',
+    },
+    membri: {
+      [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+      [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+    },
+    invitatiInAttesa: {},
+    revoche: {},
+    messaggi: [
+      {
+        id: 'grp-1',
+        direzione: 'ricevuto',
+        mittenteId: bobId,
+        mittenteNickname: 'bob',
+        testo: 'Riunione di architettura domani mattina',
+        creatoIl: 1_700_000_004_000,
+      },
+    ],
+    bozza: '',
+    nonLetti: 0,
+  };
+  store.dispatch(gruppoCreato(gruppo));
+  store.dispatch(prontezzaGruppoCambiata({ groupId, pronto: true }));
+  return {
+    store,
+    ...render(
+      <Provider store={store}>
+        <AuthenticatedApplication />
+      </Provider>,
+    ),
+  };
+};
+
+describe('Ricerca globale e ricerca in-chat', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('cerca globalmente su chat 1-a-1 e gruppi (anche con Ctrl+K espandendo la sidebar) e apre il messaggio selezionato', () => {
+    // Given: app con sidebar ridotta, due chat 1-a-1 e un gruppo
+    const { store } = setupAppWithChats();
+    act(() => {
+      store.dispatch(pannelloContattiImpostato(true));
+    });
+    expect(store.getState().navigazione.contattiRidotti).toBe(true);
+
+    // When: Ctrl+K apre la ricerca globale ed espande la sidebar
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(store.getState().navigazione.contattiRidotti).toBe(false);
+
+    const globalInput = screen.getByRole('searchbox', {
+      name: 'Cerca in tutte le chat',
+    }) as HTMLInputElement;
+
+    // When: cerca un messaggio del gruppo con un refuso ("architettra")
+    fireEvent.change(globalInput, { target: { value: 'architettra' } });
+
+    // Then: trova il messaggio del gruppo Olivetti
+    const groupHitButton = screen.getByRole('button', {
+      name: /Olivetti.*architettura/i,
+    });
+    expect(groupHitButton).toBeDefined();
+
+    // When: clicca sul risultato -> apre il gruppo e salta al messaggio grp-1
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    fireEvent.click(groupHitButton);
+
+    // Then: il gruppo Olivetti è attivo e grp-1 è evidenziato
+    expect(store.getState().gruppi.idGruppoAttivo).toBe(groupId);
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(
+      document
+        .querySelector('[data-message-id="grp-1"]')
+        ?.classList.contains('message-highlighted'),
+    ).toBe(true);
+  });
+
+  it('cerca dentro una chat specifica con evidenziazione inline, conteggio e navigazione Su/Giù', () => {
+    // Given: conversazione con Bob aperta con 2 match per "focaccia"
+    const { store } = setupAppWithChats();
+    act(() => {
+      store.dispatch(conversazioneSelezionata(bobId));
+    });
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    // When: Ctrl+F apre la barra di ricerca in-chat e cerca "focaccia"
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const chatSearchInput = screen.getByRole('searchbox', {
+      name: 'Cerca nella conversazione',
+    }) as HTMLInputElement;
+    fireEvent.change(chatSearchInput, { target: { value: 'focaccia' } });
+
+    // Then: mostra "1 / 2", evidenzia i termini con <mark> e salta al match più recente (bob-2)
+    expect(screen.getByText('1 / 2')).toBeDefined();
+    expect(document.querySelectorAll('mark.search-highlight')).toHaveLength(2);
+    expect(
+      document
+        .querySelector('[data-message-id="bob-2"]')
+        ?.classList.contains('message-highlighted'),
+    ).toBe(true);
+
+    // When: preme "Risultato precedente" -> passa a "2 / 2" (bob-1)
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Risultato precedente' }),
+    );
+    expect(screen.getByText('2 / 2')).toBeDefined();
+    expect(
+      document
+        .querySelector('[data-message-id="bob-1"]')
+        ?.classList.contains('message-highlighted'),
+    ).toBe(true);
+
+    // When: Escape chiude la ricerca e rimuove le evidenziazioni inline
+    fireEvent.keyDown(chatSearchInput, { key: 'Escape' });
+    expect(
+      screen.queryByRole('searchbox', { name: 'Cerca nella conversazione' }),
+    ).toBeNull();
+    expect(document.querySelectorAll('mark.search-highlight')).toHaveLength(0);
+  });
+});
