@@ -1,11 +1,42 @@
 import { createSelector } from '@reduxjs/toolkit';
-import type { GroupId, StatoGruppo } from '../../domain/gruppi';
+import type { Conversazione } from '../../domain/conversazioni';
+import type { GroupId, Gruppo, StatoGruppo } from '../../domain/gruppi';
 import type { StatoContatto } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import type { RootState } from './store';
 
+const EMPTY_PRESENCES: Record<TacitusId, boolean> = {};
+
+const sameShallowRecord = <T extends Record<string, unknown>>(
+  left: T,
+  right: T,
+): boolean => {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every(key => Object.is(left[key], right[key]));
+};
+
+const sameShallowList = <T extends Record<string, unknown>>(
+  left: readonly T[],
+  right: readonly T[],
+): boolean =>
+  left.length === right.length &&
+  left.every((item, index) => sameShallowRecord(item, right[index]));
+
+export type ConversazioneAttivaView = Omit<Conversazione, 'bozza'>;
+export type GruppoAttivoView = Omit<Gruppo, 'bozza'>;
+
 export const selectConversazione = (state: RootState, tacitusId: TacitusId) =>
   state.conversazioni.perContatto[tacitusId];
+
+export const selectBozzaConversazione = (
+  state: RootState,
+  tacitusId: TacitusId,
+): string => state.conversazioni.perContatto[tacitusId]?.bozza ?? '';
+
+export const selectBozzaGruppo = (state: RootState, groupId: GroupId): string =>
+  state.gruppi.perGruppo[groupId]?.bozza ?? '';
 
 export const selectContatti = createSelector(
   [(state: RootState) => state.relazioni.contatti],
@@ -101,25 +132,92 @@ export const selectElencoConversazioni = createSelector(
       };
     }),
   ],
+  {
+    memoizeOptions: {
+      resultEqualityCheck: sameShallowList,
+    },
+  },
 );
 
 export const selectConversazioneAttiva = createSelector(
   [
-    (state: RootState) => state.conversazioni,
-    (state: RootState) => state.relazioni,
-    (state: RootState) => state.presenzeContatti,
-    (state: RootState) => state.sessioniSicure,
+    (state: RootState) => state.conversazioni.idConversazioneAttiva,
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
+      return id ? state.relazioni.contatti[id] : undefined;
+    },
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
+      return id ? state.conversazioni.perContatto[id]?.messaggi : undefined;
+    },
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
+      return id ? state.conversazioni.perContatto[id]?.nonLetti : undefined;
+    },
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
+      return id
+        ? state.conversazioni.perContatto[id]?.rispostaInCorso
+        : undefined;
+    },
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
+      return id
+        ? state.conversazioni.perContatto[id]?.reazioniNonLette
+        : undefined;
+    },
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
+      return id ? state.relazioni.intenti[id] !== undefined : false;
+    },
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
+      return id ? state.presenzeContatti[id] : undefined;
+    },
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
+      return id ? state.relazioni.relazioni[id] : undefined;
+    },
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
+      return id ? state.sessioniSicure[id] : undefined;
+    },
   ],
-  (conversazioni, relazioni, presenzeContatti, sessioniSicure) => {
-    const tacitusId = conversazioni.idConversazioneAttiva;
-    if (!tacitusId) return undefined;
+  (
+    tacitusId,
+    contatto,
+    messaggi,
+    nonLetti,
+    rispostaInCorso,
+    reazioniNonLette,
+    intentoInCorso,
+    presenza,
+    relazione,
+    sessioneSicura,
+  ) => {
+    if (
+      !tacitusId ||
+      !contatto ||
+      !messaggi ||
+      nonLetti === undefined ||
+      !relazione
+    ) {
+      return undefined;
+    }
+    const conversazione: ConversazioneAttivaView = {
+      tacitusId,
+      messaggi,
+      nonLetti,
+      ...(rispostaInCorso !== undefined ? { rispostaInCorso } : {}),
+      ...(reazioniNonLette !== undefined ? { reazioniNonLette } : {}),
+    };
     return {
-      contatto: relazioni.contatti[tacitusId],
-      conversazione: conversazioni.perContatto[tacitusId],
-      intentoInCorso: relazioni.intenti[tacitusId] !== undefined,
-      presenza: presenzeContatti[tacitusId],
-      relazione: relazioni.relazioni[tacitusId],
-      sessioneSicura: sessioniSicure[tacitusId],
+      contatto,
+      conversazione,
+      intentoInCorso,
+      presenza,
+      relazione,
+      sessioneSicura,
     };
   },
 );
@@ -158,30 +256,134 @@ export const selectElencoGruppi = createSelector(
       ).filter(Boolean).length,
       pronto: gruppi.prontiPerGruppo[gruppo.groupId] === true,
     })),
+  {
+    memoizeOptions: {
+      resultEqualityCheck: sameShallowList,
+    },
+  },
 );
 
 export const selectGruppoAttivo = createSelector(
   [
-    (state: RootState) => state.gruppi,
-    (state: RootState) => state.identitaLocale,
+    (state: RootState) => state.gruppi.idGruppoAttivo,
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.nome : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.creatoreId : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.stato : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.epocaCorrente : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.certificatoMembro : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.membri : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.invitatiInAttesa : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.revoche : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.messaggi : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.nonLetti : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.rispostaInCorso : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.reazioniNonLette : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.presenzePerGruppo[id] : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.prontiPerGruppo[id] === true : false;
+    },
+    (state: RootState) =>
+      state.identitaLocale.stato === 'pronta'
+        ? state.identitaLocale.identita.tacitusId
+        : undefined,
   ],
-  (gruppi, identitaLocale) => {
-    const groupId = gruppi.idGruppoAttivo;
-    if (!groupId) return undefined;
-    const gruppo = gruppi.perGruppo[groupId];
-    if (!gruppo) return undefined;
-    const presenze = gruppi.presenzePerGruppo[groupId] ?? {};
-    const onlineCount = Object.values(presenze).filter(Boolean).length;
-    const ownId =
-      identitaLocale.stato === 'pronta'
-        ? identitaLocale.identita.tacitusId
-        : undefined;
+  (
+    groupId,
+    nome,
+    creatoreId,
+    stato,
+    epocaCorrente,
+    certificatoMembro,
+    membri,
+    invitatiInAttesa,
+    revoche,
+    messaggi,
+    nonLetti,
+    rispostaInCorso,
+    reazioniNonLette,
+    presenze,
+    pronto,
+    ownId,
+  ) => {
+    if (
+      !groupId ||
+      nome === undefined ||
+      !creatoreId ||
+      !stato ||
+      epocaCorrente === undefined ||
+      !certificatoMembro ||
+      !membri ||
+      !invitatiInAttesa ||
+      !revoche ||
+      !messaggi ||
+      nonLetti === undefined
+    ) {
+      return undefined;
+    }
+    const effectivePresences = presenze ?? EMPTY_PRESENCES;
+    const onlineCount =
+      Object.values(effectivePresences).filter(Boolean).length;
+    const gruppo: GruppoAttivoView = {
+      groupId,
+      nome,
+      creatoreId,
+      stato,
+      epocaCorrente,
+      certificatoMembro,
+      membri,
+      invitatiInAttesa,
+      revoche,
+      messaggi,
+      nonLetti,
+      ...(rispostaInCorso !== undefined ? { rispostaInCorso } : {}),
+      ...(reazioniNonLette !== undefined ? { reazioniNonLette } : {}),
+    };
     return {
       gruppo,
-      presenze,
+      presenze: effectivePresences,
       onlineCount,
-      pronto: gruppi.prontiPerGruppo[groupId] === true,
-      sonoCreatore: ownId !== undefined && gruppo.creatoreId === ownId,
+      pronto,
+      sonoCreatore: ownId !== undefined && creatoreId === ownId,
     };
   },
 );

@@ -54,6 +54,11 @@ export const useMessageContextTrigger = ({
     !disabled && activeState !== undefined && activeState.scopeKey === scopeKey
       ? activeState.target
       : undefined;
+  const activeTargetModeRef = useRef(activeTarget?.mode);
+
+  useEffect(() => {
+    activeTargetModeRef.current = activeTarget?.mode;
+  }, [activeTarget?.mode]);
 
   const clearLongPressTimer = useCallback(() => {
     if (timerRef.current !== undefined) {
@@ -153,7 +158,7 @@ export const useMessageContextTrigger = ({
       if (
         nativePointerType === 'touch' ||
         activeLongPressPointerRef.current !== undefined ||
-        activeTarget?.mode === 'mobile'
+        activeTargetModeRef.current === 'mobile'
       ) {
         event.preventDefault();
         return;
@@ -175,7 +180,7 @@ export const useMessageContextTrigger = ({
         },
       });
     },
-    [activeTarget?.mode, disabled, scopeKey],
+    [disabled, scopeKey],
   );
 
   const handlePointerDown = useCallback(

@@ -239,31 +239,37 @@ const EmojiComposer = ({
     onFiles(itemFiles.filter((file): file is File => file !== null));
   };
 
+  const resizeTextarea = useCallback(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    // Resetting the height relayouts the whole Conversazione: skip it while one line still fits.
+    if (
+      textarea.style.height === '48px' &&
+      textarea.scrollHeight <= textarea.clientHeight
+    )
+      return;
+    textarea.style.height = 'auto';
+    textarea.style.height = `${Math.max(48, Math.min(textarea.scrollHeight, 144))}px`;
+  }, []);
+
   useLayoutEffect(() => {
+    resizeTextarea();
+  }, [resizeTextarea, value]);
+
+  useEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
     let active = true;
     let frame = 0;
     let width = textarea.clientWidth;
-    const resize = () => {
-      // Resetting the height relayouts the whole Conversazione: skip it while one line still fits.
-      if (
-        textarea.style.height === '48px' &&
-        textarea.scrollHeight <= textarea.clientHeight
-      )
-        return;
-      textarea.style.height = 'auto';
-      textarea.style.height = `${Math.max(48, Math.min(textarea.scrollHeight, 144))}px`;
-    };
     const resized = () => {
       if (textarea.clientWidth === width) return;
       width = textarea.clientWidth;
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(resize);
+      frame = requestAnimationFrame(resizeTextarea);
     };
-    resize();
     void document.fonts?.ready.then(() => {
-      if (active) resize();
+      if (active) resizeTextarea();
     });
     const observer =
       typeof ResizeObserver === 'undefined'
@@ -275,7 +281,7 @@ const EmojiComposer = ({
       observer?.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [value]);
+  }, [resizeTextarea]);
 
   useEffect(() => {
     if (!pickerVisible && !visibleSuggestions.length) return;

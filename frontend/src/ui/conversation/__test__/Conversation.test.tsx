@@ -23,6 +23,10 @@ import {
   sessioneSicuraStabilita,
 } from '../../../application/store/eventi';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import {
+  selectConversazioneAttiva,
+  selectElencoConversazioni,
+} from '../../../application/store/selectors';
 import { createTestStore } from '../../../application/store/store';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { REACTION_FREQUENCY_KEY } from '../../../infrastructure/emoji/reactionFrequency';
@@ -790,5 +794,97 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
     expect(
       screen.queryByRole('button', { name: 'Vai ai nuovi messaggi' }),
     ).toBeNull();
+  });
+});
+
+describe('Conversation render isolation', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const renderConversationWithHistory = (count: number) => {
+    const { store, ...view } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+    const messaggi = Array.from({ length: count }, (_, index) => ({
+      id: `hist-${index}`,
+      direzione: (index % 2 === 0 ? 'inviato' : 'ricevuto') as
+        'inviato' | 'ricevuto',
+      testo: `Messaggio storico ${index}`,
+      creatoIl: 1_700_000_000_000 + index * 1000,
+    }));
+    act(() => {
+      store.dispatch(
+        conversazioniCaricate({
+          perContatto: {
+            [bobId]: {
+              tacitusId: bobId,
+              messaggi,
+              bozza: '',
+              nonLetti: 0,
+            },
+          },
+        }),
+      );
+      store.dispatch(conversazioneSelezionata(bobId));
+    });
+    return { store, ...view };
+  };
+
+  it('non ri-renderizza la cronologia messaggi né ricalcola i selector della chat mentre si digita nel compositore', () => {
+    // Given: una Conversazione con 20 messaggi alternati in cronologia
+    const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    const { store } = renderConversationWithHistory(20);
+    expect(timeSpy).toHaveBeenCalledTimes(20);
+
+    const activeBefore = selectConversazioneAttiva(store.getState());
+    const listBefore = selectElencoConversazioni(store.getState());
+    timeSpy.mockClear();
+
+    // When: l'utente digita 5 caratteri nel compositore
+    const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+    for (const draft of ['c', 'ci', 'cia', 'ciao', 'ciao!']) {
+      fireEvent.change(textarea, { target: { value: draft } });
+    }
+
+    // Then: la bozza si aggiorna nel compositore e in Redux, ma 0 messaggi vengono ri-renderizzati
+    expect(textarea.value).toBe('ciao!');
+    expect(store.getState().conversazioni.perContatto[bobId].bozza).toBe(
+      'ciao!',
+    );
+    expect(timeSpy).toHaveBeenCalledTimes(0);
+    expect(selectConversazioneAttiva(store.getState())).toBe(activeBefore);
+    expect(selectElencoConversazioni(store.getState())).toBe(listBefore);
+  });
+
+  it('ri-renderizza soltanto il nuovo messaggio senza ri-renderizzare la cronologia esistente', () => {
+    // Given: una Conversazione con 20 messaggi alternati (l'ultimo è ricevuto)
+    const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    const { store } = renderConversationWithHistory(20);
+    expect(timeSpy).toHaveBeenCalledTimes(20);
+    timeSpy.mockClear();
+
+    // When: arriva un nuovo messaggio con direzione diversa dall'ultimo
+    act(() => {
+      store.dispatch(
+        messaggioInviato({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'hist-20',
+            direzione: 'inviato',
+            testo: 'Nuovo messaggio',
+            creatoIl: 1_700_000_030_000,
+          },
+        }),
+      );
+    });
+
+    // Then: soltanto il nuovo messaggio viene renderizzato
+    expect(timeSpy).toHaveBeenCalledTimes(1);
   });
 });

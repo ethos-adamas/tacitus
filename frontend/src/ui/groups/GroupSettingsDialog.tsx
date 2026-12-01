@@ -167,7 +167,7 @@ const PendingInvitesList = ({
 };
 
 type GroupSettingsDialogProps = {
-  group: Gruppo;
+  group: Omit<Gruppo, 'bozza'>;
   presences: Record<TacitusId, boolean>;
   isCreator: boolean;
   open: boolean;

@@ -1,6 +1,8 @@
 import {
   memo,
   useCallback,
+  useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -9,14 +11,24 @@ import {
 import { ArrowLeft, Ellipsis, Users } from 'lucide-react';
 import { useGruppi } from '../../application/hooks/useGruppi';
 import { useSelector } from '../../application/store/hooks';
+import {
+  selectBozzaGruppo,
+  type GruppoAttivoView,
+} from '../../application/store/selectors';
 import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
-import type { GroupId, Gruppo, MessaggioGruppo } from '../../domain/gruppi';
+import type {
+  GroupId,
+  Gruppo,
+  MembroGruppo,
+  MessaggioGruppo,
+} from '../../domain/gruppi';
 import {
   estrattoRisposta,
   MAX_MESSAGE_LENGTH,
   type Messaggio,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
+import type { Tema } from '../../domain/preferenze';
 import type { TacitusId } from '../../domain/tacitusId';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import { contactField } from '../contacts/contactField';
@@ -49,18 +61,19 @@ const isOwnGroupSender = (
 
 const resolveGroupReplyQuoteAuthor = (
   replyTo: RiferimentoRisposta,
-  group: Gruppo,
+  messages: readonly MessaggioGruppo[],
+  members: Readonly<Record<TacitusId, MembroGruppo>>,
   ownId: TacitusId | undefined,
 ): string => {
   if (!replyTo.senderId) {
-    const target = group.messaggi.find(item => item.id === replyTo.messageId);
+    const target = messages.find(item => item.id === replyTo.messageId);
     if (!target) return 'Membro';
     return target.direzione === 'inviato' ? 'Tu' : target.mittenteNickname;
   }
-  if (isOwnGroupSender(replyTo.senderId, ownId, group.messaggi)) return 'Tu';
+  if (isOwnGroupSender(replyTo.senderId, ownId, messages)) return 'Tu';
   return (
-    group.membri[replyTo.senderId]?.nickname ??
-    group.messaggi.find(item => item.mittenteId === replyTo.senderId)
+    members[replyTo.senderId]?.nickname ??
+    messages.find(item => item.mittenteId === replyTo.senderId)
       ?.mittenteNickname ??
     'Membro'
   );
@@ -68,10 +81,16 @@ const resolveGroupReplyQuoteAuthor = (
 
 const resolveGroupReplyBannerAuthor = (
   replyTo: RiferimentoRisposta,
-  group: Gruppo,
+  messages: readonly MessaggioGruppo[],
+  members: Readonly<Record<TacitusId, MembroGruppo>>,
   ownId: TacitusId | undefined,
 ): string => {
-  const quoteAuthor = resolveGroupReplyQuoteAuthor(replyTo, group, ownId);
+  const quoteAuthor = resolveGroupReplyQuoteAuthor(
+    replyTo,
+    messages,
+    members,
+    ownId,
+  );
   return quoteAuthor === 'Tu' ? 'te stesso' : quoteAuthor;
 };
 
@@ -173,7 +192,9 @@ const GroupMessage = memo(
 );
 
 type GroupMessageHistoryProps = {
-  group: Gruppo;
+  groupId: GroupId;
+  messages: readonly MessaggioGruppo[];
+  members: Readonly<Record<TacitusId, MembroGruppo>>;
   ownId?: TacitusId;
   highlightedMessageId?: string;
   reactionsDisabled: boolean;
@@ -191,8 +212,10 @@ type GroupMessageHistoryProps = {
 
 const GroupMessageHistory = memo(
   ({
-    group,
+    groupId,
     highlightedMessageId,
+    members,
+    messages,
     onAlbumLoaded,
     onContextMenu,
     onJumpToMessage,
@@ -206,9 +229,9 @@ const GroupMessageHistory = memo(
     reactionsDisabled,
     resolveReactionAuthorName,
   }: GroupMessageHistoryProps) =>
-    group.messaggi.map((message, index) => {
-      const prev = group.messaggi[index - 1];
-      const next = group.messaggi[index + 1];
+    messages.map((message, index) => {
+      const prev = messages[index - 1];
+      const next = messages[index + 1];
       const showSender =
         message.direzione === 'ricevuto' &&
         (index === 0 ||
@@ -221,11 +244,16 @@ const GroupMessageHistory = memo(
         <GroupMessage
           key={message.id}
           message={message}
-          groupId={group.groupId}
+          groupId={groupId}
           ownId={ownId}
           replyAuthor={
             message.rispostaA
-              ? resolveGroupReplyQuoteAuthor(message.rispostaA, group, ownId)
+              ? resolveGroupReplyQuoteAuthor(
+                  message.rispostaA,
+                  messages,
+                  members,
+                  ownId,
+                )
               : undefined
           }
           showSender={showSender}
@@ -245,6 +273,57 @@ const GroupMessageHistory = memo(
         />
       );
     }),
+);
+
+type GroupConversationComposerProps = {
+  groupId: GroupId;
+  placeholder: string;
+  disabled: boolean;
+  theme: Tema;
+  replyTo?: RiferimentoRisposta;
+  replyAuthor?: string;
+  onCancelReply: () => void;
+  onFocusInput: () => void;
+  focusSignal: number;
+  onChange: (value: string) => void;
+  onSend: () => void;
+};
+
+// Isolated draft subscriber: keystrokes only re-render the composer, never the group chat or history.
+const GroupConversationComposer = memo(
+  ({
+    disabled,
+    focusSignal,
+    groupId,
+    onCancelReply,
+    onChange,
+    onFocusInput,
+    onSend,
+    placeholder,
+    replyAuthor,
+    replyTo,
+    theme,
+  }: GroupConversationComposerProps) => {
+    const draft = useSelector(state => selectBozzaGruppo(state, groupId));
+    return (
+      <MessageComposer
+        scope="gruppo"
+        tacitusId={groupId}
+        value={draft}
+        maxLength={MAX_MESSAGE_LENGTH}
+        placeholder={placeholder}
+        disabled={disabled}
+        theme={theme}
+        replyTo={replyTo}
+        replyAuthor={replyAuthor}
+        onCancelReply={onCancelReply}
+        onFocusInput={onFocusInput}
+        focusSignal={focusSignal}
+        onChange={onChange}
+        onSend={onSend}
+      />
+    );
+  },
 );
 
 const groupStatusSubtitle = (
@@ -273,7 +352,7 @@ const groupStateClass = (
 };
 
 type GroupConversationContentProps = {
-  group: Gruppo;
+  group: GruppoAttivoView;
   presences: Record<TacitusId, boolean>;
   onlineCount: number;
   ready: boolean;
@@ -306,12 +385,19 @@ const GroupConversationContent = ({
       ? state.identitaLocale.identita.tacitusId
       : undefined,
   );
-  const effectiveOwnId =
-    ownId ??
-    group.messaggi.find(item => item.direzione === 'inviato')?.mittenteId;
+  const effectiveOwnId = useMemo(
+    () =>
+      ownId ??
+      group.messaggi.find(item => item.direzione === 'inviato')?.mittenteId,
+    [group.messaggi, ownId],
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const messagesRef = useRef<HTMLDivElement>(null);
+  const messagesListRef = useRef(group.messaggi);
+  useEffect(() => {
+    messagesListRef.current = group.messaggi;
+  }, [group.messaggi]);
 
   const subtitle = groupStatusSubtitle(group.stato, onlineCount, connection);
   const stateClass = groupStateClass(group.stato, onlineCount, connection);
@@ -355,7 +441,7 @@ const GroupConversationContent = ({
     showPhoto,
   } = useAlbumLightbox(group.messaggi);
 
-  const openSettings = () => setSettingsOpen(true);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
 
   const handleReplyFromMenu = useCallback(
     (message: Messaggio | MessaggioGruppo) => {
@@ -383,7 +469,9 @@ const GroupConversationContent = ({
 
   const handleToggleReactionPill = useCallback(
     (messageId: string, emoji: string) => {
-      const target = group.messaggi.find(item => item.id === messageId);
+      const target = messagesListRef.current.find(
+        item => item.id === messageId,
+      );
       const currentOwnEmoji = effectiveOwnId
         ? target?.reazioni?.[effectiveOwnId]
         : undefined;
@@ -394,7 +482,7 @@ const GroupConversationContent = ({
         onReact(messageId, emoji);
       }
     },
-    [effectiveOwnId, group.messaggi, onReact],
+    [effectiveOwnId, onReact],
   );
 
   const handleJumpToMessage = useCallback(
@@ -413,12 +501,12 @@ const GroupConversationContent = ({
       if (effectiveOwnId && tacitusId === effectiveOwnId) return 'Tu';
       return (
         group.membri[tacitusId]?.nickname ??
-        group.messaggi.find(item => item.mittenteId === tacitusId)
+        messagesListRef.current.find(item => item.mittenteId === tacitusId)
           ?.mittenteNickname ??
         'Membro'
       );
     },
-    [effectiveOwnId, group.membri, group.messaggi],
+    [effectiveOwnId, group.membri],
   );
 
   const { jumpToBottom, newMessagesCount, showScrollToBottom } =
@@ -445,7 +533,8 @@ const GroupConversationContent = ({
         replyTo: focusedMessage.rispostaA,
         authorName: resolveGroupReplyQuoteAuthor(
           focusedMessage.rispostaA,
-          group,
+          group.messaggi,
+          group.membri,
           effectiveOwnId,
         ),
       }
@@ -453,13 +542,18 @@ const GroupConversationContent = ({
   const focusedAlbumImages = focusedMessage?.album
     ? albums[focusedMessage.album.id]
     : undefined;
-  const replyAuthor = group.rispostaInCorso
-    ? resolveGroupReplyBannerAuthor(
-        group.rispostaInCorso,
-        group,
-        effectiveOwnId,
-      )
-    : undefined;
+  const replyAuthor = useMemo(
+    () =>
+      group.rispostaInCorso
+        ? resolveGroupReplyBannerAuthor(
+            group.rispostaInCorso,
+            group.messaggi,
+            group.membri,
+            effectiveOwnId,
+          )
+        : undefined,
+    [effectiveOwnId, group.membri, group.messaggi, group.rispostaInCorso],
+  );
   const unreadReactionCount = group.reazioniNonLette?.length ?? 0;
 
   return (
@@ -515,7 +609,9 @@ const GroupConversationContent = ({
             <p className="empty">La Conversazione è vuota.</p>
           )}
           <GroupMessageHistory
-            group={group}
+            groupId={group.groupId}
+            messages={group.messaggi}
+            members={group.membri}
             ownId={effectiveOwnId}
             highlightedMessageId={highlightedMessageId}
             reactionsDisabled={composerDisabled}
@@ -579,12 +675,9 @@ const GroupConversationContent = ({
             lettura.
           </p>
         )}
-        <MessageComposer
+        <GroupConversationComposer
           key={group.groupId}
-          scope="gruppo"
-          tacitusId={group.groupId}
-          value={group.bozza}
-          maxLength={MAX_MESSAGE_LENGTH}
+          groupId={group.groupId}
           placeholder={composerPlaceholder}
           disabled={composerDisabled}
           theme={theme}

@@ -1,6 +1,8 @@
 import {
   memo,
   useCallback,
+  useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -12,8 +14,11 @@ import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useScambioMessaggi } from '../../application/hooks/useScambioMessaggi';
 import { useSessioniSicure } from '../../application/hooks/useSessioniSicure';
 import { useSelector } from '../../application/store/hooks';
-import { selectStatoContatto } from '../../application/store/selectors';
-import type { Conversazione as ConversazioneModel } from '../../domain/conversazioni';
+import {
+  selectBozzaConversazione,
+  selectStatoContatto,
+  type ConversazioneAttivaView,
+} from '../../application/store/selectors';
 import type { MessaggioGruppo } from '../../domain/gruppi';
 import {
   estrattoRisposta,
@@ -21,6 +26,7 @@ import {
   type Messaggio,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
+import type { Tema } from '../../domain/preferenze';
 import type {
   Contatto,
   PresenzaContatto,
@@ -226,9 +232,67 @@ const MessageHistory = memo(
     )),
 );
 
+type ConversationComposerProps = {
+  tacitusId: TacitusId;
+  placeholder: string;
+  disabled: boolean;
+  photosDisabled: boolean;
+  photosDisabledTitle?: string;
+  theme: Tema;
+  replyTo?: RiferimentoRisposta;
+  replyAuthor?: string;
+  onCancelReply: () => void;
+  onFocusInput: () => void;
+  focusSignal: number;
+  onChange: (value: string) => void;
+  onSend: () => void;
+};
+
+// Isolated draft subscriber: keystrokes only re-render the composer, never the chat or message history.
+const ConversationComposer = memo(
+  ({
+    disabled,
+    focusSignal,
+    onCancelReply,
+    onChange,
+    onFocusInput,
+    onSend,
+    photosDisabled,
+    photosDisabledTitle,
+    placeholder,
+    replyAuthor,
+    replyTo,
+    tacitusId,
+    theme,
+  }: ConversationComposerProps) => {
+    const draft = useSelector(state =>
+      selectBozzaConversazione(state, tacitusId),
+    );
+    return (
+      <MessageComposer
+        tacitusId={tacitusId}
+        value={draft}
+        maxLength={MAX_MESSAGE_LENGTH}
+        placeholder={placeholder}
+        disabled={disabled}
+        photosDisabled={photosDisabled}
+        photosDisabledTitle={photosDisabledTitle}
+        theme={theme}
+        replyTo={replyTo}
+        replyAuthor={replyAuthor}
+        onCancelReply={onCancelReply}
+        onFocusInput={onFocusInput}
+        focusSignal={focusSignal}
+        onChange={onChange}
+        onSend={onSend}
+      />
+    );
+  },
+);
+
 type ConversationContentProps = {
   contact: Contatto;
-  conversation: ConversazioneModel;
+  conversation: ConversazioneAttivaView;
   contactIntentPending: boolean;
   presence?: PresenzaContatto;
   relationship: Relazione;
@@ -288,6 +352,10 @@ const ConversationContent = ({
   const { aggiornaBozza, impostaRisposta, invia, reagisci, visitaReazione } =
     useScambioMessaggi(contact.tacitusId);
   const messagesRef = useRef<HTMLDivElement>(null);
+  const messagesListRef = useRef(conversation.messaggi);
+  useEffect(() => {
+    messagesListRef.current = conversation.messaggi;
+  }, [conversation.messaggi]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const { handleComposerFocus, scrollToBottom } =
@@ -317,8 +385,11 @@ const ConversationContent = ({
     showPhoto,
   } = useAlbumLightbox(conversation.messaggi);
 
-  const openSettings = () => setSettingsOpen(true);
-  const reactivate = () => riattiva(contact.tacitusId);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const reactivate = useCallback(
+    () => riattiva(contact.tacitusId),
+    [contact.tacitusId, riattiva],
+  );
 
   const handleReplyFromMenu = useCallback(
     (message: Messaggio | MessaggioGruppo) => {
@@ -346,7 +417,9 @@ const ConversationContent = ({
 
   const handleToggleReactionPill = useCallback(
     (messageId: string, emoji: string) => {
-      const target = conversation.messaggi.find(item => item.id === messageId);
+      const target = messagesListRef.current.find(
+        item => item.id === messageId,
+      );
       const currentOwnEmoji = ownId ? target?.reazioni?.[ownId] : undefined;
       if (currentOwnEmoji === emoji) {
         reagisci(messageId, null);
@@ -355,7 +428,7 @@ const ConversationContent = ({
         reagisci(messageId, emoji);
       }
     },
-    [conversation.messaggi, ownId, reagisci],
+    [ownId, reagisci],
   );
 
   const handleJumpToMessage = useCallback(
@@ -401,14 +474,18 @@ const ConversationContent = ({
   const focusedAlbumImages = focusedMessage?.album
     ? albums[focusedMessage.album.id]
     : undefined;
-  const replyAuthor = conversation.rispostaInCorso
-    ? resolveReplyBannerAuthor(
-        conversation.rispostaInCorso,
-        contact,
-        ownId,
-        conversation.messaggi,
-      )
-    : undefined;
+  const replyAuthor = useMemo(
+    () =>
+      conversation.rispostaInCorso
+        ? resolveReplyBannerAuthor(
+            conversation.rispostaInCorso,
+            contact,
+            ownId,
+            conversation.messaggi,
+          )
+        : undefined,
+    [contact, conversation.messaggi, conversation.rispostaInCorso, ownId],
+  );
   const unreadReactionCount = conversation.reazioniNonLette?.length ?? 0;
 
   return (
@@ -506,11 +583,9 @@ const ConversationContent = ({
         onClose={closePhoto}
       />
       <div className="conversation-composer">
-        <MessageComposer
+        <ConversationComposer
           key={contact.tacitusId}
           tacitusId={contact.tacitusId}
-          value={conversation.bozza}
-          maxLength={MAX_MESSAGE_LENGTH}
           placeholder={composerPlaceholder}
           disabled={!canSendText}
           photosDisabled={photosDisabled}
