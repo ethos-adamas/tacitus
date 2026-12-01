@@ -1313,6 +1313,8 @@ test.describe('Tacitus 2.0.0', () => {
     // And: il telefono può inviare un messaggio a Bob tramite cifratura E2EE coordinata
     await phonePage.getByLabel('Messaggio').fill('saluto dal telefono');
     await phonePage.getByRole('button', { name: 'Invia', exact: true }).click();
+    await ensureConversationListVisible(bob.page);
+    await bob.page.getByRole('button', { name: /alice_md1/ }).click();
     await expect(
       bob.page.getByText('saluto dal telefono', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
