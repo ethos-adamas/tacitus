@@ -22,3 +22,11 @@ This repo uses a multi-context layout. See `docs/agents/domain.md`.
 - Do not create generic `utils`, `common`, or `constants` modules. Keep each fact with its owning domain or adapter.
 - Validate untrusted input once at its adapter seam. Internal modules rely on typed invariants instead of silent fallbacks.
 - Keep serializable application state in Redux. Keep keys, sockets, timers, listeners and cryptographic sessions outside Redux.
+
+### Performance, media, and theme invariants
+
+- **Instant chat opening & windowed history**: never mount the full message history of a conversation into the DOM at once. Render a bounded sliding window (initially ≤ 60 messages around the tail, saved scroll anchor, or jump target; capped at ≤ 160 mounted messages while scrolling) and lazy-load older/newer chunks on demand while preserving scroll position.
+- **Bounded memory & O(1) lookups**: load encrypted album images from IndexedDB only for messages inside the active rendered window (or active media batch), release off-window/closed image blobs from React state, and never run linear `messages.find(...)` scans inside message render loops.
+- **Individual media tiles without overlap**: wrap scrollable media grids in a dedicated scroll container (`.chat-media-scroll`); never apply `max-height` + `overflow-y` directly onto a CSS Grid with `aspect-ratio: 1 / 1` children. Every photo must render as its own distinct, non-overlapping square tile and open individually in `PhotoViewer`.
+- **Zero layout shift across themes (`light` / `dark` / `retro`)**: switching themes must never move or resize the interface. Keep structural shell row heights (`.app-shell`, `.conversation-title`, `.panel-title`, `.contact`, `.local-identity`), form controls (`input`, `select`, `button`), and UI-voice `line-height` values fixed in explicit pixels across all themes, and calibrate retro font sizes (`--ui`, `--reading-size`) to fit inside those fixed metrics.
+- **Regression tests required**: every bug fix or performance/layout/theme invariant above must be covered by automated regression tests so it cannot reoccur.

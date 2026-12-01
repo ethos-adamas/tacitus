@@ -105,11 +105,11 @@ typography:
     lineHeight: 1.3
   retro-voice:
     fontFamily: "'VT323', ui-monospace, monospace"
-    fontSize: "calc(15px * 1.3)"
+    fontSize: "calc(15px * 1.2)"
     fontWeight: 400
   retro-reading:
     fontFamily: "'JetBrains Mono Variable', ui-monospace, monospace"
-    fontSize: "16px"
+    fontSize: "14px"
     lineHeight: "22px"
 rounded:
   "panel": "20px"
@@ -242,7 +242,7 @@ Restrained neutrals tinted from each theme's world, six contact fields, and one 
 
 ## Typography
 
-**Interface and reading:** Archivo (self-hosted variable). **Typewriter:** Courier Prime for timestamps, Tacitus IDs and the relay status. **Rétro:** VT323 is the interface voice (brand, names, labels, buttons), scaled by `--ui: 1.3` because it draws small; JetBrains Mono carries messages, statuses and the composer, and also the typewriter role.
+**Interface and reading:** Archivo (self-hosted variable). **Typewriter:** Courier Prime for timestamps, Tacitus IDs and the relay status. **Rétro:** VT323 is the interface voice (brand, names, labels, buttons), scaled by `--ui: 1.2` inside fixed pixel line-heights so switching themes never shifts layout; JetBrains Mono carries messages (`14px/22px` desktop, `13.5px/20px` phone to match Archivo's advance width), statuses and the composer, and also the typewriter role.
 
 ### Hierarchy
 
@@ -254,7 +254,7 @@ Restrained neutrals tinted from each theme's world, six contact fields, and one 
 - **Status:** 13px muted with a 7px dot; 12px in the phone band.
 - **Typewriter:** 11px timestamps, 12px relay status.
 
-**The Two Voices Rule.** Rétro changes the interface voice, never the readability of messages: messages and composer stay in a clean monospace.
+**The Two Voices Rule.** Rétro changes the interface voice, never the readability of messages or the geometry of the shell: messages and composer stay in a clean monospace, and switching between light, dark and rétro causes zero layout shift.
 
 ## Layout
 
@@ -298,7 +298,7 @@ A pill holding photo, emoji and the auto-growing textarea (44–144px), with the
 
 ### Photos
 
-Album tiles are a two-column grid of 4:3 tiles with 14px corners; a single photo keeps its own aspect up to 320px. The viewer is a full-screen lightbox showing only a counter, download and close. Ctrl+wheel or pinch zooms; the plain wheel, arrows and swipe browse every photo in the Conversazione.
+Album tiles are a two-column grid of 4:3 tiles with 14px corners; a single photo keeps its own aspect up to 320px. Inside Contact and Group settings, the Media gallery renders a three-column grid of distinct 1:1 square tiles inside a dedicated scroll container (`.chat-media-scroll`) so rows never compress or overlap, lazy-loading albums in batches and releasing them on close. The viewer is a full-screen lightbox showing only a counter, download and close. Ctrl+wheel or pinch zooms; the plain wheel, arrows and swipe browse every photo in the Conversazione.
 
 ## Do's and Don'ts
 
@@ -308,7 +308,8 @@ Album tiles are a two-column grid of 4:3 tiles with 14px corners; a single photo
 - **Do** keep red/amber for send, primary actions and unread only.
 - **Do** keep 44px targets, visible focus, safe areas and the visual-viewport behaviour.
 - **Do** keep consent, offline states, errors and destructive actions explicit in text; a dot never replaces its label.
-- **Do** scale every interface-voice size by `var(--ui)` so rétro stays legible.
+- **Do** scale every interface-voice size by `var(--ui)` within fixed pixel line-heights so rétro stays legible with zero layout shift.
+- **Do** keep chat history rendering windowed (lazy-loading older/newer chunks) and media grids wrapped in an independent scroll container so every photo stays individually visible.
 
 ### Don't:
 
@@ -317,3 +318,5 @@ Album tiles are a two-column grid of 4:3 tiles with 14px corners; a single photo
 - **Don't** set messages or the composer in VT323.
 - **Don't** let the document scroll; scroll the history and list only.
 - **Don't** infer secure-session readiness, delivery or last activity from decorative indicators.
+- **Don't** put `max-height` directly on a CSS Grid of `aspect-ratio: 1 / 1` tiles or mount thousands of messages/albums eagerly on chat open.
+- **Don't** let theme switches (`light` / `dark` / `retro`) alter structural shell heights, control heights, or line-heights.
