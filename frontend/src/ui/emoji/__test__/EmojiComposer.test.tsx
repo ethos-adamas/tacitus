@@ -135,3 +135,83 @@ it('non intercetta il paste quando il campo è disabilitato', () => {
   expect(event.defaultPrevented).toBe(false);
   expect(onFiles).not.toHaveBeenCalled();
 });
+
+it('mantiene il focus nella textarea su mousedown e touchend del pulsante Invia evitando la chiusura della tastiera iOS', () => {
+  // Given: textarea attiva con testo pronto da inviare
+  const onSend = vi.fn();
+  renderComposer({ value: 'Ciao bro', onSend });
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+  const sendButton = screen.getByRole('button', {
+    name: 'Invia',
+  }) as HTMLButtonElement;
+  vi.spyOn(sendButton, 'getBoundingClientRect').mockReturnValue({
+    top: 500,
+    left: 300,
+    right: 344,
+    bottom: 544,
+    width: 44,
+    height: 44,
+    x: 300,
+    y: 500,
+    toJSON: () => ({}),
+  });
+  textarea.focus();
+  expect(document.activeElement).toBe(textarea);
+
+  // When: mousedown su Invia (desktop / pointer)
+  const mouseDownEvent = createEvent.mouseDown(sendButton);
+  fireEvent(sendButton, mouseDownEvent);
+
+  // Then: previene il furto di focus dalla textarea
+  expect(mouseDownEvent.defaultPrevented).toBe(true);
+
+  // When: tap touch su Invia dentro i bounds del pulsante mentre la textarea ha focus
+  fireEvent.touchStart(sendButton, {
+    changedTouches: [{ identifier: 7, clientX: 320, clientY: 520 }],
+  });
+  const touchEndEvent = createEvent.touchEnd(sendButton, {
+    changedTouches: [{ identifier: 7, clientX: 322, clientY: 522 }],
+  });
+  fireEvent(sendButton, touchEndEvent);
+
+  // Then: preventDefault blocca blur/click sintetico iOS, invia una volta e lascia il focus nella textarea
+  expect(touchEndEvent.defaultPrevented).toBe(true);
+  expect(onSend).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(textarea);
+
+  // When: il dito si trascina fuori dal pulsante Invia prima di rilasciare
+  fireEvent.touchStart(sendButton, {
+    changedTouches: [{ identifier: 8, clientX: 320, clientY: 520 }],
+  });
+  const cancelledTouchEnd = createEvent.touchEnd(sendButton, {
+    changedTouches: [{ identifier: 8, clientX: 100, clientY: 100 }],
+  });
+  fireEvent(sendButton, cancelledTouchEnd);
+
+  // Then: non invia il messaggio
+  expect(cancelledTouchEnd.defaultPrevented).toBe(false);
+  expect(onSend).toHaveBeenCalledTimes(1);
+});
+
+it('lascia gestire il click nativo al tap touch quando la textarea non ha focus (es. album pronto)', () => {
+  // Given: textarea non focalizzata ma invio abilitato tramite album pronto
+  const onSend = vi.fn();
+  renderComposer({ value: '', canSendWithoutText: true, onSend });
+  const sendButton = screen.getByRole('button', { name: 'Invia' });
+
+  // When: tap touch su Invia senza focus nella textarea
+  fireEvent.touchStart(sendButton, {
+    changedTouches: [{ identifier: 1, clientX: 10, clientY: 10 }],
+  });
+  const touchEndEvent = createEvent.touchEnd(sendButton, {
+    changedTouches: [{ identifier: 1, clientX: 10, clientY: 10 }],
+  });
+  fireEvent(sendButton, touchEndEvent);
+
+  // Then: non intercetta il touchEnd, lasciando il click normale
+  expect(touchEndEvent.defaultPrevented).toBe(false);
+  expect(onSend).not.toHaveBeenCalled();
+
+  fireEvent.click(sendButton);
+  expect(onSend).toHaveBeenCalledTimes(1);
+});

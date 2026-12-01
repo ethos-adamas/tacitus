@@ -560,4 +560,77 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     // Then
     expect(scrollToSpy).not.toHaveBeenCalled();
   });
+
+  it('sincronizza --viewport-top dopo window.scrollTo(0, 0) e segue l animazione tastiera iOS su focusin/focusout via rAF', () => {
+    // Given: viewport mobile dove window.scrollTo(0, 0) azzera visualViewport.offsetTop come su iOS Safari
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation(callback => {
+        rafCallbacks.push(callback);
+        return rafCallbacks.length;
+      });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    const fakeViewport = {
+      height: 852,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    scrollToSpy.mockImplementation(() => {
+      fakeViewport.offsetTop = 0;
+    });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: 852,
+    });
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: fakeViewport,
+    });
+
+    const { container, unmount } = renderShell(393);
+    const textarea = document.createElement('textarea');
+    container.appendChild(textarea);
+
+    try {
+      // When: la textarea riceve focus su mobile e iOS Safari sposta visualViewport nel frame successivo senza emettere scroll
+      fireEvent.focusIn(textarea);
+      fakeViewport.height = 470;
+      fakeViewport.offsetTop = 340;
+      const openTick = rafCallbacks.shift();
+      openTick?.(performance.now());
+
+      // Then: window.scrollTo(0, 0) eseguito PRIMA di scrivere --viewport-top evita il salto in alto del compositore
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      expect(
+        document.documentElement.style.getPropertyValue('--viewport-height'),
+      ).toBe('470px');
+      expect(
+        document.documentElement.style.getPropertyValue('--viewport-top'),
+      ).toBe('0px');
+      expect(document.documentElement.dataset.keyboardOpen).toBe('true');
+
+      // When: la textarea perde focus e la tastiera si richiude durante l animazione senza un evento resize immediato
+      fireEvent.focusOut(textarea);
+      fakeViewport.height = 852;
+      fakeViewport.offsetTop = 0;
+      const closeTick = rafCallbacks.shift();
+      closeTick?.(performance.now());
+
+      // Then: --viewport-height e --viewport-top vengono ripuliti senza lasciare il vuoto nero inferiore
+      expect(
+        document.documentElement.style.getPropertyValue('--viewport-height'),
+      ).toBe('');
+      expect(
+        document.documentElement.style.getPropertyValue('--viewport-top'),
+      ).toBe('');
+      expect(document.documentElement.dataset.keyboardOpen).toBeUndefined();
+    } finally {
+      rafSpy.mockRestore();
+      unmount();
+    }
+  });
 });

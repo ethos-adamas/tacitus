@@ -232,7 +232,7 @@ const SavedComposer = memo(
 
     useEffect(() => {
       if (!focusSignal) return;
-      inputRef.current?.focus();
+      inputRef.current?.focus({ preventScroll: true });
     }, [focusSignal]);
 
     const handleChange = useCallback(

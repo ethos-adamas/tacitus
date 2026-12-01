@@ -249,7 +249,7 @@ const MessageComposer = (props: MessageComposerProps) => {
 
   useEffect(() => {
     if (!focusSignal) return;
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
   }, [focusSignal]);
 
   const handleCancelReply = () => onCancelReply?.();
@@ -283,7 +283,7 @@ const MessageComposer = (props: MessageComposerProps) => {
     const prefix = props.value.slice(0, activeMention.startIndex);
     const nextValue = `${prefix}@${nickname} `;
     props.onChange(nextValue.slice(0, props.maxLength));
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
   };
 
   const mentionMenu =

@@ -7,8 +7,10 @@ import {
   type ChangeEvent,
   type ClipboardEvent,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
+  type TouchEvent as ReactTouchEvent,
 } from 'react';
 import {
   EMOJI_DATA_SOURCE,
@@ -98,8 +100,12 @@ const EmojiComposer = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const selectionRef = useRef({ start: value.length, end: value.length });
   const searchRef = useRef(0);
+  const sendTouchRef = useRef<
+    { identifier: number; keepFocus: boolean } | undefined
+  >(undefined);
   const pickerVisible = pickerOpen && !disabled;
   const visibleSuggestions = disabled ? [] : suggestions;
+  const sendDisabled = disabled || (!value.trim() && !canSendWithoutText);
 
   const setTextareaRef = useCallback(
     (node: HTMLTextAreaElement | null) => {
@@ -120,7 +126,7 @@ const EmojiComposer = ({
 
   const focusAt = (cursor: number) => {
     requestAnimationFrame(() => {
-      textareaRef.current?.focus();
+      textareaRef.current?.focus({ preventScroll: true });
       textareaRef.current?.setSelectionRange(cursor, cursor);
       selectionRef.current = { start: cursor, end: cursor };
     });
@@ -300,6 +306,50 @@ const EmojiComposer = ({
     return () => document.removeEventListener('pointerdown', close);
   }, [pickerVisible, visibleSuggestions.length]);
 
+  const handleSendMouseDown = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    // Keep focus inside the textarea so clicking/tapping Send never collapses the mobile keyboard.
+    event.preventDefault();
+  };
+
+  const handleSendTouchStart = (event: ReactTouchEvent<HTMLButtonElement>) => {
+    if (sendDisabled) {
+      sendTouchRef.current = undefined;
+      return;
+    }
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    sendTouchRef.current = {
+      identifier: touch.identifier,
+      keepFocus: document.activeElement === textareaRef.current,
+    };
+  };
+
+  const handleSendTouchCancel = () => {
+    sendTouchRef.current = undefined;
+  };
+
+  const handleSendTouchEnd = (event: ReactTouchEvent<HTMLButtonElement>) => {
+    const tracked = sendTouchRef.current;
+    sendTouchRef.current = undefined;
+    if (!tracked || !tracked.keepFocus || sendDisabled) return;
+    const touch = Array.from(event.changedTouches).find(
+      item => item.identifier === tracked.identifier,
+    );
+    if (!touch) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const slop = 12;
+    const inside =
+      touch.clientX >= rect.left - slop &&
+      touch.clientX <= rect.right + slop &&
+      touch.clientY >= rect.top - slop &&
+      touch.clientY <= rect.bottom + slop;
+    if (!inside) return;
+    // On iOS Safari, preventing default on touchend prevents textarea blur/keyboard dismiss
+    // and cancels the synthetic click so onSend runs exactly once with the keyboard kept open.
+    event.preventDefault();
+    onSend();
+  };
+
   return (
     <div
       className={`composer${attachment ? '' : ' composer-no-attachment'}`}
@@ -371,7 +421,11 @@ const EmojiComposer = ({
         variant="primary"
         className="send"
         aria-label="Invia"
-        disabled={disabled || (!value.trim() && !canSendWithoutText)}
+        disabled={sendDisabled}
+        onMouseDown={handleSendMouseDown}
+        onTouchStart={handleSendTouchStart}
+        onTouchEnd={handleSendTouchEnd}
+        onTouchCancel={handleSendTouchCancel}
         onClick={onSend}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 3 22 12 3 21v-7h10v-4H3Z" />
