@@ -756,5 +756,26 @@ describe('Messaggistica privata', () => {
     expect(
       selectConversazione(stato(store), ALICE_ID)?.reazioniNonLette,
     ).toBeUndefined();
+
+    // When: arriva reazione in tempo reale su chat già aperta e visibile -> nessuna coda reazioniNonLette
+    store.dispatch(
+      reazioneApplicata({
+        tacitusId: ALICE_ID,
+        targetMessageId: 'm-1',
+        autoreId: ALICE_ID,
+        emoji: '🎉',
+        ricevuta: true,
+        vistaInTempoReale: true,
+      }),
+    );
+
+    // Then
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.messaggi[0].reazioni,
+    ).toEqual({ [ALICE_ID]: '🎉' });
+    expect(
+      selectConversazione(stato(store), ALICE_ID)?.reazioniNonLette,
+    ).toBeUndefined();
+    expect(selectConversazione(stato(store), ALICE_ID)?.nonLetti).toBe(0);
   });
 });

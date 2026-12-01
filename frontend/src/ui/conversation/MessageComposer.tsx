@@ -1,4 +1,8 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import {
+  inviaFileContatto,
+  inviaFileGruppo,
+} from '../../application/files/trasferimentiFile';
 import { useAnteprimaAlbum } from '../../application/hooks/useAnteprimaAlbum';
 import type { GroupId } from '../../domain/gruppi';
 import type { RiferimentoRisposta } from '../../domain/messaggi';
@@ -7,6 +11,7 @@ import type { TacitusId } from '../../domain/tacitusId';
 import EmojiComposer from '../emoji/EmojiComposer';
 import PhotoDropzone from '../kit/PhotoDropzone';
 import { AlbumPreview, AlbumTransferStatus, PhotoPicker } from './Album';
+import { FilePicker } from './FileAttachment';
 import ReplyBanner from './ReplyBanner';
 
 type CommonMessageComposerProps = {
@@ -83,12 +88,26 @@ const PhotoMessageComposer = ({
     disabled || Boolean(forcePhotosDisabled),
     scope,
   );
+  const handleSendFile = (file: File) => {
+    if (scope === 'gruppo') {
+      void inviaFileGruppo(tacitusId as GroupId, file);
+    } else {
+      void inviaFileContatto(tacitusId as TacitusId, file);
+    }
+  };
   const attachment: ReactNode = (
-    <PhotoPicker
-      disabled={photosDisabled}
-      title={photosDisabledTitle}
-      onFiles={onFiles}
-    />
+    <>
+      <PhotoPicker
+        disabled={photosDisabled}
+        title={photosDisabledTitle}
+        onFiles={onFiles}
+      />
+      <FilePicker
+        disabled={photosDisabled}
+        title={photosDisabledTitle ?? 'Allega file'}
+        onFile={handleSendFile}
+      />
+    </>
   );
 
   return (

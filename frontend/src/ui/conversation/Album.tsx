@@ -8,6 +8,12 @@ import {
   rispondiAlbum,
 } from '../../application/album/trasferimentiAlbum';
 import { annullaAlbumGruppo } from '../../application/album/trasferimentiAlbumGruppo';
+import {
+  annullaFile,
+  rifiutaFileContatto,
+  rispondiFileContatto,
+} from '../../application/files/trasferimentiFile';
+import { formatFileSize } from '../../domain/messaggi';
 import { consensoFotoCambiato } from '../../application/store/albumSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import { MAX_IMAGES } from '../../infrastructure/album/album';
@@ -246,6 +252,11 @@ export const AlbumTransferStatus = ({
       ? state.album.offerte[tacitusId as TacitusId]
       : undefined,
   );
+  const fileOffer = useSelector(state =>
+    scope === 'contatto'
+      ? state.album.offerteFile[tacitusId as TacitusId]
+      : undefined,
+  );
   const progress = useSelector(state => state.album.progresso[tacitusId]);
   const accept = () => {
     if (scope === 'contatto') rispondiAlbum(tacitusId as TacitusId, true);
@@ -253,11 +264,19 @@ export const AlbumTransferStatus = ({
   const reject = () => {
     if (scope === 'contatto') rifiutaFoto(tacitusId as TacitusId);
   };
+  const acceptFile = () => {
+    if (scope === 'contatto')
+      rispondiFileContatto(tacitusId as TacitusId, true);
+  };
+  const rejectFile = () => {
+    if (scope === 'contatto') rifiutaFileContatto(tacitusId as TacitusId);
+  };
   const cancelTransfer = () => {
+    annullaFile(tacitusId);
     if (scope === 'gruppo') annullaAlbumGruppo(tacitusId as GroupId);
     else annullaAlbum(tacitusId as TacitusId);
   };
-  if (!offer && !progress) return null;
+  if (!offer && !fileOffer && !progress) return null;
   return (
     <div className="album-transfer-status">
       {offer && (
@@ -278,12 +297,32 @@ export const AlbumTransferStatus = ({
           </div>
         </div>
       )}
+      {fileOffer && (
+        <div className="album-consent" role="status">
+          <p>Accettare il file «{fileOffer.name}»?</p>
+          <small>
+            Dimensione: {formatFileSize(fileOffer.size)}. Accettando, i
+            successivi allegati di questo Contatto saranno accettati
+            automaticamente.
+          </small>
+          <div className="album-transfer-actions">
+            <Button type="button" onClick={acceptFile}>
+              Accetta file
+            </Button>
+            <Button type="button" onClick={rejectFile}>
+              Rifiuta
+            </Button>
+          </div>
+        </div>
+      )}
       {progress && (
         <div className="album-progress" role="status">
           <p>{progress}</p>
           <div className="album-transfer-actions">
             <Button type="button" onClick={cancelTransfer}>
-              Interrompi album
+              {/album|foto/i.test(progress)
+                ? 'Interrompi album'
+                : 'Interrompi trasferimento'}
             </Button>
           </div>
         </div>

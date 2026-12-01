@@ -1,6 +1,7 @@
 import { registerAlbumListeners } from '../album/trasferimentiAlbum';
 import { registerAlbumGruppoListeners } from '../album/trasferimentiAlbumGruppo';
 import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
+import { registerFileListeners } from '../files/trasferimentiFile';
 import { albumReducer } from './albumSlice';
 import { configureStore } from '@reduxjs/toolkit';
 import { registerGruppiListeners } from '../listeners/gruppiListeners';
@@ -15,6 +16,7 @@ import { conversazioniReducer } from './conversazioniSlice';
 import { feedbackReducer } from './feedbackSlice';
 import { gruppiReducer } from './gruppiSlice';
 import { identitaLocaleReducer } from './identitaLocaleSlice';
+import { messaggiSalvatiReducer } from './messaggiSalvatiSlice';
 import { notificheReducer } from './notificheSlice';
 import { navigazioneReducer } from './navigazioneSlice';
 import { presenzeContattiReducer } from './presenzeContattiSlice';
@@ -30,6 +32,7 @@ const reducers = {
   feedback: feedbackReducer,
   gruppi: gruppiReducer,
   identitaLocale: identitaLocaleReducer,
+  messaggiSalvati: messaggiSalvatiReducer,
   notifiche: notificheReducer,
   navigazione: navigazioneReducer,
   presenzeContatti: presenzeContattiReducer,
@@ -67,6 +70,7 @@ export const store = configureStore({
 registerAlbumListeners(listenerMiddleware.startListening, store);
 registerAlbumGruppoListeners(listenerMiddleware.startListening, store);
 registerAnteprimeAlbum(listenerMiddleware.startListening, store);
+registerFileListeners(listenerMiddleware.startListening, store);
 
 export type AppDispatch = typeof store.dispatch;
 export type AppStore = typeof store;

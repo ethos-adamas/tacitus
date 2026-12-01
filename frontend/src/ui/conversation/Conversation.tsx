@@ -43,6 +43,7 @@ import { Button } from '../kit/Button';
 import PhotoViewer from '../kit/PhotoViewer';
 import { AlbumGallery } from './Album';
 import ChatSearchBar from './ChatSearchBar';
+import { FileAttachmentCard } from './FileAttachment';
 import HighlightedText from './HighlightedText';
 import MessageComposer from './MessageComposer';
 import MessageContextMenu from './MessageContextMenu';
@@ -150,6 +151,8 @@ const Message = memo(
           onLoaded={onAlbumLoaded}
           onOpen={onOpenPhoto}
         />
+      ) : message.file ? (
+        <FileAttachmentCard scopeId={tacitusId} file={message.file} />
       ) : (
         <p>
           <HighlightedText text={message.testo} ranges={highlightRanges} />
@@ -446,7 +449,11 @@ const ConversationContent = ({
     rememberAlbum,
     selectedIndex,
     showPhoto,
-  } = useAlbumLightbox(visibleMessages);
+  } = useAlbumLightbox(
+    conversation.messaggi,
+    visibleMessages,
+    contact.tacitusId,
+  );
 
   const openSettings = useCallback(() => setSettingsOpen(true), []);
   const reactivate = useCallback(

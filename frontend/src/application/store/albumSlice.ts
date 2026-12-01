@@ -25,12 +25,14 @@ type AlbumState = {
   preferenze: PreferenzeAlbum;
   anteprime: Record<AlbumScopeId, AnteprimaAlbumMeta>;
   offerte: Record<TacitusId, { id: string; count: number }>;
+  offerteFile: Record<TacitusId, { id: string; name: string; size: number }>;
   progresso: Record<AlbumScopeId, string>;
 };
 const initialState: AlbumState = {
   preferenze: { abilitate: true, contatti: {} },
   anteprime: {},
   offerte: {},
+  offerteFile: {},
   progresso: {},
 };
 const albumSlice = createSlice({
@@ -88,6 +90,26 @@ const albumSlice = createSlice({
     offertaAlbumChiusa: (state, { payload }: PayloadAction<TacitusId>) => {
       delete state.offerte[payload];
     },
+    offertaFileRicevuta: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        tacitusId: TacitusId;
+        id: string;
+        name: string;
+        size: number;
+      }>,
+    ) => {
+      state.offerteFile[payload.tacitusId] = {
+        id: payload.id,
+        name: payload.name,
+        size: payload.size,
+      };
+    },
+    offertaFileChiusa: (state, { payload }: PayloadAction<TacitusId>) => {
+      delete state.offerteFile[payload];
+    },
     progressoAlbumCambiato: (
       state,
       { payload }: PayloadAction<{ tacitusId: AlbumScopeId; testo?: string }>,
@@ -104,6 +126,7 @@ const albumSlice = createSlice({
       delete state.preferenze.contatti[payload];
       delete state.anteprime[payload];
       delete state.offerte[payload];
+      delete state.offerteFile[payload];
       delete state.progresso[payload];
     };
     const removeGroup = (state: AlbumState, groupId: GroupId) => {
@@ -131,6 +154,7 @@ const albumSlice = createSlice({
       })
       .addCase(relayDisconnesso, state => {
         state.offerte = {};
+        state.offerteFile = {};
         state.progresso = {};
       });
   },
@@ -144,6 +168,8 @@ export const {
   consensoFotoCambiato,
   offertaAlbumRicevuta,
   offertaAlbumChiusa,
+  offertaFileRicevuta,
+  offertaFileChiusa,
   progressoAlbumCambiato,
 } = albumSlice.actions;
 export const albumReducer = albumSlice.reducer;

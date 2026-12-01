@@ -11,6 +11,7 @@ import {
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
 import { gruppiCaricati } from '../store/gruppiSlice';
+import { messaggiSalvatiCaricati } from '../store/messaggiSalvatiSlice';
 import {
   identitaLocaleAssente,
   identitaLocaleDisponibile,
@@ -62,6 +63,8 @@ export const useIdentitaLocale = (): void => {
           dispatch(relazioniCaricate(persisted.relazioni));
           dispatch(conversazioniCaricate(persisted.conversazioni));
           if (persisted.gruppi) dispatch(gruppiCaricati(persisted.gruppi));
+          if (persisted.messaggiSalvati)
+            dispatch(messaggiSalvatiCaricati(persisted.messaggiSalvati));
           if (persisted.sessioniSicure) {
             const eligibleSecure: Record<TacitusId, string> = {};
             (

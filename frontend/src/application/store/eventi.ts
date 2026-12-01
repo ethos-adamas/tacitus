@@ -119,6 +119,7 @@ export const reazioneApplicata = createAction<{
   autoreId: TacitusId;
   emoji: string | null;
   ricevuta: boolean;
+  vistaInTempoReale?: boolean;
 }>('conversazioni/reazioneApplicata');
 
 export const invioMessaggioRichiesto = createAction<TacitusId>(
@@ -149,6 +150,10 @@ export const notificaRichiestaContattoRichiesta = createAction<TacitusId>(
 
 export const gruppoSelezionato = createAction<GroupId | undefined>(
   'gruppi/gruppoSelezionato',
+);
+
+export const messaggiSalvatiSelezionati = createAction<boolean>(
+  'messaggiSalvati/selezionati',
 );
 
 export const invitoGruppoDaVerificare = createAction<InvitoGruppoRicevuto>(
@@ -295,6 +300,7 @@ export const reazioneGruppoApplicata = createAction<{
   autoreId: TacitusId;
   emoji: string | null;
   ricevuta: boolean;
+  vistaInTempoReale?: boolean;
 }>('gruppi/reazioneGruppoApplicata');
 
 export type RelayConnessoPayload = {

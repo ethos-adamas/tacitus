@@ -21,6 +21,7 @@ import {
   erroreGruppoRelayRicevuto,
   gruppoSciolto,
   gruppoSelezionato,
+  messaggiSalvatiSelezionati,
   invitoGruppoAccettatoRicevuto,
   invitoGruppoAnnullatoRicevuto,
   invitoGruppoRicevuto,
@@ -249,6 +250,11 @@ const gruppiSlice = createSlice({
       })
       .addCase(conversazioneSelezionata, (state, { payload }) => {
         if (payload !== undefined) {
+          state.idGruppoAttivo = undefined;
+        }
+      })
+      .addCase(messaggiSalvatiSelezionati, (state, { payload }) => {
+        if (payload) {
           state.idGruppoAttivo = undefined;
         }
       })
@@ -513,7 +519,7 @@ const gruppiSlice = createSlice({
         if (!gruppo.messaggi.some(({ id }) => id === payload.messaggio.id)) {
           gruppo.messaggi.push(payload.messaggio);
         }
-        if (!payload.messaggio.album) {
+        if (!payload.messaggio.album && !payload.messaggio.file) {
           gruppo.bozza = '';
           delete gruppo.rispostaInCorso;
         }
@@ -551,10 +557,13 @@ const gruppiSlice = createSlice({
         ) {
           return;
         }
-        if (state.idGruppoAttivo !== payload.groupId) {
+        const attivo = state.idGruppoAttivo === payload.groupId;
+        if (!attivo) {
           gruppo.nonLetti += 1;
         }
-        accodaReazioneNonLetta(gruppo, payload.targetMessageId);
+        if (!(attivo && payload.vistaInTempoReale)) {
+          accodaReazioneNonLetta(gruppo, payload.targetMessageId);
+        }
       })
       .addCase(sessioniGruppoRipristinate, (state, { payload }) => {
         payload.forEach(groupId => {

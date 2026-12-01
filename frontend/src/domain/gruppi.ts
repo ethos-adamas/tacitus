@@ -1,4 +1,4 @@
-import { type RiferimentoRisposta } from './messaggi';
+import { type AllegatoFile, type RiferimentoRisposta } from './messaggi';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
 declare const groupIdBrand: unique symbol;
@@ -62,6 +62,7 @@ export type MessaggioGruppo = {
   testo: string;
   creatoIl: number;
   album?: { id: string; count: number };
+  file?: AllegatoFile;
   rispostaA?: RiferimentoRisposta;
   reazioni?: Record<TacitusId, string>;
 };

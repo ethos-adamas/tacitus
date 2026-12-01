@@ -54,6 +54,12 @@ import {
   membroGruppoRimossoLocalmente,
   reazioneGruppoNonLettaVisitata,
 } from '../store/gruppiSlice';
+import {
+  bozzaSalvatiAggiornata,
+  messaggiSalvatiCaricati,
+  messaggioSalvatoAggiunto,
+  reazioneSalvataApplicata,
+} from '../store/messaggiSalvatiSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import { relazioniCaricate } from '../store/relazioniSlice';
@@ -108,6 +114,7 @@ export const registerPersistenzaListeners = (
       ricezioneFotoCambiata,
       bozzaAggiornata,
       bozzaGruppoAggiornata,
+      bozzaSalvatiAggiornata,
       contattoAssociato,
       contattoBloccato,
       contattoRimosso,
@@ -138,8 +145,11 @@ export const registerPersistenzaListeners = (
       messaggioInviato,
       messaggioNonInviato,
       messaggioRicevuto,
+      messaggiSalvatiCaricati,
+      messaggioSalvatoAggiunto,
       reazioneApplicata,
       reazioneGruppoApplicata,
+      reazioneSalvataApplicata,
       reazioneGruppoNonLettaVisitata,
       reazioneNonLettaVisitata,
       relazioneDisattivata,
@@ -158,7 +168,8 @@ export const registerPersistenzaListeners = (
       // Every keystroke updates the draft; saving the whole encrypted history each time lags typing.
       if (
         bozzaAggiornata.match(action) ||
-        bozzaGruppoAggiornata.match(action)
+        bozzaGruppoAggiornata.match(action) ||
+        bozzaSalvatiAggiornata.match(action)
       ) {
         cancelActiveListeners();
         await delay(DRAFT_SAVE_DELAY_MS);
@@ -196,6 +207,16 @@ export const registerPersistenzaListeners = (
           ? {
               gruppi: {
                 perGruppo: sanitizeChatEntries(state.gruppi.perGruppo),
+              },
+            }
+          : {}),
+        ...(state.messaggiSalvati &&
+        (state.messaggiSalvati.dati.messaggi.length > 0 ||
+          state.messaggiSalvati.dati.bozza.length > 0)
+          ? {
+              messaggiSalvati: {
+                bozza: state.messaggiSalvati.dati.bozza,
+                messaggi: state.messaggiSalvati.dati.messaggi,
               },
             }
           : {}),

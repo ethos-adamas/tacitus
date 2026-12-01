@@ -1,7 +1,10 @@
 import {
+  isValidFileMimeType,
+  isValidFileName,
   isValidReactionEmoji,
   isValidReplyExcerpt,
   isValidReplyMessageId,
+  MAX_GROUP_FILE_BYTES,
   MAX_MESSAGE_LENGTH,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
@@ -29,7 +32,21 @@ export type ContenutoMessaggio =
       offset: number;
       data: string;
     }
-  | { type: 'group.album.cancel'; id: string };
+  | { type: 'group.album.cancel'; id: string }
+  | {
+      type: 'group.file.start';
+      id: string;
+      name: string;
+      mimeType: string;
+      size: number;
+    }
+  | {
+      type: 'group.file.chunk';
+      id: string;
+      offset: number;
+      data: string;
+    }
+  | { type: 'group.file.cancel'; id: string };
 
 const invalidContent = (): never => {
   throw new Error('Contenuto messaggio non valido.');
@@ -156,6 +173,56 @@ const parseKnownContenuto = (
       if (!validAlbumId(item.id)) return invalidContent();
       return {
         type: 'group.album.cancel',
+        id: item.id,
+      };
+    }
+    case 'group.file.start': {
+      if (!validAlbumId(item.id)) return invalidContent();
+      const name = stringOf(item.name);
+      if (!isValidFileName(name)) return invalidContent();
+      const mimeType = stringOf(item.mimeType);
+      if (!isValidFileMimeType(mimeType)) return invalidContent();
+      const size = integerInRange(item.size, 1, MAX_GROUP_FILE_BYTES);
+      if (Math.ceil(size / CHUNK_BYTES) > MAX_GROUP_ALBUM_CHUNKS) {
+        return invalidContent();
+      }
+      return {
+        type: 'group.file.start',
+        id: item.id,
+        name,
+        mimeType,
+        size,
+      };
+    }
+    case 'group.file.chunk': {
+      if (!validAlbumId(item.id)) return invalidContent();
+      const offset = integerInRange(item.offset, 0, MAX_GROUP_FILE_BYTES - 1);
+      const data = stringOf(item.data);
+      if (!BASE64URL_CHUNK.test(data)) return invalidContent();
+      let decodedLength: number;
+      try {
+        decodedLength = fromBase64Url(data).length;
+      } catch {
+        return invalidContent();
+      }
+      if (
+        decodedLength < 1 ||
+        decodedLength > CHUNK_BYTES ||
+        offset + decodedLength > MAX_GROUP_FILE_BYTES
+      ) {
+        return invalidContent();
+      }
+      return {
+        type: 'group.file.chunk',
+        id: item.id,
+        offset,
+        data,
+      };
+    }
+    case 'group.file.cancel': {
+      if (!validAlbumId(item.id)) return invalidContent();
+      return {
+        type: 'group.file.cancel',
         id: item.id,
       };
     }

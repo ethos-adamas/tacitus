@@ -4,6 +4,7 @@ import {
   verifyReconnectReceipt,
 } from '../../generated/tacitus_protocol';
 import { riceviAlbum } from '../album/trasferimentiAlbum';
+import { riceviFrameFileContatto } from '../files/trasferimentiFile';
 import {
   codaDrenata,
   contattoBloccato,
@@ -204,6 +205,37 @@ const sincronizzaRiconnessioniSalvate = (
   } catch {
     return;
   }
+};
+
+const isReactionVisibleInRealtime = (
+  isActiveChat: boolean,
+  targetMessageId: string,
+): boolean => {
+  if (!isActiveChat) return false;
+  if (
+    typeof document === 'undefined' ||
+    document.visibilityState !== 'visible'
+  ) {
+    return false;
+  }
+  const container = document.querySelector<HTMLElement>('.messages');
+  if (!container) return true;
+  let target: HTMLElement | undefined;
+  for (const node of container.querySelectorAll<HTMLElement>(
+    '[data-message-id]',
+  )) {
+    if (node.dataset.messageId === targetMessageId) {
+      target = node;
+      break;
+    }
+  }
+  if (!target) return false;
+  const containerRect = container.getBoundingClientRect();
+  if (containerRect.height <= 0) return true;
+  const nodeRect = target.getBoundingClientRect();
+  return (
+    nodeRect.bottom > containerRect.top && nodeRect.top < containerRect.bottom
+  );
 };
 
 const ownIdFromState = (state: RootState): TacitusId =>
@@ -507,8 +539,9 @@ export const registerMessaggiListeners = (
             return;
           }
           if (contenuto?.type === 'chat.reaction') {
-            const conversazione = (getState() as RootState).conversazioni
-              ?.perContatto?.[payload.tacitusId];
+            const currentState = getState() as RootState;
+            const conversazione =
+              currentState.conversazioni?.perContatto?.[payload.tacitusId];
             const targetMessage = conversazione?.messaggi.find(
               item => item.id === contenuto.targetMessageId,
             );
@@ -516,6 +549,11 @@ export const registerMessaggiListeners = (
               dispatch(statoCrittograficoAggiornato());
               return;
             }
+            const vistaInTempoReale = isReactionVisibleInRealtime(
+              currentState.conversazioni?.idConversazioneAttiva ===
+                payload.tacitusId,
+              contenuto.targetMessageId,
+            );
             dispatch(
               reazioneApplicata({
                 tacitusId: payload.tacitusId,
@@ -523,18 +561,25 @@ export const registerMessaggiListeners = (
                 autoreId: payload.tacitusId,
                 emoji: contenuto.emoji,
                 ricevuta: true,
+                vistaInTempoReale,
               }),
             );
             if (
               targetMessage.direzione === 'inviato' &&
               contenuto.emoji !== null &&
-              !drainingOfflineQueue
+              !drainingOfflineQueue &&
+              !vistaInTempoReale
             ) {
               dispatch(notificaMessaggioRichiesta(payload.tacitusId));
             }
             return;
           }
           dispatch(statoCrittograficoAggiornato());
+          if (
+            await riceviFrameFileContatto(payload.tacitusId, message.content)
+          ) {
+            return;
+          }
           await riceviAlbum(payload.tacitusId, message.content);
           return;
         }

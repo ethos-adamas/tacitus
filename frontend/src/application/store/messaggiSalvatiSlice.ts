@@ -1,0 +1,109 @@
+import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import {
+  applicaReazione,
+  type Messaggio,
+  type RiferimentoRisposta,
+} from '../../domain/messaggi';
+import {
+  creaMessaggiSalvati,
+  type MessaggiSalvati,
+} from '../../domain/messaggiSalvati';
+import type { TacitusId } from '../../domain/tacitusId';
+import { conversazioneSelezionata } from './conversazioniSlice';
+import { gruppoSelezionato, messaggiSalvatiSelezionati } from './eventi';
+import { identitaLocaleAssente } from './identitaLocaleSlice';
+
+export type MessaggiSalvatiState = {
+  dati: MessaggiSalvati;
+  aperta: boolean;
+};
+
+const initialState: MessaggiSalvatiState = {
+  dati: creaMessaggiSalvati(),
+  aperta: false,
+};
+
+const messaggiSalvatiSlice = createSlice({
+  name: 'messaggiSalvati',
+  initialState,
+  reducers: {
+    messaggiSalvatiCaricati: (
+      _state,
+      { payload }: PayloadAction<Pick<MessaggiSalvati, 'bozza' | 'messaggi'>>,
+    ): MessaggiSalvatiState => ({
+      dati: {
+        bozza: payload.bozza,
+        messaggi: payload.messaggi,
+      },
+      aperta: false,
+    }),
+    bozzaSalvatiAggiornata: (state, { payload }: PayloadAction<string>) => {
+      state.dati.bozza = payload;
+    },
+    rispostaSalvatiImpostata: (
+      state,
+      { payload }: PayloadAction<RiferimentoRisposta | undefined>,
+    ) => {
+      if (payload) {
+        state.dati.rispostaInCorso = payload;
+      } else {
+        delete state.dati.rispostaInCorso;
+      }
+    },
+    messaggioSalvatoAggiunto: (
+      state,
+      { payload }: PayloadAction<Messaggio>,
+    ) => {
+      if (!state.dati.messaggi.some(item => item.id === payload.id)) {
+        state.dati.messaggi.push(payload);
+      }
+      if (!payload.album && !payload.file) {
+        state.dati.bozza = '';
+        delete state.dati.rispostaInCorso;
+      }
+    },
+    reazioneSalvataApplicata: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        targetMessageId: string;
+        autoreId: TacitusId;
+        emoji: string | null;
+      }>,
+    ) => {
+      applicaReazione(
+        state.dati.messaggi,
+        payload.targetMessageId,
+        payload.autoreId,
+        payload.emoji,
+      );
+    },
+  },
+  extraReducers: builder => {
+    builder
+      .addCase(messaggiSalvatiSelezionati, (state, { payload }) => {
+        state.aperta = payload;
+      })
+      .addCase(conversazioneSelezionata, (state, { payload }) => {
+        if (payload !== undefined) {
+          state.aperta = false;
+        }
+      })
+      .addCase(gruppoSelezionato, (state, { payload }) => {
+        if (payload !== undefined) {
+          state.aperta = false;
+        }
+      })
+      .addCase(identitaLocaleAssente, () => initialState);
+  },
+});
+
+export const {
+  bozzaSalvatiAggiornata,
+  messaggiSalvatiCaricati,
+  messaggioSalvatoAggiunto,
+  reazioneSalvataApplicata,
+  rispostaSalvatiImpostata,
+} = messaggiSalvatiSlice.actions;
+export const messaggiSalvatiReducer = messaggiSalvatiSlice.reducer;

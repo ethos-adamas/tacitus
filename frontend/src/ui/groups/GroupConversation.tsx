@@ -37,6 +37,7 @@ import type { SearchMatchRange } from '../../infrastructure/search/messageSearch
 import { contactField } from '../contacts/contactField';
 import { AlbumGallery } from '../conversation/Album';
 import ChatSearchBar from '../conversation/ChatSearchBar';
+import { FileAttachmentCard } from '../conversation/FileAttachment';
 import HighlightedText from '../conversation/HighlightedText';
 import MessageComposer from '../conversation/MessageComposer';
 import MessageContextMenu from '../conversation/MessageContextMenu';
@@ -196,6 +197,8 @@ const GroupMessage = memo(
           onLoaded={onAlbumLoaded}
           onOpen={onOpenPhoto}
         />
+      ) : message.file ? (
+        <FileAttachmentCard scopeId={groupId} file={message.file} />
       ) : (
         <p>
           <HighlightedText text={message.testo} ranges={highlightRanges} />
@@ -521,7 +524,7 @@ const GroupConversationContent = ({
     rememberAlbum,
     selectedIndex,
     showPhoto,
-  } = useAlbumLightbox(visibleMessages);
+  } = useAlbumLightbox(group.messaggi, visibleMessages, group.groupId);
 
   const openSettings = useCallback(() => setSettingsOpen(true), []);
 

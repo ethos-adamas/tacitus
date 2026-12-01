@@ -20,6 +20,7 @@ import {
   serializeContenutoMessaggio,
 } from '../../infrastructure/messaging/contenutiMessaggio';
 import { riceviFrameAlbumGruppo } from '../album/trasferimentiAlbumGruppo';
+import { riceviFrameFileGruppo } from '../files/trasferimentiFile';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import type { RelayCommands } from '../../infrastructure/relay/relayConnection';
 import {
@@ -303,6 +304,36 @@ export const registerGruppiListeners = (
             dispatch(statoCrittograficoAggiornato());
             return;
           }
+          const isActiveGroup =
+            latestState.gruppi.idGruppoAttivo === payload.groupId;
+          const vistaInTempoReale = (() => {
+            if (
+              !isActiveGroup ||
+              typeof document === 'undefined' ||
+              document.visibilityState !== 'visible'
+            ) {
+              return false;
+            }
+            const container = document.querySelector<HTMLElement>('.messages');
+            if (!container) return true;
+            let target: HTMLElement | undefined;
+            for (const node of container.querySelectorAll<HTMLElement>(
+              '[data-message-id]',
+            )) {
+              if (node.dataset.messageId === contenuto.targetMessageId) {
+                target = node;
+                break;
+              }
+            }
+            if (!target) return false;
+            const containerRect = container.getBoundingClientRect();
+            if (containerRect.height <= 0) return true;
+            const nodeRect = target.getBoundingClientRect();
+            return (
+              nodeRect.bottom > containerRect.top &&
+              nodeRect.top < containerRect.bottom
+            );
+          })();
           dispatch(
             reazioneGruppoApplicata({
               groupId: payload.groupId,
@@ -310,12 +341,14 @@ export const registerGruppiListeners = (
               autoreId: payload.fromId,
               emoji: contenuto.emoji,
               ricevuta: true,
+              vistaInTempoReale,
             }),
           );
           if (
             targetMessage.direzione === 'inviato' &&
             contenuto.emoji !== null &&
-            !suppressNotification
+            !suppressNotification &&
+            !vistaInTempoReale
           ) {
             dispatch(notificaGruppoRichiesta(payload.groupId));
           }
@@ -328,6 +361,21 @@ export const registerGruppiListeners = (
         ) {
           dispatch(statoCrittograficoAggiornato());
           await riceviFrameAlbumGruppo(
+            payload.groupId,
+            payload.fromId,
+            peer.nickname,
+            contenuto,
+            suppressNotification,
+          );
+          return;
+        }
+        if (
+          contenuto.type === 'group.file.start' ||
+          contenuto.type === 'group.file.chunk' ||
+          contenuto.type === 'group.file.cancel'
+        ) {
+          dispatch(statoCrittograficoAggiornato());
+          await riceviFrameFileGruppo(
             payload.groupId,
             payload.fromId,
             peer.nickname,

@@ -20,12 +20,17 @@ import {
   type RevocaGruppo,
 } from '../../domain/gruppi';
 import {
+  isValidFileMimeType,
+  isValidFileName,
   isValidReactionEmoji,
   isValidReplyExcerpt,
   isValidReplyMessageId,
+  MAX_FILE_BYTES,
+  type AllegatoFile,
   type Messaggio,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
+import type { MessaggiSalvati } from '../../domain/messaggiSalvati';
 import type {
   Blocco,
   Contatto,
@@ -58,6 +63,7 @@ export type PersistedState = {
   album?: PreferenzeAlbum;
   conversazioni: Pick<ConversazioniState, 'perContatto'>;
   gruppi?: Pick<GruppiState, 'perGruppo'>;
+  messaggiSalvati?: Pick<MessaggiSalvati, 'bozza' | 'messaggi'>;
   relazioni: Omit<RelazioniState, 'peerFeatures' | 'richiesteRicevute'>;
   sessioniSicure?: Record<TacitusId, string>;
   sessioniGruppo?: Record<GroupId, PersistedGroupSession>;
@@ -216,15 +222,36 @@ const parseUnreadReactions = (value: unknown): string[] | undefined => {
   return unique.size > 0 ? [...unique] : undefined;
 };
 
+const parseFileMeta = (value: unknown): AllegatoFile | undefined => {
+  if (value === undefined) return undefined;
+  const data = record(value);
+  const size = number(data.size);
+  const name = string(data.name);
+  const mimeType = string(data.mimeType);
+  if (
+    !validAlbumId(data.id) ||
+    !isValidFileName(name) ||
+    !isValidFileMimeType(mimeType) ||
+    !Number.isInteger(size) ||
+    size < 1 ||
+    size > MAX_FILE_BYTES
+  ) {
+    return invalidData();
+  }
+  return { id: data.id, name, mimeType, size };
+};
+
 const parseMessage = (value: unknown): Messaggio => {
   const item = record(value);
   const direzione = item.direzione;
   if (direzione !== 'ricevuto' && direzione !== 'inviato') return invalidData();
   const album = parseAlbumMeta(item.album);
+  const file = parseFileMeta(item.file);
   const rispostaA = parseReplyReference(item.rispostaA);
   const reazioni = parseReactions(item.reazioni);
   return {
     ...(album ? { album } : {}),
+    ...(file ? { file } : {}),
     ...(rispostaA ? { rispostaA } : {}),
     ...(reazioni ? { reazioni } : {}),
     id: string(item.id),
@@ -383,10 +410,12 @@ const parseGroupMessage = (value: unknown): MessaggioGruppo => {
     return invalidData();
   }
   const album = parseAlbumMeta(item.album);
+  const file = parseFileMeta(item.file);
   const rispostaA = parseReplyReference(item.rispostaA);
   const reazioni = parseReactions(item.reazioni);
   return {
     ...(album ? { album } : {}),
+    ...(file ? { file } : {}),
     ...(rispostaA ? { rispostaA } : {}),
     ...(reazioni ? { reazioni } : {}),
     id: string(item.id),
@@ -514,6 +543,17 @@ const parsePersistedGroupSessions = (
   return result;
 };
 
+const parsePersistedSavedMessages = (
+  value: unknown,
+): Pick<MessaggiSalvati, 'bozza' | 'messaggi'> => {
+  const item = record(value);
+  if (!Array.isArray(item.messaggi)) return invalidData();
+  return {
+    bozza: string(item.bozza),
+    messaggi: item.messaggi.map(parseMessage),
+  };
+};
+
 export const parsePersistedState = (value: unknown): PersistedState => {
   const snapshot = record(value);
   const conversazioni = record(snapshot.conversazioni);
@@ -530,6 +570,13 @@ export const parsePersistedState = (value: unknown): PersistedState => {
     },
     ...(snapshot.gruppi !== undefined
       ? { gruppi: parsePersistedGroups(snapshot.gruppi) }
+      : {}),
+    ...(snapshot.messaggiSalvati !== undefined
+      ? {
+          messaggiSalvati: parsePersistedSavedMessages(
+            snapshot.messaggiSalvati,
+          ),
+        }
       : {}),
     relazioni: {
       blocchi: entriesByTacitusId<Blocco>(
@@ -877,6 +924,83 @@ export const loadAlbum = async (
         encoded.replace(/-/g, '+').replace(/_/g, '/')
       );
     });
+  } finally {
+    database.close();
+  }
+};
+
+export const saveFile = (
+  identity: LocalIdentity,
+  scopeId: TacitusId | GroupId,
+  file: AllegatoFile,
+  fileBytes: Uint8Array,
+): Promise<void> => {
+  if (clearing)
+    return Promise.reject(new Error('Cancellazione dati in corso.'));
+  pendingSave = pendingSave
+    .catch(() => undefined)
+    .then(async () => {
+      const normalizedScopeId = parseScopeIdStrict(scopeId);
+      if (
+        !validAlbumId(file.id) ||
+        !isValidFileName(file.name) ||
+        !isValidFileMimeType(file.mimeType) ||
+        fileBytes.length < 1 ||
+        fileBytes.length > MAX_FILE_BYTES ||
+        fileBytes.length !== file.size
+      ) {
+        return invalidData();
+      }
+      const encrypted = await sealValue(identity, {
+        kind: 'file',
+        scopeId: normalizedScopeId,
+        id: file.id,
+        name: file.name,
+        mimeType: file.mimeType,
+        size: file.size,
+        data: toBase64Url(fileBytes),
+      });
+      const database = await openDatabase();
+      try {
+        await write(database, ASSET_STORE, encrypted, file.id);
+      } finally {
+        database.close();
+      }
+    });
+  return pendingSave;
+};
+
+export const loadFile = async (
+  identity: LocalIdentity,
+  scopeId: TacitusId | GroupId,
+  id: string,
+): Promise<{ name: string; mimeType: string; bytes: Uint8Array }> => {
+  const normalizedScopeId = parseScopeIdStrict(scopeId);
+  const database = await openDatabase();
+  try {
+    const encrypted = await request(
+      database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(id),
+    );
+    if (!encrypted) throw new Error('File locale non disponibile.');
+    const data = record(await openValue(identity, encrypted));
+    const storedScope = data.scopeId ?? data.tacitusId;
+    const name = string(data.name);
+    const mimeType = string(data.mimeType);
+    const encoded = string(data.data);
+    if (
+      data.kind !== 'file' ||
+      data.id !== id ||
+      storedScope !== normalizedScopeId ||
+      !isValidFileName(name) ||
+      !isValidFileMimeType(mimeType)
+    ) {
+      return invalidData();
+    }
+    const decoded = fromBase64Url(encoded);
+    if (decoded.length < 1 || decoded.length > MAX_FILE_BYTES) {
+      return invalidData();
+    }
+    return { name, mimeType, bytes: decoded };
   } finally {
     database.close();
   }

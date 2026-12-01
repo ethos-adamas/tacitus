@@ -15,6 +15,7 @@ import {
   contattoBloccato,
   contattoRimosso,
   gruppoSelezionato,
+  messaggiSalvatiSelezionati,
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
@@ -113,7 +114,7 @@ const conversazioniSlice = createSlice({
         ) {
           conversazione.messaggi.push(payload.messaggio);
         }
-        if (!payload.messaggio.album) {
+        if (!payload.messaggio.album && !payload.messaggio.file) {
           conversazione.bozza = '';
           delete conversazione.rispostaInCorso;
         }
@@ -151,13 +152,21 @@ const conversazioniSlice = createSlice({
         ) {
           return;
         }
-        if (state.idConversazioneAttiva !== payload.tacitusId) {
+        const attiva = state.idConversazioneAttiva === payload.tacitusId;
+        if (!attiva) {
           conversazione.nonLetti += 1;
         }
-        accodaReazioneNonLetta(conversazione, payload.targetMessageId);
+        if (!(attiva && payload.vistaInTempoReale)) {
+          accodaReazioneNonLetta(conversazione, payload.targetMessageId);
+        }
       })
       .addCase(gruppoSelezionato, (state, { payload }) => {
         if (payload !== undefined) {
+          state.idConversazioneAttiva = undefined;
+        }
+      })
+      .addCase(messaggiSalvatiSelezionati, (state, { payload }) => {
+        if (payload) {
           state.idConversazioneAttiva = undefined;
         }
       });
