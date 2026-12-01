@@ -11,7 +11,19 @@ import '@fontsource/vt323/latin-400.css';
 import { store } from './application/store/store';
 import AppErrorBoundary from './ui/AppErrorBoundary';
 import { startPerformanceMonitor } from './infrastructure/performance/performanceMonitor';
+import {
+  applyTheme,
+  loadThemeChoice,
+  resolveTheme,
+} from './infrastructure/theme/theme';
 
+applyTheme(
+  resolveTheme(
+    loadThemeChoice(),
+    typeof matchMedia === 'function' &&
+      matchMedia('(prefers-color-scheme: dark)').matches,
+  ),
+);
 startPerformanceMonitor();
 await initProtocol();
 

@@ -31,27 +31,54 @@ const THEME_COLOR_BY_THEME: Record<Tema, string> = {
   retro: '#0b130d',
 };
 
+let lastAppliedTheme: Tema | undefined;
+let pendingThemeColorRepaintFrame: number | undefined;
+
+const replaceHeadMeta = (name: string, content: string): void => {
+  // WebKit (iOS Safari & installed iOS PWAs) frequently ignores in-place attribute mutations
+  // on <meta name="theme-color">; replacing the element forces an immediate chrome repaint.
+  document
+    .querySelectorAll(`meta[name="${name}"]`)
+    .forEach(node => node.remove());
+  const nextMeta = document.createElement('meta');
+  nextMeta.name = name;
+  nextMeta.content = content;
+  document.head.appendChild(nextMeta);
+};
+
 export const applyTheme = (theme: Tema): void => {
   const root = document.documentElement;
   const color = THEME_COLOR_BY_THEME[theme];
+  const colorScheme = theme === 'light' ? 'light' : 'dark';
+  const themeChanged =
+    lastAppliedTheme !== undefined && lastAppliedTheme !== theme;
+  lastAppliedTheme = theme;
+
   root.dataset.theme = theme;
   root.classList.toggle('dark', theme !== 'light');
-  root.style.colorScheme = theme === 'light' ? 'light' : 'dark';
+  root.style.colorScheme = colorScheme;
   root.style.backgroundColor = color;
   if (document.body) {
     document.body.style.backgroundColor = color;
   }
-  const themeColorMeta = document.querySelector('meta[name="theme-color"]');
-  if (themeColorMeta) {
-    themeColorMeta.setAttribute('content', color);
+  replaceHeadMeta('color-scheme', colorScheme);
+  replaceHeadMeta('theme-color', color);
+
+  if (
+    pendingThemeColorRepaintFrame !== undefined &&
+    typeof cancelAnimationFrame === 'function'
+  ) {
+    cancelAnimationFrame(pendingThemeColorRepaintFrame);
+    pendingThemeColorRepaintFrame = undefined;
   }
-  const appleStatusBarMeta = document.querySelector(
-    'meta[name="apple-mobile-web-app-status-bar-style"]',
-  );
-  if (appleStatusBarMeta) {
-    appleStatusBarMeta.setAttribute(
-      'content',
-      theme === 'light' ? 'default' : 'black-translucent',
-    );
+  if (themeChanged && typeof requestAnimationFrame === 'function') {
+    // Re-insert <meta name="theme-color"> after the new CSS theme paints so iOS Safari/WebKit
+    // re-samples the browser chrome even if synchronous mutations were coalesced.
+    pendingThemeColorRepaintFrame = requestAnimationFrame(() => {
+      pendingThemeColorRepaintFrame = undefined;
+      if (lastAppliedTheme === theme) {
+        replaceHeadMeta('theme-color', color);
+      }
+    });
   }
 };
