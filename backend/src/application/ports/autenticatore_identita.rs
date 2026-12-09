@@ -5,6 +5,7 @@ pub struct SfidaAutenticazione(pub [u8; 32]);
 
 pub struct RispostaAutenticazione<'a> {
     pub nickname: &'a str,
+    pub identity_nickname: Option<&'a str>,
     pub chiave_pubblica: &'a str,
     pub firma: &'a str,
 }

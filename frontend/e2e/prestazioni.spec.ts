@@ -45,12 +45,14 @@ const createPersona = async (
 ) => {
   const page = await (await browser.newContext({ baseURL })).newPage();
   await page.goto('/');
-  await page.getByLabel('Nickname immutabile').fill(nickname);
-  await page.getByRole('button', { name: 'Crea Identità' }).click();
-  await expect(page.locator('.connection')).toHaveText('online', {
-    timeout: 15_000,
-  });
-  await page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+  await page.getByLabel('Nickname', { exact: true }).fill(nickname);
+  await page.getByRole('button', { name: 'Crea identità' }).click();
+  await expect(page.locator('footer.local-identity')).toHaveAttribute(
+    'data-connection',
+    'online',
+    { timeout: 15_000 },
+  );
+  await page.getByLabel('Impostazioni', { exact: true }).click();
   const tacitusId = await page
     .locator('.settings-content .identity code')
     .innerText();
@@ -155,7 +157,11 @@ test('latenza della digitazione al crescere della cronologia', async ({
   const bob = await createPersona(browser, baseURL, 'bob_perf');
   await addContact(alice.page, bob.tacitusId);
   await addContact(bob.page, alice.tacitusId);
-  await expect(alice.page.getByText('Sessione sicura')).toBeVisible({
+  await expect(
+    alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_perf, Online/ }),
+  ).toBeVisible({
     timeout: 15_000,
   });
   await alice.page.getByRole('button', { name: /bob_perf/ }).click();

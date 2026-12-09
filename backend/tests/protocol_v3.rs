@@ -115,6 +115,7 @@ fn contact_matched_omette_peer_features_vuote_e_include_quelle_presenti() {
         nickname: "alice".to_owned(),
         online: true,
         peer_features: vec![],
+        devices: vec![],
     };
     let moderno = FrameServer::ContattoAssociato {
         v: 3,
@@ -122,6 +123,7 @@ fn contact_matched_omette_peer_features_vuote_e_include_quelle_presenti() {
         nickname: "bob".to_owned(),
         online: true,
         peer_features: vec!["reconnect_receipt".to_owned(), "groups".to_owned()],
+        devices: vec![],
     };
 
     // When
@@ -237,4 +239,104 @@ fn contact_reconnect_sync_rifiuta_oltre_64_voci_e_salta_voci_non_valide() {
         parsed_64,
         FrameClient::SincronizzaRiconnessioni { contatti, .. } if contatti.len() == 64
     ));
+}
+
+#[test]
+fn identity_nickname_update_enforces_positive_max_safe_integer_bounds() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use tacitus_protocol::MAX_SAFE_INTEGER;
+
+    // Given
+    let sig = URL_SAFE_NO_PAD.encode([1_u8; 64]);
+    let make_frame = |updated_at: u64| {
+        serde_json::json!({
+            "v": 3,
+            "type": "identity.nickname.update",
+            "request_id": "nick-bounds",
+            "nickname": "alice_ok",
+            "updated_at": updated_at,
+            "signature": sig,
+        })
+        .to_string()
+    };
+
+    // When / Then: 0 and MAX_SAFE_INTEGER + 1 are rejected; 1 and MAX_SAFE_INTEGER are accepted
+    assert_eq!(
+        parse_frame_client(&make_frame(0)),
+        Err(ErroreFrame::NonValido)
+    );
+    assert_eq!(
+        parse_frame_client(&make_frame(MAX_SAFE_INTEGER + 1)),
+        Err(ErroreFrame::NonValido)
+    );
+    assert!(matches!(
+        parse_frame_client(&make_frame(1)),
+        Ok(FrameClient::AggiornaNickname { updated_at: 1, .. })
+    ));
+    assert!(matches!(
+        parse_frame_client(&make_frame(MAX_SAFE_INTEGER)),
+        Ok(FrameClient::AggiornaNickname { updated_at, .. }) if updated_at == MAX_SAFE_INTEGER
+    ));
+}
+
+#[test]
+fn auth_ready_and_contact_unblocked_wire_formats_omit_or_include_optional_fields() {
+    use tacitus_backend::infrastructure::protocol_v3::FrameServer;
+
+    // Given
+    let ready_minimal = FrameServer::AutenticazioneCompletata {
+        v: 3,
+        nickname: "alice".to_owned(),
+        identity_nickname: Some("alice".to_owned()),
+        nickname_updated_at: None,
+        tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC".to_owned(),
+        device_id: Some("dev-1".to_owned()),
+        key_bundle: None,
+        vapid_public_key: None,
+        blocked_ids: Vec::new(),
+    };
+    let ready_populated = FrameServer::AutenticazioneCompletata {
+        v: 3,
+        nickname: "alice_new".to_owned(),
+        identity_nickname: Some("alice".to_owned()),
+        nickname_updated_at: Some(12345),
+        tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC".to_owned(),
+        device_id: Some("dev-1".to_owned()),
+        key_bundle: None,
+        vapid_public_key: None,
+        blocked_ids: vec!["2G2DX-6P175-0PJ6E-Q37T0-Q94YJD".to_owned()],
+    };
+    let unblocked_requester = FrameServer::SbloccoConfermato {
+        v: 3,
+        request_id: Some("req-unblock".to_owned()),
+        tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJD".to_owned(),
+    };
+    let unblocked_sibling = FrameServer::SbloccoConfermato {
+        v: 3,
+        request_id: None,
+        tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJD".to_owned(),
+    };
+
+    // When
+    let minimal_json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&ready_minimal).unwrap()).unwrap();
+    let populated_json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&ready_populated).unwrap()).unwrap();
+    let req_json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&unblocked_requester).unwrap()).unwrap();
+    let sib_json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&unblocked_sibling).unwrap()).unwrap();
+
+    // Then
+    assert!(minimal_json.get("nickname_updated_at").is_none());
+    assert!(minimal_json.get("blocked_ids").is_none());
+    assert_eq!(populated_json["nickname_updated_at"], 12345);
+    assert_eq!(
+        populated_json["blocked_ids"],
+        serde_json::json!(["2G2DX-6P175-0PJ6E-Q37T0-Q94YJD"])
+    );
+    assert_eq!(req_json["type"], "contact.unblocked");
+    assert_eq!(req_json["request_id"], "req-unblock");
+    assert_eq!(sib_json["type"], "contact.unblocked");
+    assert!(sib_json.get("request_id").is_none());
 }

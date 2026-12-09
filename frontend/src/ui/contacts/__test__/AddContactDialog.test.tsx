@@ -28,13 +28,14 @@ const renderDialog = (onClose = vi.fn()) => {
       setOpen(false);
       onClose();
     };
+    const openDialog = () => setOpen(true);
     return (
       <Provider store={createTestStore()}>
         <AddContactDialog
           open={open}
           onClose={close}
           trigger={
-            <button type="button" onClick={() => setOpen(true)}>
+            <button type="button" onClick={openDialog}>
               Apri
             </button>
           }
@@ -50,6 +51,10 @@ it('invia un Tacitus ID valido e chiude la modale', () => {
   const onClose = vi.fn();
   renderDialog(onClose);
   fireEvent.click(screen.getByRole('button', { name: 'Apri' }));
+  expect(
+    screen.getByText('Inserisci un Tacitus ID o incolla un link di contatto.'),
+  ).toBeDefined();
+  expect(screen.queryByText(/offline|massimo 5 richieste/i)).toBeNull();
   const input = screen.getByLabelText('Tacitus ID');
 
   // When

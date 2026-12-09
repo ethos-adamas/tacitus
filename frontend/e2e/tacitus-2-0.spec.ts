@@ -22,7 +22,7 @@ declare global {
 }
 
 const readTacitusId = async (page: Page): Promise<string> => {
-  await page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+  await page.getByLabel('Impostazioni', { exact: true }).click();
   const tacitusId = await page
     .locator('.settings-content .identity code')
     .innerText();
@@ -49,11 +49,13 @@ const createPersonaInContext = async (
     });
   });
   await page.goto('/');
-  await page.getByLabel('Nickname immutabile').fill(nickname);
-  await page.getByRole('button', { name: 'Crea Identità' }).click();
-  await expect(page.locator('.connection')).toHaveText('online', {
-    timeout: 15_000,
-  });
+  await page.getByLabel('Nickname', { exact: true }).fill(nickname);
+  await page.getByRole('button', { name: 'Crea identità' }).click();
+  await expect(page.locator('footer.local-identity')).toHaveAttribute(
+    'data-connection',
+    'online',
+    { timeout: 15_000 },
+  );
   const tacitusId = await readTacitusId(page);
   return { context, nickname, page, receivedFrames, tacitusId };
 };
@@ -87,12 +89,12 @@ const matchContacts = async (alice: Persona, bob: Persona): Promise<void> => {
   await addContact(bob.page, alice.tacitusId);
   await expect(
     alice.page.getByRole('button', {
-      name: new RegExp(`${bob.nickname}, Sessione sicura`),
+      name: new RegExp(`${bob.nickname}, Online`),
     }),
   ).toBeVisible({ timeout: 15_000 });
   await expect(
     bob.page.getByRole('button', {
-      name: new RegExp(`${alice.nickname}, Sessione sicura`),
+      name: new RegExp(`${alice.nickname}, Online`),
     }),
   ).toBeVisible({ timeout: 15_000 });
 };
@@ -102,7 +104,7 @@ const closePersonas = async (...personas: Persona[]): Promise<void> => {
 };
 
 const ensureConversationListVisible = async (page: Page): Promise<void> => {
-  const back = page.getByRole('button', { name: 'Torna alle Conversazioni' });
+  const back = page.getByRole('button', { name: 'Torna alle conversazioni' });
   if (await back.isVisible()) await back.click();
 };
 
@@ -147,9 +149,11 @@ const hasPersistedSecureSession = async (
     const identity = await loadIdentity();
     if (!identity) return false;
     const state = await loadState(identity);
+    const hasSession = Object.keys(state?.sessioniSicure ?? {}).some(
+      key => key === targetId || key.startsWith(`${targetId}::`),
+    );
     return (
-      state?.sessioniSicure?.[targetId as keyof typeof state.sessioniSicure] !==
-        undefined &&
+      hasSession &&
       state?.relazioni.relazioni[
         targetId as keyof typeof state.relazioni.relazioni
       ]?.offlineCapable === true
@@ -221,9 +225,11 @@ test.describe('Tacitus 2.0.0', () => {
     await new Promise(resolve => setTimeout(resolve, 31_000));
 
     await alice.page.goto('/');
-    await expect(alice.page.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(alice.page.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
     await expect(
       alice.page.getByRole('button', {
         name: /bob_autoreconn, Offline/,
@@ -236,13 +242,13 @@ test.describe('Tacitus 2.0.0', () => {
 
     await bob.page.goto('/');
 
-    // Then: both automatically reach Sessione sicura without clicking Riattiva
+    // Then: both automatically reach Online without clicking Riattiva
     await expect(alice.page.getByLabel('Messaggio')).toBeEnabled({
       timeout: 15_000,
     });
     await expect(
       bob.page.getByRole('button', {
-        name: /alice_autoreconn, Sessione sicura/,
+        name: /alice_autoreconn, Online/,
       }),
     ).toBeVisible({ timeout: 15_000 });
     await expect(
@@ -261,11 +267,11 @@ test.describe('Tacitus 2.0.0', () => {
       alice.page.getByText('dopo riconnessione automatica', { exact: true }),
     ).toBeVisible();
 
-    // And: reloading while peer stays online also restores Sessione sicura immediately
+    // And: reloading while peer stays online also restores Online immediately
     await alice.page.reload();
     await expect(
       alice.page.getByRole('button', {
-        name: /bob_autoreconn, Sessione sicura/,
+        name: /bob_autoreconn, Online/,
       }),
     ).toBeVisible({ timeout: 15_000 });
 
@@ -357,9 +363,7 @@ test.describe('Tacitus 2.0.0', () => {
     await bob.page.getByRole('button', { name: /alice_sound/ }).click();
 
     // When: opening Settings before enabling Notifiche
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     const notifyCheckbox = alice.page.getByRole('checkbox', {
       name: 'Notifiche',
       exact: true,
@@ -396,11 +400,9 @@ test.describe('Tacitus 2.0.0', () => {
     // When: reloading and receiving an unfocused desktop notification
     await alice.page.reload();
     await expect(
-      alice.page.getByRole('button', { name: /bob_sound, Sessione sicura/ }),
+      alice.page.getByRole('button', { name: /bob_sound, Online/ }),
     ).toBeVisible({ timeout: 15_000 });
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     await expect(
       alice.page.getByRole('checkbox', { name: 'Notifiche', exact: true }),
     ).toBeChecked();
@@ -431,9 +433,7 @@ test.describe('Tacitus 2.0.0', () => {
     );
 
     // When: turning Suono notifiche off, notifications stay active without sound
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     await alice.page
       .getByRole('checkbox', { name: 'Suono notifiche', exact: true })
       .uncheck();
@@ -471,7 +471,7 @@ test.describe('Tacitus 2.0.0', () => {
 
     const shell = alice.page.locator('.app-shell');
     const resizer = alice.page.getByRole('separator', {
-      name: 'Ridimensiona elenco Conversazioni',
+      name: 'Ridimensiona elenco conversazioni',
     });
 
     await expect(resizer).toBeVisible();
@@ -512,9 +512,11 @@ test.describe('Tacitus 2.0.0', () => {
     expect(Math.abs(listBox!.width - numericWidth)).toBeLessThanOrEqual(2);
 
     await alice.page.reload();
-    await expect(alice.page.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(alice.page.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
     expect(
       await shell.evaluate(el =>
         (el as HTMLElement).style.getPropertyValue('--sidebar-width'),
@@ -538,7 +540,7 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(sidebar).toBeHidden();
 
     await alice.page
-      .getByRole('button', { name: 'Torna alle Conversazioni' })
+      .getByRole('button', { name: 'Torna alle conversazioni' })
       .click();
     await expect(sidebar).toBeVisible();
     await expect(conversation).toBeHidden();
@@ -559,14 +561,14 @@ test.describe('Tacitus 2.0.0', () => {
 
     // When: Alice creates a Group inviting Bob and Carol
     await alice.page
-      .getByRole('button', { name: 'Crea Gruppo', exact: true })
+      .getByRole('button', { name: 'Crea gruppo', exact: true })
       .click();
-    await alice.page.getByLabel('Nome del Gruppo').fill('Studio Olivetti');
+    await alice.page.getByLabel('Nome del gruppo').fill('Studio Olivetti');
     await alice.page.getByRole('checkbox', { name: 'bob_grp' }).check();
     await alice.page.getByRole('checkbox', { name: 'carol_grp' }).check();
     await alice.page
       .getByRole('dialog')
-      .getByRole('button', { name: 'Crea Gruppo' })
+      .getByRole('button', { name: 'Crea gruppo' })
       .click();
 
     // Then: Creator modal shows ONLY pending invitees when 0 members have joined
@@ -576,7 +578,7 @@ test.describe('Tacitus 2.0.0', () => {
         .getByRole('button', { name: 'Studio Olivetti', exact: true }),
     ).toBeVisible();
     await alice.page
-      .getByRole('button', { name: 'Impostazioni del Gruppo', exact: true })
+      .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
     const aliceDialog = alice.page.getByRole('dialog');
     await expect(aliceDialog.getByRole('tablist')).toHaveCount(0);
@@ -613,7 +615,7 @@ test.describe('Tacitus 2.0.0', () => {
       timeout: 15_000,
     });
     await alice.page
-      .getByRole('button', { name: 'Impostazioni del Gruppo', exact: true })
+      .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
     await expect(aliceDialog.getByRole('tablist')).toBeVisible();
     await expect(
@@ -644,14 +646,14 @@ test.describe('Tacitus 2.0.0', () => {
       timeout: 15_000,
     });
 
-    // Then: In attesa (0) remains visible and displays '0 contatti in attesa'
+    // Then: In attesa (0) remains visible and displays 'Nessun invito in attesa'
     await expect(
       alice.page.locator('.conversation-title').getByText('3 online'),
     ).toBeVisible({
       timeout: 15_000,
     });
     await alice.page
-      .getByRole('button', { name: 'Impostazioni del Gruppo', exact: true })
+      .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
     await expect(
       aliceDialog.getByRole('tab', { name: 'Aggiunti (2)' }),
@@ -661,19 +663,21 @@ test.describe('Tacitus 2.0.0', () => {
     });
     await expect(pendingZeroTab).toBeVisible();
     await pendingZeroTab.click();
-    await expect(aliceDialog.getByText('0 contatti in attesa')).toBeVisible();
+    await expect(
+      aliceDialog.getByText('Nessun invito in attesa'),
+    ).toBeVisible();
     await aliceDialog.getByRole('button', { name: 'Chiudi' }).last().click();
 
     // And: Non-creator sees Creatore badge without pending invites or creator controls
     await carol.page
-      .getByRole('button', { name: 'Impostazioni del Gruppo', exact: true })
+      .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
     const carolDialog = carol.page.getByRole('dialog');
     await expect(carolDialog.getByRole('tablist')).toHaveCount(0);
     await expect(carolDialog.getByText('Creatore')).toBeVisible();
     await expect(carolDialog.getByText(/In attesa/)).toHaveCount(0);
     await expect(
-      carolDialog.getByRole('button', { name: 'Elimina Gruppo' }),
+      carolDialog.getByRole('button', { name: 'Elimina gruppo' }),
     ).toHaveCount(0);
     await carolDialog.getByRole('button', { name: 'Chiudi' }).last().click();
 
@@ -715,9 +719,11 @@ test.describe('Tacitus 2.0.0', () => {
 
     // When: Carol reconnects to the group
     await carol.page.goto('/');
-    await expect(carol.page.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(carol.page.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
     await carol.page.getByRole('button', { name: /^Studio Olivetti,/ }).click();
     await expect(
       carol.page.locator('.conversation-title').getByText('3 online'),
@@ -764,25 +770,23 @@ test.describe('Tacitus 2.0.0', () => {
 
     // When: Creator removes Carol
     await alice.page
-      .getByRole('button', { name: 'Impostazioni del Gruppo', exact: true })
+      .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
     await aliceDialog
       .getByRole('button', { name: 'Rimuovi carol_grp', exact: true })
       .click();
     await alice.page
-      .getByRole('button', { name: 'Rimuovi dal Gruppo', exact: true })
+      .getByRole('button', { name: 'Rimuovi dal gruppo', exact: true })
       .click();
     await aliceDialog.getByRole('button', { name: 'Chiudi' }).last().click();
 
     // Then: Carol enters read-only state preserving local history
     await expect(
       carol.page.getByText(
-        'Sei stato rimosso dal Gruppo — cronologia locale in sola lettura.',
+        'Sei stato rimosso dal gruppo: puoi solo leggere i messaggi.',
       ),
     ).toBeVisible({ timeout: 15_000 });
-    await expect(
-      carol.page.getByPlaceholder('Cronologia in sola lettura'),
-    ).toBeDisabled();
+    await expect(carol.page.getByPlaceholder('Solo lettura')).toBeDisabled();
     await expect(
       carol.page.getByText('messaggio dopo rientro carol', { exact: true }),
     ).toBeVisible();
@@ -800,7 +804,7 @@ test.describe('Tacitus 2.0.0', () => {
     // When: Creator re-invites Carol and Carol accepts
     await ensureConversationListVisible(carol.page);
     await alice.page
-      .getByRole('button', { name: 'Impostazioni del Gruppo', exact: true })
+      .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
     await aliceDialog
       .getByRole('button', { name: 'Invita carol_grp', exact: true })
@@ -837,12 +841,12 @@ test.describe('Tacitus 2.0.0', () => {
       bob.page.getByText('carol rientrata nel gruppo', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
 
-    // When: Creator dissolves the Group globally via Elimina Gruppo
+    // When: Creator dissolves the Group globally via Elimina gruppo
     await alice.page
-      .getByRole('button', { name: 'Impostazioni del Gruppo', exact: true })
+      .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
     await aliceDialog
-      .getByRole('button', { name: 'Elimina Gruppo', exact: true })
+      .getByRole('button', { name: 'Elimina gruppo', exact: true })
       .click();
     await alice.page
       .getByRole('button', { name: 'Elimina definitivamente', exact: true })
@@ -854,18 +858,16 @@ test.describe('Tacitus 2.0.0', () => {
     ).toHaveCount(0);
     await expect(
       bob.page.getByText(
-        'Il Gruppo è stato eliminato dal Creatore — cronologia locale in sola lettura.',
+        'Il gruppo è stato eliminato: puoi solo leggere i messaggi.',
       ),
     ).toBeVisible({ timeout: 15_000 });
-    await expect(
-      bob.page.getByPlaceholder('Cronologia in sola lettura'),
-    ).toBeDisabled();
+    await expect(bob.page.getByPlaceholder('Solo lettura')).toBeDisabled();
     await expect(
       bob.page.getByText('carol rientrata nel gruppo', { exact: true }),
     ).toBeVisible();
     await expect(
       carol.page.getByText(
-        'Il Gruppo è stato eliminato dal Creatore — cronologia locale in sola lettura.',
+        'Il gruppo è stato eliminato: puoi solo leggere i messaggi.',
       ),
     ).toBeVisible({ timeout: 15_000 });
 
@@ -951,7 +953,7 @@ test.describe('Tacitus 2.0.0', () => {
     // When: Bob closes his page completely while keeping his BrowserContext (IndexedDB + localStorage)
     await bob.page.close();
 
-    // Then: Alice sees Bob offline, text composer remains enabled with offline placeholder, and Aggiungi foto is disabled
+    // Then: Alice sees Bob offline, text composer remains enabled with placeholder, and Aggiungi foto is disabled
     await expect(
       alice.page.locator('.conversation-title .contact-state'),
     ).toHaveText('Offline', { timeout: 15_000 });
@@ -959,7 +961,7 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(aliceComposer).toBeEnabled();
     await expect(aliceComposer).toHaveAttribute(
       'placeholder',
-      'Scrivi un messaggio (verrà consegnato quando torna online)…',
+      'Scrivi un messaggio…',
     );
     const photoButton = alice.page.getByRole('button', {
       name: 'Aggiungi foto',
@@ -967,7 +969,7 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(photoButton).toBeDisabled();
     await expect(photoButton).toHaveAttribute(
       'title',
-      'Le foto possono essere inviate solo quando il Contatto è online',
+      'Le foto possono essere inviate quando il contatto è online',
     );
 
     // When: Alice sends a text message while Bob is completely offline, then Bob opens a new page
@@ -993,12 +995,14 @@ test.describe('Tacitus 2.0.0', () => {
     await bob.page.goto('/');
 
     // Then: Bob reconnects automatically and decrypts Alice's queued message without manual re-add or re-handshake
-    await expect(bob.page.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(bob.page.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
     await expect(
       bob.page.getByRole('button', {
-        name: /alice_off1, Sessione sicura/,
+        name: /alice_off1, Online/,
       }),
     ).toBeVisible({ timeout: 15_000 });
     await expect(
@@ -1032,14 +1036,14 @@ test.describe('Tacitus 2.0.0', () => {
     await matchContacts(alice, carol);
 
     await alice.page
-      .getByRole('button', { name: 'Crea Gruppo', exact: true })
+      .getByRole('button', { name: 'Crea gruppo', exact: true })
       .click();
-    await alice.page.getByLabel('Nome del Gruppo').fill('Gruppo Asincrono');
+    await alice.page.getByLabel('Nome del gruppo').fill('Gruppo Asincrono');
     await alice.page.getByRole('checkbox', { name: 'bob_offgrp' }).check();
     await alice.page.getByRole('checkbox', { name: 'carol_offgrp' }).check();
     await alice.page
       .getByRole('dialog')
-      .getByRole('button', { name: 'Crea Gruppo' })
+      .getByRole('button', { name: 'Crea gruppo' })
       .click();
 
     const bobInvite = bob.page.locator('.group-invite', {
@@ -1097,9 +1101,11 @@ test.describe('Tacitus 2.0.0', () => {
     // When: Carol opens a new page in her BrowserContext
     carol.page = await carol.context.newPage();
     await carol.page.goto('/');
-    await expect(carol.page.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(carol.page.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
     await carol.page
       .getByRole('button', { name: /^Gruppo Asincrono,/ })
       .click();
@@ -1128,10 +1134,8 @@ test.describe('Tacitus 2.0.0', () => {
     });
     const alice = await createPersonaInContext(context, 'alice_scroll');
 
-    // When: apre il pannello Impostazioni Tacitus
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    // When: apre il pannello Impostazioni
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     const settingsPanel = alice.page.locator('.settings-panel');
     await expect(settingsPanel).toBeVisible();
 
@@ -1157,9 +1161,9 @@ test.describe('Tacitus 2.0.0', () => {
     );
     expect(settingsMetrics.scrollTopAfter).toBeGreaterThan(0);
 
-    // When: apre la modale Dispositivi collegati & Passkey
+    // When: apre la modale Dispositivi
     await settingsPanel
-      .getByRole('button', { name: /Dispositivi collegati/i })
+      .getByRole('button', { name: 'Dispositivi', exact: true })
       .click();
 
     // Then: il pannello impostazioni si chiude e la modale aperta resta entro il viewport con scroll abilitato
@@ -1212,13 +1216,13 @@ test.describe('Tacitus 2.0.0', () => {
 
     await ensureConversationListVisible(laptop.page);
     await laptop.page
-      .getByRole('button', { name: 'Crea Gruppo', exact: true })
+      .getByRole('button', { name: 'Crea gruppo', exact: true })
       .click();
-    await laptop.page.getByLabel('Nome del Gruppo').fill('Gruppo MultiDevice');
+    await laptop.page.getByLabel('Nome del gruppo').fill('Gruppo MultiDevice');
     await laptop.page.getByRole('checkbox', { name: 'bob_md1' }).check();
     await laptop.page
       .getByRole('dialog')
-      .getByRole('button', { name: 'Crea Gruppo' })
+      .getByRole('button', { name: 'Crea gruppo' })
       .click();
 
     await ensureConversationListVisible(bob.page);
@@ -1240,7 +1244,10 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({ timeout: 15_000 });
 
     await ensureConversationListVisible(laptop.page);
-    await laptop.page.getByLabel('Messaggi salvati', { exact: true }).click();
+    await laptop.page
+      .locator('footer.local-identity')
+      .getByRole('button', { name: /^Messaggi salvati/ })
+      .click();
     await laptop.page.getByLabel('Messaggio').fill('nota dal portatile');
     await laptop.page
       .getByRole('button', { name: 'Invia', exact: true })
@@ -1249,7 +1256,7 @@ test.describe('Tacitus 2.0.0', () => {
       laptop.page.getByText('nota dal portatile', { exact: true }),
     ).toBeVisible();
 
-    // When: un dispositivo nuovo apre la schermata iniziale e sceglie "Collega dispositivo"
+    // When: un dispositivo nuovo apre la schermata iniziale e sceglie "Aggiungi dispositivo"
     const { viewport, isMobile, hasTouch, deviceScaleFactor, userAgent } =
       test.info().project.use;
     const phoneContext = await browser.newContext({
@@ -1261,46 +1268,57 @@ test.describe('Tacitus 2.0.0', () => {
     });
     const phonePage = await phoneContext.newPage();
     await phonePage.goto('/');
-    await phonePage.getByRole('tab', { name: 'Collega dispositivo' }).click();
+    await phonePage.getByRole('tab', { name: 'Aggiungi dispositivo' }).click();
     await phonePage.getByLabel(/Tacitus ID \(o link\)/i).fill(laptop.tacitusId);
     await phonePage.getByLabel(/Nome di questo dispositivo/i).fill('Telefono');
     await phonePage
-      .getByRole('button', { name: /Genera codice di collegamento/i })
+      .getByRole('button', { name: 'Genera codice', exact: true })
       .click();
     const pairingCode = await phonePage
       .getByTestId('login-pairing-code')
       .innerText();
-    expect(pairingCode).toMatch(/^tacitus-pair:\/\/v1\//);
+    expect(pairingCode).toMatch(/^tacitus-pair:\/\/v2\//);
 
     // And: Alice sul portatile approva il codice del telefono
     await ensureConversationListVisible(laptop.page);
+    await laptop.page.getByLabel('Impostazioni', { exact: true }).click();
     await laptop.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
+      .getByRole('button', { name: 'Dispositivi', exact: true })
       .click();
     await laptop.page
-      .getByRole('button', { name: /Dispositivi collegati/i })
-      .click();
-    await laptop.page.getByLabel(/Codice di accoppiamento/i).fill(pairingCode);
+      .getByLabel('Codice dispositivo', { exact: true })
+      .fill(pairingCode);
     await laptop.page
-      .getByRole('button', { name: /Autorizza dispositivo/i })
+      .getByRole('button', { name: 'Aggiungi dispositivo', exact: true })
       .click();
     await expect(
       laptop.page.getByText('Telefono', { exact: true }),
     ).toBeVisible({ timeout: 10_000 });
     await laptop.page.keyboard.press('Escape');
 
-    // And: il telefono completa il collegamento
-    await phonePage.getByRole('button', { name: /Ho autorizzato/i }).click();
+    // And: il telefono completa il collegamento (o si connette automaticamente)
+    const connectNowBtn = phonePage.getByRole('button', {
+      name: 'Connetti ora',
+      exact: true,
+    });
+    if (await connectNowBtn.isVisible().catch(() => false)) {
+      await connectNowBtn.click().catch(() => undefined);
+    }
 
     // Then: il telefono entra con lo stesso nickname/Tacitus ID e riceve in E2EE sia Messaggi salvati sia chat con Bob
-    await expect(phonePage.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(phonePage.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
     await expect(phonePage.locator('.identity-summary strong')).toHaveText(
       'alice_md1',
       { timeout: 15_000 },
     );
-    await phonePage.getByLabel('Messaggi salvati', { exact: true }).click();
+    await phonePage
+      .locator('footer.local-identity')
+      .getByRole('button', { name: /^Messaggi salvati/ })
+      .click();
     await expect(
       phonePage.getByText('nota dal portatile', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
@@ -1403,7 +1421,10 @@ test.describe('Tacitus 2.0.0', () => {
       pc.page.getByText('messaggio da PC a Piero', { exact: true }),
     ).toBeVisible();
     await ensureConversationListVisible(pc.page);
-    await pc.page.getByLabel('Messaggi salvati', { exact: true }).click();
+    await pc.page
+      .locator('footer.local-identity')
+      .getByRole('button', { name: /^Messaggi salvati/ })
+      .click();
     await pc.page.getByLabel('Messaggio').fill('nota solo su PC');
     await pc.page.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(
@@ -1422,7 +1443,10 @@ test.describe('Tacitus 2.0.0', () => {
       phone.page.getByText('messaggio da Telefono a Piero', { exact: true }),
     ).toBeVisible();
     await ensureConversationListVisible(phone.page);
-    await phone.page.getByLabel('Messaggi salvati', { exact: true }).click();
+    await phone.page
+      .locator('footer.local-identity')
+      .getByRole('button', { name: /^Messaggi salvati/ })
+      .click();
     await phone.page.getByLabel('Messaggio').fill('nota solo su Telefono');
     await phone.page
       .getByRole('button', { name: 'Invia', exact: true })
@@ -1433,11 +1457,9 @@ test.describe('Tacitus 2.0.0', () => {
 
     // When: l'utente sceglie di tenere il Tacitus ID del PC e avvia l'unione dal Telefono
     await ensureConversationListVisible(phone.page);
+    await phone.page.getByLabel('Impostazioni', { exact: true }).click();
     await phone.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
-    await phone.page
-      .getByRole('button', { name: /Dispositivi collegati/i })
+      .getByRole('button', { name: 'Dispositivi', exact: true })
       .click();
     await phone.page.getByRole('tab', { name: 'Passa a un altro ID' }).click();
     await phone.page
@@ -1447,22 +1469,24 @@ test.describe('Tacitus 2.0.0', () => {
       .getByLabel(/Nome di questo dispositivo/i)
       .fill('Telefono unito');
     await phone.page
-      .getByRole('button', { name: /Prepara unione e genera codice/i })
+      .getByRole('button', { name: 'Genera codice', exact: true })
       .click();
     const mergeCode = await phone.page
       .getByTestId('merge-pairing-code')
       .innerText();
-    expect(mergeCode).toMatch(/^tacitus-pair:\/\/v1\//);
+    expect(mergeCode).toMatch(/^tacitus-pair:\/\/v2\//);
 
     // And: il PC autorizza il Telefono
     await ensureConversationListVisible(pc.page);
-    await pc.page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+    await pc.page.getByLabel('Impostazioni', { exact: true }).click();
     await pc.page
-      .getByRole('button', { name: /Dispositivi collegati/i })
+      .getByRole('button', { name: 'Dispositivi', exact: true })
       .click();
-    await pc.page.getByLabel(/Codice di accoppiamento/i).fill(mergeCode);
     await pc.page
-      .getByRole('button', { name: /Autorizza dispositivo/i })
+      .getByLabel('Codice dispositivo', { exact: true })
+      .fill(mergeCode);
+    await pc.page
+      .getByRole('button', { name: 'Aggiungi dispositivo', exact: true })
       .click();
     await expect(
       pc.page.getByText('Telefono unito', { exact: true }),
@@ -1470,9 +1494,13 @@ test.describe('Tacitus 2.0.0', () => {
     await pc.page.keyboard.press('Escape');
 
     // And: il Telefono completa la migrazione
-    await phone.page
-      .getByRole('button', { name: /Ho autorizzato — Completa unione chat/i })
-      .click();
+    const completeMergeBtn = phone.page.getByRole('button', {
+      name: 'Completa unione',
+      exact: true,
+    });
+    if (await completeMergeBtn.isVisible().catch(() => false)) {
+      await completeMergeBtn.click().catch(() => undefined);
+    }
 
     // Then: entrambi i dispositivi hanno l'identità unica del PC e TUTTI i messaggi di entrambi (zero perdite)
     await expect(phone.page.locator('.identity-summary strong')).toHaveText(
@@ -1480,7 +1508,10 @@ test.describe('Tacitus 2.0.0', () => {
       { timeout: 15_000 },
     );
 
-    await pc.page.getByLabel('Messaggi salvati', { exact: true }).click();
+    await pc.page
+      .locator('footer.local-identity')
+      .getByRole('button', { name: /^Messaggi salvati/ })
+      .click();
     await expect(
       pc.page.getByText('nota solo su PC', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
@@ -1520,9 +1551,11 @@ test.describe('Tacitus 2.0.0', () => {
     await secondTab.goto('/');
 
     // Then: la scheda 2 diventa online e la scheda 1 viene disconnessa automaticamente senza ping-pong
-    await expect(secondTab.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(secondTab.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
     await expect(
       alice.page.getByRole('heading', {
         name: /Tacitus è aperto in un’altra scheda/i,
@@ -1535,9 +1568,11 @@ test.describe('Tacitus 2.0.0', () => {
       .click();
 
     // Then: la scheda 1 torna online e la scheda 2 viene disconnessa
-    await expect(alice.page.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(alice.page.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
     await expect(
       secondTab.getByRole('heading', {
         name: /Tacitus è aperto in un’altra scheda/i,

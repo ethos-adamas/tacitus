@@ -5,8 +5,12 @@ Tacitus è una Progressive Web App (PWA) installabile su smartphone e desktop (o
 ## Language
 
 **Identità locale**:
-L'identità crittografica generata per una singola installazione, riconosciuta pubblicamente dalla coppia composta da nickname immutabile e Tacitus ID.
-_Avoid_: Account, profilo, utente locale
+L'identità crittografica condivisa tra i dispositivi collegati, individuata pubblicamente dal **Tacitus ID** immutabile derivato da `IdentityDocument(identity_nickname, public_key)` e presentata tramite un **nickname visualizzato mutabile** (`3–24` caratteri `[a-z0-9_]`, aggiornabile via `identity.nickname.update` firmato ECDSA P-256 con `updated_at` monotono). `identity_nickname` resta immutabile per la verifica di autenticazione, `PeerSession`, Ricevuta di riconnessione e certificati di Gruppo.
+_Avoid_: Account, profilo, utente locale, nickname immutabile
+
+**Dispositivo collegato e sync P2P simmetrico**:
+Ogni dispositivo associato alla medesima Identità locale riceve via `key_bundle` la chiave identità condivisa in modello paritario peer-to-peer (`1..=5` dispositivi uguali, senza nodi Primario/Secondario) e converge su Contatti, Conversazioni, Gruppi, Messaggi salvati e nickname visualizzato (`identita.nickname`) attraverso log HLC cifrati end-to-end (`device.sync.send`).
+_Avoid_: Dispositivo primario, dispositivo secondario, master/slave
 
 **Provider di Identità**:
 La capacità della piattaforma di creare la chiave privata non esportabile dell'Identità locale e firmare senza esporla al protocollo condiviso.
@@ -103,5 +107,6 @@ _Avoid_: Chiave condivisa sul server, chiave di gruppo statica
 ## Note architetturali
 
 - **Stato crittografico fuori da Redux**: `sessioniSicureAttive` (`PeerSession`) e `sessioniGruppoAttive` (`GroupSenderKey`, `GroupReceiverKey`, sessioni pairwise) vivono in memoria WASM e vengono serializzati (`exportStateJson` / `importStateJson`) dentro lo stesso snapshot cifrato AES-256-GCM (`localPersistence.ts`) insieme a Conversazioni, Gruppi e Relazioni; Redux conserva solo gli indicatori serializzabili di stato (`'assente' | 'negoziazione' | 'pronta'`, `prontiPerGruppo`).
+- **Nickname mutabile e broadcast in tempo reale**: `useGestioneIdentitaLocale.cambiaNickname` firma `nicknameUpdatePayload(tacitusId, nickname, updatedAt)` (`signNicknameUpdate`), attende `identity.nickname.updated`, aggiorna il solo campo `nickname` in IndexedDB (`updateStoredIdentityNickname`, senza toccare `identityNickname` o chiavi), aggiorna Redux/Gruppi e propaga il delta `identita.nickname` ai dispositivi gemelli via HLC CRDT; `useRelayConnection` applica `identity.nickname.updated`, `contact.nickname.updated` e `group.member.nickname.updated` in tempo reale preservando i campi immutabili di verifica (`ricevutaRiconnessione.nickname`, `creatoreIdentityNickname`), mentre `GroupConversation` e `useRicercaMessaggi` risolvono dinamicamente i nomi dai membri e dai contatti correnti.
 - **Drenaggio coda e recupero asimmetrico**: al boot autenticato `useIdentitaLocale` ripristina le sessioni idonee prima di aprire il WebSocket. `sessioniSicureListeners` bufferizza i `handshake.received` fino a `queue.drained` affinché i messaggi accodati vengano decifrati sul Double Ratchet persistito, poi avvia eventuali handshake mancanti (tie-breaker `ownId < peerId`). `messaggiListeners` e `gruppiListeners` effettuano rollback ottimistico (`messaggioNonInviato` / `messaggioGruppoNonInviato`) su errori come `offline_queue_full`, mantenendo gli Album foto rigorosamente online-only.
 - **PWA e Web Push**: `manifest.webmanifest`, icone app, meta tag iOS e `/sw.js` abilitano l'installazione standalone e il ricevitore push zero-PII; `webPush.ts` gestisce registrazione, verifica VAPID e `push.subscribe` / `push.unsubscribe`, mostrando su iOS non standalone il suggerimento di aggiungere Tacitus alla schermata Home.

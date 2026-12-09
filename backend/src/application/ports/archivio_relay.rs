@@ -3,7 +3,7 @@ use std::fmt;
 use crate::{
     application::relay::EventoSessione,
     domain::{
-        dispositivi::{CertificatoDispositivo, PasskeyIdentita, RevocaDispositivo},
+        dispositivi::{CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo},
         gruppi::{GroupId, NomeGruppo, RevocaGruppo},
         identita::TacitusId,
         relazioni::Blocco,
@@ -25,6 +25,9 @@ impl std::error::Error for ErroreArchivio {}
 pub struct MetaIdentita {
     pub tacitus_id: TacitusId,
     pub nickname: String,
+    pub identity_nickname: String,
+    pub nickname_updated_at: u64,
+    pub public_key: Option<Vec<u8>>,
     pub features: Vec<String>,
 }
 
@@ -49,6 +52,7 @@ pub struct InvitoGruppoPersistito {
     pub nome: NomeGruppo,
     pub creatore_id: TacitusId,
     pub creatore_nickname: String,
+    pub creatore_identity_nickname: String,
     pub creatore_chiave_pubblica: Vec<u8>,
     pub destinatario: TacitusId,
     pub epoca: u64,
@@ -60,6 +64,7 @@ pub struct StanzaGruppoPersistita {
     pub group_id: GroupId,
     pub nome: NomeGruppo,
     pub creatore_id: TacitusId,
+    pub creatore_identity_nickname: Option<String>,
     pub membri: Vec<MembroGruppoPersistito>,
     pub inviti: Vec<InvitoGruppoPersistito>,
     pub revoche: Vec<RevocaGruppo>,
@@ -81,9 +86,18 @@ pub struct RichiestaContattoPersistita {
     pub scade_il: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingKeyBundlePersistito {
+    pub tacitus_id: TacitusId,
+    pub device_id: DeviceId,
+    pub key_bundle: String,
+    pub expires_at: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatoPersistitoRelay {
     pub blocchi: Vec<Blocco>,
+    pub block_tombstones: Vec<(Blocco, i64)>,
     pub relazioni: Vec<RelazionePersistita>,
     pub richieste_contatto: Vec<RichiestaContattoPersistita>,
     pub gruppi: Vec<StanzaGruppoPersistita>,
@@ -91,6 +105,7 @@ pub struct StatoPersistitoRelay {
     pub passkey: Vec<(TacitusId, PasskeyIdentita)>,
     pub dispositivi_collegati: Vec<(TacitusId, CertificatoDispositivo)>,
     pub revoche_dispositivi: Vec<(TacitusId, RevocaDispositivo)>,
+    pub pairing_key_bundles: Vec<PairingKeyBundlePersistito>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +132,29 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         ora: i64,
     ) -> Result<(), ErroreArchivio>;
 
+    fn salva_meta_identita_completa(
+        &self,
+        tacitus_id: &TacitusId,
+        nickname: &str,
+        identity_nickname: &str,
+        public_key: &[u8],
+        features: &[String],
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let _ = (identity_nickname, public_key);
+        self.salva_meta_identita(tacitus_id, nickname, features, ora)
+    }
+
+    fn aggiorna_nickname_identita(
+        &self,
+        _tacitus_id: &TacitusId,
+        _nickname: &str,
+        _updated_at: u64,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
     fn leggi_meta_identita(
         &self,
         tacitus_id: &TacitusId,
@@ -125,9 +163,35 @@ pub trait ArchivioRelay: Send + Sync + 'static {
     fn sostituisci_blocchi(&self, da: &TacitusId, blocchi: &[Blocco])
     -> Result<(), ErroreArchivio>;
 
+    fn unisci_blocchi(&self, da: &TacitusId, blocchi: &[Blocco]) -> Result<(), ErroreArchivio> {
+        for blocco in blocchi {
+            if &blocco.da == da {
+                self.aggiungi_blocco(blocco)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn unisci_blocchi_attivi(
+        &self,
+        da: &TacitusId,
+        blocchi: &[Blocco],
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        self.unisci_blocchi(da, blocchi)
+    }
+
     fn aggiungi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio>;
 
     fn rimuovi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio>;
+
+    fn rimuovi_blocco_con_tombstone(
+        &self,
+        blocco: &Blocco,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        self.rimuovi_blocco(blocco)
+    }
 
     fn salva_relazione(
         &self,
@@ -185,6 +249,16 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         Ok(())
     }
 
+    fn aggiorna_chiave_pubblica_dispositivo(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _device_public_key: &[u8],
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
     fn salva_revoca_dispositivo(
         &self,
         _tacitus_id: &TacitusId,
@@ -192,6 +266,25 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         _ora: i64,
     ) -> Result<(), ErroreArchivio> {
         Ok(())
+    }
+
+    fn salva_pairing_key_bundle(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _key_bundle: &str,
+        _expires_at: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn consuma_pairing_key_bundle(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _ora: i64,
+    ) -> Result<Option<String>, ErroreArchivio> {
+        Ok(None)
     }
 
     fn rimuovi_richieste_contatto_per_coppia(
@@ -209,6 +302,17 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         creatore_id: &TacitusId,
         ora: i64,
     ) -> Result<(), ErroreArchivio>;
+
+    fn salva_stanza_gruppo_completa(
+        &self,
+        group_id: &GroupId,
+        nome: &NomeGruppo,
+        creatore_id: &TacitusId,
+        _creatore_identity_nickname: Option<&str>,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        self.salva_stanza_gruppo(group_id, nome, creatore_id, ora)
+    }
 
     fn salva_membro_gruppo(
         &self,
@@ -265,11 +369,30 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         ora: i64,
     ) -> Result<EsitoAccodamentoOffline, ErroreArchivio>;
 
+    fn accoda_offline_dispositivo(
+        &self,
+        destinatario: &TacitusId,
+        _target_device_id: Option<&DeviceId>,
+        evento: &EventoSessione,
+        ora: i64,
+    ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
+        self.accoda_offline(destinatario, evento, ora)
+    }
+
     fn drena_coda_offline(
         &self,
         destinatario: &TacitusId,
         ora: i64,
     ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio>;
+
+    fn drena_coda_offline_dispositivo(
+        &self,
+        destinatario: &TacitusId,
+        _device_id: Option<&DeviceId>,
+        ora: i64,
+    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
+        self.drena_coda_offline(destinatario, ora)
+    }
 
     fn drena_coda_gruppo(
         &self,
@@ -277,6 +400,16 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         group_id: &GroupId,
         ora: i64,
     ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio>;
+
+    fn drena_coda_gruppo_dispositivo(
+        &self,
+        destinatario: &TacitusId,
+        _device_id: Option<&DeviceId>,
+        group_id: &GroupId,
+        ora: i64,
+    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
+        self.drena_coda_gruppo(destinatario, group_id, ora)
+    }
 
     fn conferma_consegne_coda(&self, ids: &[i64]) -> Result<usize, ErroreArchivio>;
 

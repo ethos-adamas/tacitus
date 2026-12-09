@@ -58,24 +58,20 @@ const ContactSettingsDialog = ({
           type="button"
           variant="ghost"
           className="contact-settings-trigger icon-button"
-          aria-label="Impostazioni del Contatto"
+          aria-label="Impostazioni del contatto"
           title={`Opzioni di ${nickname}`}>
           <Ellipsis size={22} aria-hidden="true" />
         </Button>
       }
-      title="Impostazioni del Contatto">
+      title="Impostazioni del contatto">
       <div className="contact-identity">
         <strong>{nickname}</strong>
         <code>{tacitusId}</code>
       </div>
       <AlbumConsent tacitusId={tacitusId} />
-      <p className="contact-settings-description">
-        Le modifiche ai consensi si applicano subito.
-      </p>
       {!ricezioneGlobale && (
         <p role="status" className="contact-settings-description">
-          La ricezione di dati (foto e file) è disattivata nelle impostazioni
-          generali.
+          La ricezione di foto e file è disattivata nelle impostazioni generali.
         </p>
       )}
       <ChatMediaSection
@@ -87,18 +83,18 @@ const ContactSettingsDialog = ({
       />
       {error && <p role="alert">{error}</p>}
       <section className="contact-management">
-        <h3>Gestione del Contatto</h3>
+        <h3>Gestione del contatto</h3>
         <ConfirmDialog
-          trigger={<Button variant="danger">Rimuovi Contatto</Button>}
-          title="Rimuovere il Contatto?"
-          description={`Rimuovere ${nickname} e cancellare la Conversazione e gli Album locali?`}
+          trigger={<Button variant="danger">Rimuovi contatto</Button>}
+          title="Rimuovere il contatto?"
+          description={`Rimuovere ${nickname} e cancellare messaggi, foto e file?`}
           confirmLabel="Rimuovi definitivamente"
           onConfirm={removeContact}
         />
         <ConfirmDialog
-          trigger={<Button variant="danger">Blocca Contatto</Button>}
-          title="Bloccare il Contatto?"
-          description={`Bloccare ${nickname} e cancellare la Conversazione e gli Album locali?`}
+          trigger={<Button variant="danger">Blocca contatto</Button>}
+          title="Bloccare il contatto?"
+          description={`Bloccare ${nickname} e cancellare messaggi, foto e file?`}
           confirmLabel="Blocca definitivamente"
           onConfirm={blockContact}
         />

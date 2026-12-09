@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from 'react';
 import { Button } from './kit/Button';
+import Brand from './shell/Brand';
 
 type AppErrorBoundaryProps = {
   children: ReactNode;
@@ -24,10 +25,10 @@ class AppErrorBoundary extends Component<
       return (
         <main className="landing">
           <section className="identity-card">
-            <p className="brand">TACITUS</p>
+            <Brand />
             <h1>Tacitus non può essere visualizzato.</h1>
             <p>
-              Ricarica l’applicazione. I dati locali non verranno cancellati.
+              Ricarica l’applicazione. I tuoi messaggi non verranno cancellati.
             </p>
             <Button variant="primary" onClick={this.reload}>
               Ricarica

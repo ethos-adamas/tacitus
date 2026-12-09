@@ -9,6 +9,7 @@ pub use stato::{EsitoCodaRelay, EsitoRiconnessioni, Relay, SnapshotStatoRelay};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErroreRelay {
     AutenticazioneFallita,
+    DispositivoRevocato,
     CollisioneIdentita,
     ContattoNonDisponibile,
     RichiestaNonValida,

@@ -67,6 +67,7 @@ fn il_consenso_reciproco_crea_una_relazione_e_permette_il_relay() {
             sessione: alice_sessione.clone(),
             richiesta: richiesta("message-1"),
             destinatario: bob_id.clone(),
+            destinatario_device_id: None,
             tipo: TipoPayload::Messaggio,
             corpo: CorpoCifrato::new("opaque-ciphertext").unwrap(),
         })

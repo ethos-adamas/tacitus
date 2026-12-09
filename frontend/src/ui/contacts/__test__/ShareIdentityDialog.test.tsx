@@ -53,6 +53,12 @@ describe('ShareIdentityDialog', () => {
     expect(qr.querySelector('path')?.getAttribute('d')).toBeTruthy();
     expect(screen.getByText('alice')).toBeDefined();
     expect(screen.getByText(ALICE_ID)).toBeDefined();
+    expect(
+      screen.getByText(
+        'Chi scansiona il QR o apre il link può aggiungerti ai contatti.',
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/offline/i)).toBeNull();
 
     // When: copia link
     fireEvent.click(screen.getByRole('button', { name: 'Copia link' }));

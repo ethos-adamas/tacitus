@@ -35,7 +35,7 @@ const AlbumThumbnail = ({ index, onOpen, src }: AlbumThumbnailProps) => {
       type="button"
       variant="ghost"
       className="album-photo"
-      aria-label={`Apri Foto ${index + 1}`}
+      aria-label={`Apri foto ${index + 1}`}
       onClick={open}>
       <img src={src} alt={`Foto ${index + 1}`} loading="lazy" />
     </Button>
@@ -68,7 +68,7 @@ export const AlbumGallery = ({
         onLoaded(id, value);
       })
       .catch(() => {
-        if (active) setError('Foto locali non disponibili.');
+        if (active) setError('Foto non disponibili.');
       });
     return () => {
       active = false;
@@ -103,8 +103,8 @@ export const AlbumConsent = ({ tacitusId }: { tacitusId: TacitusId }) => {
   return (
     <SelectField
       className="contact-photo-select"
-      label="Dati"
-      aria-label="Dati da questo Contatto"
+      label="Foto e file"
+      aria-label="Foto e file da questo contatto"
       value={consent}
       onChange={change}>
       <option value="ask">Chiedi consenso</option>
@@ -206,7 +206,7 @@ export const AlbumPreview = ({
 }: AlbumPreviewProps) => {
   if (!foto.length && !preparing && !sending) return null;
   return (
-    <section className="album-preview" aria-label="Anteprima Album">
+    <section className="album-preview" aria-label="Anteprima album">
       <div className="album-preview-heading">
         <strong>
           {foto.length}/{MAX_IMAGES} foto
@@ -285,11 +285,11 @@ export const AlbumTransferStatus = ({
     <div className="album-transfer-status">
       {offer && (
         <div className="album-consent" role="status">
-          <p>Accettare foto da questo Contatto?</p>
+          <p>Accettare foto da questo contatto?</p>
           <small>
             {offer.count} foto. Accettando, anche le successive saranno
             accettate. Puoi revocare il consenso nelle impostazioni del
-            Contatto.
+            contatto.
           </small>
           <div className="album-transfer-actions">
             <Button type="button" onClick={accept}>
@@ -306,7 +306,7 @@ export const AlbumTransferStatus = ({
           <p>Accettare il file «{fileOffer.name}»?</p>
           <small>
             Dimensione: {formatFileSize(fileOffer.size)}. Accettando, i
-            successivi allegati di questo Contatto saranno accettati
+            successivi allegati di questo contatto saranno accettati
             automaticamente.
           </small>
           <div className="album-transfer-actions">

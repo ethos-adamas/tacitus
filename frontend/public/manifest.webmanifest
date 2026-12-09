@@ -1,7 +1,7 @@
 {
   "name": "Tacitus",
   "short_name": "Tacitus",
-  "description": "Messaggistica cifrata end-to-end senza account, con chat singole, gruppi, album foto e consegna offline.",
+  "description": "Messaggistica privata per chat, gruppi, foto e file.",
   "lang": "it",
   "start_url": "/",
   "scope": "/",

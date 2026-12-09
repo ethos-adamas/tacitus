@@ -5,16 +5,16 @@ Tacitus consente alle Identità approvate reciprocamente online di stabilire una
 ## Language
 
 **Identità**:
-Il nickname immutabile, il Tacitus ID e la chiave pubblica legati in memoria dal relay durante la Sessione attiva (con metadati minimi pubblici `identities_meta` in SQLite per i peer `offline_delivery`).
+Il nickname di creazione immutabile (`identity_nickname`, usato in `IdentityDocument` per derivare il Tacitus ID e verificare Ricevute di riconnessione e certificati di Gruppo), il nickname visualizzato mutabile (`nickname`, aggiornabile via `identity.nickname.update` firmato ECDSA P-256 con `updated_at` monotono) e la chiave pubblica legati in memoria dal relay e persistiti nei metadati minimi pubblici `identities_meta` in SQLite.
 _Avoid_: Account, profilo
 
 **Tacitus ID**:
-L'identificatore pubblico corto derivato dalle chiavi dell'Identità, usato dal backend esclusivamente come locator di instradamento e coda temporanea. Non è una credenziale di autorizzazione.
+L'identificatore pubblico corto derivato in modo immutabile da `IdentityDocument(identity_nickname, public_key)`, usato dal backend esclusivamente come locator di instradamento e coda temporanea. Non è una credenziale di autorizzazione.
 _Avoid_: Fingerprint, username, account ID
 
-**Sessione**:
-La connessione autenticata corrente di un’Identità; una nuova Sessione sostituisce la precedente.
-_Avoid_: Identità, account
+**Sessione e Dispositivo (`DeviceId`)**:
+La connessione autenticata corrente di un dispositivo specifico `(tacitus_id, device_id)`. Ogni Identità può mantenere `1..=5` sessioni dispositivo simmetriche ed eguali contemporaneamente (senza alcuna gerarchia primario/secondario): tutti i dispositivi autenticati hanno pieni permessi su contatti, gruppi, routing mirato per `to_device_id`, `device.authorize`/`device.revoke`, `device.sync.send` e `identity.nickname.update`. Una nuova Sessione sostituisce (`SessioneSostituita`) solo la precedente connessione con lo stesso `(tacitus_id, device_id)`. La presenza aggregata verso i Contatti resta `online: true` finché almeno un dispositivo è connesso (`devices: Vec<DeviceId>`); il grace period di 30s per `1.4.0` parte solo allo scollegamento dell'ultimo dispositivo.
+_Avoid_: Identità, account, dispositivo primario/secondario
 
 **Intento di contatto**:
 La volontà unilaterale e temporanea di stabilire una Relazione con un Contatto.
@@ -41,11 +41,11 @@ La richiesta unilaterale e asincrona di stabilire una Relazione con un'altra Ide
 _Avoid_: Richiesta di amicizia pubblica, ricerca utenti per nickname
 
 **Archivio SQLite (`SqliteStore`)**:
-Lo store locale configurato da `DATABASE_PATH` (`:memory:` se omesso, `/var/lib/tacitus/tacitus.db` su PVC K3s in produzione) che conserva esclusivamente metadati pubblici minimi (`identities_meta`), `blocks`, `verified_relationships`, `contact_requests` (TTL 7 giorni), stato verificato dei Gruppi, `push_subscriptions` e la `offline_queue` cifrata con TTL di 7 giorni. Non contiene mai chiavi private o messaggi in chiaro.
+Lo store locale configurato da `DATABASE_PATH` (`:memory:` se omesso, `/var/lib/tacitus/tacitus.db` su PVC K3s in produzione) che conserva esclusivamente metadati pubblici minimi (`identities_meta` incluse `identity_nickname`, `nickname_updated_at` e `public_key`), `blocks`, `verified_relationships`, `contact_requests` (TTL 7 giorni), stato verificato dei Gruppi, `linked_devices`, `device_revocations`, `pairing_key_bundles` opachi (TTL 10 minuti, cancellati al consumo), `push_subscriptions` e la `offline_queue` cifrata con TTL di 7 giorni. Non contiene mai chiavi private o messaggi in chiaro.
 _Avoid_: Database messaggi, archivio cronologie utente
 
 **Coda offline (`offline_queue` / `queue.drained`)**:
-La coda cifrata temporanea per destinatario offline abilitato a `offline_delivery`: TTL `7 giorni` (`604.800` s), massimo `200` messaggi (`kind = 'message'`, errore `offline_queue_full`) più riserva separata fino a `64` frame di controllo (`kind = 'control'`), drenata in ordine FIFO all'autenticazione con cancellazione immediata write-before-delete prima del frame marcatore `queue.drained`.
+La coda cifrata temporanea per destinatario offline abilitato a `offline_delivery`: TTL `7 giorni` (`604.800` s), massimo `200` messaggi (`kind = 'message'`, errore `offline_queue_full`) più riserva separata fino a `64` frame di controllo (`kind = 'control'`), con colonna opzionale `target_device_id` per isolare l'instradamento 1-a-1/pairwise per dispositivo senza corrompere i Double Ratchet. Alla riconnessione di `(tacitus_id, device_id)`, vengono drenate solo le righe con `target_device_id = device_id OR target_device_id IS NULL` in ordine FIFO con cancellazione write-before-delete prima di `queue.drained`.
 _Avoid_: Backup server-side, casella di posta permanente
 
 **Worker Web Push**:
@@ -53,7 +53,7 @@ Il task asincrono separato dal `RelayActor` che cifra payload generici zero-PII 
 _Avoid_: Servizio push in chiaro, notificatore nel loop del relay
 
 **Gruppo**:
-La stanza persistita nei metadati verificati (`group_rooms`, `group_members`, `group_invites`, `group_revocations`, `group_dissolutions`) per i peer `offline_delivery` (o volatile in RAM per `1.4.0`), in cui il backend verifica le firme del Creatore e instrada o accoda frame pairwise e Messaggi cifrati del Gruppo senza chiavi di decifratura né salvataggio di cronologie.
+La stanza persistita nei metadati verificati (`group_rooms`, `group_members`, `group_invites`, `group_revocations`, `group_dissolutions`, conservando `creator_identity_nickname` immutabile accanto al `creator_nickname` visualizzato) per i peer `offline_delivery` (o volatile in RAM per `1.4.0`), in cui il backend verifica le firme del Creatore e instrada o accoda frame pairwise e Messaggi cifrati del Gruppo senza chiavi di decifratura né salvataggio di cronologie. Qualsiasi dispositivo autenticato dell'Identità partecipa in modo simmetrico.
 _Avoid_: Canale pubblico, chat salvata in chiaro
 
 **Group ID**:
@@ -69,7 +69,7 @@ La richiesta emessa dal Creatore e corredata dal certificato firmato per un Memb
 _Avoid_: Intento di contatto, richiesta di amicizia
 
 **Membro del Gruppo**:
-L’Identità ammessa in un Gruppo grazie a un certificato firmato dal Creatore la cui epoca supera eventuali revoche registrate per quel Gruppo; partecipa all’instradamento pairwise e al fan-out dei Messaggi cifrati (dal vivo quando online o tramite `offline_queue` quando offline). `group.state` elenca tutti i Membri verificati con `online: bool`.
+L’Identità ammessa in un Gruppo grazie a un certificato firmato dal Creatore la cui epoca supera eventuali revoche registrate per quel Gruppo; partecipa all’instradamento pairwise (`to_device_id` / `from_device_id`) e al fan-out dei Messaggi cifrati su tutte le altre sessioni dispositivo online nella stanza (inclusi eventuali dispositivi gemelli dello stesso mittente) o una volta in `offline_queue` quando nessun dispositivo del destinatario è online nella stanza. `group.state`, `group.member.online` e `group.member.offline` espongono `online: bool` e `device_ids` aggregati.
 _Avoid_: Account di gruppo
 
 **Sender Key**:
@@ -78,7 +78,8 @@ _Avoid_: Chiave lato server, chiave decifrata dal relay
 
 ## Note architetturali
 
-- **`SqliteStore` (`ArchivioRelay`)**: implementato con `rusqlite` (`bundled`, WAL + `busy_timeout = 5000` su `DATABASE_PATH`, `:memory:` se non configurato). Idrata `identities_meta`, `blocks`, `verified_relationships`, stato verificato dei Gruppi e `offline_queue` all'avvio di `Relay::con_archivio`; un task periodico ogni 15 minuti (`purge_expired_detailed`) elimina righe scadute dopo 7 giorni (`604.800` s) e stanze di invito vuote.
-- **Drenaggio write-before-delete**: alla connessione WebSocket (`registra_con_drenaggio`), `connessione.rs` invia in ordine `auth.ready` (con `vapid_public_key` opzionale), gli snapshot `contact.matched`, le voci FIFO di `offline_queue`, gli inviti di gruppo deduplicati e infine `queue.drained` (con `CAPACITA_MAILBOX_SESSIONE = 512`). Ogni voce accodata viene rimossa da SQLite solo dopo l'effettiva scrittura su socket (`conferma_consegne_coda`).
+- **`SqliteStore` (`ArchivioRelay`)**: implementato con `rusqlite` (`bundled`, WAL + `busy_timeout = 5000` su `DATABASE_PATH`, `:memory:` se non configurato), con migrazione idempotente delle colonne multi-device/nickname (`identities_meta.identity_nickname`, `nickname_updated_at`, `public_key`, `group_rooms.creator_identity_nickname`, `group_invites.creator_identity_nickname`, `offline_queue.target_device_id`) e tabella `pairing_key_bundles` (TTL `600` s, one-time consumption su `auth.ready`). Idrata lo stato all'avvio di `Relay::con_archivio`; un task periodico ogni 15 minuti (`purge_expired_detailed`) elimina righe scadute e stanze vuote.
+- **Drenaggio write-before-delete**: alla connessione WebSocket di `(tacitus_id, device_id)`, `connessione.rs` invia in ordine `auth.ready` (con `nickname`, `identity_nickname`, `device_id`, `key_bundle` opzionale una-tantum e `vapid_public_key` opzionale), gli snapshot `contact.matched` (con `devices` online), le voci FIFO di `offline_queue` filtrate per dispositivo (`target_device_id = device_id OR target_device_id IS NULL`), gli inviti di gruppo deduplicati e infine `queue.drained` (con `CAPACITA_MAILBOX_SESSIONE = 512`). Ogni voce accodata viene rimossa da SQLite solo dopo l'effettiva scrittura su socket (`conferma_consegne_coda`).
+- **Aggiornamento nickname firmato (`identity.nickname.update`)**: valida la firma ECDSA P-256 (`tacitus/nickname/v1`) contro `documento_pubblico` e l'ordine monotono (`updated_at > current_nickname_updated_at`), aggiorna `identities_meta`, `contact_requests.from_nickname`, `group_members.nickname` e `group_invites.creator_nickname` lasciando invariati `identity_nickname` e `creator_identity_nickname`, e notifica in tempo reale tutti i dispositivi gemelli (`identity.nickname.updated`), i contatti e richiedenti (`contact.nickname.updated`) e i co-membri di Gruppo (`group.member.nickname.updated`).
 - **Web Push Worker e anti-SSRF**: `main.rs` avvia il worker asincrono solo quando `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` e `VAPID_SUBJECT` sono configurati (`Configurazione.vapid`). `RelayActor` notifica il worker tramite canale bounded `mpsc::try_send` (`512`) senza mai bloccare il loop di instradamento; il worker applica coalescing di `5s` per `tacitus_id`, cifra il payload generico con RFC 8291 (`aes128gcm`), firma JWT VAPID ES256, valida endpoint HTTPS e indirizzi IP globalmente instradabili sia al subscribe sia dopo risoluzione DNS con IP pinning (`redirect::Policy::none()`, timeout `5s`), e rimuove subscription su HTTP `404`/`410`.
 - **Metriche aggregate zero-PII**: `:9090/metrics` esporta anche `tacitus_offline_queue_depth`, `tacitus_offline_queue_total`, `tacitus_web_push_subscriptions` e `tacitus_web_push_total` (oltre a `tacitus_relay_errors_total{code="offline_queue_full"}`).

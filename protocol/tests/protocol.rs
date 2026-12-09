@@ -10,11 +10,12 @@ use p256::{
 };
 use sha2::Sha256;
 use tacitus_protocol::{
-    GroupReceiverKey, GroupSenderKey, IdentityDocument, PeerSession, authentication_payload,
-    format_group_id, format_tacitus_id, generate_group_id, group_dissolve_payload,
-    group_member_payload, group_revoke_payload, normalize_group_name, parse_group_id,
-    parse_tacitus_id, reconnect_receipt_payload, verify_authentication, verify_group_dissolve,
-    verify_group_member, verify_group_revoke, verify_reconnect_receipt,
+    GroupReceiverKey, GroupSenderKey, IdentityDocument, MAX_SAFE_INTEGER, PeerSession,
+    authentication_payload, format_group_id, format_tacitus_id, generate_group_id,
+    group_dissolve_payload, group_member_payload, group_revoke_payload, nickname_update_payload,
+    normalize_group_name, normalize_nickname, parse_group_id, parse_tacitus_id,
+    reconnect_receipt_payload, verify_authentication, verify_group_dissolve, verify_group_member,
+    verify_group_revoke, verify_nickname_update, verify_reconnect_receipt,
 };
 
 fn identity(nickname: &str) -> (SigningKey, IdentityDocument) {
@@ -1033,4 +1034,124 @@ fn contact_request_pow_binds_sender_and_recipient_and_rejects_invalid_nonces() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn nickname_update_payload_and_verify_work_without_changing_tacitus_id() {
+    let (alice_key, alice_doc) = identity("alice_origin");
+    let (_, bob_doc) = identity("bob");
+    let updated_at = 1_777_000_000_000_u64;
+
+    assert_eq!(
+        normalize_nickname("  Alice_Display_2 ").unwrap(),
+        "alice_display_2"
+    );
+    assert!(normalize_nickname("ab").is_err());
+    assert!(normalize_nickname("bad-name!").is_err());
+
+    let payload = nickname_update_payload(alice_doc.id(), "  Alice_New ", updated_at).unwrap();
+    assert_eq!(&payload[..20], b"tacitus/nickname/v1\0");
+    assert_eq!(&payload[20..36], alice_doc.id());
+    assert_eq!(u16::from_be_bytes([payload[36], payload[37]]), 9);
+    assert_eq!(&payload[38..47], b"alice_new");
+    assert_eq!(&payload[47..55], &updated_at.to_be_bytes());
+    assert_eq!(payload.len(), 55);
+
+    let sig: Signature = alice_key.sign(&payload);
+    let verified = verify_nickname_update(
+        alice_doc.id(),
+        "  ALICE_NEW ",
+        updated_at,
+        alice_doc.public_key(),
+        sig.to_bytes().as_slice(),
+    )
+    .unwrap();
+    assert_eq!(verified, "alice_new");
+
+    // Wrong timestamp, wrong nickname, wrong identity id, or wrong key must fail
+    assert!(
+        verify_nickname_update(
+            alice_doc.id(),
+            "alice_new",
+            updated_at + 1,
+            alice_doc.public_key(),
+            sig.to_bytes().as_slice(),
+        )
+        .is_err()
+    );
+    assert!(
+        verify_nickname_update(
+            alice_doc.id(),
+            "other_nick",
+            updated_at,
+            alice_doc.public_key(),
+            sig.to_bytes().as_slice(),
+        )
+        .is_err()
+    );
+    assert!(
+        verify_nickname_update(
+            bob_doc.id(),
+            "alice_new",
+            updated_at,
+            alice_doc.public_key(),
+            sig.to_bytes().as_slice(),
+        )
+        .is_err()
+    );
+    assert!(
+        verify_nickname_update(
+            alice_doc.id(),
+            "alice_new",
+            updated_at,
+            bob_doc.public_key(),
+            sig.to_bytes().as_slice(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn nickname_update_enforces_positive_js_max_safe_integer_timestamp_bounds() {
+    // Given: an identity keypair and boundary timestamps around 1..=MAX_SAFE_INTEGER
+    let (alice_key, alice_doc) = identity("alice_bounds");
+
+    // When / Then: 0 and MAX_SAFE_INTEGER + 1 are rejected in both payload builder and verifier
+    assert!(nickname_update_payload(alice_doc.id(), "alice_ok", 0).is_err());
+    assert!(nickname_update_payload(alice_doc.id(), "alice_ok", MAX_SAFE_INTEGER + 1).is_err());
+    assert!(
+        verify_nickname_update(
+            alice_doc.id(),
+            "alice_ok",
+            0,
+            alice_doc.public_key(),
+            &[0_u8; 64],
+        )
+        .is_err()
+    );
+    assert!(
+        verify_nickname_update(
+            alice_doc.id(),
+            "alice_ok",
+            MAX_SAFE_INTEGER + 1,
+            alice_doc.public_key(),
+            &[0_u8; 64],
+        )
+        .is_err()
+    );
+
+    // When / Then: inclusive boundaries 1 and MAX_SAFE_INTEGER succeed end-to-end
+    for valid_ts in [1_u64, MAX_SAFE_INTEGER] {
+        let payload = nickname_update_payload(alice_doc.id(), "alice_ok", valid_ts).unwrap();
+        let sig: Signature = alice_key.sign(&payload);
+        let verified = verify_nickname_update(
+            alice_doc.id(),
+            "alice_ok",
+            valid_ts,
+            alice_doc.public_key(),
+            sig.to_bytes().as_slice(),
+        )
+        .unwrap();
+        assert_eq!(verified, "alice_ok");
+    }
 }

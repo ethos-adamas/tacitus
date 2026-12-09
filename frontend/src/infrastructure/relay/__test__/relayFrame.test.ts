@@ -23,6 +23,7 @@ describe('frame del Relay', () => {
       nickname: 'alice',
       online: true,
       peerFeatures: [],
+      devices: [],
     });
   });
 
@@ -62,6 +63,7 @@ describe('frame del Relay', () => {
       nickname: 'alice',
       online: true,
       peerFeatures: ['reconnect_receipt', 'groups'],
+      devices: [],
     });
     expect(syncedEvent).toEqual({ tipo: 'conferma', richiesta: 'req-1' });
     expect(parseInvalid).toThrow('Frame ricevuto non valido.');
@@ -397,6 +399,133 @@ describe('frame del Relay', () => {
       tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
     });
     expect(() => parseRelayFrame(invalidReceived)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+  });
+
+  it('parsa identity.nickname.updated, contact.nickname.updated e group.member.nickname.updated e rifiuta frame malformati', () => {
+    // Given
+    const identityUpdated = JSON.stringify({
+      v: 3,
+      type: 'identity.nickname.updated',
+      request_id: 'req-nick-1',
+      nickname: 'alice_nuova',
+      updated_at: 12_345,
+    });
+    const identityBroadcast = JSON.stringify({
+      v: 3,
+      type: 'identity.nickname.updated',
+      nickname: 'alice_nuova',
+      updated_at: 12_345,
+    });
+    const contactUpdated = JSON.stringify({
+      v: 3,
+      type: 'contact.nickname.updated',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'bob_nuovo',
+      updated_at: 22_000,
+    });
+    const groupMemberUpdated = JSON.stringify({
+      v: 3,
+      type: 'group.member.nickname.updated',
+      group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      tacitus_id: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'carol_nuova',
+      updated_at: 33_000,
+    });
+    const zeroTimestamp = JSON.stringify({
+      v: 3,
+      type: 'identity.nickname.updated',
+      nickname: 'alice_nuova',
+      updated_at: 0,
+    });
+
+    // When / Then
+    expect(parseRelayFrame(identityUpdated)).toEqual({
+      tipo: 'nickname-identita-aggiornato',
+      richiesta: 'req-nick-1',
+      nickname: 'alice_nuova',
+      aggiornatoIl: 12_345,
+    });
+    expect(parseRelayFrame(identityBroadcast)).toEqual({
+      tipo: 'nickname-identita-aggiornato',
+      nickname: 'alice_nuova',
+      aggiornatoIl: 12_345,
+    });
+    expect(parseRelayFrame(contactUpdated)).toEqual({
+      tipo: 'nickname-contatto-aggiornato',
+      tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'bob_nuovo',
+      aggiornatoIl: 22_000,
+    });
+    expect(parseRelayFrame(groupMemberUpdated)).toEqual({
+      tipo: 'nickname-membro-gruppo-aggiornato',
+      groupId: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      tacitusId: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname: 'carol_nuova',
+      aggiornatoIl: 33_000,
+    });
+    expect(() => parseRelayFrame(zeroTimestamp)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+  });
+
+  it('parsa blocked_ids e nickname_updated_at opzionali su auth.ready e valida contact.unblocked', () => {
+    // Given
+    const authReadyWithExtras = JSON.stringify({
+      v: 3,
+      type: 'auth.ready',
+      nickname: 'alice',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname_updated_at: Number.MAX_SAFE_INTEGER,
+      blocked_ids: ['3G3DX-6P175-0PJ6E-Q37T0-Q94YJC'],
+    });
+    const authReadyOverflowTs = JSON.stringify({
+      v: 3,
+      type: 'auth.ready',
+      nickname: 'alice',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      nickname_updated_at: Number.MAX_SAFE_INTEGER + 1,
+    });
+    const authReadyBadBlocked = JSON.stringify({
+      v: 3,
+      type: 'auth.ready',
+      nickname: 'alice',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      blocked_ids: ['invalid-id'],
+    });
+    const contactUnblocked = JSON.stringify({
+      v: 3,
+      type: 'contact.unblocked',
+      request_id: 'req-unblock-1',
+      tacitus_id: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    const contactUnblockedBroadcast = JSON.stringify({
+      v: 3,
+      type: 'contact.unblocked',
+      tacitus_id: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+
+    // When / Then
+    expect(parseRelayFrame(authReadyWithExtras)).toMatchObject({
+      tipo: 'autenticazione-completata',
+      nickname: 'alice',
+      nicknameUpdatedAt: Number.MAX_SAFE_INTEGER,
+      blockedIds: ['3G3DX-6P175-0PJ6E-Q37T0-Q94YJC'],
+    });
+    expect(parseRelayFrame(contactUnblocked)).toEqual({
+      tipo: 'contatto-sbloccato',
+      richiesta: 'req-unblock-1',
+      tacitusId: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    expect(parseRelayFrame(contactUnblockedBroadcast)).toEqual({
+      tipo: 'contatto-sbloccato',
+      tacitusId: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    expect(() => parseRelayFrame(authReadyOverflowTs)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+    expect(() => parseRelayFrame(authReadyBadBlocked)).toThrow(
       'Frame ricevuto non valido.',
     );
   });

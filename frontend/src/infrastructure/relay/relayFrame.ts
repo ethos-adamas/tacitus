@@ -15,8 +15,13 @@ export type RelayFrame =
   | {
       tipo: 'autenticazione-completata';
       nickname: string;
+      identityNickname?: string;
+      nicknameUpdatedAt?: number;
       tacitusId: TacitusId;
+      deviceId?: string;
+      keyBundle?: string;
       vapidPublicKey?: string;
+      blockedIds?: TacitusId[];
     }
   | { tipo: 'coda-drenata' }
   | { tipo: 'errore'; codice: string; richiesta?: string }
@@ -43,12 +48,29 @@ export type RelayFrame =
       nickname: string;
       online: boolean;
       peerFeatures: string[];
+      devices: string[];
     }
   | { tipo: 'relazione-cambiata'; tacitusId: TacitusId; attiva: boolean }
   | { tipo: 'contatto-rimosso'; tacitusId: TacitusId }
-  | { tipo: 'presenza-cambiata'; tacitusId: TacitusId; online: boolean }
-  | { tipo: 'handshake-ricevuto'; tacitusId: TacitusId; body: string }
-  | { tipo: 'messaggio-ricevuto'; tacitusId: TacitusId; body: string }
+  | { tipo: 'contatto-sbloccato'; richiesta?: string; tacitusId: TacitusId }
+  | {
+      tipo: 'presenza-cambiata';
+      tacitusId: TacitusId;
+      online: boolean;
+      devices: string[];
+    }
+  | {
+      tipo: 'handshake-ricevuto';
+      tacitusId: TacitusId;
+      fromDeviceId?: string;
+      body: string;
+    }
+  | {
+      tipo: 'messaggio-ricevuto';
+      tacitusId: TacitusId;
+      fromDeviceId?: string;
+      body: string;
+    }
   | {
       tipo: 'gruppo-stato';
       richiesta: string;
@@ -63,11 +85,16 @@ export type RelayFrame =
       tipo: 'membro-gruppo-online';
       groupId: GroupId;
       membro: MembroGruppo;
+      deviceId?: string;
+      deviceIds?: string[];
     }
   | {
       tipo: 'membro-gruppo-offline';
       groupId: GroupId;
       tacitusId: TacitusId;
+      deviceId?: string;
+      online?: boolean;
+      deviceIds?: string[];
     }
   | {
       tipo: 'membro-gruppo-uscito';
@@ -93,6 +120,7 @@ export type RelayFrame =
       nome: string;
       creatoreId: TacitusId;
       creatoreNickname: string;
+      creatoreIdentityNickname?: string;
       creatorePublicKey: string;
       epoca: number;
       firma: string;
@@ -119,6 +147,7 @@ export type RelayFrame =
       tipo: 'pairwise-gruppo-ricevuto';
       groupId: GroupId;
       fromId: TacitusId;
+      fromDeviceId?: string;
       kind: 'handshake' | 'sender_key';
       body: string;
     }
@@ -126,6 +155,7 @@ export type RelayFrame =
       tipo: 'messaggio-gruppo-ricevuto';
       groupId: GroupId;
       fromId: TacitusId;
+      fromDeviceId?: string;
       body: string;
     }
   | {
@@ -184,6 +214,25 @@ export type RelayFrame =
       syncKind:
         'handshake' | 'delta' | 'webrtc.offer' | 'webrtc.answer' | 'webrtc.ice';
       body: string;
+    }
+  | {
+      tipo: 'nickname-identita-aggiornato';
+      richiesta?: string;
+      nickname: string;
+      aggiornatoIl: number;
+    }
+  | {
+      tipo: 'nickname-contatto-aggiornato';
+      tacitusId: TacitusId;
+      nickname: string;
+      aggiornatoIl: number;
+    }
+  | {
+      tipo: 'nickname-membro-gruppo-aggiornato';
+      groupId: GroupId;
+      tacitusId: TacitusId;
+      nickname: string;
+      aggiornatoIl: number;
     };
 
 const BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
@@ -267,6 +316,30 @@ const optionalNonNegativeIntOf = (
   return value;
 };
 
+const optionalPositiveSafeIntOf = (
+  record: Record<string, unknown>,
+  field: string,
+): number | undefined => {
+  const value = record[field];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw invalidFrame();
+  }
+  return value;
+};
+
+const optionalTacitusIdArrayOf = (
+  record: Record<string, unknown>,
+  field: string,
+): TacitusId[] | undefined => {
+  const value = record[field];
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
+    throw invalidFrame();
+  }
+  return (value as string[]).map(item => parseTacitusId(item));
+};
+
 const optionalStringArrayOf = (
   record: Record<string, unknown>,
   field: string,
@@ -338,6 +411,9 @@ const groupMembersOf = (
       nickname: nonEmptyStringOf(entry, 'nickname'),
       epoca: positiveEpochOf(entry, 'member_epoch'),
       online: optionalBooleanDefaultTrueOf(entry, 'online'),
+      ...(entry.device_ids !== undefined
+        ? { deviceIds: optionalStringArrayOf(entry, 'device_ids') }
+        : {}),
     };
   });
   return { membri, membriAutoritativi };
@@ -369,11 +445,24 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
       };
     case 'auth.ready': {
       const vapidPublicKey = optionalVapidKeyOf(record, 'vapid_public_key');
+      const identityNickname = optionalStringOf(record, 'identity_nickname');
+      const nicknameUpdatedAt = optionalPositiveSafeIntOf(
+        record,
+        'nickname_updated_at',
+      );
+      const deviceId = optionalStringOf(record, 'device_id');
+      const keyBundle = optionalStringOf(record, 'key_bundle');
+      const blockedIds = optionalTacitusIdArrayOf(record, 'blocked_ids');
       return {
         tipo: 'autenticazione-completata',
         nickname: stringOf(record, 'nickname'),
+        ...(identityNickname !== undefined ? { identityNickname } : {}),
+        ...(nicknameUpdatedAt !== undefined ? { nicknameUpdatedAt } : {}),
         tacitusId: tacitusIdOf(record, 'tacitus_id'),
+        ...(deviceId !== undefined ? { deviceId } : {}),
+        ...(keyBundle !== undefined ? { keyBundle } : {}),
         ...(vapidPublicKey !== undefined ? { vapidPublicKey } : {}),
+        ...(blockedIds !== undefined ? { blockedIds } : {}),
       };
     }
     case 'queue.drained':
@@ -396,16 +485,20 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
     }
     case 'handshake.sent':
     case 'contact.blocked':
-    case 'contact.unblocked':
     case 'contact.reconnect.synced': {
       const richiesta = stringOf(record, 'request_id');
-      if (
-        record.type === 'contact.blocked' ||
-        record.type === 'contact.unblocked'
-      ) {
+      if (record.type === 'contact.blocked') {
         tacitusIdOf(record, 'tacitus_id');
       }
       return { tipo: 'conferma', richiesta };
+    }
+    case 'contact.unblocked': {
+      const richiesta = optionalStringOf(record, 'request_id');
+      return {
+        tipo: 'contatto-sbloccato',
+        ...(richiesta !== undefined ? { richiesta } : {}),
+        tacitusId: tacitusIdOf(record, 'tacitus_id'),
+      };
     }
     case 'contact.pending':
       optionalStringOf(record, 'request_id');
@@ -441,6 +534,7 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         nickname: stringOf(record, 'nickname'),
         online: booleanOf(record, 'online'),
         peerFeatures: optionalStringArrayOf(record, 'peer_features'),
+        devices: optionalStringArrayOf(record, 'devices'),
       };
     case 'contact.state':
       return {
@@ -459,19 +553,26 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         tipo: 'presenza-cambiata',
         tacitusId: tacitusIdOf(record, 'tacitus_id'),
         online: booleanOf(record, 'online'),
+        devices: optionalStringArrayOf(record, 'devices'),
       };
-    case 'handshake.received':
+    case 'handshake.received': {
+      const fromDeviceId = optionalStringOf(record, 'from_device_id');
       return {
         tipo: 'handshake-ricevuto',
         tacitusId: tacitusIdOf(record, 'from_id'),
+        ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
         body: stringOf(record, 'body'),
       };
-    case 'message.received':
+    }
+    case 'message.received': {
+      const fromDeviceId = optionalStringOf(record, 'from_device_id');
       return {
         tipo: 'messaggio-ricevuto',
         tacitusId: tacitusIdOf(record, 'from_id'),
+        ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
         body: stringOf(record, 'body'),
       };
+    }
     case 'group.state': {
       const { membri, membriAutoritativi } = groupMembersOf(record, 'members');
       return {
@@ -485,7 +586,8 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         revoche: groupRevocationsOf(record, 'revocations'),
       };
     }
-    case 'group.member.online':
+    case 'group.member.online': {
+      const deviceId = optionalStringOf(record, 'device_id');
       return {
         tipo: 'membro-gruppo-online',
         groupId: groupIdOf(record, 'group_id'),
@@ -494,13 +596,26 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
           nickname: nonEmptyStringOf(record, 'nickname'),
           epoca: positiveEpochOf(record, 'member_epoch'),
         },
+        ...(deviceId !== undefined ? { deviceId } : {}),
+        ...(record.device_ids !== undefined
+          ? { deviceIds: optionalStringArrayOf(record, 'device_ids') }
+          : {}),
       };
-    case 'group.member.offline':
+    }
+    case 'group.member.offline': {
+      const deviceId = optionalStringOf(record, 'device_id');
+      const online = optionalBooleanOf(record, 'online');
       return {
         tipo: 'membro-gruppo-offline',
         groupId: groupIdOf(record, 'group_id'),
         tacitusId: tacitusIdOf(record, 'tacitus_id'),
+        ...(deviceId !== undefined ? { deviceId } : {}),
+        ...(online !== undefined ? { online } : {}),
+        ...(record.device_ids !== undefined
+          ? { deviceIds: optionalStringArrayOf(record, 'device_ids') }
+          : {}),
       };
+    }
     case 'group.member.left':
       return {
         tipo: 'membro-gruppo-uscito',
@@ -522,17 +637,25 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         groupId: groupIdOf(record, 'group_id'),
         firma: base64UrlOf(record, 'dissolution_signature', [64]),
       };
-    case 'group.invite.received':
+    case 'group.invite.received': {
+      const creatoreIdentityNickname = optionalStringOf(
+        record,
+        'creator_identity_nickname',
+      );
       return {
         tipo: 'invito-gruppo-ricevuto',
         groupId: groupIdOf(record, 'group_id'),
         nome: groupNameOf(record, 'group_name'),
         creatoreId: tacitusIdOf(record, 'creator_id'),
         creatoreNickname: nonEmptyStringOf(record, 'creator_nickname'),
+        ...(creatoreIdentityNickname !== undefined
+          ? { creatoreIdentityNickname }
+          : {}),
         creatorePublicKey: base64UrlOf(record, 'creator_public_key', [33, 65]),
         epoca: positiveEpochOf(record, 'member_epoch'),
         firma: base64UrlOf(record, 'member_signature', [64]),
       };
+    }
     case 'group.invite.sent': {
       const richiesta = stringOf(record, 'request_id');
       groupIdOf(record, 'group_id');
@@ -567,14 +690,17 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
       pairwiseKindOf(record, 'kind');
       return { tipo: 'conferma', richiesta };
     }
-    case 'group.pairwise.received':
+    case 'group.pairwise.received': {
+      const fromDeviceId = optionalStringOf(record, 'from_device_id');
       return {
         tipo: 'pairwise-gruppo-ricevuto',
         groupId: groupIdOf(record, 'group_id'),
         fromId: tacitusIdOf(record, 'from_id'),
+        ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
         kind: pairwiseKindOf(record, 'kind'),
         body: stringOf(record, 'body'),
       };
+    }
     case 'group.message.sent': {
       const richiesta = stringOf(record, 'request_id');
       groupIdOf(record, 'group_id');
@@ -585,13 +711,16 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         ...(queuedCount !== undefined ? { queuedCount } : {}),
       };
     }
-    case 'group.message.received':
+    case 'group.message.received': {
+      const fromDeviceId = optionalStringOf(record, 'from_device_id');
       return {
         tipo: 'messaggio-gruppo-ricevuto',
         groupId: groupIdOf(record, 'group_id'),
         fromId: tacitusIdOf(record, 'from_id'),
+        ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
         body: stringOf(record, 'body'),
       };
+    }
     case 'group.left':
     case 'group.deleted': {
       const richiesta = stringOf(record, 'request_id');
@@ -721,6 +850,30 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         body: stringOf(record, 'body'),
       };
     }
+    case 'identity.nickname.updated': {
+      const richiesta = optionalStringOf(record, 'request_id');
+      return {
+        tipo: 'nickname-identita-aggiornato',
+        ...(richiesta !== undefined ? { richiesta } : {}),
+        nickname: nonEmptyStringOf(record, 'nickname'),
+        aggiornatoIl: positiveEpochOf(record, 'updated_at'),
+      };
+    }
+    case 'contact.nickname.updated':
+      return {
+        tipo: 'nickname-contatto-aggiornato',
+        tacitusId: tacitusIdOf(record, 'tacitus_id'),
+        nickname: nonEmptyStringOf(record, 'nickname'),
+        aggiornatoIl: positiveEpochOf(record, 'updated_at'),
+      };
+    case 'group.member.nickname.updated':
+      return {
+        tipo: 'nickname-membro-gruppo-aggiornato',
+        groupId: groupIdOf(record, 'group_id'),
+        tacitusId: tacitusIdOf(record, 'tacitus_id'),
+        nickname: nonEmptyStringOf(record, 'nickname'),
+        aggiornatoIl: positiveEpochOf(record, 'updated_at'),
+      };
     default:
       throw invalidFrame();
   }

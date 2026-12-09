@@ -2,11 +2,12 @@ use std::str::FromStr;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
+use tacitus_protocol::{MAX_SAFE_INTEGER, normalize_nickname};
 
 use crate::domain::{
     dispositivi::{
-        CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo,
-        valida_etichetta_dispositivo,
+        CertificatoDispositivo, DeviceId, MAX_PAIRING_KEY_BUNDLE_BYTES, PasskeyIdentita,
+        RevocaDispositivo, TipoSyncDispositivo, valida_etichetta_dispositivo,
     },
     gruppi::{
         GroupId, MASSIME_REVOCHE_PER_GRUPPO, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo,
@@ -31,10 +32,12 @@ const MASSIMA_LUNGHEZZA_FEATURE: usize = 32;
 pub enum FrameClient {
     RispostaAutenticazione {
         nickname: String,
+        identity_nickname: Option<String>,
         chiave_pubblica: String,
         firma: String,
         features: Vec<String>,
         device_id: Option<DeviceId>,
+        label: Option<String>,
         tacitus_id: Option<TacitusId>,
     },
     SincronizzaBlocchi {
@@ -82,6 +85,7 @@ pub enum FrameClient {
     Instrada {
         richiesta: RichiestaId,
         destinatario: TacitusId,
+        destinatario_device_id: Option<DeviceId>,
         tipo: TipoPayload,
         corpo: CorpoCifrato,
     },
@@ -91,6 +95,7 @@ pub enum FrameClient {
         nome: NomeGruppo,
         creatore_id: TacitusId,
         creatore_nickname: String,
+        creatore_identity_nickname: Option<String>,
         creatore_chiave_pubblica: Vec<u8>,
         epoca: u64,
         firma: Vec<u8>,
@@ -102,6 +107,7 @@ pub enum FrameClient {
         nome: NomeGruppo,
         destinatario: TacitusId,
         creatore_nickname: String,
+        creatore_identity_nickname: Option<String>,
         creatore_chiave_pubblica: Vec<u8>,
         epoca: u64,
         firma: Vec<u8>,
@@ -136,6 +142,7 @@ pub enum FrameClient {
         richiesta: RichiestaId,
         group_id: GroupId,
         destinatario: TacitusId,
+        destinatario_device_id: Option<DeviceId>,
         tipo: TipoPayloadPairwiseGruppo,
         corpo: CorpoCifrato,
     },
@@ -161,6 +168,7 @@ pub enum FrameClient {
     AutorizzaDispositivo {
         richiesta: RichiestaId,
         certificato: CertificatoDispositivo,
+        key_bundle: Option<String>,
     },
     RevocaDispositivo {
         richiesta: RichiestaId,
@@ -174,6 +182,12 @@ pub enum FrameClient {
         destinatario_device_id: Option<DeviceId>,
         tipo: TipoSyncDispositivo,
         corpo: CorpoCifrato,
+    },
+    AggiornaNickname {
+        richiesta: Option<RichiestaId>,
+        nickname: String,
+        updated_at: u64,
+        firma: Vec<u8>,
     },
 }
 
@@ -206,6 +220,7 @@ impl FrameClient {
             | Self::RevocaDispositivo { richiesta, .. }
             | Self::ElencaDispositivi { richiesta, .. }
             | Self::InstradaSyncDispositivo { richiesta, .. } => Some(richiesta),
+            Self::AggiornaNickname { richiesta, .. } => richiesta.as_ref(),
             Self::RispostaAutenticazione { .. } | Self::SincronizzaBlocchi { .. } => None,
         }
     }
@@ -276,12 +291,16 @@ enum FrameClientWire {
     RispostaAutenticazione {
         v: u8,
         nickname: String,
+        #[serde(default)]
+        identity_nickname: Option<String>,
         public_key: String,
         signature: String,
         #[serde(default)]
         features: Vec<String>,
         #[serde(default)]
         device_id: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
         #[serde(default)]
         tacitus_id: Option<String>,
     },
@@ -348,6 +367,8 @@ enum FrameClientWire {
         v: u8,
         request_id: String,
         to_id: String,
+        #[serde(default)]
+        to_device_id: Option<String>,
         body: String,
     },
     #[serde(rename = "message.send")]
@@ -355,6 +376,8 @@ enum FrameClientWire {
         v: u8,
         request_id: String,
         to_id: String,
+        #[serde(default)]
+        to_device_id: Option<String>,
         body: String,
     },
     #[serde(rename = "group.join")]
@@ -365,6 +388,8 @@ enum FrameClientWire {
         group_name: String,
         creator_id: String,
         creator_nickname: String,
+        #[serde(default)]
+        creator_identity_nickname: Option<String>,
         creator_public_key: String,
         member_epoch: u64,
         member_signature: String,
@@ -379,6 +404,8 @@ enum FrameClientWire {
         group_name: String,
         target_id: String,
         creator_nickname: String,
+        #[serde(default)]
+        creator_identity_nickname: Option<String>,
         creator_public_key: String,
         member_epoch: u64,
         member_signature: String,
@@ -425,6 +452,8 @@ enum FrameClientWire {
         request_id: String,
         group_id: String,
         to_id: String,
+        #[serde(default)]
+        to_device_id: Option<String>,
         kind: TipoPayloadPairwiseGruppoWire,
         body: String,
     },
@@ -475,6 +504,8 @@ enum FrameClientWire {
         authenticator_data: Option<String>,
         #[serde(default)]
         client_data_json: Option<String>,
+        #[serde(default)]
+        key_bundle: Option<String>,
     },
     #[serde(rename = "device.revoke")]
     RevocaDispositivo {
@@ -499,6 +530,15 @@ enum FrameClientWire {
         to_device_id: Option<String>,
         sync_kind: String,
         body: String,
+    },
+    #[serde(rename = "identity.nickname.update")]
+    AggiornaNickname {
+        v: u8,
+        #[serde(default)]
+        request_id: Option<String>,
+        nickname: String,
+        updated_at: u64,
+        signature: String,
     },
 }
 
@@ -533,7 +573,8 @@ impl FrameClientWire {
             | Self::AutorizzaDispositivo { v, .. }
             | Self::RevocaDispositivo { v, .. }
             | Self::ElencaDispositivi { v, .. }
-            | Self::InstradaSyncDispositivo { v, .. } => *v,
+            | Self::InstradaSyncDispositivo { v, .. }
+            | Self::AggiornaNickname { v, .. } => *v,
         }
     }
 }
@@ -546,20 +587,27 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
     match wire {
         FrameClientWire::RispostaAutenticazione {
             nickname,
+            identity_nickname,
             public_key,
             signature,
             features,
             device_id,
+            label,
             tacitus_id,
             ..
         } => Ok(FrameClient::RispostaAutenticazione {
             nickname,
+            identity_nickname,
             chiave_pubblica: public_key,
             firma: signature,
             features: valida_features(features)?,
             device_id: device_id
                 .as_deref()
                 .map(|raw| DeviceId::parse(raw).map_err(|_| ErroreFrame::NonValido))
+                .transpose()?,
+            label: label
+                .as_deref()
+                .map(|raw| valida_etichetta_dispositivo(raw).map_err(|_| ErroreFrame::NonValido))
                 .transpose()?,
             tacitus_id: tacitus_id.map(parse_tacitus_id).transpose()?,
         }),
@@ -672,21 +720,36 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
         FrameClientWire::InviaHandshake {
             request_id,
             to_id,
+            to_device_id,
             body,
             ..
-        } => parse_payload(request_id, to_id, body, TipoPayload::Handshake),
+        } => parse_payload(
+            request_id,
+            to_id,
+            to_device_id,
+            body,
+            TipoPayload::Handshake,
+        ),
         FrameClientWire::InviaMessaggio {
             request_id,
             to_id,
+            to_device_id,
             body,
             ..
-        } => parse_payload(request_id, to_id, body, TipoPayload::Messaggio),
+        } => parse_payload(
+            request_id,
+            to_id,
+            to_device_id,
+            body,
+            TipoPayload::Messaggio,
+        ),
         FrameClientWire::UniscitiAlGruppo {
             request_id,
             group_id,
             group_name,
             creator_id,
             creator_nickname,
+            creator_identity_nickname,
             creator_public_key,
             member_epoch,
             member_signature,
@@ -709,6 +772,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                 nome: parse_group_name(group_name)?,
                 creatore_id: parse_tacitus_id(creator_id)?,
                 creatore_nickname: creator_nickname,
+                creatore_identity_nickname: creator_identity_nickname,
                 creatore_chiave_pubblica: decodifica_chiave_pubblica(&creator_public_key)
                     .map_err(|_| ErroreFrame::NonValido)?,
                 epoca: member_epoch,
@@ -722,6 +786,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             group_name,
             target_id,
             creator_nickname,
+            creator_identity_nickname,
             creator_public_key,
             member_epoch,
             member_signature,
@@ -736,6 +801,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                 nome: parse_group_name(group_name)?,
                 destinatario: parse_tacitus_id(target_id)?,
                 creatore_nickname: creator_nickname,
+                creatore_identity_nickname: creator_identity_nickname,
                 creatore_chiave_pubblica: decodifica_chiave_pubblica(&creator_public_key)
                     .map_err(|_| ErroreFrame::NonValido)?,
                 epoca: member_epoch,
@@ -804,16 +870,24 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             request_id,
             group_id,
             to_id,
+            to_device_id,
             kind,
             body,
             ..
-        } => Ok(FrameClient::InstradaPairwiseGruppo {
-            richiesta: parse_richiesta(request_id)?,
-            group_id: parse_group_id(group_id)?,
-            destinatario: parse_tacitus_id(to_id)?,
-            tipo: kind.into(),
-            corpo: parse_corpo(body)?,
-        }),
+        } => {
+            let destinatario_device_id = to_device_id
+                .as_deref()
+                .map(|raw| DeviceId::parse(raw).map_err(|_| ErroreFrame::NonValido))
+                .transpose()?;
+            Ok(FrameClient::InstradaPairwiseGruppo {
+                richiesta: parse_richiesta(request_id)?,
+                group_id: parse_group_id(group_id)?,
+                destinatario: parse_tacitus_id(to_id)?,
+                destinatario_device_id,
+                tipo: kind.into(),
+                corpo: parse_corpo(body)?,
+            })
+        }
         FrameClientWire::InstradaMessaggioGruppo {
             request_id,
             group_id,
@@ -877,11 +951,19 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             signature,
             authenticator_data,
             client_data_json,
+            key_bundle,
             ..
         } => {
             if epoch == 0 {
                 return Err(ErroreFrame::NonValido);
             }
+            let key_bundle = match key_bundle {
+                Some(bundle) if bundle.is_empty() => return Err(ErroreFrame::NonValido),
+                Some(bundle) if bundle.len() > MAX_PAIRING_KEY_BUNDLE_BYTES => {
+                    return Err(ErroreFrame::DatiTroppoGrandi);
+                }
+                other => other,
+            };
             let device_id = DeviceId::parse(&device_id).map_err(|_| ErroreFrame::NonValido)?;
             let label = valida_etichetta_dispositivo(&label).map_err(|_| ErroreFrame::NonValido)?;
             let device_public_key = decodifica_chiave_pubblica(&device_public_key)
@@ -907,6 +989,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                     authenticator_data,
                     client_data_json,
                 },
+                key_bundle,
             })
         }
         FrameClientWire::RevocaDispositivo {
@@ -969,6 +1052,25 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                 corpo: parse_corpo(body)?,
             })
         }
+        FrameClientWire::AggiornaNickname {
+            request_id,
+            nickname,
+            updated_at,
+            signature,
+            ..
+        } => {
+            if !(1..=MAX_SAFE_INTEGER).contains(&updated_at) {
+                return Err(ErroreFrame::NonValido);
+            }
+            let nickname = normalize_nickname(&nickname).map_err(|_| ErroreFrame::NonValido)?;
+            let firma = decodifica_firma(&signature).map_err(|_| ErroreFrame::NonValido)?;
+            Ok(FrameClient::AggiornaNickname {
+                richiesta: request_id.map(parse_richiesta).transpose()?,
+                nickname,
+                updated_at,
+                firma,
+            })
+        }
     }
 }
 
@@ -1029,12 +1131,18 @@ fn parse_corpo(corpo: String) -> Result<CorpoCifrato, ErroreFrame> {
 fn parse_payload(
     richiesta: String,
     destinatario: String,
+    destinatario_device_id: Option<String>,
     corpo: String,
     tipo: TipoPayload,
 ) -> Result<FrameClient, ErroreFrame> {
+    let destinatario_device_id = destinatario_device_id
+        .as_deref()
+        .map(|raw| DeviceId::parse(raw).map_err(|_| ErroreFrame::NonValido))
+        .transpose()?;
     Ok(FrameClient::Instrada {
         richiesta: parse_richiesta(richiesta)?,
         destinatario: parse_tacitus_id(destinatario)?,
+        destinatario_device_id,
         tipo,
         corpo: CorpoCifrato::new(corpo).map_err(|_| ErroreFrame::DatiTroppoGrandi)?,
     })

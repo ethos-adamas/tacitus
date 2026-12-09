@@ -2,23 +2,23 @@ import { useCallback } from 'react';
 import {
   deviceCertificatePayload,
   deviceRevocationPayload,
-  generateDeviceId,
 } from '../../generated/tacitus_protocol';
-import {
-  creaCodiceAccoppiamento,
-  parseCodiceAccoppiamento,
-} from '../../domain/sincronizzazioneDispositivi';
+import { parseCodiceAccoppiamento } from '../../domain/sincronizzazioneDispositivi';
 import {
   fromBase64Url,
   toBase64Url,
 } from '../../infrastructure/encoding/base64Url';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
-import { sign } from '../../infrastructure/identity/identityProvider';
+import {
+  canExportIdentityKey,
+  sign,
+  unsealIdentityPkcs8,
+} from '../../infrastructure/identity/identityProvider';
 import {
   isPasskeySupported,
   registerSyncedPasskey,
-  signPayloadWithPasskey,
 } from '../../infrastructure/identity/passkeyProvider';
+import { encryptPairingKeyBundle } from '../../infrastructure/security/deviceSyncCrypto';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import { avvisoMostrato, erroreMostrato } from '../store/feedbackSlice';
 import { sincronizzazioneManualeRichiesta } from '../store/eventi';
@@ -33,7 +33,7 @@ export const useDispositivi = () => {
     try {
       leggiRelay().elencaDispositivi?.();
     } catch {
-      dispatch(erroreMostrato('Connessione al server non disponibile.'));
+      dispatch(erroreMostrato('Connessione non disponibile.'));
     }
   }, [dispatch]);
 
@@ -48,11 +48,7 @@ export const useDispositivi = () => {
       publicKey: toBase64Url(registration.publicKey),
       rpId: registration.rpId,
     });
-    dispatch(
-      avvisoMostrato(
-        'Passkey sincronizzata registrata per l’autorizzazione multi-device.',
-      ),
-    );
+    dispatch(avvisoMostrato('Chiave di accesso registrata.'));
   }, [dispatch]);
 
   const autorizzaDispositivoDaCodice = useCallback(
@@ -71,43 +67,39 @@ export const useDispositivi = () => {
         parsed.label,
         BigInt(epoch),
       );
-      const passkey = store.getState().dispositivi.passkey;
-      if (passkey) {
-        const assertion = await signPayloadWithPasskey(
-          passkey.credentialId,
-          payload,
-        );
-        leggiRelay().autorizzaDispositivo?.({
-          deviceId: parsed.deviceId,
-          label: parsed.label,
-          devicePublicKey: parsed.devicePublicKey,
-          epoch,
-          authKind: 'webauthn',
-          signature: toBase64Url(assertion.signature),
-          authenticatorData: toBase64Url(assertion.authenticatorData),
-          clientDataJson: toBase64Url(assertion.clientDataJson),
-        });
-      } else {
-        if (identita.provider === 'linked-device') {
-          throw new Error(
-            'Registra una Passkey sincronizzata (oppure usa il dispositivo principale) per autorizzare o revocare dispositivi da questo device.',
-          );
+      const currentIdentityState = store.getState().identitaLocale;
+      const nicknameUpdatedAt =
+        currentIdentityState.stato === 'pronta'
+          ? currentIdentityState.nicknameUpdatedAt
+          : undefined;
+      let keyBundle: string | undefined;
+      if ('v' in parsed && parsed.v === 2) {
+        const pkcs8 = await unsealIdentityPkcs8(identita);
+        try {
+          keyBundle = await encryptPairingKeyBundle({
+            tacitusId: identita.tacitusId,
+            identityNickname: identita.identityNickname ?? identita.nickname,
+            nickname: identita.nickname,
+            ...(nicknameUpdatedAt !== undefined ? { nicknameUpdatedAt } : {}),
+            identityPkcs8: pkcs8,
+            deviceId: parsed.deviceId,
+            peerEphPublicKeyB64: parsed.ephPublicKey,
+          });
+        } finally {
+          pkcs8.fill(0);
         }
-        const signature = await sign(identita, payload);
-        leggiRelay().autorizzaDispositivo?.({
-          deviceId: parsed.deviceId,
-          label: parsed.label,
-          devicePublicKey: parsed.devicePublicKey,
-          epoch,
-          authKind: 'direct',
-          signature: toBase64Url(signature),
-        });
       }
-      dispatch(
-        avvisoMostrato(
-          `Dispositivo “${parsed.label}” autorizzato sul tuo Tacitus ID.`,
-        ),
-      );
+      const signature = await sign(identita, payload);
+      leggiRelay().autorizzaDispositivo?.({
+        deviceId: parsed.deviceId,
+        label: parsed.label,
+        devicePublicKey: parsed.devicePublicKey,
+        epoch,
+        authKind: 'direct',
+        signature: toBase64Url(signature),
+        ...(keyBundle ? { keyBundle } : {}),
+      });
+      dispatch(avvisoMostrato(`Dispositivo “${parsed.label}” aggiunto.`));
     },
     [dispatch, store],
   );
@@ -124,67 +116,36 @@ export const useDispositivi = () => {
         targetDeviceId,
         BigInt(epoch),
       );
-      const passkey = store.getState().dispositivi.passkey;
-      if (passkey) {
-        const assertion = await signPayloadWithPasskey(
-          passkey.credentialId,
-          payload,
-        );
-        leggiRelay().revocaDispositivo?.({
-          targetDeviceId,
-          epoch,
-          authKind: 'webauthn',
-          signature: toBase64Url(assertion.signature),
-          authenticatorData: toBase64Url(assertion.authenticatorData),
-          clientDataJson: toBase64Url(assertion.clientDataJson),
-        });
-      } else {
-        if (identita.provider === 'linked-device') {
-          throw new Error(
-            'Registra una Passkey sincronizzata (oppure usa il dispositivo principale) per autorizzare o revocare dispositivi da questo device.',
-          );
-        }
-        const signature = await sign(identita, payload);
-        leggiRelay().revocaDispositivo?.({
-          targetDeviceId,
-          epoch,
-          authKind: 'direct',
-          signature: toBase64Url(signature),
-        });
-      }
-      dispatch(avvisoMostrato('Dispositivo revocato e disconnesso.'));
+      const signature = await sign(identita, payload);
+      leggiRelay().revocaDispositivo?.({
+        targetDeviceId,
+        epoch,
+        authKind: 'direct',
+        signature: toBase64Url(signature),
+      });
+      dispatch(avvisoMostrato('Dispositivo rimosso.'));
     },
     [dispatch, store],
   );
-
-  const generaCodiceAccoppiamentoLocale = useCallback(async (label: string) => {
-    const pair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      false,
-      ['sign', 'verify'],
-    );
-    const pubKey = new Uint8Array(
-      await crypto.subtle.exportKey('raw', pair.publicKey),
-    );
-    const deviceId = generateDeviceId();
-    return creaCodiceAccoppiamento({
-      version: 1,
-      deviceId,
-      devicePublicKey: toBase64Url(pubKey),
-      label: label.trim() || 'Nuovo dispositivo',
-    });
-  }, []);
 
   const sincronizzaOra = useCallback(() => {
     dispatch(sincronizzazioneManualeRichiesta());
   }, [dispatch]);
 
+  const canPairDevices = (() => {
+    try {
+      return canExportIdentityKey(leggiIdentitaLocale());
+    } catch {
+      return false;
+    }
+  })();
+
   return {
     aggiornaDispositivi,
     autorizzaDispositivoDaCodice,
+    canPairDevices,
     dispositivi: dispositiviState.dispositivi,
     deviceIdLocale: dispositiviState.deviceIdLocale,
-    generaCodiceAccoppiamentoLocale,
     passkey: dispositiviState.passkey,
     passkeySupportata: isPasskeySupported(),
     registraPasskey,

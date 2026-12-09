@@ -9,12 +9,13 @@ import {
 
 type Persona = {
   context: BrowserContext;
+  nickname: string;
   page: Page;
   tacitusId: string;
 };
 
 const readTacitusId = async (page: Page) => {
-  await page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+  await page.getByLabel('Impostazioni', { exact: true }).click();
   const tacitusId = await page
     .locator('.settings-content .identity code')
     .innerText();
@@ -35,13 +36,15 @@ const createPersonaInContext = async (
 ): Promise<Persona> => {
   const page = await context.newPage();
   await page.goto('/');
-  await page.getByLabel('Nickname immutabile').fill(nickname);
-  await page.getByRole('button', { name: 'Crea Identità' }).click();
-  await expect(page.locator('.connection')).toHaveText('online', {
-    timeout: 15_000,
-  });
+  await page.getByLabel('Nickname', { exact: true }).fill(nickname);
+  await page.getByRole('button', { name: 'Crea identità' }).click();
+  await expect(page.locator('footer.local-identity')).toHaveAttribute(
+    'data-connection',
+    'online',
+    { timeout: 15_000 },
+  );
   const tacitusId = await readTacitusId(page);
-  return { context, page, tacitusId };
+  return { context, nickname, page, tacitusId };
 };
 
 const createPersona = async (
@@ -71,10 +74,18 @@ const addContact = async (page: Page, tacitusId: string) => {
 const matchContacts = async (alice: Persona, bob: Persona) => {
   await addContact(alice.page, bob.tacitusId);
   await addContact(bob.page, alice.tacitusId);
-  await expect(alice.page.getByText('Sessione sicura')).toBeVisible({
+  await expect(
+    alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: new RegExp(`${bob.nickname}, Online`) }),
+  ).toBeVisible({
     timeout: 15_000,
   });
-  await expect(bob.page.getByText('Sessione sicura')).toBeVisible({
+  await expect(
+    bob.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: new RegExp(`${alice.nickname}, Online`) }),
+  ).toBeVisible({
     timeout: 15_000,
   });
 };
@@ -94,12 +105,12 @@ const settleLayout = async (page: Page) => {
 
 // On phones app settings live in the list: leave the open Conversazione first, return with the callback.
 const openSettings = async (page: Page) => {
-  const back = page.getByRole('button', { name: 'Torna alle Conversazioni' });
+  const back = page.getByRole('button', { name: 'Torna alle conversazioni' });
   const title = (await back.isVisible())
     ? await page.locator('.conversation-title h2').innerText()
     : undefined;
   if (title) await back.click();
-  await page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+  await page.getByLabel('Impostazioni', { exact: true }).click();
   return async () => {
     if (title)
       await page
@@ -181,16 +192,16 @@ test.describe('use case della Messaggistica privata', () => {
     await addContact(alice.page, bob.tacitusId);
 
     // Then
-    await expect(alice.page.getByText('In attesa del Contatto')).toBeVisible();
+    await expect(alice.page.getByText('In attesa di risposta')).toBeVisible();
     await expect(bob.page.locator('.contact-request')).toContainText(
       'alice_pending',
     );
 
     // When
-    await alice.page.getByRole('button', { name: 'Annulla Intento' }).click();
+    await alice.page.getByRole('button', { name: 'Annulla richiesta' }).click();
 
     // Then
-    await expect(alice.page.getByText('In attesa del Contatto')).toHaveCount(0);
+    await expect(alice.page.getByText('In attesa di risposta')).toHaveCount(0);
     await expect(bob.page.locator('.contact-request')).toHaveCount(0);
     await expect(
       alice.page.getByText('Frame ricevuto non valido.'),
@@ -222,7 +233,11 @@ test.describe('use case della Messaggistica privata', () => {
     // Then
     await expect(alice.page.getByText('ciao Alice')).toBeVisible();
     await alice.page.reload();
-    await expect(alice.page.getByText('Sessione sicura')).toBeVisible({
+    await expect(
+      alice.page
+        .locator('#conversation-list')
+        .getByRole('button', { name: /bob_message, Online/ }),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await expect(
@@ -250,9 +265,9 @@ test.describe('use case della Messaggistica privata', () => {
 
     // When
     await alice.page
-      .getByRole('button', { name: 'Impostazioni del Contatto' })
+      .getByRole('button', { name: 'Impostazioni del contatto' })
       .click();
-    await alice.page.getByRole('button', { name: 'Rimuovi Contatto' }).click();
+    await alice.page.getByRole('button', { name: 'Rimuovi contatto' }).click();
     await alice.page
       .getByRole('button', { name: 'Rimuovi definitivamente' })
       .click();
@@ -264,7 +279,11 @@ test.describe('use case della Messaggistica privata', () => {
     await bob.page
       .getByRole('button', { name: 'Riattiva', exact: true })
       .click();
-    await expect(alice.page.getByText('Sessione sicura')).toBeVisible({
+    await expect(
+      alice.page
+        .locator('#conversation-list')
+        .getByRole('button', { name: /bob_remove, Online/ }),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await closePersonas(alice, bob);
@@ -281,9 +300,9 @@ test.describe('use case della Messaggistica privata', () => {
 
     // When
     await alice.page
-      .getByRole('button', { name: 'Impostazioni del Contatto' })
+      .getByRole('button', { name: 'Impostazioni del contatto' })
       .click();
-    await alice.page.getByRole('button', { name: 'Blocca Contatto' }).click();
+    await alice.page.getByRole('button', { name: 'Blocca contatto' }).click();
     await alice.page
       .getByRole('button', { name: 'Blocca definitivamente' })
       .click();
@@ -301,7 +320,11 @@ test.describe('use case della Messaggistica privata', () => {
       .click();
 
     // Then
-    await expect(alice.page.getByText('Sessione sicura')).toBeVisible({
+    await expect(
+      alice.page
+        .locator('#conversation-list')
+        .getByRole('button', { name: /bob_block, Online/ }),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await closePersonas(alice, bob);
@@ -383,9 +406,7 @@ test.describe('use case della Messaggistica privata', () => {
     await bob.page.getByRole('button', { name: /alice_notification/ }).click();
 
     // When
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     await alice.page
       .getByRole('checkbox', { name: 'Notifiche', exact: true })
       .check();
@@ -434,9 +455,7 @@ test.describe('use case della Messaggistica privata', () => {
     const alice = await createPersonaInContext(context, 'alice_denied');
 
     // When
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     const checkbox = alice.page.getByRole('checkbox', {
       name: 'Notifiche',
       exact: true,
@@ -465,9 +484,7 @@ test.describe('use case della Messaggistica privata', () => {
     const alice = await createPersonaInContext(context, 'alice_unsupported');
 
     // When
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     const checkbox = alice.page.getByRole('checkbox', {
       name: 'Notifiche',
       exact: true,
@@ -504,9 +521,7 @@ test.describe('use case della Messaggistica privata', () => {
     const alice = await createPersonaInContext(context, 'alice_error');
 
     // When
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     const checkbox = alice.page.getByRole('checkbox', {
       name: 'Notifiche',
       exact: true,
@@ -560,12 +575,14 @@ test('Regressione UI: schermata iniziale e applicazione senza overflow nella mat
       await expectNoHorizontalOverflow(page);
 
       await page
-        .getByLabel('Nickname immutabile')
+        .getByLabel('Nickname', { exact: true })
         .fill(`m${viewport.width}${theme}`.slice(0, 24));
-      await page.getByRole('button', { name: 'Crea Identità' }).click();
-      await expect(page.locator('.connection')).toHaveText('online', {
-        timeout: 15_000,
-      });
+      await page.getByRole('button', { name: 'Crea identità' }).click();
+      await expect(page.locator('footer.local-identity')).toHaveAttribute(
+        'data-connection',
+        'online',
+        { timeout: 15_000 },
+      );
       await settleLayout(page);
 
       // When / Then: main application shell, after an Identity exists
@@ -602,15 +619,15 @@ test('Regressione UI: dialoghi del Contatto senza overflow a 320/390/1280px in r
       .getByRole('button', { name: new RegExp(`bob_matrix${viewport.width}`) })
       .click();
 
-    // When / Then: Impostazioni del Contatto
+    // When / Then: Impostazioni del contatto
     await alice.page
-      .getByRole('button', { name: 'Impostazioni del Contatto' })
+      .getByRole('button', { name: 'Impostazioni del contatto' })
       .click();
     await settleLayout(alice.page);
     await expectNoHorizontalOverflow(alice.page);
 
     // When / Then: conferma distruttiva annullata
-    await alice.page.getByRole('button', { name: 'Rimuovi Contatto' }).click();
+    await alice.page.getByRole('button', { name: 'Rimuovi contatto' }).click();
     await settleLayout(alice.page);
     await expectNoHorizontalOverflow(alice.page);
     await alice.page.getByRole('button', { name: 'Annulla' }).click();
@@ -659,7 +676,7 @@ test('Regressione UI #22: spaziatura comune di modali e trasferimenti Album', as
   await matchContacts(alice, bob);
   await alice.page.getByRole('button', { name: /bob_ui22/ }).click();
   await alice.page
-    .getByRole('button', { name: 'Impostazioni del Contatto' })
+    .getByRole('button', { name: 'Impostazioni del contatto' })
     .click();
   await settleLayout(alice.page);
   const contactGeometry = await alice.page
@@ -734,13 +751,16 @@ test('Regressione UI #23: font e preferenze coerenti', async ({ browser }) => {
   // When / Then: the landing settings use the same UI font
   await expect(page.getByLabel('Tema')).toHaveCSS('font-family', /VT323/);
   await page.keyboard.press('Escape');
-  await page.getByLabel('Nickname immutabile').fill('alice_ui23');
-  await page.getByRole('button', { name: 'Crea Identità' }).click();
-  await expect(page.locator('.connection')).toHaveText('online', {
-    timeout: 15_000,
-  });
+  await page.getByLabel('Nickname', { exact: true }).fill('alice_ui23');
+  await page.getByRole('button', { name: 'Crea identità' }).click();
+  await expect(page.locator('footer.local-identity')).toHaveAttribute(
+    'data-connection',
+    'online',
+    { timeout: 15_000 },
+  );
   const alice: Persona = {
     context,
+    nickname: 'alice_ui23',
     page,
     tacitusId: await readTacitusId(page),
   };
@@ -852,9 +872,7 @@ test('Regressione UI: il compositore mantiene testo, focus e spazio durante il r
   // When / Then: settings live in the list header, visible at desktop width
   for (const theme of ['light', 'dark', 'retro']) {
     await alice.page.setViewportSize({ width: 1280, height: 800 });
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     await alice.page.getByLabel('Tema').selectOption(theme);
     await alice.page.keyboard.press('Escape');
     await settleLayout(alice.page);
@@ -946,22 +964,20 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
   await alice.page.setViewportSize({ width: 1280, height: 800 });
   await alice.page.getByLabel('Messaggio').fill('Bozza da conservare');
   await expect(
-    alice.page.getByLabel('Impostazioni Tacitus', { exact: true }),
-  ).toHaveAttribute('title', 'Impostazioni Tacitus');
+    alice.page.getByLabel('Impostazioni', { exact: true }),
+  ).toHaveAttribute('title', 'Impostazioni');
   await expect(
-    alice.page.getByLabel('Impostazioni del Contatto', { exact: true }),
+    alice.page.getByLabel('Impostazioni del contatto', { exact: true }),
   ).toHaveAttribute('title', 'Opzioni di bob_catene');
   for (const theme of ['light', 'dark', 'retro']) {
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     await alice.page.getByLabel('Tema').selectOption(theme);
     await alice.page.keyboard.press('Escape');
     await alice.page
-      .getByRole('button', { name: 'Riduci Contatti', exact: true })
+      .getByRole('button', { name: 'Riduci contatti', exact: true })
       .click();
     await expect(
-      alice.page.getByRole('button', { name: 'Espandi Contatti', exact: true }),
+      alice.page.getByRole('button', { name: 'Espandi contatti', exact: true }),
     ).toHaveAttribute('aria-expanded', 'false');
     await expect(alice.page.getByLabel('Messaggio')).toHaveValue(
       'Bozza da conservare',
@@ -982,18 +998,18 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
         .getByRole('button', { name: /bob_catene/ }),
     ).toBeVisible();
     await alice.page
-      .getByRole('button', { name: 'Espandi Contatti', exact: true })
+      .getByRole('button', { name: 'Espandi contatti', exact: true })
       .click();
   }
   await alice.page
-    .getByRole('button', { name: 'Riduci Contatti', exact: true })
+    .getByRole('button', { name: 'Riduci contatti', exact: true })
     .click();
   await alice.page.setViewportSize({ width: 390, height: 740 });
   await expect(
-    alice.page.getByRole('button', { name: 'Espandi Contatti', exact: true }),
+    alice.page.getByRole('button', { name: 'Espandi contatti', exact: true }),
   ).not.toBeVisible();
   await alice.page
-    .getByRole('button', { name: 'Torna alle Conversazioni' })
+    .getByRole('button', { name: 'Torna alle conversazioni' })
     .click();
   await expect(
     alice.page
@@ -1002,7 +1018,7 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
   ).toBeVisible();
   await alice.page.setViewportSize({ width: 1280, height: 800 });
   await alice.page
-    .getByRole('button', { name: 'Espandi Contatti', exact: true })
+    .getByRole('button', { name: 'Espandi contatti', exact: true })
     .click();
   await expect
     .poll(
@@ -1021,13 +1037,13 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
     .getByRole('button', { name: /bob_catene/ })
     .click();
   await alice.page
-    .getByLabel('Impostazioni del Contatto', { exact: true })
+    .getByLabel('Impostazioni del contatto', { exact: true })
     .click();
-  await alice.page.getByRole('button', { name: 'Blocca Contatto' }).click();
+  await alice.page.getByRole('button', { name: 'Blocca contatto' }).click();
   await alice.page
     .getByRole('button', { name: 'Blocca definitivamente' })
     .click();
-  await alice.page.getByRole('button', { name: 'Riduci Contatti' }).click();
+  await alice.page.getByRole('button', { name: 'Riduci contatti' }).click();
   const unblock = alice.page.getByRole('button', {
     name: 'Sblocca',
     exact: true,
@@ -1058,7 +1074,7 @@ test('il selettore emoji mantiene griglia e ricerca con la policy di produzione'
     document.head.append(meta);
   }, policy);
   // When
-  await alice.page.getByRole('button', { name: 'Choose an emoji' }).click();
+  await alice.page.getByRole('button', { name: 'Scegli un’emoji' }).click();
   const picker = alice.page.locator('emoji-picker');
   await expect(picker.locator('.emoji-menu').first()).toBeVisible();
   // Then
@@ -1085,7 +1101,7 @@ test('le impostazioni sono raccolte sotto l’ingranaggio', async ({
   await expect(
     alice.page.getByRole('button', { name: 'Cancella dati' }),
   ).not.toBeVisible();
-  await alice.page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+  await alice.page.getByLabel('Impostazioni', { exact: true }).click();
   await expect(
     alice.page.getByRole('button', { name: 'Cancella dati' }),
   ).toBeVisible();
@@ -1167,7 +1183,7 @@ test('lo spazio esaurito produce un errore senza cancellare la cronologia', asyn
   await alice.page.getByLabel('Messaggio').fill('nuova bozza');
   // Then
   await expect(alice.page.getByRole('alert')).toContainText(
-    'Spazio locale esaurito',
+    'Spazio sul dispositivo esaurito',
   );
   await expect(
     alice.page.getByText('da conservare', { exact: true }),
@@ -1196,7 +1212,7 @@ test('un commit locale interrotto viene segnalato come salvataggio fallito', asy
   await alice.page.getByLabel('Messaggio').fill('bozza non salvata');
   // Then
   await expect(alice.page.getByRole('alert')).toContainText(
-    'Salvataggio locale non riuscito',
+    'Salvataggio non riuscito',
   );
   await closePersonas(alice, bob);
 });
@@ -1210,36 +1226,42 @@ test('il sesto Intento è rifiutato senza comparire come richiesta in attesa', a
     await addContact(alice.page, `00000-00000-00000-00000-00000${n}`);
   }
   await expect(
-    alice.page.getByRole('button', { name: 'Annulla Intento' }),
+    alice.page.getByRole('button', { name: 'Annulla richiesta' }),
   ).toHaveCount(5);
   // When
   await addContact(alice.page, '00000-00000-00000-00000-000006');
   // Then
   await expect(alice.page.getByRole('alert')).toContainText(
-    'massimo 5 Intenti',
+    'massimo 5 richieste di contatto',
   );
   await expect(
-    alice.page.getByRole('button', { name: 'Annulla Intento' }),
+    alice.page.getByRole('button', { name: 'Annulla richiesta' }),
   ).toHaveCount(5);
   // When: le richieste di contatto persistenti sopravvivono al reload
   await alice.page.reload();
-  await expect(alice.page.locator('.connection')).toHaveText('online');
+  await expect(alice.page.locator('footer.local-identity')).toHaveAttribute(
+    'data-connection',
+    'online',
+  );
   // Then
   await expect(
-    alice.page.getByRole('button', { name: 'Annulla Intento' }),
+    alice.page.getByRole('button', { name: 'Annulla richiesta' }),
   ).toHaveCount(5);
   // When: annullare una richiesta la rimuove anche dal relay
   await alice.page
-    .getByRole('button', { name: 'Annulla Intento' })
+    .getByRole('button', { name: 'Annulla richiesta' })
     .first()
     .click();
   await expect(
-    alice.page.getByRole('button', { name: 'Annulla Intento' }),
+    alice.page.getByRole('button', { name: 'Annulla richiesta' }),
   ).toHaveCount(4);
   await alice.page.reload();
-  await expect(alice.page.locator('.connection')).toHaveText('online');
+  await expect(alice.page.locator('footer.local-identity')).toHaveAttribute(
+    'data-connection',
+    'online',
+  );
   await expect(
-    alice.page.getByRole('button', { name: 'Annulla Intento' }),
+    alice.page.getByRole('button', { name: 'Annulla richiesta' }),
   ).toHaveCount(4);
   await closePersonas(alice);
 });
@@ -1419,7 +1441,7 @@ test('Album: consenso iniziale, accettazione successiva, persistenza e revoca', 
   ).toBeVisible();
   await alice.page.getByRole('button', { name: 'Annulla album' }).click();
   await expect(
-    bob.page.getByText('Accettare foto da questo Contatto?'),
+    bob.page.getByText('Accettare foto da questo contatto?'),
   ).toHaveCount(0);
   await alice.page.getByLabel('Scegli foto').setInputFiles(files);
   await alice.page.getByRole('button', { name: 'Invia album' }).click();
@@ -1429,7 +1451,7 @@ test('Album: consenso iniziale, accettazione successiva, persistenza e revoca', 
   await bob.page.getByRole('button', { name: /alice_album/ }).click();
   // Then: no image before consent
   await expect(
-    bob.page.getByText('Accettare foto da questo Contatto?'),
+    bob.page.getByText('Accettare foto da questo contatto?'),
   ).toBeVisible();
   await expect(bob.page.locator('.album-gallery img')).toHaveCount(0);
   await bob.page.getByRole('button', { name: 'Accetta foto' }).click();
@@ -1448,51 +1470,57 @@ test('Album: consenso iniziale, accettazione successiva, persistenza e revoca', 
     timeout: 30_000,
   });
   await expect(
-    bob.page.getByText('Accettare foto da questo Contatto?'),
+    bob.page.getByText('Accettare foto da questo contatto?'),
   ).toHaveCount(0);
   await bob.page.reload();
-  await expect(bob.page.getByText('Sessione sicura')).toBeVisible();
+  await expect(
+    bob.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /alice_album, Online/ }),
+  ).toBeVisible();
   await bob.page.getByRole('button', { name: /alice_album/ }).click();
   await expect(bob.page.locator('.album-gallery img')).toHaveCount(3);
   await bob.page
-    .getByLabel('Impostazioni del Contatto', { exact: true })
+    .getByLabel('Impostazioni del contatto', { exact: true })
     .click();
-  await expect(bob.page.getByLabel('Dati da questo Contatto')).toHaveValue(
-    'allow',
-  );
+  await expect(
+    bob.page.getByLabel('Foto e file da questo contatto'),
+  ).toHaveValue('allow');
   // When: revoke this contact
-  await bob.page.getByLabel('Dati da questo Contatto').selectOption('block');
+  await bob.page
+    .getByLabel('Foto e file da questo contatto')
+    .selectOption('block');
   await bob.page.getByRole('button', { name: 'Chiudi' }).last().click();
   await alice.page.getByLabel('Scegli foto').setInputFiles(files.slice(0, 1));
   await alice.page.getByRole('button', { name: 'Invia album' }).click();
   // Then
   await expect(
-    alice.page.getByText('Album rifiutato dal Contatto.'),
+    alice.page.getByText('Album rifiutato dal contatto.'),
   ).toBeVisible();
   await expect(bob.page.locator('.album-gallery img')).toHaveCount(3);
   // When: global block overrides per-contact acceptance
   await bob.page
-    .getByLabel('Impostazioni del Contatto', { exact: true })
+    .getByLabel('Impostazioni del contatto', { exact: true })
     .click();
-  await bob.page.getByLabel('Dati da questo Contatto').selectOption('allow');
+  await bob.page
+    .getByLabel('Foto e file da questo contatto')
+    .selectOption('allow');
   await bob.page.getByRole('button', { name: 'Chiudi' }).last().click();
   const returnToAlice = await openSettings(bob.page);
-  await bob.page
-    .getByText('Ricevi dati (foto e file)', { exact: true })
-    .click();
-  await bob.page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+  await bob.page.getByText('Ricevi foto e file', { exact: true }).click();
+  await bob.page.getByLabel('Impostazioni', { exact: true }).click();
   await returnToAlice();
   await alice.page.getByLabel('Scegli foto').setInputFiles(files.slice(0, 1));
   await alice.page.getByRole('button', { name: 'Invia album' }).click();
   await expect(
-    alice.page.getByText('Album rifiutato dal Contatto.'),
+    alice.page.getByText('Album rifiutato dal contatto.'),
   ).toBeVisible();
   await expect(bob.page.locator('.album-gallery img')).toHaveCount(3);
   await bob.page
-    .getByLabel('Impostazioni del Contatto', { exact: true })
+    .getByLabel('Impostazioni del contatto', { exact: true })
     .click();
   // Then: removing a contact deletes encrypted assets too
-  await bob.page.getByRole('button', { name: 'Rimuovi Contatto' }).click();
+  await bob.page.getByRole('button', { name: 'Rimuovi contatto' }).click();
   await bob.page
     .getByRole('button', { name: 'Rimuovi definitivamente' })
     .click();
@@ -1535,9 +1563,11 @@ test('Regressione UI #19/#25: anteprima foto minimale, centrata e navigabile', a
   await matchContacts(alice, bob);
   await bob.page.getByRole('button', { name: /alice_viewer/ }).click();
   await bob.page
-    .getByRole('button', { name: 'Impostazioni del Contatto' })
+    .getByRole('button', { name: 'Impostazioni del contatto' })
     .click();
-  await bob.page.getByLabel('Dati da questo Contatto').selectOption('allow');
+  await bob.page
+    .getByLabel('Foto e file da questo contatto')
+    .selectOption('allow');
   await bob.page.getByRole('button', { name: 'Chiudi' }).last().click();
   await alice.page.getByRole('button', { name: /bob_viewer/ }).click();
   const files = [];
@@ -1574,7 +1604,7 @@ test('Regressione UI #19/#25: anteprima foto minimale, centrata e navigabile', a
     automaticDownload = true;
   };
   alice.page.on('download', rememberDownload);
-  await alice.page.getByRole('button', { name: 'Apri Foto 1' }).click();
+  await alice.page.getByRole('button', { name: 'Apri foto 1' }).click();
   await expect(alice.page.getByRole('dialog')).toBeVisible();
   await settleLayout(alice.page);
   alice.page.off('download', rememberDownload);
@@ -1618,14 +1648,12 @@ test('Regressione UI #19/#25: anteprima foto minimale, centrata e navigabile', a
   await alice.page.keyboard.press('Escape');
   await expect(alice.page.getByRole('dialog')).toBeHidden();
   await expect(
-    alice.page.getByRole('button', { name: 'Apri Foto 1' }),
+    alice.page.getByRole('button', { name: 'Apri foto 1' }),
   ).toBeFocused();
 
   // When / Then: the photo opens centered and unzoomed in every theme and size
   for (const theme of ['light', 'dark', 'retro']) {
-    await alice.page
-      .getByLabel('Impostazioni Tacitus', { exact: true })
-      .click();
+    await alice.page.getByLabel('Impostazioni', { exact: true }).click();
     await alice.page.getByLabel('Tema').selectOption(theme);
     await alice.page.keyboard.press('Escape');
     for (const [width, height] of [
@@ -1638,7 +1666,7 @@ test('Regressione UI #19/#25: anteprima foto minimale, centrata e navigabile', a
         !(await alice.page.locator('.album-gallery').isVisible())
       )
         await alice.page.getByRole('button', { name: /bob_viewer/ }).click();
-      await alice.page.getByRole('button', { name: 'Apri Foto 1' }).click();
+      await alice.page.getByRole('button', { name: 'Apri foto 1' }).click();
       await settleLayout(alice.page);
       const geometry = await shownPhoto().evaluate(image => {
         const rect = image.getBoundingClientRect();
@@ -1678,9 +1706,11 @@ test('Album: anteprima pinch emulato su Chromium mobile', async ({
   await matchContacts(alice, bob);
   await bob.page.getByRole('button', { name: /alice_pinch/ }).click();
   await bob.page
-    .getByRole('button', { name: 'Impostazioni del Contatto' })
+    .getByRole('button', { name: 'Impostazioni del contatto' })
     .click();
-  await bob.page.getByLabel('Dati da questo Contatto').selectOption('allow');
+  await bob.page
+    .getByLabel('Foto e file da questo contatto')
+    .selectOption('allow');
   await bob.page.getByRole('button', { name: 'Chiudi' }).last().click();
   await alice.page.getByRole('button', { name: /bob_pinch/ }).click();
   const png = await createPng(alice.page, '#4b65b5', 1200);
@@ -1693,7 +1723,7 @@ test('Album: anteprima pinch emulato su Chromium mobile', async ({
   await expect(alice.page.locator('.album-gallery img')).toHaveCount(1, {
     timeout: 30_000,
   });
-  await alice.page.getByRole('button', { name: 'Apri Foto 1' }).click();
+  await alice.page.getByRole('button', { name: 'Apri foto 1' }).click();
   await expect(alice.page.locator('.photo-viewer-zoom-area')).toBeVisible();
   const area = await alice.page
     .locator('.photo-viewer-zoom-area')
@@ -1957,7 +1987,7 @@ test('Album: un mittente non può anticipare il consenso e gli errori di spazio 
   );
   await expect(bob.page.locator('.album-gallery img')).toHaveCount(0);
   await expect(
-    bob.page.getByText('Accettare foto da questo Contatto?'),
+    bob.page.getByText('Accettare foto da questo contatto?'),
   ).toHaveCount(0);
   // Given: recipient storage cannot commit an album
   await bob.page.evaluate(() => {

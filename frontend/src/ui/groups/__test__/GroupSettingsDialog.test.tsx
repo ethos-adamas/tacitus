@@ -101,7 +101,7 @@ const renderDialog = (options: {
           onOpenChange={setOpen}
           trigger={
             <button type="button" onClick={openDialog}>
-              Impostazioni del Gruppo
+              Impostazioni del gruppo
             </button>
           }
         />
@@ -111,7 +111,7 @@ const renderDialog = (options: {
 
   render(<Harness />);
   fireEvent.click(
-    screen.getByRole('button', { name: 'Impostazioni del Gruppo' }),
+    screen.getByRole('button', { name: 'Impostazioni del gruppo' }),
   );
   return { store };
 };
@@ -157,7 +157,7 @@ describe('GroupSettingsDialog', () => {
     expect(annullaInvito).toHaveBeenCalledWith(groupId, bobId);
   });
 
-  it('mostra entrambi i tab Aggiunti e In attesa quando ci sono Membri aggiunti, incluso 0 contatti in attesa', () => {
+  it('mostra entrambi i tab Aggiunti e In attesa quando ci sono membri aggiunti, incluso Nessun invito in attesa', () => {
     // Given
     const group = baseGroup({
       membri: {
@@ -188,7 +188,7 @@ describe('GroupSettingsDialog', () => {
 
     // Then
     expect(pendingTab.getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByText('0 contatti in attesa')).toBeDefined();
+    expect(screen.getByText('Nessun invito in attesa')).toBeDefined();
   });
 
   it('sposta sia aria-selected sia il focus DOM tra i tab con ArrowRight, ArrowLeft, Home ed End e rende raggiungibile il tabpanel', () => {
@@ -217,7 +217,7 @@ describe('GroupSettingsDialog', () => {
     expect(addedTab.getAttribute('aria-selected')).toBe('false');
     expect(document.activeElement).toBe(pendingTab);
     expect(screen.getByRole('tabpanel').getAttribute('tabindex')).toBe('0');
-    expect(screen.getByText('0 contatti in attesa')).toBeDefined();
+    expect(screen.getByText('Nessun invito in attesa')).toBeDefined();
 
     // When: ArrowLeft dal tab In attesa
     fireEvent.keyDown(pendingTab, { key: 'ArrowLeft' });
@@ -293,24 +293,24 @@ describe('GroupSettingsDialog', () => {
     expect(rimuoviMembro).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Rimuovi bob' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Rimuovi dal Gruppo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rimuovi dal gruppo' }));
     await waitFor(() =>
       expect(rimuoviMembro).toHaveBeenCalledWith(groupId, bobId),
     );
 
-    // When: Elimina Gruppo richiede conferma con avviso scioglimento globale e locale
-    fireEvent.click(screen.getByRole('button', { name: 'Elimina Gruppo' }));
-    expect(screen.getByRole('alertdialog').textContent).toContain('sciolto');
+    // When: Elimina gruppo richiede conferma con avviso eliminazione per tutti e cronologia
+    fireEvent.click(screen.getByRole('button', { name: 'Elimina gruppo' }));
     expect(screen.getByRole('alertdialog').textContent).toContain(
-      'cronologia locale',
+      'eliminato per tutti',
     );
+    expect(screen.getByRole('alertdialog').textContent).toContain('cronologia');
     fireEvent.click(
       screen.getByRole('button', { name: 'Elimina definitivamente' }),
     );
     await waitFor(() => expect(eliminaGruppo).toHaveBeenCalledWith(groupId));
   });
 
-  it('nasconde al Membro non Creatore inviti in attesa e controlli di gestione, offrendo Esci dal Gruppo', () => {
+  it('nasconde al membro non creatore inviti in attesa e controlli di gestione, offrendo Esci dal gruppo', () => {
     // Given
     const group = baseGroup({
       membri: {
@@ -339,9 +339,9 @@ describe('GroupSettingsDialog', () => {
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByText(/In attesa/)).toBeNull();
     expect(screen.queryByText('carol')).toBeNull();
-    expect(screen.queryByText('Invita Contatto')).toBeNull();
+    expect(screen.queryByText('Invita contatto')).toBeNull();
     expect(screen.queryByRole('button', { name: /Rimuovi/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Elimina Gruppo' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Elimina gruppo' })).toBeNull();
 
     expect(screen.getByText('alice')).toBeDefined();
     expect(screen.getByText('Creatore')).toBeDefined();
@@ -349,10 +349,10 @@ describe('GroupSettingsDialog', () => {
     expect(screen.getByText('bob')).toBeDefined();
     expect(screen.getByText('Online')).toBeDefined();
 
-    // When: conferma uscita dal Gruppo
-    fireEvent.click(screen.getByRole('button', { name: 'Esci dal Gruppo' }));
+    // When: conferma uscita dal gruppo
+    fireEvent.click(screen.getByRole('button', { name: 'Esci dal gruppo' }));
     const confirmButtons = screen.getAllByRole('button', {
-      name: 'Esci dal Gruppo',
+      name: 'Esci dal gruppo',
     });
     fireEvent.click(confirmButtons[confirmButtons.length - 1]);
 
@@ -360,7 +360,7 @@ describe('GroupSettingsDialog', () => {
     expect(esciDalGruppo).toHaveBeenCalledWith(groupId);
   });
 
-  it('offre al Membro non Creatore Elimina cronologia locale quando il Gruppo è rimosso o eliminato', () => {
+  it('offre al membro non creatore Elimina cronologia quando il gruppo è rimosso o eliminato', () => {
     // Given
     const group = baseGroup({
       stato: 'rimosso',
@@ -379,11 +379,9 @@ describe('GroupSettingsDialog', () => {
 
     // Then
     expect(
-      screen.queryByRole('button', { name: 'Esci dal Gruppo' }),
+      screen.queryByRole('button', { name: 'Esci dal gruppo' }),
     ).toBeNull();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Elimina cronologia locale' }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Elimina cronologia' }));
     fireEvent.click(
       screen.getByRole('button', { name: 'Elimina definitivamente' }),
     );

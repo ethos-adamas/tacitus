@@ -82,7 +82,7 @@ describe('CreateGroupDialog', () => {
     creaGruppo.mockReset();
   });
 
-  it('richiede un nome del Gruppo valido e almeno un Contatto selezionato dalla rubrica', async () => {
+  it('richiede un nome del gruppo valido e almeno un contatto selezionato dalla rubrica', async () => {
     // Given
     creaGruppo.mockResolvedValue('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const { onClose } = renderDialog({
@@ -91,7 +91,7 @@ describe('CreateGroupDialog', () => {
         { tacitusId: carolId, nickname: 'carol' },
       ],
     });
-    const nameInput = screen.getByLabelText('Nome del Gruppo');
+    const nameInput = screen.getByLabelText('Nome del gruppo');
     const form = nameInput.closest('form')!;
 
     // When: nome troppo corto
@@ -102,13 +102,13 @@ describe('CreateGroupDialog', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('3–32');
     expect(creaGruppo).not.toHaveBeenCalled();
 
-    // When: nome valido ma nessun Contatto selezionato
+    // When: nome valido ma nessun contatto selezionato
     fireEvent.change(nameInput, { target: { value: 'Olivetti' } });
     fireEvent.submit(form);
 
     // Then
     expect((await screen.findByRole('alert')).textContent).toContain(
-      'Seleziona almeno un Contatto',
+      'Seleziona almeno un contatto',
     );
     expect(creaGruppo).not.toHaveBeenCalled();
 
@@ -130,11 +130,11 @@ describe('CreateGroupDialog', () => {
     // Then
     expect(
       screen.getByText(
-        'Aggiungi prima almeno un Contatto per creare un Gruppo.',
+        'Aggiungi prima almeno un contatto per creare un gruppo.',
       ),
     ).toBeDefined();
     expect(
-      (screen.getByRole('button', { name: 'Crea Gruppo' }) as HTMLButtonElement)
+      (screen.getByRole('button', { name: 'Crea gruppo' }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
   });
@@ -147,7 +147,7 @@ describe('CreateGroupDialog', () => {
     const { onClose } = renderDialog({
       contacts: [{ tacitusId: bobId, nickname: 'bob' }],
     });
-    const nameInput = screen.getByLabelText('Nome del Gruppo');
+    const nameInput = screen.getByLabelText('Nome del gruppo');
     fireEvent.change(nameInput, { target: { value: 'Studio' } });
     fireEvent.click(screen.getByRole('checkbox', { name: 'bob' }));
 
@@ -168,7 +168,7 @@ describe('CreateGroupDialog', () => {
     // Then
     await waitFor(() =>
       expect(
-        (screen.getByLabelText('Nome del Gruppo') as HTMLInputElement).value,
+        (screen.getByLabelText('Nome del gruppo') as HTMLInputElement).value,
       ).toBe(''),
     );
     expect(

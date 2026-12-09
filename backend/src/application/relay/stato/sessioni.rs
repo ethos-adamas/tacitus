@@ -3,9 +3,9 @@ use std::time::Duration;
 use crate::{
     application::relay::{ErroreRelay, EventoRelay, EventoSessione},
     domain::{
-        dispositivi::DeviceId,
+        dispositivi::{DEFAULT_DEVICE_LABEL, DeviceId},
         identita::TacitusId,
-        sessioni::{Presenza, SessionId, StatoSessione, has_offline_delivery},
+        sessioni::{Presenza, SessionId},
     },
 };
 
@@ -18,37 +18,71 @@ impl Relay {
         &mut self,
         sessione: &SessionId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        if let Some(eventi) = self.disconnetti_dispositivo_secondario(sessione) {
-            return Ok(eventi);
-        }
-        let identita = self.identita_della_sessione(sessione)?.clone();
-        self.identita_per_sessione.remove(sessione);
-        self.rimuovi_intenti_uscenti(&identita);
-        let runtime = self
-            .identita
-            .get_mut(&identita)
+        let (identita, device_id) = self
+            .sessione_dispositivo
+            .remove(sessione)
             .ok_or(ErroreRelay::AutenticazioneFallita)?;
-        runtime.sessione = StatoSessione::InAttesaDiRiconnessione(sessione.clone());
+        self.identita_per_sessione.remove(sessione);
 
-        let mut eventi = self.notifica_presenza(&identita, Presenza::Offline);
-        eventi.extend(self.disconnetti_da_gruppi(&identita));
-        for attiva in self.tutte_sessioni_attive_identita(&identita) {
-            if attiva != *sessione {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: attiva,
-                    evento: EventoSessione::PresenzaDispositivoCambiata {
-                        device_id: DeviceId::primary(),
-                        label: "Dispositivo principale".to_owned(),
-                        online: false,
-                    },
-                });
+        let mut removed_label = DEFAULT_DEVICE_LABEL.to_owned();
+        let became_offline = {
+            let runtime = self
+                .identita
+                .get_mut(&identita)
+                .ok_or(ErroreRelay::AutenticazioneFallita)?;
+            if let Some(removed) = runtime.connessioni.get(&device_id)
+                && removed.sessione == *sessione
+            {
+                removed_label = removed.label.clone();
+                runtime.connessioni.remove(&device_id);
             }
+            let empty = runtime.connessioni.is_empty();
+            if empty {
+                runtime.in_grazia = Some(sessione.clone());
+            }
+            empty
+        };
+
+        if let Some(dev_meta) = self
+            .dispositivi_per_identita
+            .get(&identita)
+            .and_then(|m| m.get(&device_id))
+        {
+            removed_label = dev_meta.label.clone();
         }
-        eventi.push(EventoRelay::PianificaScadenza {
-            identita,
-            sessione: sessione.clone(),
-            dopo: TOLLERANZA_DISCONNESSIONE,
-        });
+
+        if became_offline {
+            self.rimuovi_intenti_uscenti(&identita);
+        }
+
+        let mut eventi = Vec::new();
+        for attiva in self.tutte_sessioni_attive_identita(&identita) {
+            eventi.push(EventoRelay::Consegna {
+                sessione: attiva,
+                evento: EventoSessione::PresenzaDispositivoCambiata {
+                    device_id: device_id.clone(),
+                    label: removed_label.clone(),
+                    online: false,
+                },
+            });
+        }
+
+        let remaining_devices = self.dispositivi_online_identita(&identita);
+        let presenza = if became_offline {
+            Presenza::Offline
+        } else {
+            Presenza::Online
+        };
+        eventi.extend(self.notifica_presenza(&identita, presenza, remaining_devices));
+        eventi.extend(self.disconnetti_sessione_da_gruppi(&identita, &device_id, sessione));
+
+        if became_offline {
+            eventi.push(EventoRelay::PianificaScadenza {
+                identita,
+                sessione: sessione.clone(),
+                dopo: TOLLERANZA_DISCONNESSIONE,
+            });
+        }
         Ok(eventi)
     }
 
@@ -61,14 +95,12 @@ impl Relay {
         let Some(runtime) = self.identita.get(identita) else {
             return Vec::new();
         };
-        let scadenza_corrente = matches!(
-            &runtime.sessione,
-            StatoSessione::InAttesaDiRiconnessione(corrente) if corrente == sessione
-        );
+        let scadenza_corrente =
+            runtime.connessioni.is_empty() && runtime.in_grazia.as_ref() == Some(sessione);
         if !scadenza_corrente {
             return Vec::new();
         }
-        let ha_offline = has_offline_delivery(&runtime.features);
+        let ha_offline = runtime.ha_offline_delivery();
         let relazioni: Vec<_> = self
             .relazioni
             .iter()
@@ -89,14 +121,17 @@ impl Relay {
             {
                 tracing::warn!(evento = "errore_archivio_rimuovi_relazione_scadenza");
             }
-            if let Ok(sessione_altra) = self.sessione_attiva(&altra).cloned() {
+            let altre_sessioni = self.tutte_sessioni_attive_identita(&altra);
+            if !altre_sessioni.is_empty() {
                 let _ = self.conserva_intento(altra.clone(), identita.clone());
-                eventi.push(EventoRelay::Consegna {
-                    sessione: sessione_altra,
-                    evento: EventoSessione::RelazioneTerminata {
-                        tacitus_id: identita.clone(),
-                    },
-                });
+                for sessione_altra in altre_sessioni {
+                    eventi.push(EventoRelay::Consegna {
+                        sessione: sessione_altra,
+                        evento: EventoSessione::RelazioneTerminata {
+                            tacitus_id: identita.clone(),
+                        },
+                    });
+                }
             }
         }
         self.rimuovi_intenti_uscenti(identita);
@@ -112,18 +147,28 @@ impl Relay {
         eventi
     }
 
-    fn notifica_presenza(&self, identita: &TacitusId, presenza: Presenza) -> Vec<EventoRelay> {
-        self.relazioni
-            .iter()
-            .filter_map(|relazione| relazione.altra(identita))
-            .filter_map(|altra| self.sessione_attiva(altra).ok())
-            .map(|sessione| EventoRelay::Consegna {
-                sessione: sessione.clone(),
-                evento: EventoSessione::PresenzaCambiata {
-                    tacitus_id: identita.clone(),
-                    presenza,
-                },
-            })
-            .collect()
+    pub(super) fn notifica_presenza(
+        &self,
+        identita: &TacitusId,
+        presenza: Presenza,
+        devices: Vec<DeviceId>,
+    ) -> Vec<EventoRelay> {
+        let mut eventi = Vec::new();
+        for relazione in &self.relazioni {
+            let Some(altra) = relazione.altra(identita) else {
+                continue;
+            };
+            for sessione in self.tutte_sessioni_attive_identita(altra) {
+                eventi.push(EventoRelay::Consegna {
+                    sessione,
+                    evento: EventoSessione::PresenzaCambiata {
+                        tacitus_id: identita.clone(),
+                        presenza,
+                        devices: devices.clone(),
+                    },
+                });
+            }
+        }
+        eventi
     }
 }

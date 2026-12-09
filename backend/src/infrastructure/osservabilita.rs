@@ -143,10 +143,11 @@ pub enum CodiceErrore {
     PayloadTooLarge = 11,
     OfflineQueueFull = 12,
     RateLimited = 13,
+    DeviceRevoked = 14,
 }
 
 impl CodiceErrore {
-    const TUTTI: [(Self, &'static str); 14] = [
+    const TUTTI: [(Self, &'static str); 15] = [
         (Self::ServerBusy, "server_busy"),
         (Self::ServerUnavailable, "server_unavailable"),
         (Self::AuthenticationFailed, "authentication_failed"),
@@ -161,6 +162,7 @@ impl CodiceErrore {
         (Self::PayloadTooLarge, "payload_too_large"),
         (Self::OfflineQueueFull, "offline_queue_full"),
         (Self::RateLimited, "rate_limited"),
+        (Self::DeviceRevoked, "device_revoked"),
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -173,6 +175,7 @@ impl From<ErroreRelay> for CodiceErrore {
         match errore {
             ErroreRelay::AutenticazioneFallita => Self::AuthenticationFailed,
             ErroreRelay::CollisioneIdentita => Self::IdentityCollision,
+            ErroreRelay::DispositivoRevocato => Self::DeviceRevoked,
             ErroreRelay::ContattoNonDisponibile => Self::ContactUnavailable,
             ErroreRelay::RichiestaNonValida => Self::InvalidRequest,
             ErroreRelay::CapacitaEsaurita => Self::ServerBusy,

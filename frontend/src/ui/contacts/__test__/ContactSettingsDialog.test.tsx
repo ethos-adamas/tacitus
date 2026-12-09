@@ -41,31 +41,37 @@ it('aggiorna il consenso subito e lo conserva alla riapertura', () => {
   // Given
   const store = renderDialog();
   fireEvent.click(
-    screen.getByRole('button', { name: 'Impostazioni del Contatto' }),
+    screen.getByRole('button', { name: 'Impostazioni del contatto' }),
   );
 
   // When
-  fireEvent.change(screen.getByLabelText('Dati da questo Contatto'), {
+  fireEvent.change(screen.getByLabelText('Foto e file da questo contatto'), {
     target: { value: 'allow' },
   });
 
   // Then
   expect(store.getState().album.preferenze.contatti[tacitusId]).toBe('allow');
   expect(
-    (screen.getByLabelText('Dati da questo Contatto') as HTMLSelectElement)
-      .value,
+    (
+      screen.getByLabelText(
+        'Foto e file da questo contatto',
+      ) as HTMLSelectElement
+    ).value,
   ).toBe('allow');
 
   // When
   fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
   fireEvent.click(
-    screen.getByRole('button', { name: 'Impostazioni del Contatto' }),
+    screen.getByRole('button', { name: 'Impostazioni del contatto' }),
   );
 
   // Then
   expect(
-    (screen.getByLabelText('Dati da questo Contatto') as HTMLSelectElement)
-      .value,
+    (
+      screen.getByLabelText(
+        'Foto e file da questo contatto',
+      ) as HTMLSelectElement
+    ).value,
   ).toBe('allow');
 });
 
@@ -76,7 +82,7 @@ it('mostra l’avviso quando la ricezione globale è disattivata', () => {
 
   // When
   fireEvent.click(
-    screen.getByRole('button', { name: 'Impostazioni del Contatto' }),
+    screen.getByRole('button', { name: 'Impostazioni del contatto' }),
   );
 
   // Then
@@ -89,13 +95,13 @@ it('richiede una seconda conferma per rimuovere e bloccare', () => {
   // Given
   renderDialog();
   fireEvent.click(
-    screen.getByRole('button', { name: 'Impostazioni del Contatto' }),
+    screen.getByRole('button', { name: 'Impostazioni del contatto' }),
   );
 
   // When
-  fireEvent.click(screen.getByRole('button', { name: 'Rimuovi Contatto' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rimuovi contatto' }));
   fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Blocca Contatto' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Blocca contatto' }));
   fireEvent.click(
     screen.getByRole('button', { name: 'Blocca definitivamente' }),
   );

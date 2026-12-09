@@ -63,8 +63,8 @@ const AddContactDialog = ({
       open={open}
       onOpenChange={changeOpen}
       trigger={trigger}
-      title="Aggiungi Contatto"
-      description="Inserisci un Tacitus ID o incolla un link di contatto per inviare una richiesta (funziona anche se la persona è offline). Puoi avere al massimo 5 Intenti in attesa."
+      title="Aggiungi contatto"
+      description="Inserisci un Tacitus ID o incolla un link di contatto."
       footer={
         <div className="dialog-actions">
           <Button type="button" onClick={close}>

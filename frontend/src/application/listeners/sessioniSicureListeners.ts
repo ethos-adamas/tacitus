@@ -18,7 +18,15 @@ import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import type { RootState } from '../store/store';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
-import type { GestoreSessioniSicure } from '../../infrastructure/secure-session/sessioniSicure';
+import {
+  LEGACY_DEVICE_ID,
+  type GestoreSessioniSicure,
+} from '../../infrastructure/secure-session/sessioniSicure';
+
+const peerIdFromCompositeKey = (key: string): TacitusId => {
+  const separator = key.indexOf('::');
+  return (separator >= 0 ? key.slice(0, separator) : key) as TacitusId;
+};
 
 export const registerSessioniSicureListeners = (
   startListening: StartListening,
@@ -27,7 +35,11 @@ export const registerSessioniSicureListeners = (
   type DrainPhase = 'pre-drain' | 'draining-buffer' | 'ready';
   let phase: DrainPhase = 'pre-drain';
   let drainGeneration = 0;
-  const pendingHandshakes: Array<{ tacitusId: TacitusId; body: string }> = [];
+  const pendingHandshakes: Array<{
+    tacitusId: TacitusId;
+    fromDeviceId?: string;
+    body: string;
+  }> = [];
   let handshakeQueue = Promise.resolve();
 
   const removeBufferedHandshakes = (tacitusId: TacitusId) => {
@@ -48,16 +60,33 @@ export const registerSessioniSicureListeners = (
     const rel = state.relazioni?.relazioni?.[tacitusId];
     if (rel?.stato !== 'attiva') return;
     if (state.presenzeContatti?.[tacitusId] !== 'online') return;
-    if (sessioni.pronta(tacitusId) || sessioni.inNegoziazione(tacitusId)) {
+    let localIdentity: ReturnType<typeof leggiIdentitaLocale>;
+    try {
+      localIdentity = leggiIdentitaLocale();
+    } catch {
       return;
     }
-    const localIdentity = leggiIdentitaLocale();
-    if (localIdentity.provider === 'linked-device') {
-      return;
-    }
+    const onlineDevices =
+      state.relazioni?.dispositiviOnlinePerContatto?.[tacitusId];
+    const targetDevices =
+      onlineDevices && onlineDevices.length > 0
+        ? onlineDevices
+        : [LEGACY_DEVICE_ID];
     const offlineCapable = rel.offlineCapable === true;
-    sessioni.avvia(localIdentity, tacitusId, { forza: offlineCapable });
+    for (const deviceId of targetDevices) {
+      if (
+        sessioni.pronta(tacitusId, deviceId) ||
+        sessioni.inNegoziazione(tacitusId, deviceId)
+      ) {
+        continue;
+      }
+      sessioni.avvia(localIdentity, tacitusId, {
+        forza: offlineCapable,
+        ...(deviceId !== LEGACY_DEVICE_ID ? { deviceId } : {}),
+      });
+    }
     if (
+      !sessioni.pronta(tacitusId) &&
       sessioni.inNegoziazione(tacitusId) &&
       state.sessioniSicure?.[tacitusId] !== 'negoziazione'
     ) {
@@ -108,12 +137,14 @@ export const registerSessioniSicureListeners = (
 
   const processHandshake = async (
     tacitusId: TacitusId,
+    fromDeviceId: string | undefined,
     body: string,
     dispatch: (action: { type: string; payload?: unknown }) => unknown,
     getState: () => unknown,
   ) => {
+    let identita: ReturnType<typeof leggiIdentitaLocale>;
     try {
-      if (leggiIdentitaLocale().provider === 'linked-device') return;
+      identita = leggiIdentitaLocale();
     } catch {
       return;
     }
@@ -126,13 +157,15 @@ export const registerSessioniSicureListeners = (
     }
     try {
       const result = await sessioni.ricevi(
-        leggiIdentitaLocale(),
+        identita,
         tacitusId,
         body,
+        fromDeviceId,
       );
       if (result.pronta) {
         dispatch(sessioneSicuraStabilita(tacitusId));
       } else if (
+        !sessioni.pronta(tacitusId) &&
         sessioni.inNegoziazione(tacitusId) &&
         (getState() as RootState).sessioniSicure?.[tacitusId] !== 'negoziazione'
       ) {
@@ -142,7 +175,7 @@ export const registerSessioniSicureListeners = (
       if (!sessioni.pronta(tacitusId)) {
         dispatch(sessioneSicuraAzzerata(tacitusId));
       }
-      dispatch(erroreMostrato('Negoziazione della Sessione sicura fallita.'));
+      dispatch(erroreMostrato('Connessione protetta non riuscita.'));
     }
   };
 
@@ -169,7 +202,13 @@ export const registerSessioniSicureListeners = (
       handshakeQueue = handshakeQueue.then(async () => {
         for (const item of buffered) {
           if (drainGeneration !== myGen) return;
-          await processHandshake(item.tacitusId, item.body, dispatch, getState);
+          await processHandshake(
+            item.tacitusId,
+            item.fromDeviceId,
+            item.body,
+            dispatch,
+            getState,
+          );
         }
         if (drainGeneration !== myGen) return;
         phase = 'ready';
@@ -227,7 +266,13 @@ export const registerSessioniSicureListeners = (
         return;
       }
       handshakeQueue = handshakeQueue.then(() =>
-        processHandshake(payload.tacitusId, payload.body, dispatch, getState),
+        processHandshake(
+          payload.tacitusId,
+          payload.fromDeviceId,
+          payload.body,
+          dispatch,
+          getState,
+        ),
       );
     },
   });
@@ -266,7 +311,7 @@ export const registerSessioniSicureListeners = (
       const ids = new Set<TacitusId>([
         ...(Object.keys(state.relazioni?.contatti ?? {}) as TacitusId[]),
         ...(Object.keys(state.sessioniSicure ?? {}) as TacitusId[]),
-        ...(Object.keys(sessioni.esportaStati()) as TacitusId[]),
+        ...Object.keys(sessioni.esportaStati()).map(peerIdFromCompositeKey),
       ]);
       ids.forEach(tacitusId => {
         const offlineCapable =

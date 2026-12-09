@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { parseGroupId } from '../gruppi';
+import { parseTacitusId } from '../tacitusId';
 import {
   applicaDeltaIdempotente,
   avanzaHlc,
@@ -119,5 +121,98 @@ describe('Eventual Consistency & Multi-Device Sync (CRDT / HLC)', () => {
     expect(extracted.length).toBe(65);
     expect(extracted[0]).toBe(0x04);
     expect(extracted[64]).toBe(0xab);
+  });
+
+  it('codifica e decodifica tacitus-pair://v2 con etichetta UTF-8 e rifiuta payload v2 privi di ephPublicKey', () => {
+    // Given
+    const rawCode = creaCodiceAccoppiamento({
+      v: 2,
+      deviceId: '01234-56789-ABCDE-FGHJK-MNPQR0',
+      devicePublicKey: 'BDEVICE_PUB_BASE64URL',
+      ephPublicKey: 'BEPH_PUB_BASE64URL',
+      label: 'Telefono di Nicolò',
+    });
+
+    // When
+    const parsed = parseCodiceAccoppiamento(rawCode);
+
+    // Then
+    expect(rawCode.startsWith('tacitus-pair://v2/')).toBe(true);
+    expect(parsed).toEqual({
+      v: 2,
+      deviceId: '01234-56789-ABCDE-FGHJK-MNPQR0',
+      devicePublicKey: 'BDEVICE_PUB_BASE64URL',
+      ephPublicKey: 'BEPH_PUB_BASE64URL',
+      label: 'Telefono di Nicolò',
+    });
+
+    const brokenV2 = creaCodiceAccoppiamento({
+      version: 1,
+      deviceId: '01234-56789-ABCDE-FGHJK-MNPQR0',
+      devicePublicKey: 'BDEVICE_PUB_BASE64URL',
+      label: 'Laptop',
+    }).replace('tacitus-pair://v1/', 'tacitus-pair://v2/');
+    expect(() => parseCodiceAccoppiamento(brokenV2)).toThrow();
+  });
+
+  it('converge in modo idempotente sui nuovi delta di relazione, blocco, lettura e gruppo', () => {
+    // Given
+    const bobId = parseTacitusId('12345-6789A-BCDEF-GHJKM-NPQRS1');
+    const groupId = parseGroupId('23456-789AB-CDEFG-HJKMN-PQRST2');
+    const deltaRemoto: EventoLogSync[] = [
+      {
+        originDeviceId: 'dev_beta02',
+        seq: 1,
+        hlc: avanzaHlc(undefined, 10_000, 'dev_beta02'),
+        op: {
+          kind: 'relazione.imposta',
+          contatto: {
+            tacitusId: bobId,
+            nickname: 'bob',
+          },
+          relazione: {
+            tacitusId: bobId,
+            stato: 'attiva',
+            offlineCapable: true,
+          },
+        },
+      },
+      {
+        originDeviceId: 'dev_beta02',
+        seq: 2,
+        hlc: avanzaHlc(undefined, 10_100, 'dev_beta02'),
+        op: {
+          kind: 'contatto.blocco',
+          contattoId: bobId,
+          bloccato: true,
+        },
+      },
+      {
+        originDeviceId: 'dev_beta02',
+        seq: 3,
+        hlc: avanzaHlc(undefined, 10_200, 'dev_beta02'),
+        op: {
+          kind: 'gruppo.rimosso',
+          groupId,
+          motivo: 'eliminato',
+        },
+      },
+    ];
+
+    // When
+    const first = applicaDeltaIdempotente([], {}, deltaRemoto);
+    const second = applicaDeltaIdempotente(
+      first.log,
+      first.vettore,
+      deltaRemoto,
+    );
+
+    // Then
+    expect(first.nuoviEventi).toHaveLength(3);
+    expect(first.vettore).toEqual({ dev_beta02: 3 });
+    expect(second.nuoviEventi).toHaveLength(0);
+    expect(calcolaDeltaMancante(first.log, { dev_beta02: 2 })).toEqual([
+      deltaRemoto[2],
+    ]);
   });
 });

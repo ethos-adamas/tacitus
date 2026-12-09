@@ -31,7 +31,6 @@ import {
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
-import { PRIMARY_DEVICE_ID } from '../../domain/sincronizzazioneDispositivi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
@@ -92,6 +91,22 @@ const isOwnGroupSender = (
   return lookup.ownSenderIds.has(senderId);
 };
 
+const resolveGroupSenderName = (
+  message: MessaggioGruppo,
+  members: Readonly<Record<TacitusId, MembroGruppo>>,
+  ownId: TacitusId | undefined,
+  selfNickname: string | undefined,
+): string => {
+  if (ownId && message.mittenteId === ownId) {
+    return (
+      selfNickname ??
+      members[message.mittenteId]?.nickname ??
+      message.mittenteNickname
+    );
+  }
+  return members[message.mittenteId]?.nickname ?? message.mittenteNickname;
+};
+
 const resolveGroupReplyQuoteAuthor = (
   replyTo: RiferimentoRisposta,
   lookup: GroupMessageLookup,
@@ -101,7 +116,9 @@ const resolveGroupReplyQuoteAuthor = (
   if (!replyTo.senderId) {
     const target = lookup.byId.get(replyTo.messageId);
     if (!target) return 'Membro';
-    return target.direzione === 'inviato' ? 'Tu' : target.mittenteNickname;
+    return target.direzione === 'inviato'
+      ? 'Tu'
+      : (members[target.mittenteId]?.nickname ?? target.mittenteNickname);
   }
   if (isOwnGroupSender(replyTo.senderId, ownId, lookup)) return 'Tu';
   return (
@@ -130,6 +147,7 @@ type GroupMessageProps = {
   message: MessaggioGruppo;
   groupId: GroupId;
   ownId?: TacitusId;
+  senderName: string;
   replyAuthor?: string;
   showSender: boolean;
   showTimestamp: boolean;
@@ -172,6 +190,7 @@ const GroupMessage = memo(
     replyAuthor,
     resolveReactionAuthorName,
     selfNickname,
+    senderName,
     showSender,
     showTimestamp,
   }: GroupMessageProps) => (
@@ -187,7 +206,7 @@ const GroupMessage = memo(
         <strong
           className="group-message-sender"
           data-field={contactField(message.mittenteId)}>
-          {message.mittenteNickname}
+          {senderName}
         </strong>
       )}
       {message.rispostaA && (
@@ -289,8 +308,17 @@ const GroupMessageHistory = memo(
     reactionsDisabled,
     resolveReactionAuthorName,
     selfNickname,
-  }: GroupMessageHistoryProps) =>
-    messages.map((message, index) => {
+  }: GroupMessageHistoryProps) => {
+    const resolveReactionAuthorNameRef = useRef(resolveReactionAuthorName);
+    useEffect(() => {
+      resolveReactionAuthorNameRef.current = resolveReactionAuthorName;
+    }, [resolveReactionAuthorName]);
+    const stableResolveReactionAuthorName = useCallback(
+      (tacitusId: TacitusId) => resolveReactionAuthorNameRef.current(tacitusId),
+      [],
+    );
+
+    return messages.map((message, index) => {
       const prev = index === 0 ? previousBoundaryMessage : messages[index - 1];
       const next = messages[index + 1] ?? nextBoundaryMessage;
       const showSender =
@@ -307,6 +335,12 @@ const GroupMessageHistory = memo(
           message={message}
           groupId={groupId}
           ownId={ownId}
+          senderName={resolveGroupSenderName(
+            message,
+            members,
+            ownId,
+            selfNickname,
+          )}
           replyAuthor={
             message.rispostaA
               ? resolveGroupReplyQuoteAuthor(
@@ -324,7 +358,7 @@ const GroupMessageHistory = memo(
           mentionNicknames={mentionNicknames}
           selfNickname={selfNickname}
           reactionsDisabled={reactionsDisabled}
-          resolveReactionAuthorName={resolveReactionAuthorName}
+          resolveReactionAuthorName={stableResolveReactionAuthorName}
           onAlbumLoaded={onAlbumLoaded}
           onOpenPhoto={onOpenPhoto}
           onJumpToMessage={onJumpToMessage}
@@ -336,13 +370,16 @@ const GroupMessageHistory = memo(
           onPointerCancel={onPointerCancel}
         />
       );
-    }),
+    });
+  },
 );
 
 type GroupConversationComposerProps = {
   groupId: GroupId;
   placeholder: string;
   disabled: boolean;
+  photosDisabled: boolean;
+  photosDisabledTitle?: string;
   theme: Tema;
   replyTo?: RiferimentoRisposta;
   replyAuthor?: string;
@@ -365,6 +402,8 @@ const GroupConversationComposer = memo(
     onChange,
     onFocusInput,
     onSend,
+    photosDisabled,
+    photosDisabledTitle,
     placeholder,
     replyAuthor,
     replyTo,
@@ -379,6 +418,8 @@ const GroupConversationComposer = memo(
         maxLength={MAX_MESSAGE_LENGTH}
         placeholder={placeholder}
         disabled={disabled}
+        photosDisabled={photosDisabled}
+        photosDisabledTitle={photosDisabledTitle}
         theme={theme}
         replyTo={replyTo}
         replyAuthor={replyAuthor}
@@ -397,13 +438,11 @@ const groupStatusSubtitle = (
   stato: Gruppo['stato'],
   onlineCount: number,
   connection: ConnessioneRelay,
-  primaryOffline: boolean,
 ): string => {
-  if (stato === 'rimosso') return 'Sei stato rimosso dal Gruppo';
-  if (stato === 'eliminato') return 'Il Gruppo è stato eliminato dal Creatore';
+  if (stato === 'rimosso') return 'Sei stato rimosso dal gruppo';
+  if (stato === 'eliminato') return 'Gruppo eliminato';
   if (onlineCount === 0 && connection === 'offline') return 'Offline';
-  if (onlineCount === 0 && primaryOffline) return 'Principale offline';
-  if (onlineCount === 0) return 'Connessione sicura…';
+  if (onlineCount === 0) return 'Connessione…';
   if (onlineCount === 1) return 'Solo tu online';
   return `${onlineCount} online`;
 };
@@ -412,10 +451,9 @@ const groupStateClass = (
   stato: Gruppo['stato'],
   onlineCount: number,
   connection: ConnessioneRelay,
-  primaryOffline: boolean,
 ): string => {
   if (stato !== 'attivo') return 'offline';
-  if (onlineCount === 0 && (connection === 'offline' || primaryOffline)) {
+  if (onlineCount === 0 && connection === 'offline') {
     return 'offline';
   }
   if (onlineCount === 0) return 'negoziazione';
@@ -452,12 +490,6 @@ const GroupConversationContent = ({
 }: GroupConversationContentProps) => {
   const dispatch = useDispatch();
   const connection = useSelector(state => state.connessioneRelay);
-  const primaryOffline = useSelector(state => {
-    if (state.dispositivi.deviceIdLocale === PRIMARY_DEVICE_ID) return false;
-    return !state.dispositivi.dispositivi.some(
-      d => d.deviceId === PRIMARY_DEVICE_ID && d.online,
-    );
-  });
   const theme = useSelector(state => state.tema.effettivo);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
@@ -474,11 +506,13 @@ const GroupConversationContent = ({
       ? state.navigazione.messaggioDaRaggiungere
       : undefined,
   );
+  const messageLookup = useMemo(
+    () => buildGroupMessageLookup(group.messaggi),
+    [group.messaggi],
+  );
   const effectiveOwnId = useMemo(
-    () =>
-      ownId ??
-      group.messaggi.find(item => item.direzione === 'inviato')?.mittenteId,
-    [group.messaggi, ownId],
+    () => ownId ?? messageLookup.ownSenderIds.values().next().value,
+    [messageLookup, ownId],
   );
   const mentionCandidates = useMemo<MentionCandidate[]>(
     () =>
@@ -509,45 +543,22 @@ const GroupConversationContent = ({
   const boundedSearchIndex =
     searchHits.length > 0 ? Math.min(searchIndex, searchHits.length - 1) : 0;
   const messagesRef = useRef<HTMLDivElement>(null);
-  const messagesListRef = useRef(group.messaggi);
+  const messageLookupRef = useRef(messageLookup);
   useEffect(() => {
-    messagesListRef.current = group.messaggi;
-  }, [group.messaggi]);
+    messageLookupRef.current = messageLookup;
+  }, [messageLookup]);
 
-  const subtitle = groupStatusSubtitle(
-    group.stato,
-    onlineCount,
-    connection,
-    primaryOffline,
-  );
-  const stateClass = groupStateClass(
-    group.stato,
-    onlineCount,
-    connection,
-    primaryOffline,
-  );
-  const composerDisabled =
-    group.stato !== 'attivo' ||
-    !ready ||
-    connection !== 'online' ||
-    primaryOffline;
-  const composerPlaceholder =
-    group.stato !== 'attivo'
-      ? 'Cronologia in sola lettura'
-      : primaryOffline && connection === 'online'
-        ? 'Tieni online il dispositivo principale per scrivere'
-        : !ready
-          ? 'In attesa di altri membri online'
-          : connection !== 'online'
-            ? 'In attesa della connessione…'
-            : onlineCount <= 1
-              ? 'Scrivi un messaggio (consegna al rientro dei membri)'
-              : 'Scrivi un messaggio';
-
-  const messageLookup = useMemo(
-    () => buildGroupMessageLookup(group.messaggi),
-    [group.messaggi],
-  );
+  const subtitle = groupStatusSubtitle(group.stato, onlineCount, connection);
+  const stateClass = groupStateClass(group.stato, onlineCount, connection);
+  const composerDisabled = group.stato !== 'attivo';
+  const composerPlaceholder = composerDisabled
+    ? 'Solo lettura'
+    : 'Scrivi un messaggio…';
+  const photosDisabled = composerDisabled || !ready || connection !== 'online';
+  const photosDisabledTitle =
+    !composerDisabled && photosDisabled
+      ? 'Le foto possono essere inviate quando la connessione è pronta'
+      : undefined;
   const {
     hasNewer,
     hasOlder,
@@ -621,9 +632,7 @@ const GroupConversationContent = ({
 
   const handleToggleReactionPill = useCallback(
     (messageId: string, emoji: string) => {
-      const target = messagesListRef.current.find(
-        item => item.id === messageId,
-      );
+      const target = messageLookupRef.current.byId.get(messageId);
       const currentOwnEmoji = effectiveOwnId
         ? target?.reazioni?.[effectiveOwnId]
         : undefined;
@@ -653,12 +662,11 @@ const GroupConversationContent = ({
       if (effectiveOwnId && tacitusId === effectiveOwnId) return 'Tu';
       return (
         group.membri[tacitusId]?.nickname ??
-        messagesListRef.current.find(item => item.mittenteId === tacitusId)
-          ?.mittenteNickname ??
+        messageLookup.senderNicknameById.get(tacitusId) ??
         'Membro'
       );
     },
-    [effectiveOwnId, group.membri],
+    [effectiveOwnId, group.membri, messageLookup],
   );
 
   const {
@@ -758,7 +766,12 @@ const GroupConversationContent = ({
       : undefined;
   const focusedSenderLabel =
     focusedMessage && focusedMessage.direzione === 'ricevuto'
-      ? focusedMessage.mittenteNickname
+      ? resolveGroupSenderName(
+          focusedMessage,
+          group.membri,
+          effectiveOwnId,
+          ownNickname,
+        )
       : undefined;
   const focusedReplyQuote = focusedMessage?.rispostaA
     ? {
@@ -797,7 +810,7 @@ const GroupConversationContent = ({
           variant="ghost"
           className="back icon-button"
           onClick={onBack}
-          aria-label="Torna alle Conversazioni">
+          aria-label="Torna alle conversazioni">
           <ArrowLeft size={22} aria-hidden="true" />
         </Button>
         <span className="avatar" aria-hidden="true">
@@ -809,7 +822,7 @@ const GroupConversationContent = ({
               type="button"
               className="group-title-trigger"
               onClick={openSettings}
-              title="Impostazioni del Gruppo">
+              title="Impostazioni del gruppo">
               {group.nome}
             </button>
           </h2>
@@ -837,7 +850,7 @@ const GroupConversationContent = ({
               type="button"
               variant="ghost"
               className="contact-settings-trigger icon-button"
-              aria-label="Impostazioni del Gruppo"
+              aria-label="Impostazioni del gruppo"
               title={`Opzioni di ${group.nome}`}>
               <Ellipsis size={22} aria-hidden="true" />
             </Button>
@@ -860,7 +873,7 @@ const GroupConversationContent = ({
         )}
         <div className="messages" ref={messagesRef}>
           {group.messaggi.length === 0 && (
-            <p className="empty">La Conversazione è vuota.</p>
+            <p className="empty">La conversazione è vuota.</p>
           )}
           {hasOlder && (
             <div className="history-window-control">
@@ -940,13 +953,12 @@ const GroupConversationContent = ({
       <div className="conversation-composer">
         {group.stato === 'rimosso' && (
           <p role="status" className="group-readonly-banner">
-            Sei stato rimosso dal Gruppo — cronologia locale in sola lettura.
+            Sei stato rimosso dal gruppo: puoi solo leggere i messaggi.
           </p>
         )}
         {group.stato === 'eliminato' && (
           <p role="status" className="group-readonly-banner">
-            Il Gruppo è stato eliminato dal Creatore — cronologia locale in sola
-            lettura.
+            Il gruppo è stato eliminato: puoi solo leggere i messaggi.
           </p>
         )}
         <GroupConversationComposer
@@ -954,6 +966,8 @@ const GroupConversationContent = ({
           groupId={group.groupId}
           placeholder={composerPlaceholder}
           disabled={composerDisabled}
+          photosDisabled={photosDisabled}
+          photosDisabledTitle={photosDisabledTitle}
           theme={theme}
           replyTo={group.rispostaInCorso}
           replyAuthor={replyAuthor}
@@ -1031,7 +1045,7 @@ const GroupConversation = () => {
           onVisitReaction={visitReaction}
         />
       ) : (
-        <p className="empty">Scegli una Conversazione.</p>
+        <p className="empty">Scegli una conversazione.</p>
       )}
     </section>
   );

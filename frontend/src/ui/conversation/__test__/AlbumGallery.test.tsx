@@ -46,11 +46,11 @@ it('apre la foto scelta senza un link di download implicito', async () => {
     />,
   );
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Apri Foto 2' })).toBeDefined(),
+    expect(screen.getByRole('button', { name: 'Apri foto 2' })).toBeDefined(),
   );
 
   // When
-  fireEvent.click(screen.getByRole('button', { name: 'Apri Foto 2' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Apri foto 2' }));
 
   // Then
   expect(screen.queryByRole('link')).toBeNull();
@@ -96,16 +96,16 @@ it('ignora il risultato di un Album precedente quando cambia Contatto', async ()
 
   // Then
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Apri Foto 1' })).toBeDefined(),
+    expect(screen.getByRole('button', { name: 'Apri foto 1' })).toBeDefined(),
   );
   expect(onLoaded).toHaveBeenCalledTimes(1);
   expect(onLoaded).toHaveBeenCalledWith('album-2', [
     'data:image/webp;base64,new',
   ]);
-  expect(screen.queryByText('Foto locali non disponibili.')).toBeNull();
+  expect(screen.queryByText('Foto non disponibili.')).toBeNull();
 });
 
-it('mostra un errore esplicito se il contenuto locale non è disponibile', async () => {
+it('mostra un errore esplicito se il contenuto non è disponibile', async () => {
   // Given
   loadAlbum.mockRejectedValue(new Error('offline'));
   render(
@@ -119,6 +119,6 @@ it('mostra un errore esplicito se il contenuto locale non è disponibile', async
 
   // When / Then
   expect((await screen.findByRole('alert')).textContent).toContain(
-    'Foto locali non disponibili.',
+    'Foto non disponibili.',
   );
 });

@@ -24,7 +24,8 @@ use tacitus_backend::{
         relay::{ComandoRelay, ErroreRelay, EventoSessione, Relay},
     },
     domain::{
-        gruppi::{GroupId, NomeGruppo, RevocaGruppo},
+        dispositivi::{DeviceId, RevocaDispositivo},
+        gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
         identita::{IdentitaAutenticata, TacitusId},
         relay::{CorpoCifrato, RichiestaId, TipoPayload},
         relazioni::Blocco,
@@ -46,8 +47,8 @@ use tacitus_backend::{
 };
 use tacitus_protocol::{
     GroupReceiverKey, GroupSenderKey, IdentityDocument, PeerSession, authentication_payload,
-    format_group_id, format_tacitus_id, group_dissolve_payload, group_member_payload,
-    group_revoke_payload,
+    device_revocation_payload, format_group_id, format_tacitus_id, generate_device_id,
+    group_dissolve_payload, group_member_payload, group_revoke_payload, parse_device_id,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -665,6 +666,7 @@ async fn relazione_offline_capable_non_cade_su_scadenza_sessione_mentre_peer_1_4
             sessione: s_alice.clone(),
             richiesta: tacitus_backend::domain::relay::RichiestaId::new("m-legacy-early").unwrap(),
             destinatario: legacy_carol_id.clone(),
+            destinatario_device_id: None,
             tipo: tacitus_backend::domain::relay::TipoPayload::Messaggio,
             corpo: tacitus_backend::domain::relay::CorpoCifrato::new("nope").unwrap(),
         })
@@ -709,6 +711,7 @@ async fn relazione_offline_capable_non_cade_su_scadenza_sessione_mentre_peer_1_4
             sessione: s_alice.clone(),
             richiesta: tacitus_backend::domain::relay::RichiestaId::new("m-bob").unwrap(),
             destinatario: modern_bob_id.clone(),
+            destinatario_device_id: None,
             tipo: tacitus_backend::domain::relay::TipoPayload::Messaggio,
             corpo: tacitus_backend::domain::relay::CorpoCifrato::new("for-bob").unwrap(),
         })
@@ -722,6 +725,7 @@ async fn relazione_offline_capable_non_cade_su_scadenza_sessione_mentre_peer_1_4
             sessione: s_alice,
             richiesta: tacitus_backend::domain::relay::RichiestaId::new("m-legacy").unwrap(),
             destinatario: legacy_carol_id,
+            destinatario_device_id: None,
             tipo: tacitus_backend::domain::relay::TipoPayload::Messaggio,
             corpo: tacitus_backend::domain::relay::CorpoCifrato::new("nope2").unwrap(),
         })
@@ -2457,6 +2461,9 @@ impl ArchivioRelay for FailingArchivio {
         Ok(Some(MetaIdentita {
             tacitus_id: TacitusId::from_bytes([1; 16]),
             nickname: "peer".to_owned(),
+            identity_nickname: "peer".to_owned(),
+            nickname_updated_at: 0,
+            public_key: None,
             features: vec!["offline_delivery".to_owned()],
         }))
     }
@@ -2707,6 +2714,7 @@ fn errore_storage_non_classificato_come_offline_queue_full_e_non_diverge_ram() {
         sessione: sa.clone(),
         richiesta: RichiestaId::new("m1").unwrap(),
         destinatario: bob_tid.clone(),
+        destinatario_device_id: None,
         tipo: TipoPayload::Messaggio,
         corpo: CorpoCifrato::new("cipher").unwrap(),
     });
@@ -2728,6 +2736,7 @@ fn errore_storage_non_classificato_come_offline_queue_full_e_non_diverge_ram() {
         sessione: sa,
         richiesta: RichiestaId::new("m2").unwrap(),
         destinatario: bob_tid,
+        destinatario_device_id: None,
         tipo: TipoPayload::Messaggio,
         corpo: CorpoCifrato::new("cipher2").unwrap(),
     });
@@ -2774,6 +2783,7 @@ fn errore_storage_non_classificato_come_offline_queue_full_e_non_diverge_ram() {
         sessione: sa2,
         richiesta: RichiestaId::new("mf").unwrap(),
         destinatario: b2_tid,
+        destinatario_device_id: None,
         tipo: TipoPayload::Messaggio,
         corpo: CorpoCifrato::new("c").unwrap(),
     });
@@ -2851,6 +2861,7 @@ async fn relay_actor_aggiorna_metriche_expired_e_depth_su_queue_full_gruppo_e_si
                 nome: gname.clone(),
                 creatore_id: alice_tid.clone(),
                 creatore_nickname: alice_doc.nickname().to_owned(),
+                creatore_identity_nickname: None,
                 creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
                 epoca: 1,
                 firma: sig,
@@ -3176,4 +3187,241 @@ async fn replay_invito_gruppo_stessa_epoca_su_riconnessione_creatore_non_duplica
     let _ = alice_ws3.close(None).await;
     let _ = bob_ws2.close(None).await;
     server2.stop().await;
+}
+
+#[test]
+fn offline_queue_rejects_revoked_target_device_and_isolates_per_device_quota_end_to_end() {
+    // Given: Alice and Bob (with dev_a and dev_b) backed by SqliteStore, matched and sharing a group
+    let db = TempDb::new("revoked_dev_and_quota");
+    let store = Arc::new(SqliteStore::open(Some(&db.path)).unwrap());
+    let (mut relay, _) = Relay::con_archivio(store.clone()).unwrap();
+
+    let (alice_key, alice_doc) = identity_for(131, "alice");
+    let alice_tid = TacitusId::from_bytes(*alice_doc.id());
+    let alice_id = IdentitaAutenticata::new(
+        alice_tid.clone(),
+        "alice".to_owned(),
+        alice_doc.public_key().to_vec(),
+    )
+    .unwrap();
+    let alice_dev = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let s_alice = SessionId::new("s-alice-quota".to_owned()).unwrap();
+
+    let (bob_key, bob_doc) = identity_for(132, "bob");
+    let bob_tid = TacitusId::from_bytes(*bob_doc.id());
+    let bob_id = IdentitaAutenticata::new(
+        bob_tid.clone(),
+        "bob".to_owned(),
+        bob_doc.public_key().to_vec(),
+    )
+    .unwrap();
+    let bob_dev_a = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let bob_dev_b = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let bob_dev_revoked = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let s_bob_a = SessionId::new("s-bob-a".to_owned()).unwrap();
+    let s_bob_b = SessionId::new("s-bob-b".to_owned()).unwrap();
+    let s_bob_rev = SessionId::new("s-bob-rev".to_owned()).unwrap();
+
+    let features = vec!["offline_delivery".to_owned(), "groups".to_owned()];
+    relay
+        .registra_con_dettagli_dispositivo(
+            alice_id,
+            s_alice.clone(),
+            alice_dev,
+            Some("AliceDev".to_owned()),
+            Vec::new(),
+            features.clone(),
+        )
+        .0
+        .unwrap();
+    relay
+        .registra_con_dettagli_dispositivo(
+            bob_id.clone(),
+            s_bob_a.clone(),
+            bob_dev_a.clone(),
+            Some("BobA".to_owned()),
+            Vec::new(),
+            features.clone(),
+        )
+        .0
+        .unwrap();
+    relay
+        .registra_con_dettagli_dispositivo(
+            bob_id.clone(),
+            s_bob_b.clone(),
+            bob_dev_b.clone(),
+            Some("BobB".to_owned()),
+            Vec::new(),
+            features.clone(),
+        )
+        .0
+        .unwrap();
+    relay
+        .registra_con_dettagli_dispositivo(
+            bob_id,
+            s_bob_rev.clone(),
+            bob_dev_revoked.clone(),
+            Some("BobRevoked".to_owned()),
+            Vec::new(),
+            features,
+        )
+        .0
+        .unwrap();
+
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: s_alice.clone(),
+            richiesta: RichiestaId::new("ca").unwrap(),
+            destinatario: bob_tid.clone(),
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: s_bob_a.clone(),
+            richiesta: RichiestaId::new("cb").unwrap(),
+            destinatario: alice_tid.clone(),
+        })
+        .unwrap();
+
+    let gid_bytes = [0xD7_u8; 16];
+    let gid = GroupId::from_bytes(gid_bytes);
+    let gname = NomeGruppo::parse("DevGuardRoom").unwrap();
+    let alice_grp_sig = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_bytes,
+            &alice_doc,
+            &alice_doc,
+            1,
+            gname.as_str(),
+        ))
+        .unwrap();
+    let bob_grp_sig = URL_SAFE_NO_PAD
+        .decode(sign_member(
+            &alice_key,
+            &gid_bytes,
+            &alice_doc,
+            &bob_doc,
+            1,
+            gname.as_str(),
+        ))
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::UniscitiAlGruppo {
+            sessione: s_alice.clone(),
+            richiesta: RichiestaId::new("gj-a").unwrap(),
+            group_id: gid.clone(),
+            nome: gname.clone(),
+            creatore_id: alice_tid.clone(),
+            creatore_nickname: "alice".to_owned(),
+            creatore_identity_nickname: Some("alice".to_owned()),
+            creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+            epoca: 1,
+            firma: alice_grp_sig,
+            revoche: Vec::new(),
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::UniscitiAlGruppo {
+            sessione: s_bob_b.clone(),
+            richiesta: RichiestaId::new("gj-b").unwrap(),
+            group_id: gid.clone(),
+            nome: gname,
+            creatore_id: alice_tid,
+            creatore_nickname: "alice".to_owned(),
+            creatore_identity_nickname: Some("alice".to_owned()),
+            creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+            epoca: 1,
+            firma: bob_grp_sig,
+            revoche: Vec::new(),
+        })
+        .unwrap();
+
+    // Revoke Bob's bob_dev_revoked and disconnect Bob's remaining devices
+    let rev_bytes = parse_device_id(bob_dev_revoked.as_str()).unwrap();
+    let rev_sig: Signature =
+        bob_key.sign(&device_revocation_payload(bob_doc.id(), &rev_bytes, 2).unwrap());
+    relay
+        .esegui(ComandoRelay::RevocaDispositivo {
+            sessione: s_bob_b.clone(),
+            richiesta: RichiestaId::new("rev-bob").unwrap(),
+            revoca: RevocaDispositivo {
+                target_device_id: bob_dev_revoked.clone(),
+                epoch: 2,
+                auth_kind: "direct".to_owned(),
+                signature: rev_sig.to_bytes().to_vec(),
+                authenticator_data: None,
+                client_data_json: None,
+            },
+        })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::Disconnetti { sessione: s_bob_a })
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::Disconnetti { sessione: s_bob_b })
+        .unwrap();
+    let _ = s_bob_rev;
+
+    // When 1: Alice targets the revoked device in 1:1 Instrada and InstradaPairwiseGruppo
+    let dm_revoked = relay.esegui(ComandoRelay::Instrada {
+        sessione: s_alice.clone(),
+        richiesta: RichiestaId::new("dm-rev").unwrap(),
+        destinatario: bob_tid.clone(),
+        destinatario_device_id: Some(bob_dev_revoked.clone()),
+        tipo: TipoPayload::Messaggio,
+        corpo: CorpoCifrato::new("never-queue-dm".to_owned()).unwrap(),
+    });
+    let grp_revoked = relay.esegui(ComandoRelay::InstradaPairwiseGruppo {
+        sessione: s_alice.clone(),
+        richiesta: RichiestaId::new("gp-rev").unwrap(),
+        group_id: gid,
+        destinatario: bob_tid.clone(),
+        destinatario_device_id: Some(bob_dev_revoked),
+        tipo: TipoPayloadPairwiseGruppo::SenderKey,
+        corpo: CorpoCifrato::new("never-queue-pw".to_owned()).unwrap(),
+    });
+
+    // Then 1: both are cleanly rejected with ContattoNonDisponibile and zero rows enter offline_queue
+    assert_eq!(dm_revoked, Err(ErroreRelay::ContattoNonDisponibile));
+    assert_eq!(grp_revoked, Err(ErroreRelay::ContattoNonDisponibile));
+    assert_eq!(store.count_offline_queue().unwrap(), 0);
+
+    // When 2: Alice floods offline bob_dev_a up to its 200-message cap
+    for i in 0..MAX_OFFLINE_MESSAGES_PER_RECIPIENT {
+        relay
+            .esegui(ComandoRelay::Instrada {
+                sessione: s_alice.clone(),
+                richiesta: RichiestaId::new(format!("fill-a-{i}")).unwrap(),
+                destinatario: bob_tid.clone(),
+                destinatario_device_id: Some(bob_dev_a.clone()),
+                tipo: TipoPayload::Messaggio,
+                corpo: CorpoCifrato::new(format!("cipher-a-{i}")).unwrap(),
+            })
+            .unwrap();
+    }
+    let overflow_a = relay.esegui(ComandoRelay::Instrada {
+        sessione: s_alice.clone(),
+        richiesta: RichiestaId::new("over-a").unwrap(),
+        destinatario: bob_tid.clone(),
+        destinatario_device_id: Some(bob_dev_a),
+        tipo: TipoPayload::Messaggio,
+        corpo: CorpoCifrato::new("overflow-a".to_owned()).unwrap(),
+    });
+    assert_eq!(overflow_a, Err(ErroreRelay::CodaOfflinePiena));
+
+    // Then 2: sending to bob_dev_b STILL succeeds without quota starvation!
+    let ok_b = relay.esegui(ComandoRelay::Instrada {
+        sessione: s_alice,
+        richiesta: RichiestaId::new("ok-b").unwrap(),
+        destinatario: bob_tid.clone(),
+        destinatario_device_id: Some(bob_dev_b.clone()),
+        tipo: TipoPayload::Messaggio,
+        corpo: CorpoCifrato::new("secret-for-b".to_owned()).unwrap(),
+    });
+    assert!(ok_b.is_ok());
+    let (drained_b, _) = store
+        .drena_coda_offline_dispositivo(&bob_tid, Some(&bob_dev_b), SqliteStore::now_unix_secs())
+        .unwrap();
+    assert_eq!(drained_b.len(), 1);
 }

@@ -2,6 +2,15 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.2.0
+
+Tacitus 3.2.0 rende l'uso su più dispositivi completamente paritario e istantaneo, introduce la modifica del nickname con aggiornamento automatico per tutti i contatti e i gruppi, corregge le sovrapposizioni nella barra laterale sinistra e ripulisce l'interfaccia rimuovendo elementi superflui.
+
+- **Dispositivi indipendenti e chat sempre immediata**: ogni dispositivo collegato allo stesso Tacitus ID opera alla pari senza alcuna distinzione tra dispositivo principale e secondario. L'invio dei messaggi in chat 1-a-1 e nei gruppi è sempre istantaneo senza attese bloccanti, mentre la condivisione tra i tuoi dispositivi aperti avviene in background.
+- **Cambio nickname**: dalle *Impostazioni* è ora possibile modificare il proprio nickname in qualsiasi momento mantenendo invariato il Tacitus ID; la modifica aggiorna automaticamente contatti, gruppi e gli altri dispositivi.
+- **Correzione sovrapposizioni barra laterale**: risolto il bug che faceva sovrapporre le richieste di contatto in attesa, le identità bloccate e le righe multi-linea alle conversazioni sottostanti, preservando la stabilità del layout su tutti i temi (`Chiaro`, `Scuro`, `Rétro`).
+- **Pulizia interfaccia e accessibilità**: rimossi testi tecnici superflui, indicatori ridondanti e variabili CSS non definite, migliorando il contrasto dei badge silenziati e la gestione del focus nelle modali.
+
 ## 3.1.0
 
 Tacitus 3.1.0 completa l'esperienza **Multi-Device end-to-end**: ora un nuovo dispositivo può unirsi a un Tacitus ID esistente direttamente dalla schermata di accesso, due dispositivi già esistenti possono fondersi sotto un unico Tacitus ID unendo tutte le chat senza perdere messaggi, e tutte le modali sono scrollabili comodamente su mobile.

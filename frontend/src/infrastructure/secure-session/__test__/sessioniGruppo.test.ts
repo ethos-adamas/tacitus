@@ -533,4 +533,640 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
     bobMgr.eliminaTutti();
     carolMgr.eliminaTutti();
   });
+
+  it('isola le GroupReceiverKey per (senderId, deviceId), distribuisce SenderKey ai dispositivi gemelli e non ruota su cambi presenza', async () => {
+    // Given: due dispositivi paritari di Alice (dev_a1 e dev_a2) e un dispositivo di Bob (dev_b1)
+    const aliceAlpha: LocalIdentity = {
+      ...alice,
+      deviceId: 'dev_a1',
+      label: 'Laptop',
+    };
+    const aliceBeta: LocalIdentity = {
+      ...alice,
+      deviceId: 'dev_a2',
+      label: 'Telefono',
+    };
+    const bobLaptop: LocalIdentity = {
+      ...bob,
+      deviceId: 'dev_b1',
+      label: 'Desktop',
+    };
+
+    const groupId = parseGroupId(generateGroupId());
+    type MultiDevicePacket = {
+      groupId: GroupId;
+      fromId: TacitusId;
+      fromDeviceId: string;
+      toId: TacitusId;
+      toDeviceId?: string;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    };
+    const queue: MultiDevicePacket[] = [];
+    const nodes = new Map<
+      string,
+      { identity: LocalIdentity; mgr: GestoreSessioniGruppo }
+    >();
+
+    for (const id of [aliceAlpha, aliceBeta, bobLaptop]) {
+      const nodeKey = `${id.tacitusId}::${id.deviceId}`;
+      const mgr = createSessioniGruppo((gId, toId, kind, body, toDeviceId) => {
+        queue.push({
+          groupId: gId,
+          fromId: id.tacitusId,
+          fromDeviceId: id.deviceId!,
+          toId,
+          toDeviceId,
+          kind,
+          body,
+        });
+      });
+      nodes.set(nodeKey, { identity: id, mgr });
+    }
+
+    const drainMultiDevice = async () => {
+      for (let settle = 0; settle < 10; settle += 1) {
+        while (queue.length > 0) {
+          const pkt = queue.shift()!;
+          const target = nodes.get(
+            `${pkt.toId}::${pkt.toDeviceId ?? 'dev_b1'}`,
+          );
+          if (!target) continue;
+          await target.mgr.riceviPairwise(
+            target.identity,
+            pkt.groupId,
+            pkt.fromId,
+            pkt.kind,
+            pkt.body,
+            pkt.fromDeviceId,
+          );
+        }
+        await new Promise(resolve => setTimeout(resolve, 5));
+        if (queue.length === 0) break;
+      }
+    };
+
+    const onlineDevicesWithCarol = {
+      [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+      [bob.tacitusId]: ['dev_b1'],
+      [carol.tacitusId]: ['dev_c1'],
+    };
+
+    // When: sincronizza i membri su tutti i nodi inclusi i dispositivi gemelli e Carol iniziale
+    const carolNode: LocalIdentity = {
+      ...carol,
+      deviceId: 'dev_c1',
+      label: 'Carol',
+    };
+    const carolMgr = createSessioniGruppo(
+      (gId, toId, kind, body, toDeviceId) => {
+        queue.push({
+          groupId: gId,
+          fromId: carolNode.tacitusId,
+          fromDeviceId: carolNode.deviceId!,
+          toId,
+          toDeviceId,
+          kind,
+          body,
+        });
+      },
+    );
+    nodes.set(`${carol.tacitusId}::dev_c1`, {
+      identity: carolNode,
+      mgr: carolMgr,
+    });
+    for (const { identity: id, mgr } of nodes.values()) {
+      mgr.sincronizzaMembri(
+        id,
+        groupId,
+        [alice.tacitusId, bob.tacitusId, carol.tacitusId],
+        onlineDevicesWithCarol,
+      );
+    }
+    await drainMultiDevice();
+
+    // Then: entrambi i dispositivi di Alice hanno stabilito SenderKey verso Bob e tra loro (gemelli)
+    const alphaMgr = nodes.get(`${alice.tacitusId}::dev_a1`)!.mgr;
+    const betaMgr = nodes.get(`${alice.tacitusId}::dev_a2`)!.mgr;
+    const bobMgr = nodes.get(`${bob.tacitusId}::dev_b1`)!.mgr;
+
+    const cipherFromAlpha = alphaMgr.cifraMessaggio(groupId, 'da Alpha', 1_000);
+    const cipherFromBeta = betaMgr.cifraMessaggio(groupId, 'da Beta', 1_001);
+
+    // Bob decifra entrambi i dispositivi senza che la slot limit=2 sfratti il gemello; Beta decifra Alpha
+    expect(
+      bobMgr.decifraMessaggio(
+        groupId,
+        alice.tacitusId,
+        cipherFromAlpha,
+        'dev_a1',
+      ).text,
+    ).toBe('da Alpha');
+    expect(
+      bobMgr.decifraMessaggio(
+        groupId,
+        alice.tacitusId,
+        cipherFromBeta,
+        'dev_a2',
+      ).text,
+    ).toBe('da Beta');
+    expect(
+      betaMgr.decifraMessaggio(
+        groupId,
+        alice.tacitusId,
+        cipherFromAlpha,
+        'dev_a1',
+      ).text,
+    ).toBe('da Alpha');
+
+    // When: presenza di Bob oscilla offline poi di nuovo online -> SenderKey di Alpha NON ruota
+    const senderStateBefore = alphaMgr.esportaStati()[groupId]?.senderKey;
+    alphaMgr.sincronizzaMembri(
+      aliceAlpha,
+      groupId,
+      [alice.tacitusId, bob.tacitusId, carol.tacitusId],
+      {
+        [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+        [bob.tacitusId]: [],
+        [carol.tacitusId]: ['dev_c1'],
+      },
+    );
+    alphaMgr.sincronizzaMembri(
+      aliceAlpha,
+      groupId,
+      [alice.tacitusId, bob.tacitusId, carol.tacitusId],
+      onlineDevicesWithCarol,
+    );
+    expect(alphaMgr.esportaStati()[groupId]?.senderKey).toBe(senderStateBefore);
+
+    // E quando Carol esce dal gruppo -> Alpha ruota la propria SenderKey ma su Bob NON viene sfrattata dev_a2
+    alphaMgr.sincronizzaMembri(
+      aliceAlpha,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      {
+        [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+        [bob.tacitusId]: ['dev_b1'],
+      },
+    );
+    await drainMultiDevice();
+    const cipherRotatedAlpha = alphaMgr.cifraMessaggio(
+      groupId,
+      'alpha ruotata',
+      1_002,
+    );
+    const cipherAfterBeta = betaMgr.cifraMessaggio(
+      groupId,
+      'beta intatta',
+      1_003,
+    );
+    expect(
+      bobMgr.decifraMessaggio(
+        groupId,
+        alice.tacitusId,
+        cipherRotatedAlpha,
+        'dev_a1',
+      ).text,
+    ).toBe('alpha ruotata');
+    expect(
+      bobMgr.decifraMessaggio(
+        groupId,
+        alice.tacitusId,
+        cipherAfterBeta,
+        'dev_a2',
+      ).text,
+    ).toBe('beta intatta');
+
+    alphaMgr.eliminaTutti();
+    betaMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+    carolMgr.eliminaTutti();
+  });
+
+  it('mantiene pronto() a false se è presente solo un dispositivo gemello locale senza membri remoti e distribuisce a gemelli offline', async () => {
+    // Given
+    const alice = await createIdentity('alice');
+    const bob = await createIdentity('bob');
+    const aliceA: LocalIdentity = { ...alice, deviceId: 'dev_a1', label: 'A' };
+    const aliceB: LocalIdentity = { ...alice, deviceId: 'dev_a2', label: 'B' };
+    const bobA: LocalIdentity = { ...bob, deviceId: 'dev_b1', label: 'Bob' };
+    const groupId = parseGroupId(generateGroupId());
+    type Pkt = {
+      fromId: TacitusId;
+      fromDeviceId: string;
+      toId: TacitusId;
+      toDeviceId?: string;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    };
+    const queue: Pkt[] = [];
+    const mk = (id: LocalIdentity) =>
+      createSessioniGruppo((_gId, toId, kind, body, toDeviceId) => {
+        queue.push({
+          fromId: id.tacitusId,
+          fromDeviceId: id.deviceId!,
+          toId,
+          toDeviceId,
+          kind,
+          body,
+        });
+      });
+    const mgrA = mk(aliceA);
+    const mgrB = mk(aliceB);
+    const mgrBob = mk(bobA);
+
+    const flushCrypto = () => new Promise(resolve => setTimeout(resolve, 10));
+
+    // When: solo i gemelli di Alice sono sincronizzati (nessun peer remoto)
+    const prontoSoloGemelli = mgrA.sincronizzaMembri(
+      aliceA,
+      groupId,
+      [],
+      { [alice.tacitusId]: ['dev_a1', 'dev_a2'] },
+      ['dev_a2'],
+    );
+    mgrB.sincronizzaMembri(
+      aliceB,
+      groupId,
+      [],
+      { [alice.tacitusId]: ['dev_a1', 'dev_a2'] },
+      ['dev_a1'],
+    );
+
+    for (let round = 0; round < 6; round += 1) {
+      await flushCrypto();
+      if (queue.length === 0) break;
+      while (queue.length > 0) {
+        const pkt = queue.shift()!;
+        const dest =
+          pkt.toDeviceId === 'dev_a2'
+            ? { id: aliceB, mgr: mgrB }
+            : { id: aliceA, mgr: mgrA };
+        await dest.mgr.riceviPairwise(
+          dest.id,
+          groupId,
+          pkt.fromId,
+          pkt.kind,
+          pkt.body,
+          pkt.fromDeviceId,
+        );
+      }
+    }
+
+    // Then: pronto() resta false finché non ci sono membri remoti, anche se lo scambio gemelli è pronto
+    expect(prontoSoloGemelli).toBe(false);
+    expect(mgrA.pronto(groupId)).toBe(false);
+    expect(mgrA.prontaPairwise(groupId, alice.tacitusId, 'dev_a2')).toBe(true);
+    expect(() => mgrA.cifraMessaggio(groupId, 'bloccato', 1)).toThrow();
+
+    // When: dev_a2 è offline (assente da onlineDevicesByMember) quando entra Bob, ma è passato in knownOwnSiblingDevices
+    mgrA.sincronizzaMembri(
+      aliceA,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      { [alice.tacitusId]: ['dev_a1'], [bob.tacitusId]: ['dev_b1'] },
+      ['dev_a2'],
+    );
+    mgrBob.sincronizzaMembri(bobA, groupId, [alice.tacitusId, bob.tacitusId], {
+      [alice.tacitusId]: ['dev_a1'],
+      [bob.tacitusId]: ['dev_b1'],
+    });
+    for (let step = 0; step < 8; step += 1) {
+      await flushCrypto();
+      if (queue.length === 0) break;
+      while (queue.length > 0) {
+        const pkt = queue.shift()!;
+        const target =
+          pkt.toId === bob.tacitusId
+            ? { id: bobA, mgr: mgrBob }
+            : pkt.toDeviceId === 'dev_a2'
+              ? { id: aliceB, mgr: mgrB }
+              : { id: aliceA, mgr: mgrA };
+        await target.mgr.riceviPairwise(
+          target.id,
+          groupId,
+          pkt.fromId,
+          pkt.kind,
+          pkt.body,
+          pkt.fromDeviceId,
+        );
+      }
+    }
+
+    // Then: Alpha è pronto per Bob e ha accodato/consegnato la propria SenderKey anche al gemello offline dev_a2
+    expect(mgrA.pronto(groupId)).toBe(true);
+    const cipherFromAlpha = mgrA.cifraMessaggio(
+      groupId,
+      'ciao al gemello offline',
+      2_000,
+    );
+    expect(
+      mgrB.decifraMessaggio(groupId, alice.tacitusId, cipherFromAlpha, 'dev_a1')
+        .text,
+    ).toBe('ciao al gemello offline');
+
+    mgrA.eliminaTutti();
+    mgrB.eliminaTutti();
+    mgrBob.eliminaTutti();
+  });
+
+  it('rifiuta offer gemelli ripetuti o con sessionTimestamp stantio senza sovrascrivere una sessione pronta e supporta riparaPairwise forzato', async () => {
+    // Given
+    const alice = await createIdentity('alice');
+    const bob = await createIdentity('bob');
+    const aliceA: LocalIdentity = { ...alice, deviceId: 'dev_a1', label: 'A' };
+    const aliceB: LocalIdentity = { ...alice, deviceId: 'dev_a2', label: 'B' };
+    const bobA: LocalIdentity = { ...bob, deviceId: 'dev_b1', label: 'Bob' };
+    const groupId = parseGroupId(generateGroupId());
+    const sentA: Array<{
+      toId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+      toDeviceId?: string;
+    }> = [];
+    const sentB: typeof sentA = [];
+    const sentBob: typeof sentA = [];
+
+    const mgrA = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentA.push({ toId, kind, body, toDeviceId });
+    });
+    const mgrStaleSender = createSessioniGruppo(
+      (_g, toId, kind, body, toDeviceId) => {
+        sentStale.push({ toId, kind, body, toDeviceId });
+      },
+    );
+    const sentStale: typeof sentA = [];
+    const mgrB = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentB.push({ toId, kind, body, toDeviceId });
+    });
+    const mgrBob = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentBob.push({ toId, kind, body, toDeviceId });
+    });
+
+    const online = {
+      [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+      [bob.tacitusId]: ['dev_b1'],
+    };
+    const flushCrypto = () => new Promise(resolve => setTimeout(resolve, 10));
+
+    // Cattura prima una offerta autentica con sessionTimestamp più vecchio da Alice
+    mgrStaleSender.sincronizzaMembri(
+      aliceA,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      online,
+      ['dev_a2'],
+    );
+    await flushCrypto();
+    const staleSignedOffer = sentStale.find(
+      p =>
+        p.toId === alice.tacitusId &&
+        p.toDeviceId === 'dev_a2' &&
+        p.kind === 'handshake',
+    );
+    expect(staleSignedOffer).toBeDefined();
+    mgrStaleSender.eliminaTutti();
+
+    mgrA.sincronizzaMembri(
+      aliceA,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      online,
+      ['dev_a2'],
+    );
+    mgrB.sincronizzaMembri(
+      aliceB,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      online,
+      ['dev_a1'],
+    );
+    mgrBob.sincronizzaMembri(
+      bobA,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      online,
+    );
+    await flushCrypto();
+
+    const deliverPending = async () => {
+      for (let i = 0; i < 8; i += 1) {
+        await flushCrypto();
+        let moved = false;
+        for (const [fromId, fromDev, list] of [
+          [alice.tacitusId, 'dev_a1', sentA],
+          [alice.tacitusId, 'dev_a2', sentB],
+          [bob.tacitusId, 'dev_b1', sentBob],
+        ] as const) {
+          for (const pkt of list.splice(0)) {
+            moved = true;
+            const dest =
+              pkt.toId === bob.tacitusId
+                ? { id: bobA, mgr: mgrBob }
+                : pkt.toDeviceId === 'dev_a2'
+                  ? { id: aliceB, mgr: mgrB }
+                  : { id: aliceA, mgr: mgrA };
+            await dest.mgr.riceviPairwise(
+              dest.id,
+              groupId,
+              fromId,
+              pkt.kind,
+              pkt.body,
+              fromDev,
+            );
+          }
+        }
+        await flushCrypto();
+        if (
+          !moved &&
+          sentA.length === 0 &&
+          sentB.length === 0 &&
+          sentBob.length === 0
+        ) {
+          break;
+        }
+      }
+    };
+
+    const capturedSiblingOffer = sentA.find(
+      p =>
+        p.toId === alice.tacitusId &&
+        p.toDeviceId === 'dev_a2' &&
+        p.kind === 'handshake',
+    );
+    expect(capturedSiblingOffer).toBeDefined();
+
+    await deliverPending();
+    expect(mgrB.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(true);
+    const msgBeforeReplay = mgrA.cifraMessaggio(
+      groupId,
+      'prima del replay',
+      100,
+    );
+    expect(
+      mgrB.decifraMessaggio(groupId, alice.tacitusId, msgBeforeReplay, 'dev_a1')
+        .text,
+    ).toBe('prima del replay');
+
+    // When: attaccante rigioca esattamente lo stesso offer gemello catturato
+    await expect(
+      mgrB.riceviPairwise(
+        aliceB,
+        groupId,
+        alice.tacitusId,
+        'handshake',
+        capturedSiblingOffer!.body,
+        'dev_a1',
+      ),
+    ).rejects.toThrow();
+
+    // And: un'offerta autentica catturata precedentemente (sessionTimestamp <= ultimo accettato) viene comunque rifiutata
+    await expect(
+      mgrB.riceviPairwise(
+        aliceB,
+        groupId,
+        alice.tacitusId,
+        'handshake',
+        staleSignedOffer!.body,
+        'dev_a1',
+      ),
+    ).rejects.toThrow();
+
+    // Then: la sessione pronta e la ricezione SenderKey restano intatte
+    expect(mgrB.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(true);
+    const msgAfterReplay = mgrA.cifraMessaggio(groupId, 'dopo replay', 101);
+    expect(
+      mgrB.decifraMessaggio(groupId, alice.tacitusId, msgAfterReplay, 'dev_a1')
+        .text,
+    ).toBe('dopo replay');
+
+    // When: riparaPairwise(..., force = true) forza una nuova offerta anche con sessione già pronta
+    sentBob.length = 0;
+    const forced = mgrBob.riparaPairwise(
+      bobA,
+      groupId,
+      alice.tacitusId,
+      'dev_a1',
+      true,
+    );
+    expect(forced).toBe(true);
+    expect(
+      sentBob.some(
+        p =>
+          p.toId === alice.tacitusId &&
+          p.toDeviceId === 'dev_a1' &&
+          p.kind === 'handshake',
+      ),
+    ).toBe(true);
+
+    mgrA.eliminaTutti();
+    mgrB.eliminaTutti();
+    mgrBob.eliminaTutti();
+  });
+
+  it('non invia offerte legacy premature per peer in deferInitialPairwisePeers prima del suo deviceId reale', async () => {
+    // Given: Alice < Bob e Bob ha deviceId reale dev_b1, non ancora noto a sincornizzazione iniziale
+    const identities = await Promise.all([
+      createIdentity('alice_first'),
+      createIdentity('bob_second'),
+    ]);
+    identities.sort((a, b) => (a.tacitusId < b.tacitusId ? -1 : 1));
+    const [alice, bob] = identities;
+    const aliceDev: LocalIdentity = {
+      ...alice,
+      deviceId: 'dev_a1',
+      label: 'A',
+    };
+    const bobDev: LocalIdentity = { ...bob, deviceId: 'dev_b1', label: 'B' };
+    const groupId = parseGroupId(generateGroupId());
+
+    const sentAlice: Array<{
+      toId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+      toDeviceId?: string;
+    }> = [];
+    const sentBob: typeof sentAlice = [];
+    const aliceMgr = createSessioniGruppo(
+      (_g, toId, kind, body, toDeviceId) => {
+        sentAlice.push({ toId, kind, body, toDeviceId });
+      },
+    );
+    const bobMgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentBob.push({ toId, kind, body, toDeviceId });
+    });
+
+    // When: sincronizzaMembri riceve Bob come membro accettato ma senza ancora dispositivi noti
+    const deferred = new Set([bob.tacitusId]);
+    aliceMgr.sincronizzaMembri(
+      aliceDev,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      undefined,
+      [],
+      deferred,
+    );
+
+    // Then: nessuna offerta legacy viene inviata prima di conoscere dev_b1
+    expect(sentAlice).toHaveLength(0);
+    expect(aliceMgr.pronto(groupId)).toBe(false);
+
+    // When: arriva il dispositivo reale dev_b1 per Bob (e Alice per Bob) e i frame viaggiano con fromDeviceId reali
+    aliceMgr.sincronizzaMembri(
+      aliceDev,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      {
+        [alice.tacitusId]: ['dev_a1'],
+        [bob.tacitusId]: ['dev_b1'],
+      },
+    );
+    bobMgr.sincronizzaMembri(
+      bobDev,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      {
+        [alice.tacitusId]: ['dev_a1'],
+        [bob.tacitusId]: ['dev_b1'],
+      },
+    );
+    expect(sentAlice.some(p => p.toDeviceId === 'dev_b1')).toBe(true);
+    expect(sentAlice.some(p => p.toDeviceId === undefined)).toBe(false);
+
+    for (let round = 0; round < 6; round += 1) {
+      for (const pkt of sentAlice.splice(0)) {
+        await bobMgr.riceviPairwise(
+          bobDev,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a1',
+        );
+      }
+      for (const pkt of sentBob.splice(0)) {
+        await aliceMgr.riceviPairwise(
+          aliceDev,
+          groupId,
+          bob.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_b1',
+        );
+      }
+    }
+
+    // Then: entrambi completano pairwise e SenderKey sul deviceId reale senza errori
+    expect(aliceMgr.prontaPairwise(groupId, bob.tacitusId, 'dev_b1')).toBe(
+      true,
+    );
+    expect(bobMgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(
+      true,
+    );
+    expect(aliceMgr.pronto(groupId)).toBe(true);
+    expect(bobMgr.pronto(groupId)).toBe(true);
+
+    aliceMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+  });
 });

@@ -1,13 +1,17 @@
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
+import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
 import {
+  leggiIdentitaLocale,
   memorizzaIdentitaLocale,
   rimuoviIdentitaLocale,
 } from '../../../infrastructure/identity/identitaLocaleCorrente';
 import { leggiRelay } from '../../../infrastructure/relay/relayAttivo';
+import { contattoAssociato, contattoBloccato } from '../../store/eventi';
+import { gruppoCreato } from '../../store/gruppiSlice';
 import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
 import {
   notificheConfigurate,
@@ -16,9 +20,14 @@ import {
 import { createTestStore } from '../../store/store';
 import { useRelayConnection } from '../useRelayConnection';
 
+const { updateStoredIdentityNicknameMock } = vi.hoisted(() => ({
+  updateStoredIdentityNicknameMock: vi.fn(async () => undefined),
+}));
+
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => false }));
 vi.mock('../../../infrastructure/identity/identityProvider', () => ({
   authenticationSignature: vi.fn(async () => new Uint8Array([3])),
+  updateStoredIdentityNickname: updateStoredIdentityNicknameMock,
 }));
 
 class FakeWebSocket {
@@ -57,6 +66,7 @@ describe('useRelayConnection Web Push integration', () => {
     rimuoviIdentitaLocale();
     vi.unstubAllGlobals();
     FakeWebSocket.instances = [];
+    updateStoredIdentityNicknameMock.mockClear();
   });
 
   it('aggiorna pushStato su push.subscribed e instrada gli errori push.subscribe su pushErrore senza toast globale', async () => {
@@ -142,8 +152,253 @@ describe('useRelayConnection Web Push integration', () => {
       expect(store.getState().notifiche.pushStato).toBe('errore'),
     );
     expect(store.getState().notifiche.pushErrore).toBe(
-      'Server temporaneamente non disponibile.',
+      'Servizio temporaneamente non disponibile.',
     );
     expect(store.getState().feedback.errore).toBeUndefined();
+  });
+
+  it('sincronizza nickname su auth.ready, identity.nickname.updated, contact.nickname.updated e group.member.nickname.updated', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    vi.stubGlobal('location', { host: 'localhost:5173', protocol: 'http:' });
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const carolId = parseTacitusId('4H4EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+    memorizzaIdentitaLocale({
+      provider: 'native',
+      nickname: 'alice',
+      identityNickname: 'alice',
+      publicKey: new Uint8Array(32).fill(1),
+      tacitusId: aliceId,
+    });
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Squadra',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatoreIdentityNickname: 'alice',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    render(
+      <Provider store={store}>
+        <RelayProbe />
+      </Provider>,
+    );
+    const socket = FakeWebSocket.instances[0];
+
+    // When: auth.ready restituisce un nickname più recente dal server
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'auth.ready',
+        nickname: 'alice_server',
+        identity_nickname: 'alice',
+        tacitus_id: aliceId,
+      }),
+    });
+    await flushEvents();
+
+    // Then: Redux, gruppi, identità in memoria e IndexedDB aggiornati
+    expect(store.getState().identitaLocale).toMatchObject({
+      stato: 'pronta',
+      identita: { nickname: 'alice_server' },
+    });
+    expect(leggiIdentitaLocale().nickname).toBe('alice_server');
+    expect(leggiIdentitaLocale().identityNickname).toBe('alice');
+    expect(updateStoredIdentityNicknameMock).toHaveBeenCalledWith(
+      'alice_server',
+    );
+    expect(
+      store.getState().gruppi.perGruppo[groupId].membri[aliceId].nickname,
+    ).toBe('alice_server');
+
+    // When: arriva richiesta di contatto in entrata e poi identity.nickname.updated / contact.nickname.updated / group.member.nickname.updated
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'contact.request.received',
+        tacitus_id: carolId,
+        nickname: 'carol',
+        created_at: 100,
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'identity.nickname.updated',
+        nickname: 'alice_gemello',
+        updated_at: 9_000,
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'contact.nickname.updated',
+        tacitus_id: bobId,
+        nickname: 'bobby',
+        updated_at: 9_100,
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'contact.nickname.updated',
+        tacitus_id: carolId,
+        nickname: 'carol_new',
+        updated_at: 9_150,
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'group.member.nickname.updated',
+        group_id: groupId,
+        tacitus_id: bobId,
+        nickname: 'bobby',
+        updated_at: 9_200,
+      }),
+    });
+    await flushEvents();
+
+    // Then
+    expect(store.getState().identitaLocale).toMatchObject({
+      stato: 'pronta',
+      identita: { nickname: 'alice_gemello' },
+      nicknameUpdatedAt: 9_000,
+    });
+    expect(leggiIdentitaLocale().nickname).toBe('alice_gemello');
+    expect(updateStoredIdentityNicknameMock).toHaveBeenCalledWith(
+      'alice_gemello',
+    );
+    expect(store.getState().relazioni.contatti[bobId].nickname).toBe('bobby');
+    expect(store.getState().relazioni.richiesteRicevute[carolId].nickname).toBe(
+      'carol_new',
+    );
+    expect(
+      store.getState().gruppi.perGruppo[groupId].membri[aliceId].nickname,
+    ).toBe('alice_gemello');
+    expect(
+      store.getState().gruppi.perGruppo[groupId].membri[bobId].nickname,
+    ).toBe('bobby');
+  });
+
+  it('propaga blocked_ids e nickname_updated_at da auth.ready, gestisce contact.unblocked e aggiorna creatoreNickname', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    vi.stubGlobal('location', { host: 'localhost:5173', protocol: 'http:' });
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const carolId = parseTacitusId('4H4EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+    memorizzaIdentitaLocale({
+      provider: 'native',
+      nickname: 'alice',
+      identityNickname: 'alice_originale',
+      publicKey: new Uint8Array(32).fill(1),
+      tacitusId: aliceId,
+    });
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+    store.dispatch(contattoBloccato(carolId));
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Squadra',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatoreIdentityNickname: 'alice_originale',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    render(
+      <Provider store={store}>
+        <RelayProbe />
+      </Provider>,
+    );
+    const socket = FakeWebSocket.instances[0];
+
+    // When: auth.ready porta blocked_ids e nickname_updated_at dal servizio
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'auth.ready',
+        nickname: 'alice_sync',
+        identity_nickname: 'alice_originale',
+        nickname_updated_at: 77_000,
+        tacitus_id: aliceId,
+        blocked_ids: [bobId],
+      }),
+    });
+    await flushEvents();
+
+    // Then: carol viene rimosso da blocchi, bob viene aggiunto, nicknameUpdatedAt e creatoreNickname si aggiornano preservando creatoreIdentityNickname
+    expect(Object.keys(store.getState().relazioni.blocchi)).toEqual([bobId]);
+    expect(store.getState().identitaLocale).toMatchObject({
+      stato: 'pronta',
+      identita: { nickname: 'alice_sync' },
+      nicknameUpdatedAt: 77_000,
+    });
+    const gruppo = store.getState().gruppi.perGruppo[groupId];
+    expect(gruppo.certificatoMembro.creatoreNickname).toBe('alice_sync');
+    expect(gruppo.certificatoMembro.creatoreIdentityNickname).toBe(
+      'alice_originale',
+    );
+
+    // When: arriva broadcast contact.unblocked da un altro dispositivo per bob
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'contact.unblocked',
+        tacitus_id: bobId,
+      }),
+    });
+    await flushEvents();
+
+    // Then: bob viene rimosso dai contatti bloccati
+    expect(store.getState().relazioni.blocchi[bobId]).toBeUndefined();
   });
 });

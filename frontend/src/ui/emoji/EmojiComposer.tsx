@@ -358,7 +358,7 @@ const EmojiComposer = ({
         <div
           className="emoji-suggestions"
           role="listbox"
-          aria-label="Emoji suggestions">
+          aria-label="Suggerimenti emoji">
           {visibleSuggestions.map((suggestion, index) => (
             <SuggestionButton
               key={suggestion.baseUnicode}
@@ -383,7 +383,7 @@ const EmojiComposer = ({
         variant="ghost"
         className="emoji-toggle icon-button"
         disabled={disabled}
-        aria-label="Choose an emoji"
+        aria-label="Scegli un’emoji"
         aria-expanded={pickerVisible}
         onClick={togglePicker}>
         <Smile size={22} aria-hidden="true" />

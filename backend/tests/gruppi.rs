@@ -1378,6 +1378,7 @@ async fn scadenza_sessione_creatore_droppa_inviti_e_instradamento_multiplo_isola
                 nome: tacitus_backend::domain::gruppi::NomeGruppo::parse("ActorTest").unwrap(),
                 creatore_id: alice_id.clone(),
                 creatore_nickname: alice_doc.nickname().to_owned(),
+                creatore_identity_nickname: None,
                 creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
                 epoca: 1,
                 firma: sig,
@@ -1400,6 +1401,7 @@ async fn scadenza_sessione_creatore_droppa_inviti_e_instradamento_multiplo_isola
             nome: tacitus_backend::domain::gruppi::NomeGruppo::parse("ActorTest").unwrap(),
             destinatario: dave_id.clone(),
             creatore_nickname: alice_doc.nickname().to_owned(),
+            creatore_identity_nickname: None,
             creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
             epoca: 1,
             firma: sig_d,
@@ -1415,6 +1417,7 @@ async fn scadenza_sessione_creatore_droppa_inviti_e_instradamento_multiplo_isola
             nome: tacitus_backend::domain::gruppi::NomeGruppo::parse("ActorTest").unwrap(),
             destinatario: eve_id.clone(),
             creatore_nickname: alice_doc.nickname().to_owned(),
+            creatore_identity_nickname: None,
             creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
             epoca: 1,
             firma: sig_e,
@@ -1451,7 +1454,7 @@ async fn scadenza_sessione_creatore_droppa_inviti_e_instradamento_multiplo_isola
     }
     assert!(carol_events.iter().any(|ev| matches!(
         ev,
-        EventoSessione::MembroGruppoOffline { group_id, tacitus_id }
+        EventoSessione::MembroGruppoOffline { group_id, tacitus_id, .. }
             if group_id == &gid && tacitus_id == &alice_id
     )));
     // Drain MembroGruppoOffline(alice) from Bob's 1-slot mailbox before ja-2 fills it
@@ -1466,6 +1469,7 @@ async fn scadenza_sessione_creatore_droppa_inviti_e_instradamento_multiplo_isola
             nome: tacitus_backend::domain::gruppi::NomeGruppo::parse("ActorTest").unwrap(),
             creatore_id: alice_id.clone(),
             creatore_nickname: alice_doc.nickname().to_owned(),
+            creatore_identity_nickname: None,
             creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
             epoca: 1,
             firma: sig_a,
@@ -1500,7 +1504,7 @@ async fn scadenza_sessione_creatore_droppa_inviti_e_instradamento_multiplo_isola
     )));
     assert!(alice2_events.iter().any(|ev| matches!(
         ev,
-        EventoSessione::MembroGruppoOffline { group_id, tacitus_id } if group_id == &gid && tacitus_id == &bob_id
+        EventoSessione::MembroGruppoOffline { group_id, tacitus_id, .. } if group_id == &gid && tacitus_id == &bob_id
     )));
     let mut carol_fanout = Vec::new();
     while let Ok(ev) = rx_carol.eventi.try_recv() {
@@ -1512,7 +1516,7 @@ async fn scadenza_sessione_creatore_droppa_inviti_e_instradamento_multiplo_isola
     )));
     assert!(carol_fanout.iter().any(|ev| matches!(
         ev,
-        EventoSessione::MembroGruppoOffline { group_id, tacitus_id } if group_id == &gid && tacitus_id == &bob_id
+        EventoSessione::MembroGruppoOffline { group_id, tacitus_id, .. } if group_id == &gid && tacitus_id == &bob_id
     )));
 
     // When Alice disconnects and her session expires, Dave's and Eve's pending invites are dropped
@@ -1874,6 +1878,7 @@ fn una_identita_non_puo_evictare_il_tombstone_di_un_altra_identita() {
             nome: NomeGruppo::parse("AliceRoom").unwrap(),
             creatore_id: alice_id.clone(),
             creatore_nickname: alice_doc.nickname().to_owned(),
+            creatore_identity_nickname: None,
             creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
             epoca: 1,
             firma: sig_a_join.clone(),
@@ -1920,6 +1925,7 @@ fn una_identita_non_puo_evictare_il_tombstone_di_un_altra_identita() {
                 nome: NomeGruppo::parse("SpamRoom").unwrap(),
                 creatore_id: bob_id.clone(),
                 creatore_nickname: bob_doc.nickname().to_owned(),
+                creatore_identity_nickname: None,
                 creatore_chiave_pubblica: bob_doc.public_key().to_vec(),
                 epoca: 1,
                 firma: sig_b_join,
@@ -1954,6 +1960,7 @@ fn una_identita_non_puo_evictare_il_tombstone_di_un_altra_identita() {
         nome: NomeGruppo::parse("AliceRoom").unwrap(),
         creatore_id: alice_id,
         creatore_nickname: alice_doc.nickname().to_owned(),
+        creatore_identity_nickname: None,
         creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
         epoca: 1,
         firma: sig_a_join,
@@ -2004,6 +2011,7 @@ fn sostituzione_sessione_con_stanze_con_revoche_mantiene_limite_16_gruppi() {
                 nome: NomeGruppo::parse("RevCap").unwrap(),
                 creatore_id: alice_id.clone(),
                 creatore_nickname: alice_doc.nickname().to_owned(),
+                creatore_identity_nickname: None,
                 creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
                 epoca: 1,
                 firma: sig_join,
@@ -2047,6 +2055,7 @@ fn sostituzione_sessione_con_stanze_con_revoche_mantiene_limite_16_gruppi() {
         nome: NomeGruppo::parse("RevCap").unwrap(),
         creatore_id: alice_id.clone(),
         creatore_nickname: alice_doc.nickname().to_owned(),
+        creatore_identity_nickname: None,
         creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
         epoca: 1,
         firma: sig_17,
@@ -2075,6 +2084,7 @@ fn sostituzione_sessione_con_stanze_con_revoche_mantiene_limite_16_gruppi() {
                 nome: NomeGruppo::parse("RevCap").unwrap(),
                 creatore_id: alice_id,
                 creatore_nickname: alice_doc.nickname().to_owned(),
+                creatore_identity_nickname: None,
                 creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
                 epoca: 1,
                 firma: sig_0,

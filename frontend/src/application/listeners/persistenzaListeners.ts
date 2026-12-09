@@ -41,10 +41,15 @@ import {
   bozzaAggiornata,
   conversazioneSelezionata,
   conversazioniCaricate,
+  letturaConversazioneSincronizzata,
   messaggiConversazioneUniti,
   reazioneNonLettaVisitata,
   reazioneSincronizzataApplicata,
 } from '../store/conversazioniSlice';
+import {
+  deltaSyncRemotoApplicato,
+  operazioneSyncLocaleAccodata,
+} from '../store/dispositiviSlice';
 import {
   bozzaGruppoAggiornata,
   gruppiCaricati,
@@ -54,12 +59,16 @@ import {
   gruppoStatoCambiato,
   invitoGruppoAnnullatoLocalmente,
   invitoGruppoInviatoLocale,
+  letturaGruppoSincronizzata,
+  membroGruppoNicknameAggiornato,
   membroGruppoRimossoLocalmente,
   muteGruppoAggiornato,
   muteGruppoSincronizzatoApplicato,
+  nicknameProprioInGruppiAggiornato,
   reazioneGruppoNonLettaVisitata,
   reazioneGruppoSincronizzataApplicata,
 } from '../store/gruppiSlice';
+import { nicknameLocaleAggiornato } from '../store/identitaLocaleSlice';
 import {
   bozzaSalvatiAggiornata,
   messaggiSalvatiCaricati,
@@ -71,7 +80,16 @@ import {
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import {
+  outboxAccodata,
+  outboxContattoPulita,
+  outboxGruppoPulita,
+  outboxRimossa,
+  outboxSvuotata,
+} from '../store/outboxSlice';
+import {
   contattiSincronizzatiUniti,
+  contattoNicknameAggiornato,
+  relazioneSincronizzataApplicata,
   relazioniCaricate,
 } from '../store/relazioniSlice';
 import type { RootState } from '../store/store';
@@ -120,18 +138,20 @@ export const buildPersistedState = (
   > = sessioniGruppoAttive,
 ): PersistedState => {
   const exportedSecure = sessioniSicure.esportaStati();
-  const filteredSecure: Record<TacitusId, string> = {};
-  (Object.entries(exportedSecure) as Array<[TacitusId, string]>).forEach(
-    ([tacitusId, json]) => {
-      if (
-        state.relazioni.contatti[tacitusId] &&
-        !state.relazioni.blocchi[tacitusId] &&
-        state.relazioni.relazioni[tacitusId]?.offlineCapable === true
-      ) {
-        filteredSecure[tacitusId] = json;
-      }
-    },
-  );
+  const filteredSecure: Record<string, string> = {};
+  Object.entries(exportedSecure).forEach(([compositeKey, json]) => {
+    const separator = compositeKey.indexOf('::');
+    const tacitusId = (
+      separator >= 0 ? compositeKey.slice(0, separator) : compositeKey
+    ) as TacitusId;
+    if (
+      state.relazioni.contatti[tacitusId] &&
+      !state.relazioni.blocchi[tacitusId] &&
+      state.relazioni.relazioni[tacitusId]?.offlineCapable === true
+    ) {
+      filteredSecure[compositeKey] = json;
+    }
+  });
   const exportedGroup = sessioniGruppo.esportaStati();
   const filteredGroup: Record<GroupId, PersistedGroupSession> = {};
   (
@@ -141,6 +161,13 @@ export const buildPersistedState = (
       filteredGroup[groupId] = sessionState;
     }
   });
+  const hasSyncState =
+    state.dispositivi &&
+    (Object.keys(state.dispositivi.vettoreSync).length > 0 ||
+      Object.keys(state.dispositivi.minSeqPerOrigine ?? {}).length > 0 ||
+      state.dispositivi.logSync.length > 0 ||
+      state.dispositivi.hlc !== undefined ||
+      state.dispositivi.ultimoSyncIl !== undefined);
   return {
     album: state.album.preferenze,
     conversazioni: {
@@ -163,6 +190,7 @@ export const buildPersistedState = (
           },
         }
       : {}),
+    ...(state.outbox?.items.length ? { outbox: state.outbox.items } : {}),
     relazioni: {
       blocchi: state.relazioni.blocchi,
       intenti: state.relazioni.intenti,
@@ -174,6 +202,25 @@ export const buildPersistedState = (
       : {}),
     ...(Object.keys(filteredGroup).length > 0
       ? { sessioniGruppo: filteredGroup }
+      : {}),
+    ...(hasSyncState
+      ? {
+          syncDispositivi: {
+            vettoreSync: state.dispositivi.vettoreSync,
+            ...(Object.keys(state.dispositivi.minSeqPerOrigine ?? {}).length > 0
+              ? { minSeqPerOrigine: state.dispositivi.minSeqPerOrigine }
+              : {}),
+            logSync: state.dispositivi.logSync,
+            ...(state.dispositivi.hlc ? { hlc: state.dispositivi.hlc } : {}),
+            ...(state.dispositivi.ultimoSyncIl !== undefined
+              ? { ultimoSyncIl: state.dispositivi.ultimoSyncIl }
+              : {}),
+          },
+        }
+      : {}),
+    ...(state.identitaLocale.stato === 'pronta' &&
+    state.identitaLocale.nicknameUpdatedAt !== undefined
+      ? { nicknameUpdatedAt: state.identitaLocale.nicknameUpdatedAt }
       : {}),
   };
 };
@@ -198,12 +245,23 @@ export const registerPersistenzaListeners = (
       bozzaSalvatiAggiornata,
       contattoAssociato,
       contattoBloccato,
+      contattoNicknameAggiornato,
       contattoRimosso,
       contattoSbloccato,
       contattiSincronizzatiUniti,
       conversazioneSelezionata,
       conversazioniCaricate,
+      deltaSyncRemotoApplicato,
+      letturaConversazioneSincronizzata,
+      letturaGruppoSincronizzata,
       messaggiConversazioneUniti,
+      operazioneSyncLocaleAccodata,
+      outboxAccodata,
+      outboxContattoPulita,
+      outboxGruppoPulita,
+      outboxRimossa,
+      outboxSvuotata,
+      relazioneSincronizzataApplicata,
       erroreGruppoRelayRicevuto,
       gruppiCaricati,
       gruppoCreato,
@@ -219,12 +277,15 @@ export const registerPersistenzaListeners = (
       invitoGruppoAnnullatoRicevuto,
       invitoGruppoInviatoLocale,
       invitoGruppoRifiutatoRicevuto,
+      membroGruppoNicknameAggiornato,
       membroGruppoOnlineRicevuto,
       membroGruppoRimosso,
       membroGruppoRimossoLocalmente,
       membroGruppoUscitoRicevuto,
       muteGruppoAggiornato,
       muteGruppoSincronizzatoApplicato,
+      nicknameLocaleAggiornato,
+      nicknameProprioInGruppiAggiornato,
       messaggioGruppoInviato,
       messaggioGruppoNonInviato,
       messaggioGruppoRicevuto,
@@ -274,8 +335,8 @@ export const registerPersistenzaListeners = (
       void enqueueStateSave(leggiIdentitaLocale(), persisted).catch(reason => {
         const message =
           reason instanceof DOMException && reason.name === 'QuotaExceededError'
-            ? 'Spazio locale esaurito. I nuovi dati non sono stati salvati.'
-            : 'Salvataggio locale non riuscito. I nuovi dati non sono stati salvati.';
+            ? 'Spazio sul dispositivo esaurito. I nuovi dati non sono stati salvati.'
+            : 'Salvataggio non riuscito. I nuovi dati non sono stati salvati.';
         dispatch(erroreMostrato(message));
       });
     },

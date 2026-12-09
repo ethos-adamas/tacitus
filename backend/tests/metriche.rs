@@ -861,6 +861,7 @@ async fn istogrammi_cumulativi_e_mailbox_drop_sono_accurati() {
             sessione: alice_s.clone(),
             richiesta: RichiestaId::new("msg1").unwrap(),
             destinatario: bob_id,
+            destinatario_device_id: None,
             tipo: TipoPayload::Messaggio,
             corpo: CorpoCifrato::new("x".repeat(256)).unwrap(),
         })

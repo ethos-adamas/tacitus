@@ -10,7 +10,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
-import { relayConnesso } from '../../../application/store/eventi';
+import {
+  relayConnesso,
+  relayDisconnesso,
+} from '../../../application/store/eventi';
 import {
   notificheConfigurate,
   pushSincronizzazioneCompletata,
@@ -143,9 +146,7 @@ const renderHeader = (
       <AppHeader />
     </Provider>,
   );
-  fireEvent.click(
-    screen.getByLabelText('Impostazioni Tacitus', { exact: true }),
-  );
+  fireEvent.click(screen.getByLabelText('Impostazioni', { exact: true }));
   return store;
 };
 
@@ -166,7 +167,7 @@ afterEach(() => {
   saveNotificationsEnabled.mockReset();
 });
 
-it('mantiene il brand visibile e raccoglie ID, organizzazione e versione nelle impostazioni', () => {
+it('mantiene il brand visibile e raccoglie ID, azioni e versione pulita nelle impostazioni', () => {
   // Given
   const store = createTestStore();
   store.dispatch(
@@ -184,36 +185,39 @@ it('mantiene il brand visibile e raccoglie ID, organizzazione e versione nelle i
   // Then
   expect(screen.getByText('TACITUS')).toBeDefined();
   expect(screen.queryByText(tacitusId)).toBeNull();
-  expect(screen.queryByText(`Tacitus v${version} · ethos-adamas`)).toBeNull();
+  expect(screen.queryByText(`Tacitus v${version}`)).toBeNull();
 
   // When
-  fireEvent.click(
-    screen.getByLabelText('Impostazioni Tacitus', { exact: true }),
-  );
+  fireEvent.click(screen.getByLabelText('Impostazioni', { exact: true }));
 
   // Then
   expect(screen.getByText(tacitusId)).toBeDefined();
-  expect(screen.getByText(`Tacitus v${version} · ethos-adamas`)).toBeDefined();
+  expect(screen.getByRole('button', { name: 'Dispositivi' })).toBeDefined();
+  expect(
+    screen.getByRole('button', { name: 'Mostra QR e link' }),
+  ).toBeDefined();
+  expect(screen.getByRole('button', { name: 'Cambia nickname' })).toBeDefined();
+  expect(
+    screen.getByRole('button', { name: 'Blocco con passcode' }),
+  ).toBeDefined();
+  expect(screen.getByText(`Tacitus v${version}`)).toBeDefined();
+  expect(screen.queryByText(/ethos-adamas/i)).toBeNull();
 });
 
-it('mostra due checkbox con aiuto senza chiedere permessi all’apertura', () => {
+it('mostra due checkbox senza testo di aiuto ridondante nello stato predefinito', () => {
   // Given
   renderHeader();
 
   // When / Then
   expect(
-    screen.getByRole('checkbox', { name: 'Ricevi dati (foto e file)' }),
+    screen.getByRole('checkbox', { name: 'Ricevi foto e file' }),
   ).toBeDefined();
   expect(
     screen
       .getByRole('checkbox', { name: 'Notifiche' })
       .getAttribute('aria-describedby'),
-  ).toBe('notifications-help');
-  expect(
-    screen.getByText(
-      'Attivando Notifiche, il browser può chiedere il permesso.',
-    ),
-  ).toBeDefined();
+  ).toBeNull();
+  expect(document.getElementById('notifications-help')).toBeNull();
   expect(requestNotificationPermission).not.toHaveBeenCalled();
 });
 
@@ -319,7 +323,7 @@ it('disattiva una preferenza già concessa senza un nuovo prompt', async () => {
   expect(saveNotificationsEnabled).toHaveBeenCalledWith(false);
 });
 
-it('mostra Suono notifiche su desktop e lo disabilita finché Notifiche è spento o bloccato', () => {
+it('mostra Suono notifiche su desktop senza testo ridondante e lo disabilita finché Notifiche è spento o bloccato', () => {
   // Given: Notifiche disabilitate
   renderHeader({ abilitate: false, permesso: 'default' });
 
@@ -330,14 +334,8 @@ it('mostra Suono notifiche su desktop e lo disabilita finché Notifiche è spent
 
   // Then
   expect(soundCheckbox.disabled).toBe(true);
-  expect(soundCheckbox.getAttribute('aria-describedby')).toBe(
-    'notifications-sound-help',
-  );
-  expect(
-    screen.getByText(
-      'Riproduce un segnale acustico su PC quando arriva una notifica.',
-    ),
-  ).toBeDefined();
+  expect(soundCheckbox.getAttribute('aria-describedby')).toBeNull();
+  expect(document.getElementById('notifications-sound-help')).toBeNull();
 
   // Given: Notifiche negate
   cleanup();
@@ -515,9 +513,7 @@ it('iscrive e disiscrive Web Push al toggle di Notifiche quando vapidPublicKey �
   // Then
   expect(store.getState().notifiche.pushStato).toBe('attiva');
   expect(
-    screen.getByText(
-      'Notifiche push attive anche quando l’applicazione è chiusa.',
-    ),
+    screen.getByText('Notifiche attive anche ad app chiusa.'),
   ).toBeDefined();
 
   // When: disattiva Notifiche
@@ -540,14 +536,14 @@ it('mostra lo stato e il messaggio di errore push nelle impostazioni quando push
   // When
   act(() => {
     store.dispatch(
-      pushSincronizzazioneFallita('Server temporaneamente non disponibile.'),
+      pushSincronizzazioneFallita('Servizio temporaneamente non disponibile.'),
     );
   });
 
   // Then
   expect(store.getState().notifiche.pushStato).toBe('errore');
   expect(
-    screen.getByText('Server temporaneamente non disponibile.'),
+    screen.getByText('Servizio temporaneamente non disponibile.'),
   ).toBeDefined();
 });
 
@@ -557,11 +553,116 @@ it('chiude il pannello impostazioni quando apre una sotto-modale come Blocco con
   expect(screen.getByText('Impostazioni Tacitus')).toBeDefined();
 
   // When
-  fireEvent.click(screen.getByRole('button', { name: /Blocco con Passcode/i }));
+  fireEvent.click(screen.getByRole('button', { name: /Blocco con passcode/i }));
 
-  // Then: la modale Blocco con Passcode si apre e il pannello impostazioni sottostante si chiude
+  // Then: la modale Blocco con passcode si apre e il pannello impostazioni sottostante si chiude
   expect(
-    screen.getByRole('heading', { name: /Blocco con Passcode/i }),
+    screen.getByRole('heading', { name: /Blocco con passcode/i }),
   ).toBeDefined();
   expect(screen.queryByText('Impostazioni Tacitus')).toBeNull();
+});
+
+it('apre Cambia nickname chiudendo il pannello impostazioni e mostra .connection su footer solo quando offline o connecting', async () => {
+  // Given: connessione offline -> footer mostra data-connection="offline", span.identity-summary e aria-label descrittivo
+  const store = createTestStore();
+  store.dispatch(identitaLocaleDisponibile({ nickname: 'alice', tacitusId }));
+  store.dispatch(relayDisconnesso());
+  const { container } = render(
+    <Provider store={store}>
+      <AppHeader />
+    </Provider>,
+  );
+  const footer = container.querySelector('footer.local-identity')!;
+  const trigger = footer.querySelector(
+    'button.local-identity-trigger',
+  ) as HTMLButtonElement;
+  const summary = trigger.querySelector('.identity-summary')!;
+  expect(summary.tagName.toLowerCase()).toBe('span');
+  expect(trigger.querySelector('div')).toBeNull();
+  expect(trigger.getAttribute('aria-label')).toBe(
+    'Messaggi salvati (alice), Offline',
+  );
+  expect(trigger.getAttribute('title')).toBe('Apri messaggi salvati');
+  expect(footer.getAttribute('data-connection')).toBe('offline');
+  expect(footer.querySelector('.connection')?.textContent).toBe('Offline');
+
+  // When: connessione in corso -> footer mostra "Connessione…" e aria-label aggiornato
+  act(() => {
+    store.dispatch({ type: 'relay/inConnessione' });
+  });
+  expect(footer.getAttribute('data-connection')).toBe('connecting');
+  expect(footer.querySelector('.connection')?.textContent).toBe('Connessione…');
+  expect(trigger.getAttribute('aria-label')).toBe(
+    'Messaggi salvati (alice), Connessione in corso',
+  );
+
+  // When: connessione online -> data-connection="online", aria-label con nickname ma nessun badge .connection perpetuo
+  act(() => {
+    store.dispatch(relayConnesso());
+  });
+  expect(footer.getAttribute('data-connection')).toBe('online');
+  expect(footer.querySelector('.connection')).toBeNull();
+  expect(trigger.getAttribute('aria-label')).toBe('Messaggi salvati (alice)');
+  expect(screen.queryByText('online')).toBeNull();
+
+  // When: apre Impostazioni e clicca "Cambia nickname"
+  const settingsButton = screen.getByLabelText('Impostazioni', { exact: true });
+  fireEvent.click(settingsButton);
+  fireEvent.click(screen.getByRole('button', { name: 'Cambia nickname' }));
+
+  // Then: il pannello impostazioni si chiude e si apre la modale Cambia nickname
+  expect(screen.queryByText('Impostazioni Tacitus')).toBeNull();
+  expect(
+    screen.getByRole('heading', { name: 'Cambia nickname' }),
+  ).toBeDefined();
+
+  // When: chiude la modale Cambia nickname
+  fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
+
+  // Then: il focus ritorna sul pulsante Impostazioni e non cade su document.body
+  await waitFor(() => expect(document.activeElement).toBe(settingsButton));
+});
+
+it('ripristina il focus su Impostazioni alla chiusura di ShareIdentityDialog, AppLockSettingsDialog e LinkedDevicesDialog', async () => {
+  // Given
+  const store = createTestStore();
+  store.dispatch(identitaLocaleDisponibile({ nickname: 'alice', tacitusId }));
+  store.dispatch(relayConnesso());
+  render(
+    <Provider store={store}>
+      <AppHeader />
+    </Provider>,
+  );
+  const settingsButton = screen.getByLabelText('Impostazioni', { exact: true });
+
+  // When: apre e chiude "Mostra QR e link"
+  fireEvent.click(settingsButton);
+  fireEvent.click(screen.getByRole('button', { name: 'Mostra QR e link' }));
+  expect(
+    screen.getByRole('heading', { name: 'Il tuo contatto Tacitus' }),
+  ).toBeDefined();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+
+  // Then: focus sul pulsante Impostazioni
+  await waitFor(() => expect(document.activeElement).toBe(settingsButton));
+
+  // When: apre e chiude "Blocco con passcode"
+  fireEvent.click(settingsButton);
+  fireEvent.click(screen.getByRole('button', { name: /Blocco con passcode/i }));
+  expect(
+    screen.getByRole('heading', { name: /Blocco con passcode/i }),
+  ).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
+
+  // Then: focus sul pulsante Impostazioni
+  await waitFor(() => expect(document.activeElement).toBe(settingsButton));
+
+  // When: apre e chiude "Dispositivi"
+  fireEvent.click(settingsButton);
+  fireEvent.click(screen.getByRole('button', { name: 'Dispositivi' }));
+  expect(screen.getByRole('heading', { name: 'Dispositivi' })).toBeDefined();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+
+  // Then: focus sul pulsante Impostazioni
+  await waitFor(() => expect(document.activeElement).toBe(settingsButton));
 });

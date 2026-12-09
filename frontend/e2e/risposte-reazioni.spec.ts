@@ -15,7 +15,7 @@ type Persona = {
 };
 
 const readTacitusId = async (page: Page): Promise<string> => {
-  await page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+  await page.getByLabel('Impostazioni', { exact: true }).click();
   const tacitusId = await page
     .locator('.settings-content .identity code')
     .innerText();
@@ -29,11 +29,13 @@ const createPersonaInContext = async (
 ): Promise<Persona> => {
   const page = await context.newPage();
   await page.goto('/');
-  await page.getByLabel('Nickname immutabile').fill(nickname);
-  await page.getByRole('button', { name: 'Crea Identità' }).click();
-  await expect(page.locator('.connection')).toHaveText('online', {
-    timeout: 15_000,
-  });
+  await page.getByLabel('Nickname', { exact: true }).fill(nickname);
+  await page.getByRole('button', { name: 'Crea identità' }).click();
+  await expect(page.locator('footer.local-identity')).toHaveAttribute(
+    'data-connection',
+    'online',
+    { timeout: 15_000 },
+  );
   const tacitusId = await readTacitusId(page);
   return { context, nickname, page, tacitusId };
 };
@@ -67,12 +69,12 @@ const matchContacts = async (alice: Persona, bob: Persona): Promise<void> => {
   await addContact(bob.page, alice.tacitusId);
   await expect(
     alice.page.getByRole('button', {
-      name: new RegExp(`${bob.nickname}, Sessione sicura`),
+      name: new RegExp(`${bob.nickname}, Online`),
     }),
   ).toBeVisible({ timeout: 15_000 });
   await expect(
     bob.page.getByRole('button', {
-      name: new RegExp(`${alice.nickname}, Sessione sicura`),
+      name: new RegExp(`${alice.nickname}, Online`),
     }),
   ).toBeVisible({ timeout: 15_000 });
 };
@@ -83,7 +85,7 @@ const closePersonas = async (...personas: Persona[]): Promise<void> => {
 
 const backToListIfVisible = async (page: Page): Promise<void> => {
   const backButton = page.getByRole('button', {
-    name: 'Torna alle Conversazioni',
+    name: 'Torna alle conversazioni',
   });
   if (await backButton.isVisible()) {
     await backButton.click();
@@ -92,13 +94,16 @@ const backToListIfVisible = async (page: Page): Promise<void> => {
 
 const leaveActiveConversation = async (page: Page): Promise<void> => {
   const backButton = page.getByRole('button', {
-    name: 'Torna alle Conversazioni',
+    name: 'Torna alle conversazioni',
   });
   if (await backButton.isVisible()) {
     await backButton.click();
     return;
   }
-  await page.getByRole('button', { name: 'Messaggi salvati' }).click();
+  await page
+    .locator('footer.local-identity')
+    .getByRole('button', { name: /^Messaggi salvati/ })
+    .click();
   await expect(page.locator('.conversation-title')).toContainText(
     'Messaggi salvati',
   );
@@ -287,7 +292,7 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
 
     // Then: Alice sees the sidebar unread badge (1 reply + 1 reaction), opens Bob's chat, and sees quote, pill, and jump button
     const bobSidebarButton = alice.page.getByRole('button', {
-      name: /bob_210d, Sessione sicura/,
+      name: /bob_210d, Online/,
     });
     await expect(bobSidebarButton.locator('.unread')).toHaveText('2', {
       timeout: 15_000,
@@ -379,13 +384,13 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     await matchContacts(alice, bob);
 
     await alice.page
-      .getByRole('button', { name: 'Crea Gruppo', exact: true })
+      .getByRole('button', { name: 'Crea gruppo', exact: true })
       .click();
-    await alice.page.getByLabel('Nome del Gruppo').fill('Gruppo Album 210');
+    await alice.page.getByLabel('Nome del gruppo').fill('Gruppo Album 210');
     await alice.page.getByRole('checkbox', { name: 'bob_grp210' }).check();
     await alice.page
       .getByRole('dialog')
-      .getByRole('button', { name: 'Crea Gruppo' })
+      .getByRole('button', { name: 'Crea gruppo' })
       .click();
 
     const bobInvite = bob.page.locator('.group-invite', {
@@ -442,7 +447,7 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
       timeout: 15_000,
     });
 
-    await bob.page.getByRole('button', { name: 'Apri Foto 1' }).click();
+    await bob.page.getByRole('button', { name: 'Apri foto 1' }).click();
     const viewer = bob.page.getByRole('dialog');
     await expect(viewer.locator('.photo-viewer-image')).toHaveAttribute(
       'alt',
@@ -548,18 +553,22 @@ test.describe('Tacitus 2.1.0 — Risposte, Reazioni, Foto di Gruppo & Mobile UX'
     expect(viewportContent).toContain('user-scalable=no');
 
     const landingInputFontSize = await alicePage
-      .getByLabel('Nickname immutabile')
+      .getByLabel('Nickname', { exact: true })
       .evaluate(el => Number.parseFloat(getComputedStyle(el).fontSize));
     expect(landingInputFontSize).toBeGreaterThanOrEqual(16);
 
-    await alicePage.getByLabel('Nickname immutabile').fill('alice_mob210');
-    await alicePage.getByRole('button', { name: 'Crea Identità' }).click();
-    await expect(alicePage.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await alicePage
+      .getByLabel('Nickname', { exact: true })
+      .fill('alice_mob210');
+    await alicePage.getByRole('button', { name: 'Crea identità' }).click();
+    await expect(alicePage.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
 
     // Check <select> font-size >= 16px in Settings before matching
-    await alicePage.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+    await alicePage.getByLabel('Impostazioni', { exact: true }).click();
     const selectFontSize = await alicePage
       .getByLabel('Tema')
       .evaluate(el => Number.parseFloat(getComputedStyle(el).fontSize));
@@ -749,10 +758,10 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
     await matchContacts(alice, bob);
 
     await bob.page
-      .getByRole('button', { name: 'Riduci Contatti', exact: true })
+      .getByRole('button', { name: 'Riduci contatti', exact: true })
       .click();
     await expect(
-      bob.page.getByRole('button', { name: 'Espandi Contatti', exact: true }),
+      bob.page.getByRole('button', { name: 'Espandi contatti', exact: true }),
     ).toHaveAttribute('aria-expanded', 'false');
 
     // When: Alice opens Bob's 1-to-1 chat and clicks Bob's name in the conversation header
@@ -767,7 +776,7 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
 
     // Then: Contact settings dialog opens with Bob's details
     const contactSettingsDialog = alice.page.getByRole('dialog', {
-      name: 'Impostazioni del Contatto',
+      name: 'Impostazioni del contatto',
     });
     await expect(contactSettingsDialog).toBeVisible();
     await expect(contactSettingsDialog.getByText(bob.tacitusId)).toBeVisible();
@@ -776,20 +785,20 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
 
     // When: Alice creates a group inviting Bob while Bob's sidebar is collapsed
     await alice.page
-      .getByRole('button', { name: 'Crea Gruppo', exact: true })
+      .getByRole('button', { name: 'Crea gruppo', exact: true })
       .click();
-    await alice.page.getByLabel('Nome del Gruppo').fill('Gruppo Barra 220');
+    await alice.page.getByLabel('Nome del gruppo').fill('Gruppo Barra 220');
     await alice.page.getByRole('checkbox', { name: 'bob_220hdr' }).check();
     await alice.page
       .getByRole('dialog')
-      .getByRole('button', { name: 'Crea Gruppo' })
+      .getByRole('button', { name: 'Crea gruppo' })
       .click();
 
     // Then: Bob sees a visible invite button with the '!' badge in the collapsed sidebar
     const collapsedInviteButton = bob.page
       .locator('#conversation-list')
       .getByRole('button', {
-        name: 'Invito al Gruppo Gruppo Barra 220 da alice_220hdr, espandi per rispondere',
+        name: 'Invito al gruppo Gruppo Barra 220 da alice_220hdr, espandi per rispondere',
       });
     await expect(collapsedInviteButton).toBeVisible({ timeout: 15_000 });
     const inviteBadge = collapsedInviteButton.locator('.invite-badge');
@@ -801,7 +810,7 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
 
     // Then: the sidebar expands and reveals Accetta and Rifiuta buttons
     await expect(
-      bob.page.getByRole('button', { name: 'Riduci Contatti', exact: true }),
+      bob.page.getByRole('button', { name: 'Riduci contatti', exact: true }),
     ).toHaveAttribute('aria-expanded', 'true');
     const expandedInvite = bob.page.locator('.group-invite', {
       hasText: 'Gruppo Barra 220',
@@ -846,7 +855,7 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
       .getByRole('button', { name: 'bob_scr220', exact: true })
       .click();
     const contactSettingsDialog = alice.page.getByRole('dialog', {
-      name: 'Impostazioni del Contatto',
+      name: 'Impostazioni del contatto',
     });
     await expect(contactSettingsDialog).toBeVisible();
     await alice.page.keyboard.press('Escape');
@@ -910,9 +919,11 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
 
     // And: position also persists locally across page reload when returning to the same chat
     await alice.page.reload();
-    await expect(alice.page.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(alice.page.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
     await alice.page
       .locator('#conversation-list')
       .getByRole('button', { name: /bob_scr220/ })
@@ -1094,13 +1105,13 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
     await backToListIfVisible(bob.page);
 
     await alice.page
-      .getByRole('button', { name: 'Crea Gruppo', exact: true })
+      .getByRole('button', { name: 'Crea gruppo', exact: true })
       .click();
-    await alice.page.getByLabel('Nome del Gruppo').fill('Gruppo Reazioni 220');
+    await alice.page.getByLabel('Nome del gruppo').fill('Gruppo Reazioni 220');
     await alice.page.getByRole('checkbox', { name: 'bob_rx220' }).check();
     await alice.page
       .getByRole('dialog')
-      .getByRole('button', { name: 'Crea Gruppo' })
+      .getByRole('button', { name: 'Crea gruppo' })
       .click();
 
     const bobInvite = bob.page.locator('.group-invite', {
@@ -1184,7 +1195,7 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
     await closePersonas(alice, bob);
   });
 
-  test('mobile: modale Aggiungi Contatto resta visibile sotto bordo superiore al ridursi del viewport e body resta fisso', async ({
+  test('mobile: modale Aggiungi contatto resta visibile sotto bordo superiore al ridursi del viewport e body resta fisso', async ({
     browser,
   }) => {
     test.skip(
@@ -1199,10 +1210,10 @@ test.describe('Tacitus 2.2.0 — UX Polish, Smart Scroll, Reazioni Gruppo & Stab
       await alice.page.evaluate(() => getComputedStyle(document.body).position),
     ).toBe('fixed');
 
-    // When: Alice opens Aggiungi Contatto and viewport height shrinks (simulating virtual keyboard)
+    // When: Alice opens Aggiungi contatto and viewport height shrinks (simulating virtual keyboard)
     await alice.page.locator('.panel-title .add').click();
     const addDialog = alice.page.getByRole('dialog', {
-      name: 'Aggiungi Contatto',
+      name: 'Aggiungi contatto',
     });
     await expect(addDialog).toBeVisible();
 

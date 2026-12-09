@@ -15,6 +15,7 @@ import {
   contattoSbloccato,
   intentoDiContattoAnnullato,
   intentoDiContattoCreato,
+  presenzaContattoCambiata,
   relazioneDisattivata,
   relayConnesso,
   ricevutaRiconnessioneSalvata,
@@ -29,6 +30,7 @@ export type RelazioniState = {
   contatti: Record<TacitusId, Contatto>;
   relazioni: Record<TacitusId, Relazione>;
   peerFeatures: Record<TacitusId, string[]>;
+  dispositiviOnlinePerContatto: Record<TacitusId, string[]>;
 };
 
 const initialState: RelazioniState = {
@@ -38,6 +40,7 @@ const initialState: RelazioniState = {
   contatti: {},
   relazioni: {},
   peerFeatures: {},
+  dispositiviOnlinePerContatto: {},
 };
 
 const relazioniSlice = createSlice({
@@ -49,7 +52,10 @@ const relazioniSlice = createSlice({
       {
         payload,
       }: PayloadAction<
-        Omit<RelazioniState, 'peerFeatures' | 'richiesteRicevute'>
+        Omit<
+          RelazioniState,
+          'dispositiviOnlinePerContatto' | 'peerFeatures' | 'richiesteRicevute'
+        >
       >,
     ) => ({
       blocchi: payload.blocchi,
@@ -58,7 +64,40 @@ const relazioniSlice = createSlice({
       contatti: payload.contatti,
       relazioni: payload.relazioni,
       peerFeatures: {},
+      dispositiviOnlinePerContatto: {},
     }),
+    relazioneSincronizzataApplicata: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        contatto: Contatto;
+        relazione: Relazione;
+      }>,
+    ) => {
+      const id = payload.contatto.tacitusId;
+      if (state.blocchi[id]) return;
+      const existingContact = state.contatti[id];
+      state.contatti[id] = {
+        ...payload.contatto,
+        ricevutaRiconnessione:
+          payload.contatto.ricevutaRiconnessione ??
+          existingContact?.ricevutaRiconnessione,
+      };
+      const existingRelazione = state.relazioni[id];
+      if (!existingRelazione) {
+        state.relazioni[id] = {
+          tacitusId: id,
+          stato: 'da-riattivare',
+          ...(payload.relazione.offlineCapable ? { offlineCapable: true } : {}),
+        };
+      } else if (
+        payload.relazione.offlineCapable &&
+        !existingRelazione.offlineCapable
+      ) {
+        existingRelazione.offlineCapable = true;
+      }
+    },
     contattiSincronizzatiUniti: (
       state,
       {
@@ -67,11 +106,14 @@ const relazioniSlice = createSlice({
     ) => {
       for (const item of payload) {
         if (state.blocchi[item.tacitusId]) continue;
-        if (!state.contatti[item.tacitusId]) {
+        const existing = state.contatti[item.tacitusId];
+        if (!existing) {
           state.contatti[item.tacitusId] = {
             tacitusId: item.tacitusId,
             nickname: item.nickname,
           };
+        } else if (existing.nickname !== item.nickname) {
+          existing.nickname = item.nickname;
         }
         if (!state.relazioni[item.tacitusId]) {
           state.relazioni[item.tacitusId] = {
@@ -79,6 +121,19 @@ const relazioniSlice = createSlice({
             stato: 'da-riattivare',
           };
         }
+      }
+    },
+    contattoNicknameAggiornato: (
+      state,
+      { payload }: PayloadAction<{ tacitusId: TacitusId; nickname: string }>,
+    ) => {
+      const contatto = state.contatti[payload.tacitusId];
+      if (contatto) {
+        contatto.nickname = payload.nickname;
+      }
+      const richiesta = state.richiesteRicevute[payload.tacitusId];
+      if (richiesta) {
+        richiesta.nickname = payload.nickname;
       }
     },
   },
@@ -123,6 +178,18 @@ const relazioniSlice = createSlice({
         state.peerFeatures[payload.tacitusId] = [
           ...(payload.peerFeatures ?? []),
         ];
+        state.dispositiviOnlinePerContatto[payload.tacitusId] = payload.online
+          ? payload.devices && payload.devices.length > 0
+            ? Array.from(new Set(payload.devices))
+            : ['legacy']
+          : [];
+      })
+      .addCase(presenzaContattoCambiata, (state, { payload }) => {
+        state.dispositiviOnlinePerContatto[payload.tacitusId] = payload.online
+          ? payload.devices && payload.devices.length > 0
+            ? Array.from(new Set(payload.devices))
+            : ['legacy']
+          : [];
       })
       .addCase(ricevutaRiconnessioneSalvata, (state, { payload }) => {
         const contatto = state.contatti[payload.tacitusId];
@@ -136,14 +203,33 @@ const relazioniSlice = createSlice({
           delete relazione.offlineCapable;
         }
         delete state.peerFeatures[payload];
+        delete state.dispositiviOnlinePerContatto[payload];
       })
-      .addCase(relayConnesso, state => {
+      .addCase(relayConnesso, (state, { payload }) => {
         state.intenti = {};
         state.richiesteRicevute = {};
         state.peerFeatures = {};
+        state.dispositiviOnlinePerContatto = {};
         Object.values(state.relazioni).forEach(relazione => {
           relazione.stato = 'da-riattivare';
         });
+        if (payload?.blockedIds !== undefined) {
+          const serverBlocked = new Set(payload.blockedIds);
+          for (const existingId of Object.keys(state.blocchi) as TacitusId[]) {
+            if (!serverBlocked.has(existingId)) {
+              delete state.blocchi[existingId];
+            }
+          }
+          for (const blockedId of payload.blockedIds) {
+            state.blocchi[blockedId] = { tacitusId: blockedId };
+            delete state.intenti[blockedId];
+            delete state.richiesteRicevute[blockedId];
+            delete state.contatti[blockedId];
+            delete state.relazioni[blockedId];
+            delete state.peerFeatures[blockedId];
+            delete state.dispositiviOnlinePerContatto[blockedId];
+          }
+        }
       })
       .addCase(contattoRimosso, (state, { payload }) => {
         delete state.intenti[payload];
@@ -151,6 +237,7 @@ const relazioniSlice = createSlice({
         delete state.contatti[payload];
         delete state.relazioni[payload];
         delete state.peerFeatures[payload];
+        delete state.dispositiviOnlinePerContatto[payload];
       })
       .addCase(contattoBloccato, (state, { payload }) => {
         state.blocchi[payload] = { tacitusId: payload };
@@ -159,6 +246,7 @@ const relazioniSlice = createSlice({
         delete state.contatti[payload];
         delete state.relazioni[payload];
         delete state.peerFeatures[payload];
+        delete state.dispositiviOnlinePerContatto[payload];
       })
       .addCase(contattoSbloccato, (state, { payload }) => {
         delete state.blocchi[payload];
@@ -166,6 +254,10 @@ const relazioniSlice = createSlice({
   },
 });
 
-export const { contattiSincronizzatiUniti, relazioniCaricate } =
-  relazioniSlice.actions;
+export const {
+  contattiSincronizzatiUniti,
+  contattoNicknameAggiornato,
+  relazioneSincronizzataApplicata,
+  relazioniCaricate,
+} = relazioniSlice.actions;
 export const relazioniReducer = relazioniSlice.reducer;

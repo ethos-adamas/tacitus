@@ -13,7 +13,7 @@ type Persona = {
 };
 
 const readTacitusId = async (page: Page) => {
-  await page.getByLabel('Impostazioni Tacitus', { exact: true }).click();
+  await page.getByLabel('Impostazioni', { exact: true }).click();
   const tacitusId = await page
     .locator('.settings-content .identity code')
     .innerText();
@@ -40,11 +40,13 @@ const createPersona = async (
   const context = await newProjectContext(browser);
   const page = await context.newPage();
   await page.goto('/');
-  await page.getByLabel('Nickname immutabile').fill(nickname);
-  await page.getByRole('button', { name: 'Crea Identità' }).click();
-  await expect(page.locator('.connection')).toHaveText('online', {
-    timeout: 15_000,
-  });
+  await page.getByLabel('Nickname', { exact: true }).fill(nickname);
+  await page.getByRole('button', { name: 'Crea identità' }).click();
+  await expect(page.locator('footer.local-identity')).toHaveAttribute(
+    'data-connection',
+    'online',
+    { timeout: 15_000 },
+  );
   const tacitusId = await readTacitusId(page);
   return { context, page, tacitusId };
 };
@@ -97,15 +99,17 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
       alicePage.getByText('Hai aperto un link di contatto', { exact: false }),
     ).toBeVisible();
 
-    await alicePage.getByLabel('Nickname immutabile').fill('alice_link');
-    await alicePage.getByRole('button', { name: 'Crea Identità' }).click();
-    await expect(alicePage.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await alicePage.getByLabel('Nickname', { exact: true }).fill('alice_link');
+    await alicePage.getByRole('button', { name: 'Crea identità' }).click();
+    await expect(alicePage.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
 
-    // Then: il dialog Aggiungi Contatto si apre automaticamente precompilato
+    // Then: il dialog Aggiungi contatto si apre automaticamente precompilato
     const addDialog = alicePage.getByRole('dialog', {
-      name: 'Aggiungi Contatto',
+      name: 'Aggiungi contatto',
     });
     await expect(addDialog).toBeVisible();
     await expect(
@@ -118,15 +122,17 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
       .click();
     await expect(addDialog).toBeHidden();
     await expect(
-      alicePage.getByRole('button', { name: 'Annulla Intento' }),
+      alicePage.getByRole('button', { name: 'Annulla richiesta' }),
     ).toHaveCount(1);
 
     // When: Bob torna online
     const bobPage = await bob.context.newPage();
     await bobPage.goto('/');
-    await expect(bobPage.locator('.connection')).toHaveText('online', {
-      timeout: 15_000,
-    });
+    await expect(bobPage.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
 
     // Then: Bob vede la richiesta di contatto in ingresso da alice_link
     const requestCard = bobPage.locator('.contact-request');
@@ -137,7 +143,7 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
     // Desktop: controlla badge ! nella sidebar ridotta e ripristino al click
     if (!testInfo.project.use.isMobile) {
       await bobPage
-        .getByRole('button', { name: 'Riduci Contatti', exact: true })
+        .getByRole('button', { name: 'Riduci contatti', exact: true })
         .click();
       const collapsedReq = bobPage.getByRole('button', {
         name: 'Richiesta di contatto da alice_link, espandi per rispondere',
@@ -148,18 +154,26 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
       );
       await collapsedReq.click();
       await expect(
-        bobPage.getByRole('button', { name: 'Riduci Contatti', exact: true }),
+        bobPage.getByRole('button', { name: 'Riduci contatti', exact: true }),
       ).toBeVisible();
     }
 
     // When: Bob accetta la richiesta
     await bobPage.getByRole('button', { name: 'Accetta', exact: true }).click();
 
-    // Then: entrambi raggiungono Sessione sicura e si scambiano un messaggio cifrato
-    await expect(bobPage.getByText('Sessione sicura')).toBeVisible({
+    // Then: entrambi raggiungono Online e si scambiano un messaggio cifrato
+    await expect(
+      bobPage
+        .locator('#conversation-list')
+        .getByRole('button', { name: /alice_link, Online/ }),
+    ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(alicePage.getByText('Sessione sicura')).toBeVisible({
+    await expect(
+      alicePage
+        .locator('#conversation-list')
+        .getByRole('button', { name: /bob_qr, Online/ }),
+    ).toBeVisible({
       timeout: 15_000,
     });
 
@@ -188,7 +202,7 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
       `https://tacitus.ethos-adamas.it/#add=${dave.tacitusId}`,
     );
     await expect(
-      carol.page.getByRole('button', { name: 'Annulla Intento' }),
+      carol.page.getByRole('button', { name: 'Annulla richiesta' }),
     ).toHaveCount(1);
 
     // Then: Dave riceve la richiesta e la rifiuta
@@ -201,7 +215,7 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
       .click();
     await expect(dave.page.locator('.contact-request')).toHaveCount(0);
     await expect(
-      carol.page.getByRole('button', { name: 'Annulla Intento' }),
+      carol.page.getByRole('button', { name: 'Annulla richiesta' }),
     ).toHaveCount(0, { timeout: 15_000 });
 
     // When: Carol invia una seconda richiesta e Dave la blocca

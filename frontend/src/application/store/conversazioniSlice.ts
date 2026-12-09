@@ -115,6 +115,20 @@ const conversazioniSlice = createSlice({
         payload.emoji,
       );
     },
+    letturaConversazioneSincronizzata: (
+      state,
+      { payload }: PayloadAction<{ tacitusId: TacitusId; lettoFinoA: number }>,
+    ) => {
+      const conversazione = state.perContatto[payload.tacitusId];
+      if (!conversazione) return;
+      const ricevutiDopo = conversazione.messaggi.filter(
+        m => m.direzione === 'ricevuto' && m.creatoIl > payload.lettoFinoA,
+      ).length;
+      conversazione.nonLetti = Math.min(conversazione.nonLetti, ricevutiDopo);
+      if (conversazione.nonLetti === 0) {
+        delete conversazione.reazioniNonLette;
+      }
+    },
   },
   extraReducers: builder => {
     builder
@@ -216,6 +230,7 @@ export const {
   bozzaAggiornata,
   conversazioneSelezionata,
   conversazioniCaricate,
+  letturaConversazioneSincronizzata,
   messaggiConversazioneUniti,
   reazioneNonLettaVisitata,
   reazioneSincronizzataApplicata,

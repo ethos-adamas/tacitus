@@ -1,5 +1,5 @@
 import Brand from '../shell/Brand';
-import { Copy, Laptop, Link2, RefreshCw, Settings } from 'lucide-react';
+import { Copy, Settings } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -15,6 +15,7 @@ import {
   erroreMostrato,
 } from '../../application/store/feedbackSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
+import { normalizzaNickname } from '../../domain/identitaLocale';
 import { creaCodiceAccoppiamento } from '../../domain/sincronizzazioneDispositivi';
 import {
   capturePendingContactLink,
@@ -24,8 +25,8 @@ import {
 } from '../../infrastructure/contacts/contactLink';
 import { toBase64Url } from '../../infrastructure/encoding/base64Url';
 import {
-  createLinkedDeviceIdentity,
-  type LinkedDeviceIdentity,
+  createPendingDevicePairing,
+  type PendingDevicePairing,
 } from '../../infrastructure/identity/identityProvider';
 import { probeLinkedDeviceAuthorization } from '../../infrastructure/relay/relayConnection';
 import { Button } from '../kit/Button';
@@ -57,7 +58,7 @@ const IdentitySetup = () => {
   const [nickname, setNickname] = useState('');
   const [targetIdInput, setTargetIdInput] = useState('');
   const [deviceLabel, setDeviceLabel] = useState('');
-  const [pendingDevice, setPendingDevice] = useState<LinkedDeviceIdentity>();
+  const [pendingDevice, setPendingDevice] = useState<PendingDevicePairing>();
   const [pairingCode, setPairingCode] = useState<string>();
   const [linkStatus, setLinkStatus] = useState<string>();
   const [linkError, setLinkError] = useState<string>();
@@ -86,7 +87,7 @@ const IdentitySetup = () => {
   };
 
   const changeNickname = (event: ChangeEvent<HTMLInputElement>) => {
-    setNickname(event.target.value.toLowerCase());
+    setNickname(event.target.value);
   };
 
   const changeTargetIdInput = (event: ChangeEvent<HTMLInputElement>) => {
@@ -101,7 +102,7 @@ const IdentitySetup = () => {
   const submitIdentity = async (event: FormEvent) => {
     event.preventDefault();
     try {
-      await crea(nickname);
+      await crea(normalizzaNickname(nickname));
     } catch {
       dispatch(
         erroreMostrato(
@@ -120,29 +121,30 @@ const IdentitySetup = () => {
       parsedTargetId = extractTacitusIdInput(targetIdInput);
     } catch {
       setLinkError(
-        'Inserisci un Tacitus ID valido o incolla il link di contatto del dispositivo già autenticato.',
+        'Inserisci un Tacitus ID valido o incolla il link dell’altro dispositivo.',
       );
       return;
     }
     setLinkBusy(true);
     try {
-      const identity = await createLinkedDeviceIdentity(
+      const pairing = await createPendingDevicePairing(
         parsedTargetId,
-        deviceLabel || 'Nuovo dispositivo',
+        deviceLabel || undefined,
       );
       const code = creaCodiceAccoppiamento({
-        version: 1,
-        deviceId: identity.deviceId,
-        devicePublicKey: toBase64Url(identity.publicKey),
-        label: identity.label,
+        v: 2,
+        deviceId: pairing.deviceId,
+        devicePublicKey: toBase64Url(pairing.devicePublicKey),
+        ephPublicKey: toBase64Url(pairing.ephPublicKey),
+        label: pairing.label,
       });
-      setPendingDevice(identity);
+      setPendingDevice(pairing);
       setPairingCode(code);
       setLinkStatus(
-        'Codice generato! Approva questo codice sul dispositivo già autenticato in Impostazioni → Dispositivi collegati.',
+        'Codice generato. Aprilo sull’altro dispositivo in Dispositivi → Aggiungi un dispositivo.',
       );
     } catch {
-      setLinkError('Generazione del codice di collegamento non riuscita.');
+      setLinkError('Generazione del codice non riuscita.');
     } finally {
       setLinkBusy(false);
     }
@@ -158,10 +160,7 @@ const IdentitySetup = () => {
       try {
         const result = await probeLinkedDeviceAuthorization(pendingDevice);
         if (result.authorized) {
-          await collegaDispositivo({
-            ...pendingDevice,
-            nickname: result.nickname,
-          });
+          await collegaDispositivo(result.identity);
           return;
         }
         if (!silent) {
@@ -223,19 +222,17 @@ const IdentitySetup = () => {
         }>
         <div className="settings-content">
           <ThemeSelector />
-          <small className="settings-help">
-            Tacitus v{version} · ethos-adamas
-          </small>
+          <small className="settings-help">Tacitus v{version}</small>
         </div>
       </SettingsPopover>
       <main className="landing">
         <section className="identity-card">
           <Brand />
-          <h1>Messaggistica privata senza account.</h1>
-          <p>Le chiavi private non lasciano mai questo dispositivo.</p>
+          <h1>Tacitus</h1>
+          <p>Crea una nuova identità o aggiungi questo dispositivo.</p>
           {pendingLinkId && (
             <p className="identity-link-hint" role="status">
-              Hai aperto un link di contatto: crea la tua Identità per inviare
+              Hai aperto un link di contatto: crea la tua identità per inviare
               subito la richiesta.
             </p>
           )}
@@ -249,7 +246,7 @@ const IdentitySetup = () => {
               className="group-tab"
               aria-selected={activeTab === 'create'}
               onClick={selectCreateTab}>
-              Nuova Identità
+              Nuova identità
             </button>
             <button
               type="button"
@@ -257,20 +254,20 @@ const IdentitySetup = () => {
               className="group-tab"
               aria-selected={activeTab === 'link'}
               onClick={selectLinkTab}>
-              Collega dispositivo
+              Aggiungi dispositivo
             </button>
           </div>
 
           {activeTab === 'create' ? (
             <form onSubmit={submitIdentity}>
               <label>
-                Nickname immutabile
+                Nickname
                 <TextInput
                   value={nickname}
                   onChange={changeNickname}
                   minLength={3}
                   maxLength={24}
-                  pattern="[a-z0-9_]+"
+                  pattern="[A-Za-z0-9_]+"
                   required
                   aria-describedby="nickname-help"
                   autoCapitalize="none"
@@ -283,13 +280,13 @@ const IdentitySetup = () => {
                 3–24 caratteri: lettere minuscole, numeri o underscore.
               </small>
               <Button type="submit" variant="primary">
-                Crea Identità
+                Crea identità
               </Button>
             </form>
           ) : !pairingCode ? (
             <form onSubmit={submitGenerateLinkCode}>
               <label>
-                Tacitus ID (o link) del dispositivo già autenticato
+                Tacitus ID (o link) dell’altro dispositivo
                 <TextInput
                   value={targetIdInput}
                   onChange={changeTargetIdInput}
@@ -312,23 +309,17 @@ const IdentitySetup = () => {
                 />
               </label>
               <small className="settings-help">
-                Questo dispositivo si collegherà allo stesso Tacitus ID e
-                sincronizzerà le chat in E2EE direttamente dai tuoi altri
-                dispositivi.
+                Questo dispositivo accederà allo stesso Tacitus ID.
               </small>
               <Button type="submit" variant="primary" disabled={linkBusy}>
-                <Link2 size={16} aria-hidden="true" />
-                Genera codice di collegamento
+                Genera codice
               </Button>
             </form>
           ) : (
             <div className="device-pair-form">
               <p className="settings-help">
-                1. Sul dispositivo già autenticato apri{' '}
-                <strong>
-                  Impostazioni → Dispositivi collegati &amp; Passkey
-                </strong>{' '}
-                e autorizza questo codice:
+                1. Sull’altro dispositivo apri <strong>Dispositivi</strong> e
+                incolla questo codice:
               </p>
               {pairingQr && (
                 <div className="share-qr-card device-qr-card">
@@ -366,15 +357,13 @@ const IdentitySetup = () => {
                 variant="primary"
                 disabled={linkBusy}
                 onClick={handleManualCheck}>
-                <RefreshCw size={16} aria-hidden="true" />
-                Ho autorizzato — Connetti ora
+                Connetti ora
               </Button>
               <Button
                 type="button"
                 variant="ghost"
                 disabled={linkBusy}
                 onClick={handleResetPendingLink}>
-                <Laptop size={16} aria-hidden="true" />
                 Cambia Tacitus ID
               </Button>
             </div>

@@ -406,6 +406,27 @@ export const createMessageSearchIndex = (): MessageSearchIndex => {
           chat.messages[existing.sourceLength - 1]?.id ===
             existing.sourceRef[existing.sourceLength - 1]?.id
         ) {
+          const senderById = new Map<string, string | undefined>();
+          for (let i = 0; i < existing.sourceLength; i += 1) {
+            const prevMsg = existing.sourceRef[i];
+            const nextMsg = chat.messages[i];
+            if (prevMsg.senderName !== nextMsg.senderName) {
+              senderById.set(nextMsg.id, nextMsg.senderName);
+            }
+          }
+          if (senderById.size > 0) {
+            for (const docId of existing.docIds) {
+              const doc = docs.get(docId);
+              if (doc && senderById.has(doc.messageId)) {
+                const nextSender = senderById.get(doc.messageId);
+                if (nextSender !== undefined) {
+                  doc.senderName = nextSender;
+                } else {
+                  delete doc.senderName;
+                }
+              }
+            }
+          }
           for (
             let i = existing.sourceLength;
             i < chat.messages.length;

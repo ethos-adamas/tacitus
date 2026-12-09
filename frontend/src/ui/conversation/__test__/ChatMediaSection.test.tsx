@@ -44,7 +44,9 @@ describe('ChatMediaSection', () => {
     );
 
     // Then
-    expect(screen.getByText('Media')).toBeDefined();
+    const heading = screen.getByRole('heading', { name: 'Media' });
+    expect(heading).toBeDefined();
+    expect(heading.querySelector('svg')).toBeNull();
     expect(
       screen.getByText('Nessuna foto condivisa in questa conversazione.'),
     ).toBeDefined();

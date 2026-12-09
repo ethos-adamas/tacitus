@@ -37,9 +37,7 @@ export const extractRawP256FromSpki = (spki: ArrayBuffer): Uint8Array => {
   ) {
     return bytes.slice(P256_SPKI_PREFIX.length);
   }
-  throw new Error(
-    'La Passkey selezionata non espone una chiave pubblica ECDSA P-256 compatibile.',
-  );
+  throw new Error('La chiave di accesso scelta non è compatibile.');
 };
 
 export const registerSyncedPasskey = async (
@@ -47,7 +45,9 @@ export const registerSyncedPasskey = async (
   nickname: string,
 ): Promise<PasskeyRegistrazione> => {
   if (!isPasskeySupported()) {
-    throw new Error('Passkey WebAuthn non supportata su questo browser.');
+    throw new Error(
+      'Le chiavi di accesso rapide non sono supportate su questo browser.',
+    );
   }
   const rpId = window.location.hostname || 'localhost';
   const challenge = crypto.getRandomValues(new Uint8Array(32));
@@ -76,17 +76,17 @@ export const registerSyncedPasskey = async (
   })) as PublicKeyCredential | null;
 
   if (!credential) {
-    throw new Error('Registrazione Passkey annullata.');
+    throw new Error('Registrazione della chiave di accesso annullata.');
   }
   const response = credential.response as AuthenticatorAttestationResponse;
   if (typeof response.getPublicKey !== 'function') {
     throw new Error(
-      'Questo browser non espone la chiave pubblica della Passkey.',
+      'Questo browser non fornisce i dati della chiave di accesso.',
     );
   }
   const spki = response.getPublicKey();
   if (!spki) {
-    throw new Error('Chiave pubblica Passkey non disponibile.');
+    throw new Error('Chiave di accesso non disponibile.');
   }
   return {
     credentialId: toBase64Url(new Uint8Array(credential.rawId)),
@@ -100,7 +100,9 @@ export const signPayloadWithPasskey = async (
   payload: Uint8Array,
 ): Promise<WebAuthnPasskeyFirma> => {
   if (!isPasskeySupported()) {
-    throw new Error('Passkey WebAuthn non supportata su questo browser.');
+    throw new Error(
+      'Le chiavi di accesso rapide non sono supportate su questo browser.',
+    );
   }
   const challenge = new Uint8Array(
     await crypto.subtle.digest('SHA-256', new Uint8Array(payload)),
@@ -116,7 +118,7 @@ export const signPayloadWithPasskey = async (
   })) as PublicKeyCredential | null;
 
   if (!assertion) {
-    throw new Error('Autorizzazione Passkey annullata.');
+    throw new Error('Autorizzazione con chiave di accesso annullata.');
   }
   const response = assertion.response as AuthenticatorAssertionResponse;
   return {

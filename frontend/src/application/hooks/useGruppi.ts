@@ -50,24 +50,6 @@ import {
 const errorMessage = (reason: unknown, fallback: string): string =>
   reason instanceof Error ? reason.message : fallback;
 
-const requirePrimaryDeviceForGroupAdmin = (
-  identita: ReturnType<typeof leggiIdentitaLocale>,
-): void => {
-  if (identita.provider === 'linked-device') {
-    throw new Error('Gestisci i Gruppi dal dispositivo principale.');
-  }
-};
-
-const rejectIfLinkedDevice = (): void => {
-  let identita: ReturnType<typeof leggiIdentitaLocale> | undefined;
-  try {
-    identita = leggiIdentitaLocale();
-  } catch {
-    return;
-  }
-  requirePrimaryDeviceForGroupAdmin(identita);
-};
-
 export const useGruppi = () => {
   const dispatch = useDispatch();
   const store = useStore();
@@ -82,7 +64,6 @@ export const useGruppi = () => {
     ): Promise<GroupId> => {
       try {
         const identita = leggiIdentitaLocale();
-        requirePrimaryDeviceForGroupAdmin(identita);
         const nome = parseNomeGruppo(nomeInserito);
         const state = store.getState();
         const activeCount = Object.values(state.gruppi.perGruppo).filter(
@@ -90,7 +71,7 @@ export const useGruppi = () => {
         ).length;
         if (activeCount >= MAX_ACTIVE_GROUPS) {
           throw new Error(
-            `Puoi partecipare al massimo a ${MAX_ACTIVE_GROUPS} Gruppi attivi.`,
+            `Puoi partecipare al massimo a ${MAX_ACTIVE_GROUPS} gruppi attivi.`,
           );
         }
         const unici = Array.from(new Set(contattiSelezionati)).filter(
@@ -98,21 +79,21 @@ export const useGruppi = () => {
         );
         if (unici.length === 0) {
           throw new Error(
-            'Seleziona almeno un Contatto in rubrica per creare un Gruppo.',
+            'Seleziona almeno un contatto in rubrica per creare un gruppo.',
           );
         }
         if (unici.length > MAX_GROUP_PENDING_INVITES) {
           throw new Error(
-            `Puoi invitare al massimo ${MAX_GROUP_PENDING_INVITES} Contatti per Gruppo.`,
+            `Puoi invitare al massimo ${MAX_GROUP_PENDING_INVITES} contatti per gruppo.`,
           );
         }
         const destinatari = unici.map(tacitusId => {
           if (state.relazioni.blocchi[tacitusId]) {
-            throw new Error('Non puoi invitare un Contatto bloccato.');
+            throw new Error('Non puoi invitare un contatto bloccato.');
           }
           const contatto = state.relazioni.contatti[tacitusId];
           if (!contatto) {
-            throw new Error('Seleziona soltanto Contatti presenti in rubrica.');
+            throw new Error('Seleziona soltanto contatti presenti in rubrica.');
           }
           return contatto;
         });
@@ -154,11 +135,14 @@ export const useGruppi = () => {
           };
         }
 
+        const creatorIdentityNickname =
+          identita.identityNickname ?? identita.nickname;
         relay.uniscitiAlGruppo({
           groupId,
           groupName: nome,
           creatorId: identita.tacitusId,
           creatorNickname: identita.nickname,
+          creatorIdentityNickname,
           creatorPublicKey: creatorePublicKey,
           memberEpoch: 1,
           memberSignature: selfSignature,
@@ -170,6 +154,7 @@ export const useGruppi = () => {
             groupName: nome,
             targetId: invito.tacitusId,
             creatorNickname: identita.nickname,
+            creatorIdentityNickname,
             creatorPublicKey: creatorePublicKey,
             memberEpoch: invito.epoca,
             memberSignature: invito.firma,
@@ -184,6 +169,7 @@ export const useGruppi = () => {
           epocaCorrente: 1,
           certificatoMembro: {
             creatoreNickname: identita.nickname,
+            creatoreIdentityNickname: creatorIdentityNickname,
             creatorePublicKey,
             epoca: 1,
             firma: selfSignature,
@@ -207,7 +193,7 @@ export const useGruppi = () => {
       } catch (reason) {
         dispatch(
           erroreMostrato(
-            errorMessage(reason, 'Creazione del Gruppo non riuscita.'),
+            errorMessage(reason, 'Creazione del gruppo non riuscita.'),
           ),
         );
         throw reason;
@@ -220,27 +206,26 @@ export const useGruppi = () => {
     async (groupId: GroupId, targetId: TacitusId): Promise<void> => {
       try {
         const identita = leggiIdentitaLocale();
-        requirePrimaryDeviceForGroupAdmin(identita);
         const state = store.getState();
         const gruppo = state.gruppi.perGruppo[groupId];
         if (!gruppo || gruppo.stato !== 'attivo') {
-          throw new Error('Il Gruppo non è attivo.');
+          throw new Error('Il gruppo non è attivo.');
         }
         if (gruppo.creatoreId !== identita.tacitusId) {
-          throw new Error('Solo il Creatore può invitare nuovi Contatti.');
+          throw new Error('Solo il creatore può invitare nuovi contatti.');
         }
         if (
           targetId === identita.tacitusId ||
           state.relazioni.blocchi[targetId]
         ) {
-          throw new Error('Non puoi invitare questo Contatto.');
+          throw new Error('Non puoi invitare questo contatto.');
         }
         const contatto = state.relazioni.contatti[targetId];
         if (!contatto) {
-          throw new Error('Puoi invitare soltanto Contatti in rubrica.');
+          throw new Error('Puoi invitare soltanto contatti in rubrica.');
         }
         if (gruppo.membri[targetId] || gruppo.invitatiInAttesa[targetId]) {
-          throw new Error('Il Contatto è già stato invitato o aggiunto.');
+          throw new Error('Il contatto è già stato invitato o aggiunto.');
         }
         if (
           Object.keys(gruppo.invitatiInAttesa).length >=
@@ -270,11 +255,15 @@ export const useGruppi = () => {
         const latest = store.getState().gruppi.perGruppo[groupId];
         if (!latest || latest.stato !== 'attivo') return;
 
+        const creatorIdentityNickname =
+          latest.certificatoMembro.creatoreIdentityNickname ??
+          identita.identityNickname;
         leggiRelay().inviaInvitoGruppo({
           groupId,
           groupName: latest.nome,
           targetId,
           creatorNickname: latest.certificatoMembro.creatoreNickname,
+          ...(creatorIdentityNickname ? { creatorIdentityNickname } : {}),
           creatorPublicKey: latest.certificatoMembro.creatorePublicKey,
           memberEpoch: nextEpoch,
           memberSignature: firma,
@@ -304,7 +293,6 @@ export const useGruppi = () => {
     (groupId: GroupId, targetId: TacitusId): void => {
       try {
         const identita = leggiIdentitaLocale();
-        requirePrimaryDeviceForGroupAdmin(identita);
         const gruppo = store.getState().gruppi.perGruppo[groupId];
         if (
           !gruppo ||
@@ -330,7 +318,6 @@ export const useGruppi = () => {
   const accettaInvito = useCallback(
     (groupId: GroupId): void => {
       try {
-        rejectIfLinkedDevice();
         const state = store.getState();
         const invito = state.gruppi.invitiRicevuti[groupId];
         if (!invito) return;
@@ -339,7 +326,7 @@ export const useGruppi = () => {
         ).length;
         if (otherActiveCount >= MAX_ACTIVE_GROUPS) {
           throw new Error(
-            `Puoi partecipare al massimo a ${MAX_ACTIVE_GROUPS} Gruppi attivi.`,
+            `Puoi partecipare al massimo a ${MAX_ACTIVE_GROUPS} gruppi attivi.`,
           );
         }
         leggiRelay().rispondiInvitoGruppo(groupId, true);
@@ -358,7 +345,6 @@ export const useGruppi = () => {
   const rifiutaInvito = useCallback(
     (groupId: GroupId): void => {
       try {
-        rejectIfLinkedDevice();
         if (!store.getState().gruppi.invitiRicevuti[groupId]) return;
         leggiRelay().rispondiInvitoGruppo(groupId, false);
         dispatch(invitoGruppoRifiutatoLocalmente(groupId));
@@ -375,7 +361,6 @@ export const useGruppi = () => {
     async (groupId: GroupId, targetId: TacitusId): Promise<void> => {
       try {
         const identita = leggiIdentitaLocale();
-        requirePrimaryDeviceForGroupAdmin(identita);
         const gruppo = store.getState().gruppi.perGruppo[groupId];
         if (
           !gruppo ||
@@ -433,7 +418,6 @@ export const useGruppi = () => {
     async (groupId: GroupId): Promise<void> => {
       try {
         const identita = leggiIdentitaLocale();
-        requirePrimaryDeviceForGroupAdmin(identita);
         const gruppo = store.getState().gruppi.perGruppo[groupId];
         if (!gruppo || gruppo.creatoreId !== identita.tacitusId) return;
         if (gruppo.stato === 'attivo') {
@@ -449,7 +433,7 @@ export const useGruppi = () => {
       } catch (reason) {
         dispatch(
           erroreMostrato(
-            errorMessage(reason, 'Eliminazione del Gruppo non riuscita.'),
+            errorMessage(reason, 'Eliminazione del gruppo non riuscita.'),
           ),
         );
       }
@@ -461,7 +445,6 @@ export const useGruppi = () => {
     (groupId: GroupId): void => {
       try {
         const identita = leggiIdentitaLocale();
-        requirePrimaryDeviceForGroupAdmin(identita);
         const gruppo = store.getState().gruppi.perGruppo[groupId];
         if (!gruppo || gruppo.creatoreId === identita.tacitusId) return;
         if (gruppo.stato === 'attivo') {
@@ -475,7 +458,7 @@ export const useGruppi = () => {
       } catch (reason) {
         dispatch(
           erroreMostrato(
-            errorMessage(reason, 'Uscita dal Gruppo non riuscita.'),
+            errorMessage(reason, 'Uscita dal gruppo non riuscita.'),
           ),
         );
       }

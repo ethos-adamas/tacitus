@@ -1228,8 +1228,13 @@ async fn protocol_v3_push_frame_parsing_e_rifiuto_prima_di_auth_ready() {
         &serde_json::to_string(&FrameServer::AutenticazioneCompletata {
             v: 3,
             nickname: "alice".into(),
+            identity_nickname: None,
+            nickname_updated_at: None,
             tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC".into(),
+            device_id: None,
+            key_bundle: None,
             vapid_public_key: None,
+            blocked_ids: Vec::new(),
         })
         .unwrap(),
     )
@@ -1240,8 +1245,13 @@ async fn protocol_v3_push_frame_parsing_e_rifiuto_prima_di_auth_ready() {
         &serde_json::to_string(&FrameServer::AutenticazioneCompletata {
             v: 3,
             nickname: "alice".into(),
+            identity_nickname: None,
+            nickname_updated_at: None,
             tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC".into(),
+            device_id: None,
+            key_bundle: None,
             vapid_public_key: Some("BTestKey".into()),
+            blocked_ids: Vec::new(),
         })
         .unwrap(),
     )

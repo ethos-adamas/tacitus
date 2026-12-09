@@ -39,6 +39,8 @@ enum MessaggioActor {
     },
     Registra {
         registrazione: RegistrazioneSessione,
+        device_id: Option<DeviceId>,
+        label: Option<String>,
         separa_iniziali: bool,
         risposta: oneshot::Sender<Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>>,
     },
@@ -46,6 +48,7 @@ enum MessaggioActor {
         tacitus_id: TacitusId,
         device_id: DeviceId,
         device_public_key: Vec<u8>,
+        features: Vec<String>,
         sessione: SessionId,
         destinatario: Arc<dyn DestinatarioSessione>,
         risposta: oneshot::Sender<Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>>,
@@ -89,12 +92,35 @@ impl RelayHandle {
         registrazione: RegistrazioneSessione,
     ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
     {
+        self.registra_con_drenaggio_opzionale(registrazione, None, None)
+    }
+
+    /// Registers a WebSocket session for an explicit device ID and optional human-readable label.
+    pub fn registra_con_drenaggio_dispositivo(
+        &self,
+        registrazione: RegistrazioneSessione,
+        device_id: DeviceId,
+        label: Option<String>,
+    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
+    {
+        self.registra_con_drenaggio_opzionale(registrazione, Some(device_id), label)
+    }
+
+    fn registra_con_drenaggio_opzionale(
+        &self,
+        registrazione: RegistrazioneSessione,
+        device_id: Option<DeviceId>,
+        label: Option<String>,
+    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
+    {
         let mailbox = self.mailbox.clone();
         let metriche = self.metriche.clone();
         async move {
             let (risposta, ricevitore) = oneshot::channel();
             if let Err(errore) = mailbox.try_send(MessaggioActor::Registra {
                 registrazione,
+                device_id,
+                label,
                 separa_iniziali: true,
                 risposta,
             }) {
@@ -127,6 +153,7 @@ impl RelayHandle {
         tacitus_id: TacitusId,
         device_id: DeviceId,
         device_public_key: Vec<u8>,
+        features: Vec<String>,
         sessione: SessionId,
         destinatario: Arc<dyn DestinatarioSessione>,
     ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
@@ -139,6 +166,7 @@ impl RelayHandle {
                 tacitus_id,
                 device_id,
                 device_public_key,
+                features,
                 sessione,
                 destinatario,
                 risposta,
@@ -358,6 +386,8 @@ impl CoordinatoreRelay for RelayHandle {
             let (risposta, ricevitore) = oneshot::channel();
             if let Err(errore) = mailbox.try_send(MessaggioActor::Registra {
                 registrazione,
+                device_id: None,
+                label: None,
                 separa_iniziali: false,
                 risposta,
             }) {
@@ -477,16 +507,20 @@ impl RelayActor {
                         }
                         MessaggioActor::Registra {
                             registrazione,
+                            device_id,
+                            label,
                             separa_iniziali,
                             risposta,
                         } => {
-                            let risultato = self.registra(registrazione, separa_iniziali);
+                            let risultato =
+                                self.registra(registrazione, device_id, label, separa_iniziali);
                             let _ = risposta.send(risultato);
                         }
                         MessaggioActor::RegistraDispositivo {
                             tacitus_id,
                             device_id,
                             device_public_key,
+                            features,
                             sessione,
                             destinatario,
                             risposta,
@@ -495,6 +529,7 @@ impl RelayActor {
                                 tacitus_id,
                                 device_id,
                                 device_public_key,
+                                features,
                                 sessione,
                                 destinatario,
                             );
@@ -575,6 +610,7 @@ impl RelayActor {
     ) -> usize {
         self.relay.applica_inviti_scaduti(inviti_scaduti);
         self.relay.pulisci_richieste_contatto_scadute(ora);
+        self.relay.pulisci_tombstone_blocchi_scaduti(ora);
         if scaduti_coda > 0 {
             self.metriche
                 .registra_coda_offline(EsitoCodaOffline::Expired, scaduti_coda as u64);
@@ -634,7 +670,8 @@ impl RelayActor {
             | ComandoRelay::RegistraPasskey { sessione, .. }
             | ComandoRelay::AutorizzaDispositivo { sessione, .. }
             | ComandoRelay::RevocaDispositivo { sessione, .. }
-            | ComandoRelay::ElencaDispositivi { sessione, .. } => Some(sessione.clone()),
+            | ComandoRelay::ElencaDispositivi { sessione, .. }
+            | ComandoRelay::AggiornaNickname { sessione, .. } => Some(sessione.clone()),
             ComandoRelay::Disconnetti { .. }
             | ComandoRelay::ScadenzaSessione { .. }
             | ComandoRelay::Instrada { .. }
@@ -681,16 +718,18 @@ impl RelayActor {
         tacitus_id: TacitusId,
         device_id: DeviceId,
         device_public_key: Vec<u8>,
+        features: Vec<String>,
         sessione: SessionId,
         destinatario: Arc<dyn DestinatarioSessione>,
     ) -> Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore> {
         self.destinatari
             .insert(sessione.clone(), Arc::clone(&destinatario));
-        let eventi = match self.relay.registra_dispositivo_collegato(
+        let eventi = match self.relay.registra_dispositivo_collegato_con_dettagli(
             tacitus_id,
             device_id,
             device_public_key,
             sessione.clone(),
+            features,
         ) {
             Ok(eventi) => eventi,
             Err(errore) => {
@@ -725,6 +764,8 @@ impl RelayActor {
     fn registra(
         &mut self,
         registrazione: RegistrazioneSessione,
+        device_id: Option<DeviceId>,
+        label: Option<String>,
         separa_iniziali: bool,
     ) -> Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore> {
         let RegistrazioneSessione {
@@ -736,9 +777,14 @@ impl RelayActor {
         } = registrazione;
         self.destinatari
             .insert(sessione.clone(), Arc::clone(&destinatario));
-        let (risultato, esito_coda) =
-            self.relay
-                .registra_con_dettagli(identita, sessione.clone(), blocchi, features);
+        let (risultato, esito_coda) = self.relay.registra_con_dettagli_dispositivo(
+            identita,
+            sessione.clone(),
+            device_id.unwrap_or_else(DeviceId::legacy),
+            label,
+            blocchi,
+            features,
+        );
         self.registra_esito_coda(esito_coda);
         let eventi = match risultato {
             Ok(eventi) => eventi,

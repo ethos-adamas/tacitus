@@ -36,6 +36,7 @@ impl fmt::Display for TacitusId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentitaAutenticata {
     tacitus_id: TacitusId,
+    identity_nickname: String,
     nickname: String,
     documento_pubblico: Vec<u8>,
 }
@@ -46,11 +47,21 @@ impl IdentitaAutenticata {
         nickname: String,
         documento_pubblico: Vec<u8>,
     ) -> Result<Self, IdentitaNonValida> {
-        if nickname.is_empty() || documento_pubblico.is_empty() {
+        Self::con_identity_nickname(tacitus_id, nickname.clone(), nickname, documento_pubblico)
+    }
+
+    pub fn con_identity_nickname(
+        tacitus_id: TacitusId,
+        identity_nickname: String,
+        nickname: String,
+        documento_pubblico: Vec<u8>,
+    ) -> Result<Self, IdentitaNonValida> {
+        if identity_nickname.is_empty() || nickname.is_empty() || documento_pubblico.is_empty() {
             return Err(IdentitaNonValida);
         }
         Ok(Self {
             tacitus_id,
+            identity_nickname,
             nickname,
             documento_pubblico,
         })
@@ -60,8 +71,18 @@ impl IdentitaAutenticata {
         &self.tacitus_id
     }
 
+    pub fn identity_nickname(&self) -> &str {
+        &self.identity_nickname
+    }
+
     pub fn nickname(&self) -> &str {
         &self.nickname
+    }
+
+    pub fn imposta_nickname(&mut self, nickname: String) {
+        if !nickname.is_empty() {
+            self.nickname = nickname;
+        }
     }
 
     pub fn documento_pubblico(&self) -> &[u8] {

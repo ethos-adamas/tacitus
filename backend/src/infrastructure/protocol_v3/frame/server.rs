@@ -14,6 +14,8 @@ pub struct MembroGruppoWire {
     pub nickname: String,
     pub member_epoch: u64,
     pub online: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -56,9 +58,19 @@ pub enum FrameServer {
     AutenticazioneCompletata {
         v: u8,
         nickname: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        identity_nickname: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        nickname_updated_at: Option<u64>,
         tacitus_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        key_bundle: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         vapid_public_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocked_ids: Vec<String>,
     },
     #[serde(rename = "queue.drained")]
     CodaOfflineDrenata { v: u8 },
@@ -98,6 +110,8 @@ pub enum FrameServer {
         online: bool,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         peer_features: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        devices: Vec<String>,
     },
     #[serde(rename = "contact.reconnect.synced")]
     RiconnessioneSincronizzata { v: u8, request_id: String },
@@ -122,7 +136,8 @@ pub enum FrameServer {
     #[serde(rename = "contact.unblocked")]
     SbloccoConfermato {
         v: u8,
-        request_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         tacitus_id: String,
     },
     #[serde(rename = "presence.changed")]
@@ -130,6 +145,8 @@ pub enum FrameServer {
         v: u8,
         tacitus_id: String,
         online: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        devices: Vec<String>,
     },
     #[serde(rename = "handshake.sent")]
     HandshakeInviato { v: u8, request_id: String },
@@ -137,6 +154,8 @@ pub enum FrameServer {
     HandshakeRicevuto {
         v: u8,
         from_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
         body: String,
     },
     #[serde(rename = "message.sent")]
@@ -150,6 +169,8 @@ pub enum FrameServer {
     MessaggioRicevuto {
         v: u8,
         from_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
         body: String,
     },
     #[serde(rename = "group.state")]
@@ -169,12 +190,22 @@ pub enum FrameServer {
         tacitus_id: String,
         nickname: String,
         member_epoch: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        device_ids: Vec<String>,
     },
     #[serde(rename = "group.member.offline")]
     MembroGruppoOffline {
         v: u8,
         group_id: String,
         tacitus_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        online: Option<bool>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        device_ids: Vec<String>,
     },
     #[serde(rename = "group.member.left")]
     MembroGruppoUscito {
@@ -205,6 +236,8 @@ pub enum FrameServer {
         group_name: String,
         creator_id: String,
         creator_nickname: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        creator_identity_nickname: Option<String>,
         creator_public_key: String,
         member_epoch: u64,
         member_signature: String,
@@ -252,6 +285,8 @@ pub enum FrameServer {
         v: u8,
         group_id: String,
         from_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
         kind: &'static str,
         body: String,
     },
@@ -268,6 +303,8 @@ pub enum FrameServer {
         v: u8,
         group_id: String,
         from_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
         body: String,
     },
     #[serde(rename = "group.left")]
@@ -336,6 +373,29 @@ pub enum FrameServer {
         sync_kind: &'static str,
         body: String,
     },
+    #[serde(rename = "identity.nickname.updated")]
+    NicknameIdentitaAggiornato {
+        v: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        nickname: String,
+        updated_at: u64,
+    },
+    #[serde(rename = "contact.nickname.updated")]
+    NicknameContattoAggiornato {
+        v: u8,
+        tacitus_id: String,
+        nickname: String,
+        updated_at: u64,
+    },
+    #[serde(rename = "group.member.nickname.updated")]
+    NicknameMembroGruppoAggiornato {
+        v: u8,
+        group_id: String,
+        tacitus_id: String,
+        nickname: String,
+        updated_at: u64,
+    },
     #[serde(rename = "error")]
     Errore {
         v: u8,
@@ -357,12 +417,22 @@ impl From<EventoSessione> for FrameServer {
         match evento {
             EventoSessione::AutenticazioneCompletata {
                 nickname,
+                identity_nickname,
+                nickname_updated_at,
                 tacitus_id,
+                device_id,
+                key_bundle,
+                blocked_ids,
             } => Self::AutenticazioneCompletata {
                 v: VERSIONE_PROTOCOLLO,
                 nickname,
+                identity_nickname,
+                nickname_updated_at,
                 tacitus_id: tacitus_id.to_string(),
+                device_id: Some(device_id.as_str().to_owned()),
+                key_bundle,
                 vapid_public_key: None,
+                blocked_ids: blocked_ids.into_iter().map(|id| id.to_string()).collect(),
             },
             EventoSessione::CodaOfflineDrenata => Self::CodaOfflineDrenata {
                 v: VERSIONE_PROTOCOLLO,
@@ -406,12 +476,14 @@ impl From<EventoSessione> for FrameServer {
                 nickname,
                 presenza,
                 peer_features,
+                devices,
             } => Self::ContattoAssociato {
                 v: VERSIONE_PROTOCOLLO,
                 tacitus_id: tacitus_id.to_string(),
                 nickname,
                 online: presenza.online(),
                 peer_features,
+                devices: devices.into_iter().map(|d| d.to_string()).collect(),
             },
             EventoSessione::RiconnessioneSincronizzata { richiesta } => {
                 Self::RiconnessioneSincronizzata {
@@ -445,16 +517,18 @@ impl From<EventoSessione> for FrameServer {
                 tacitus_id,
             } => Self::SbloccoConfermato {
                 v: VERSIONE_PROTOCOLLO,
-                request_id: richiesta.as_str().to_owned(),
+                request_id: richiesta.map(|id| id.as_str().to_owned()),
                 tacitus_id: tacitus_id.to_string(),
             },
             EventoSessione::PresenzaCambiata {
                 tacitus_id,
                 presenza,
+                devices,
             } => Self::PresenzaCambiata {
                 v: VERSIONE_PROTOCOLLO,
                 tacitus_id: tacitus_id.to_string(),
                 online: presenza.online(),
+                devices: devices.into_iter().map(|d| d.to_string()).collect(),
             },
             EventoSessione::PayloadInviato {
                 richiesta,
@@ -473,20 +547,26 @@ impl From<EventoSessione> for FrameServer {
             },
             EventoSessione::PayloadRicevuto {
                 mittente,
+                mittente_device_id,
                 tipo,
                 corpo,
-            } => match tipo {
-                TipoPayload::Handshake => Self::HandshakeRicevuto {
-                    v: VERSIONE_PROTOCOLLO,
-                    from_id: mittente.to_string(),
-                    body: corpo.as_str().to_owned(),
-                },
-                TipoPayload::Messaggio => Self::MessaggioRicevuto {
-                    v: VERSIONE_PROTOCOLLO,
-                    from_id: mittente.to_string(),
-                    body: corpo.as_str().to_owned(),
-                },
-            },
+            } => {
+                let from_device_id = mittente_device_id.map(|d| d.as_str().to_owned());
+                match tipo {
+                    TipoPayload::Handshake => Self::HandshakeRicevuto {
+                        v: VERSIONE_PROTOCOLLO,
+                        from_id: mittente.to_string(),
+                        from_device_id,
+                        body: corpo.as_str().to_owned(),
+                    },
+                    TipoPayload::Messaggio => Self::MessaggioRicevuto {
+                        v: VERSIONE_PROTOCOLLO,
+                        from_id: mittente.to_string(),
+                        from_device_id,
+                        body: corpo.as_str().to_owned(),
+                    },
+                }
+            }
             EventoSessione::StatoGruppo {
                 richiesta,
                 group_id,
@@ -507,6 +587,7 @@ impl From<EventoSessione> for FrameServer {
                         nickname: m.nickname,
                         member_epoch: m.epoca,
                         online: m.online,
+                        device_ids: m.device_ids.into_iter().map(|d| d.to_string()).collect(),
                     })
                     .collect(),
                 revocations: revoche
@@ -518,20 +599,33 @@ impl From<EventoSessione> for FrameServer {
                     })
                     .collect(),
             },
-            EventoSessione::MembroGruppoOnline { group_id, membro } => Self::MembroGruppoOnline {
+            EventoSessione::MembroGruppoOnline {
+                group_id,
+                membro,
+                device_id,
+                device_ids,
+            } => Self::MembroGruppoOnline {
                 v: VERSIONE_PROTOCOLLO,
                 group_id: group_id.to_string(),
                 tacitus_id: membro.tacitus_id.to_string(),
                 nickname: membro.nickname,
                 member_epoch: membro.epoca,
+                device_id: device_id.map(|d| d.as_str().to_owned()),
+                device_ids: device_ids.into_iter().map(|d| d.to_string()).collect(),
             },
             EventoSessione::MembroGruppoOffline {
                 group_id,
                 tacitus_id,
+                device_id,
+                online,
+                device_ids,
             } => Self::MembroGruppoOffline {
                 v: VERSIONE_PROTOCOLLO,
                 group_id: group_id.to_string(),
                 tacitus_id: tacitus_id.to_string(),
+                device_id: device_id.map(|d| d.as_str().to_owned()),
+                online: Some(online),
+                device_ids: device_ids.into_iter().map(|d| d.to_string()).collect(),
             },
             EventoSessione::MembroGruppoUscito {
                 group_id,
@@ -563,6 +657,7 @@ impl From<EventoSessione> for FrameServer {
                 nome,
                 creatore_id,
                 creatore_nickname,
+                creatore_identity_nickname,
                 creatore_chiave_pubblica,
                 epoca,
                 firma,
@@ -572,6 +667,7 @@ impl From<EventoSessione> for FrameServer {
                 group_name: nome.as_str().to_owned(),
                 creator_id: creatore_id.to_string(),
                 creator_nickname: creatore_nickname,
+                creator_identity_nickname: creatore_identity_nickname,
                 creator_public_key: URL_SAFE_NO_PAD.encode(creatore_chiave_pubblica),
                 member_epoch: epoca,
                 member_signature: URL_SAFE_NO_PAD.encode(firma),
@@ -631,12 +727,14 @@ impl From<EventoSessione> for FrameServer {
             EventoSessione::PayloadPairwiseGruppoRicevuto {
                 group_id,
                 mittente,
+                mittente_device_id,
                 tipo,
                 corpo,
             } => Self::PayloadPairwiseGruppoRicevuto {
                 v: VERSIONE_PROTOCOLLO,
                 group_id: group_id.to_string(),
                 from_id: mittente.to_string(),
+                from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
                 kind: kind_pairwise_wire(tipo),
                 body: corpo.as_str().to_owned(),
             },
@@ -653,11 +751,13 @@ impl From<EventoSessione> for FrameServer {
             EventoSessione::MessaggioGruppoRicevuto {
                 group_id,
                 mittente,
+                mittente_device_id,
                 corpo,
             } => Self::MessaggioGruppoRicevuto {
                 v: VERSIONE_PROTOCOLLO,
                 group_id: group_id.to_string(),
                 from_id: mittente.to_string(),
+                from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
                 body: corpo.as_str().to_owned(),
             },
             EventoSessione::GruppoAbbandonato {
@@ -771,6 +871,38 @@ impl From<EventoSessione> for FrameServer {
                 from_device_id: mittente_device_id.to_string(),
                 sync_kind: tipo.as_str(),
                 body: corpo.as_str().to_owned(),
+            },
+            EventoSessione::NicknameIdentitaAggiornato {
+                richiesta,
+                nickname,
+                updated_at,
+            } => Self::NicknameIdentitaAggiornato {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.map(|id| id.as_str().to_owned()),
+                nickname,
+                updated_at,
+            },
+            EventoSessione::NicknameContattoAggiornato {
+                tacitus_id,
+                nickname,
+                updated_at,
+            } => Self::NicknameContattoAggiornato {
+                v: VERSIONE_PROTOCOLLO,
+                tacitus_id: tacitus_id.to_string(),
+                nickname,
+                updated_at,
+            },
+            EventoSessione::NicknameMembroGruppoAggiornato {
+                group_id,
+                tacitus_id,
+                nickname,
+                updated_at,
+            } => Self::NicknameMembroGruppoAggiornato {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                tacitus_id: tacitus_id.to_string(),
+                nickname,
+                updated_at,
             },
         }
     }

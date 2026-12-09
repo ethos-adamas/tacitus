@@ -7,21 +7,20 @@ import { riceviAlbum } from '../album/trasferimentiAlbum';
 import { riceviFrameFileContatto } from '../files/trasferimentiFile';
 import {
   codaDrenata,
+  contattoAssociato,
   contattoBloccato,
   contattoRimosso,
   erroreMessaggioRelayRicevuto,
-  invioContattoCondivisoRemotoDispositivoRichiesto,
   invioContattoCondivisoRichiesto,
   invioMessaggioRichiesto,
-  invioRemotoDispositivoRichiesto,
   messaggioCifratoRicevuto,
   messaggioConfermatoRelay,
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
   notificaMessaggioRichiesta,
+  presenzaContattoCambiata,
   reazioneApplicata,
-  reazioneRemotaDispositivoRichiesta,
   reazioneRichiesta,
   relayConnesso,
   relayDisconnesso,
@@ -56,8 +55,14 @@ import type { RelayCommands } from '../../infrastructure/relay/relayConnection';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
+import {
+  outboxAccodata,
+  outboxContattoPulita,
+  outboxRimossa,
+} from '../store/outboxSlice';
 import type { RootState } from '../store/store';
 import {
+  LEGACY_DEVICE_ID,
   generaMessaggioId,
   type GestoreSessioniSicure,
 } from '../../infrastructure/secure-session/sessioniSicure';
@@ -96,6 +101,7 @@ const parseReconnectReceipt = (
 
 const verificaRicevutaRiconnessione = (
   tacitusId: TacitusId,
+  fromDeviceId: string | undefined,
   signature: string,
   sessioni: GestoreSessioniSicure,
   state: RootState,
@@ -105,12 +111,16 @@ const verificaRicevutaRiconnessione = (
     throw new Error('Ricevuta di riconnessione non valida.');
   }
   const contatto = state.relazioni?.contatti?.[tacitusId];
-  const peerPublicKey = sessioni.chiavePubblicaPeer(tacitusId);
+  const peerPublicKey = sessioni.chiavePubblicaPeer(tacitusId, fromDeviceId);
   if (!contatto || !peerPublicKey) {
     throw new Error('Ricevuta di riconnessione non valida.');
   }
   const ownId = ownIdFromState(state);
-  const signer = new IdentityDocument(contatto.nickname, peerPublicKey);
+  const signerNickname =
+    sessioni.nicknamePeer?.(tacitusId, fromDeviceId) ??
+    contatto.ricevutaRiconnessione?.nickname ??
+    contatto.nickname;
+  const signer = new IdentityDocument(signerNickname, peerPublicKey);
   try {
     if (parseTacitusId(signer.id) !== tacitusId) {
       throw new Error('Ricevuta di riconnessione non valida.');
@@ -140,6 +150,55 @@ const peerSupportaRicevuta = (
   state.relazioni?.peerFeatures?.[tacitusId]?.includes(
     RECONNECT_RECEIPT_FEATURE,
   ) === true;
+
+const inviaFrameSuDispositivi = (
+  state: RootState,
+  tacitusId: TacitusId,
+  sessioni: GestoreSessioniSicure,
+  relayAttivo: () => RelayCommands,
+  cifraPerDispositivo: (deviceId?: string) => string,
+): string[] => {
+  const readyDevices = sessioni.dispositiviPronti?.(tacitusId) ?? [];
+  if (
+    readyDevices.length === 0 ||
+    (readyDevices.length === 1 && readyDevices[0] === LEGACY_DEVICE_ID)
+  ) {
+    const body = cifraPerDispositivo();
+    const requestId = relayAttivo().inviaMessaggio(tacitusId, body);
+    return typeof requestId === 'string' ? [requestId] : [];
+  }
+  const peerOnline = state.presenzeContatti?.[tacitusId] === 'online';
+  const onlineDevices =
+    state.relazioni?.dispositiviOnlinePerContatto?.[tacitusId] ?? [];
+  const onlineReady =
+    peerOnline &&
+    onlineDevices.length > 0 &&
+    !(onlineDevices.length === 1 && onlineDevices[0] === LEGACY_DEVICE_ID)
+      ? readyDevices.filter(dev => onlineDevices.includes(dev))
+      : [];
+  const offlineCapable =
+    state.relazioni?.relazioni?.[tacitusId]?.offlineCapable === true;
+  const targets = offlineCapable
+    ? Array.from(new Set([...onlineReady, ...readyDevices]))
+    : onlineReady.length > 0
+      ? onlineReady
+      : readyDevices;
+  const requests: string[] = [];
+  for (const deviceId of targets) {
+    const body =
+      deviceId === LEGACY_DEVICE_ID
+        ? cifraPerDispositivo()
+        : cifraPerDispositivo(deviceId);
+    const requestId =
+      deviceId === LEGACY_DEVICE_ID
+        ? relayAttivo().inviaMessaggio(tacitusId, body)
+        : relayAttivo().inviaMessaggio(tacitusId, body, deviceId);
+    if (typeof requestId === 'string') {
+      requests.push(requestId);
+    }
+  }
+  return requests;
+};
 
 const inviaRicevutaRiconnessione = async (
   tacitusId: TacitusId,
@@ -173,8 +232,23 @@ const inviaRicevutaRiconnessione = async (
       type: RECONNECT_RECEIPT_TYPE,
       signature: toBase64Url(signature),
     });
-    const body = sessioni.cifraContenuto(tacitusId, content, Date.now());
-    relayAttivo().inviaMessaggio(tacitusId, body);
+    const nowMs = Date.now();
+    inviaFrameSuDispositivi(
+      currentState,
+      tacitusId,
+      sessioni,
+      relayAttivo,
+      deviceId =>
+        deviceId !== undefined
+          ? sessioni.cifraContenuto(
+              tacitusId,
+              content,
+              nowMs,
+              undefined,
+              deviceId,
+            )
+          : sessioni.cifraContenuto(tacitusId, content, nowMs),
+    );
     dispatch(statoCrittograficoAggiornato());
   } catch {
     return;
@@ -247,26 +321,22 @@ const ownIdFromState = (state: RootState): TacitusId =>
     ? state.identitaLocale.identita.tacitusId
     : leggiIdentitaLocale().tacitusId;
 
-const requireMessagingReady = (
+const canDeliver1to1Now = (
   state: RootState,
   tacitusId: TacitusId,
-): void => {
-  const contattoOnline = state.presenzeContatti[tacitusId] === 'online';
-  const relazione = state.relazioni.relazioni[tacitusId];
+  sessioni: GestoreSessioniSicure,
+): boolean => {
+  const contattoOnline = state.presenzeContatti?.[tacitusId] === 'online';
+  const relazione = state.relazioni?.relazioni?.[tacitusId];
   const offlineCapable = relazione?.offlineCapable === true;
-  if (
-    (state.connessioneRelay !== undefined &&
-      state.connessioneRelay !== 'online') ||
-    relazione?.stato !== 'attiva' ||
-    state.sessioniSicure[tacitusId] !== 'pronta' ||
-    (!contattoOnline && !offlineCapable)
-  ) {
-    throw new Error(
-      !contattoOnline && !offlineCapable
-        ? 'Il Contatto deve essere online.'
-        : 'Sessione sicura assente.',
-    );
-  }
+  return (
+    (state.connessioneRelay === undefined ||
+      state.connessioneRelay === 'online') &&
+    relazione?.stato === 'attiva' &&
+    (state.sessioniSicure?.[tacitusId] === 'pronta' ||
+      sessioni.pronta(tacitusId)) &&
+    (contattoOnline || offlineCapable)
+  );
 };
 
 export const registerMessaggiListeners = (
@@ -274,33 +344,211 @@ export const registerMessaggiListeners = (
   sessioni: GestoreSessioniSicure,
   relayAttivo: () => RelayCommands = leggiRelay,
 ): void => {
-  const pendingSent = new Map<
-    string,
-    {
-      tacitusId: TacitusId;
-      messageId: string;
-      testo: string;
-      rispostaA?: RiferimentoRisposta;
-    }
-  >();
-  const pendingReactions = new Map<
-    string,
-    {
-      tacitusId: TacitusId;
-      targetMessageId: string;
-      autoreId: TacitusId;
-      previousEmoji: string | null;
-    }
-  >();
+  type PendingMessageFanout = {
+    tacitusId: TacitusId;
+    messageId: string;
+    testo: string;
+    rispostaA?: RiferimentoRisposta;
+    totalTargets: number;
+    succeededTargets: number;
+    failedTargets: number;
+  };
+  type PendingReactionFanout = {
+    tacitusId: TacitusId;
+    targetMessageId: string;
+    autoreId: TacitusId;
+    previousEmoji: string | null;
+    totalTargets: number;
+    succeededTargets: number;
+    failedTargets: number;
+  };
+
+  const pendingFanouts = new Map<string, PendingMessageFanout>();
+  const pendingSent = new Map<string, string>();
+  const pendingReactionFanouts = new Map<string, PendingReactionFanout>();
+  const pendingReactions = new Map<string, string>();
   let drainingOfflineQueue = false;
 
   const deletePendingForPeer = (tacitusId: TacitusId) => {
-    pendingSent.forEach((item, key) => {
-      if (item.tacitusId === tacitusId) pendingSent.delete(key);
-    });
-    pendingReactions.forEach((item, key) => {
-      if (item.tacitusId === tacitusId) pendingReactions.delete(key);
-    });
+    for (const [messageId, fanout] of Array.from(pendingFanouts.entries())) {
+      if (fanout.tacitusId === tacitusId) pendingFanouts.delete(messageId);
+    }
+    for (const [reqId, messageId] of Array.from(pendingSent.entries())) {
+      if (!pendingFanouts.has(messageId)) pendingSent.delete(reqId);
+    }
+    for (const [fanoutKey, fanout] of Array.from(
+      pendingReactionFanouts.entries(),
+    )) {
+      if (fanout.tacitusId === tacitusId) {
+        pendingReactionFanouts.delete(fanoutKey);
+      }
+    }
+    for (const [reqId, fanoutKey] of Array.from(pendingReactions.entries())) {
+      if (!pendingReactionFanouts.has(fanoutKey)) {
+        pendingReactions.delete(reqId);
+      }
+    }
+  };
+
+  const encryptAndSend1to1Message = (
+    state: RootState,
+    tacitusId: TacitusId,
+    messageId: string,
+    testo: string,
+    creatoIl: number,
+    rispostaA?: RiferimentoRisposta,
+    contattoCondiviso?: { tacitusId: TacitusId; nickname: string },
+  ) => {
+    const requests = inviaFrameSuDispositivi(
+      state,
+      tacitusId,
+      sessioni,
+      relayAttivo,
+      deviceId => {
+        if (contattoCondiviso) {
+          const content = serializeContenutoMessaggio({
+            type: 'chat.contact',
+            tacitusId: contattoCondiviso.tacitusId,
+            nickname: contattoCondiviso.nickname,
+          });
+          return deviceId !== undefined
+            ? sessioni.cifraContenuto(
+                tacitusId,
+                content,
+                creatoIl,
+                messageId,
+                deviceId,
+              )
+            : sessioni.cifraContenuto(tacitusId, content, creatoIl, messageId);
+        }
+        if (rispostaA) {
+          const content = serializeContenutoMessaggio({
+            type: 'chat.reply',
+            text: testo,
+            replyTo: rispostaA,
+          });
+          return deviceId !== undefined
+            ? sessioni.cifraContenuto(
+                tacitusId,
+                content,
+                creatoIl,
+                messageId,
+                deviceId,
+              )
+            : sessioni.cifraContenuto(tacitusId, content, creatoIl, messageId);
+        }
+        return deviceId !== undefined
+          ? sessioni.cifra(tacitusId, testo, creatoIl, messageId, deviceId)
+          : sessioni.cifra(tacitusId, testo, creatoIl, messageId);
+      },
+    );
+    if (requests.length > 0) {
+      pendingFanouts.set(messageId, {
+        tacitusId,
+        messageId,
+        testo,
+        ...(rispostaA ? { rispostaA } : {}),
+        totalTargets: requests.length,
+        succeededTargets: 0,
+        failedTargets: 0,
+      });
+      for (const richiesta of requests) {
+        pendingSent.set(richiesta, messageId);
+      }
+    }
+  };
+
+  const flushContactOutbox = (
+    tacitusId: TacitusId,
+    getState: () => unknown,
+    dispatch: (action: { type: string; payload?: unknown }) => unknown,
+  ) => {
+    const state = getState() as RootState;
+    const outboxItems = state.outbox?.items;
+    if (!outboxItems?.length) return;
+    if (!canDeliver1to1Now(state, tacitusId, sessioni)) return;
+    let sentAny = false;
+    for (const item of outboxItems) {
+      if (item.kind === 'contatto.messaggio' && item.contattoId === tacitusId) {
+        try {
+          encryptAndSend1to1Message(
+            getState() as RootState,
+            tacitusId,
+            item.id,
+            item.testo,
+            item.creatoIl,
+            item.rispostaA,
+            item.contattoCondiviso,
+          );
+          dispatch(outboxRimossa(item.id));
+          sentAny = true;
+        } catch {
+          break;
+        }
+      } else if (
+        item.kind === 'contatto.reazione' &&
+        item.contattoId === tacitusId
+      ) {
+        try {
+          const latestState = getState() as RootState;
+          const ownId = ownIdFromState(latestState);
+          const conv = latestState.conversazioni.perContatto[tacitusId];
+          const target = conv?.messaggi.find(m => m.id === item.messageId);
+          if (!target) {
+            dispatch(outboxRimossa(item.id));
+            continue;
+          }
+          const content = serializeContenutoMessaggio({
+            type: 'chat.reaction',
+            targetMessageId: item.messageId,
+            emoji: item.emoji,
+          });
+          const reqId = generaMessaggioId();
+          const requests = inviaFrameSuDispositivi(
+            latestState,
+            tacitusId,
+            sessioni,
+            relayAttivo,
+            deviceId =>
+              deviceId !== undefined
+                ? sessioni.cifraContenuto(
+                    tacitusId,
+                    content,
+                    item.creatoIl,
+                    reqId,
+                    deviceId,
+                  )
+                : sessioni.cifraContenuto(
+                    tacitusId,
+                    content,
+                    item.creatoIl,
+                    reqId,
+                  ),
+          );
+          if (requests.length > 0) {
+            pendingReactionFanouts.set(reqId, {
+              tacitusId,
+              targetMessageId: item.messageId,
+              autoreId: ownId,
+              previousEmoji: target.reazioni?.[ownId] ?? null,
+              totalTargets: requests.length,
+              succeededTargets: 0,
+              failedTargets: 0,
+            });
+            for (const richiesta of requests) {
+              pendingReactions.set(richiesta, reqId);
+            }
+          }
+          dispatch(outboxRimossa(item.id));
+          sentAny = true;
+        } catch {
+          break;
+        }
+      }
+    }
+    if (sentAny) {
+      dispatch(statoCrittograficoAggiornato());
+    }
   };
 
   startListening({
@@ -313,53 +561,19 @@ export const registerMessaggiListeners = (
         const testo = conversazione.bozza.trim();
         if (!testo) return;
         if (testo.length > MAX_MESSAGE_LENGTH) {
-          throw new Error('Il Messaggio supera il limite consentito.');
+          throw new Error('Il messaggio supera il limite consentito.');
         }
-        requireMessagingReady(state, tacitusId);
+        if (
+          !state.relazioni?.contatti?.[tacitusId] ||
+          state.relazioni?.blocchi?.[tacitusId]
+        ) {
+          return;
+        }
         const creatoIl = Date.now();
         const messageId = generaMessaggioId();
         const rispostaA = conversazione.rispostaInCorso;
-        const localIdentity = (() => {
-          try {
-            return leggiIdentitaLocale();
-          } catch {
-            return undefined;
-          }
-        })();
-        if (
-          localIdentity?.provider === 'linked-device' &&
-          !sessioni.pronta(tacitusId)
-        ) {
-          dispatch(
-            invioRemotoDispositivoRichiesto({
-              tacitusId,
-              testo,
-              ...(rispostaA ? { rispostaA } : {}),
-            }),
-          );
-          return;
-        }
-        const body = rispostaA
-          ? sessioni.cifraContenuto(
-              tacitusId,
-              serializeContenutoMessaggio({
-                type: 'chat.reply',
-                text: testo,
-                replyTo: rispostaA,
-              }),
-              creatoIl,
-              messageId,
-            )
-          : sessioni.cifra(tacitusId, testo, creatoIl, messageId);
-        const richiesta = relayAttivo().inviaMessaggio(tacitusId, body);
-        if (typeof richiesta === 'string') {
-          pendingSent.set(richiesta, {
-            tacitusId,
-            messageId,
-            testo,
-            ...(rispostaA ? { rispostaA } : {}),
-          });
-        }
+        const canSend = canDeliver1to1Now(state, tacitusId, sessioni);
+
         dispatch(
           messaggioInviato({
             tacitusId,
@@ -372,6 +586,60 @@ export const registerMessaggiListeners = (
             },
           }),
         );
+
+        if (canSend) {
+          try {
+            encryptAndSend1to1Message(
+              getState() as RootState,
+              tacitusId,
+              messageId,
+              testo,
+              creatoIl,
+              rispostaA,
+            );
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: messageId,
+                  kind: 'contatto.messaggio',
+                  contattoId: tacitusId,
+                  testo,
+                  creatoIl,
+                  ...(rispostaA ? { rispostaA } : {}),
+                }),
+              );
+            } else {
+              dispatch(
+                messaggioNonInviato({
+                  tacitusId,
+                  messageId,
+                  testo,
+                  ...(rispostaA ? { rispostaA } : {}),
+                }),
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Invio non riuscito.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'contatto.messaggio',
+              contattoId: tacitusId,
+              testo,
+              creatoIl,
+              ...(rispostaA ? { rispostaA } : {}),
+            }),
+          );
+        }
       } catch (reason) {
         dispatch(
           erroreMostrato(
@@ -396,53 +664,21 @@ export const registerMessaggiListeners = (
         const state = getState() as RootState;
         const conversazione = state.conversazioni.perContatto[tacitusId];
         if (!conversazione) return;
+        if (
+          !state.relazioni?.contatti?.[tacitusId] ||
+          state.relazioni?.blocchi?.[tacitusId]
+        ) {
+          return;
+        }
         const target = conversazione.messaggi.find(
           messaggio => messaggio.id === targetMessageId,
         );
         if (!target) return;
-        requireMessagingReady(state, tacitusId);
         const ownId = ownIdFromState(state);
-        const identita = (() => {
-          try {
-            return leggiIdentitaLocale();
-          } catch {
-            return undefined;
-          }
-        })();
-        if (
-          identita?.provider === 'linked-device' &&
-          !sessioni.pronta(tacitusId)
-        ) {
-          dispatch(
-            reazioneRemotaDispositivoRichiesta({
-              tacitusId,
-              targetMessageId,
-              emoji,
-            }),
-          );
-          return;
-        }
         const previousEmoji = target.reazioni?.[ownId] ?? null;
-        const content = serializeContenutoMessaggio({
-          type: 'chat.reaction',
-          targetMessageId,
-          emoji,
-        });
-        const body = sessioni.cifraContenuto(
-          tacitusId,
-          content,
-          Date.now(),
-          generaMessaggioId(),
-        );
-        const richiesta = relayAttivo().inviaMessaggio(tacitusId, body);
-        if (typeof richiesta === 'string') {
-          pendingReactions.set(richiesta, {
-            tacitusId,
-            targetMessageId,
-            autoreId: ownId,
-            previousEmoji,
-          });
-        }
+        const canSend = canDeliver1to1Now(state, tacitusId, sessioni);
+        const nowMs = Date.now();
+
         dispatch(
           reazioneApplicata({
             tacitusId,
@@ -452,6 +688,94 @@ export const registerMessaggiListeners = (
             ricevuta: false,
           }),
         );
+
+        if (canSend) {
+          try {
+            const content = serializeContenutoMessaggio({
+              type: 'chat.reaction',
+              targetMessageId,
+              emoji,
+            });
+            const reqMsgId = generaMessaggioId();
+            const requests = inviaFrameSuDispositivi(
+              getState() as RootState,
+              tacitusId,
+              sessioni,
+              relayAttivo,
+              deviceId =>
+                deviceId !== undefined
+                  ? sessioni.cifraContenuto(
+                      tacitusId,
+                      content,
+                      nowMs,
+                      reqMsgId,
+                      deviceId,
+                    )
+                  : sessioni.cifraContenuto(
+                      tacitusId,
+                      content,
+                      nowMs,
+                      reqMsgId,
+                    ),
+            );
+            if (requests.length > 0) {
+              pendingReactionFanouts.set(reqMsgId, {
+                tacitusId,
+                targetMessageId,
+                autoreId: ownId,
+                previousEmoji,
+                totalTargets: requests.length,
+                succeededTargets: 0,
+                failedTargets: 0,
+              });
+              for (const richiesta of requests) {
+                pendingReactions.set(richiesta, reqMsgId);
+              }
+            }
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: `react:${tacitusId}:${targetMessageId}`,
+                  kind: 'contatto.reazione',
+                  contattoId: tacitusId,
+                  messageId: targetMessageId,
+                  emoji,
+                  creatoIl: nowMs,
+                }),
+              );
+            } else {
+              dispatch(
+                reazioneApplicata({
+                  tacitusId,
+                  targetMessageId,
+                  autoreId: ownId,
+                  emoji: previousEmoji,
+                  ricevuta: false,
+                }),
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Invio non riuscito.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: `react:${tacitusId}:${targetMessageId}`,
+              kind: 'contatto.reazione',
+              contattoId: tacitusId,
+              messageId: targetMessageId,
+              emoji,
+              creatoIl: nowMs,
+            }),
+          );
+        }
       } catch (reason) {
         dispatch(
           erroreMostrato(
@@ -465,43 +789,107 @@ export const registerMessaggiListeners = (
   startListening({
     actionCreator: messaggioConfermatoRelay,
     effect: ({ payload: richiesta }) => {
-      pendingSent.delete(richiesta);
-      pendingReactions.delete(richiesta);
+      const messageId = pendingSent.get(richiesta);
+      if (messageId) {
+        pendingSent.delete(richiesta);
+        const fanout = pendingFanouts.get(messageId);
+        if (fanout) {
+          fanout.succeededTargets += 1;
+          if (
+            fanout.succeededTargets + fanout.failedTargets >=
+            fanout.totalTargets
+          ) {
+            pendingFanouts.delete(messageId);
+          }
+        }
+      }
+      const reactionKey = pendingReactions.get(richiesta);
+      if (reactionKey) {
+        pendingReactions.delete(richiesta);
+        const reaction = pendingReactionFanouts.get(reactionKey);
+        if (reaction) {
+          reaction.succeededTargets += 1;
+          if (
+            reaction.succeededTargets + reaction.failedTargets >=
+            reaction.totalTargets
+          ) {
+            pendingReactionFanouts.delete(reactionKey);
+          }
+        }
+      }
     },
   });
 
   startListening({
     actionCreator: erroreMessaggioRelayRicevuto,
     effect: ({ payload }, { dispatch }) => {
-      const item = pendingSent.get(payload.richiesta);
-      pendingSent.delete(payload.richiesta);
-      if (item) {
-        dispatch(messaggioNonInviato(item));
-      }
-      const reaction = pendingReactions.get(payload.richiesta);
-      pendingReactions.delete(payload.richiesta);
-      if (reaction) {
-        let superseded = false;
-        for (const other of pendingReactions.values()) {
+      const messageId = pendingSent.get(payload.richiesta);
+      if (messageId) {
+        pendingSent.delete(payload.richiesta);
+        const fanout = pendingFanouts.get(messageId);
+        if (fanout) {
+          fanout.failedTargets += 1;
           if (
-            other.tacitusId === reaction.tacitusId &&
-            other.targetMessageId === reaction.targetMessageId
+            fanout.failedTargets === fanout.totalTargets &&
+            fanout.succeededTargets === 0
           ) {
-            other.previousEmoji = reaction.previousEmoji;
-            superseded = true;
-            break;
+            pendingFanouts.delete(messageId);
+            dispatch(
+              messaggioNonInviato({
+                tacitusId: fanout.tacitusId,
+                messageId: fanout.messageId,
+                testo: fanout.testo,
+                ...(fanout.rispostaA ? { rispostaA: fanout.rispostaA } : {}),
+              }),
+            );
+          } else if (
+            fanout.succeededTargets + fanout.failedTargets >=
+            fanout.totalTargets
+          ) {
+            pendingFanouts.delete(messageId);
           }
         }
-        if (!superseded) {
-          dispatch(
-            reazioneApplicata({
-              tacitusId: reaction.tacitusId,
-              targetMessageId: reaction.targetMessageId,
-              autoreId: reaction.autoreId,
-              emoji: reaction.previousEmoji,
-              ricevuta: false,
-            }),
-          );
+      }
+      const reactionKey = pendingReactions.get(payload.richiesta);
+      if (reactionKey) {
+        pendingReactions.delete(payload.richiesta);
+        const reaction = pendingReactionFanouts.get(reactionKey);
+        if (reaction) {
+          reaction.failedTargets += 1;
+          const allFailed =
+            reaction.failedTargets === reaction.totalTargets &&
+            reaction.succeededTargets === 0;
+          if (
+            allFailed ||
+            reaction.succeededTargets + reaction.failedTargets >=
+              reaction.totalTargets
+          ) {
+            pendingReactionFanouts.delete(reactionKey);
+          }
+          if (allFailed) {
+            let superseded = false;
+            for (const other of pendingReactionFanouts.values()) {
+              if (
+                other.tacitusId === reaction.tacitusId &&
+                other.targetMessageId === reaction.targetMessageId
+              ) {
+                other.previousEmoji = reaction.previousEmoji;
+                superseded = true;
+                break;
+              }
+            }
+            if (!superseded) {
+              dispatch(
+                reazioneApplicata({
+                  tacitusId: reaction.tacitusId,
+                  targetMessageId: reaction.targetMessageId,
+                  autoreId: reaction.autoreId,
+                  emoji: reaction.previousEmoji,
+                  ricevuta: false,
+                }),
+              );
+            }
+          }
         }
       }
     },
@@ -511,7 +899,9 @@ export const registerMessaggiListeners = (
     actionCreator: relayDisconnesso,
     effect: () => {
       drainingOfflineQueue = false;
+      pendingFanouts.clear();
       pendingSent.clear();
+      pendingReactionFanouts.clear();
       pendingReactions.clear();
     },
   });
@@ -525,15 +915,21 @@ export const registerMessaggiListeners = (
 
   startListening({
     actionCreator: contattoRimosso,
-    effect: ({ payload: tacitusId }) => {
+    effect: ({ payload: tacitusId }, { dispatch, getState }) => {
       deletePendingForPeer(tacitusId);
+      if ((getState() as RootState).outbox !== undefined) {
+        dispatch(outboxContattoPulita(tacitusId));
+      }
     },
   });
 
   startListening({
     actionCreator: contattoBloccato,
-    effect: ({ payload: tacitusId }) => {
+    effect: ({ payload: tacitusId }, { dispatch, getState }) => {
       deletePendingForPeer(tacitusId);
+      if ((getState() as RootState).outbox !== undefined) {
+        dispatch(outboxContattoPulita(tacitusId));
+      }
     },
   });
 
@@ -541,12 +937,17 @@ export const registerMessaggiListeners = (
     actionCreator: messaggioCifratoRicevuto,
     effect: async ({ payload }, { dispatch, getState }) => {
       try {
-        const message = sessioni.decifra(payload.tacitusId, payload.body);
+        const message = sessioni.decifra(
+          payload.tacitusId,
+          payload.body,
+          payload.fromDeviceId,
+        );
         if (message.content !== undefined) {
           const receipt = parseReconnectReceipt(message.content);
           if (receipt) {
             const ricevuta = verificaRicevutaRiconnessione(
               payload.tacitusId,
+              payload.fromDeviceId,
               receipt.signature,
               sessioni,
               getState() as RootState,
@@ -563,8 +964,16 @@ export const registerMessaggiListeners = (
             }
             return;
           }
+          const alreadyExists =
+            (getState() as RootState).conversazioni?.perContatto?.[
+              payload.tacitusId
+            ]?.messaggi.some(item => item.id === message.message_id) ?? false;
           const contenuto = parseContenutoMessaggio(message.content);
           if (contenuto?.type === 'chat.contact') {
+            if (alreadyExists) {
+              dispatch(statoCrittograficoAggiornato());
+              return;
+            }
             dispatch(
               messaggioRicevuto({
                 tacitusId: payload.tacitusId,
@@ -586,6 +995,10 @@ export const registerMessaggiListeners = (
             return;
           }
           if (contenuto?.type === 'chat.reply') {
+            if (alreadyExists) {
+              dispatch(statoCrittograficoAggiornato());
+              return;
+            }
             dispatch(
               messaggioRicevuto({
                 tacitusId: payload.tacitusId,
@@ -648,6 +1061,14 @@ export const registerMessaggiListeners = (
           await riceviAlbum(payload.tacitusId, message.content);
           return;
         }
+        const alreadyExists =
+          (getState() as RootState).conversazioni?.perContatto?.[
+            payload.tacitusId
+          ]?.messaggi.some(item => item.id === message.message_id) ?? false;
+        if (alreadyExists) {
+          dispatch(statoCrittograficoAggiornato());
+          return;
+        }
         dispatch(
           messaggioRicevuto({
             tacitusId: payload.tacitusId,
@@ -673,44 +1094,16 @@ export const registerMessaggiListeners = (
     effect: ({ payload }, { dispatch, getState }) => {
       try {
         const state = getState() as RootState;
-        if (state.connessioneRelay !== 'online') {
-          throw new Error('Connessione non disponibile.');
-        }
-        if (state.sessioniSicure[payload.tacitusId] !== 'pronta') {
-          throw new Error('La Sessione sicura non è pronta.');
-        }
-        const identita = (() => {
-          try {
-            return leggiIdentitaLocale();
-          } catch {
-            return undefined;
-          }
-        })();
         if (
-          identita?.provider === 'linked-device' &&
-          !sessioni.pronta(payload.tacitusId)
+          !state.relazioni?.contatti?.[payload.tacitusId] ||
+          state.relazioni?.blocchi?.[payload.tacitusId]
         ) {
-          dispatch(
-            invioContattoCondivisoRemotoDispositivoRichiesto({
-              tacitusId: payload.tacitusId,
-              contatto: payload.contatto,
-            }),
-          );
           return;
         }
         const creatoIl = Date.now();
         const messageId = generaMessaggioId();
-        const body = sessioni.cifraContenuto(
-          payload.tacitusId,
-          serializeContenutoMessaggio({
-            type: 'chat.contact',
-            tacitusId: payload.contatto.tacitusId,
-            nickname: payload.contatto.nickname,
-          }),
-          creatoIl,
-          messageId,
-        );
-        relayAttivo().inviaMessaggio(payload.tacitusId, body);
+        const canSend = canDeliver1to1Now(state, payload.tacitusId, sessioni);
+
         dispatch(
           messaggioInviato({
             tacitusId: payload.tacitusId,
@@ -723,6 +1116,60 @@ export const registerMessaggiListeners = (
             },
           }),
         );
+
+        if (canSend) {
+          try {
+            encryptAndSend1to1Message(
+              getState() as RootState,
+              payload.tacitusId,
+              messageId,
+              '',
+              creatoIl,
+              undefined,
+              payload.contatto,
+            );
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: messageId,
+                  kind: 'contatto.messaggio',
+                  contattoId: payload.tacitusId,
+                  testo: '',
+                  creatoIl,
+                  contattoCondiviso: payload.contatto,
+                }),
+              );
+            } else {
+              dispatch(
+                messaggioNonInviato({
+                  tacitusId: payload.tacitusId,
+                  messageId,
+                  testo: '',
+                }),
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Condivisione contatto non riuscita.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'contatto.messaggio',
+              contattoId: payload.tacitusId,
+              testo: '',
+              creatoIl,
+              contattoCondiviso: payload.contatto,
+            }),
+          );
+        }
       } catch (reason) {
         dispatch(
           erroreMostrato(
@@ -738,11 +1185,7 @@ export const registerMessaggiListeners = (
   startListening({
     actionCreator: sessioneSicuraStabilita,
     effect: async ({ payload: tacitusId }, { dispatch, getState }) => {
-      try {
-        if (leggiIdentitaLocale().provider === 'linked-device') return;
-      } catch {
-        return;
-      }
+      flushContactOutbox(tacitusId, getState, dispatch);
       await inviaRicevutaRiconnessione(
         tacitusId,
         sessioni,
@@ -754,10 +1197,48 @@ export const registerMessaggiListeners = (
   });
 
   startListening({
+    actionCreator: contattoAssociato,
+    effect: ({ payload }, { dispatch, getState }) => {
+      const state = getState() as RootState;
+      const relazione = state.relazioni?.relazioni?.[payload.tacitusId];
+      if (
+        payload.online ||
+        (relazione?.stato === 'attiva' &&
+          (state.sessioniSicure?.[payload.tacitusId] === 'pronta' ||
+            sessioni.pronta(payload.tacitusId)))
+      ) {
+        flushContactOutbox(payload.tacitusId, getState, dispatch);
+      }
+    },
+  });
+
+  startListening({
+    actionCreator: presenzaContattoCambiata,
+    effect: ({ payload }, { dispatch, getState }) => {
+      if (payload.online) {
+        flushContactOutbox(payload.tacitusId, getState, dispatch);
+      }
+    },
+  });
+
+  startListening({
     actionCreator: relayConnesso,
-    effect: (_action, { getState }) => {
+    effect: (_action, { dispatch, getState }) => {
       drainingOfflineQueue = true;
-      sincronizzaRiconnessioniSalvate(getState() as RootState, relayAttivo);
+      const state = getState() as RootState;
+      sincronizzaRiconnessioniSalvate(state, relayAttivo);
+      if (state.outbox?.items.length) {
+        const contactIds = new Set<TacitusId>();
+        for (const item of state.outbox.items) {
+          if (
+            item.kind === 'contatto.messaggio' ||
+            item.kind === 'contatto.reazione'
+          ) {
+            contactIds.add(item.contattoId);
+          }
+        }
+        contactIds.forEach(id => flushContactOutbox(id, getState, dispatch));
+      }
     },
   });
 };

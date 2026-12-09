@@ -15,7 +15,12 @@ import {
   groupRevokePayload,
   initSync,
 } from '../../../generated/tacitus_protocol';
-import { parseGroupId, type Gruppo } from '../../../domain/gruppi';
+import {
+  parseGroupId,
+  type GroupId,
+  type Gruppo,
+} from '../../../domain/gruppi';
+import type { TacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
 import {
   memorizzaIdentitaLocale,
@@ -28,6 +33,7 @@ import {
 } from '../../../infrastructure/identity/identityProvider';
 import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
 import {
+  ChiaveRicezioneGruppoAssenteError,
   createSessioniGruppo,
   type GestoreSessioniGruppo,
 } from '../../../infrastructure/secure-session/sessioniGruppo';
@@ -37,7 +43,9 @@ import {
   erroreGruppoRelayRicevuto,
   erroreMessaggioGruppoRelayRicevuto,
   gruppoScioltoDaVerificare,
+  invioContattoCondivisoGruppoRichiesto,
   invioMessaggioGruppoRichiesto,
+  invitoGruppoAccettatoRicevuto,
   invitoGruppoDaVerificare,
   membroGruppoOfflineRicevuto,
   membroGruppoOnlineRicevuto,
@@ -65,6 +73,12 @@ import {
   rispostaGruppoImpostata,
 } from '../../store/gruppiSlice';
 import { albumReducer, ricezioneFotoCambiata } from '../../store/albumSlice';
+import { connessioneRelayReducer } from '../../store/connessioneRelaySlice';
+import {
+  dispositiviReducer,
+  dispositivoLocaleImpostato,
+  statoDispositiviAggiornato,
+} from '../../store/dispositiviSlice';
 import { registerAlbumGruppoListeners } from '../../album/trasferimentiAlbumGruppo';
 import { serializeContenutoMessaggio } from '../../../infrastructure/messaging/contenutiMessaggio';
 import {
@@ -74,9 +88,10 @@ import {
 } from '../../store/identitaLocaleSlice';
 import type { StartListening } from '../../store/listenerMiddleware';
 import {
-  notificheConfigurate,
   notificheReducer,
+  notificheConfigurate,
 } from '../../store/notificheSlice';
+import { outboxAccodata, outboxReducer } from '../../store/outboxSlice';
 import { relazioniReducer } from '../../store/relazioniSlice';
 import { registerGruppiListeners } from '../gruppiListeners';
 import { registerNotificheListeners } from '../notificheListeners';
@@ -842,7 +857,7 @@ describe('Listener dei Gruppi', () => {
     await vi.waitFor(() => {
       expect(store.getState().gruppi.prontiPerGruppo[groupId]).toBe(false);
       expect(store.getState().feedback.errore).toBe(
-        'Negoziazione sicura di gruppo fallita.',
+        'Impossibile completare la protezione del gruppo.',
       );
     });
     sessioni.eliminaTutti();
@@ -1970,6 +1985,220 @@ describe('Listener dei Gruppi', () => {
     bSessioni.eliminaTutti();
     cSessioni.eliminaTutti();
   });
+
+  it('evita offerta legacy su invitoGruppoAccettatoRicevuto quando Alice < Bob e completa la protezione su membroGruppoOnlineRicevuto con deviceId reale', async () => {
+    // Given: Alice (alice < bob) ha creato un gruppo e riceve group.invite.accepted immediatamente prima di group.member.online
+    const groupId = parseGroupId(generateGroupId());
+    const certPayload = groupMemberPayload(
+      groupId,
+      alice.tacitusId,
+      alice.tacitusId,
+      1n,
+      'InviteRace',
+    );
+    const bobCertPayload = groupMemberPayload(
+      groupId,
+      alice.tacitusId,
+      bob.tacitusId,
+      1n,
+      'InviteRace',
+    );
+    const [aliceCert, bobCert] = await Promise.all([
+      sign(alice, certPayload).then(toBase64Url),
+      sign(alice, bobCertPayload).then(toBase64Url),
+    ]);
+
+    const wireQueue: Array<{
+      to: LocalIdentity;
+      from: LocalIdentity;
+      fromDeviceId: string;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    const aliceDev: LocalIdentity = {
+      ...alice,
+      deviceId: 'dev_a1',
+      label: 'A',
+    };
+    const bobDev: LocalIdentity = { ...bob, deviceId: 'dev_b1', label: 'B' };
+
+    const aliceRelay = createMockRelay();
+    vi.mocked(aliceRelay.inviaPairwiseGruppo).mockImplementation(
+      (_g, _to, kind, body) => {
+        wireQueue.push({
+          to: bobDev,
+          from: aliceDev,
+          fromDeviceId: 'dev_a1',
+          kind,
+          body,
+        });
+        return 'req-a';
+      },
+    );
+    const bobRelay = createMockRelay();
+    vi.mocked(bobRelay.inviaPairwiseGruppo).mockImplementation(
+      (_g, _to, kind, body) => {
+        wireQueue.push({
+          to: aliceDev,
+          from: bobDev,
+          fromDeviceId: 'dev_b1',
+          kind,
+          body,
+        });
+        return 'req-b';
+      },
+    );
+
+    const aliceSessioni = createSessioniGruppo((g, toId, kind, body, toDev) =>
+      aliceRelay.inviaPairwiseGruppo(g, toId, kind, body, toDev),
+    );
+    const bobSessioni = createSessioniGruppo((g, toId, kind, body, toDev) =>
+      bobRelay.inviaPairwiseGruppo(g, toId, kind, body, toDev),
+    );
+
+    const { store: aliceStore } = setupStore(
+      aliceDev,
+      aliceRelay,
+      aliceSessioni,
+    );
+    const { store: bobStore } = setupStore(bobDev, bobRelay, bobSessioni);
+
+    aliceStore.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'InviteRace',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: aliceCert,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            firma: bobCert,
+          },
+        },
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    bobStore.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'InviteRace',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: bobCert,
+        },
+        membri: {},
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    // When: arriva prima invitoGruppoAccettatoRicevuto senza deviceId su Alice
+    memorizzaIdentitaLocale(aliceDev);
+    aliceStore.dispatch(
+      invitoGruppoAccettatoRicevuto({
+        groupId,
+        targetId: bob.tacitusId,
+        epoca: 1,
+      }),
+    );
+
+    // Then: Alice NON emette un'offerta verso bob::legacy prima che arrivi membroGruppoOnlineRicevuto
+    expect(aliceRelay.inviaPairwiseGruppo).not.toHaveBeenCalled();
+
+    // When: subito dopo arrivano statoGruppoRicevuto su Bob e membroGruppoOnlineRicevuto (dev_b1) su Alice
+    memorizzaIdentitaLocale(bobDev);
+    bobStore.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'InviteRace',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+            deviceIds: ['dev_a1'],
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+            deviceIds: ['dev_b1'],
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    memorizzaIdentitaLocale(aliceDev);
+    aliceStore.dispatch(
+      membroGruppoOnlineRicevuto({
+        groupId,
+        membro: {
+          tacitusId: bob.tacitusId,
+          nickname: bob.nickname,
+          epoca: 1,
+        },
+        deviceId: 'dev_b1',
+        deviceIds: ['dev_b1'],
+      }),
+    );
+
+    await vi.waitFor(async () => {
+      for (let step = 0; step < 20 && wireQueue.length > 0; step += 1) {
+        const next = wireQueue.shift()!;
+        memorizzaIdentitaLocale(next.to);
+        (next.to === aliceDev ? aliceStore : bobStore).dispatch(
+          pairwiseGruppoRicevuto({
+            groupId,
+            fromId: next.from.tacitusId,
+            fromDeviceId: next.fromDeviceId,
+            kind: next.kind,
+            body: next.body,
+          }),
+        );
+        await flushAsync();
+      }
+      expect(aliceStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+      expect(bobStore.getState().gruppi.prontiPerGruppo[groupId]).toBe(true);
+    });
+
+    // Then: nessun errore "Impossibile completare la protezione del gruppo." su nessun dispositivo
+    expect(aliceStore.getState().feedback.errore).toBeUndefined();
+    expect(bobStore.getState().feedback.errore).toBeUndefined();
+
+    aliceSessioni.eliminaTutti();
+    bobSessioni.eliminaTutti();
+  });
 });
 
 describe('risposte e reazioni E2EE nei Gruppi', () => {
@@ -2638,5 +2867,653 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
 
     aliceMember.sessioniGruppo.eliminaTutti();
     bobMember.sessioniGruppo.eliminaTutti();
+  });
+
+  it('accoda messaggi gruppo in outbox quando offline/non pronto e li drena all’attivazione, e classifica i messaggi di gruppo da dispositivi gemelli come inviati', async () => {
+    // Given: nodi Alice Alpha (dev_a1), Alice Beta (dev_a2) e Bob (dev_b1)
+    const aliceAlpha = { ...alice, deviceId: 'dev_a1', label: 'Laptop' };
+    const aliceBeta = { ...alice, deviceId: 'dev_a2', label: 'Telefono' };
+    const bobNodeId = { ...bob, deviceId: 'dev_b1', label: 'Desktop' };
+
+    const setupMultiGroupNode = (id: LocalIdentity, relay: RelayCommands) => {
+      memorizzaIdentitaLocale(id);
+      const middleware = createListenerMiddleware();
+      const notifications: GroupId[] = [];
+      middleware.startListening({
+        actionCreator: notificaGruppoRichiesta,
+        effect: ({ payload }) => {
+          notifications.push(payload);
+        },
+      });
+      const sessioniGruppo = createSessioniGruppo(
+        (groupId, toId, kind, body, toDeviceId) =>
+          relay.inviaPairwiseGruppo(groupId, toId, kind, body, toDeviceId),
+      );
+      registerGruppiListeners(
+        middleware.startListening as StartListening,
+        sessioniGruppo,
+        () => relay,
+      );
+      const store = configureStore({
+        reducer: {
+          album: albumReducer,
+          connessioneRelay: connessioneRelayReducer,
+          dispositivi: dispositiviReducer,
+          feedback: feedbackReducer,
+          gruppi: gruppiReducer,
+          identitaLocale: identitaLocaleReducer,
+          notifiche: notificheReducer,
+          outbox: outboxReducer,
+          relazioni: relazioniReducer,
+        },
+        middleware: getDefault => getDefault().prepend(middleware.middleware),
+      });
+      store.dispatch(
+        identitaLocaleDisponibile({
+          nickname: id.nickname,
+          tacitusId: id.tacitusId,
+        }),
+      );
+      store.dispatch(dispositivoLocaleImpostato(id.deviceId ?? ''));
+      return { store, relay, sessioniGruppo, notifications };
+    };
+
+    const groupId = parseGroupId(generateGroupId());
+    const alphaRelay = createMockRelay();
+    const betaRelay = createMockRelay();
+    const bobRelay = createMockRelay();
+    const alphaNode = setupMultiGroupNode(aliceAlpha, alphaRelay);
+    const betaNode = setupMultiGroupNode(aliceBeta, betaRelay);
+    const bobNode = setupMultiGroupNode(bobNodeId, bobRelay);
+
+    const makeCert = async (target: TacitusId) =>
+      toBase64Url(
+        await sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            target,
+            1n,
+            'MultiGroup',
+          ),
+        ),
+      );
+    const aliceCert = await makeCert(alice.tacitusId);
+    const bobCert = await makeCert(bob.tacitusId);
+
+    const seedGroupState = (
+      node: ReturnType<typeof setupMultiGroupNode>,
+      cert: string,
+    ) => {
+      node.store.dispatch(
+        gruppoCreato({
+          groupId,
+          nome: 'MultiGroup',
+          creatoreId: alice.tacitusId,
+          stato: 'attivo',
+          epocaCorrente: 1,
+          certificatoMembro: {
+            creatoreNickname: alice.nickname,
+            creatoreIdentityNickname: alice.nickname,
+            creatorePublicKey: toBase64Url(alice.publicKey),
+            epoca: 1,
+            firma: cert,
+          },
+          membri: {
+            [alice.tacitusId]: {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+            },
+            [bob.tacitusId]: {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+            },
+          },
+          invitatiInAttesa: {},
+          revoche: {},
+          messaggi: [],
+          nonLetti: 0,
+          bozza: '',
+        }),
+      );
+    };
+
+    seedGroupState(alphaNode, aliceCert);
+    seedGroupState(betaNode, aliceCert);
+    seedGroupState(bobNode, bobCert);
+
+    // When: Alpha invia un messaggio gruppo mentre offline e senza SenderKey pronta -> 0ms outbox
+    memorizzaIdentitaLocale(aliceAlpha);
+    alphaNode.store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'Gruppo offline' }),
+    );
+    alphaNode.store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+
+    expect(alphaNode.store.getState().outbox.items).toHaveLength(1);
+    expect(
+      alphaNode.store
+        .getState()
+        .gruppi.perGruppo[groupId].messaggi.map(m => m.testo),
+    ).toEqual(['Gruppo offline']);
+    expect(alphaNode.store.getState().gruppi.perGruppo[groupId].bozza).toBe('');
+    expect(alphaRelay.inviaMessaggioGruppo).not.toHaveBeenCalled();
+
+    // When: Alpha, Beta e Bob vanno online e negoziano pairwise + sibling SenderKey
+    const statePayload = {
+      groupId,
+      nome: 'MultiGroup',
+      creatoreId: alice.tacitusId,
+      epoch: 1,
+      membri: [
+        {
+          tacitusId: alice.tacitusId,
+          nickname: alice.nickname,
+          epoca: 1,
+          deviceIds: ['dev_a1', 'dev_a2'],
+        },
+        {
+          tacitusId: bob.tacitusId,
+          nickname: bob.nickname,
+          epoca: 1,
+          deviceIds: ['dev_b1'],
+        },
+      ],
+      invitati: [],
+      revoche: [],
+    };
+    const pumpAllPairwise = async () => {
+      const entries = [
+        {
+          node: alphaNode,
+          id: aliceAlpha,
+          mock: alphaRelay.inviaPairwiseGruppo,
+        },
+        { node: betaNode, id: aliceBeta, mock: betaRelay.inviaPairwiseGruppo },
+        { node: bobNode, id: bobNodeId, mock: bobRelay.inviaPairwiseGruppo },
+      ];
+      for (let round = 0; round < 12; round += 1) {
+        await flushAsync();
+        let progressed = false;
+        for (const sender of entries) {
+          const calls = vi.mocked(sender.mock).mock.calls.splice(0);
+          for (const [gId, toId, kind, body, toDeviceId] of calls) {
+            progressed = true;
+            const target = entries.find(
+              e =>
+                e.id.tacitusId === toId &&
+                (toDeviceId === undefined || e.id.deviceId === toDeviceId),
+            );
+            if (!target) continue;
+            memorizzaIdentitaLocale(target.id);
+            target.node.store.dispatch(
+              pairwiseGruppoRicevuto({
+                groupId: gId,
+                fromId: sender.id.tacitusId,
+                fromDeviceId: sender.id.deviceId,
+                kind,
+                body,
+              }),
+            );
+            await flushAsync();
+          }
+        }
+        await flushAsync();
+        if (!progressed) break;
+      }
+    };
+
+    vi.mocked(alphaRelay.inviaMessaggioGruppo).mockReturnValue('req-grp-flush');
+    memorizzaIdentitaLocale(aliceAlpha);
+    alphaNode.store.dispatch(relayConnesso());
+    memorizzaIdentitaLocale(aliceBeta);
+    betaNode.store.dispatch(relayConnesso());
+    memorizzaIdentitaLocale(bobNodeId);
+    bobNode.store.dispatch(relayConnesso());
+    memorizzaIdentitaLocale(aliceAlpha);
+    alphaNode.store.dispatch(statoGruppoRicevuto(statePayload));
+    await flushAsync();
+    memorizzaIdentitaLocale(aliceBeta);
+    betaNode.store.dispatch(statoGruppoRicevuto(statePayload));
+    await flushAsync();
+    memorizzaIdentitaLocale(bobNodeId);
+    bobNode.store.dispatch(statoGruppoRicevuto(statePayload));
+    await flushAsync();
+    await pumpAllPairwise();
+
+    // Then: outbox di Alpha si svuota automaticamente e cifraMessaggio viene inviato
+    expect(alphaNode.store.getState().outbox.items).toEqual([]);
+    expect(alphaRelay.inviaMessaggioGruppo).toHaveBeenCalledTimes(1);
+
+    // When: Alpha invia un messaggio dal vivo dopo la consegna della SenderKey al dispositivo gemello Beta
+    vi.mocked(alphaRelay.inviaMessaggioGruppo).mockReturnValue('req-grp-live');
+    memorizzaIdentitaLocale(aliceAlpha);
+    alphaNode.store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'Live da Alpha' }),
+    );
+    alphaNode.store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    const [, sentFromAlphaCipher] = vi
+      .mocked(alphaRelay.inviaMessaggioGruppo)
+      .mock.calls.at(-1)!;
+
+    // When: Beta (stesso tacitusId, diverso deviceId) riceve il messaggio da Alpha -> direzione 'inviato' e nonLetti=0
+    memorizzaIdentitaLocale(aliceBeta);
+    betaNode.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        fromDeviceId: 'dev_a1',
+        body: sentFromAlphaCipher,
+      }),
+    );
+    await flushAsync();
+
+    const betaGroup = betaNode.store.getState().gruppi.perGruppo[groupId];
+    expect(betaGroup.messaggi).toHaveLength(1);
+    expect(betaGroup.messaggi[0].testo).toBe('Live da Alpha');
+    expect(betaGroup.messaggi[0].direzione).toBe('inviato');
+    expect(betaGroup.nonLetti).toBe(0);
+    expect(betaNode.notifications).toEqual([]);
+
+    alphaNode.sessioniGruppo.eliminaTutti();
+    betaNode.sessioniGruppo.eliminaTutti();
+    bobNode.sessioniGruppo.eliminaTutti();
+  });
+
+  it('non svuota l’outbox di gruppo su relayConnesso durante pendingReconnectSync, attende statoGruppoRicevuto e ri-accoda su errore dal vivo', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const relay = createMockRelay();
+    vi.mocked(relay.inviaMessaggioGruppo).mockReturnValue('req-grp-ok');
+    const middleware = createListenerMiddleware();
+    const aliceDev = { ...alice, deviceId: 'dev_a1', label: 'A1' };
+    const sessioniGruppo = createSessioniGruppo(
+      (gId, toId, kind, body, toDeviceId) =>
+        relay.inviaPairwiseGruppo(gId, toId, kind, body, toDeviceId),
+    );
+    memorizzaIdentitaLocale(aliceDev);
+    registerGruppiListeners(
+      middleware.startListening as StartListening,
+      sessioniGruppo,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        connessioneRelay: connessioneRelayReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        notifiche: notificheReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(middleware.middleware),
+    });
+    const certSig = toBase64Url(
+      await sign(
+        aliceDev,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'OutboxGroup',
+        ),
+      ),
+    );
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: aliceDev.nickname,
+        tacitusId: aliceDev.tacitusId,
+      }),
+    );
+    store.dispatch(dispositivoLocaleImpostato('dev_a1'));
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'OutboxGroup',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatoreIdentityNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: certSig,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(prontezzaGruppoCambiata({ groupId, pronto: true }));
+    vi.spyOn(sessioniGruppo, 'pronto').mockReturnValue(true);
+    vi.spyOn(sessioniGruppo, 'sincronizzaMembri').mockReturnValue(true);
+    const encryptSpy = vi
+      .spyOn(sessioniGruppo, 'cifraMessaggio')
+      .mockReturnValue('cipher-outbox-msg');
+    vi.spyOn(sessioniGruppo, 'cifraContenuto').mockReturnValue(
+      'cipher-outbox-content',
+    );
+    store.dispatch(
+      outboxAccodata({
+        id: 'queued-grp-1',
+        kind: 'gruppo.messaggio',
+        groupId,
+        testo: 'messaggio accodato',
+        creatoIl: 1_000,
+      }),
+    );
+
+    // When: scatta relayConnesso -> entra in pendingReconnectSync senza drenare outbox
+    store.dispatch(relayConnesso());
+    await flushAsync();
+
+    // Then: outbox ancora pendente prima di statoGruppoRicevuto
+    expect(relay.inviaMessaggioGruppo).not.toHaveBeenCalled();
+    expect(store.getState().outbox.items).toHaveLength(1);
+
+    // When: arriva statoGruppoRicevuto -> drena l'outbox dopo group.join/sync
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'OutboxGroup',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    await flushAsync();
+
+    // Then: outbox drenata e messaggio inviato
+    expect(relay.inviaMessaggioGruppo).toHaveBeenCalledTimes(1);
+    expect(store.getState().outbox.items).toEqual([]);
+
+    // When: invio dal vivo fallisce dentro cifraContenuto dopo l'inserimento ottimistico
+    encryptSpy.mockImplementationOnce(() => {
+      throw new Error('chiave non pronta');
+    });
+    store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'fallback outbox live' }),
+    );
+    store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+
+    // And: condivisione contatto di gruppo fallisce durante inviaMessaggioGruppo
+    vi.mocked(relay.inviaMessaggioGruppo).mockImplementationOnce(() => {
+      throw new Error('rete assente');
+    });
+    store.dispatch(
+      invioContattoCondivisoGruppoRichiesto({
+        groupId,
+        contatto: {
+          tacitusId: bob.tacitusId,
+          nickname: bob.nickname,
+        },
+      }),
+    );
+
+    // Then: entrambi vengono ri-accodati in outbox invece di restare messaggi fantasma
+    expect(store.getState().outbox.items).toHaveLength(2);
+    expect(
+      store
+        .getState()
+        .gruppi.perGruppo[groupId].messaggi.slice(-2)
+        .map(m => m.testo || m.contattoCondiviso?.nickname),
+    ).toEqual(['fallback outbox live', bob.nickname]);
+    sessioniGruppo.eliminaTutti();
+  });
+
+  it('rifiuta frame proprio con fromDeviceId mancante o legacy, mantiene pronto=false con soli gemelli e recupera su ChiaveRicezioneGruppoAssenteError anche a prontaPairwise=true', async () => {
+    // Given: nodo locale con un dispositivo gemello noto offline
+    const groupId = parseGroupId(generateGroupId());
+    const relay = createMockRelay();
+    const aliceDev = { ...alice, deviceId: 'dev_a1', label: 'Laptop' };
+    const middleware = createListenerMiddleware();
+    const sessioniGruppo = createSessioniGruppo(
+      (gId, toId, kind, body, toDeviceId) =>
+        relay.inviaPairwiseGruppo(gId, toId, kind, body, toDeviceId),
+    );
+    memorizzaIdentitaLocale(aliceDev);
+    registerGruppiListeners(
+      middleware.startListening as StartListening,
+      sessioniGruppo,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        connessioneRelay: connessioneRelayReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        notifiche: notificheReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(middleware.middleware),
+    });
+    const certSig = toBase64Url(
+      await sign(
+        aliceDev,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'RecoveryGroup',
+        ),
+      ),
+    );
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: aliceDev.nickname,
+        tacitusId: aliceDev.tacitusId,
+      }),
+    );
+    store.dispatch(dispositivoLocaleImpostato('dev_a1'));
+    store.dispatch(
+      statoDispositiviAggiornato({
+        dispositivi: [
+          {
+            deviceId: 'dev_a1',
+            label: 'Laptop',
+            devicePublicKey: toBase64Url(aliceDev.publicKey),
+            epoch: 1,
+            online: true,
+          },
+          {
+            deviceId: 'dev_a2',
+            label: 'Tablet',
+            devicePublicKey: toBase64Url(aliceDev.publicKey),
+            epoch: 1,
+            online: false,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    store.dispatch(relayConnesso());
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'RecoveryGroup',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatoreIdentityNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: certSig,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    // When: solo il proprio dispositivo gemello è presente in statoGruppoRicevuto (zero peer remoti)
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'RecoveryGroup',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    await flushAsync();
+
+    // Then: pronto resta false ma invia offerta pairwise anche al gemello offline dev_a2
+    await vi.waitFor(() => {
+      expect(Boolean(store.getState().gruppi.prontiPerGruppo[groupId])).toBe(
+        false,
+      );
+      expect(
+        vi
+          .mocked(relay.inviaPairwiseGruppo)
+          .mock.calls.some(
+            ([, toId, kind, , toDev]) =>
+              toId === alice.tacitusId &&
+              toDev === 'dev_a2' &&
+              kind === 'handshake',
+          ),
+      ).toBe(true);
+    });
+
+    // When: arriva pairwise/messaggio con fromId === ownId e fromDeviceId mancante o 'legacy'
+    vi.mocked(relay.inviaPairwiseGruppo).mockClear();
+    const riceviSpy = vi.spyOn(sessioniGruppo, 'riceviPairwise');
+    const decifraSpy = vi.spyOn(sessioniGruppo, 'decifraMessaggio');
+    store.dispatch(
+      pairwiseGruppoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        kind: 'handshake',
+        body: '{}',
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        fromDeviceId: 'legacy',
+        body: '{}',
+      }),
+    );
+    await flushAsync();
+
+    // Then: ignorati da isActiveVerifiedPeer senza errori né riparazioni
+    expect(riceviSpy).not.toHaveBeenCalled();
+    expect(decifraSpy).not.toHaveBeenCalled();
+    expect(store.getState().feedback.errore).toBeUndefined();
+
+    // When: Bob entra online ed esiste una sessione con prontaPairwise === true ma manca receiverKey
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'RecoveryGroup',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    vi.spyOn(sessioniGruppo, 'prontaPairwise').mockReturnValue(true);
+    const repairSpy = vi
+      .spyOn(sessioniGruppo, 'riparaPairwise')
+      .mockReturnValue(true);
+    decifraSpy.mockImplementation(() => {
+      throw new ChiaveRicezioneGruppoAssenteError();
+    });
+
+    store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: 'cipher-missing-sender-key',
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: 'cipher-missing-sender-key-2',
+      }),
+    );
+    await flushAsync();
+
+    // Then: riparaPairwise(..., force=true) viene invocato 1 sola volta (rate-limited) anche con prontaPairwise === true
+    expect(repairSpy).toHaveBeenCalledTimes(1);
+    expect(repairSpy).toHaveBeenCalledWith(
+      aliceDev,
+      groupId,
+      bob.tacitusId,
+      undefined,
+      true,
+    );
+    sessioniGruppo.eliminaTutti();
   });
 });

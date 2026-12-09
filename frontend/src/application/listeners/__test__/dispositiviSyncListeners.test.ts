@@ -1,20 +1,35 @@
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import {
+  generateGroupId,
+  groupMemberPayload,
+  initSync,
+} from '../../../generated/tacitus_protocol';
 import {
   parseGroupId,
   type GroupId,
   type Gruppo,
 } from '../../../domain/gruppi';
-import { PRIMARY_DEVICE_ID } from '../../../domain/sincronizzazioneDispositivi';
+import type { BundleMigrazione } from '../../../domain/mergeIdentita';
+import { type EventoLogSync } from '../../../domain/sincronizzazioneDispositivi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
 import {
   memorizzaIdentitaLocale,
   rimuoviIdentitaLocale,
 } from '../../../infrastructure/identity/identitaLocaleCorrente';
-import type {
-  LinkedDeviceIdentity,
-  LocalIdentity,
+import {
+  createIdentity,
+  sign,
+  type LocalIdentity,
 } from '../../../infrastructure/identity/identityProvider';
 import {
   registraRelay,
@@ -27,119 +42,124 @@ import {
   encryptSyncPayload,
   getPeerSyncKey,
   resetDeviceSyncCrypto,
-  verifyAndEstablishPeerSyncKey,
 } from '../../../infrastructure/security/deviceSyncCrypto';
 import { sessioniGruppoAttive } from '../../../infrastructure/secure-session/sessioniGruppoAttive';
 import { albumReducer } from '../../store/albumSlice';
 import { connessioneRelayReducer } from '../../store/connessioneRelaySlice';
-import { conversazioniReducer } from '../../store/conversazioniSlice';
+import {
+  conversazioneSelezionata,
+  conversazioniReducer,
+} from '../../store/conversazioniSlice';
 import {
   dispositiviReducer,
   dispositivoLocaleImpostato,
+  operazioneSyncLocaleAccodata,
   presenzaDispositivoAggiornata,
   statoDispositiviAggiornato,
+  statoSyncDispositiviCaricato,
 } from '../../store/dispositiviSlice';
 import {
-  invioRemotoGruppoDispositivoRichiesto,
+  contattoAssociato,
+  contattoBloccato,
+  gruppoSelezionato,
+  messaggioGruppoRicevuto,
+  messaggioRicevuto,
+  reazioneApplicata,
   relayConnesso,
   syncDispositivoRicevuto,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
 import {
-  bozzaGruppoAggiornata,
   gruppiCaricati,
   gruppiReducer,
+  gruppoCreato,
   gruppoEliminatoLocalmente,
-  prontezzaGruppoCambiata,
 } from '../../store/gruppiSlice';
 import {
   identitaLocaleDisponibile,
   identitaLocaleReducer,
+  nicknameLocaleAggiornato,
 } from '../../store/identitaLocaleSlice';
 import { messaggiSalvatiReducer } from '../../store/messaggiSalvatiSlice';
 import { navigazioneReducer } from '../../store/navigazioneSlice';
+import { outboxReducer } from '../../store/outboxSlice';
 import { presenzeContattiReducer } from '../../store/presenzeContattiSlice';
 import { relazioniReducer } from '../../store/relazioniSlice';
 import { sessioniSicureReducer } from '../../store/sessioniSicureSlice';
 import { temaReducer } from '../../store/temaSlice';
 import { registerDispositiviSyncListeners } from '../dispositiviSyncListeners';
+import { registerPersistenzaListeners } from '../persistenzaListeners';
 
-const ALICE_ID = parseTacitusId('01234-56789-ABCDE-FGHJK-MNPQR0') as TacitusId;
-const BOB_ID = parseTacitusId('12345-6789A-BCDEF-GHJKM-NPQRS1') as TacitusId;
-const GROUP_GANG = parseGroupId('23456-789AB-CDEFG-HJKMN-PQRST2') as GroupId;
-const PHONE_DEVICE_ID = 'dev-phone-1';
-const TABLET_DEVICE_ID = 'dev-tablet-2';
+const {
+  deletePendingMigrationMock,
+  enqueueStateSaveMock,
+  loadPendingMigrationMock,
+} = vi.hoisted(() => ({
+  deletePendingMigrationMock: vi.fn(async () => undefined),
+  enqueueStateSaveMock: vi.fn(
+    async (_identity: unknown, _state: unknown) => undefined,
+  ),
+  loadPendingMigrationMock: vi.fn(
+    async () => undefined as BundleMigrazione | undefined,
+  ),
+}));
 
-const generateTestIdentity = async (
-  provider: 'browser' | 'linked-device',
-  deviceId?: string,
-): Promise<LocalIdentity> => {
-  const pair = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['sign', 'verify'],
-  );
-  const publicKey = new Uint8Array(
-    await crypto.subtle.exportKey('raw', pair.publicKey),
-  );
-  const storageKey = await crypto.subtle.generateKey(
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
-  if (provider === 'linked-device') {
-    const linked: LinkedDeviceIdentity = {
-      provider: 'linked-device',
-      nickname: 'daniele',
-      tacitusId: ALICE_ID,
-      deviceId: deviceId ?? PHONE_DEVICE_ID,
-      label: 'Telefono',
-      privateKey: pair.privateKey,
-      publicKey,
-      storageKey,
-    };
-    return linked;
-  }
+vi.mock('../../../infrastructure/persistence/localPersistence', async () => {
+  const actual = await vi.importActual<
+    typeof import('../../../infrastructure/persistence/localPersistence')
+  >('../../../infrastructure/persistence/localPersistence');
   return {
-    provider: 'browser',
-    nickname: 'daniele',
-    tacitusId: ALICE_ID,
-    privateKey: pair.privateKey,
-    publicKey,
-    storageKey,
+    ...actual,
+    deletePendingMigration: deletePendingMigrationMock,
+    enqueueStateSave: enqueueStateSaveMock,
+    loadPendingMigration: loadPendingMigrationMock,
   };
-};
-
-const makeActiveGroup = (): Gruppo => ({
-  groupId: GROUP_GANG,
-  nome: 'GANG',
-  creatoreId: ALICE_ID,
-  stato: 'attivo',
-  epocaCorrente: 2,
-  certificatoMembro: {
-    creatoreNickname: 'daniele',
-    creatorePublicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-    epoca: 2,
-    firma: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
-  },
-  membri: {
-    [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'daniele', epoca: 2 },
-    [BOB_ID]: { tacitusId: BOB_ID, nickname: 'phat_nikker', epoca: 2 },
-  },
-  invitatiInAttesa: {},
-  revoche: {},
-  messaggi: [],
-  nonLetti: 0,
-  bozza: '',
 });
 
-const createTestStore = () => {
+const loadWasmBytes = (): Uint8Array => {
+  const proc = (
+    globalThis as {
+      process?: {
+        cwd: () => string;
+        getBuiltinModule: (id: string) => {
+          existsSync: (path: string) => boolean;
+          readFileSync: (path: string) => Uint8Array;
+        };
+      };
+    }
+  ).process;
+  if (!proc) throw new Error('Node process unavailable in test.');
+  const fs = proc.getBuiltinModule('node:fs');
+  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
+  const wasmPath = fs.existsSync(localPath)
+    ? localPath
+    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
+  return new Uint8Array(fs.readFileSync(wasmPath));
+};
+
+const flushMicrotasks = async (rounds = 8) => {
+  for (let i = 0; i < rounds; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+};
+
+const ALPHA_DEVICE_ID = 'dev_alpha01';
+const BETA_DEVICE_ID = 'dev_beta02';
+
+const createTestStore = (withPersistenza = false) => {
   const listenerMiddleware = createListenerMiddleware();
   registerDispositiviSyncListeners(
     listenerMiddleware.startListening as Parameters<
       typeof registerDispositiviSyncListeners
     >[0],
   );
+  if (withPersistenza) {
+    registerPersistenzaListeners(
+      listenerMiddleware.startListening as Parameters<
+        typeof registerPersistenzaListeners
+      >[0],
+    );
+  }
   return configureStore({
     reducer: {
       identitaLocale: identitaLocaleReducer,
@@ -155,30 +175,51 @@ const createTestStore = () => {
       feedback: feedbackReducer,
       navigazione: navigazioneReducer,
       tema: temaReducer,
+      outbox: outboxReducer,
     },
     middleware: getDefault =>
       getDefault().prepend(listenerMiddleware.middleware),
   });
 };
 
-const flushMicrotasks = async (rounds = 8) => {
-  for (let i = 0; i < rounds; i += 1) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-};
-
-describe('dispositiviSyncListeners — integrità gruppi multi-device', () => {
+describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () => {
+  let aliceBase: LocalIdentity;
+  let bobId: TacitusId;
+  let aliceAlpha: LocalIdentity;
+  let aliceBeta: LocalIdentity;
   let sentSyncFrames: Array<{
     syncKind: string;
     body: string;
     toDeviceId?: string;
   }>;
-
   let mockRelay: RelayCommands;
+
+  beforeAll(async () => {
+    initSync({ module: loadWasmBytes() });
+    aliceBase = await createIdentity('daniele');
+    const bob = await createIdentity('bob');
+    bobId = bob.tacitusId;
+    aliceAlpha = {
+      ...aliceBase,
+      deviceId: ALPHA_DEVICE_ID,
+      label: 'Laptop',
+    };
+    aliceBeta = {
+      ...aliceBase,
+      deviceId: BETA_DEVICE_ID,
+      label: 'Telefono',
+    };
+  });
 
   beforeEach(() => {
     resetDeviceSyncCrypto();
+    sessioniGruppoAttive.eliminaTutti();
     sentSyncFrames = [];
+    loadPendingMigrationMock.mockReset();
+    loadPendingMigrationMock.mockResolvedValue(undefined);
+    deletePendingMigrationMock.mockReset();
+    enqueueStateSaveMock.mockReset();
+    enqueueStateSaveMock.mockResolvedValue(undefined);
     mockRelay = {
       inviaSyncDispositivo: (
         syncKind: string,
@@ -190,6 +231,8 @@ describe('dispositiviSyncListeners — integrità gruppi multi-device', () => {
       elencaDispositivi: vi.fn(),
       inviaMessaggioGruppo: vi.fn(() => 'req-group-1'),
       inviaMessaggio: vi.fn(() => 'req-1to1-1'),
+      sincronizzaRiconnessioni: vi.fn(),
+      inviaRichiestaContatto: vi.fn(),
     } as unknown as RelayCommands;
     registraRelay(mockRelay);
   });
@@ -197,46 +240,42 @@ describe('dispositiviSyncListeners — integrità gruppi multi-device', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     resetDeviceSyncCrypto();
+    sessioniGruppoAttive.eliminaTutti();
     rimuoviRelay(mockRelay);
     rimuoviIdentitaLocale();
   });
 
-  it('impedisce a un dispositivo collegato con stato rimosso di sovrascrivere i gruppi attivi sul principale', async () => {
-    // Given: dispositivo principale (portatile) con GANG attivo e chiave sync stabilita col telefono
-    const primaryIdentity = await generateTestIdentity('browser');
-    const phoneIdentity = await generateTestIdentity(
-      'linked-device',
-      PHONE_DEVICE_ID,
-    );
-    memorizzaIdentitaLocale(primaryIdentity);
-    const store = createTestStore();
-
+  const setupOnlineTwoSymmetricDevices = async (
+    store: ReturnType<typeof createTestStore>,
+    localDeviceId = ALPHA_DEVICE_ID,
+    peerDeviceId = BETA_DEVICE_ID,
+    localIdentity = aliceAlpha,
+    peerIdentity = aliceBeta,
+  ) => {
+    memorizzaIdentitaLocale(localIdentity);
     store.dispatch(
       identitaLocaleDisponibile({
-        nickname: 'daniele',
-        tacitusId: ALICE_ID,
+        nickname: localIdentity.nickname,
+        tacitusId: localIdentity.tacitusId,
         appLockAttivo: false,
       }),
     );
+    store.dispatch(dispositivoLocaleImpostato(localDeviceId));
     store.dispatch(relayConnesso(undefined));
-    store.dispatch(dispositivoLocaleImpostato(PRIMARY_DEVICE_ID));
-    store.dispatch(
-      gruppiCaricati({ perGruppo: { [GROUP_GANG]: makeActiveGroup() } }),
-    );
     store.dispatch(
       statoDispositiviAggiornato({
         dispositivi: [
           {
-            deviceId: PRIMARY_DEVICE_ID,
-            label: 'Dispositivo principale',
-            devicePublicKey: toBase64Url(primaryIdentity.publicKey),
+            deviceId: localDeviceId,
+            label: localIdentity.label ?? 'Browser',
+            devicePublicKey: toBase64Url(localIdentity.publicKey),
             epoch: 1,
             online: true,
           },
           {
-            deviceId: PHONE_DEVICE_ID,
-            label: 'Telefono',
-            devicePublicKey: toBase64Url(phoneIdentity.publicKey),
+            deviceId: peerDeviceId,
+            label: peerIdentity.label ?? 'Browser',
+            devicePublicKey: toBase64Url(peerIdentity.publicKey),
             epoch: 1,
             online: true,
           },
@@ -245,530 +284,783 @@ describe('dispositiviSyncListeners — integrità gruppi multi-device', () => {
       }),
     );
 
-    const phoneHandshake = await createSignedSyncHandshake(
-      phoneIdentity,
-      PHONE_DEVICE_ID,
+    const peerHandshake = await createSignedSyncHandshake(
+      peerIdentity,
+      peerDeviceId,
     );
     store.dispatch(
       syncDispositivoRicevuto({
-        fromDeviceId: PHONE_DEVICE_ID,
+        fromDeviceId: peerDeviceId,
         syncKind: 'handshake',
-        body: JSON.stringify(phoneHandshake),
+        body: JSON.stringify(peerHandshake),
       }),
     );
     await flushMicrotasks();
 
-    const syncKey = getPeerSyncKey(PHONE_DEVICE_ID);
+    const syncKey = getPeerSyncKey(peerDeviceId);
     expect(syncKey).toBeDefined();
+    return syncKey!;
+  };
 
-    // When: il telefono invia uno snapshot_group malevolo/legacy con stato 'rimosso' e certificato vuoto
-    const rogueSnapshot = await encryptSyncPayload(syncKey!, {
-      kind: 'sync.snapshot_group',
-      groupId: GROUP_GANG,
-      nome: 'GANG',
-      creatoreId: ALICE_ID,
-      stato: 'rimosso',
+  const makeSignedActiveGroup = async (
+    groupId: GroupId,
+    nome = 'GANG',
+  ): Promise<Gruppo> => {
+    const firma = toBase64Url(
+      await sign(
+        aliceBase,
+        groupMemberPayload(
+          groupId,
+          aliceBase.tacitusId,
+          aliceBase.tacitusId,
+          1n,
+          nome,
+        ),
+      ),
+    );
+    return {
+      groupId,
+      nome,
+      creatoreId: aliceBase.tacitusId,
+      stato: 'attivo',
       epocaCorrente: 1,
       certificatoMembro: {
-        creatoreNickname: '',
-        creatorePublicKey: '',
+        creatoreNickname: aliceBase.nickname,
+        creatoreIdentityNickname: aliceBase.identityNickname,
+        creatorePublicKey: toBase64Url(aliceBase.publicKey),
         epoca: 1,
-        firma: '',
+        firma,
+      },
+      membri: {
+        [aliceBase.tacitusId]: {
+          tacitusId: aliceBase.tacitusId,
+          nickname: aliceBase.nickname,
+          epoca: 1,
+        },
+        [bobId]: {
+          tacitusId: bobId,
+          nickname: 'bob',
+          epoca: 1,
+        },
+      },
+      invitatiInAttesa: {},
+      revoche: {},
+      messaggi: [],
+      nonLetti: 0,
+      bozza: '',
+    };
+  };
+
+  it('negozia sincronizzazione paritaria tra due dispositivi senza primario, verifica i certificati di gruppo e rifiuta snapshot contraffatti', async () => {
+    // Given: dispositivo Alpha appena collegato (vettore vuoto) e Beta paritario online
+    const groupId = parseGroupId(generateGroupId());
+    const validGroup = await makeSignedActiveGroup(groupId, 'Officina');
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+
+    // Then: Alpha (con vettore vuoto) ha inviato sync.vector e sync.snapshot_request a Beta senza gerarchia primaria
+    const decodedInitial = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta' && f.toDeviceId === BETA_DEVICE_ID)
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    expect(decodedInitial).toEqual(
+      expect.arrayContaining([
+        { kind: 'sync.vector', vector: {} },
+        { kind: 'sync.snapshot_request' },
+      ]),
+    );
+
+    // When: arriva uno snapshot_group con certificato contraffatto -> rifiutato
+    const forgedCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_group',
+      groupId,
+      nome: 'Contraffatto',
+      creatoreId: aliceBase.tacitusId,
+      stato: 'attivo',
+      epocaCorrente: 1,
+      certificatoMembro: {
+        creatoreNickname: aliceBase.nickname,
+        creatorePublicKey: toBase64Url(aliceBase.publicKey),
+        epoca: 1,
+        firma: toBase64Url(new Uint8Array(64).fill(7)),
+      },
+      membri: validGroup.membri,
+      messaggi: [],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: forgedCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: il gruppo contraffatto non viene mai marcato attivo
+    expect(store.getState().gruppi.perGruppo[groupId]?.stato).not.toBe(
+      'attivo',
+    );
+
+    // When: arriva uno snapshot_group con certificato firmato valido da Beta
+    const validCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_group',
+      groupId,
+      nome: validGroup.nome,
+      creatoreId: validGroup.creatoreId,
+      stato: 'attivo',
+      epocaCorrente: 1,
+      certificatoMembro: validGroup.certificatoMembro,
+      membri: validGroup.membri,
+      messaggi: [
+        {
+          id: 'gmsg-1',
+          mittenteId: bobId,
+          mittenteNickname: 'bob',
+          direzione: 'ricevuto',
+          testo: 'Benvenuto su Alpha',
+          creatoIl: 1500,
+        },
+      ],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: validCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: il gruppo viene ripristinato con membri e cronologia integri
+    const recovered = store.getState().gruppi.perGruppo[groupId];
+    expect(recovered?.stato).toBe('attivo');
+    expect(recovered?.nome).toBe('Officina');
+    expect(recovered?.messaggi.map(m => m.id)).toEqual(['gmsg-1']);
+
+    // When: un successivo snapshot contraffatto tenta di sovrascrivere il gruppo attivo
+    const overwriteForgedCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_group',
+      groupId,
+      nome: 'Dirolato',
+      creatoreId: aliceBase.tacitusId,
+      stato: 'attivo',
+      epocaCorrente: 9,
+      certificatoMembro: {
+        creatoreNickname: aliceBase.nickname,
+        creatorePublicKey: toBase64Url(aliceBase.publicKey),
+        epoca: 9,
+        firma: toBase64Url(new Uint8Array(64).fill(9)),
       },
       membri: {},
       messaggi: [],
     });
     store.dispatch(
       syncDispositivoRicevuto({
-        fromDeviceId: PHONE_DEVICE_ID,
+        fromDeviceId: BETA_DEVICE_ID,
         syncKind: 'delta',
-        body: rogueSnapshot,
+        body: overwriteForgedCipher,
       }),
     );
     await flushMicrotasks();
 
-    // Then: il portatile rifiuta lo snapshot non autorevole e mantiene GANG attivo e integro
-    const gang = store.getState().gruppi.perGruppo[GROUP_GANG];
-    expect(gang?.stato).toBe('attivo');
-    expect(gang?.certificatoMembro.firma).toBe(
-      'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
-    );
-    expect(Object.keys(gang?.membri ?? {})).toContain(BOB_ID);
-
-    // And: il principale non ha mai inviato sync.snapshot_request al telefono
-    const decodedSent = await Promise.all(
-      sentSyncFrames
-        .filter(f => f.syncKind === 'delta')
-        .map(f => decryptSyncPayload(syncKey!, f.body)),
-    );
-    expect(
-      decodedSent.some(
-        env =>
-          typeof env === 'object' &&
-          env !== null &&
-          (env as { kind?: string }).kind === 'sync.snapshot_request',
-      ),
-    ).toBe(false);
+    // Then: nome e stato attivo vengono preservati
+    expect(store.getState().gruppi.perGruppo[groupId]?.stato).toBe('attivo');
+    expect(store.getState().gruppi.perGruppo[groupId]?.nome).toBe('Officina');
   });
 
-  it('sul telefono serializza handshake + snapshot_group con presenze + ready_groups ed evita lo stallo Connessione sicura', async () => {
-    // Given: dispositivo collegato (telefono) che parte con GANG rimosso dal vecchio bug
-    const primaryIdentity = await generateTestIdentity('browser');
-    const phoneIdentity = await generateTestIdentity(
-      'linked-device',
-      PHONE_DEVICE_ID,
-    );
-    memorizzaIdentitaLocale(phoneIdentity);
+  it('scambia sync.vector e delta CRDT bidirezionali tra peer paritari (relazioni, blocchi, reazioni, rimozione gruppo)', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const validGroup = await makeSignedActiveGroup(groupId);
     const store = createTestStore();
+    store.dispatch(gruppiCaricati({ perGruppo: { [groupId]: validGroup } }));
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    sentSyncFrames = [];
 
+    // When: eventi locali su Alpha (contatto associato, reazione, eliminazione gruppo)
     store.dispatch(
-      identitaLocaleDisponibile({
-        nickname: 'daniele',
-        tacitusId: ALICE_ID,
-        appLockAttivo: false,
+      contattoAssociato({
+        tacitusId: bobId,
+        nickname: 'bob',
+        online: true,
+        devices: ['bob_dev1'],
       }),
     );
-    store.dispatch(relayConnesso(undefined));
-    store.dispatch(dispositivoLocaleImpostato(PHONE_DEVICE_ID));
     store.dispatch(
-      gruppiCaricati({
-        perGruppo: {
-          [GROUP_GANG]: {
-            ...makeActiveGroup(),
-            stato: 'rimosso',
-            certificatoMembro: {
-              creatoreNickname: '',
-              creatorePublicKey: '',
-              epoca: 1,
-              firma: '',
-            },
-            membri: {},
-          },
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: 'msg-1',
+          direzione: 'ricevuto',
+          testo: 'Ciao Alpha',
+          creatoIl: 1000,
         },
       }),
     );
     store.dispatch(
-      statoDispositiviAggiornato({
-        dispositivi: [
-          {
-            deviceId: PRIMARY_DEVICE_ID,
-            label: 'Dispositivo principale',
-            devicePublicKey: toBase64Url(primaryIdentity.publicKey),
-            epoch: 1,
-            online: true,
-          },
-          {
-            deviceId: PHONE_DEVICE_ID,
-            label: 'Telefono',
-            devicePublicKey: toBase64Url(phoneIdentity.publicKey),
-            epoch: 1,
-            online: true,
-          },
-        ],
-        revoche: [],
-      }),
-    );
-
-    const primaryHandshake = await createSignedSyncHandshake(
-      primaryIdentity,
-      PRIMARY_DEVICE_ID,
-    );
-    const key = await verifyAndEstablishPeerSyncKey({
-      tacitusId: ALICE_ID,
-      peerDeviceId: PRIMARY_DEVICE_ID,
-      peerIdentityPublicKeyB64: toBase64Url(primaryIdentity.publicKey),
-      handshake: primaryHandshake,
-    });
-
-    const snapshotGroupBody = await encryptSyncPayload(key, {
-      kind: 'sync.snapshot_group',
-      groupId: GROUP_GANG,
-      nome: 'GANG',
-      creatoreId: ALICE_ID,
-      stato: 'attivo',
-      epocaCorrente: 2,
-      certificatoMembro: makeActiveGroup().certificatoMembro,
-      membri: makeActiveGroup().membri,
-      invitatiInAttesa: {},
-      revoche: {},
-      presenze: { [ALICE_ID]: true, [BOB_ID]: true },
-      messaggi: [],
-    });
-    const readyGroupsBody = await encryptSyncPayload(key, {
-      kind: 'sync.snapshot_ready_groups',
-      gruppi: [GROUP_GANG],
-    });
-
-    // When: arrivano nello stesso tick snapshot_group e snapshot_ready_groups dal principale
-    store.dispatch(
-      syncDispositivoRicevuto({
-        fromDeviceId: PRIMARY_DEVICE_ID,
-        syncKind: 'delta',
-        body: snapshotGroupBody,
-      }),
-    );
-    store.dispatch(
-      syncDispositivoRicevuto({
-        fromDeviceId: PRIMARY_DEVICE_ID,
-        syncKind: 'delta',
-        body: readyGroupsBody,
+      reazioneApplicata({
+        tacitusId: bobId,
+        targetMessageId: 'msg-1',
+        autoreId: aliceBase.tacitusId,
+        emoji: '🔥',
+        ricevuta: false,
       }),
     );
     await flushMicrotasks();
 
-    // Then: il telefono aggiorna GANG ad attivo, sincronizza presenzePerGruppo e imposta pronto=true
-    const state = store.getState();
-    expect(state.gruppi.perGruppo[GROUP_GANG]?.stato).toBe('attivo');
-    expect(state.gruppi.presenzePerGruppo[GROUP_GANG]).toEqual({
-      [ALICE_ID]: true,
-      [BOB_ID]: true,
+    // Then: Alpha propaga delta cifrati verso Beta
+    const sentEnvelopes = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    const pushedKinds = sentEnvelopes.flatMap(env => {
+      const typed = env as { kind: string; entries?: EventoLogSync[] };
+      return typed.kind === 'sync.delta' && typed.entries
+        ? typed.entries.map(e => e.op.kind)
+        : [];
     });
-    expect(state.gruppi.prontiPerGruppo[GROUP_GANG]).toBe(true);
+    expect(pushedKinds).toContain('relazione.imposta');
+    expect(pushedKinds).toContain('reazione.imposta');
 
-    // When: il principale segnala readyGroups = []
-    const emptyReadyBody = await encryptSyncPayload(key, {
-      kind: 'sync.snapshot_ready_groups',
-      gruppi: [],
+    // When: Beta invia un delta remoto con blocco contatto e gruppo.rimosso
+    const betaEntries: EventoLogSync[] = [
+      {
+        originDeviceId: BETA_DEVICE_ID,
+        seq: 1,
+        hlc: { wallMs: 5000, counter: 0, deviceId: BETA_DEVICE_ID },
+        op: {
+          kind: 'contatto.blocco',
+          contattoId: bobId,
+          bloccato: true,
+        },
+      },
+      {
+        originDeviceId: BETA_DEVICE_ID,
+        seq: 2,
+        hlc: { wallMs: 5001, counter: 0, deviceId: BETA_DEVICE_ID },
+        op: {
+          kind: 'gruppo.rimosso',
+          groupId,
+          motivo: 'eliminato',
+        },
+      },
+    ];
+    const betaDeltaCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: betaEntries,
     });
     store.dispatch(
       syncDispositivoRicevuto({
-        fromDeviceId: PRIMARY_DEVICE_ID,
+        fromDeviceId: BETA_DEVICE_ID,
         syncKind: 'delta',
-        body: emptyReadyBody,
+        body: betaDeltaCipher,
       }),
     );
     await flushMicrotasks();
 
-    // Then: prontezza viene azzerata correttamente a false
-    expect(store.getState().gruppi.prontiPerGruppo[GROUP_GANG]).toBe(false);
+    // Then: Alpha applica entrambi i delta e aggiorna il proprio vettoreSync
+    expect(store.getState().relazioni.blocchi[bobId]).toBeDefined();
+    expect(store.getState().gruppi.perGruppo[groupId]).toBeUndefined();
+    expect(store.getState().dispositivi.vettoreSync[BETA_DEVICE_ID]).toBe(2);
+    expect(store.getState().feedback.errore).toBeUndefined();
   });
 
-  it('non invia mai remote_send_group a un altro dispositivo collegato e azzera lo stato quando il principale va offline', async () => {
-    // Given: telefono online, principale offline, un altro tablet collegato online
-    const primaryIdentity = await generateTestIdentity('browser');
-    const phoneIdentity = await generateTestIdentity(
-      'linked-device',
-      PHONE_DEVICE_ID,
-    );
-    const tabletIdentity = await generateTestIdentity(
-      'linked-device',
-      TABLET_DEVICE_ID,
-    );
-    memorizzaIdentitaLocale(phoneIdentity);
+  it('sincronizza monotonicamente i marker di lettura (lettura.avanza) per chat 1:1 e gruppi', async () => {
+    // Given: chat 1:1 e gruppo con messaggi non letti
+    const groupId = parseGroupId(generateGroupId());
+    const validGroup = await makeSignedActiveGroup(groupId);
     const store = createTestStore();
-
+    store.dispatch(gruppiCaricati({ perGruppo: { [groupId]: validGroup } }));
     store.dispatch(
-      identitaLocaleDisponibile({
-        nickname: 'daniele',
-        tacitusId: ALICE_ID,
-        appLockAttivo: false,
-      }),
-    );
-    store.dispatch(relayConnesso(undefined));
-    store.dispatch(dispositivoLocaleImpostato(PHONE_DEVICE_ID));
-    store.dispatch(
-      gruppiCaricati({ perGruppo: { [GROUP_GANG]: makeActiveGroup() } }),
-    );
-    store.dispatch(
-      prontezzaGruppoCambiata({ groupId: GROUP_GANG, pronto: true }),
-    );
-    store.dispatch(
-      bozzaGruppoAggiornata({ groupId: GROUP_GANG, bozza: 'Ciao gruppo' }),
-    );
-    store.dispatch(
-      statoDispositiviAggiornato({
-        dispositivi: [
-          {
-            deviceId: PRIMARY_DEVICE_ID,
-            label: 'Dispositivo principale',
-            devicePublicKey: toBase64Url(primaryIdentity.publicKey),
-            epoch: 1,
-            online: true,
-          },
-          {
-            deviceId: PHONE_DEVICE_ID,
-            label: 'Telefono',
-            devicePublicKey: toBase64Url(phoneIdentity.publicKey),
-            epoch: 1,
-            online: true,
-          },
-          {
-            deviceId: TABLET_DEVICE_ID,
-            label: 'Tablet',
-            devicePublicKey: toBase64Url(tabletIdentity.publicKey),
-            epoch: 1,
-            online: true,
-          },
-        ],
-        revoche: [],
-      }),
-    );
-    await flushMicrotasks();
-
-    // When: il principale va offline mentre il tablet resta online
-    store.dispatch(
-      presenzaDispositivoAggiornata({
-        deviceId: PRIMARY_DEVICE_ID,
-        label: 'Dispositivo principale',
+      contattoAssociato({
+        tacitusId: bobId,
+        nickname: 'bob',
         online: false,
       }),
     );
-    await flushMicrotasks();
-
-    // Then: la chiave del principale è invalidata e prontezza/presenze del telefono sono azzerate
-    expect(getPeerSyncKey(PRIMARY_DEVICE_ID)).toBeUndefined();
-    expect(store.getState().gruppi.prontiPerGruppo[GROUP_GANG]).toBe(false);
-    expect(store.getState().gruppi.presenzePerGruppo).toEqual({});
-
-    // When: il telefono prova a inviare nel gruppo con solo il tablet online
-    sentSyncFrames = [];
     store.dispatch(
-      invioRemotoGruppoDispositivoRichiesto({
-        groupId: GROUP_GANG,
-        testo: 'Ciao gruppo',
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: 'm1',
+          direzione: 'ricevuto',
+          testo: 'uno',
+          creatoIl: 1000,
+        },
       }),
     );
-    await flushMicrotasks();
-
-    // Then: nessun frame viene mandato al tablet e la bozza resta preservata con errore visibile
-    expect(
-      sentSyncFrames.filter(f => f.toDeviceId === TABLET_DEVICE_ID),
-    ).toHaveLength(0);
-    expect(store.getState().gruppi.perGruppo[GROUP_GANG]?.bozza).toBe(
-      'Ciao gruppo',
-    );
-    expect(store.getState().feedback.errore).toContain(
-      'dispositivo principale',
-    );
-  });
-
-  it('svuota la bozza solo dopo ack del principale e propaga eliminazione gruppo via sync.group_deleted', async () => {
-    // Given: telefono connesso al principale con chiave sync attiva e bozza scritta
-    const primaryIdentity = await generateTestIdentity('browser');
-    const phoneIdentity = await generateTestIdentity(
-      'linked-device',
-      PHONE_DEVICE_ID,
-    );
-    memorizzaIdentitaLocale(phoneIdentity);
-    const store = createTestStore();
-
     store.dispatch(
-      identitaLocaleDisponibile({
-        nickname: 'daniele',
-        tacitusId: ALICE_ID,
-        appLockAttivo: false,
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: 'm2',
+          direzione: 'ricevuto',
+          testo: 'due',
+          creatoIl: 2000,
+        },
       }),
     );
-    store.dispatch(relayConnesso(undefined));
-    store.dispatch(dispositivoLocaleImpostato(PHONE_DEVICE_ID));
     store.dispatch(
-      gruppiCaricati({ perGruppo: { [GROUP_GANG]: makeActiveGroup() } }),
-    );
-    store.dispatch(
-      bozzaGruppoAggiornata({ groupId: GROUP_GANG, bozza: 'Messaggio test' }),
-    );
-    store.dispatch(
-      statoDispositiviAggiornato({
-        dispositivi: [
-          {
-            deviceId: PRIMARY_DEVICE_ID,
-            label: 'Dispositivo principale',
-            devicePublicKey: toBase64Url(primaryIdentity.publicKey),
-            epoch: 1,
-            online: true,
-          },
-          {
-            deviceId: PHONE_DEVICE_ID,
-            label: 'Telefono',
-            devicePublicKey: toBase64Url(phoneIdentity.publicKey),
-            epoch: 1,
-            online: true,
-          },
-        ],
-        revoche: [],
+      messaggioGruppoRicevuto({
+        groupId,
+        messaggio: {
+          id: 'gm1',
+          mittenteId: bobId,
+          mittenteNickname: 'bob',
+          direzione: 'ricevuto',
+          testo: 'g-uno',
+          creatoIl: 3000,
+        },
       }),
     );
-    const primaryHandshake = await createSignedSyncHandshake(
-      primaryIdentity,
-      PRIMARY_DEVICE_ID,
-    );
-    const key = await verifyAndEstablishPeerSyncKey({
-      tacitusId: ALICE_ID,
-      peerDeviceId: PRIMARY_DEVICE_ID,
-      peerIdentityPublicKeyB64: toBase64Url(primaryIdentity.publicKey),
-      handshake: primaryHandshake,
-    });
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
     sentSyncFrames = [];
 
-    // When: il telefono invia remote_send_group
-    store.dispatch(
-      invioRemotoGruppoDispositivoRichiesto({
-        groupId: GROUP_GANG,
-        testo: 'Messaggio test',
-      }),
-    );
+    // When: Alpha apre la conversazione 1:1 -> emette lettura.avanza verso Beta
+    store.dispatch(conversazioneSelezionata(bobId));
     await flushMicrotasks();
 
-    // Then: prima dell'ack la bozza non viene cancellata prematuramente
-    expect(store.getState().gruppi.perGruppo[GROUP_GANG]?.bozza).toBe(
-      'Messaggio test',
-    );
-    const remoteFrame = sentSyncFrames.find(
-      f => f.syncKind === 'delta' && f.toDeviceId === PRIMARY_DEVICE_ID,
-    );
-    expect(remoteFrame).toBeDefined();
-    const decoded = (await decryptSyncPayload(key, remoteFrame!.body)) as {
-      kind: string;
-      requestId: string;
-    };
-    expect(decoded.kind).toBe('sync.remote_send_group');
-
-    // When: il principale conferma con sync.remote_send_ack
-    const ackBody = await encryptSyncPayload(key, {
-      kind: 'sync.remote_send_ack',
-      requestId: decoded.requestId,
-    });
-    store.dispatch(
-      syncDispositivoRicevuto({
-        fromDeviceId: PRIMARY_DEVICE_ID,
-        syncKind: 'delta',
-        body: ackBody,
-      }),
-    );
-    await flushMicrotasks();
-
-    // Then: la bozza viene svuotata
-    expect(store.getState().gruppi.perGruppo[GROUP_GANG]?.bozza).toBe('');
-
-    // When: il principale invia sync.group_deleted
-    const deletedBody = await encryptSyncPayload(key, {
-      kind: 'sync.group_deleted',
-      groupId: GROUP_GANG,
-    });
-    store.dispatch(
-      syncDispositivoRicevuto({
-        fromDeviceId: PRIMARY_DEVICE_ID,
-        syncKind: 'delta',
-        body: deletedBody,
-      }),
-    );
-    await flushMicrotasks();
-
-    // Then: il gruppo viene rimosso anche sul telefono
-    expect(store.getState().gruppi.perGruppo[GROUP_GANG]).toBeUndefined();
-  });
-
-  it('il principale invia sync.group_deleted ai dispositivi collegati su gruppoEliminatoLocalmente', async () => {
-    // Given: dispositivo principale con telefono online e chiave sync attiva
-    const primaryIdentity = await generateTestIdentity('browser');
-    const phoneIdentity = await generateTestIdentity(
-      'linked-device',
-      PHONE_DEVICE_ID,
-    );
-    memorizzaIdentitaLocale(primaryIdentity);
-    vi.spyOn(sessioniGruppoAttive, 'pronto').mockReturnValue(false);
-    const store = createTestStore();
-
-    store.dispatch(
-      identitaLocaleDisponibile({
-        nickname: 'daniele',
-        tacitusId: ALICE_ID,
-        appLockAttivo: false,
-      }),
-    );
-    store.dispatch(relayConnesso(undefined));
-    store.dispatch(dispositivoLocaleImpostato(PRIMARY_DEVICE_ID));
-    store.dispatch(
-      gruppiCaricati({ perGruppo: { [GROUP_GANG]: makeActiveGroup() } }),
-    );
-    store.dispatch(
-      statoDispositiviAggiornato({
-        dispositivi: [
-          {
-            deviceId: PRIMARY_DEVICE_ID,
-            label: 'Dispositivo principale',
-            devicePublicKey: toBase64Url(primaryIdentity.publicKey),
-            epoch: 1,
-            online: true,
-          },
-          {
-            deviceId: PHONE_DEVICE_ID,
-            label: 'Telefono',
-            devicePublicKey: toBase64Url(phoneIdentity.publicKey),
-            epoch: 1,
-            online: true,
-          },
-        ],
-        revoche: [],
-      }),
-    );
-    const phoneHandshake = await createSignedSyncHandshake(
-      phoneIdentity,
-      PHONE_DEVICE_ID,
-    );
-    const key = await verifyAndEstablishPeerSyncKey({
-      tacitusId: ALICE_ID,
-      peerDeviceId: PHONE_DEVICE_ID,
-      peerIdentityPublicKeyB64: toBase64Url(phoneIdentity.publicKey),
-      handshake: phoneHandshake,
-    });
-    sentSyncFrames = [];
-
-    // When: il principale elimina localmente GANG
-    store.dispatch(gruppoEliminatoLocalmente(GROUP_GANG));
-    await flushMicrotasks();
-
-    // Then: viene inviato sync.group_deleted al telefono
-    const decoded = await Promise.all(
+    const readEnvelopes = await Promise.all(
       sentSyncFrames
-        .filter(f => f.syncKind === 'delta' && f.toDeviceId === PHONE_DEVICE_ID)
-        .map(f => decryptSyncPayload(key, f.body)),
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
     );
-    expect(decoded).toContainEqual({
-      kind: 'sync.group_deleted',
-      groupId: GROUP_GANG,
+    const readOps = readEnvelopes.flatMap(env => {
+      const typed = env as { kind: string; entries?: EventoLogSync[] };
+      return typed.kind === 'sync.delta' && typed.entries
+        ? typed.entries.map(e => e.op)
+        : [];
     });
+    expect(readOps).toEqual(
+      expect.arrayContaining([
+        {
+          kind: 'lettura.avanza',
+          scopeKind: 'contatto',
+          scopeId: bobId,
+          lettoFinoA: 2000,
+        },
+      ]),
+    );
+
+    // When: arriva un lettura.avanza da Beta per il gruppo fino a 3000 (e poi uno vecchio <= 2000 ignorato)
+    const groupReadCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 1,
+          hlc: { wallMs: 6000, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'lettura.avanza',
+            scopeKind: 'gruppo',
+            scopeId: groupId,
+            lettoFinoA: 3000,
+          },
+        },
+      ],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: groupReadCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: nonLetti del gruppo viene azzerato senza toccare eventuali messaggi successivi
+    expect(store.getState().gruppi.perGruppo[groupId].nonLetti).toBe(0);
+
+    // When: arriva un messaggio di gruppo piu recente (creatoIl = 4000) e poi un vecchio marker lettoFinoA = 3000
+    store.dispatch(
+      messaggioGruppoRicevuto({
+        groupId,
+        messaggio: {
+          id: 'gm2',
+          mittenteId: bobId,
+          mittenteNickname: 'bob',
+          direzione: 'ricevuto',
+          testo: 'g-due',
+          creatoIl: 4000,
+        },
+      }),
+    );
+    const staleReadCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 2,
+          hlc: { wallMs: 6500, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'lettura.avanza',
+            scopeKind: 'gruppo',
+            scopeId: groupId,
+            lettoFinoA: 3000,
+          },
+        },
+      ],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: staleReadCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: gm2 rimane non letto (nonLetti === 1)
+    expect(store.getState().gruppi.perGruppo[groupId].nonLetti).toBe(1);
+
+    // When: Alpha seleziona il gruppo -> emette lettura.avanza per il gruppo fino a 4000
+    sentSyncFrames = [];
+    store.dispatch(gruppoSelezionato(groupId));
+    await flushMicrotasks();
+
+    const groupReadEnvelopes = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    const groupReadOps = groupReadEnvelopes.flatMap(env => {
+      const typed = env as { kind: string; entries?: EventoLogSync[] };
+      return typed.kind === 'sync.delta' && typed.entries
+        ? typed.entries.map(e => e.op)
+        : [];
+    });
+    expect(groupReadOps).toEqual(
+      expect.arrayContaining([
+        {
+          kind: 'lettura.avanza',
+          scopeKind: 'gruppo',
+          scopeId: groupId,
+          lettoFinoA: 4000,
+        },
+      ]),
+    );
   });
 
-  it('riconcilia i gruppi eliminati offline tramite sync.snapshot_group_ids e non sovrascrive una nuova bozza su ack', async () => {
-    // Given: telefono con GANG presente e richiesta remote_send_group in volo
-    const primaryIdentity = await generateTestIdentity('browser');
-    const phoneIdentity = await generateTestIdentity(
-      'linked-device',
-      PHONE_DEVICE_ID,
+  it('persiste vettoreSync/logSync tra riavvii e scambia solo i delta mancanti dopo il ricaricamento', async () => {
+    // Given: store con persistenza attiva e stato sync ricaricato dopo riavvio
+    const store = createTestStore(true);
+    const existingEntry: EventoLogSync = {
+      originDeviceId: ALPHA_DEVICE_ID,
+      seq: 1,
+      hlc: { wallMs: 2000, counter: 0, deviceId: ALPHA_DEVICE_ID },
+      op: {
+        kind: 'contatto.blocco',
+        contattoId: bobId,
+        bloccato: false,
+      },
+    };
+    const newerEntry: EventoLogSync = {
+      originDeviceId: ALPHA_DEVICE_ID,
+      seq: 2,
+      hlc: { wallMs: 3000, counter: 0, deviceId: ALPHA_DEVICE_ID },
+      op: {
+        kind: 'contatto.blocco',
+        contattoId: bobId,
+        bloccato: true,
+      },
+    };
+    store.dispatch(
+      statoSyncDispositiviCaricato({
+        vettoreSync: { [ALPHA_DEVICE_ID]: 2 },
+        logSync: [existingEntry, newerEntry],
+        hlc: { wallMs: 3000, counter: 0, deviceId: ALPHA_DEVICE_ID },
+        ultimoSyncIl: 3000,
+      }),
     );
-    memorizzaIdentitaLocale(phoneIdentity);
-    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
 
+    // Then: al handshake non richiede full snapshot ma annuncia il vettoreSync persistito { dev_alpha01: 2 }
+    const initialEnvelopes = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    expect(initialEnvelopes).toContainEqual({
+      kind: 'sync.vector',
+      vector: { [ALPHA_DEVICE_ID]: 2 },
+    });
+    expect(initialEnvelopes).not.toContainEqual({
+      kind: 'sync.snapshot_request',
+    });
+
+    // When: Beta annuncia di essere fermo a { dev_alpha01: 1 }
+    sentSyncFrames = [];
+    const betaVectorCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.vector',
+      vector: { [ALPHA_DEVICE_ID]: 1 },
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: betaVectorCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: Alpha invia SOLO seq 2 (non seq 1)
+    const sentDeltas = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    const deltaEntries = sentDeltas.flatMap(env => {
+      const typed = env as { kind: string; entries?: EventoLogSync[] };
+      return typed.kind === 'sync.delta' && typed.entries ? typed.entries : [];
+    });
+    expect(deltaEntries.map(e => `${e.originDeviceId}:${e.seq}`)).toEqual([
+      `${ALPHA_DEVICE_ID}:2`,
+    ]);
+
+    // And: nuova modifica locale scatena salvataggio persistito di syncDispositivi
+    store.dispatch(contattoBloccato(bobId));
+    await flushMicrotasks();
+    expect(enqueueStateSaveMock).toHaveBeenCalled();
+    const lastSaved = enqueueStateSaveMock.mock.calls.at(-1)?.[1] as
+      { syncDispositivi?: { vettoreSync: Record<string, number> } } | undefined;
+    expect(
+      lastSaved?.syncDispositivi?.vettoreSync[ALPHA_DEVICE_ID],
+    ).toBeGreaterThanOrEqual(3);
+  });
+
+  it('invia BundleMigrazione verso un dispositivo paritario e cancella la migrazione pendente su sync.migration_ack', async () => {
+    // Given
+    const sourceId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const bundle: BundleMigrazione = {
+      version: 1,
+      sorgenteTacitusId: sourceId,
+      creatoIl: 5000,
+      contatti: [
+        {
+          tacitusId: bobId,
+          nickname: 'bob',
+        },
+      ],
+      conversazioni: {
+        [bobId]: [
+          {
+            id: 'mig-msg-1',
+            direzione: 'inviato',
+            testo: 'Storia migrata',
+            creatoIl: 1500,
+          },
+        ],
+      },
+      gruppi: {},
+      messaggiSalvati: [],
+    };
+    loadPendingMigrationMock.mockResolvedValueOnce(bundle);
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+
+    // Then: i payload di migrazione sono stati inviati al peer paritario senza error toast
+    const sentMigration = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    expect(sentMigration).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'sync.migration_contacts' }),
+        expect.objectContaining({
+          kind: 'sync.migration_conv',
+          tacitusId: bobId,
+        }),
+        expect.objectContaining({
+          kind: 'sync.migration_done',
+          sorgenteTacitusId: sourceId,
+        }),
+      ]),
+    );
+
+    // When: il peer conferma con sync.migration_ack
+    const ackCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.migration_ack',
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: ackCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: pending migration locale viene eliminata
+    expect(deletePendingMigrationMock).toHaveBeenCalledTimes(1);
+    expect(store.getState().feedback.errore).toBeUndefined();
+  });
+
+  it('si ferma silenziosamente senza errori se l’altro dispositivo va offline durante la sincronizzazione', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const validGroup = await makeSignedActiveGroup(groupId);
+    const store = createTestStore();
+    store.dispatch(gruppiCaricati({ perGruppo: { [groupId]: validGroup } }));
+    await setupOnlineTwoSymmetricDevices(store);
+
+    // When: Beta va offline mentre avviene un evento locale
+    store.dispatch(
+      presenzaDispositivoAggiornata({
+        deviceId: BETA_DEVICE_ID,
+        label: 'Telefono',
+        online: false,
+      }),
+    );
+    sentSyncFrames = [];
+    store.dispatch(gruppoEliminatoLocalmente(groupId));
+    await flushMicrotasks();
+
+    // Then: nessun frame di sync viene forzato verso peer offline, zero error toast e logSync mantiene comunque l'operazione
+    expect(sentSyncFrames).toHaveLength(0);
+    expect(store.getState().feedback.errore).toBeUndefined();
+    expect(store.getState().dispositivi.vettoreSync[ALPHA_DEVICE_ID]).toBe(1);
+    expect(store.getState().gruppi.perGruppo[groupId]).toBeUndefined();
+  });
+
+  it('propaga e applica identita.nickname via HLC delta sync rispettando l’ordine monotono aggiornatoIl', async () => {
+    // Given
+    const groupId = parseGroupId(generateGroupId());
+    const validGroup = await makeSignedActiveGroup(groupId);
+    const store = createTestStore();
+    store.dispatch(gruppoCreato(validGroup));
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    sentSyncFrames = [];
+
+    // When: Alpha aggiorna localmente il nickname con timestamp 8000
+    store.dispatch(
+      nicknameLocaleAggiornato({
+        nickname: 'daniele_alpha',
+        aggiornatoIl: 8_000,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: Alpha invia delta identita.nickname a Beta
+    const sentEnvelopes = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    expect(sentEnvelopes).toContainEqual(
+      expect.objectContaining({
+        kind: 'sync.delta',
+        entries: expect.arrayContaining([
+          expect.objectContaining({
+            op: {
+              kind: 'identita.nickname',
+              nickname: 'daniele_alpha',
+              aggiornatoIl: 8_000,
+            },
+          }),
+        ]),
+      }),
+    );
+
+    // When: arriva prima un delta stantio (aggiornatoIl = 7000 <= 8000) e poi uno più recente (aggiornatoIl = 9000)
+    const staleAndFreshCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 1,
+          hlc: { wallMs: 7_000, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'identita.nickname',
+            nickname: 'daniele_stale',
+            aggiornatoIl: 7_000,
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 2,
+          hlc: { wallMs: 9_000, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'identita.nickname',
+            nickname: 'daniele_beta',
+            aggiornatoIl: 9_000,
+          },
+        },
+      ],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: staleAndFreshCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: converge su 'daniele_beta' (9000) aggiornando anche il gruppo, ignorando lo stantio 7000
+    expect(store.getState().identitaLocale).toMatchObject({
+      stato: 'pronta',
+      identita: { nickname: 'daniele_beta' },
+      nicknameUpdatedAt: 9_000,
+    });
+    expect(
+      store.getState().gruppi.perGruppo[groupId].membri[aliceBase.tacitusId]
+        .nickname,
+    ).toBe('daniele_beta');
+  });
+
+  it('verifica device.sync handshake con IdentityKey condivisa prima di device.list (pairing simmetrico) e mantiene fallback devicePublicKey legacy', async () => {
+    // Given: dispositivo A online senza ancora device.list per B, dove B possiede la stessa IdentityKey ma una pairing devicePublicKey diversa
+    const store = createTestStore();
+    const pairingOnlyIdentity = await createIdentity('daniele');
+    memorizzaIdentitaLocale(aliceAlpha);
     store.dispatch(
       identitaLocaleDisponibile({
-        nickname: 'daniele',
-        tacitusId: ALICE_ID,
+        nickname: aliceAlpha.nickname,
+        tacitusId: aliceAlpha.tacitusId,
         appLockAttivo: false,
       }),
     );
+    store.dispatch(dispositivoLocaleImpostato(ALPHA_DEVICE_ID));
     store.dispatch(relayConnesso(undefined));
-    store.dispatch(dispositivoLocaleImpostato(PHONE_DEVICE_ID));
-    store.dispatch(
-      gruppiCaricati({ perGruppo: { [GROUP_GANG]: makeActiveGroup() } }),
+
+    // When: arriva handshake da BETA prima ancora che device.list includa BETA
+    const betaSymmetricHandshake = await createSignedSyncHandshake(
+      aliceBeta,
+      BETA_DEVICE_ID,
+      ALPHA_DEVICE_ID,
     );
     store.dispatch(
-      bozzaGruppoAggiornata({ groupId: GROUP_GANG, bozza: 'Primo messaggio' }),
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'handshake',
+        body: JSON.stringify(betaSymmetricHandshake),
+      }),
     );
+    await flushMicrotasks();
+
+    // Then: verifica riuscita tramite IdentityKey locale condivisa e chiave device.sync stabilita immediatamente
+    expect(getPeerSyncKey(BETA_DEVICE_ID)).toBeDefined();
+    expect(mockRelay.elencaDispositivi).toHaveBeenCalled();
+
+    // When: un dispositivo legacy B_LEGACY firma con la propria devicePublicKey diversa dalla IdentityKey (dopo device.list)
+    const legacyDeviceId = 'dev_legacy03';
     store.dispatch(
       statoDispositiviAggiornato({
         dispositivi: [
           {
-            deviceId: PRIMARY_DEVICE_ID,
-            label: 'Dispositivo principale',
-            devicePublicKey: toBase64Url(primaryIdentity.publicKey),
+            deviceId: ALPHA_DEVICE_ID,
+            label: 'Laptop',
+            devicePublicKey: toBase64Url(aliceAlpha.publicKey),
             epoch: 1,
             online: true,
           },
           {
-            deviceId: PHONE_DEVICE_ID,
-            label: 'Telefono',
-            devicePublicKey: toBase64Url(phoneIdentity.publicKey),
+            deviceId: legacyDeviceId,
+            label: 'Legacy',
+            devicePublicKey: toBase64Url(pairingOnlyIdentity.publicKey),
             epoch: 1,
             online: true,
           },
@@ -776,68 +1068,89 @@ describe('dispositiviSyncListeners — integrità gruppi multi-device', () => {
         revoche: [],
       }),
     );
-    const primaryHandshake = await createSignedSyncHandshake(
-      primaryIdentity,
-      PRIMARY_DEVICE_ID,
+    const legacyHandshake = await createSignedSyncHandshake(
+      {
+        ...pairingOnlyIdentity,
+        tacitusId: aliceAlpha.tacitusId,
+        deviceId: legacyDeviceId,
+      },
+      legacyDeviceId,
+      ALPHA_DEVICE_ID,
     );
-    const key = await verifyAndEstablishPeerSyncKey({
-      tacitusId: ALICE_ID,
-      peerDeviceId: PRIMARY_DEVICE_ID,
-      peerIdentityPublicKeyB64: toBase64Url(primaryIdentity.publicKey),
-      handshake: primaryHandshake,
-    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: legacyDeviceId,
+        syncKind: 'handshake',
+        body: JSON.stringify(legacyHandshake),
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: il fallback su peerDevice.devicePublicKey stabilisce la sessione sync legacy
+    expect(getPeerSyncKey(legacyDeviceId)).toBeDefined();
+  });
+
+  it('invia snapshot completo automatico su sync.vector quando logSync ha evictato voci oltre 500 e include nicknameUpdatedAt', async () => {
+    // Given: due dispositivi simmetrici autenticati con più di 500 operazioni locali nel logSync
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    store.dispatch(
+      nicknameLocaleAggiornato({
+        nickname: 'daniele_sync',
+        aggiornatoIl: 44_000,
+      }),
+    );
+    for (let i = 1; i <= 505; i += 1) {
+      store.dispatch(
+        operazioneSyncLocaleAccodata({
+          op: {
+            kind: 'lettura.avanza',
+            scopeKind: 'contatto',
+            scopeId: bobId,
+            lettoFinoA: i,
+          },
+          nowMs: 50_000 + i,
+        }),
+      );
+    }
+    expect(store.getState().dispositivi.logSync).toHaveLength(500);
+    expect(store.getState().dispositivi.minSeqPerOrigine[ALPHA_DEVICE_ID]).toBe(
+      7,
+    );
+    await flushMicrotasks();
     sentSyncFrames = [];
 
-    // When: il telefono invia "Primo messaggio", poi l'utente scrive subito "Nuova bozza" prima dell'ack
-    store.dispatch(
-      invioRemotoGruppoDispositivoRichiesto({
-        groupId: GROUP_GANG,
-        testo: 'Primo messaggio',
-      }),
-    );
-    await flushMicrotasks();
-    const remoteFrame = sentSyncFrames.find(
-      f => f.syncKind === 'delta' && f.toDeviceId === PRIMARY_DEVICE_ID,
-    );
-    const decoded = (await decryptSyncPayload(key, remoteFrame!.body)) as {
-      requestId: string;
-    };
-    store.dispatch(
-      bozzaGruppoAggiornata({ groupId: GROUP_GANG, bozza: 'Nuova bozza' }),
-    );
-    const ackBody = await encryptSyncPayload(key, {
-      kind: 'sync.remote_send_ack',
-      requestId: decoded.requestId,
+    // When: il peer invia un sync.vector arretrato rispetto alle voci evictate (seq: 2 < minSeq 6)
+    const vectorCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.vector',
+      vector: { [ALPHA_DEVICE_ID]: 2 },
     });
     store.dispatch(
       syncDispositivoRicevuto({
-        fromDeviceId: PRIMARY_DEVICE_ID,
+        fromDeviceId: BETA_DEVICE_ID,
         syncKind: 'delta',
-        body: ackBody,
+        body: vectorCipher,
       }),
     );
     await flushMicrotasks();
 
-    // Then: la nuova bozza NON viene cancellata dall'ack del messaggio precedente
-    expect(store.getState().gruppi.perGruppo[GROUP_GANG]?.bozza).toBe(
-      'Nuova bozza',
+    // Then: emette uno snapshot completo (compreso sync.snapshot_identity con nicknameUpdatedAt) anziché un delta incompleto
+    const sentEnvelopes = await Promise.all(
+      sentSyncFrames.map(frame => decryptSyncPayload(syncKey, frame.body)),
     );
-
-    // When: arriva sync.snapshot_group_ids vuoto dal principale (gruppo eliminato mentre il telefono era offline)
-    const groupIdsBody = await encryptSyncPayload(key, {
-      kind: 'sync.snapshot_group_ids',
-      groupIds: [],
+    expect(sentEnvelopes).toContainEqual({
+      kind: 'sync.snapshot_identity',
+      nickname: 'daniele_sync',
+      nicknameUpdatedAt: 44_000,
     });
-    store.dispatch(
-      syncDispositivoRicevuto({
-        fromDeviceId: PRIMARY_DEVICE_ID,
-        syncKind: 'delta',
-        body: groupIdsBody,
-      }),
-    );
-    await flushMicrotasks();
-
-    // Then: il gruppo eliminato offline viene rimosso sul telefono
-    expect(store.getState().gruppi.perGruppo[GROUP_GANG]).toBeUndefined();
+    expect(
+      sentEnvelopes.some(
+        env =>
+          typeof env === 'object' &&
+          env !== null &&
+          'kind' in env &&
+          env.kind === 'sync.delta',
+      ),
+    ).toBe(false);
   });
 });

@@ -246,7 +246,7 @@ export const isLockWrappedSnapshot = (
 
 export const parseAppLockRecord = (value: unknown): AppLockRecord => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('Configurazione blocco locale non valida.');
+    throw new Error('Impostazioni del blocco app non valide.');
   }
   const item = value as Record<string, unknown>;
   if (
@@ -263,7 +263,7 @@ export const parseAppLockRecord = (value: unknown): AppLockRecord => {
     item.verifierCiphertext.length < 16 ||
     !isAutoLockMinutes(item.autoLockMinutes)
   ) {
-    throw new Error('Configurazione blocco locale non valida.');
+    throw new Error('Impostazioni del blocco app non valide.');
   }
   return {
     version: 1,
@@ -338,5 +338,5 @@ export const openWithLockKey = async (
       ciphertext: fromBase64Url(parsed.ciphertext),
     };
   }
-  throw new Error('Contenuto cifrato con blocco locale non valido.');
+  throw new Error('Dati protetti dal codice di sblocco non validi.');
 };

@@ -5,6 +5,7 @@ use tacitus_protocol::{CONTACT_REQUEST_POW_BITS, parse_tacitus_id, verify_contac
 use crate::{
     application::relay::{ErroreRelay, EsitoRiconnessioni, EventoRelay, EventoSessione},
     domain::{
+        dispositivi::DeviceId,
         identita::TacitusId,
         relay::{CorpoCifrato, RichiestaId, TipoPayload},
         relazioni::{
@@ -14,7 +15,7 @@ use crate::{
             MASSIMO_INTENTI_RICONNESSIONE, Relazione, RicevutaRiconnessione,
             RispostaRichiestaContatto,
         },
-        sessioni::{Presenza, SessionId, has_offline_delivery},
+        sessioni::{Presenza, SessionId},
     },
     infrastructure::storage::CONTACT_REQUEST_TTL_SECS,
 };
@@ -189,15 +190,29 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
-        if let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario) {
-            eventi.push(EventoRelay::Consegna {
-                sessione: sessione_destinatario.clone(),
-                evento: EventoSessione::RichiestaContattoRicevuta {
-                    tacitus_id: mittente,
-                    nickname: mittente_nickname,
-                    creato_il: ora,
-                },
-            });
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::RichiestaContattoInviata {
+                        richiesta: None,
+                        tacitus_id: destinatario.clone(),
+                    },
+                });
+            }
+        }
+        let sessioni_destinatario = self.tutte_sessioni_attive_identita(&destinatario);
+        if !sessioni_destinatario.is_empty() {
+            for sessione_destinatario in sessioni_destinatario {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: sessione_destinatario,
+                    evento: EventoSessione::RichiestaContattoRicevuta {
+                        tacitus_id: mittente.clone(),
+                        nickname: mittente_nickname.clone(),
+                        creato_il: ora,
+                    },
+                });
+            }
         } else {
             eventi.push(EventoRelay::ElementoAccodatoOffline { destinatario });
         }
@@ -233,14 +248,27 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
-        if rimossa && let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario) {
-            eventi.push(EventoRelay::Consegna {
-                sessione: sessione_destinatario.clone(),
-                evento: EventoSessione::RichiestaContattoRimossa {
-                    richiesta: None,
-                    tacitus_id: mittente,
-                },
-            });
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::RichiestaContattoRimossa {
+                        richiesta: None,
+                        tacitus_id: destinatario.clone(),
+                    },
+                });
+            }
+        }
+        if rimossa {
+            for sessione_destinatario in self.tutte_sessioni_attive_identita(&destinatario) {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: sessione_destinatario,
+                    evento: EventoSessione::RichiestaContattoRimossa {
+                        richiesta: None,
+                        tacitus_id: mittente.clone(),
+                    },
+                });
+            }
         }
         Ok(eventi)
     }
@@ -281,16 +309,29 @@ impl Relay {
                         tacitus_id: mittente_richiesta.clone(),
                     },
                 }];
-                if era_presente
-                    && let Ok(sessione_mittente) = self.sessione_attiva(&mittente_richiesta)
-                {
-                    eventi.push(EventoRelay::Consegna {
-                        sessione: sessione_mittente.clone(),
-                        evento: EventoSessione::RichiestaContattoRimossa {
-                            richiesta: None,
-                            tacitus_id: destinatario,
-                        },
-                    });
+                for attiva in self.tutte_sessioni_attive_identita(&destinatario) {
+                    if attiva != *sessione {
+                        eventi.push(EventoRelay::Consegna {
+                            sessione: attiva,
+                            evento: EventoSessione::RichiestaContattoRimossa {
+                                richiesta: None,
+                                tacitus_id: mittente_richiesta.clone(),
+                            },
+                        });
+                    }
+                }
+                if era_presente {
+                    for sessione_mittente in
+                        self.tutte_sessioni_attive_identita(&mittente_richiesta)
+                    {
+                        eventi.push(EventoRelay::Consegna {
+                            sessione: sessione_mittente,
+                            evento: EventoSessione::RichiestaContattoRimossa {
+                                richiesta: None,
+                                tacitus_id: destinatario.clone(),
+                            },
+                        });
+                    }
                 }
                 Ok(eventi)
             }
@@ -476,15 +517,16 @@ impl Relay {
                 },
             },
         ];
-        if richiesta_rimossa && let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario)
-        {
-            eventi.push(EventoRelay::Consegna {
-                sessione: sessione_destinatario.clone(),
-                evento: EventoSessione::RichiestaContattoRimossa {
-                    richiesta: None,
-                    tacitus_id: mittente,
-                },
-            });
+        if richiesta_rimossa {
+            for sessione_destinatario in self.tutte_sessioni_attive_identita(&destinatario) {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: sessione_destinatario,
+                    evento: EventoSessione::RichiestaContattoRimossa {
+                        richiesta: None,
+                        tacitus_id: mittente.clone(),
+                    },
+                });
+            }
         }
         Ok(eventi)
     }
@@ -522,11 +564,21 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
-        if let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario) {
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::RelazioneTerminata {
+                        tacitus_id: destinatario.clone(),
+                    },
+                });
+            }
+        }
+        for sessione_destinatario in self.tutte_sessioni_attive_identita(&destinatario) {
             eventi.push(EventoRelay::Consegna {
-                sessione: sessione_destinatario.clone(),
+                sessione: sessione_destinatario,
                 evento: EventoSessione::RelazioneTerminata {
-                    tacitus_id: mittente,
+                    tacitus_id: mittente.clone(),
                 },
             });
         }
@@ -569,6 +621,7 @@ impl Relay {
                 Err(_) => tracing::warn!(evento = "errore_archivio_rimuovi_coda_blocco"),
             }
         }
+        self.block_tombstones.remove(&blocco);
         self.blocchi.insert(blocco);
         let relazione = Relazione::new(mittente.clone(), destinatario.clone());
         self.relazioni.remove(&relazione);
@@ -589,8 +642,18 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::RelazioneTerminata {
+                        tacitus_id: destinatario.clone(),
+                    },
+                });
+            }
+        }
         eventi.extend(self.rimuovi_inviti_gruppo_bloccati_per_identita(&mittente, esito_coda));
-        if let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario) {
+        for sessione_destinatario in self.tutte_sessioni_attive_identita(&destinatario) {
             if richiesta_da_mittente || richiesta_da_destinatario {
                 eventi.push(EventoRelay::Consegna {
                     sessione: sessione_destinatario.clone(),
@@ -601,9 +664,9 @@ impl Relay {
                 });
             }
             eventi.push(EventoRelay::Consegna {
-                sessione: sessione_destinatario.clone(),
+                sessione: sessione_destinatario,
                 evento: EventoSessione::RelazioneTerminata {
-                    tacitus_id: mittente,
+                    tacitus_id: mittente.clone(),
                 },
             });
         }
@@ -617,43 +680,118 @@ impl Relay {
         destinatario: TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
-        let blocco = Blocco::new(mittente, destinatario.clone());
+        let blocco = Blocco::new(mittente.clone(), destinatario.clone());
+        let ora = Self::ora_unix_corrente();
         if let Some(archivio) = self.archivio.as_ref()
-            && archivio.rimuovi_blocco(&blocco).is_err()
+            && archivio.rimuovi_blocco_con_tombstone(&blocco, ora).is_err()
         {
             tracing::warn!(evento = "errore_archivio_sblocco");
             return Err(ErroreRelay::ServizioNonDisponibile);
         }
         self.blocchi.remove(&blocco);
-        Ok(vec![EventoRelay::Consegna {
+        self.block_tombstones.insert(blocco, ora);
+        let mut eventi = vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
             evento: EventoSessione::SbloccoConfermato {
-                richiesta,
-                tacitus_id: destinatario,
+                richiesta: Some(richiesta),
+                tacitus_id: destinatario.clone(),
             },
-        }])
+        }];
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::SbloccoConfermato {
+                        richiesta: None,
+                        tacitus_id: destinatario.clone(),
+                    },
+                });
+            }
+        }
+        Ok(eventi)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn instrada(
         &self,
         sessione: SessionId,
         richiesta: RichiestaId,
         destinatario: TacitusId,
+        destinatario_device_id: Option<DeviceId>,
         tipo: TipoPayload,
         corpo: CorpoCifrato,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(&sessione)?.clone();
+        let mittente_device_id = self.device_id_della_sessione(&sessione);
         let relazione = Relazione::new(mittente.clone(), destinatario.clone());
         if !self.relazioni.contains(&relazione) || self.esiste_blocco(&mittente, &destinatario) {
             return Err(ErroreRelay::ContattoNonDisponibile);
         }
+
+        if let Some(ref target_dev) = destinatario_device_id {
+            if self.dispositivo_revocato(&destinatario, target_dev) {
+                return Err(ErroreRelay::ContattoNonDisponibile);
+            }
+            if let Ok(sessione_destinatario) =
+                self.sessione_dispositivo_attiva(&destinatario, target_dev)
+            {
+                return Ok(vec![EventoRelay::Instradamento {
+                    mittente: sessione,
+                    destinatario: sessione_destinatario.clone(),
+                    ricevuto: EventoSessione::PayloadRicevuto {
+                        mittente,
+                        mittente_device_id: Some(mittente_device_id),
+                        tipo,
+                        corpo,
+                    },
+                    conferma: EventoSessione::PayloadInviato {
+                        richiesta,
+                        tipo,
+                        accodato: false,
+                    },
+                }]);
+            }
+            if !self.relazioni_offline_capable.contains(&relazione)
+                || !self.puo_accodare_tra(&mittente, &destinatario)
+            {
+                return Err(ErroreRelay::ContattoNonDisponibile);
+            }
+            let notifica_push = !self.identita_online(&destinatario);
+            let mut eventi = Vec::new();
+            let ricevuto = EventoSessione::PayloadRicevuto {
+                mittente,
+                mittente_device_id: Some(mittente_device_id),
+                tipo,
+                corpo,
+            };
+            self.accoda_evento_offline(
+                &destinatario,
+                Some(target_dev),
+                &ricevuto,
+                Self::ora_unix_corrente(),
+                notifica_push,
+                &mut eventi,
+                esito_coda,
+            )?;
+            eventi.push(EventoRelay::Consegna {
+                sessione,
+                evento: EventoSessione::PayloadInviato {
+                    richiesta,
+                    tipo,
+                    accodato: true,
+                },
+            });
+            return Ok(eventi);
+        }
+
         if let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario) {
             return Ok(vec![EventoRelay::Instradamento {
                 mittente: sessione,
                 destinatario: sessione_destinatario.clone(),
                 ricevuto: EventoSessione::PayloadRicevuto {
                     mittente,
+                    mittente_device_id: Some(mittente_device_id),
                     tipo,
                     corpo,
                 },
@@ -673,11 +811,13 @@ impl Relay {
         let mut eventi = Vec::new();
         let ricevuto = EventoSessione::PayloadRicevuto {
             mittente,
+            mittente_device_id: Some(mittente_device_id),
             tipo,
             corpo,
         };
         self.accoda_evento_offline(
             &destinatario,
+            None,
             &ricevuto,
             Self::ora_unix_corrente(),
             true,
@@ -698,7 +838,7 @@ impl Relay {
     fn ha_intento_reciproco_attivo(&self, da: &TacitusId, verso: &TacitusId) -> bool {
         let intento = IntentoDiContatto::new(da.clone(), verso.clone());
         (self.intenti.contains(&intento) || self.intenti_riconnessione.contains(&intento))
-            && self.sessione_attiva(da).is_ok()
+            && self.identita_online(da)
     }
 
     fn stabilisci_relazione_asincrona(
@@ -710,38 +850,59 @@ impl Relay {
             .identita
             .get(accettante)
             .ok_or(ErroreRelay::AutenticazioneFallita)?;
-        let accettante_sessione = accettante_runtime.sessione.id().clone();
+        let accettante_sessioni = accettante_runtime.tutte_sessioni();
+        if accettante_sessioni.is_empty() {
+            return Err(ErroreRelay::AutenticazioneFallita);
+        }
         let accettante_nickname = accettante_runtime.identita.nickname().to_owned();
         let accettante_features = accettante_runtime.features.clone();
+        let accettante_ha_offline = accettante_runtime.ha_offline_delivery();
+        let accettante_devices = accettante_runtime.device_ids_ordinati();
 
-        let (altro_sessione_attiva, altro_nickname, altro_presenza, altro_features) =
-            if let Some(altro_runtime) = self.identita.get(altro) {
-                let sessione_attiva = self.sessione_attiva(altro).ok().cloned();
-                (
-                    sessione_attiva,
-                    altro_runtime.identita.nickname().to_owned(),
-                    altro_runtime.sessione.presenza(),
-                    altro_runtime.features.clone(),
-                )
-            } else if let Some((nickname, features)) = self.meta_identita(altro) {
-                (None, nickname, Presenza::Offline, features)
-            } else if let Some(pendente) = self
-                .richieste_contatto
-                .get(&(altro.clone(), accettante.clone()))
-            {
-                (
-                    None,
-                    pendente.mittente_nickname.clone(),
-                    Presenza::Offline,
-                    vec!["offline_delivery".to_owned()],
-                )
-            } else {
-                return Err(ErroreRelay::ContattoNonDisponibile);
-            };
+        let (
+            altro_sessioni_attive,
+            altro_nickname,
+            altro_presenza,
+            altro_features,
+            altro_ha_offline,
+            altro_devices,
+        ) = if let Some(altro_runtime) = self.identita.get(altro) {
+            (
+                altro_runtime.tutte_sessioni(),
+                altro_runtime.identita.nickname().to_owned(),
+                altro_runtime.presenza(),
+                altro_runtime.features.clone(),
+                altro_runtime.ha_offline_delivery(),
+                altro_runtime.device_ids_ordinati(),
+            )
+        } else if let Some((nickname, features)) = self.meta_identita(altro) {
+            let offline = crate::domain::sessioni::has_offline_delivery(&features);
+            (
+                Vec::new(),
+                nickname,
+                Presenza::Offline,
+                features,
+                offline,
+                Vec::new(),
+            )
+        } else if let Some(pendente) = self
+            .richieste_contatto
+            .get(&(altro.clone(), accettante.clone()))
+        {
+            (
+                Vec::new(),
+                pendente.mittente_nickname.clone(),
+                Presenza::Offline,
+                vec!["offline_delivery".to_owned()],
+                true,
+                Vec::new(),
+            )
+        } else {
+            return Err(ErroreRelay::ContattoNonDisponibile);
+        };
 
-        let offline_capable =
-            has_offline_delivery(&accettante_features) && has_offline_delivery(&altro_features);
-        if altro_sessione_attiva.is_none() && !offline_capable {
+        let offline_capable = accettante_ha_offline && altro_ha_offline;
+        if altro_sessioni_attive.is_empty() && !offline_capable {
             return Err(ErroreRelay::ContattoNonDisponibile);
         }
 
@@ -775,25 +936,32 @@ impl Relay {
             .remove(&(altro.clone(), accettante.clone()));
         self.rimuovi_intenti_reciproci(accettante, altro);
 
-        let mut eventi = vec![EventoRelay::Consegna {
-            sessione: accettante_sessione,
-            evento: EventoSessione::RelazioneStabilita {
-                tacitus_id: altro.clone(),
-                nickname: altro_nickname,
-                presenza: altro_presenza,
-                peer_features: altro_features,
-            },
-        }];
-        if let Some(sessione_altro) = altro_sessione_attiva {
+        let mut eventi = Vec::new();
+        for accettante_sessione in accettante_sessioni {
             eventi.push(EventoRelay::Consegna {
-                sessione: sessione_altro,
+                sessione: accettante_sessione,
                 evento: EventoSessione::RelazioneStabilita {
-                    tacitus_id: accettante.clone(),
-                    nickname: accettante_nickname,
-                    presenza: Presenza::Online,
-                    peer_features: accettante_features,
+                    tacitus_id: altro.clone(),
+                    nickname: altro_nickname.clone(),
+                    presenza: altro_presenza,
+                    peer_features: altro_features.clone(),
+                    devices: altro_devices.clone(),
                 },
             });
+        }
+        if !altro_sessioni_attive.is_empty() {
+            for sessione_altro in altro_sessioni_attive {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: sessione_altro,
+                    evento: EventoSessione::RelazioneStabilita {
+                        tacitus_id: accettante.clone(),
+                        nickname: accettante_nickname.clone(),
+                        presenza: Presenza::Online,
+                        peer_features: accettante_features.clone(),
+                        devices: accettante_devices.clone(),
+                    },
+                });
+            }
         } else {
             eventi.push(EventoRelay::ElementoAccodatoOffline {
                 destinatario: altro.clone(),
@@ -815,14 +983,19 @@ impl Relay {
             .identita
             .get(mittente)
             .ok_or(ErroreRelay::ContattoNonDisponibile)?;
-        let offline_capable = has_offline_delivery(&mittente_runtime.features)
-            && has_offline_delivery(&destinatario_runtime.features);
-        let mittente_sessione = mittente_runtime.sessione.id().clone();
+        let offline_capable =
+            mittente_runtime.ha_offline_delivery() && destinatario_runtime.ha_offline_delivery();
+        let mittente_sessioni = mittente_runtime.tutte_sessioni();
         let mittente_nickname = mittente_runtime.identita.nickname().to_owned();
         let mittente_features = mittente_runtime.features.clone();
-        let destinatario_sessione = destinatario_runtime.sessione.id().clone();
+        let mittente_devices = mittente_runtime.device_ids_ordinati();
+        let destinatario_sessioni = destinatario_runtime.tutte_sessioni();
         let destinatario_nickname = destinatario_runtime.identita.nickname().to_owned();
         let destinatario_features = destinatario_runtime.features.clone();
+        let destinatario_devices = destinatario_runtime.device_ids_ordinati();
+        if mittente_sessioni.is_empty() || destinatario_sessioni.is_empty() {
+            return Err(ErroreRelay::ContattoNonDisponibile);
+        }
         if let Some(archivio) = self.archivio.as_ref()
             && archivio
                 .salva_relazione(
@@ -844,26 +1017,32 @@ impl Relay {
             self.relazioni_offline_capable.remove(&relazione);
         }
         self.rimuovi_intenti_reciproci(mittente, destinatario);
-        Ok(vec![
-            EventoRelay::Consegna {
+        let mut eventi = Vec::new();
+        for mittente_sessione in mittente_sessioni {
+            eventi.push(EventoRelay::Consegna {
                 sessione: mittente_sessione,
                 evento: EventoSessione::RelazioneStabilita {
                     tacitus_id: destinatario.clone(),
-                    nickname: destinatario_nickname,
+                    nickname: destinatario_nickname.clone(),
                     presenza: Presenza::Online,
-                    peer_features: destinatario_features,
+                    peer_features: destinatario_features.clone(),
+                    devices: destinatario_devices.clone(),
                 },
-            },
-            EventoRelay::Consegna {
+            });
+        }
+        for destinatario_sessione in destinatario_sessioni {
+            eventi.push(EventoRelay::Consegna {
                 sessione: destinatario_sessione,
                 evento: EventoSessione::RelazioneStabilita {
                     tacitus_id: mittente.clone(),
-                    nickname: mittente_nickname,
+                    nickname: mittente_nickname.clone(),
                     presenza: Presenza::Online,
-                    peer_features: mittente_features,
+                    peer_features: mittente_features.clone(),
+                    devices: mittente_devices.clone(),
                 },
-            },
-        ])
+            });
+        }
+        Ok(eventi)
     }
 
     fn snapshot_relazione(
@@ -877,8 +1056,9 @@ impl Relay {
                 evento: EventoSessione::RelazioneStabilita {
                     tacitus_id: destinatario.clone(),
                     nickname: runtime.identita.nickname().to_owned(),
-                    presenza: runtime.sessione.presenza(),
+                    presenza: runtime.presenza(),
                     peer_features: runtime.features.clone(),
+                    devices: runtime.device_ids_ordinati(),
                 },
             }]);
         }
@@ -894,6 +1074,7 @@ impl Relay {
                     nickname,
                     presenza: Presenza::Offline,
                     peer_features,
+                    devices: Vec::new(),
                 },
             }]);
         }

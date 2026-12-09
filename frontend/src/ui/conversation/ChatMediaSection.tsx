@@ -6,7 +6,7 @@ import {
   useState,
   type UIEvent,
 } from 'react';
-import { CornerUpLeft, Image as ImageIcon } from 'lucide-react';
+import { CornerUpLeft } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
@@ -258,8 +258,7 @@ const ChatMediaSection = ({
   return (
     <section className="chat-media-section" aria-label="Media condivisi">
       <h3 className="chat-media-heading">
-        <ImageIcon size={15} aria-hidden="true" />
-        <span>{headingCount > 0 ? `Media (${headingCount})` : 'Media'}</span>
+        {headingCount > 0 ? `Media (${headingCount})` : 'Media'}
       </h3>
       {albumMessages.length === 0 ? (
         <p className="contact-settings-description">
@@ -271,7 +270,7 @@ const ChatMediaSection = ({
         </p>
       ) : items.length === 0 ? (
         <p className="contact-settings-description">
-          Foto locali non disponibili su questo dispositivo.
+          Foto non disponibili su questo dispositivo.
         </p>
       ) : (
         <div className="chat-media-scroll" onScroll={handleScroll}>

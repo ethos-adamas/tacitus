@@ -153,7 +153,9 @@ export const PhotoDropzone = ({
     }
     if (disabled) {
       dropZoneRef.current = undefined;
-      onFilesError(new Error('Il Contatto non è pronto per ricevere dati.'));
+      onFilesError(
+        new Error('Il contatto non è pronto per ricevere allegati.'),
+      );
       return;
     }
     rootProps.onDrop?.(event);
@@ -200,19 +202,19 @@ export const PhotoDropzone = ({
               data-drop-mode="photo"
               onDragEnter={handlePhotoZoneEnter}>
               <ImageIcon size={20} aria-hidden="true" />
-              <span>Invia come Foto (compresso)</span>
+              <span>Invia come foto</span>
             </div>
             <div
               className={`drop-zone-option${hoverZone === 'file' ? ' active' : ''}`}
               data-drop-mode="file"
               onDragEnter={handleFileZoneEnter}>
               <FileUp size={20} aria-hidden="true" />
-              <span>Invia come File (non compresso)</span>
+              <span>Invia come file originale</span>
             </div>
           </div>
         ) : (
           <div className="photo-dropzone-active" role="status">
-            Rilascia le foto per aggiungerle all&apos;Album
+            Rilascia le foto per aggiungerle all&apos;album
           </div>
         ))}
     </div>

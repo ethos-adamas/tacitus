@@ -1,9 +1,18 @@
-import type { GroupId, MessaggioGruppo, MuteGruppo } from './gruppi';
+import type {
+  CertificatoMembroGruppo,
+  GroupId,
+  InvitoGruppoInviato,
+  MembroGruppo,
+  MessaggioGruppo,
+  MuteGruppo,
+  RevocaGruppo,
+  StatoGruppo,
+} from './gruppi';
 import type { Messaggio } from './messaggi';
+import type { Contatto, Relazione } from './relazioni';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
 export const MAX_SYNC_LOG_ENTRIES = 500;
-export const PRIMARY_DEVICE_ID = 'primary';
 
 export type HlcTimestamp = Readonly<{
   wallMs: number;
@@ -49,6 +58,44 @@ export type OperazioneSync =
       notificaMenzioniQuandoSilenziato?: boolean;
     }
   | {
+      kind: 'relazione.imposta';
+      contatto: Contatto;
+      relazione: Relazione;
+    }
+  | {
+      kind: 'contatto.rimuovi';
+      contattoId: TacitusId;
+    }
+  | {
+      kind: 'contatto.blocco';
+      contattoId: TacitusId;
+      bloccato: boolean;
+    }
+  | {
+      kind: 'gruppo.stato';
+      groupId: GroupId;
+      nome: string;
+      creatoreId: TacitusId;
+      stato: StatoGruppo;
+      epocaCorrente: number;
+      certificatoMembro: CertificatoMembroGruppo;
+      membri: Record<TacitusId, MembroGruppo>;
+      invitatiInAttesa: Record<TacitusId, InvitoGruppoInviato>;
+      revoche: Record<TacitusId, RevocaGruppo>;
+      silenziatoFinoA?: MuteGruppo;
+      notificaMenzioniQuandoSilenziato?: boolean;
+    }
+  | {
+      kind: 'gruppo.rimosso';
+      groupId: GroupId;
+      motivo: 'rimosso' | 'eliminato';
+    }
+  | {
+      kind: 'identita.nickname';
+      nickname: string;
+      aggiornatoIl: number;
+    }
+  | {
       kind: 'tombstone';
       scopeKind: 'contatto' | 'gruppo' | 'salvati';
       entityId: string;
@@ -61,12 +108,23 @@ export type EventoLogSync = Readonly<{
   op: OperazioneSync;
 }>;
 
-export type PayloadAccoppiamentoDispositivo = Readonly<{
+export type PayloadAccoppiamentoDispositivoV1 = Readonly<{
   version: 1;
   deviceId: string;
   devicePublicKey: string;
   label: string;
 }>;
+
+export type PayloadAccoppiamentoDispositivoV2 = Readonly<{
+  v: 2;
+  deviceId: string;
+  devicePublicKey: string;
+  ephPublicKey: string;
+  label: string;
+}>;
+
+export type PayloadAccoppiamentoDispositivo =
+  PayloadAccoppiamentoDispositivoV1 | PayloadAccoppiamentoDispositivoV2;
 
 export const confrontaHlc = (a: HlcTimestamp, b: HlcTimestamp): -1 | 0 | 1 => {
   if (a.wallMs !== b.wallMs) return a.wallMs < b.wallMs ? -1 : 1;
@@ -123,6 +181,54 @@ export const fondiHlc = (
   return { wallMs: maxWall, counter: 0, deviceId };
 };
 
+export const calcolaMinSeqPerOrigine = (
+  log: readonly EventoLogSync[],
+  vettore: Readonly<VettoreStatoSync>,
+  precedente?: Readonly<VettoreStatoSync>,
+): VettoreStatoSync => {
+  const minInLog: Record<string, number> = {};
+  for (const entry of log) {
+    const prev = minInLog[entry.originDeviceId];
+    if (prev === undefined || entry.seq < prev) {
+      minInLog[entry.originDeviceId] = entry.seq;
+    }
+  }
+  const result: VettoreStatoSync = {};
+  for (const [origin, maxSeq] of Object.entries(vettore)) {
+    if (maxSeq <= 0) continue;
+    const inLog = minInLog[origin];
+    if (inLog !== undefined) {
+      result[origin] = Math.max(inLog, precedente?.[origin] ?? 1);
+    } else {
+      result[origin] = maxSeq + 1;
+    }
+  }
+  return result;
+};
+
+export const haGapLogSyncPerPeer = (params: {
+  logLocale: readonly EventoLogSync[];
+  vettoreLocale: Readonly<VettoreStatoSync>;
+  vettoreRemoto: Readonly<VettoreStatoSync>;
+  minSeqPerOrigine?: Readonly<VettoreStatoSync>;
+}): boolean => {
+  const minSeqs = calcolaMinSeqPerOrigine(
+    params.logLocale,
+    params.vettoreLocale,
+    params.minSeqPerOrigine,
+  );
+  for (const [origin, localMax] of Object.entries(params.vettoreLocale)) {
+    if (localMax <= 0) continue;
+    const peerSeq = params.vettoreRemoto[origin] ?? 0;
+    if (peerSeq >= localMax) continue;
+    const minRetained = minSeqs[origin] ?? localMax + 1;
+    if (peerSeq + 1 < minRetained) {
+      return true;
+    }
+  }
+  return false;
+};
+
 export const calcolaDeltaMancante = (
   logLocale: readonly EventoLogSync[],
   vettoreRemoto: Readonly<VettoreStatoSync>,
@@ -135,10 +241,12 @@ export const applicaDeltaIdempotente = (
   logLocale: readonly EventoLogSync[],
   vettoreLocale: Readonly<VettoreStatoSync>,
   deltaRemoto: readonly EventoLogSync[],
+  minSeqPrecedente?: Readonly<VettoreStatoSync>,
 ): {
   log: EventoLogSync[];
   vettore: VettoreStatoSync;
   nuoviEventi: EventoLogSync[];
+  minSeqPerOrigine: VettoreStatoSync;
 } => {
   const seen = new Set(
     logLocale.map(entry => `${entry.originDeviceId}:${entry.seq}`),
@@ -171,16 +279,47 @@ export const applicaDeltaIdempotente = (
     log: trimmed,
     vettore: nextVettore,
     nuoviEventi,
+    minSeqPerOrigine: calcolaMinSeqPerOrigine(
+      trimmed,
+      nextVettore,
+      minSeqPrecedente,
+    ),
   };
+};
+
+const encodeUtf8Base64Url = (value: string): string => {
+  const utf8 = new TextEncoder().encode(value);
+  let binary = '';
+  for (const byte of utf8) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+};
+
+const decodeUtf8Base64Url = (encoded: string): string => {
+  const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized.padEnd(
+    normalized.length + ((4 - (normalized.length % 4)) % 4),
+    '=',
+  );
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
 };
 
 export const creaCodiceAccoppiamento = (
   payload: PayloadAccoppiamentoDispositivo,
 ): string => {
-  const encoded = btoa(JSON.stringify(payload))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
+  const encoded = encodeUtf8Base64Url(JSON.stringify(payload));
+  if ('v' in payload && payload.v === 2) {
+    return `tacitus-pair://v2/${encoded}`;
+  }
   return `tacitus-pair://v1/${encoded}`;
 };
 
@@ -188,17 +327,22 @@ export const parseCodiceAccoppiamento = (
   raw: string,
 ): PayloadAccoppiamentoDispositivo => {
   const trimmed = raw.trim();
-  const prefix = 'tacitus-pair://v1/';
-  if (!trimmed.startsWith(prefix)) {
+  const v2Prefix = 'tacitus-pair://v2/';
+  const v1Prefix = 'tacitus-pair://v1/';
+  const version = trimmed.startsWith(v2Prefix)
+    ? 2
+    : trimmed.startsWith(v1Prefix)
+      ? 1
+      : 0;
+  if (version === 0) {
     throw new Error('Codice di collegamento dispositivo non valido.');
   }
-  const b64 = trimmed
-    .slice(prefix.length)
-    .replace(/-/g, '+')
-    .replace(/_/g, '/');
+  const encoded = trimmed.slice(
+    version === 2 ? v2Prefix.length : v1Prefix.length,
+  );
   let parsed: unknown;
   try {
-    parsed = JSON.parse(atob(b64));
+    parsed = JSON.parse(decodeUtf8Base64Url(encoded));
   } catch {
     throw new Error('Codice di collegamento dispositivo corrotto.');
   }
@@ -207,9 +351,9 @@ export const parseCodiceAccoppiamento = (
   }
   const record = parsed as Record<string, unknown>;
   if (
-    record.version !== 1 ||
     typeof record.deviceId !== 'string' ||
     typeof record.devicePublicKey !== 'string' ||
+    !record.devicePublicKey.trim() ||
     typeof record.label !== 'string' ||
     record.label.trim().length < 1 ||
     record.label.trim().length > 32
@@ -218,6 +362,25 @@ export const parseCodiceAccoppiamento = (
   }
   // Validates Crockford Base32 26-char device ID format
   parseTacitusId(record.deviceId);
+  if (version === 2) {
+    if (
+      record.v !== 2 ||
+      typeof record.ephPublicKey !== 'string' ||
+      !record.ephPublicKey.trim()
+    ) {
+      throw new Error('Dati di collegamento dispositivo non validi.');
+    }
+    return {
+      v: 2,
+      deviceId: record.deviceId.trim().toUpperCase(),
+      devicePublicKey: record.devicePublicKey.trim(),
+      ephPublicKey: record.ephPublicKey.trim(),
+      label: record.label.trim(),
+    };
+  }
+  if (record.version !== 1) {
+    throw new Error('Dati di collegamento dispositivo non validi.');
+  }
   return {
     version: 1,
     deviceId: record.deviceId.trim().toUpperCase(),

@@ -33,19 +33,35 @@ import {
   bozzaGruppoAggiornata,
   gruppiReducer,
   gruppoCreato,
+  membroGruppoNicknameAggiornato,
+  nicknameProprioInGruppiAggiornato,
   reazioneGruppoNonLettaVisitata,
   rispostaGruppoImpostata,
 } from '../../store/gruppiSlice';
 import {
   identitaLocaleDisponibile,
   identitaLocaleReducer,
+  nicknameLocaleAggiornato,
 } from '../../store/identitaLocaleSlice';
 import type { StartListening } from '../../store/listenerMiddleware';
-import { relazioniReducer } from '../../store/relazioniSlice';
+import {
+  contattoNicknameAggiornato,
+  relazioniReducer,
+} from '../../store/relazioniSlice';
 import { registerPersistenzaListeners } from '../persistenzaListeners';
 import { enqueueStateSave } from '../../../infrastructure/persistence/localPersistence';
 import type { GestoreSessioniGruppo } from '../../../infrastructure/secure-session/sessioniGruppo';
 import type { GestoreSessioniSicure } from '../../../infrastructure/secure-session/sessioniSicure';
+import {
+  dispositiviReducer,
+  dispositivoLocaleImpostato,
+  operazioneSyncLocaleAccodata,
+} from '../../store/dispositiviSlice';
+import {
+  outboxAccodata,
+  outboxReducer,
+  outboxRimossa,
+} from '../../store/outboxSlice';
 
 vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
   leggiIdentitaLocale: () => ({ provider: 'native' }),
@@ -638,6 +654,153 @@ describe('persistenza della Messaggistica', () => {
     expect(
       savedCleared.gruppi?.perGruppo[groupId].reazioniNonLette,
     ).toBeUndefined();
+  });
+
+  it('persiste le modifiche a outbox e stato sync dispositivi tramite enqueueStateSave', async () => {
+    // Given
+    const bobId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    store.dispatch(dispositivoLocaleImpostato('dev_a1'));
+    vi.mocked(enqueueStateSave).mockClear();
+
+    // When
+    store.dispatch(
+      outboxAccodata({
+        id: 'out-1',
+        kind: 'contatto.messaggio',
+        contattoId: bobId,
+        testo: 'messaggio persistente',
+        creatoIl: 4000,
+      }),
+    );
+    store.dispatch(
+      operazioneSyncLocaleAccodata({
+        op: {
+          kind: 'lettura.avanza',
+          scopeKind: 'contatto',
+          scopeId: bobId,
+          lettoFinoA: 4000,
+        },
+        nowMs: 4000,
+      }),
+    );
+    await Promise.resolve();
+
+    // Then
+    expect(enqueueStateSave).toHaveBeenCalledTimes(2);
+    const persisted = vi.mocked(enqueueStateSave).mock.calls[1][1];
+    expect(persisted.outbox).toHaveLength(1);
+    expect(persisted.outbox?.[0].id).toBe('out-1');
+    expect(persisted.syncDispositivi?.logSync).toHaveLength(1);
+
+    // When: rimozione da outbox persiste outbox vuota (omessa)
+    vi.mocked(enqueueStateSave).mockClear();
+    store.dispatch(outboxRimossa('out-1'));
+    await Promise.resolve();
+    expect(vi.mocked(enqueueStateSave).mock.calls[0][1].outbox).toBeUndefined();
+  });
+
+  it('persiste snapshot cifrato su nicknameLocaleAggiornato, contattoNicknameAggiornato, membroGruppoNicknameAggiornato e nicknameProprioInGruppiAggiornato', async () => {
+    // Given
+    const bobId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatoreIdentityNickname: 'alice',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+          [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    vi.mocked(enqueueStateSave).mockClear();
+
+    // When
+    store.dispatch(
+      nicknameLocaleAggiornato({ nickname: 'alice_2', aggiornatoIl: 4_000 }),
+    );
+    store.dispatch(
+      contattoNicknameAggiornato({ tacitusId: bobId, nickname: 'bob_2' }),
+    );
+    store.dispatch(
+      membroGruppoNicknameAggiornato({
+        groupId,
+        tacitusId: bobId,
+        nickname: 'bob_2',
+      }),
+    );
+    store.dispatch(
+      nicknameProprioInGruppiAggiornato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice_2',
+      }),
+    );
+    await Promise.resolve();
+
+    // Then
+    expect(enqueueStateSave).toHaveBeenCalledTimes(4);
+    const saved = vi.mocked(enqueueStateSave).mock.calls[3][1];
+    expect(saved.nicknameUpdatedAt).toBe(4_000);
+    expect(saved.relazioni.contatti[bobId].nickname).toBe('bob_2');
+    expect(saved.gruppi?.perGruppo[groupId].membri[ALICE_ID].nickname).toBe(
+      'alice_2',
+    );
+    expect(saved.gruppi?.perGruppo[groupId].membri[bobId].nickname).toBe(
+      'bob_2',
+    );
   });
 });
 

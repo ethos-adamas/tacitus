@@ -14,6 +14,7 @@ import { Modal } from '../kit/Modal';
 type AppLockSettingsDialogProps = {
   open: boolean;
   onClose: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
 };
 
 const AUTO_LOCK_LABELS: Record<AutoLockMinutes, string> = {
@@ -25,8 +26,9 @@ const AUTO_LOCK_LABELS: Record<AutoLockMinutes, string> = {
 };
 
 const AppLockSettingsDialog = ({
-  open,
   onClose,
+  onCloseAutoFocus,
+  open,
 }: AppLockSettingsDialogProps) => {
   const identitaState = useSelector(state => state.identitaLocale);
   const {
@@ -173,8 +175,9 @@ const AppLockSettingsDialog = ({
     <Modal
       open={open}
       onOpenChange={handleOpenChange}
-      title="Blocco con Passcode"
-      description="Protegge i dati cifrati su questo dispositivo richiedendo un passcode all’apertura o dopo inattività."
+      onCloseAutoFocus={onCloseAutoFocus}
+      title="Blocco con passcode"
+      description="Protegge l’accesso su questo dispositivo richiedendo un passcode all’apertura o dopo inattività."
       footer={<></>}>
       {!isEnabled ? (
         <form className="app-lock-settings-form" onSubmit={handleEnable}>

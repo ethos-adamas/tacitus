@@ -17,7 +17,12 @@ use crate::domain::{
 pub enum EventoSessione {
     AutenticazioneCompletata {
         nickname: String,
+        identity_nickname: Option<String>,
+        nickname_updated_at: Option<u64>,
         tacitus_id: TacitusId,
+        device_id: DeviceId,
+        key_bundle: Option<String>,
+        blocked_ids: Vec<TacitusId>,
     },
     CodaOfflineDrenata,
     IntentoConfermato {
@@ -42,6 +47,7 @@ pub enum EventoSessione {
         nickname: String,
         presenza: Presenza,
         peer_features: Vec<String>,
+        devices: Vec<DeviceId>,
     },
     RiconnessioneSincronizzata {
         richiesta: RichiestaId,
@@ -58,12 +64,13 @@ pub enum EventoSessione {
         tacitus_id: TacitusId,
     },
     SbloccoConfermato {
-        richiesta: RichiestaId,
+        richiesta: Option<RichiestaId>,
         tacitus_id: TacitusId,
     },
     PresenzaCambiata {
         tacitus_id: TacitusId,
         presenza: Presenza,
+        devices: Vec<DeviceId>,
     },
     PayloadInviato {
         richiesta: RichiestaId,
@@ -72,6 +79,7 @@ pub enum EventoSessione {
     },
     PayloadRicevuto {
         mittente: TacitusId,
+        mittente_device_id: Option<DeviceId>,
         tipo: TipoPayload,
         corpo: CorpoCifrato,
     },
@@ -86,10 +94,15 @@ pub enum EventoSessione {
     MembroGruppoOnline {
         group_id: GroupId,
         membro: MembroGruppoOnline,
+        device_id: Option<DeviceId>,
+        device_ids: Vec<DeviceId>,
     },
     MembroGruppoOffline {
         group_id: GroupId,
         tacitus_id: TacitusId,
+        device_id: Option<DeviceId>,
+        online: bool,
+        device_ids: Vec<DeviceId>,
     },
     MembroGruppoUscito {
         group_id: GroupId,
@@ -109,6 +122,7 @@ pub enum EventoSessione {
         nome: NomeGruppo,
         creatore_id: TacitusId,
         creatore_nickname: String,
+        creatore_identity_nickname: Option<String>,
         creatore_chiave_pubblica: Vec<u8>,
         epoca: u64,
         firma: Vec<u8>,
@@ -142,6 +156,7 @@ pub enum EventoSessione {
     PayloadPairwiseGruppoRicevuto {
         group_id: GroupId,
         mittente: TacitusId,
+        mittente_device_id: Option<DeviceId>,
         tipo: TipoPayloadPairwiseGruppo,
         corpo: CorpoCifrato,
     },
@@ -153,6 +168,7 @@ pub enum EventoSessione {
     MessaggioGruppoRicevuto {
         group_id: GroupId,
         mittente: TacitusId,
+        mittente_device_id: Option<DeviceId>,
         corpo: CorpoCifrato,
     },
     GruppoAbbandonato {
@@ -194,6 +210,22 @@ pub enum EventoSessione {
         mittente_device_id: DeviceId,
         tipo: TipoSyncDispositivo,
         corpo: CorpoCifrato,
+    },
+    NicknameIdentitaAggiornato {
+        richiesta: Option<RichiestaId>,
+        nickname: String,
+        updated_at: u64,
+    },
+    NicknameContattoAggiornato {
+        tacitus_id: TacitusId,
+        nickname: String,
+        updated_at: u64,
+    },
+    NicknameMembroGruppoAggiornato {
+        group_id: GroupId,
+        tacitus_id: TacitusId,
+        nickname: String,
+        updated_at: u64,
     },
 }
 

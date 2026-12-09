@@ -8,7 +8,10 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
+import { offertaAlbumRicevuta } from '../../../application/store/albumSlice';
+import { dispositivoLocaleImpostato } from '../../../application/store/dispositiviSlice';
 import {
+  contattoAssociato,
   contattoBloccato,
   gruppoSelezionato,
   intentoDiContattoCreato,
@@ -16,6 +19,7 @@ import {
   membroGruppoOnlineRicevuto,
   messaggioGruppoRicevuto,
   richiestaContattoRicevuta,
+  sessioneSicuraStabilita,
 } from '../../../application/store/eventi';
 import { gruppoCreato } from '../../../application/store/gruppiSlice';
 import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
@@ -58,34 +62,41 @@ const createMockRelay = (): RelayCommands => ({
 describe('elenco delle Conversazioni', () => {
   afterEach(cleanup);
 
-  it('mostra un Intento non ricambiato senza creare una Conversazione', () => {
+  it('mostra una richiesta inviata con classe .contact-intent e code con title senza creare una conversazione', () => {
     // Given
+    const targetId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const store = createTestStore();
-    store.dispatch(
-      intentoDiContattoCreato(parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC')),
-    );
+    store.dispatch(intentoDiContattoCreato(targetId));
 
     // When
-    render(
+    const { container } = render(
       <Provider store={store}>
         <ConversationList />
       </Provider>,
     );
 
     // Then
-    expect(screen.getByText('Intento di contatto')).toBeDefined();
-    expect(screen.queryByText('La Conversazione è vuota.')).toBeNull();
+    const intentRow = container.querySelector('.contact.contact-intent');
+    expect(intentRow).not.toBeNull();
+    expect(screen.getByText('Richiesta inviata')).toBeDefined();
+    expect(screen.getByText('In attesa di risposta')).toBeDefined();
+    expect(
+      screen.getByRole('button', { name: 'Annulla richiesta' }),
+    ).toBeDefined();
+    const code = intentRow?.querySelector('code');
+    expect(code?.textContent).toBe(targetId);
+    expect(code?.getAttribute('title')).toBe(targetId);
+    expect(screen.queryByText('La conversazione è vuota.')).toBeNull();
   });
 
-  it('mostra le Identità bloccate in una sezione dedicata', () => {
+  it('mostra le Identità bloccate in una sezione dedicata con riga adattiva e code con title', () => {
     // Given
+    const targetId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const store = createTestStore();
-    store.dispatch(
-      contattoBloccato(parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC')),
-    );
+    store.dispatch(contattoBloccato(targetId));
 
     // When
-    render(
+    const { container } = render(
       <Provider store={store}>
         <ConversationList />
       </Provider>,
@@ -93,6 +104,15 @@ describe('elenco delle Conversazioni', () => {
 
     // Then
     expect(screen.getByText('Identità bloccate')).toBeDefined();
+    const blockedRow = container.querySelector('.contact.blocked-contact');
+    expect(blockedRow).not.toBeNull();
+    expect(blockedRow?.querySelector('.blocked-contact-info')).not.toBeNull();
+    expect(
+      blockedRow?.querySelector('.blocked-contact-actions'),
+    ).not.toBeNull();
+    expect(blockedRow?.querySelector('code')?.getAttribute('title')).toBe(
+      targetId,
+    );
     expect(screen.getByRole('button', { name: 'Sblocca' })).toBeDefined();
   });
 
@@ -175,7 +195,7 @@ describe('elenco delle Conversazioni', () => {
       );
 
       // Then
-      expect(screen.getByRole('button', { name: 'Crea Gruppo' })).toBeDefined();
+      expect(screen.getByRole('button', { name: 'Crea gruppo' })).toBeDefined();
       expect(screen.getByText('Invito Team')).toBeDefined();
       expect(screen.getByText('Invito da bob')).toBeDefined();
 
@@ -235,10 +255,10 @@ describe('elenco delle Conversazioni', () => {
 
     // Then
     const inviteButton = screen.getByRole('button', {
-      name: 'Invito al Gruppo Invito Team da bob, espandi per rispondere',
+      name: 'Invito al gruppo Invito Team da bob, espandi per rispondere',
     });
     expect(inviteButton.getAttribute('title')).toBe(
-      'Invito al Gruppo Invito Team da bob, espandi per rispondere',
+      'Invito al gruppo Invito Team da bob, espandi per rispondere',
     );
     const badge = inviteButton.querySelector('.unread.invite-badge');
     expect(badge).not.toBeNull();
@@ -264,7 +284,7 @@ describe('elenco delle Conversazioni', () => {
       </Provider>,
     );
     const collapseButton = screen.getByRole('button', {
-      name: 'Riduci Contatti',
+      name: 'Riduci contatti',
     });
     const iconSvg = collapseButton.querySelector('svg');
     expect(iconSvg).not.toBeNull();
@@ -275,7 +295,7 @@ describe('elenco delle Conversazioni', () => {
 
     // Then
     const expandButton = screen.getByRole('button', {
-      name: 'Espandi Contatti',
+      name: 'Espandi contatti',
     });
     expect(expandButton.getAttribute('aria-expanded')).toBe('false');
     expect(expandButton.querySelector('svg')).toBe(iconSvg);
@@ -371,7 +391,7 @@ describe('elenco delle Conversazioni', () => {
         </Provider>,
       );
 
-      // Then: il dialog Aggiungi Contatto si apre precompilato col deep link
+      // Then: il dialog Aggiungi contatto si apre precompilato col deep link
       const input = screen.getByLabelText('Tacitus ID') as HTMLInputElement;
       expect(input.value).toBe(bobId);
       fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
@@ -394,5 +414,73 @@ describe('elenco delle Conversazioni', () => {
       clearPendingContactLink();
       window.history.replaceState(null, '', '/');
     }
+  });
+
+  it('avvolge il nome del gruppo in .group-row-title con icona silenziato, usa Online e non espone Principale offline', () => {
+    // Given
+    const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    const store = createTestStore();
+    store.dispatch(dispositivoLocaleImpostato('device-secondary'));
+    store.dispatch({ type: 'relay/connesso' });
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+    );
+    store.dispatch(sessioneSicuraStabilita(bobId));
+    store.dispatch(
+      offertaAlbumRicevuta({ tacitusId: bobId, id: 'alb-1', count: 2 }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Nome di gruppo lunghissimo per testare troncamento',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        silenziatoFinoA: 'sempre',
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk-alice',
+          epoca: 1,
+          firma: 'sig-self',
+        },
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    // When
+    render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    // Then
+    const groupButton = screen.getByRole('button', {
+      name: /Nome di gruppo lunghissimo/,
+    });
+    const titleSpan = groupButton.querySelector(
+      '.group-row-name .group-row-title',
+    );
+    expect(titleSpan?.textContent).toBe(
+      'Nome di gruppo lunghissimo per testare troncamento',
+    );
+    expect(
+      groupButton.querySelector('.group-row-name .group-muted-icon'),
+    ).not.toBeNull();
+    expect(groupButton.textContent).toContain('Connessione…');
+    expect(screen.queryByText('Principale offline')).toBeNull();
+    expect(screen.queryByText('Connessione sicura…')).toBeNull();
+    expect(screen.queryByText('Sessione sicura')).toBeNull();
+    expect(screen.getByText('Online')).toBeDefined();
+    expect(screen.getByText('Foto da accettare')).toBeDefined();
   });
 });

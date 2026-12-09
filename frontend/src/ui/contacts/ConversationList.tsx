@@ -33,7 +33,6 @@ import type {
   RichiestaContattoRicevuta,
   StatoContatto,
 } from '../../domain/relazioni';
-import { PRIMARY_DEVICE_ID } from '../../domain/sincronizzazioneDispositivi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   capturePendingContactLink,
@@ -48,11 +47,11 @@ import AddContactDialog from './AddContactDialog';
 import { contactField } from './contactField';
 
 const statusLabel: Record<StatoContatto, string> = {
-  'in-attesa': 'In attesa del Contatto',
+  'in-attesa': 'In attesa del contatto',
   offline: 'Offline',
-  negoziazione: 'Negoziazione…',
+  negoziazione: 'Connessione…',
   'riattivazione-necessaria': 'Riattivazione necessaria',
-  'sessione-sicura': 'Sessione sicura',
+  'sessione-sicura': 'Online',
 };
 
 type IntentRowProps = {
@@ -63,21 +62,22 @@ const IntentRow = ({ tacitusId }: IntentRowProps) => {
   const { annullaIntento } = useRelazioni();
   const cancel = () => annullaIntento(tacitusId);
   return (
-    <div className="contact">
+    <div className="contact contact-intent">
       <span className="avatar" aria-hidden="true">
         <UserRound size={22} />
       </span>
       <span>
-        <strong>Intento di contatto</strong>
-        <small>In attesa del Contatto</small>
-        <code>{tacitusId}</code>
+        <strong>Richiesta inviata</strong>
+        <small>In attesa di risposta</small>
+        <code title={tacitusId}>{tacitusId}</code>
       </span>
       <Button
         type="button"
         variant="ghost"
         className="icon-button"
         onClick={cancel}
-        aria-label="Annulla Intento">
+        aria-label="Annulla richiesta"
+        title="Annulla richiesta">
         <X size={20} aria-hidden="true" />
       </Button>
     </div>
@@ -107,7 +107,7 @@ const ConversationRow = ({
       variant="ghost"
       className={`!grid contact ${stato} ${attiva ? 'selected' : ''}`}
       aria-current={attiva ? 'true' : undefined}
-      aria-label={`${nickname}, ${statusLabel[stato]}${fotoInAttesa ? ', Foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+      aria-label={`${nickname}, ${statusLabel[stato]}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
       title={`${nickname} · ${statusLabel[stato]}`}
       onClick={select}>
       <span
@@ -158,7 +158,7 @@ const GroupInviteRow = ({
     </>
   );
   if (collapsed) {
-    const expandLabel = `Invito al Gruppo ${invito.nome} da ${invito.creatoreNickname}, espandi per rispondere`;
+    const expandLabel = `Invito al gruppo ${invito.nome} da ${invito.creatoreNickname}, espandi per rispondere`;
     return (
       <Button
         type="button"
@@ -195,7 +195,6 @@ const groupRowStatus = (
   stato: VoceElencoGruppo['stato'],
   onlineCount: number,
   connection: ConnessioneRelay,
-  primaryOffline: boolean,
 ): { label: string; stateClass: string } => {
   if (stato === 'rimosso') return { label: 'Rimosso', stateClass: 'offline' };
   if (stato === 'eliminato') {
@@ -204,11 +203,8 @@ const groupRowStatus = (
   if (onlineCount === 0 && connection === 'offline') {
     return { label: 'Offline', stateClass: 'offline' };
   }
-  if (onlineCount === 0 && primaryOffline) {
-    return { label: 'Principale offline', stateClass: 'offline' };
-  }
   if (onlineCount === 0) {
-    return { label: 'Connessione sicura…', stateClass: 'negoziazione' };
+    return { label: 'Connessione…', stateClass: 'negoziazione' };
   }
   if (onlineCount === 1) {
     return { label: 'Solo tu online', stateClass: 'solo' };
@@ -218,7 +214,6 @@ const groupRowStatus = (
 
 type GroupRowProps = VoceElencoGruppo & {
   connection: ConnessioneRelay;
-  primaryOffline: boolean;
   onSelect: (groupId: GroupId) => void;
 };
 
@@ -230,16 +225,10 @@ const GroupRow = ({
   nonLetti,
   onSelect,
   onlineCount,
-  primaryOffline,
   silenziato,
   stato,
 }: GroupRowProps) => {
-  const { label, stateClass } = groupRowStatus(
-    stato,
-    onlineCount,
-    connection,
-    primaryOffline,
-  );
+  const { label, stateClass } = groupRowStatus(stato, onlineCount, connection);
   const select = () => onSelect(groupId);
   return (
     <Button
@@ -248,7 +237,7 @@ const GroupRow = ({
       className={`!grid contact ${stateClass} ${attiva ? 'selected' : ''}`}
       aria-current={attiva ? 'true' : undefined}
       aria-label={`${nome}, ${label}${silenziato ? ', silenziato' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-      title={`${nome} · ${label}${silenziato ? ' · Silenziato' : ''}`}
+      title={`${nome} · ${label}${silenziato ? ' · silenziato' : ''}`}
       onClick={select}>
       <span
         className="avatar"
@@ -258,7 +247,7 @@ const GroupRow = ({
       </span>
       <span>
         <strong className="group-row-name">
-          {nome}
+          <span className="group-row-title">{nome}</span>
           {silenziato && (
             <BellOff
               size={13}
@@ -286,18 +275,20 @@ const BlockedRow = ({ tacitusId }: BlockedRowProps) => {
       <span className="avatar" aria-hidden="true">
         <ShieldBan size={22} />
       </span>
-      <span>
+      <span className="blocked-contact-info">
         <strong>Identità bloccata</strong>
-        <code>{tacitusId}</code>
+        <code title={tacitusId}>{tacitusId}</code>
       </span>
-      <Button
-        type="button"
-        onClick={unblock}
-        aria-label="Sblocca"
-        title="Sblocca">
-        <ShieldCheck className="unblock-icon" size={22} aria-hidden="true" />
-        <span>Sblocca</span>
-      </Button>
+      <div className="blocked-contact-actions">
+        <Button
+          type="button"
+          onClick={unblock}
+          aria-label="Sblocca"
+          title="Sblocca">
+          <ShieldCheck className="unblock-icon" size={22} aria-hidden="true" />
+          <span>Sblocca</span>
+        </Button>
+      </div>
     </div>
   );
 };
@@ -334,7 +325,9 @@ const ContactRequestRow = ({
       <span className="contact-request-info">
         <strong>{richiesta.nickname}</strong>
         <small>Richiesta di contatto</small>
-        <code className="contact-request-code">{richiesta.tacitusId}</code>
+        <code className="contact-request-code" title={richiesta.tacitusId}>
+          {richiesta.tacitusId}
+        </code>
       </span>
     </>
   );
@@ -379,12 +372,6 @@ const ConversationList = () => {
   const dispatch = useDispatch();
   const collapsed = useSelector(state => state.navigazione.contattiRidotti);
   const connection = useSelector(state => state.connessioneRelay);
-  const primaryOffline = useSelector(state => {
-    if (state.dispositivi.deviceIdLocale === PRIMARY_DEVICE_ID) return false;
-    return !state.dispositivi.dispositivi.some(
-      d => d.deviceId === PRIMARY_DEVICE_ID && d.online,
-    );
-  });
   const mioTacitusId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
       ? state.identitaLocale.identita.tacitusId
@@ -542,8 +529,8 @@ const ConversationList = () => {
           onClick={toggleContacts}
           aria-controls="conversation-list"
           aria-expanded={!collapsed}
-          aria-label={collapsed ? 'Espandi Contatti' : 'Riduci Contatti'}
-          title={collapsed ? 'Espandi Contatti' : 'Riduci Contatti'}>
+          aria-label={collapsed ? 'Espandi contatti' : 'Riduci contatti'}
+          title={collapsed ? 'Espandi contatti' : 'Riduci contatti'}>
           <PanelLeftClose size={22} aria-hidden="true" />
         </Button>
         <Button
@@ -562,8 +549,8 @@ const ConversationList = () => {
               className="create-group icon-button"
               variant="ghost"
               onClick={openGroupDialog}
-              aria-label="Crea Gruppo"
-              title="Crea Gruppo">
+              aria-label="Crea gruppo"
+              title="Crea gruppo">
               <Users size={22} aria-hidden="true" />
             </Button>
           }
@@ -578,8 +565,8 @@ const ConversationList = () => {
               className="add icon-button"
               variant="ghost"
               onClick={openDialog}
-              aria-label="Aggiungi Contatto"
-              title="Aggiungi Contatto">
+              aria-label="Aggiungi contatto"
+              title="Aggiungi contatto">
               <Plus size={24} aria-hidden="true" />
             </Button>
           }
@@ -629,7 +616,6 @@ const ConversationList = () => {
               key={gruppo.groupId}
               {...gruppo}
               connection={connection}
-              primaryOffline={primaryOffline}
               onSelect={selezionaGruppo}
             />
           ))}

@@ -193,7 +193,7 @@ describe('snapshot locale cifrato', () => {
     expect(
       parsed.relazioni.contatti[ALICE_ID].ricevutaRiconnessione,
     ).toBeUndefined();
-    expect(parseInvalid).toThrow('Dati locali non validi.');
+    expect(parseInvalid).toThrow('Dati salvati non validi.');
   });
 
   it('conserva ricevutaRiconnessione nello snapshot cifrato e scarta ricevute malformate o peerFeatures', async () => {
@@ -283,8 +283,8 @@ describe('snapshot locale cifrato', () => {
       ricevutaRiconnessione: ricevuta,
     });
     expect('peerFeatures' in parsed.relazioni).toBe(false);
-    expect(parseBadKey).toThrow('Dati locali non validi.');
-    expect(parseBadSignature).toThrow('Dati locali non validi.');
+    expect(parseBadKey).toThrow('Dati salvati non validi.');
+    expect(parseBadSignature).toThrow('Dati salvati non validi.');
   });
 
   it('persiste gruppi.perGruppo nello snapshot cifrato escludendo campi volatili e validando i dati', async () => {
@@ -358,7 +358,7 @@ describe('snapshot locale cifrato', () => {
     expect(parsed.gruppi).toEqual({
       perGruppo: snapshot.gruppi.perGruppo,
     });
-    expect(parseBadEpoch).toThrow('Dati locali non validi.');
+    expect(parseBadEpoch).toThrow('Dati salvati non validi.');
   });
 
   it('persiste sessioniSicure, sessioniGruppo e offlineCapable nello snapshot cifrato e rifiuta dati malformati', async () => {
@@ -433,8 +433,8 @@ describe('snapshot locale cifrato', () => {
     });
     expect(parsed.sessioniSicure).toEqual({ [ALICE_ID]: sessionJson });
     expect(parsed.sessioniGruppo).toEqual(snapshot.sessioniGruppo);
-    expect(parseBadSession).toThrow('Dati locali non validi.');
-    expect(parseBadOfflineCapable).toThrow('Dati locali non validi.');
+    expect(parseBadSession).toThrow('Dati salvati non validi.');
+    expect(parseBadOfflineCapable).toThrow('Dati salvati non validi.');
   });
 
   it('carica snapshot legacy 2.0.0 e fa round-trip 2.1.0 per risposte, reazioni, reazioniNonLette e album di gruppo scartando rispostaInCorso', async () => {
@@ -634,7 +634,7 @@ describe('snapshot locale cifrato', () => {
             },
           },
         }),
-      ).toThrow('Dati locali non validi.');
+      ).toThrow('Dati salvati non validi.');
     }
     expect(() =>
       parsePersistedState({
@@ -648,7 +648,7 @@ describe('snapshot locale cifrato', () => {
           },
         },
       }),
-    ).toThrow('Dati locali non validi.');
+    ).toThrow('Dati salvati non validi.');
     expect(() =>
       parsePersistedState({
         ...snapshot200,
@@ -666,7 +666,7 @@ describe('snapshot locale cifrato', () => {
           },
         },
       }),
-    ).toThrow('Dati locali non validi.');
+    ).toThrow('Dati salvati non validi.');
   });
 
   it('salva, carica ed elimina album associati sia a TacitusId che a GroupId', async () => {
@@ -717,7 +717,7 @@ describe('snapshot locale cifrato', () => {
     );
     expect(loadedContactAlbum).toHaveLength(1);
     await expect(loadAlbum(identity, ALICE_ID, groupAlbumId)).rejects.toThrow(
-      'Dati locali non validi.',
+      'Dati salvati non validi.',
     );
 
     // When: elimina solo gli album del gruppo
@@ -725,7 +725,7 @@ describe('snapshot locale cifrato', () => {
 
     // Then: album del gruppo rimosso, album contatto intatto
     await expect(loadAlbum(identity, GROUP_ID, groupAlbumId)).rejects.toThrow(
-      'Foto locali non disponibili.',
+      'Foto non disponibili su questo dispositivo.',
     );
     await expect(
       loadAlbum(identity, ALICE_ID, contactAlbumId),
@@ -744,15 +744,15 @@ describe('snapshot locale cifrato', () => {
     );
     await deleteContactAlbums(ALICE_ID, contactAlbumId);
     await expect(loadAlbum(identity, ALICE_ID, contactAlbumId)).rejects.toThrow(
-      'Foto locali non disponibili.',
+      'Foto non disponibili su questo dispositivo.',
     );
     await deleteContactAlbums(ALICE_ID, legacyId);
     await expect(loadAlbum(identity, ALICE_ID, legacyId)).rejects.toThrow(
-      'Foto locali non disponibili.',
+      'Foto non disponibili su questo dispositivo.',
     );
     await expect(
       saveAlbum(identity, 'bad-scope' as never, crypto.randomUUID(), [webp]),
-    ).rejects.toThrow('Dati locali non validi.');
+    ).rejects.toThrow('Dati salvati non validi.');
   });
 
   it('rimuove le chiavi di preferenza suono, larghezza sidebar e frequenza emoji durante clearLocalData', async () => {
@@ -787,5 +787,103 @@ describe('snapshot locale cifrato', () => {
     expect(storage.get('tacitus.v3.notifications.sound')).toBeUndefined();
     expect(storage.get('tacitus.v3.sidebar.width')).toBeUndefined();
     expect(storage.get(REACTION_FREQUENCY_KEY)).toBeUndefined();
+  });
+
+  it('valida e preserva outbox, stato CRDT dispositivi e sessioni composite tacitusId::deviceId in parsePersistedState', () => {
+    // Given
+    const bobId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const rawSnapshot = {
+      relazioni: {
+        blocchi: {},
+        contatti: {
+          [bobId]: {
+            tacitusId: bobId,
+            nickname: 'bob',
+            aggiuntoIl: 1000,
+          },
+        },
+        intenti: {},
+        relazioni: {
+          [bobId]: {
+            tacitusId: bobId,
+            stato: 'attiva',
+            offlineCapable: true,
+          },
+        },
+      },
+      conversazioni: {
+        perContatto: {
+          [bobId]: {
+            tacitusId: bobId,
+            messaggi: [],
+            nonLetti: 0,
+            bozza: '',
+          },
+        },
+      },
+      sessioniSicure: {
+        [`${bobId}::dev_b1`]: '{"version":1,"dev":"b1"}',
+        [`${bobId}::dev_b2`]: '{"version":1,"dev":"b2"}',
+      },
+      outbox: [
+        {
+          id: 'out-msg-1',
+          kind: 'contatto.messaggio',
+          contattoId: bobId,
+          testo: 'accodato 1:1',
+          creatoIl: 2000,
+        },
+        {
+          id: 'out-grp-1',
+          kind: 'gruppo.messaggio',
+          groupId: GROUP_ID,
+          testo: 'accodato gruppo',
+          creatoIl: 2001,
+        },
+        {
+          id: 'out-react-1',
+          kind: 'contatto.reazione',
+          contattoId: bobId,
+          messageId: 'm-1',
+          emoji: null,
+          creatoIl: 2002,
+        },
+      ],
+      syncDispositivi: {
+        vettoreSync: { dev_a1: 7 },
+        logSync: [
+          {
+            originDeviceId: 'dev_a1',
+            seq: 7,
+            hlc: { wallMs: 3000, counter: 2, deviceId: 'dev_a1' },
+            op: {
+              kind: 'lettura.avanza',
+              scopeKind: 'contatto',
+              scopeId: bobId,
+              lettoFinoA: 2500,
+            },
+          },
+        ],
+        hlc: { wallMs: 3000, counter: 2, deviceId: 'dev_a1' },
+        ultimoSyncIl: 3000,
+      },
+    };
+
+    // When
+    const parsed = parsePersistedState(rawSnapshot);
+
+    // Then
+    expect(parsed.sessioniSicure).toEqual({
+      [`${bobId}::dev_b1`]: '{"version":1,"dev":"b1"}',
+      [`${bobId}::dev_b2`]: '{"version":1,"dev":"b2"}',
+    });
+    expect(parsed.outbox).toHaveLength(3);
+    expect(parsed.outbox?.[2]).toMatchObject({
+      kind: 'contatto.reazione',
+      emoji: null,
+    });
+    expect(parsed.syncDispositivi?.vettoreSync).toEqual({ dev_a1: 7 });
+    expect(parsed.syncDispositivi?.ultimoSyncIl).toBe(3000);
+    expect(parsed.syncDispositivi?.logSync).toHaveLength(1);
   });
 });

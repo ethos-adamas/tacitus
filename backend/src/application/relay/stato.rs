@@ -17,7 +17,7 @@ use crate::{
         gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo},
         identita::{IdentitaAutenticata, TacitusId},
         relazioni::{Blocco, IntentoDiContatto, Relazione},
-        sessioni::{SessionId, StatoSessione, has_offline_delivery},
+        sessioni::{Presenza, SessionId, has_offline_delivery},
     },
 };
 
@@ -26,10 +26,64 @@ use self::dispositivi::DispositivoCollegatoRuntime;
 use super::{ComandoRelay, ErroreRelay, EventoRelay, EventoSessione};
 
 #[derive(Clone, Debug)]
+pub(super) struct SessioneDispositivoRuntime {
+    pub device_id: DeviceId,
+    pub label: String,
+    pub sessione: SessionId,
+    pub features: Vec<String>,
+    pub connected_seq: u64,
+}
+
+#[derive(Clone, Debug)]
 struct IdentitaRegistrata {
     identita: IdentitaAutenticata,
-    sessione: StatoSessione,
+    nickname_updated_at: u64,
+    connessioni: HashMap<DeviceId, SessioneDispositivoRuntime>,
+    in_grazia: Option<SessionId>,
     features: Vec<String>,
+}
+
+impl IdentitaRegistrata {
+    fn online(&self) -> bool {
+        !self.connessioni.is_empty()
+    }
+
+    fn presenza(&self) -> Presenza {
+        if self.online() {
+            Presenza::Online
+        } else {
+            Presenza::Offline
+        }
+    }
+
+    fn device_ids_ordinati(&self) -> Vec<DeviceId> {
+        let mut ids: Vec<DeviceId> = self.connessioni.keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    fn sessione_piu_recente(&self) -> Option<&SessionId> {
+        self.connessioni
+            .values()
+            .max_by_key(|s| s.connected_seq)
+            .map(|s| &s.sessione)
+    }
+
+    fn tutte_sessioni(&self) -> Vec<SessionId> {
+        let mut entries: Vec<&SessioneDispositivoRuntime> = self.connessioni.values().collect();
+        entries.sort_by_key(|s| s.connected_seq);
+        entries.into_iter().map(|s| s.sessione.clone()).collect()
+    }
+
+    fn ha_offline_delivery(&self) -> bool {
+        if self.connessioni.is_empty() {
+            has_offline_delivery(&self.features)
+        } else {
+            self.connessioni
+                .values()
+                .any(|s| has_offline_delivery(&s.features))
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -44,9 +98,18 @@ struct InvitoGruppoPendente {
     nome: NomeGruppo,
     creatore_id: TacitusId,
     creatore_nickname: String,
+    creatore_identity_nickname: String,
     creatore_chiave_pubblica: Vec<u8>,
     epoca: u64,
     firma: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+struct SessioneMembroGruppo {
+    sessione: SessionId,
+    device_id: DeviceId,
+    nickname: String,
+    connected_seq: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -54,10 +117,17 @@ struct StanzaGruppo {
     group_id: GroupId,
     nome: NomeGruppo,
     creatore_id: TacitusId,
-    membri_online: HashMap<TacitusId, MembroGruppoOnline>,
+    creatore_identity_nickname: Option<String>,
+    sessioni_online: HashMap<TacitusId, HashMap<DeviceId, SessioneMembroGruppo>>,
     membri_verificati: HashMap<TacitusId, MembroGruppoOnline>,
     inviti_pendenti: HashMap<TacitusId, InvitoGruppoPendente>,
     revoche: HashMap<TacitusId, RevocaGruppo>,
+}
+
+#[derive(Clone, Debug)]
+struct KeyBundlePendente {
+    key_bundle: String,
+    expires_at: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +171,8 @@ pub struct Relay {
     dispositivi_per_identita: HashMap<TacitusId, HashMap<DeviceId, DispositivoCollegatoRuntime>>,
     passkey_per_identita: HashMap<TacitusId, PasskeyIdentita>,
     revoche_dispositivi: HashMap<TacitusId, HashMap<DeviceId, RevocaDispositivo>>,
+    pairing_key_bundles: HashMap<(TacitusId, DeviceId), KeyBundlePendente>,
+    next_seq: u64,
     intenti: HashSet<IntentoDiContatto>,
     intenti_riconnessione: HashSet<IntentoDiContatto>,
     richieste_contatto: HashMap<(TacitusId, TacitusId), RichiestaContattoPendente>,
@@ -108,6 +180,7 @@ pub struct Relay {
     relazioni: HashSet<Relazione>,
     relazioni_offline_capable: HashSet<Relazione>,
     blocchi: HashSet<Blocco>,
+    block_tombstones: HashMap<Blocco, i64>,
     gruppi: HashMap<GroupId, StanzaGruppo>,
     gruppi_sciolti: HashMap<(GroupId, TacitusId), GruppoScioltoTombstone>,
     ordine_gruppi_sciolti: VecDeque<(GroupId, TacitusId)>,
@@ -125,6 +198,9 @@ impl Relay {
         };
         for blocco in stato.blocchi {
             relay.blocchi.insert(blocco);
+        }
+        for (blocco, unblocked_at) in stato.block_tombstones {
+            relay.block_tombstones.insert(blocco, unblocked_at);
         }
         for rel in stato.relazioni {
             let relazione = Relazione::new(rel.id_a, rel.id_b);
@@ -170,6 +246,7 @@ impl Relay {
                         nome: invito.nome,
                         creatore_id: invito.creatore_id,
                         creatore_nickname: invito.creatore_nickname,
+                        creatore_identity_nickname: invito.creatore_identity_nickname,
                         creatore_chiave_pubblica: invito.creatore_chiave_pubblica,
                         epoca: invito.epoca,
                         firma: invito.firma,
@@ -186,7 +263,8 @@ impl Relay {
                     group_id: stanza.group_id,
                     nome: stanza.nome,
                     creatore_id: stanza.creatore_id,
-                    membri_online: HashMap::new(),
+                    creatore_identity_nickname: stanza.creatore_identity_nickname,
+                    sessioni_online: HashMap::new(),
                     membri_verificati,
                     inviti_pendenti,
                     revoche,
@@ -230,10 +308,18 @@ impl Relay {
                             label: cert.label,
                             device_public_key: cert.device_public_key,
                             epoch: cert.epoch,
-                            sessione: None,
                         },
                     );
             }
+        }
+        for bundle in stato.pairing_key_bundles {
+            relay.pairing_key_bundles.insert(
+                (bundle.tacitus_id, bundle.device_id),
+                KeyBundlePendente {
+                    key_bundle: bundle.key_bundle,
+                    expires_at: bundle.expires_at,
+                },
+            );
         }
         relay.pulisci_stanze_gruppo_dopo_scadenza();
         Ok((relay, scaduti_coda))
@@ -275,8 +361,24 @@ impl Relay {
             .retain(|_, richiesta| richiesta.scade_il > ora);
     }
 
+    /// Removes expired unblock tombstones from in-memory state.
+    pub fn pulisci_tombstone_blocchi_scaduti(&mut self, ora: i64) {
+        let cutoff = ora
+            .checked_sub(crate::infrastructure::storage::BLOCK_TOMBSTONE_TTL_SECS)
+            .unwrap_or(i64::MIN);
+        self.block_tombstones
+            .retain(|_, unblocked_at| *unblocked_at > cutoff);
+    }
+
+    pub(super) fn alloc_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq
+    }
+
     pub fn pulisci_scadenze_a(&mut self, ora: i64) -> usize {
         self.pulisci_richieste_contatto_scadute(ora);
+        self.pulisci_tombstone_blocchi_scaduti(ora);
+        self.pairing_key_bundles.retain(|_, kb| kb.expires_at > ora);
         let Some(archivio) = self.archivio.as_ref() else {
             return 0;
         };
@@ -345,9 +447,11 @@ impl Relay {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn accoda_evento_offline(
         &self,
         destinatario: &TacitusId,
+        target_device_id: Option<&DeviceId>,
         evento: &EventoSessione,
         ora: i64,
         notifica_push: bool,
@@ -357,7 +461,7 @@ impl Relay {
         let Some(archivio) = self.archivio.as_ref() else {
             return Err(ErroreRelay::ContattoNonDisponibile);
         };
-        match archivio.accoda_offline(destinatario, evento, ora) {
+        match archivio.accoda_offline_dispositivo(destinatario, target_device_id, evento, ora) {
             Ok(EsitoAccodamentoOffline::Accodato {
                 scaduti_rimossi, ..
             }) => {
@@ -499,12 +603,14 @@ impl Relay {
                 sessione,
                 richiesta,
                 destinatario,
+                destinatario_device_id,
                 tipo,
                 corpo,
             } => self.instrada(
                 sessione,
                 richiesta,
                 destinatario,
+                destinatario_device_id,
                 tipo,
                 corpo,
                 &mut esito_coda,
@@ -516,6 +622,7 @@ impl Relay {
                 nome,
                 creatore_id,
                 creatore_nickname,
+                creatore_identity_nickname,
                 creatore_chiave_pubblica,
                 epoca,
                 firma,
@@ -527,6 +634,7 @@ impl Relay {
                 nome,
                 creatore_id,
                 creatore_nickname,
+                creatore_identity_nickname,
                 creatore_chiave_pubblica,
                 epoca,
                 firma,
@@ -540,6 +648,7 @@ impl Relay {
                 nome,
                 destinatario,
                 creatore_nickname,
+                creatore_identity_nickname,
                 creatore_chiave_pubblica,
                 epoca,
                 firma,
@@ -550,6 +659,7 @@ impl Relay {
                 nome,
                 destinatario,
                 creatore_nickname,
+                creatore_identity_nickname,
                 creatore_chiave_pubblica,
                 epoca,
                 firma,
@@ -611,6 +721,7 @@ impl Relay {
                 richiesta,
                 group_id,
                 destinatario,
+                destinatario_device_id,
                 tipo,
                 corpo,
             } => self.instrada_pairwise_gruppo(
@@ -618,6 +729,7 @@ impl Relay {
                 richiesta,
                 group_id,
                 destinatario,
+                destinatario_device_id,
                 tipo,
                 corpo,
                 &mut esito_coda,
@@ -643,7 +755,8 @@ impl Relay {
                 sessione,
                 richiesta,
                 certificato,
-            } => self.autorizza_dispositivo(&sessione, richiesta, certificato),
+                key_bundle,
+            } => self.autorizza_dispositivo(&sessione, richiesta, certificato, key_bundle),
             ComandoRelay::RevocaDispositivo {
                 sessione,
                 richiesta,
@@ -666,26 +779,40 @@ impl Relay {
                 tipo,
                 corpo,
             ),
+            ComandoRelay::AggiornaNickname {
+                sessione,
+                richiesta,
+                nickname,
+                updated_at,
+                firma,
+            } => self.aggiorna_nickname(&sessione, richiesta, nickname, updated_at, firma),
         };
         (risultato, None, esito_coda)
     }
 
     pub fn snapshot_stato(&self) -> SnapshotStatoRelay {
         let sessioni_attive = self.identita_per_sessione.len();
+        let identita_online = self
+            .identita
+            .values()
+            .filter(|runtime| runtime.online())
+            .count();
         let sessioni_in_grazia = self
             .identita
             .values()
-            .filter(|runtime| !runtime.sessione.attiva())
+            .filter(|runtime| !runtime.online() && runtime.in_grazia.is_some())
             .count();
         let gruppi_attivi = self
             .gruppi
             .values()
-            .filter(|stanza| !stanza.membri_online.is_empty() || !stanza.inviti_pendenti.is_empty())
+            .filter(|stanza| {
+                !stanza.sessioni_online.is_empty() || !stanza.inviti_pendenti.is_empty()
+            })
             .count();
         let membri_gruppo_online = self
             .gruppi
             .values()
-            .map(|stanza| stanza.membri_online.len())
+            .map(|stanza| stanza.sessioni_online.len())
             .sum();
         let inviti_gruppo_pendenti = self
             .gruppi
@@ -693,7 +820,7 @@ impl Relay {
             .map(|stanza| stanza.inviti_pendenti.len())
             .sum();
         SnapshotStatoRelay {
-            online_identities: sessioni_attive,
+            online_identities: identita_online,
             active_sessions: sessioni_attive,
             grace_period_sessions: sessioni_in_grazia,
             active_relationships: self.relazioni.len(),
@@ -756,16 +883,52 @@ impl Relay {
                 .contains(&Blocco::new(seconda.clone(), prima.clone()))
     }
 
+    pub(super) fn blocchi_attivi_identita(&self, identita: &TacitusId) -> Vec<TacitusId> {
+        let mut ids: Vec<TacitusId> = self
+            .blocchi
+            .iter()
+            .filter(|b| &b.da == identita)
+            .map(|b| b.verso.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     fn identita_della_sessione(&self, sessione: &SessionId) -> Result<&TacitusId, ErroreRelay> {
         self.identita_per_sessione
             .get(sessione)
             .ok_or(ErroreRelay::AutenticazioneFallita)
     }
 
+    fn identita_online(&self, identita: &TacitusId) -> bool {
+        self.identita
+            .get(identita)
+            .is_some_and(IdentitaRegistrata::online)
+    }
+
+    fn dispositivi_online_identita(&self, identita: &TacitusId) -> Vec<DeviceId> {
+        self.identita
+            .get(identita)
+            .map(IdentitaRegistrata::device_ids_ordinati)
+            .unwrap_or_default()
+    }
+
     fn sessione_attiva(&self, identita: &TacitusId) -> Result<&SessionId, ErroreRelay> {
-        match self.identita.get(identita).map(|runtime| &runtime.sessione) {
-            Some(StatoSessione::Attiva(sessione)) => Ok(sessione),
-            _ => Err(ErroreRelay::ContattoNonDisponibile),
-        }
+        self.identita
+            .get(identita)
+            .and_then(IdentitaRegistrata::sessione_piu_recente)
+            .ok_or(ErroreRelay::ContattoNonDisponibile)
+    }
+
+    fn sessione_dispositivo_attiva(
+        &self,
+        identita: &TacitusId,
+        device_id: &DeviceId,
+    ) -> Result<&SessionId, ErroreRelay> {
+        self.identita
+            .get(identita)
+            .and_then(|runtime| runtime.connessioni.get(device_id))
+            .map(|s| &s.sessione)
+            .ok_or(ErroreRelay::ContattoNonDisponibile)
     }
 }

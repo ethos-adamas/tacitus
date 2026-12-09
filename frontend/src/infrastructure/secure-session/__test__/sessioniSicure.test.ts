@@ -261,6 +261,66 @@ describe('persistenza stati e recupero SIGMA-I', () => {
     expect(bobRes.pronta).toBe(true);
     expect(bobOut).toEqual(['offer', 'response']);
   });
+
+  it('mantiene sessioni PeerSession isolate per singolo (peerId, deviceId) e ripristina chiavi composite e legacy', async () => {
+    // Given
+    const handshakes: Array<{ peerId: string; deviceId?: string }> = [];
+    const { createSessioniSicure, LEGACY_DEVICE_ID } =
+      await import('../sessioniSicure');
+    const sessions = createSessioniSicure((peerId, _body, deviceId) => {
+      handshakes.push({ peerId, deviceId });
+    });
+    const bobId = parseTacitusId('10000-00000-00000-00000-000000');
+
+    // When: avvia e stabilisce due sessioni indipendenti per dev_b1 e dev_b2
+    sessions.avvia(identity, bobId, { deviceId: 'dev_b1' });
+    sessions.avvia(identity, bobId, { deviceId: 'dev_b2' });
+    await sessions.ricevi(identity, bobId, 'answer-1', 'dev_b1');
+    await sessions.ricevi(identity, bobId, 'answer-2', 'dev_b2');
+
+    // Then: entrambi i dispositivi di Bob sono pronti e cifrano/esportano indipendentemente
+    expect(sessions.dispositiviPronti(bobId).sort()).toEqual([
+      'dev_b1',
+      'dev_b2',
+    ]);
+    expect(sessions.pronta(bobId, 'dev_b1')).toBe(true);
+    expect(sessions.pronta(bobId, 'dev_b2')).toBe(true);
+    expect(sessions.cifra(bobId, 'uno', 100, undefined, 'dev_b1')).toBe(
+      'encrypted:uno',
+    );
+    expect(sessions.cifra(bobId, 'due', 101, undefined, 'dev_b2')).toBe(
+      'encrypted:due',
+    );
+
+    const exported = sessions.esportaStati();
+    expect(Object.keys(exported).sort()).toEqual([
+      `${bobId}::dev_b1`,
+      `${bobId}::dev_b2`,
+    ]);
+
+    // When: elimina solo dev_b1 -> dev_b2 rimane attivo
+    sessions.elimina(bobId, 'dev_b1');
+    expect(sessions.dispositiviPronti(bobId)).toEqual(['dev_b2']);
+
+    // When: ripristina sia una chiave composita che una chiave legacy senza "::"
+    const carolId = parseTacitusId('20000-00000-00000-00000-000000');
+    const restored = sessions.ripristinaStati(identity, {
+      [`${bobId}::dev_b1`]: JSON.stringify({ ready: true }),
+      [carolId]: JSON.stringify({ ready: true }),
+    });
+
+    // Then: entrambe ripristinate correttamente
+    expect(restored.sort()).toEqual([bobId, carolId].sort());
+    expect(sessions.pronta(bobId, 'dev_b1')).toBe(true);
+    expect(sessions.pronta(carolId, LEGACY_DEVICE_ID)).toBe(true);
+    expect(handshakes).toEqual([
+      { peerId: bobId, deviceId: 'dev_b1' },
+      { peerId: bobId, deviceId: 'dev_b2' },
+      { peerId: bobId, deviceId: 'dev_b1' },
+      { peerId: bobId, deviceId: 'dev_b2' },
+    ]);
+    sessions.eliminaTutte();
+  });
 });
 
 const loadWasmBytes = (): Uint8Array => {

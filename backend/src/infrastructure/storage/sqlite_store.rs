@@ -18,9 +18,9 @@ use crate::{
     application::{
         ports::archivio_relay::{
             ArchivioRelay, ErroreArchivio, EsitoAccodamentoOffline, InvitoGruppoPersistito,
-            MembroGruppoPersistito, MetaIdentita, RelazionePersistita, RichiestaContattoPersistita,
-            ScioglimentoGruppoPersistito, StanzaGruppoPersistita, StatoPersistitoRelay,
-            VoceCodaOffline,
+            MembroGruppoPersistito, MetaIdentita, PairingKeyBundlePersistito, RelazionePersistita,
+            RichiestaContattoPersistita, ScioglimentoGruppoPersistito, StanzaGruppoPersistita,
+            StatoPersistitoRelay, VoceCodaOffline,
         },
         relay::EventoSessione,
     },
@@ -37,6 +37,8 @@ use crate::{
 pub const OFFLINE_QUEUE_TTL_SECS: i64 = 604_800;
 pub const GROUP_INVITE_TTL_SECS: i64 = 604_800;
 pub const CONTACT_REQUEST_TTL_SECS: i64 = 604_800;
+pub const PAIRING_KEY_BUNDLE_TTL_SECS: i64 = 600;
+pub const BLOCK_TOMBSTONE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 pub const MAX_OFFLINE_MESSAGES_PER_RECIPIENT: usize = 200;
 pub const MAX_OFFLINE_CONTROL_PER_RECIPIENT: usize = 64;
 /// Envelope ceiling wrapping up to 48 KiB `CorpoCifrato` payloads plus `OfflinePayloadWire` JSON metadata.
@@ -51,6 +53,9 @@ const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS identities_meta (
     tacitus_id TEXT PRIMARY KEY,
     nickname TEXT NOT NULL,
+    identity_nickname TEXT,
+    nickname_updated_at INTEGER NOT NULL DEFAULT 0,
+    public_key BLOB,
     features_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -61,6 +66,14 @@ CREATE TABLE IF NOT EXISTS blocks (
     PRIMARY KEY (from_id, to_id)
 );
 CREATE INDEX IF NOT EXISTS idx_blocks_to_id ON blocks (to_id);
+
+CREATE TABLE IF NOT EXISTS block_tombstones (
+    blocker_id TEXT NOT NULL,
+    blocked_id TEXT NOT NULL,
+    unblocked_at INTEGER NOT NULL,
+    PRIMARY KEY (blocker_id, blocked_id)
+);
+CREATE INDEX IF NOT EXISTS idx_block_tombstones_unblocked_at ON block_tombstones (unblocked_at);
 
 CREATE TABLE IF NOT EXISTS verified_relationships (
     id_a TEXT NOT NULL,
@@ -85,6 +98,7 @@ CREATE TABLE IF NOT EXISTS group_rooms (
     group_id TEXT PRIMARY KEY,
     group_name TEXT NOT NULL,
     creator_id TEXT NOT NULL,
+    creator_identity_nickname TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -106,6 +120,7 @@ CREATE TABLE IF NOT EXISTS group_invites (
     group_name TEXT NOT NULL,
     creator_id TEXT NOT NULL,
     creator_nickname TEXT NOT NULL,
+    creator_identity_nickname TEXT,
     creator_public_key BLOB NOT NULL,
     member_epoch INTEGER NOT NULL,
     member_signature BLOB NOT NULL,
@@ -138,6 +153,7 @@ CREATE TABLE IF NOT EXISTS group_dissolutions (
 CREATE TABLE IF NOT EXISTS offline_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     recipient_id TEXT NOT NULL,
+    target_device_id TEXT,
     kind TEXT NOT NULL CHECK (kind IN ('message', 'control')),
     payload_json TEXT NOT NULL,
     created_at INTEGER NOT NULL,
@@ -190,6 +206,16 @@ CREATE TABLE IF NOT EXISTS device_revocations (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (tacitus_id, target_device_id)
 );
+
+CREATE TABLE IF NOT EXISTS pairing_key_bundles (
+    tacitus_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    key_bundle TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (tacitus_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pairing_key_bundles_expires ON pairing_key_bundles (expires_at);
 "#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,6 +359,7 @@ impl SqliteStore {
             }
         };
         conn.execute_batch(SCHEMA_SQL)?;
+        migra_schema_conn(&conn)?;
         let initial_depth: i64 =
             conn.query_row("SELECT COUNT(*) FROM offline_queue", [], |row| row.get(0))?;
         Ok(Self {
@@ -386,9 +413,38 @@ impl SqliteStore {
         Ok(count.max(0) as usize)
     }
 
+    pub fn count_offline_queue_for_device(
+        &self,
+        recipient_id: &TacitusId,
+        target_device_id: Option<&DeviceId>,
+        kind: QueueKind,
+        now: i64,
+    ) -> Result<usize, ErroreStorage> {
+        let conn = self.lock_conn()?;
+        let target_scope = target_device_id.map_or("", DeviceId::as_str);
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM offline_queue
+             WHERE recipient_id = ?1 AND COALESCE(target_device_id, '') = ?2 AND kind = ?3 AND expires_at > ?4",
+            params![recipient_id.as_str(), target_scope, kind.as_str(), now],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
     pub fn enqueue_offline_raw(
         &self,
         recipient_id: &TacitusId,
+        kind: QueueKind,
+        payload_json: &str,
+        now: i64,
+    ) -> Result<(i64, usize), ErroreStorage> {
+        self.enqueue_offline_for_device_raw(recipient_id, None, kind, payload_json, now)
+    }
+
+    pub fn enqueue_offline_for_device_raw(
+        &self,
+        recipient_id: &TacitusId,
+        target_device_id: Option<&DeviceId>,
         kind: QueueKind,
         payload_json: &str,
         now: i64,
@@ -402,9 +458,11 @@ impl SqliteStore {
             "DELETE FROM offline_queue WHERE recipient_id = ?1 AND expires_at <= ?2",
             params![recipient_id.as_str(), now],
         )?;
+        let target_scope = target_device_id.map_or("", DeviceId::as_str);
         let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM offline_queue WHERE recipient_id = ?1 AND kind = ?2",
-            params![recipient_id.as_str(), kind.as_str()],
+            "SELECT COUNT(*) FROM offline_queue
+             WHERE recipient_id = ?1 AND COALESCE(target_device_id, '') = ?2 AND kind = ?3",
+            params![recipient_id.as_str(), target_scope, kind.as_str()],
             |row| row.get(0),
         )?;
         if count.max(0) as usize >= kind.cap() {
@@ -414,10 +472,11 @@ impl SqliteStore {
         }
         let expires_at = now.saturating_add(OFFLINE_QUEUE_TTL_SECS);
         tx.execute(
-            "INSERT INTO offline_queue (recipient_id, kind, payload_json, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO offline_queue (recipient_id, target_device_id, kind, payload_json, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 recipient_id.as_str(),
+                target_device_id.map(DeviceId::as_str),
                 kind.as_str(),
                 payload_json,
                 now,
@@ -539,6 +598,17 @@ impl SqliteStore {
         tx.execute(
             "DELETE FROM contact_requests WHERE expires_at <= ?1",
             params![now],
+        )?;
+        tx.execute(
+            "DELETE FROM pairing_key_bundles WHERE expires_at <= ?1",
+            params![now],
+        )?;
+        let tombstone_cutoff = now
+            .checked_sub(BLOCK_TOMBSTONE_TTL_SECS)
+            .unwrap_or(i64::MIN);
+        tx.execute(
+            "DELETE FROM block_tombstones WHERE unblocked_at <= ?1",
+            params![tombstone_cutoff],
         )?;
         if !expired_invites.is_empty() {
             let mut checked = HashSet::new();
@@ -773,6 +843,50 @@ fn prune_room_if_inactive_tx(
     Ok(false)
 }
 
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), ErroreStorage> {
+    let mut exists = false;
+    {
+        let pragma = format!("PRAGMA table_info({table})");
+        let mut stmt = conn.prepare(&pragma)?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for col in rows {
+            if col? == column {
+                exists = true;
+                break;
+            }
+        }
+    }
+    if !exists {
+        let alter = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        conn.execute(&alter, [])?;
+    }
+    Ok(())
+}
+
+fn migra_schema_conn(conn: &Connection) -> Result<(), ErroreStorage> {
+    ensure_column(conn, "identities_meta", "identity_nickname", "TEXT")?;
+    ensure_column(
+        conn,
+        "identities_meta",
+        "nickname_updated_at",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(conn, "identities_meta", "public_key", "BLOB")?;
+    ensure_column(conn, "group_rooms", "creator_identity_nickname", "TEXT")?;
+    ensure_column(conn, "group_invites", "creator_identity_nickname", "TEXT")?;
+    ensure_column(conn, "offline_queue", "target_device_id", "TEXT")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient_device
+            ON offline_queue (recipient_id, target_device_id, id);",
+    )?;
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum PairwiseKindWire {
@@ -801,10 +915,20 @@ impl From<PairwiseKindWire> for TipoPayloadPairwiseGruppo {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum OfflinePayloadWire {
+    #[serde(rename = "handshake.received")]
+    HandshakeRicevuto {
+        v: u8,
+        from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
+        body: String,
+    },
     #[serde(rename = "message.received")]
     MessaggioRicevuto {
         v: u8,
         from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
         body: String,
     },
     #[serde(rename = "group.message.received")]
@@ -812,6 +936,8 @@ enum OfflinePayloadWire {
         v: u8,
         group_id: String,
         from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
         body: String,
     },
     #[serde(rename = "group.pairwise.received")]
@@ -819,6 +945,8 @@ enum OfflinePayloadWire {
         v: u8,
         group_id: String,
         from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
         kind: PairwiseKindWire,
         body: String,
     },
@@ -829,6 +957,8 @@ enum OfflinePayloadWire {
         group_name: String,
         creator_id: String,
         creator_nickname: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        creator_identity_nickname: Option<String>,
         creator_public_key: String,
         member_epoch: u64,
         member_signature: String,
@@ -879,6 +1009,21 @@ impl OfflinePayloadWire {
         match evento {
             EventoSessione::PayloadRicevuto {
                 mittente,
+                mittente_device_id,
+                tipo: TipoPayload::Handshake,
+                corpo,
+            } => Some((
+                QueueKind::Control,
+                Self::HandshakeRicevuto {
+                    v: PROTOCOL_VERSION,
+                    from_id: mittente.to_string(),
+                    from_device_id: mittente_device_id.as_ref().map(|d| d.as_str().to_owned()),
+                    body: corpo.as_str().to_owned(),
+                },
+            )),
+            EventoSessione::PayloadRicevuto {
+                mittente,
+                mittente_device_id,
                 tipo: TipoPayload::Messaggio,
                 corpo,
             } => Some((
@@ -886,12 +1031,14 @@ impl OfflinePayloadWire {
                 Self::MessaggioRicevuto {
                     v: PROTOCOL_VERSION,
                     from_id: mittente.to_string(),
+                    from_device_id: mittente_device_id.as_ref().map(|d| d.as_str().to_owned()),
                     body: corpo.as_str().to_owned(),
                 },
             )),
             EventoSessione::MessaggioGruppoRicevuto {
                 group_id,
                 mittente,
+                mittente_device_id,
                 corpo,
             } => Some((
                 QueueKind::Message,
@@ -899,12 +1046,14 @@ impl OfflinePayloadWire {
                     v: PROTOCOL_VERSION,
                     group_id: group_id.to_string(),
                     from_id: mittente.to_string(),
+                    from_device_id: mittente_device_id.as_ref().map(|d| d.as_str().to_owned()),
                     body: corpo.as_str().to_owned(),
                 },
             )),
             EventoSessione::PayloadPairwiseGruppoRicevuto {
                 group_id,
                 mittente,
+                mittente_device_id,
                 tipo,
                 corpo,
             } => Some((
@@ -913,6 +1062,7 @@ impl OfflinePayloadWire {
                     v: PROTOCOL_VERSION,
                     group_id: group_id.to_string(),
                     from_id: mittente.to_string(),
+                    from_device_id: mittente_device_id.as_ref().map(|d| d.as_str().to_owned()),
                     kind: (*tipo).into(),
                     body: corpo.as_str().to_owned(),
                 },
@@ -922,6 +1072,7 @@ impl OfflinePayloadWire {
                 nome,
                 creatore_id,
                 creatore_nickname,
+                creatore_identity_nickname,
                 creatore_chiave_pubblica,
                 epoca,
                 firma,
@@ -933,6 +1084,7 @@ impl OfflinePayloadWire {
                     group_name: nome.as_str().to_owned(),
                     creator_id: creatore_id.to_string(),
                     creator_nickname: creatore_nickname.clone(),
+                    creator_identity_nickname: creatore_identity_nickname.clone(),
                     creator_public_key: URL_SAFE_NO_PAD.encode(creatore_chiave_pubblica),
                     member_epoch: *epoca,
                     member_signature: URL_SAFE_NO_PAD.encode(firma),
@@ -1014,32 +1166,59 @@ impl OfflinePayloadWire {
 
     fn into_evento(self) -> Option<EventoSessione> {
         match self {
-            Self::MessaggioRicevuto { v, from_id, body } if v == PROTOCOL_VERSION => {
-                Some(EventoSessione::PayloadRicevuto {
-                    mittente: TacitusId::from_str(&from_id).ok()?,
-                    tipo: TipoPayload::Messaggio,
-                    corpo: CorpoCifrato::new(body).ok()?,
-                })
-            }
+            Self::HandshakeRicevuto {
+                v,
+                from_id,
+                from_device_id,
+                body,
+            } if v == PROTOCOL_VERSION => Some(EventoSessione::PayloadRicevuto {
+                mittente: TacitusId::from_str(&from_id).ok()?,
+                mittente_device_id: from_device_id
+                    .as_deref()
+                    .and_then(|d| DeviceId::parse(d).ok()),
+                tipo: TipoPayload::Handshake,
+                corpo: CorpoCifrato::new(body).ok()?,
+            }),
+            Self::MessaggioRicevuto {
+                v,
+                from_id,
+                from_device_id,
+                body,
+            } if v == PROTOCOL_VERSION => Some(EventoSessione::PayloadRicevuto {
+                mittente: TacitusId::from_str(&from_id).ok()?,
+                mittente_device_id: from_device_id
+                    .as_deref()
+                    .and_then(|d| DeviceId::parse(d).ok()),
+                tipo: TipoPayload::Messaggio,
+                corpo: CorpoCifrato::new(body).ok()?,
+            }),
             Self::MessaggioGruppoRicevuto {
                 v,
                 group_id,
                 from_id,
+                from_device_id,
                 body,
             } if v == PROTOCOL_VERSION => Some(EventoSessione::MessaggioGruppoRicevuto {
                 group_id: GroupId::from_str(&group_id).ok()?,
                 mittente: TacitusId::from_str(&from_id).ok()?,
+                mittente_device_id: from_device_id
+                    .as_deref()
+                    .and_then(|d| DeviceId::parse(d).ok()),
                 corpo: CorpoCifrato::new(body).ok()?,
             }),
             Self::PayloadPairwiseGruppoRicevuto {
                 v,
                 group_id,
                 from_id,
+                from_device_id,
                 kind,
                 body,
             } if v == PROTOCOL_VERSION => Some(EventoSessione::PayloadPairwiseGruppoRicevuto {
                 group_id: GroupId::from_str(&group_id).ok()?,
                 mittente: TacitusId::from_str(&from_id).ok()?,
+                mittente_device_id: from_device_id
+                    .as_deref()
+                    .and_then(|d| DeviceId::parse(d).ok()),
                 tipo: kind.into(),
                 corpo: CorpoCifrato::new(body).ok()?,
             }),
@@ -1049,6 +1228,7 @@ impl OfflinePayloadWire {
                 group_name,
                 creator_id,
                 creator_nickname,
+                creator_identity_nickname,
                 creator_public_key,
                 member_epoch,
                 member_signature,
@@ -1057,6 +1237,7 @@ impl OfflinePayloadWire {
                 nome: NomeGruppo::parse(&group_name).ok()?,
                 creatore_id: TacitusId::from_str(&creator_id).ok()?,
                 creatore_nickname: creator_nickname,
+                creatore_identity_nickname: creator_identity_nickname,
                 creatore_chiave_pubblica: URL_SAFE_NO_PAD.decode(creator_public_key).ok()?,
                 epoca: member_epoch,
                 firma: URL_SAFE_NO_PAD.decode(member_signature).ok()?,
@@ -1122,7 +1303,8 @@ impl OfflinePayloadWire {
 
     fn sender_id(&self) -> Option<&str> {
         match self {
-            Self::MessaggioRicevuto { from_id, .. }
+            Self::HandshakeRicevuto { from_id, .. }
+            | Self::MessaggioRicevuto { from_id, .. }
             | Self::MessaggioGruppoRicevuto { from_id, .. }
             | Self::PayloadPairwiseGruppoRicevuto { from_id, .. } => Some(from_id),
             Self::InvitoGruppoRicevuto { creator_id, .. } => Some(creator_id),
@@ -1137,7 +1319,7 @@ impl OfflinePayloadWire {
 
     fn group_id(&self) -> Option<&str> {
         match self {
-            Self::MessaggioRicevuto { .. } => None,
+            Self::HandshakeRicevuto { .. } | Self::MessaggioRicevuto { .. } => None,
             Self::MessaggioGruppoRicevuto { group_id, .. }
             | Self::PayloadPairwiseGruppoRicevuto { group_id, .. }
             | Self::InvitoGruppoRicevuto { group_id, .. }
@@ -1200,6 +1382,31 @@ impl ArchivioRelay for SqliteStore {
                     (TacitusId::from_str(&from_raw), TacitusId::from_str(&to_raw))
                 {
                     stato.blocchi.push(Blocco::new(da, verso));
+                }
+            }
+        }
+
+        {
+            let mut stmt = tx
+                .prepare("SELECT blocker_id, blocked_id, unblocked_at FROM block_tombstones")
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            for row in rows {
+                let (from_raw, to_raw, unblocked_at) = row.map_err(|_| ErroreArchivio)?;
+                if let (Ok(da), Ok(verso)) =
+                    (TacitusId::from_str(&from_raw), TacitusId::from_str(&to_raw))
+                {
+                    stato
+                        .block_tombstones
+                        .push((Blocco::new(da, verso), unblocked_at));
                 }
             }
         }
@@ -1272,7 +1479,7 @@ impl ArchivioRelay for SqliteStore {
         let mut stanze: HashMap<GroupId, StanzaGruppoPersistita> = HashMap::new();
         {
             let mut stmt = tx
-                .prepare("SELECT group_id, group_name, creator_id FROM group_rooms")
+                .prepare("SELECT group_id, group_name, creator_id, creator_identity_nickname FROM group_rooms")
                 .map_err(|_| ErroreArchivio)?;
             let rows = stmt
                 .query_map([], |row| {
@@ -1280,11 +1487,13 @@ impl ArchivioRelay for SqliteStore {
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
                     ))
                 })
                 .map_err(|_| ErroreArchivio)?;
             for row in rows {
-                let (gid_raw, name_raw, creator_raw) = row.map_err(|_| ErroreArchivio)?;
+                let (gid_raw, name_raw, creator_raw, creator_id_nick) =
+                    row.map_err(|_| ErroreArchivio)?;
                 if let (Ok(group_id), Ok(nome), Ok(creatore_id)) = (
                     GroupId::from_str(&gid_raw),
                     NomeGruppo::parse(&name_raw),
@@ -1296,6 +1505,7 @@ impl ArchivioRelay for SqliteStore {
                             group_id,
                             nome,
                             creatore_id,
+                            creatore_identity_nickname: creator_id_nick,
                             membri: Vec::new(),
                             inviti: Vec::new(),
                             revoche: Vec::new(),
@@ -1356,7 +1566,7 @@ impl ArchivioRelay for SqliteStore {
         {
             let mut stmt = tx
                 .prepare(
-                    "SELECT group_id, target_id, group_name, creator_id, creator_nickname, creator_public_key, member_epoch, member_signature
+                    "SELECT group_id, target_id, group_name, creator_id, creator_nickname, COALESCE(creator_identity_nickname, creator_nickname), creator_public_key, member_epoch, member_signature
                      FROM group_invites
                      WHERE expires_at > ?1",
                 )
@@ -1369,9 +1579,10 @@ impl ArchivioRelay for SqliteStore {
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
-                        row.get::<_, Vec<u8>>(5)?,
-                        row.get::<_, i64>(6)?,
-                        row.get::<_, Vec<u8>>(7)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Vec<u8>>(6)?,
+                        row.get::<_, i64>(7)?,
+                        row.get::<_, Vec<u8>>(8)?,
                     ))
                 })
                 .map_err(|_| ErroreArchivio)?;
@@ -1382,6 +1593,7 @@ impl ArchivioRelay for SqliteStore {
                     name_raw,
                     creator_raw,
                     creator_nick,
+                    creator_id_nick,
                     creator_pk,
                     epoca_raw,
                     firma,
@@ -1403,6 +1615,7 @@ impl ArchivioRelay for SqliteStore {
                             nome,
                             creatore_id,
                             creatore_nickname: creator_nick,
+                            creatore_identity_nickname: creator_id_nick,
                             creatore_chiave_pubblica: creator_pk,
                             destinatario,
                             epoca,
@@ -1635,6 +1848,39 @@ impl ArchivioRelay for SqliteStore {
             }
         }
 
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT tacitus_id, device_id, key_bundle, expires_at
+                     FROM pairing_key_bundles
+                     WHERE expires_at > ?1",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map(params![ora], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            for row in rows {
+                let (tid_raw, did_raw, key_bundle, expires_at) = row.map_err(|_| ErroreArchivio)?;
+                if let (Ok(tacitus_id), Ok(device_id)) =
+                    (TacitusId::from_str(&tid_raw), DeviceId::parse(&did_raw))
+                {
+                    stato.pairing_key_bundles.push(PairingKeyBundlePersistito {
+                        tacitus_id,
+                        device_id,
+                        key_bundle,
+                        expires_at,
+                    });
+                }
+            }
+        }
+
         tx.commit().map_err(|_| ErroreArchivio)?;
         stato.gruppi = stanze.into_values().collect();
         Ok((stato, expired_queue))
@@ -1706,6 +1952,29 @@ impl ArchivioRelay for SqliteStore {
         Ok(())
     }
 
+    fn aggiorna_chiave_pubblica_dispositivo(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        device_public_key: &[u8],
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        conn.execute(
+            "UPDATE linked_devices
+             SET device_public_key = ?3, updated_at = ?4
+             WHERE tacitus_id = ?1 AND device_id = ?2 AND device_public_key != ?3",
+            params![
+                tacitus_id.as_str(),
+                device_id.as_str(),
+                device_public_key,
+                ora
+            ],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
     fn salva_revoca_dispositivo(
         &self,
         tacitus_id: &TacitusId,
@@ -1717,6 +1986,11 @@ impl ArchivioRelay for SqliteStore {
         let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
         tx.execute(
             "DELETE FROM linked_devices WHERE tacitus_id = ?1 AND device_id = ?2",
+            params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "DELETE FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
             params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
         )
         .map_err(|_| ErroreArchivio)?;
@@ -1748,6 +2022,59 @@ impl ArchivioRelay for SqliteStore {
         Ok(())
     }
 
+    fn salva_pairing_key_bundle(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        key_bundle: &str,
+        expires_at: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let now = Self::now_unix_secs();
+        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        conn.execute(
+            "INSERT INTO pairing_key_bundles (tacitus_id, device_id, key_bundle, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
+                 key_bundle = excluded.key_bundle,
+                 created_at = excluded.created_at,
+                 expires_at = excluded.expires_at",
+            params![
+                tacitus_id.as_str(),
+                device_id.as_str(),
+                key_bundle,
+                now,
+                expires_at
+            ],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
+    fn consuma_pairing_key_bundle(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        ora: i64,
+    ) -> Result<Option<String>, ErroreArchivio> {
+        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
+        let row = tx
+            .query_row(
+                "SELECT key_bundle, expires_at FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
+                params![tacitus_id.as_str(), device_id.as_str()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "DELETE FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
+            params![tacitus_id.as_str(), device_id.as_str()],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.commit().map_err(|_| ErroreArchivio)?;
+        Ok(row.and_then(|(bundle, expires_at)| (expires_at > ora).then_some(bundle)))
+    }
+
     fn salva_meta_identita(
         &self,
         tacitus_id: &TacitusId,
@@ -1758,15 +2085,98 @@ impl ArchivioRelay for SqliteStore {
         let features_json = serde_json::to_string(features).map_err(|_| ErroreArchivio)?;
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
         conn.execute(
-            "INSERT INTO identities_meta (tacitus_id, nickname, features_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO identities_meta (
+                 tacitus_id, nickname, identity_nickname, nickname_updated_at, features_json, updated_at
+             )
+             VALUES (?1, ?2, ?2, 0, ?3, ?4)
              ON CONFLICT(tacitus_id) DO UPDATE SET
-                 nickname = excluded.nickname,
+                 nickname = CASE
+                     WHEN identities_meta.nickname_updated_at > 0 THEN identities_meta.nickname
+                     ELSE excluded.nickname
+                 END,
+                 identity_nickname = COALESCE(identities_meta.identity_nickname, excluded.identity_nickname),
                  features_json = excluded.features_json,
                  updated_at = excluded.updated_at",
             params![tacitus_id.as_str(), nickname, features_json, ora],
         )
         .map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
+    fn salva_meta_identita_completa(
+        &self,
+        tacitus_id: &TacitusId,
+        nickname: &str,
+        identity_nickname: &str,
+        public_key: &[u8],
+        features: &[String],
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let features_json = serde_json::to_string(features).map_err(|_| ErroreArchivio)?;
+        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        conn.execute(
+            "INSERT INTO identities_meta (
+                 tacitus_id, nickname, identity_nickname, nickname_updated_at, public_key, features_json, updated_at
+             )
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)
+             ON CONFLICT(tacitus_id) DO UPDATE SET
+                 nickname = CASE
+                     WHEN identities_meta.nickname_updated_at > 0 THEN identities_meta.nickname
+                     ELSE excluded.nickname
+                 END,
+                 identity_nickname = COALESCE(identities_meta.identity_nickname, excluded.identity_nickname),
+                 public_key = COALESCE(excluded.public_key, identities_meta.public_key),
+                 features_json = excluded.features_json,
+                 updated_at = excluded.updated_at",
+            params![
+                tacitus_id.as_str(),
+                nickname,
+                identity_nickname,
+                public_key,
+                features_json,
+                ora
+            ],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
+    fn aggiorna_nickname_identita(
+        &self,
+        tacitus_id: &TacitusId,
+        nickname: &str,
+        updated_at: u64,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let updated_at_i64 = i64::try_from(updated_at).map_err(|_| ErroreArchivio)?;
+        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "UPDATE identities_meta
+             SET nickname = ?2, nickname_updated_at = ?3, updated_at = ?4
+             WHERE tacitus_id = ?1",
+            params![tacitus_id.as_str(), nickname, updated_at_i64, ora],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "UPDATE contact_requests SET from_nickname = ?2 WHERE from_id = ?1",
+            params![tacitus_id.as_str(), nickname],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "UPDATE group_members SET nickname = ?2, updated_at = ?3 WHERE tacitus_id = ?1",
+            params![tacitus_id.as_str(), nickname, ora],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "UPDATE group_invites
+             SET creator_identity_nickname = COALESCE(creator_identity_nickname, creator_nickname),
+                 creator_nickname = ?2
+             WHERE creator_id = ?1",
+            params![tacitus_id.as_str(), nickname],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.commit().map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -1777,20 +2187,35 @@ impl ArchivioRelay for SqliteStore {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
         let row = conn
             .query_row(
-                "SELECT nickname, features_json FROM identities_meta WHERE tacitus_id = ?1",
+                "SELECT nickname, COALESCE(identity_nickname, nickname), nickname_updated_at, public_key, features_json
+                 FROM identities_meta
+                 WHERE tacitus_id = ?1",
                 params![tacitus_id.as_str()],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, Option<Vec<u8>>>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|_| ErroreArchivio)?;
-        let Some((nickname, features_json)) = row else {
+        let Some((nickname, identity_nickname, updated_at_raw, public_key, features_json)) = row
+        else {
             return Ok(None);
         };
         let features: Vec<String> =
             serde_json::from_str(&features_json).map_err(|_| ErroreArchivio)?;
+        let nickname_updated_at = u64::try_from(updated_at_raw.max(0)).unwrap_or(0);
         Ok(Some(MetaIdentita {
             tacitus_id: tacitus_id.clone(),
             nickname,
+            identity_nickname,
+            nickname_updated_at,
+            public_key,
             features,
         }))
     }
@@ -1820,23 +2245,110 @@ impl ArchivioRelay for SqliteStore {
         Ok(())
     }
 
+    fn unisci_blocchi(&self, da: &TacitusId, blocchi: &[Blocco]) -> Result<(), ErroreArchivio> {
+        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO blocks (from_id, to_id)
+                     SELECT ?1, ?2
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM block_tombstones
+                         WHERE blocker_id = ?1 AND blocked_id = ?2
+                     )",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            for blocco in blocchi {
+                if &blocco.da == da {
+                    stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
+                        .map_err(|_| ErroreArchivio)?;
+                }
+            }
+        }
+        tx.commit().map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
+    fn unisci_blocchi_attivi(
+        &self,
+        da: &TacitusId,
+        blocchi: &[Blocco],
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let cutoff = ora
+            .checked_sub(BLOCK_TOMBSTONE_TTL_SECS)
+            .unwrap_or(i64::MIN);
+        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "DELETE FROM block_tombstones WHERE blocker_id = ?1 AND unblocked_at <= ?2",
+            params![da.as_str(), cutoff],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO blocks (from_id, to_id)
+                     SELECT ?1, ?2
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM block_tombstones
+                         WHERE blocker_id = ?1 AND blocked_id = ?2
+                     )",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            for blocco in blocchi {
+                if &blocco.da == da {
+                    stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
+                        .map_err(|_| ErroreArchivio)?;
+                }
+            }
+        }
+        tx.commit().map_err(|_| ErroreArchivio)?;
+        Ok(())
+    }
+
     fn aggiungi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
+        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
+        tx.execute(
             "INSERT OR IGNORE INTO blocks (from_id, to_id) VALUES (?1, ?2)",
             params![blocco.da.as_str(), blocco.verso.as_str()],
         )
         .map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "DELETE FROM block_tombstones WHERE blocker_id = ?1 AND blocked_id = ?2",
+            params![blocco.da.as_str(), blocco.verso.as_str()],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.commit().map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
     fn rimuovi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
+        self.rimuovi_blocco_con_tombstone(blocco, Self::now_unix_secs())
+    }
+
+    fn rimuovi_blocco_con_tombstone(
+        &self,
+        blocco: &Blocco,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
+        tx.execute(
             "DELETE FROM blocks WHERE from_id = ?1 AND to_id = ?2",
             params![blocco.da.as_str(), blocco.verso.as_str()],
         )
         .map_err(|_| ErroreArchivio)?;
+        tx.execute(
+            "INSERT INTO block_tombstones (blocker_id, blocked_id, unblocked_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(blocker_id, blocked_id) DO UPDATE SET unblocked_at = excluded.unblocked_at",
+            params![blocco.da.as_str(), blocco.verso.as_str(), ora],
+        )
+        .map_err(|_| ErroreArchivio)?;
+        tx.commit().map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -1955,14 +2467,37 @@ impl ArchivioRelay for SqliteStore {
         creatore_id: &TacitusId,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
+        self.salva_stanza_gruppo_completa(group_id, nome, creatore_id, None, ora)
+    }
+
+    fn salva_stanza_gruppo_completa(
+        &self,
+        group_id: &GroupId,
+        nome: &NomeGruppo,
+        creatore_id: &TacitusId,
+        creatore_identity_nickname: Option<&str>,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
         conn.execute(
-            "INSERT INTO group_rooms (group_id, group_name, creator_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)
+            "INSERT INTO group_rooms (
+                 group_id, group_name, creator_id, creator_identity_nickname, created_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
              ON CONFLICT(group_id) DO UPDATE SET
                  group_name = excluded.group_name,
+                 creator_identity_nickname = COALESCE(
+                     group_rooms.creator_identity_nickname,
+                     excluded.creator_identity_nickname
+                 ),
                  updated_at = excluded.updated_at",
-            params![group_id.as_str(), nome.as_str(), creatore_id.as_str(), ora],
+            params![
+                group_id.as_str(),
+                nome.as_str(),
+                creatore_id.as_str(),
+                creatore_identity_nickname,
+                ora
+            ],
         )
         .map_err(|_| ErroreArchivio)?;
         Ok(())
@@ -2025,12 +2560,14 @@ impl ArchivioRelay for SqliteStore {
         conn.execute(
             "INSERT INTO group_invites (
                  group_id, target_id, group_name, creator_id, creator_nickname,
-                 creator_public_key, member_epoch, member_signature, created_at, expires_at
+                 creator_identity_nickname, creator_public_key, member_epoch, member_signature,
+                 created_at, expires_at
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(group_id, target_id) DO UPDATE SET
                  group_name = excluded.group_name,
                  creator_nickname = excluded.creator_nickname,
+                 creator_identity_nickname = excluded.creator_identity_nickname,
                  creator_public_key = excluded.creator_public_key,
                  member_epoch = excluded.member_epoch,
                  member_signature = excluded.member_signature,
@@ -2042,6 +2579,7 @@ impl ArchivioRelay for SqliteStore {
                 invito.nome.as_str(),
                 invito.creatore_id.as_str(),
                 invito.creatore_nickname,
+                invito.creatore_identity_nickname,
                 invito.creatore_chiave_pubblica,
                 epoca,
                 invito.firma,
@@ -2142,9 +2680,25 @@ impl ArchivioRelay for SqliteStore {
         evento: &EventoSessione,
         ora: i64,
     ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
+        self.accoda_offline_dispositivo(destinatario, None, evento, ora)
+    }
+
+    fn accoda_offline_dispositivo(
+        &self,
+        destinatario: &TacitusId,
+        target_device_id: Option<&DeviceId>,
+        evento: &EventoSessione,
+        ora: i64,
+    ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
         let (kind, wire) = OfflinePayloadWire::from_evento(evento).ok_or(ErroreArchivio)?;
         let payload_json = serde_json::to_string(&wire).map_err(|_| ErroreArchivio)?;
-        match self.enqueue_offline_raw(destinatario, kind, &payload_json, ora) {
+        match self.enqueue_offline_for_device_raw(
+            destinatario,
+            target_device_id,
+            kind,
+            &payload_json,
+            ora,
+        ) {
             Ok((id, scaduti_rimossi)) => Ok(EsitoAccodamentoOffline::Accodato {
                 id,
                 scaduti_rimossi,
@@ -2169,7 +2723,16 @@ impl ArchivioRelay for SqliteStore {
         destinatario: &TacitusId,
         ora: i64,
     ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
-        drena_filtrato(self, destinatario, None, ora)
+        drena_filtrato(self, destinatario, None, None, ora)
+    }
+
+    fn drena_coda_offline_dispositivo(
+        &self,
+        destinatario: &TacitusId,
+        device_id: Option<&DeviceId>,
+        ora: i64,
+    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
+        drena_filtrato(self, destinatario, device_id, None, ora)
     }
 
     fn drena_coda_gruppo(
@@ -2178,7 +2741,17 @@ impl ArchivioRelay for SqliteStore {
         group_id: &GroupId,
         ora: i64,
     ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
-        drena_filtrato(self, destinatario, Some(group_id.as_str()), ora)
+        drena_filtrato(self, destinatario, None, Some(group_id.as_str()), ora)
+    }
+
+    fn drena_coda_gruppo_dispositivo(
+        &self,
+        destinatario: &TacitusId,
+        device_id: Option<&DeviceId>,
+        group_id: &GroupId,
+        ora: i64,
+    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
+        drena_filtrato(self, destinatario, device_id, Some(group_id.as_str()), ora)
     }
 
     fn conferma_consegne_coda(&self, ids: &[i64]) -> Result<usize, ErroreArchivio> {
@@ -2303,6 +2876,7 @@ impl ArchivioRelay for SqliteStore {
 fn drena_filtrato(
     store: &SqliteStore,
     destinatario: &TacitusId,
+    solo_dispositivo: Option<&DeviceId>,
     solo_gruppo: Option<&str>,
     ora: i64,
 ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
@@ -2319,16 +2893,27 @@ fn drena_filtrato(
     {
         let mut stmt = tx
             .prepare(
-                "SELECT id, payload_json FROM offline_queue WHERE recipient_id = ?1 ORDER BY id ASC",
+                "SELECT id, target_device_id, payload_json FROM offline_queue WHERE recipient_id = ?1 ORDER BY id ASC",
             )
             .map_err(|_| ErroreArchivio)?;
         let rows = stmt
             .query_map(params![destinatario.as_str()], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })
             .map_err(|_| ErroreArchivio)?;
         for row in rows {
-            let (id, payload_json) = row.map_err(|_| ErroreArchivio)?;
+            let (id, target_dev, payload_json) = row.map_err(|_| ErroreArchivio)?;
+            if let Some(filter_dev) = solo_dispositivo
+                && target_dev
+                    .as_deref()
+                    .is_some_and(|raw| raw != filter_dev.as_str())
+            {
+                continue;
+            }
             match serde_json::from_str::<OfflinePayloadWire>(&payload_json) {
                 Ok(wire) => {
                     if let Some(gid_filter) = solo_gruppo
@@ -2444,6 +3029,7 @@ mod tests {
                     nome,
                     creatore_id: modern_bob.clone(),
                     creatore_nickname: "bob".to_owned(),
+                    creatore_identity_nickname: "bob".to_owned(),
                     creatore_chiave_pubblica: vec![2; 65],
                     destinatario: TacitusId::from_bytes([0x03; 16]),
                     epoca: 1,
@@ -2497,5 +3083,291 @@ mod tests {
         );
         let recipient = TacitusId::from_bytes([0x22; 16]);
         assert!(store.drena_coda_offline(&recipient, 100).is_err());
+    }
+
+    #[test]
+    fn migrazione_idempotente_preserva_dati_legacy_e_isola_coda_per_dispositivo() {
+        // Given: an existing legacy SQLite database without the new multi-device / mutable-nickname columns
+        let path = std::env::temp_dir().join(format!(
+            "tacitus_migrazione_test_{}.db",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let alice = TacitusId::from_bytes([0x41; 16]);
+        let bob = TacitusId::from_bytes([0x42; 16]);
+        let gid = GroupId::from_bytes([0x51; 16]);
+        let now = 3_000_000_i64;
+        {
+            let legacy_conn = Connection::open(&path).unwrap();
+            legacy_conn
+                .execute_batch(
+                    "CREATE TABLE identities_meta (
+                        tacitus_id TEXT PRIMARY KEY,
+                        nickname TEXT NOT NULL,
+                        features_json TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    );
+                    CREATE TABLE blocks (from_id TEXT NOT NULL, to_id TEXT NOT NULL, PRIMARY KEY (from_id, to_id));
+                    CREATE TABLE verified_relationships (id_a TEXT NOT NULL, id_b TEXT NOT NULL, offline_capable INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (id_a, id_b));
+                    CREATE TABLE contact_requests (from_id TEXT NOT NULL, to_id TEXT NOT NULL, from_nickname TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (from_id, to_id));
+                    CREATE TABLE group_rooms (group_id TEXT PRIMARY KEY, group_name TEXT NOT NULL, creator_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                    CREATE TABLE group_members (group_id TEXT NOT NULL, tacitus_id TEXT NOT NULL, nickname TEXT NOT NULL, member_epoch INTEGER NOT NULL, member_signature BLOB NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (group_id, tacitus_id));
+                    CREATE TABLE group_invites (group_id TEXT NOT NULL, target_id TEXT NOT NULL, group_name TEXT NOT NULL, creator_id TEXT NOT NULL, creator_nickname TEXT NOT NULL, creator_public_key BLOB NOT NULL, member_epoch INTEGER NOT NULL, member_signature BLOB NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (group_id, target_id));
+                    CREATE TABLE group_revocations (group_id TEXT NOT NULL, target_id TEXT NOT NULL, epoch INTEGER NOT NULL, revocation_signature BLOB NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (group_id, target_id));
+                    CREATE TABLE group_dissolutions (group_id TEXT NOT NULL, creator_id TEXT NOT NULL, dissolution_signature BLOB NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (group_id, creator_id));
+                    CREATE TABLE offline_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('message', 'control')), payload_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);",
+                )
+                .unwrap();
+            legacy_conn
+                .execute(
+                    "INSERT INTO identities_meta (tacitus_id, nickname, features_json, updated_at) VALUES (?1, 'alice', '[\"offline_delivery\"]', ?2)",
+                    params![alice.as_str(), now],
+                )
+                .unwrap();
+            legacy_conn
+                .execute(
+                    "INSERT INTO group_rooms (group_id, group_name, creator_id, created_at, updated_at) VALUES (?1, 'LegacyRoom', ?2, ?3, ?3)",
+                    params![gid.as_str(), alice.as_str(), now],
+                )
+                .unwrap();
+            legacy_conn
+                .execute(
+                    "INSERT INTO group_invites (group_id, target_id, group_name, creator_id, creator_nickname, creator_public_key, member_epoch, member_signature, created_at, expires_at)
+                     VALUES (?1, ?2, 'LegacyRoom', ?3, 'alice', ?4, 1, ?5, ?6, ?7)",
+                    params![gid.as_str(), bob.as_str(), alice.as_str(), vec![1_u8; 65], vec![2_u8; 64], now, now + GROUP_INVITE_TTL_SECS],
+                )
+                .unwrap();
+            let legacy_payload = serde_json::to_string(&OfflinePayloadWire::MessaggioRicevuto {
+                v: PROTOCOL_VERSION,
+                from_id: alice.to_string(),
+                from_device_id: None,
+                body: "legacy-msg".to_owned(),
+            })
+            .unwrap();
+            legacy_conn
+                .execute(
+                    "INSERT INTO offline_queue (recipient_id, kind, payload_json, created_at, expires_at) VALUES (?1, 'message', ?2, ?3, ?4)",
+                    params![bob.as_str(), legacy_payload, now, now + OFFLINE_QUEUE_TTL_SECS],
+                )
+                .unwrap();
+        }
+
+        // When: opening SqliteStore twice (idempotent schema upgrade) and querying migrated rows
+        let _first_open = SqliteStore::open(Some(&path)).unwrap();
+        drop(_first_open);
+        let store = SqliteStore::open(Some(&path)).unwrap();
+        let (stato, _) = store.carica_stato(now).unwrap();
+
+        let dev_a = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+        let dev_b = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+        let ev_for_a = EventoSessione::PayloadRicevuto {
+            mittente: alice.clone(),
+            mittente_device_id: Some(dev_a.clone()),
+            tipo: TipoPayload::Messaggio,
+            corpo: CorpoCifrato::new("only-for-a".to_owned()).unwrap(),
+        };
+        store
+            .accoda_offline_dispositivo(&bob, Some(&dev_a), &ev_for_a, now)
+            .unwrap();
+
+        // Then: legacy invite preserves creator_identity_nickname fallback and device B only drains untargeted legacy row
+        assert_eq!(stato.gruppi.len(), 1);
+        assert_eq!(
+            stato.gruppi[0].inviti[0].creatore_identity_nickname,
+            "alice"
+        );
+        let (drained_b, _) = store
+            .drena_coda_offline_dispositivo(&bob, Some(&dev_b), now)
+            .unwrap();
+        assert_eq!(drained_b.len(), 1);
+        assert!(matches!(
+            &drained_b[0].evento,
+            EventoSessione::PayloadRicevuto { corpo, .. } if corpo.as_str() == "legacy-msg"
+        ));
+        let (drained_a, _) = store
+            .drena_coda_offline_dispositivo(&bob, Some(&dev_a), now)
+            .unwrap();
+        assert_eq!(drained_a.len(), 2);
+
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn per_device_offline_queue_quota_isolates_devices_and_untargeted_traffic() {
+        // Given: a recipient with two devices (dev_a, dev_b) plus untargeted traffic
+        let store = SqliteStore::open(None).unwrap();
+        let recipient = TacitusId::from_bytes([0x61; 16]);
+        let dev_a = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+        let dev_b = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+        let now = 4_000_000_i64;
+
+        for i in 0..MAX_OFFLINE_MESSAGES_PER_RECIPIENT {
+            store
+                .enqueue_offline_for_device_raw(
+                    &recipient,
+                    Some(&dev_a),
+                    QueueKind::Message,
+                    &format!("msg-a-{i}"),
+                    now,
+                )
+                .unwrap();
+        }
+        for i in 0..MAX_OFFLINE_CONTROL_PER_RECIPIENT {
+            store
+                .enqueue_offline_for_device_raw(
+                    &recipient,
+                    Some(&dev_a),
+                    QueueKind::Control,
+                    &format!("ctrl-a-{i}"),
+                    now,
+                )
+                .unwrap();
+        }
+
+        // When: dev_a hits its caps, enqueueing for dev_b and untargeted (None) still succeeds
+        assert_eq!(
+            store.enqueue_offline_for_device_raw(
+                &recipient,
+                Some(&dev_a),
+                QueueKind::Message,
+                "overflow-a",
+                now,
+            ),
+            Err(ErroreStorage::QueueFull { expired_cleaned: 0 })
+        );
+        assert_eq!(
+            store.enqueue_offline_for_device_raw(
+                &recipient,
+                Some(&dev_a),
+                QueueKind::Control,
+                "overflow-ctrl-a",
+                now,
+            ),
+            Err(ErroreStorage::QueueFull { expired_cleaned: 0 })
+        );
+
+        let b_msg = store.enqueue_offline_for_device_raw(
+            &recipient,
+            Some(&dev_b),
+            QueueKind::Message,
+            "msg-for-b",
+            now,
+        );
+        let b_ctrl = store.enqueue_offline_for_device_raw(
+            &recipient,
+            Some(&dev_b),
+            QueueKind::Control,
+            "ctrl-for-b",
+            now,
+        );
+        let untargeted = store.enqueue_offline_raw(&recipient, QueueKind::Message, "msg-all", now);
+
+        // Then: dev_b and untargeted queues remain completely unblocked and independently counted
+        assert!(b_msg.is_ok());
+        assert!(b_ctrl.is_ok());
+        assert!(untargeted.is_ok());
+        assert_eq!(
+            store
+                .count_offline_queue_for_device(&recipient, Some(&dev_a), QueueKind::Message, now)
+                .unwrap(),
+            MAX_OFFLINE_MESSAGES_PER_RECIPIENT
+        );
+        assert_eq!(
+            store
+                .count_offline_queue_for_device(&recipient, Some(&dev_b), QueueKind::Message, now)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .count_offline_queue_for_device(&recipient, None, QueueKind::Message, now)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn block_tombstones_prevent_sync_resurrection_clear_on_reblock_and_purge_after_30_days() {
+        // Given: Alice blocked Dave and then explicitly unblocked Dave at t0
+        let store = SqliteStore::open(None).unwrap();
+        let alice = TacitusId::from_bytes([0x71; 16]);
+        let dave = TacitusId::from_bytes([0x72; 16]);
+        let blocco = Blocco::new(alice.clone(), dave.clone());
+        let t0 = 5_000_000_i64;
+
+        store.aggiungi_blocco(&blocco).unwrap();
+        store.rimuovi_blocco_con_tombstone(&blocco, t0).unwrap();
+
+        // When: stale device syncs [dave] before 30-day TTL expires
+        store
+            .unisci_blocchi_attivi(&alice, std::slice::from_ref(&blocco), t0 + 60)
+            .unwrap();
+        let (stato_during_ttl, _) = store.carica_stato(t0 + 60).unwrap();
+
+        // Then: block is NOT resurrected and tombstone survives reload
+        assert!(stato_during_ttl.blocchi.is_empty());
+        assert_eq!(
+            stato_during_ttl.block_tombstones,
+            vec![(blocco.clone(), t0)]
+        );
+
+        // When: explicitly re-blocking clears the tombstone, and unblocking again recreates it
+        store.aggiungi_blocco(&blocco).unwrap();
+        let (stato_reblocked, _) = store.carica_stato(t0 + 120).unwrap();
+        assert_eq!(stato_reblocked.blocchi, vec![blocco.clone()]);
+        assert!(stato_reblocked.block_tombstones.is_empty());
+
+        store
+            .rimuovi_blocco_con_tombstone(&blocco, t0 + 200)
+            .unwrap();
+        // After 30 days (BLOCK_TOMBSTONE_TTL_SECS), tombstone is purged and sync can insert again
+        let after_30_days = t0 + 200 + BLOCK_TOMBSTONE_TTL_SECS;
+        let (stato_expired, _) = store.carica_stato(after_30_days).unwrap();
+        assert!(stato_expired.block_tombstones.is_empty());
+        store
+            .unisci_blocchi_attivi(&alice, std::slice::from_ref(&blocco), after_30_days)
+            .unwrap();
+        let (stato_after_expiry, _) = store.carica_stato(after_30_days).unwrap();
+        assert_eq!(stato_after_expiry.blocchi, vec![blocco]);
+    }
+
+    #[test]
+    fn aggiorna_chiave_pubblica_dispositivo_persists_symmetric_key_across_reload() {
+        // Given: a paired device stored with an ephemeral pairing key in linked_devices
+        let store = SqliteStore::open(None).unwrap();
+        let alice = TacitusId::from_bytes([0x81; 16]);
+        let dev = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+        let pair_pk = vec![4_u8; 65];
+        let identity_pk = vec![9_u8; 65];
+        let cert = CertificatoDispositivo {
+            device_id: dev.clone(),
+            label: "Tablet".to_owned(),
+            device_public_key: pair_pk,
+            epoch: 1,
+            auth_kind: "direct".to_owned(),
+            signature: vec![7_u8; 64],
+            authenticator_data: None,
+            client_data_json: None,
+        };
+        store
+            .salva_dispositivo_collegato(&alice, &cert, 100)
+            .unwrap();
+
+        // When: symmetric auth updates the stored public key in SQLite
+        store
+            .aggiorna_chiave_pubblica_dispositivo(&alice, &dev, &identity_pk, 200)
+            .unwrap();
+        let (reloaded, _) = store.carica_stato(200).unwrap();
+
+        // Then: reload yields the upgraded identity public key, never the stale pairing key
+        assert_eq!(reloaded.dispositivi_collegati.len(), 1);
+        assert_eq!(
+            reloaded.dispositivi_collegati[0].1.device_public_key,
+            identity_pk
+        );
     }
 }

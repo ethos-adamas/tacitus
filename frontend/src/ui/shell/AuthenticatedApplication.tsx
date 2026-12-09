@@ -458,7 +458,7 @@ const AuthenticatedApplication = () => {
             role="separator"
             tabIndex={0}
             aria-orientation="vertical"
-            aria-label="Ridimensiona elenco Conversazioni"
+            aria-label="Ridimensiona elenco conversazioni"
             aria-controls="conversation-list"
             aria-valuemin={MIN_SIDEBAR_WIDTH}
             aria-valuemax={maxWidth}

@@ -647,7 +647,7 @@ const SavedMessagesConversation = () => {
           variant="ghost"
           className="back icon-button"
           onClick={handleBack}
-          aria-label="Torna alle Conversazioni">
+          aria-label="Torna alle conversazioni">
           <ArrowLeft size={22} aria-hidden="true" />
         </Button>
         <span className="avatar" aria-hidden="true">
@@ -663,9 +663,7 @@ const SavedMessagesConversation = () => {
               Messaggi salvati
             </button>
           </h2>
-          <small className="contact-state sessione-sicura">
-            Solo su questo dispositivo · Cifrato
-          </small>
+          <small className="conversation-subtitle">Appunti personali</small>
         </div>
         <Button
           type="button"
@@ -691,8 +689,7 @@ const SavedMessagesConversation = () => {
           }
           title="Messaggi salvati">
           <p className="contact-settings-description">
-            Spazio personale cifrato sul tuo dispositivo per appunti, link, foto
-            e file. Disponibile anche offline.
+            Spazio personale per appunti, link, foto e file.
           </p>
           <ChatMediaSection
             scopeId={ownId}
@@ -719,10 +716,7 @@ const SavedMessagesConversation = () => {
         )}
         <div className="messages" ref={messagesRef}>
           {messages.length === 0 && (
-            <p className="empty">
-              Scrivi qui appunti, link, foto o file da tenere al sicuro sul tuo
-              dispositivo.
-            </p>
+            <p className="empty">Scrivi qui appunti, link, foto o file.</p>
           )}
           {hasOlder && (
             <div className="history-window-control">

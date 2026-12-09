@@ -577,7 +577,7 @@ describe('trasferimentiAlbumGruppo', () => {
     expect(store.getState().feedback.errore).toBeUndefined();
     expect(notifications).toEqual([]);
     await expect(loadAlbum(bob, groupId, albumId)).rejects.toThrow(
-      'Foto locali non disponibili.',
+      'Foto non disponibili su questo dispositivo.',
     );
   });
 
@@ -669,7 +669,7 @@ describe('trasferimentiAlbumGruppo', () => {
     await vi.waitFor(async () => {
       await expect(
         loadAlbum(alice, groupId2, savedGroup2AlbumId),
-      ).rejects.toThrow('Foto locali non disponibili.');
+      ).rejects.toThrow('Foto non disponibili su questo dispositivo.');
     });
     await expect(
       loadAlbum(alice, contactId, contactAlbumId),
@@ -697,6 +697,8 @@ describe('trasferimentiAlbumGruppo', () => {
     );
     await expect(failedSend).resolves.toBe(false);
     expect(sentFrames3.at(-1)?.type).toBe('group.album.cancel');
-    expect(store.getState().feedback.errore).toContain('200 messaggi');
+    expect(store.getState().feedback.errore).toContain(
+      'Troppi messaggi in attesa',
+    );
   });
 });

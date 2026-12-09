@@ -32,7 +32,10 @@ import {
   ChiaveRicezioneGruppoAssenteError,
   type GestoreSessioniGruppo,
 } from '../../infrastructure/secure-session/sessioniGruppo';
-import { generaMessaggioId } from '../../infrastructure/secure-session/sessioniSicure';
+import {
+  LEGACY_DEVICE_ID,
+  generaMessaggioId,
+} from '../../infrastructure/secure-session/sessioniSicure';
 import {
   codaDrenata,
   contattoBloccato,
@@ -42,10 +45,8 @@ import {
   gruppoRecuperatoDaSync,
   gruppoSciolto,
   gruppoScioltoDaVerificare,
-  invioContattoCondivisoGruppoRemotoDispositivoRichiesto,
   invioContattoCondivisoGruppoRichiesto,
   invioMessaggioGruppoRichiesto,
-  invioRemotoGruppoDispositivoRichiesto,
   invitoGruppoAccettatoRicevuto,
   invitoGruppoDaVerificare,
   invitoGruppoRicevuto,
@@ -62,15 +63,18 @@ import {
   notificaMenzioneGruppoRichiesta,
   pairwiseGruppoRicevuto,
   reazioneGruppoApplicata,
-  reazioneGruppoRemotaDispositivoRichiesta,
   reazioneGruppoRichiesta,
   relayConnesso,
   relayDisconnesso,
+  sessioniGruppoRipristinate,
   statoCrittograficoAggiornato,
   statoGruppoApplicato,
   statoGruppoRicevuto,
 } from '../store/eventi';
-import { erroreMostrato } from '../store/feedbackSlice';
+import {
+  dispositivoCollegatoAggiunto,
+  statoDispositiviAggiornato,
+} from '../store/dispositiviSlice';
 import {
   gruppiCaricati,
   gruppoEliminatoLocalmente,
@@ -79,7 +83,13 @@ import {
   prontezzaGruppoCambiata,
 } from '../store/gruppiSlice';
 import { identitaLocaleAssente } from '../store/identitaLocaleSlice';
+import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
+import {
+  outboxAccodata,
+  outboxGruppoPulita,
+  outboxRimossa,
+} from '../store/outboxSlice';
 import type { RootState } from '../store/store';
 
 const ownIdFromState = (state: RootState): TacitusId =>
@@ -87,12 +97,23 @@ const ownIdFromState = (state: RootState): TacitusId =>
     ? state.identitaLocale.identita.tacitusId
     : leggiIdentitaLocale().tacitusId;
 
-const isLinkedDevice = (): boolean => {
+const localDeviceIdSafe = (): string | undefined => {
   try {
-    return leggiIdentitaLocale().provider === 'linked-device';
+    return leggiIdentitaLocale().deviceId;
   } catch {
-    return false;
+    return undefined;
   }
+};
+
+const isOwnSiblingSender = (
+  state: RootState,
+  peerId: TacitusId,
+  fromDeviceId?: string,
+): boolean => {
+  if (peerId !== ownIdFromState(state)) return false;
+  if (!fromDeviceId || fromDeviceId === LEGACY_DEVICE_ID) return false;
+  const localDev = localDeviceIdSafe();
+  return !localDev || fromDeviceId !== localDev;
 };
 
 const isMembershipChangeEvent = isAnyOf(
@@ -158,6 +179,8 @@ export const registerGruppiListeners = (
   >();
   const pairwiseQueues = new Map<string, Promise<void>>();
   const pendingPairwiseTasks = new Map<string, number>();
+  const lastMissingKeyRepairAt = new Map<string, number>();
+  const MISSING_KEY_REPAIR_COOLDOWN_MS = 10_000;
   const groupGenerations = new Map<GroupId, number>();
   let globalGeneration = 0;
   let drainingOfflineQueue = false;
@@ -180,6 +203,10 @@ export const registerGruppiListeners = (
     pendingGroupReactions.forEach((item, key) => {
       if (item.groupId === groupId) pendingGroupReactions.delete(key);
     });
+    const repairPrefix = `${groupId}:`;
+    for (const key of Array.from(lastMissingKeyRepairAt.keys())) {
+      if (key.startsWith(repairPrefix)) lastMissingKeyRepairAt.delete(key);
+    }
     groupGenerations.set(groupId, (groupGenerations.get(groupId) ?? 0) + 1);
   };
 
@@ -188,15 +215,17 @@ export const registerGruppiListeners = (
     pendingReconnectFrames.clear();
     pendingGroupSent.clear();
     pendingGroupReactions.clear();
+    lastMissingKeyRepairAt.clear();
     globalGeneration += 1;
   };
 
   const enqueuePeerTask = (
     groupId: GroupId,
     peerId: TacitusId,
+    fromDeviceId: string | undefined,
     task: () => Promise<void>,
   ) => {
-    const key = `${groupId}:${peerId}`;
+    const key = `${groupId}:${peerId}:${fromDeviceId ?? LEGACY_DEVICE_ID}`;
     const next = (pairwiseQueues.get(key) ?? Promise.resolve()).then(task);
     const cleaned = next
       .catch(() => undefined)
@@ -213,18 +242,28 @@ export const registerGruppiListeners = (
     state: RootState,
     groupId: GroupId,
     peerId: TacitusId,
-    excludeOwn = false,
-  ): { ok: true; nickname: string } | { ok: false } => {
+    _excludeOwn = false,
+    fromDeviceId?: string,
+  ): { ok: true; nickname: string; isOwnSibling: boolean } | { ok: false } => {
     const gruppo = state.gruppi.perGruppo[groupId];
     if (!gruppo || gruppo.stato !== 'attivo') return { ok: false };
-    if (excludeOwn && peerId === ownIdFromState(state)) return { ok: false };
+    const ownId = ownIdFromState(state);
+    const ownSibling = isOwnSiblingSender(state, peerId, fromDeviceId);
+    if (peerId === ownId) {
+      if (!ownSibling || !gruppo.membri[peerId]) return { ok: false };
+      return {
+        ok: true,
+        nickname: gruppo.membri[peerId].nickname,
+        isOwnSibling: true,
+      };
+    }
     if (state.relazioni?.blocchi?.[peerId]) return { ok: false };
     const member = gruppo.membri[peerId];
     const revoked = gruppo.revoche[peerId];
     if (!member || (revoked && revoked.epoca >= member.epoca)) {
       return { ok: false };
     }
-    return { ok: true, nickname: member.nickname };
+    return { ok: true, nickname: member.nickname, isOwnSibling: false };
   };
 
   const processPairwise = async (
@@ -233,15 +272,21 @@ export const registerGruppiListeners = (
     getState: () => unknown,
     token: SyncToken,
   ) => {
-    if (isLinkedDevice()) return;
     if (!isTokenCurrent(payload.groupId, token)) return;
     const state = getState() as RootState;
     if (
-      !isActiveVerifiedPeer(state, payload.groupId, payload.fromId, true).ok
+      !isActiveVerifiedPeer(
+        state,
+        payload.groupId,
+        payload.fromId,
+        true,
+        payload.fromDeviceId,
+      ).ok
     ) {
       return;
     }
 
+    const repairKey = `${payload.groupId}:${payload.fromId}:${payload.fromDeviceId || LEGACY_DEVICE_ID}`;
     try {
       const result = await sessioniGruppo.riceviPairwise(
         leggiIdentitaLocale(),
@@ -249,14 +294,23 @@ export const registerGruppiListeners = (
         payload.fromId,
         payload.kind,
         payload.body,
+        payload.fromDeviceId,
       );
       if (!isTokenCurrent(payload.groupId, token)) return;
+      if (payload.kind === 'sender_key') {
+        lastMissingKeyRepairAt.delete(repairKey);
+      } else {
+        lastMissingKeyRepairAt.set(repairKey, Date.now());
+      }
       syncProntezza(
         payload.groupId,
         getState() as RootState,
         result.pronto,
         dispatch,
       );
+      if (result.pronto) {
+        flushGroupOutbox(payload.groupId, getState, dispatch);
+      }
       dispatch(statoCrittograficoAggiornato());
     } catch {
       if (!isTokenCurrent(payload.groupId, token)) return;
@@ -266,7 +320,9 @@ export const registerGruppiListeners = (
         sessioniGruppo.pronto(payload.groupId),
         dispatch,
       );
-      dispatch(erroreMostrato('Negoziazione sicura di gruppo fallita.'));
+      dispatch(
+        erroreMostrato('Impossibile completare la protezione del gruppo.'),
+      );
     }
   };
 
@@ -277,18 +333,32 @@ export const registerGruppiListeners = (
     token: SyncToken,
     suppressNotification: boolean,
   ) => {
-    if (isLinkedDevice()) return;
     if (!isTokenCurrent(payload.groupId, token)) return;
     try {
       const state = getState() as RootState;
-      const peer = isActiveVerifiedPeer(state, payload.groupId, payload.fromId);
+      const peer = isActiveVerifiedPeer(
+        state,
+        payload.groupId,
+        payload.fromId,
+        false,
+        payload.fromDeviceId,
+      );
       if (!peer.ok) return;
 
       const message = sessioniGruppo.decifraMessaggio(
         payload.groupId,
         payload.fromId,
         payload.body,
+        payload.fromDeviceId,
       );
+      const direction = peer.isOwnSibling
+        ? ('inviato' as const)
+        : ('ricevuto' as const);
+      const shouldNotify = !suppressNotification && !peer.isOwnSibling;
+      const alreadyExists = state.gruppi.perGruppo[
+        payload.groupId
+      ]?.messaggi.some(item => item.id === message.message_id);
+
       if (message.content !== undefined) {
         const contenuto = parseContenutoMessaggio(message.content);
         if (!contenuto) {
@@ -296,6 +366,10 @@ export const registerGruppiListeners = (
           return;
         }
         if (contenuto.type === 'chat.reply') {
+          if (alreadyExists) {
+            dispatch(statoCrittograficoAggiornato());
+            return;
+          }
           const ownId = ownIdFromState(state);
           const ownNickname =
             state.identitaLocale.stato === 'pronta'
@@ -305,7 +379,7 @@ export const registerGruppiListeners = (
             id: message.message_id,
             mittenteId: payload.fromId,
             mittenteNickname: peer.nickname,
-            direzione: 'ricevuto' as const,
+            direzione: direction,
             testo: contenuto.text,
             creatoIl: message.created_at,
             rispostaA: contenuto.replyTo,
@@ -319,7 +393,7 @@ export const registerGruppiListeners = (
               messaggio,
             }),
           );
-          if (!suppressNotification) {
+          if (shouldNotify) {
             dispatch(
               isUtenteMenzionato(messaggio, ownId, ownNickname)
                 ? notificaMenzioneGruppoRichiesta(payload.groupId)
@@ -329,6 +403,10 @@ export const registerGruppiListeners = (
           return;
         }
         if (contenuto.type === 'chat.contact') {
+          if (alreadyExists) {
+            dispatch(statoCrittograficoAggiornato());
+            return;
+          }
           dispatch(
             messaggioGruppoRicevuto({
               groupId: payload.groupId,
@@ -336,7 +414,7 @@ export const registerGruppiListeners = (
                 id: message.message_id,
                 mittenteId: payload.fromId,
                 mittenteNickname: peer.nickname,
-                direzione: 'ricevuto',
+                direzione: direction,
                 testo: '',
                 creatoIl: message.created_at,
                 contattoCondiviso: {
@@ -346,12 +424,16 @@ export const registerGruppiListeners = (
               },
             }),
           );
-          if (!suppressNotification) {
+          if (shouldNotify) {
             dispatch(notificaGruppoRichiesta(payload.groupId));
           }
           return;
         }
         if (contenuto.type === 'chat.mention') {
+          if (alreadyExists) {
+            dispatch(statoCrittograficoAggiornato());
+            return;
+          }
           const ownId = ownIdFromState(state);
           const ownNickname =
             state.identitaLocale.stato === 'pronta'
@@ -361,7 +443,7 @@ export const registerGruppiListeners = (
             id: message.message_id,
             mittenteId: payload.fromId,
             mittenteNickname: peer.nickname,
-            direzione: 'ricevuto' as const,
+            direzione: direction,
             testo: contenuto.text,
             creatoIl: message.created_at,
             menzioni: contenuto.mentions,
@@ -372,7 +454,7 @@ export const registerGruppiListeners = (
               messaggio,
             }),
           );
-          if (!suppressNotification) {
+          if (shouldNotify) {
             dispatch(
               isUtenteMenzionato(messaggio, ownId, ownNickname)
                 ? notificaMenzioneGruppoRichiesta(payload.groupId)
@@ -427,14 +509,14 @@ export const registerGruppiListeners = (
               targetMessageId: contenuto.targetMessageId,
               autoreId: payload.fromId,
               emoji: contenuto.emoji,
-              ricevuta: true,
+              ricevuta: !peer.isOwnSibling,
               vistaInTempoReale,
             }),
           );
           if (
             targetMessage.direzione === 'inviato' &&
             contenuto.emoji !== null &&
-            !suppressNotification &&
+            shouldNotify &&
             !vistaInTempoReale
           ) {
             dispatch(notificaGruppoRichiesta(payload.groupId));
@@ -452,7 +534,7 @@ export const registerGruppiListeners = (
             payload.fromId,
             peer.nickname,
             contenuto,
-            suppressNotification,
+            !shouldNotify,
           );
           return;
         }
@@ -467,10 +549,14 @@ export const registerGruppiListeners = (
             payload.fromId,
             peer.nickname,
             contenuto,
-            suppressNotification,
+            !shouldNotify,
           );
           return;
         }
+        dispatch(statoCrittograficoAggiornato());
+        return;
+      }
+      if (alreadyExists) {
         dispatch(statoCrittograficoAggiornato());
         return;
       }
@@ -483,7 +569,7 @@ export const registerGruppiListeners = (
         id: message.message_id,
         mittenteId: payload.fromId,
         mittenteNickname: peer.nickname,
-        direzione: 'ricevuto' as const,
+        direzione: direction,
         testo: message.text,
         creatoIl: message.created_at,
       };
@@ -493,7 +579,7 @@ export const registerGruppiListeners = (
           messaggio,
         }),
       );
-      if (!suppressNotification) {
+      if (shouldNotify) {
         dispatch(
           isUtenteMenzionato(messaggio, ownId, ownNickname)
             ? notificaMenzioneGruppoRichiesta(payload.groupId)
@@ -503,22 +589,48 @@ export const registerGruppiListeners = (
     } catch (reason) {
       if (reason instanceof ChiaveRicezioneGruppoAssenteError) {
         if (!isTokenCurrent(payload.groupId, token)) return;
-        const key = `${payload.groupId}:${payload.fromId}`;
+        const deviceId = payload.fromDeviceId || LEGACY_DEVICE_ID;
+        const key = `${payload.groupId}:${payload.fromId}:${deviceId}`;
         if ((pendingPairwiseTasks.get(key) ?? 0) > 0) return;
         const state = getState() as RootState;
-        if (
-          isActiveVerifiedPeer(state, payload.groupId, payload.fromId, true)
-            .ok &&
-          !sessioniGruppo.prontaPairwise(payload.groupId, payload.fromId) &&
+        const verifiedPeer = isActiveVerifiedPeer(
+          state,
+          payload.groupId,
+          payload.fromId,
+          true,
+          payload.fromDeviceId,
+        );
+        if (!verifiedPeer.ok) return;
+        const isOnlineMemberDevice =
+          (state.gruppi.dispositiviOnlinePerMembro?.[payload.groupId]?.[
+            payload.fromId
+          ]?.includes(deviceId) ??
+            false) ||
           state.gruppi.presenzePerGruppo[payload.groupId]?.[payload.fromId] ===
-            true
+            true;
+        const isKnownSiblingDevice =
+          verifiedPeer.isOwnSibling &&
+          (state.dispositivi?.dispositivi ?? []).some(
+            d => d.deviceId === deviceId,
+          ) &&
+          !(state.dispositivi?.revoche ?? []).some(
+            r => r.targetDeviceId === deviceId,
+          );
+        const now = Date.now();
+        const lastRepair = lastMissingKeyRepairAt.get(key) ?? 0;
+        if (
+          (isOnlineMemberDevice || isKnownSiblingDevice) &&
+          now - lastRepair >= MISSING_KEY_REPAIR_COOLDOWN_MS
         ) {
+          lastMissingKeyRepairAt.set(key, now);
           try {
             if (
               sessioniGruppo.riparaPairwise(
                 leggiIdentitaLocale(),
                 payload.groupId,
                 payload.fromId,
+                payload.fromDeviceId,
+                true,
               )
             ) {
               dispatch(statoCrittograficoAggiornato());
@@ -540,11 +652,11 @@ export const registerGruppiListeners = (
     token: SyncToken,
     suppressNotification: boolean,
   ) => {
-    const { groupId, fromId } = frame.payload;
+    const { groupId, fromId, fromDeviceId } = frame.payload;
     if (frame.tipo === 'pairwise') {
-      const key = `${groupId}:${fromId}`;
+      const key = `${groupId}:${fromId}:${fromDeviceId ?? LEGACY_DEVICE_ID}`;
       pendingPairwiseTasks.set(key, (pendingPairwiseTasks.get(key) ?? 0) + 1);
-      void enqueuePeerTask(groupId, fromId, async () => {
+      void enqueuePeerTask(groupId, fromId, fromDeviceId, async () => {
         try {
           await processPairwise(frame.payload, dispatch, getState, token);
         } finally {
@@ -558,7 +670,7 @@ export const registerGruppiListeners = (
       });
       return;
     }
-    void enqueuePeerTask(groupId, fromId, () =>
+    void enqueuePeerTask(groupId, fromId, fromDeviceId, () =>
       processGroupMessage(
         frame.payload,
         dispatch,
@@ -572,26 +684,44 @@ export const registerGruppiListeners = (
   const schedulePairwiseRepair = (
     groupId: GroupId,
     peerId: TacitusId,
+    deviceId: string | undefined,
     dispatch: (action: UnknownAction) => unknown,
     getState: () => unknown,
     token: SyncToken,
   ) => {
-    const peerKey = `${groupId}:${peerId}`;
+    const peerKey = `${groupId}:${peerId}:${deviceId ?? LEGACY_DEVICE_ID}`;
     if (pairwiseQueues.has(peerKey)) {
-      void enqueuePeerTask(groupId, peerId, async () => {
+      void enqueuePeerTask(groupId, peerId, deviceId, async () => {
         if (!isTokenCurrent(groupId, token)) return;
         const latestState = getState() as RootState;
+        const devKey = deviceId ?? LEGACY_DEVICE_ID;
+        const deviceOnline =
+          latestState.gruppi.dispositiviOnlinePerMembro?.[groupId]?.[
+            peerId
+          ]?.includes(devKey) ??
+          latestState.gruppi.presenzePerGruppo[groupId]?.[peerId] === true;
         if (
-          isActiveVerifiedPeer(latestState, groupId, peerId, true).ok &&
-          latestState.gruppi.presenzePerGruppo[groupId]?.[peerId] === true &&
-          sessioniGruppo.riparaPairwise(leggiIdentitaLocale(), groupId, peerId)
+          isActiveVerifiedPeer(latestState, groupId, peerId, true, deviceId)
+            .ok &&
+          deviceOnline &&
+          sessioniGruppo.riparaPairwise(
+            leggiIdentitaLocale(),
+            groupId,
+            peerId,
+            deviceId,
+          )
         ) {
           dispatch(statoCrittograficoAggiornato());
         }
       });
       return;
     }
-    sessioniGruppo.riparaPairwise(leggiIdentitaLocale(), groupId, peerId);
+    sessioniGruppo.riparaPairwise(
+      leggiIdentitaLocale(),
+      groupId,
+      peerId,
+      deviceId,
+    );
   };
 
   const scheduleGroupFrame = (
@@ -626,12 +756,154 @@ export const registerGruppiListeners = (
     }
   };
 
+  const canDeliverGroupNow = (state: RootState, groupId: GroupId): boolean => {
+    if (
+      state.connessioneRelay !== undefined &&
+      state.connessioneRelay !== 'online'
+    ) {
+      return false;
+    }
+    if (pendingReconnectSync.has(groupId)) return false;
+    const gruppo = state.gruppi.perGruppo[groupId];
+    if (!gruppo || gruppo.stato !== 'attivo') return false;
+    return (
+      state.gruppi.prontiPerGruppo[groupId] === true ||
+      sessioniGruppo.pronto(groupId)
+    );
+  };
+
+  const encryptAndSendGroupMessage = (
+    groupId: GroupId,
+    messageId: string,
+    testo: string,
+    creatoIl: number,
+    rispostaA?: RiferimentoRisposta,
+    menzioni?: TacitusId[],
+    contattoCondiviso?: { tacitusId: TacitusId; nickname: string },
+  ) => {
+    const body = contattoCondiviso
+      ? sessioniGruppo.cifraContenuto(
+          groupId,
+          serializeContenutoMessaggio({
+            type: 'chat.contact',
+            tacitusId: contattoCondiviso.tacitusId,
+            nickname: contattoCondiviso.nickname,
+          }),
+          creatoIl,
+          messageId,
+        )
+      : rispostaA
+        ? sessioniGruppo.cifraContenuto(
+            groupId,
+            serializeContenutoMessaggio({
+              type: 'chat.reply',
+              text: testo,
+              replyTo: rispostaA,
+              ...(menzioni && menzioni.length > 0
+                ? { mentions: menzioni }
+                : {}),
+            }),
+            creatoIl,
+            messageId,
+          )
+        : menzioni && menzioni.length > 0
+          ? sessioniGruppo.cifraContenuto(
+              groupId,
+              serializeContenutoMessaggio({
+                type: 'chat.mention',
+                text: testo,
+                mentions: menzioni,
+              }),
+              creatoIl,
+              messageId,
+            )
+          : sessioniGruppo.cifraMessaggio(groupId, testo, creatoIl, messageId);
+    const richiesta = relayAttivo().inviaMessaggioGruppo(groupId, body);
+    if (typeof richiesta === 'string') {
+      pendingGroupSent.set(richiesta, {
+        groupId,
+        messageId,
+        testo,
+        ...(rispostaA ? { rispostaA } : {}),
+      });
+    }
+  };
+
+  const flushGroupOutbox = (
+    groupId: GroupId,
+    getState: () => unknown,
+    dispatch: (action: UnknownAction) => unknown,
+  ) => {
+    const state = getState() as RootState;
+    const outboxItems = state.outbox?.items;
+    if (!outboxItems?.length) return;
+    if (!canDeliverGroupNow(state, groupId)) return;
+    let sentAny = false;
+    for (const item of outboxItems) {
+      if (item.kind === 'gruppo.messaggio' && item.groupId === groupId) {
+        try {
+          encryptAndSendGroupMessage(
+            groupId,
+            item.id,
+            item.testo,
+            item.creatoIl,
+            item.rispostaA,
+            item.menzioni,
+            item.contattoCondiviso,
+          );
+          dispatch(outboxRimossa(item.id));
+          sentAny = true;
+        } catch {
+          break;
+        }
+      } else if (item.kind === 'gruppo.reazione' && item.groupId === groupId) {
+        try {
+          const latestState = getState() as RootState;
+          const ownId = ownIdFromState(latestState);
+          const gruppo = latestState.gruppi.perGruppo[groupId];
+          const target = gruppo?.messaggi.find(m => m.id === item.messageId);
+          if (!target) {
+            dispatch(outboxRimossa(item.id));
+            continue;
+          }
+          const content = serializeContenutoMessaggio({
+            type: 'chat.reaction',
+            targetMessageId: item.messageId,
+            emoji: item.emoji,
+          });
+          const body = sessioniGruppo.cifraContenuto(
+            groupId,
+            content,
+            item.creatoIl,
+            generaMessaggioId(),
+          );
+          const richiesta = relayAttivo().inviaMessaggioGruppo(groupId, body);
+          if (typeof richiesta === 'string') {
+            pendingGroupReactions.set(richiesta, {
+              groupId,
+              targetMessageId: item.messageId,
+              autoreId: ownId,
+              previousEmoji: target.reazioni?.[ownId] ?? null,
+            });
+          }
+          dispatch(outboxRimossa(item.id));
+          sentAny = true;
+        } catch {
+          break;
+        }
+      }
+    }
+    if (sentAny) {
+      dispatch(statoCrittograficoAggiornato());
+    }
+  };
+
   const syncGroupSessions = (
     groupId: GroupId,
     state: RootState,
     dispatch: (action: UnknownAction) => unknown,
+    getState: () => unknown = () => state,
   ) => {
-    if (isLinkedDevice()) return;
     const gruppo = state.gruppi.perGruppo[groupId];
     if (!gruppo || gruppo.stato !== 'attivo') {
       sessioniGruppo.eliminaGruppo(groupId);
@@ -650,12 +922,59 @@ export const registerGruppiListeners = (
         return true;
       },
     );
+    const dispositiviMembro =
+      state.gruppi.dispositiviOnlinePerMembro?.[groupId];
+    const presenzeMembro = state.gruppi.presenzePerGruppo[groupId];
+    const deferInitialPairwisePeers = new Set<TacitusId>();
+    for (const peerId of eligiblePeers) {
+      if (
+        dispositiviMembro?.[peerId] === undefined &&
+        presenzeMembro?.[peerId] === undefined
+      ) {
+        deferInitialPairwisePeers.add(peerId);
+      }
+    }
+    const onlineDevicesByMember = dispositiviMembro
+      ? (() => {
+          const map: Record<TacitusId, string[]> = {};
+          const eligibleSet = new Set(eligiblePeers);
+          for (const [rawId, devs] of Object.entries(dispositiviMembro)) {
+            const memberId = rawId as TacitusId;
+            if (
+              (eligibleSet.has(memberId) || memberId === identita.tacitusId) &&
+              devs.length > 0
+            ) {
+              map[memberId] = devs;
+            }
+          }
+          return map;
+        })()
+      : undefined;
+    const localDevice = identita.deviceId || LEGACY_DEVICE_ID;
+    const revokedDevices = new Set(
+      (state.dispositivi?.revoche ?? []).map(r => r.targetDeviceId),
+    );
+    const knownOwnSiblings = (state.dispositivi?.dispositivi ?? [])
+      .map(d => d.deviceId)
+      .filter(
+        deviceId =>
+          Boolean(deviceId) &&
+          deviceId !== LEGACY_DEVICE_ID &&
+          deviceId !== localDevice &&
+          !revokedDevices.has(deviceId),
+      );
     const pronto = sessioniGruppo.sincronizzaMembri(
       identita,
       groupId,
       eligiblePeers,
+      onlineDevicesByMember,
+      knownOwnSiblings,
+      deferInitialPairwisePeers,
     );
     syncProntezza(groupId, state, pronto, dispatch);
+    if (pronto) {
+      flushGroupOutbox(groupId, getState, dispatch);
+    }
   };
 
   const joinActiveGroupOnRelay = (
@@ -668,6 +987,12 @@ export const registerGruppiListeners = (
         groupName: gruppo.nome,
         creatorId: gruppo.creatoreId,
         creatorNickname: gruppo.certificatoMembro.creatoreNickname,
+        ...(gruppo.certificatoMembro.creatoreIdentityNickname
+          ? {
+              creatorIdentityNickname:
+                gruppo.certificatoMembro.creatoreIdentityNickname,
+            }
+          : {}),
         creatorPublicKey: gruppo.certificatoMembro.creatorePublicKey,
         memberEpoch: gruppo.certificatoMembro.epoca,
         memberSignature: gruppo.certificatoMembro.firma,
@@ -689,9 +1014,6 @@ export const registerGruppiListeners = (
     effect: (_action, { getState }) => {
       drainingOfflineQueue = true;
       clearAllGroupSyncState();
-      if (isLinkedDevice()) {
-        return;
-      }
       const state = getState() as RootState;
       const activeGroups = Object.values(state.gruppi.perGruppo).filter(
         gruppo => gruppo.stato === 'attivo',
@@ -705,9 +1027,26 @@ export const registerGruppiListeners = (
   });
 
   startListening({
+    actionCreator: prontezzaGruppoCambiata,
+    effect: ({ payload }, { dispatch, getState }) => {
+      if (payload.pronto) {
+        flushGroupOutbox(payload.groupId, getState, dispatch);
+      }
+    },
+  });
+
+  startListening({
+    actionCreator: sessioniGruppoRipristinate,
+    effect: ({ payload: groupIds }, { dispatch, getState }) => {
+      for (const groupId of groupIds) {
+        flushGroupOutbox(groupId, getState, dispatch);
+      }
+    },
+  });
+
+  startListening({
     actionCreator: gruppoRecuperatoDaSync,
     effect: ({ payload: groupId }, { getState }) => {
-      if (isLinkedDevice()) return;
       const state = getState() as RootState;
       if (state.connessioneRelay !== 'online') return;
       const gruppo = state.gruppi.perGruppo[groupId];
@@ -748,7 +1087,7 @@ export const registerGruppiListeners = (
 
       const valid = withCreatorDocument(
         payload.creatoreId,
-        payload.creatoreNickname,
+        payload.creatoreIdentityNickname ?? payload.creatoreNickname,
         payload.creatorePublicKey,
         creatorDoc => {
           verifyGroupMember(
@@ -771,7 +1110,6 @@ export const registerGruppiListeners = (
   startListening({
     actionCreator: statoGruppoRicevuto,
     effect: ({ payload }, { dispatch, getState }) => {
-      if (isLinkedDevice()) return;
       const state = getState() as RootState;
       const pendingInvite = state.gruppi.invitiInAccettazione[payload.groupId];
       const existing = state.gruppi.perGruppo[payload.groupId];
@@ -799,6 +1137,7 @@ export const registerGruppiListeners = (
       const cert = pendingInvite
         ? {
             creatoreNickname: pendingInvite.creatoreNickname,
+            creatoreIdentityNickname: pendingInvite.creatoreIdentityNickname,
             creatorePublicKey: pendingInvite.creatorePublicKey,
             epoca: pendingInvite.epoca,
           }
@@ -806,7 +1145,7 @@ export const registerGruppiListeners = (
 
       const verifiedRevocations = withCreatorDocument(
         expectedCreatorId,
-        cert.creatoreNickname,
+        cert.creatoreIdentityNickname ?? cert.creatoreNickname,
         cert.creatorePublicKey,
         creatorDoc => {
           const valid: RevocaGruppo[] = [];
@@ -872,6 +1211,12 @@ export const registerGruppiListeners = (
               groupName: gruppo.nome,
               targetId: invito.tacitusId,
               creatorNickname: gruppo.certificatoMembro.creatoreNickname,
+              ...(gruppo.certificatoMembro.creatoreIdentityNickname
+                ? {
+                    creatorIdentityNickname:
+                      gruppo.certificatoMembro.creatoreIdentityNickname,
+                  }
+                : {}),
               creatorPublicKey: gruppo.certificatoMembro.creatorePublicKey,
               memberEpoch: invito.epoca,
               memberSignature: invito.firma,
@@ -882,25 +1227,53 @@ export const registerGruppiListeners = (
         }
       }
 
-      syncGroupSessions(payload.groupId, nextState, dispatch);
+      syncGroupSessions(payload.groupId, nextState, dispatch, getState);
       const token = captureToken(payload.groupId);
       for (const frame of buffered) {
         dispatchBufferedFrame(frame, dispatch, getState, token, true);
       }
-      Object.entries(
-        nextState.gruppi.presenzePerGruppo[payload.groupId] ?? {},
-      ).forEach(([rawPeerId, online]) => {
-        const peerId = rawPeerId as TacitusId;
-        if (online && peerId !== ownId) {
-          schedulePairwiseRepair(
-            payload.groupId,
-            peerId,
-            dispatch,
-            getState,
-            token,
-          );
-        }
-      });
+      const dispositiviMembro =
+        nextState.gruppi.dispositiviOnlinePerMembro?.[payload.groupId];
+      if (dispositiviMembro) {
+        Object.entries(dispositiviMembro).forEach(([rawPeerId, devs]) => {
+          const peerId = rawPeerId as TacitusId;
+          for (const deviceId of devs) {
+            if (
+              peerId === ownId &&
+              !isOwnSiblingSender(nextState, peerId, deviceId)
+            ) {
+              continue;
+            }
+            schedulePairwiseRepair(
+              payload.groupId,
+              peerId,
+              deviceId,
+              dispatch,
+              getState,
+              token,
+            );
+          }
+        });
+      } else {
+        Object.entries(
+          nextState.gruppi.presenzePerGruppo[payload.groupId] ?? {},
+        ).forEach(([rawPeerId, online]) => {
+          const peerId = rawPeerId as TacitusId;
+          if (online && peerId !== ownId) {
+            schedulePairwiseRepair(
+              payload.groupId,
+              peerId,
+              undefined,
+              dispatch,
+              getState,
+              token,
+            );
+          }
+        });
+      }
+      if (sessioniGruppo.pronto(payload.groupId)) {
+        flushGroupOutbox(payload.groupId, getState, dispatch);
+      }
       dispatch(statoCrittograficoAggiornato());
     },
   });
@@ -908,17 +1281,36 @@ export const registerGruppiListeners = (
   startListening({
     matcher: isMembershipChangeEvent,
     effect: (action, { dispatch, getState }) => {
-      if (isLinkedDevice()) return;
       if (!isMembershipChangeEvent(action)) return;
       const state = getState() as RootState;
-      syncGroupSessions(action.payload.groupId, state, dispatch);
+      syncGroupSessions(action.payload.groupId, state, dispatch, getState);
       if (membroGruppoOnlineRicevuto.match(action)) {
         const ownId = ownIdFromState(state);
         const peerId = action.payload.membro.tacitusId;
-        if (peerId !== ownId) {
+        const eventDevices =
+          action.payload.deviceIds ??
+          (action.payload.deviceId ? [action.payload.deviceId] : []);
+        if (eventDevices.length > 0) {
+          for (const deviceId of eventDevices) {
+            if (
+              peerId !== ownId ||
+              isOwnSiblingSender(state, peerId, deviceId)
+            ) {
+              schedulePairwiseRepair(
+                action.payload.groupId,
+                peerId,
+                deviceId,
+                dispatch,
+                getState,
+                captureToken(action.payload.groupId),
+              );
+            }
+          }
+        } else if (peerId !== ownId) {
           schedulePairwiseRepair(
             action.payload.groupId,
             peerId,
+            undefined,
             dispatch,
             getState,
             captureToken(action.payload.groupId),
@@ -932,7 +1324,12 @@ export const registerGruppiListeners = (
   startListening({
     actionCreator: membroGruppoRimossoLocalmente,
     effect: ({ payload }, { dispatch, getState }) => {
-      syncGroupSessions(payload.groupId, getState() as RootState, dispatch);
+      syncGroupSessions(
+        payload.groupId,
+        getState() as RootState,
+        dispatch,
+        getState,
+      );
       dispatch(statoCrittograficoAggiornato());
     },
   });
@@ -946,7 +1343,8 @@ export const registerGruppiListeners = (
 
       const valid = withCreatorDocument(
         gruppo.creatoreId,
-        gruppo.certificatoMembro.creatoreNickname,
+        gruppo.certificatoMembro.creatoreIdentityNickname ??
+          gruppo.certificatoMembro.creatoreNickname,
         gruppo.certificatoMembro.creatorePublicKey,
         creatorDoc => {
           verifyGroupRevoke(
@@ -972,18 +1370,21 @@ export const registerGruppiListeners = (
       if (nextState.gruppi.perGruppo[payload.groupId]?.stato !== 'attivo') {
         clearGroupSyncState(payload.groupId);
       }
-      syncGroupSessions(payload.groupId, nextState, dispatch);
+      syncGroupSessions(payload.groupId, nextState, dispatch, getState);
       dispatch(statoCrittograficoAggiornato());
     },
   });
 
   startListening({
     actionCreator: membroGruppoRimosso,
-    effect: ({ payload }, { getState }) => {
+    effect: ({ payload }, { dispatch, getState }) => {
       const state = getState() as RootState;
       if (state.gruppi.perGruppo[payload.groupId]?.stato !== 'attivo') {
         clearGroupSyncState(payload.groupId);
         sessioniGruppo.eliminaGruppo(payload.groupId);
+        if (state.outbox !== undefined) {
+          dispatch(outboxGruppoPulita(payload.groupId));
+        }
       }
     },
   });
@@ -997,7 +1398,8 @@ export const registerGruppiListeners = (
 
       const valid = withCreatorDocument(
         gruppo.creatoreId,
-        gruppo.certificatoMembro.creatoreNickname,
+        gruppo.certificatoMembro.creatoreIdentityNickname ??
+          gruppo.certificatoMembro.creatoreNickname,
         gruppo.certificatoMembro.creatorePublicKey,
         creatorDoc => {
           verifyGroupDissolve(
@@ -1018,26 +1420,35 @@ export const registerGruppiListeners = (
 
   startListening({
     actionCreator: gruppoSciolto,
-    effect: ({ payload: groupId }) => {
+    effect: ({ payload: groupId }, { dispatch, getState }) => {
       clearGroupSyncState(groupId);
       sessioniGruppo.eliminaGruppo(groupId);
+      if ((getState() as RootState).outbox !== undefined) {
+        dispatch(outboxGruppoPulita(groupId));
+      }
     },
   });
 
   startListening({
     actionCreator: gruppoEliminatoLocalmente,
-    effect: ({ payload: groupId }) => {
+    effect: ({ payload: groupId }, { dispatch, getState }) => {
       clearGroupSyncState(groupId);
       sessioniGruppo.eliminaGruppo(groupId);
+      if ((getState() as RootState).outbox !== undefined) {
+        dispatch(outboxGruppoPulita(groupId));
+      }
     },
   });
 
   startListening({
     actionCreator: gruppoStatoCambiato,
-    effect: ({ payload }) => {
+    effect: ({ payload }, { dispatch, getState }) => {
       if (payload.stato !== 'attivo') {
         clearGroupSyncState(payload.groupId);
         sessioniGruppo.eliminaGruppo(payload.groupId);
+        if ((getState() as RootState).outbox !== undefined) {
+          dispatch(outboxGruppoPulita(payload.groupId));
+        }
       }
     },
   });
@@ -1052,6 +1463,9 @@ export const registerGruppiListeners = (
       if (!gruppo || gruppo.stato !== 'attivo') {
         clearGroupSyncState(payload.groupId);
         sessioniGruppo.eliminaGruppo(payload.groupId);
+        if (state.outbox !== undefined) {
+          dispatch(outboxGruppoPulita(payload.groupId));
+        }
         if (state.gruppi.prontiPerGruppo[payload.groupId]) {
           dispatch(
             prontezzaGruppoCambiata({
@@ -1071,11 +1485,34 @@ export const registerGruppiListeners = (
       let syncedActiveGroup = false;
       Object.values(state.gruppi.perGruppo).forEach(gruppo => {
         if (gruppo.stato === 'attivo') {
-          syncGroupSessions(gruppo.groupId, state, dispatch);
+          syncGroupSessions(gruppo.groupId, state, dispatch, getState);
           syncedActiveGroup = true;
         }
       });
       if (syncedActiveGroup) {
+        dispatch(statoCrittograficoAggiornato());
+      }
+    },
+  });
+
+  startListening({
+    matcher: isAnyOf(statoDispositiviAggiornato, dispositivoCollegatoAggiunto),
+    effect: (_action, { dispatch, getState }) => {
+      const state = getState() as RootState;
+      if (state.identitaLocale?.stato !== 'pronta') return;
+      try {
+        leggiIdentitaLocale();
+      } catch {
+        return;
+      }
+      let synced = false;
+      Object.values(state.gruppi.perGruppo).forEach(gruppo => {
+        if (gruppo.stato === 'attivo') {
+          syncGroupSessions(gruppo.groupId, state, dispatch, getState);
+          synced = true;
+        }
+      });
+      if (synced) {
         dispatch(statoCrittograficoAggiornato());
       }
     },
@@ -1088,19 +1525,10 @@ export const registerGruppiListeners = (
     },
   });
 
-  const requireGroupMessagingReady = (state: RootState, groupId: GroupId) => {
-    if (
-      state.connessioneRelay !== undefined &&
-      state.connessioneRelay !== 'online'
-    ) {
-      throw new Error('Connessione non disponibile.');
-    }
+  const requireActiveGroup = (state: RootState, groupId: GroupId) => {
     const gruppo = state.gruppi.perGruppo[groupId];
     if (!gruppo || gruppo.stato !== 'attivo') {
-      throw new Error('Il Gruppo non è attivo.');
-    }
-    if (state.gruppi.prontiPerGruppo[groupId] !== true) {
-      throw new Error('Nessun altro membro pronto a ricevere nel Gruppo.');
+      throw new Error('Il gruppo non è attivo.');
     }
     return gruppo;
   };
@@ -1110,11 +1538,11 @@ export const registerGruppiListeners = (
     effect: ({ payload: groupId }, { dispatch, getState }) => {
       try {
         const state = getState() as RootState;
-        const gruppo = requireGroupMessagingReady(state, groupId);
+        const gruppo = requireActiveGroup(state, groupId);
         const testo = gruppo.bozza.trim();
         if (!testo) return;
         if (testo.length > MAX_MESSAGE_LENGTH) {
-          throw new Error('Il Messaggio supera il limite consentito.');
+          throw new Error('Il messaggio supera il limite consentito.');
         }
         const creatoIl = Date.now();
         const messageId = generaMessaggioId();
@@ -1125,58 +1553,8 @@ export const registerGruppiListeners = (
           gruppo.membri,
           identita.tacitusId,
         );
-        if (
-          identita.provider === 'linked-device' &&
-          !sessioniGruppo.pronto(groupId)
-        ) {
-          dispatch(
-            invioRemotoGruppoDispositivoRichiesto({
-              groupId,
-              testo,
-              ...(rispostaA ? { rispostaA } : {}),
-              ...(menzioni.length > 0 ? { menzioni } : {}),
-            }),
-          );
-          return;
-        }
-        const body = rispostaA
-          ? sessioniGruppo.cifraContenuto(
-              groupId,
-              serializeContenutoMessaggio({
-                type: 'chat.reply',
-                text: testo,
-                replyTo: rispostaA,
-                ...(menzioni.length > 0 ? { mentions: menzioni } : {}),
-              }),
-              creatoIl,
-              messageId,
-            )
-          : menzioni.length > 0
-            ? sessioniGruppo.cifraContenuto(
-                groupId,
-                serializeContenutoMessaggio({
-                  type: 'chat.mention',
-                  text: testo,
-                  mentions: menzioni,
-                }),
-                creatoIl,
-                messageId,
-              )
-            : sessioniGruppo.cifraMessaggio(
-                groupId,
-                testo,
-                creatoIl,
-                messageId,
-              );
-        const richiesta = relayAttivo().inviaMessaggioGruppo(groupId, body);
-        if (typeof richiesta === 'string') {
-          pendingGroupSent.set(richiesta, {
-            groupId,
-            messageId,
-            testo,
-            ...(rispostaA ? { rispostaA } : {}),
-          });
-        }
+        const canSend = canDeliverGroupNow(state, groupId);
+
         dispatch(
           messaggioGruppoInviato({
             groupId,
@@ -1192,6 +1570,62 @@ export const registerGruppiListeners = (
             },
           }),
         );
+
+        if (canSend) {
+          try {
+            encryptAndSendGroupMessage(
+              groupId,
+              messageId,
+              testo,
+              creatoIl,
+              rispostaA,
+              menzioni,
+            );
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: messageId,
+                  kind: 'gruppo.messaggio',
+                  groupId,
+                  testo,
+                  creatoIl,
+                  ...(rispostaA ? { rispostaA } : {}),
+                  ...(menzioni.length > 0 ? { menzioni } : {}),
+                }),
+              );
+            } else {
+              dispatch(
+                messaggioGruppoNonInviato({
+                  groupId,
+                  messageId,
+                  testo,
+                  ...(rispostaA ? { rispostaA } : {}),
+                }),
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Invio non riuscito.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'gruppo.messaggio',
+              groupId,
+              testo,
+              creatoIl,
+              ...(rispostaA ? { rispostaA } : {}),
+              ...(menzioni.length > 0 ? { menzioni } : {}),
+            }),
+          );
+        }
       } catch (reason) {
         dispatch(
           erroreMostrato(
@@ -1207,33 +1641,12 @@ export const registerGruppiListeners = (
     effect: ({ payload }, { dispatch, getState }) => {
       try {
         const state = getState() as RootState;
-        requireGroupMessagingReady(state, payload.groupId);
+        requireActiveGroup(state, payload.groupId);
         const creatoIl = Date.now();
         const messageId = generaMessaggioId();
         const identita = leggiIdentitaLocale();
-        if (
-          identita.provider === 'linked-device' &&
-          !sessioniGruppo.pronto(payload.groupId)
-        ) {
-          dispatch(
-            invioContattoCondivisoGruppoRemotoDispositivoRichiesto({
-              groupId: payload.groupId,
-              contatto: payload.contatto,
-            }),
-          );
-          return;
-        }
-        const body = sessioniGruppo.cifraContenuto(
-          payload.groupId,
-          serializeContenutoMessaggio({
-            type: 'chat.contact',
-            tacitusId: payload.contatto.tacitusId,
-            nickname: payload.contatto.nickname,
-          }),
-          creatoIl,
-          messageId,
-        );
-        relayAttivo().inviaMessaggioGruppo(payload.groupId, body);
+        const canSend = canDeliverGroupNow(state, payload.groupId);
+
         dispatch(
           messaggioGruppoInviato({
             groupId: payload.groupId,
@@ -1248,6 +1661,60 @@ export const registerGruppiListeners = (
             },
           }),
         );
+
+        if (canSend) {
+          try {
+            encryptAndSendGroupMessage(
+              payload.groupId,
+              messageId,
+              '',
+              creatoIl,
+              undefined,
+              undefined,
+              payload.contatto,
+            );
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: messageId,
+                  kind: 'gruppo.messaggio',
+                  groupId: payload.groupId,
+                  testo: '',
+                  creatoIl,
+                  contattoCondiviso: payload.contatto,
+                }),
+              );
+            } else {
+              dispatch(
+                messaggioGruppoNonInviato({
+                  groupId: payload.groupId,
+                  messageId,
+                  testo: '',
+                }),
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Condivisione contatto non riuscita.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'gruppo.messaggio',
+              groupId: payload.groupId,
+              testo: '',
+              creatoIl,
+              contattoCondiviso: payload.contatto,
+            }),
+          );
+        }
       } catch (reason) {
         dispatch(
           erroreMostrato(
@@ -1272,43 +1739,16 @@ export const registerGruppiListeners = (
           throw new Error('Reazione non valida.');
         }
         const state = getState() as RootState;
-        const gruppo = requireGroupMessagingReady(state, groupId);
+        const gruppo = requireActiveGroup(state, groupId);
         const target = gruppo.messaggi.find(
           messaggio => messaggio.id === targetMessageId,
         );
         if (!target) return;
         const ownId = ownIdFromState(state);
-        if (isLinkedDevice() && !sessioniGruppo.pronto(groupId)) {
-          dispatch(
-            reazioneGruppoRemotaDispositivoRichiesta({
-              groupId,
-              targetMessageId,
-              emoji,
-            }),
-          );
-          return;
-        }
         const previousEmoji = target.reazioni?.[ownId] ?? null;
-        const content = serializeContenutoMessaggio({
-          type: 'chat.reaction',
-          targetMessageId,
-          emoji,
-        });
-        const body = sessioniGruppo.cifraContenuto(
-          groupId,
-          content,
-          Date.now(),
-          generaMessaggioId(),
-        );
-        const richiesta = relayAttivo().inviaMessaggioGruppo(groupId, body);
-        if (typeof richiesta === 'string') {
-          pendingGroupReactions.set(richiesta, {
-            groupId,
-            targetMessageId,
-            autoreId: ownId,
-            previousEmoji,
-          });
-        }
+        const canSend = canDeliverGroupNow(state, groupId);
+        const nowMs = Date.now();
+
         dispatch(
           reazioneGruppoApplicata({
             groupId,
@@ -1318,6 +1758,73 @@ export const registerGruppiListeners = (
             ricevuta: false,
           }),
         );
+
+        if (canSend) {
+          try {
+            const content = serializeContenutoMessaggio({
+              type: 'chat.reaction',
+              targetMessageId,
+              emoji,
+            });
+            const body = sessioniGruppo.cifraContenuto(
+              groupId,
+              content,
+              nowMs,
+              generaMessaggioId(),
+            );
+            const richiesta = relayAttivo().inviaMessaggioGruppo(groupId, body);
+            if (typeof richiesta === 'string') {
+              pendingGroupReactions.set(richiesta, {
+                groupId,
+                targetMessageId,
+                autoreId: ownId,
+                previousEmoji,
+              });
+            }
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: `react-group:${groupId}:${targetMessageId}`,
+                  kind: 'gruppo.reazione',
+                  groupId,
+                  messageId: targetMessageId,
+                  emoji,
+                  creatoIl: nowMs,
+                }),
+              );
+            } else {
+              dispatch(
+                reazioneGruppoApplicata({
+                  groupId,
+                  targetMessageId,
+                  autoreId: ownId,
+                  emoji: previousEmoji,
+                  ricevuta: false,
+                }),
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Invio non riuscito.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: `react-group:${groupId}:${targetMessageId}`,
+              kind: 'gruppo.reazione',
+              groupId,
+              messageId: targetMessageId,
+              emoji,
+              creatoIl: nowMs,
+            }),
+          );
+        }
       } catch (reason) {
         dispatch(
           erroreMostrato(

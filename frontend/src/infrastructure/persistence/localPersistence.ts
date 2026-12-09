@@ -6,8 +6,10 @@ import { validAlbumId, validateWebP } from '../album/album';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { ConversazioniState } from '../../application/store/conversazioniSlice';
 import type { GruppiState } from '../../application/store/gruppiSlice';
+import type { OutboxItem } from '../../application/store/outboxSlice';
 import type { RelazioniState } from '../../application/store/relazioniSlice';
 import type { Conversazione } from '../../domain/conversazioni';
+import { parseNickname } from '../../domain/identitaLocale';
 import {
   MAX_GROUP_MENTIONS,
   parseGroupId,
@@ -34,6 +36,13 @@ import {
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type { MessaggiSalvati } from '../../domain/messaggiSalvati';
+import {
+  MAX_SYNC_LOG_ENTRIES,
+  type EventoLogSync,
+  type HlcTimestamp,
+  type OperazioneSync,
+  type VettoreStatoSync,
+} from '../../domain/sincronizzazioneDispositivi';
 import type {
   Blocco,
   Contatto,
@@ -76,14 +85,28 @@ const SNAPSHOT_STORE = 'snapshot';
 const STORAGE_VERSION_KEY = 'tacitus.storage.version';
 const SNAPSHOT_AAD = new TextEncoder().encode('tacitus/local-snapshot/v3');
 
+export type PersistedDeviceSyncState = {
+  vettoreSync: VettoreStatoSync;
+  minSeqPerOrigine?: VettoreStatoSync;
+  logSync: EventoLogSync[];
+  hlc?: HlcTimestamp;
+  ultimoSyncIl?: number;
+};
+
 export type PersistedState = {
   album?: PreferenzeAlbum;
   conversazioni: Pick<ConversazioniState, 'perContatto'>;
   gruppi?: Pick<GruppiState, 'perGruppo'>;
   messaggiSalvati?: Pick<MessaggiSalvati, 'bozza' | 'messaggi'>;
-  relazioni: Omit<RelazioniState, 'peerFeatures' | 'richiesteRicevute'>;
-  sessioniSicure?: Record<TacitusId, string>;
+  outbox?: OutboxItem[];
+  relazioni: Omit<
+    RelazioniState,
+    'dispositiviOnlinePerContatto' | 'peerFeatures' | 'richiesteRicevute'
+  >;
+  sessioniSicure?: Record<string, string>;
   sessioniGruppo?: Record<GroupId, PersistedGroupSession>;
+  syncDispositivi?: PersistedDeviceSyncState;
+  nicknameUpdatedAt?: number;
 };
 
 export type EncryptedSnapshot = {
@@ -131,7 +154,7 @@ export const decryptSnapshot = async (
 };
 
 const invalidData = (): never => {
-  throw new Error('Dati locali non validi.');
+  throw new Error('Dati salvati non validi.');
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -292,7 +315,7 @@ const parseMessage = (value: unknown): Messaggio => {
     id: string(item.id),
     direzione,
     testo: string(item.testo),
-    creatoIl: number(item.creatoIl),
+    creatoIl: positiveInteger(item.creatoIl),
   };
 };
 
@@ -398,6 +421,10 @@ const parseGroupCertificate = (
   ) {
     return {
       creatoreNickname: '',
+      ...(typeof item.creatoreIdentityNickname === 'string' &&
+      item.creatoreIdentityNickname.trim()
+        ? { creatoreIdentityNickname: item.creatoreIdentityNickname }
+        : {}),
       creatorePublicKey: '',
       epoca: positiveInteger(item.epoca),
       firma: '',
@@ -405,6 +432,13 @@ const parseGroupCertificate = (
   }
   return {
     creatoreNickname: nonEmptyString(item.creatoreNickname),
+    ...(item.creatoreIdentityNickname !== undefined
+      ? {
+          creatoreIdentityNickname: nonEmptyString(
+            item.creatoreIdentityNickname,
+          ),
+        }
+      : {}),
     creatorePublicKey: parseBase64UrlLengths(item.creatorePublicKey, [33, 65]),
     epoca: positiveInteger(item.epoca),
     firma: parseBase64UrlLengths(item.firma, [64]),
@@ -498,7 +532,7 @@ const parseGroupMessage = (value: unknown): MessaggioGruppo => {
     mittenteNickname: nonEmptyString(item.mittenteNickname),
     direzione,
     testo: string(item.testo),
-    creatoIl: number(item.creatoIl),
+    creatoIl: positiveInteger(item.creatoIl),
   };
 };
 
@@ -573,13 +607,27 @@ const jsonObjectString = (value: unknown): string => {
   return raw;
 };
 
+const DEVICE_ID_SEGMENT = /^[A-Za-z0-9_-]{1,64}$/;
+
+const parseSessionCompositeKey = (value: string): string => {
+  if (!value.includes('::')) {
+    return parseTacitusIdStrict(value);
+  }
+  const parts = value.split('::');
+  if (parts.length !== 2) return invalidData();
+  const peerId = parseTacitusIdStrict(parts[0]);
+  const deviceId = parts[1];
+  if (!DEVICE_ID_SEGMENT.test(deviceId)) return invalidData();
+  return `${peerId}::${deviceId}`;
+};
+
 const parsePersistedSecureSessions = (
   value: unknown,
-): Record<TacitusId, string> => {
-  const result: Record<TacitusId, string> = {};
+): Record<string, string> => {
+  const result: Record<string, string> = {};
   Object.entries(record(value)).forEach(([key, item]) => {
-    const tacitusId = parseTacitusId(key);
-    result[tacitusId] = jsonObjectString(item);
+    const compositeKey = parseSessionCompositeKey(key);
+    result[compositeKey] = jsonObjectString(item);
   });
   return result;
 };
@@ -587,24 +635,24 @@ const parsePersistedSecureSessions = (
 const parsePersistedGroupSession = (
   value: Record<string, unknown>,
 ): PersistedGroupSession => {
-  const pairwise: Record<TacitusId, string> = {};
+  const pairwise: Record<string, string> = {};
   Object.entries(record(value.pairwise ?? {})).forEach(([key, item]) => {
-    pairwise[parseTacitusId(key)] = jsonObjectString(item);
+    pairwise[parseSessionCompositeKey(key)] = jsonObjectString(item);
   });
-  const distributedKeyIds: Record<TacitusId, string> = {};
+  const distributedKeyIds: Record<string, string> = {};
   Object.entries(record(value.distributedKeyIds ?? {})).forEach(
     ([key, item]) => {
-      distributedKeyIds[parseTacitusId(key)] = nonEmptyString(item);
+      distributedKeyIds[parseSessionCompositeKey(key)] = nonEmptyString(item);
     },
   );
-  const receiverKeys: Record<TacitusId, Record<string, string>> = {};
+  const receiverKeys: Record<string, Record<string, string>> = {};
   Object.entries(record(value.receiverKeys ?? {})).forEach(([key, item]) => {
-    const senderId = parseTacitusId(key);
+    const senderKey = parseSessionCompositeKey(key);
     const keyMap: Record<string, string> = {};
     Object.entries(record(item)).forEach(([keyId, rawJson]) => {
       keyMap[nonEmptyString(keyId)] = jsonObjectString(rawJson);
     });
-    receiverKeys[senderId] = keyMap;
+    receiverKeys[senderKey] = keyMap;
   });
   if (!Array.isArray(value.lastSyncedPeers)) return invalidData();
   const lastSyncedPeers = value.lastSyncedPeers.map(peer =>
@@ -643,6 +691,344 @@ const parsePersistedSavedMessages = (
   };
 };
 
+const nonNegativeInteger = (value: unknown): number => {
+  const parsed = number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return invalidData();
+  return parsed;
+};
+
+const parseContactItem = (
+  item: Record<string, unknown>,
+  tacitusId: TacitusId,
+): Contatto => {
+  if (parseTacitusId(string(item.tacitusId)) !== tacitusId) {
+    return invalidData();
+  }
+  return {
+    tacitusId,
+    nickname: string(item.nickname),
+    ...(item.ricevutaRiconnessione !== undefined
+      ? {
+          ricevutaRiconnessione: parseReconnectReceipt(
+            item.ricevutaRiconnessione,
+          ),
+        }
+      : {}),
+  };
+};
+
+const parseRelationItem = (
+  item: Record<string, unknown>,
+  tacitusId: TacitusId,
+): Relazione => {
+  if (parseTacitusId(string(item.tacitusId)) !== tacitusId) {
+    return invalidData();
+  }
+  const stato = item.stato;
+  if (stato !== 'attiva' && stato !== 'da-riattivare') {
+    return invalidData();
+  }
+  if (
+    item.offlineCapable !== undefined &&
+    typeof item.offlineCapable !== 'boolean'
+  ) {
+    return invalidData();
+  }
+  return {
+    tacitusId,
+    stato,
+    ...(item.offlineCapable ? { offlineCapable: true } : {}),
+  };
+};
+
+const parseOutboxItem = (value: unknown): OutboxItem => {
+  const item = record(value);
+  const id = nonEmptyString(item.id);
+  const creatoIl = positiveInteger(item.creatoIl);
+  if (item.kind === 'contatto.messaggio') {
+    const rispostaA = parseReplyReference(item.rispostaA);
+    const contattoCondiviso = parseSharedContactMeta(item.contattoCondiviso);
+    return {
+      id,
+      kind: 'contatto.messaggio',
+      contattoId: parseTacitusIdStrict(item.contattoId),
+      testo: string(item.testo),
+      creatoIl,
+      ...(rispostaA ? { rispostaA } : {}),
+      ...(contattoCondiviso ? { contattoCondiviso } : {}),
+    };
+  }
+  if (item.kind === 'contatto.reazione') {
+    const emoji =
+      item.emoji === null
+        ? null
+        : isValidReactionEmoji(string(item.emoji))
+          ? string(item.emoji)
+          : invalidData();
+    return {
+      id,
+      kind: 'contatto.reazione',
+      contattoId: parseTacitusIdStrict(item.contattoId),
+      messageId: nonEmptyString(item.messageId),
+      emoji,
+      creatoIl,
+    };
+  }
+  if (item.kind === 'gruppo.messaggio') {
+    const rispostaA = parseReplyReference(item.rispostaA);
+    const menzioni = parseGroupMentions(item.menzioni);
+    const contattoCondiviso = parseSharedContactMeta(item.contattoCondiviso);
+    return {
+      id,
+      kind: 'gruppo.messaggio',
+      groupId: parseGroupIdStrict(item.groupId),
+      testo: string(item.testo),
+      creatoIl,
+      ...(rispostaA ? { rispostaA } : {}),
+      ...(menzioni ? { menzioni } : {}),
+      ...(contattoCondiviso ? { contattoCondiviso } : {}),
+    };
+  }
+  if (item.kind === 'gruppo.reazione') {
+    const emoji =
+      item.emoji === null
+        ? null
+        : isValidReactionEmoji(string(item.emoji))
+          ? string(item.emoji)
+          : invalidData();
+    return {
+      id,
+      kind: 'gruppo.reazione',
+      groupId: parseGroupIdStrict(item.groupId),
+      messageId: nonEmptyString(item.messageId),
+      emoji,
+      creatoIl,
+    };
+  }
+  return invalidData();
+};
+
+const parseOutbox = (value: unknown): OutboxItem[] => {
+  if (!Array.isArray(value)) return invalidData();
+  return value.map(parseOutboxItem);
+};
+
+const parseHlcTimestamp = (value: unknown): HlcTimestamp => {
+  const item = record(value);
+  return {
+    wallMs: nonNegativeInteger(item.wallMs),
+    counter: nonNegativeInteger(item.counter),
+    deviceId: nonEmptyString(item.deviceId),
+  };
+};
+
+const parseSyncOperation = (value: unknown): OperazioneSync => {
+  const op = record(value);
+  switch (op.kind) {
+    case 'messaggio.contatto':
+      return {
+        kind: 'messaggio.contatto',
+        contattoId: parseTacitusIdStrict(op.contattoId),
+        messaggio: parseMessage(op.messaggio),
+      };
+    case 'messaggio.gruppo':
+      return {
+        kind: 'messaggio.gruppo',
+        groupId: parseGroupIdStrict(op.groupId),
+        messaggio: parseGroupMessage(op.messaggio),
+      };
+    case 'messaggio.salvato':
+      return {
+        kind: 'messaggio.salvato',
+        messaggio: parseMessage(op.messaggio),
+      };
+    case 'reazione.imposta': {
+      const scopeKind = op.scopeKind;
+      if (
+        scopeKind !== 'contatto' &&
+        scopeKind !== 'gruppo' &&
+        scopeKind !== 'salvati'
+      ) {
+        return invalidData();
+      }
+      const emoji =
+        op.emoji === null
+          ? null
+          : isValidReactionEmoji(string(op.emoji))
+            ? string(op.emoji)
+            : invalidData();
+      return {
+        kind: 'reazione.imposta',
+        scopeKind,
+        scopeId: string(op.scopeId),
+        targetMessageId: nonEmptyString(op.targetMessageId),
+        autoreId: parseTacitusIdStrict(op.autoreId),
+        emoji,
+      };
+    }
+    case 'lettura.avanza': {
+      const scopeKind = op.scopeKind;
+      if (scopeKind !== 'contatto' && scopeKind !== 'gruppo') {
+        return invalidData();
+      }
+      return {
+        kind: 'lettura.avanza',
+        scopeKind,
+        scopeId: nonEmptyString(op.scopeId),
+        lettoFinoA: nonNegativeInteger(op.lettoFinoA),
+      };
+    }
+    case 'gruppo.mute': {
+      const silenziatoFinoA = parseGroupMute(op.silenziatoFinoA);
+      const notificaMenzioniQuandoSilenziato =
+        op.notificaMenzioniQuandoSilenziato === undefined
+          ? undefined
+          : typeof op.notificaMenzioniQuandoSilenziato === 'boolean'
+            ? op.notificaMenzioniQuandoSilenziato
+            : invalidData();
+      return {
+        kind: 'gruppo.mute',
+        groupId: parseGroupIdStrict(op.groupId),
+        ...(silenziatoFinoA !== undefined ? { silenziatoFinoA } : {}),
+        ...(notificaMenzioniQuandoSilenziato !== undefined
+          ? { notificaMenzioniQuandoSilenziato }
+          : {}),
+      };
+    }
+    case 'relazione.imposta': {
+      const contattoRec = record(op.contatto);
+      const contattoId = parseTacitusIdStrict(contattoRec.tacitusId);
+      const relazioneRec = record(op.relazione);
+      return {
+        kind: 'relazione.imposta',
+        contatto: parseContactItem(contattoRec, contattoId),
+        relazione: parseRelationItem(relazioneRec, contattoId),
+      };
+    }
+    case 'contatto.rimuovi':
+      return {
+        kind: 'contatto.rimuovi',
+        contattoId: parseTacitusIdStrict(op.contattoId),
+      };
+    case 'contatto.blocco':
+      if (typeof op.bloccato !== 'boolean') return invalidData();
+      return {
+        kind: 'contatto.blocco',
+        contattoId: parseTacitusIdStrict(op.contattoId),
+        bloccato: op.bloccato,
+      };
+    case 'gruppo.stato': {
+      const stato = op.stato;
+      if (stato !== 'attivo' && stato !== 'rimosso' && stato !== 'eliminato') {
+        return invalidData();
+      }
+      const silenziatoFinoA = parseGroupMute(op.silenziatoFinoA);
+      const notificaMenzioniQuandoSilenziato =
+        op.notificaMenzioniQuandoSilenziato === undefined
+          ? undefined
+          : typeof op.notificaMenzioniQuandoSilenziato === 'boolean'
+            ? op.notificaMenzioniQuandoSilenziato
+            : invalidData();
+      return {
+        kind: 'gruppo.stato',
+        groupId: parseGroupIdStrict(op.groupId),
+        nome: parseGroupNameStrict(op.nome),
+        creatoreId: parseTacitusIdStrict(op.creatoreId),
+        stato,
+        epocaCorrente: positiveInteger(op.epocaCorrente),
+        certificatoMembro: parseGroupCertificate(
+          op.certificatoMembro,
+          stato !== 'attivo',
+        ),
+        membri: entriesByTacitusId(op.membri, parseGroupMember),
+        invitatiInAttesa: entriesByTacitusId(
+          op.invitatiInAttesa ?? {},
+          parseGroupPendingInvite,
+        ),
+        revoche: entriesByTacitusId(op.revoche ?? {}, parseGroupRevocation),
+        ...(silenziatoFinoA !== undefined ? { silenziatoFinoA } : {}),
+        ...(notificaMenzioniQuandoSilenziato !== undefined
+          ? { notificaMenzioniQuandoSilenziato }
+          : {}),
+      };
+    }
+    case 'gruppo.rimosso': {
+      const motivo = op.motivo;
+      if (motivo !== 'rimosso' && motivo !== 'eliminato') return invalidData();
+      return {
+        kind: 'gruppo.rimosso',
+        groupId: parseGroupIdStrict(op.groupId),
+        motivo,
+      };
+    }
+    case 'identita.nickname': {
+      try {
+        return {
+          kind: 'identita.nickname',
+          nickname: parseNickname(string(op.nickname)),
+          aggiornatoIl: positiveInteger(op.aggiornatoIl),
+        };
+      } catch {
+        return invalidData();
+      }
+    }
+    case 'tombstone': {
+      const scopeKind = op.scopeKind;
+      if (
+        scopeKind !== 'contatto' &&
+        scopeKind !== 'gruppo' &&
+        scopeKind !== 'salvati'
+      ) {
+        return invalidData();
+      }
+      return {
+        kind: 'tombstone',
+        scopeKind,
+        entityId: nonEmptyString(op.entityId),
+      };
+    }
+    default:
+      return invalidData();
+  }
+};
+
+const parsePersistedDeviceSyncState = (
+  value: unknown,
+): PersistedDeviceSyncState => {
+  const item = record(value);
+  const vettoreSync: VettoreStatoSync = {};
+  Object.entries(record(item.vettoreSync ?? {})).forEach(([key, seq]) => {
+    vettoreSync[nonEmptyString(key)] = nonNegativeInteger(seq);
+  });
+  const minSeqPerOrigine: VettoreStatoSync = {};
+  if (item.minSeqPerOrigine !== undefined) {
+    Object.entries(record(item.minSeqPerOrigine)).forEach(([key, seq]) => {
+      minSeqPerOrigine[nonEmptyString(key)] = positiveInteger(seq);
+    });
+  }
+  if (!Array.isArray(item.logSync)) return invalidData();
+  const logSync: EventoLogSync[] = item.logSync
+    .slice(-MAX_SYNC_LOG_ENTRIES)
+    .map(rawEntry => {
+      const entry = record(rawEntry);
+      return {
+        originDeviceId: nonEmptyString(entry.originDeviceId),
+        seq: positiveInteger(entry.seq),
+        hlc: parseHlcTimestamp(entry.hlc),
+        op: parseSyncOperation(entry.op),
+      };
+    });
+  return {
+    vettoreSync,
+    ...(Object.keys(minSeqPerOrigine).length > 0 ? { minSeqPerOrigine } : {}),
+    logSync,
+    ...(item.hlc !== undefined ? { hlc: parseHlcTimestamp(item.hlc) } : {}),
+    ...(item.ultimoSyncIl !== undefined
+      ? { ultimoSyncIl: positiveInteger(item.ultimoSyncIl) }
+      : {}),
+  };
+};
+
 export const parsePersistedState = (value: unknown): PersistedState => {
   const snapshot = record(value);
   const conversazioni = record(snapshot.conversazioni);
@@ -667,6 +1053,9 @@ export const parsePersistedState = (value: unknown): PersistedState => {
           ),
         }
       : {}),
+    ...(snapshot.outbox !== undefined
+      ? { outbox: parseOutbox(snapshot.outbox) }
+      : {}),
     relazioni: {
       blocchi: entriesByTacitusId<Blocco>(
         relazioni.blocchi ?? {},
@@ -688,45 +1077,11 @@ export const parsePersistedState = (value: unknown): PersistedState => {
       ),
       contatti: entriesByTacitusId<Contatto>(
         relazioni.contatti,
-        (item, tacitusId) => {
-          if (parseTacitusId(string(item.tacitusId)) !== tacitusId) {
-            return invalidData();
-          }
-          return {
-            tacitusId,
-            nickname: string(item.nickname),
-            ...(item.ricevutaRiconnessione !== undefined
-              ? {
-                  ricevutaRiconnessione: parseReconnectReceipt(
-                    item.ricevutaRiconnessione,
-                  ),
-                }
-              : {}),
-          };
-        },
+        parseContactItem,
       ),
       relazioni: entriesByTacitusId<Relazione>(
         relazioni.relazioni,
-        (item, tacitusId) => {
-          if (parseTacitusId(string(item.tacitusId)) !== tacitusId) {
-            return invalidData();
-          }
-          const stato = item.stato;
-          if (stato !== 'attiva' && stato !== 'da-riattivare') {
-            return invalidData();
-          }
-          if (
-            item.offlineCapable !== undefined &&
-            typeof item.offlineCapable !== 'boolean'
-          ) {
-            return invalidData();
-          }
-          return {
-            tacitusId,
-            stato,
-            ...(item.offlineCapable ? { offlineCapable: true } : {}),
-          };
-        },
+        parseRelationItem,
       ),
     },
     ...(snapshot.sessioniSicure !== undefined
@@ -737,14 +1092,53 @@ export const parsePersistedState = (value: unknown): PersistedState => {
     ...(snapshot.sessioniGruppo !== undefined
       ? { sessioniGruppo: parsePersistedGroupSessions(snapshot.sessioniGruppo) }
       : {}),
+    ...(snapshot.syncDispositivi !== undefined
+      ? {
+          syncDispositivi: parsePersistedDeviceSyncState(
+            snapshot.syncDispositivi,
+          ),
+        }
+      : {}),
+    ...(snapshot.nicknameUpdatedAt !== undefined
+      ? { nicknameUpdatedAt: positiveInteger(snapshot.nicknameUpdatedAt) }
+      : {}),
+  };
+};
+
+const parseSealedIdentityKey = (
+  value: unknown,
+): { iv: Uint8Array; ciphertext: Uint8Array } => {
+  const sealed = record(value);
+  if (
+    !(sealed.iv instanceof Uint8Array) ||
+    !(sealed.ciphertext instanceof Uint8Array)
+  ) {
+    return invalidData();
+  }
+  return {
+    iv: new Uint8Array(sealed.iv),
+    ciphertext: new Uint8Array(sealed.ciphertext),
   };
 };
 
 const parseLocalIdentity = (value: unknown): LocalIdentity => {
   const identity = record(value);
   const provider = identity.provider;
+  const optionalMetadata = {
+    ...(identity.identityNickname !== undefined
+      ? { identityNickname: nonEmptyString(identity.identityNickname) }
+      : {}),
+    ...(identity.deviceId !== undefined
+      ? { deviceId: nonEmptyString(identity.deviceId) }
+      : {}),
+    ...(identity.label !== undefined ? { label: string(identity.label) } : {}),
+    ...(identity.nicknameUpdatedAt !== undefined
+      ? { nicknameUpdatedAt: positiveInteger(identity.nicknameUpdatedAt) }
+      : {}),
+  };
   const base = {
     nickname: string(identity.nickname),
+    ...optionalMetadata,
     tacitusId: parseTacitusId(string(identity.tacitusId)),
     publicKey:
       identity.publicKey instanceof Uint8Array
@@ -752,21 +1146,6 @@ const parseLocalIdentity = (value: unknown): LocalIdentity => {
         : invalidData(),
   };
   if (provider === 'native') return { ...base, provider };
-  if (
-    provider === 'linked-device' &&
-    typeof CryptoKey !== 'undefined' &&
-    identity.privateKey instanceof CryptoKey &&
-    identity.storageKey instanceof CryptoKey
-  ) {
-    return {
-      ...base,
-      provider,
-      deviceId: string(identity.deviceId),
-      label: string(identity.label),
-      privateKey: identity.privateKey,
-      storageKey: identity.storageKey,
-    };
-  }
   if (
     provider !== 'browser' ||
     typeof CryptoKey === 'undefined' ||
@@ -780,6 +1159,11 @@ const parseLocalIdentity = (value: unknown): LocalIdentity => {
     provider,
     privateKey: identity.privateKey,
     storageKey: identity.storageKey,
+    ...(identity.sealedIdentityKey !== undefined
+      ? {
+          sealedIdentityKey: parseSealedIdentityKey(identity.sealedIdentityKey),
+        }
+      : {}),
   };
 };
 
@@ -964,7 +1348,7 @@ const openValue = async (
   if (isLockWrappedSnapshot(encrypted)) {
     const lockKey = getActiveLockKey();
     if (!lockKey) {
-      throw new Error('Applicazione bloccata: inserisci il passcode locale.');
+      throw new Error('App bloccata: inserisci il codice di sblocco.');
     }
     inner = await openWithLockKey(lockKey, encrypted);
   }
@@ -1114,7 +1498,8 @@ export const loadAlbum = async (
     const encrypted = await request(
       database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(id),
     );
-    if (!encrypted) throw new Error('Foto locali non disponibili.');
+    if (!encrypted)
+      throw new Error('Foto non disponibili su questo dispositivo.');
     const data = record(await openValue(identity, encrypted));
     const storedScope = data.scopeId ?? data.tacitusId;
     if (
@@ -1190,7 +1575,8 @@ export const loadFile = async (
     const encrypted = await request(
       database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(id),
     );
-    if (!encrypted) throw new Error('File locale non disponibile.');
+    if (!encrypted)
+      throw new Error('File non disponibile su questo dispositivo.');
     const data = record(await openValue(identity, encrypted));
     const storedScope = data.scopeId ?? data.tacitusId;
     const name = string(data.name);

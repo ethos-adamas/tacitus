@@ -6,7 +6,7 @@ export type FeedbackState = {
   avviso?: string;
 };
 
-const CONNECTION_ERROR_MESSAGE = 'Connessione al server non riuscita.';
+const CONNECTION_ERROR_MESSAGE = 'Connessione non riuscita.';
 
 const feedbackSlice = createSlice({
   name: 'feedback',

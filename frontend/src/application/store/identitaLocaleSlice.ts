@@ -19,6 +19,7 @@ export type IdentitaLocaleState =
       identita: IdentitaLocale;
       appLockAttivo: boolean;
       autoLockMinutes: AutoLockMinutes;
+      nicknameUpdatedAt?: number;
     };
 
 const identitaLocaleSlice = createSlice({
@@ -48,6 +49,7 @@ const identitaLocaleSlice = createSlice({
         IdentitaLocale & {
           appLockAttivo?: boolean;
           autoLockMinutes?: AutoLockMinutes;
+          nicknameUpdatedAt?: number;
         }
       >,
     ) =>
@@ -59,6 +61,9 @@ const identitaLocaleSlice = createSlice({
         },
         appLockAttivo: payload.appLockAttivo ?? false,
         autoLockMinutes: payload.autoLockMinutes ?? 0,
+        ...(payload.nicknameUpdatedAt !== undefined
+          ? { nicknameUpdatedAt: payload.nicknameUpdatedAt }
+          : {}),
       }) as const,
     appLockStatoAggiornato: (
       state,
@@ -73,9 +78,27 @@ const identitaLocaleSlice = createSlice({
       state.appLockAttivo = payload.appLockAttivo;
       state.autoLockMinutes = payload.autoLockMinutes;
     },
-    nicknameLocaleAggiornato: (state, { payload }: PayloadAction<string>) => {
+    nicknameLocaleAggiornato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<string | { nickname: string; aggiornatoIl?: number }>,
+    ) => {
       if (state.stato !== 'pronta') return;
-      state.identita.nickname = payload;
+      if (typeof payload === 'string') {
+        state.identita.nickname = payload;
+        return;
+      }
+      if (payload.aggiornatoIl !== undefined) {
+        if (
+          state.nicknameUpdatedAt !== undefined &&
+          payload.aggiornatoIl <= state.nicknameUpdatedAt
+        ) {
+          return;
+        }
+        state.nicknameUpdatedAt = payload.aggiornatoIl;
+      }
+      state.identita.nickname = payload.nickname;
     },
     identitaLocaleSostituitaDaAltraScheda: state => {
       if (state.stato !== 'pronta') return state;

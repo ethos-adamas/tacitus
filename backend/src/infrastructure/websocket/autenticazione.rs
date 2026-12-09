@@ -22,8 +22,10 @@ use super::connessione::{invia_errore, invia_frame};
 const TIMEOUT_AUTENTICAZIONE: Duration = Duration::from_secs(30);
 
 pub(super) enum EsitoAutenticazione {
-    Principale {
+    Identita {
         identita: IdentitaAutenticata,
+        device_id: DeviceId,
+        label: Option<String>,
         features: Vec<String>,
         blocchi: Vec<TacitusId>,
     },
@@ -31,6 +33,7 @@ pub(super) enum EsitoAutenticazione {
         tacitus_id: TacitusId,
         device_id: DeviceId,
         device_public_key: Vec<u8>,
+        features: Vec<String>,
     },
 }
 
@@ -45,10 +48,12 @@ pub(super) async fn autentica(
     let risposta = ricevi_frame(socket).await?;
     let FrameClient::RispostaAutenticazione {
         nickname,
+        identity_nickname,
         chiave_pubblica,
         firma,
         features,
         device_id,
+        label,
         tacitus_id,
     } = risposta
     else {
@@ -57,10 +62,33 @@ pub(super) async fn autentica(
         return None;
     };
 
-    if let Some(device_id) = device_id
-        && !device_id.is_primary()
-    {
-        let Some(tacitus_id) = tacitus_id else {
+    if let Some(tacitus_id) = tacitus_id {
+        if let Ok(identita) = autenticatore.autentica(
+            &sfida,
+            RispostaAutenticazione {
+                nickname: &nickname,
+                identity_nickname: identity_nickname.as_deref(),
+                chiave_pubblica: &chiave_pubblica,
+                firma: &firma,
+            },
+        ) && identita.tacitus_id() == &tacitus_id
+        {
+            let sincronizzazione = ricevi_frame(socket).await?;
+            let FrameClient::SincronizzaBlocchi { blocchi } = sincronizzazione else {
+                metriche.registra_errore(CodiceErrore::InvalidRequest);
+                let _ = invia_errore(socket, None, CodiceErrore::InvalidRequest.as_str()).await;
+                return None;
+            };
+            return Some(EsitoAutenticazione::Identita {
+                identita,
+                device_id: device_id.unwrap_or_else(DeviceId::legacy),
+                label,
+                features,
+                blocchi,
+            });
+        }
+
+        let Some(device_id) = device_id else {
             metriche.registra_errore(CodiceErrore::AuthenticationFailed);
             let _ = invia_errore(socket, None, CodiceErrore::AuthenticationFailed.as_str()).await;
             return None;
@@ -91,6 +119,7 @@ pub(super) async fn autentica(
             tacitus_id,
             device_id,
             device_public_key,
+            features,
         });
     }
 
@@ -98,6 +127,7 @@ pub(super) async fn autentica(
         &sfida,
         RispostaAutenticazione {
             nickname: &nickname,
+            identity_nickname: identity_nickname.as_deref(),
             chiave_pubblica: &chiave_pubblica,
             firma: &firma,
         },
@@ -115,8 +145,10 @@ pub(super) async fn autentica(
         let _ = invia_errore(socket, None, CodiceErrore::InvalidRequest.as_str()).await;
         return None;
     };
-    Some(EsitoAutenticazione::Principale {
+    Some(EsitoAutenticazione::Identita {
         identita,
+        device_id: device_id.unwrap_or_else(DeviceId::legacy),
+        label,
         features,
         blocchi,
     })

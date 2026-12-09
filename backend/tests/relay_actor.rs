@@ -29,6 +29,7 @@ fn una_mailbox_di_sessione_piena_applica_backpressure() {
     let evento = EventoSessione::PresenzaCambiata {
         tacitus_id: TacitusId::from_bytes([2; 16]),
         presenza: Presenza::Online,
+        devices: vec![],
     };
     destinatario.consegna(evento.clone()).unwrap();
 
@@ -108,6 +109,7 @@ async fn una_sessione_destinataria_chiusa_non_riceve_conferme_false() {
             sessione: alice_sessione,
             richiesta: richiesta("message-1"),
             destinatario: bob_id,
+            destinatario_device_id: None,
             tipo: TipoPayload::Messaggio,
             corpo: CorpoCifrato::new("opaque").unwrap(),
         })
@@ -382,7 +384,8 @@ async fn errore_consegna_peer_in_sincronizza_riconnessioni_non_interrompe_il_bat
         e,
         EventoSessione::PresenzaCambiata {
             tacitus_id,
-            presenza: Presenza::Offline
+            presenza: Presenza::Offline,
+            ..
         } if tacitus_id == &bob_id
     )));
     assert!(ricevuti_alice.iter().any(|e| matches!(
@@ -393,7 +396,8 @@ async fn errore_consegna_peer_in_sincronizza_riconnessioni_non_interrompe_il_bat
         e,
         EventoSessione::PresenzaCambiata {
             tacitus_id,
-            presenza: Presenza::Offline
+            presenza: Presenza::Offline,
+            ..
         } if tacitus_id == &eve_id
     )));
     assert!(ricevuti_alice.iter().any(|e| matches!(

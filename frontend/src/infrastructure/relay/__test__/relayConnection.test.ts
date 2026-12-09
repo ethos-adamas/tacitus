@@ -423,7 +423,7 @@ describe('Connessione Relay', () => {
     // Then
     expect(onPushError).toHaveBeenCalledTimes(1);
     expect(onPushError).toHaveBeenCalledWith(
-      'Server temporaneamente non disponibile.',
+      'Servizio temporaneamente non disponibile.',
     );
     expect(onError).not.toHaveBeenCalled();
     relay.close();
@@ -481,8 +481,8 @@ describe('Connessione Relay', () => {
     // Then
     expect(frames).toEqual([{ tipo: 'coda-drenata' }]);
     expect(errors).toEqual([
-      'La coda offline del contatto è piena (massimo 200 messaggi). Riprova quando torna online.',
-      'La coda offline del contatto è piena (massimo 200 messaggi). Riprova quando torna online.',
+      'Troppi messaggi in attesa per questo contatto. Riprova quando torna online.',
+      'Troppi messaggi in attesa per questo contatto. Riprova quando torna online.',
     ]);
     expect(messageRejected).toEqual([
       { richiesta: req1 as string, codice: 'offline_queue_full' },
@@ -525,7 +525,7 @@ describe('Connessione Relay', () => {
 
     // Then: errore mostrato una sola volta
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledWith('Connessione al server non riuscita.');
+    expect(onError).toHaveBeenCalledWith('Connessione non riuscita.');
 
     // When: rientro in foreground durante l'attesa del timer riconnette subito
     Object.defineProperty(document, 'visibilityState', {
@@ -536,6 +536,130 @@ describe('Connessione Relay', () => {
 
     // Then: nuovo socket aperto immediatamente senza attendere i 2 secondi
     expect(FakeWebSocket.instances).toHaveLength(4);
+    relay.close();
+    vi.useRealTimers();
+  });
+
+  it('invia identity.nickname.update, risolve su identity.nickname.updated, rigetta su error o disconnessione e inoltra i broadcast nickname', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const { parseGroupId } = await import('../../../domain/gruppi');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const frames: unknown[] = [];
+    const onError = vi.fn();
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError,
+      onFrame: frame => frames.push(frame),
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+    const sig = new Uint8Array(64).fill(7);
+
+    // When: invio riuscito con conferma identity.nickname.updated
+    const pendingSuccess = relay.aggiornaNickname!('alice_2', 5_000, sig);
+    const sentFrame = JSON.parse(socket.sent[0]);
+    expect(sentFrame).toMatchObject({
+      v: 3,
+      type: 'identity.nickname.update',
+      nickname: 'alice_2',
+      updated_at: 5_000,
+      signature: toBase64Url(sig),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'identity.nickname.updated',
+        request_id: sentFrame.request_id,
+        nickname: 'alice_2',
+        updated_at: 5_000,
+      }),
+    });
+
+    // Then
+    await expect(pendingSuccess).resolves.toEqual({
+      nickname: 'alice_2',
+      updatedAt: 5_000,
+    });
+    expect(frames).toContainEqual({
+      tipo: 'nickname-identita-aggiornato',
+      richiesta: sentFrame.request_id,
+      nickname: 'alice_2',
+      aggiornatoIl: 5_000,
+    });
+
+    // When: arrivano broadcast contact.nickname.updated e group.member.nickname.updated
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'contact.nickname.updated',
+        tacitus_id: identity.tacitusId,
+        nickname: 'bob_2',
+        updated_at: 5_100,
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'group.member.nickname.updated',
+        group_id: groupId,
+        tacitus_id: identity.tacitusId,
+        nickname: 'bob_2',
+        updated_at: 5_100,
+      }),
+    });
+    await flushEvents();
+
+    // Then
+    expect(frames).toContainEqual({
+      tipo: 'nickname-contatto-aggiornato',
+      tacitusId: identity.tacitusId,
+      nickname: 'bob_2',
+      aggiornatoIl: 5_100,
+    });
+    expect(frames).toContainEqual({
+      tipo: 'nickname-membro-gruppo-aggiornato',
+      groupId,
+      tacitusId: identity.tacitusId,
+      nickname: 'bob_2',
+      aggiornatoIl: 5_100,
+    });
+
+    // When: il server rifiuta con error correlato
+    const pendingError = relay.aggiornaNickname!('alice_3', 5_001, sig);
+    const errReqId = JSON.parse(socket.sent[1]).request_id;
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'error',
+        request_id: errReqId,
+        code: 'invalid_request',
+      }),
+    });
+
+    // Then: la promise rigetta senza toast duplicato
+    await expect(pendingError).rejects.toThrow('Richiesta non valida.');
+    expect(onError).not.toHaveBeenCalled();
+
+    // When: il socket si chiude mentre una richiesta nickname è pendente
+    const pendingDisconnect = relay.aggiornaNickname!('alice_4', 5_002, sig);
+    socket.onclose?.();
+
+    // Then
+    await expect(pendingDisconnect).rejects.toThrow('Connessione interrotta.');
+
+    // When: scatta il timeout su mancata risposta
+    vi.useFakeTimers();
+    relay.connect(identity);
+    const pendingTimeout = relay.aggiornaNickname!('alice_5', 5_003, sig);
+    const timeoutExpectation = expect(pendingTimeout).rejects.toThrow(
+      'Tempo scaduto durante l’aggiornamento del nickname.',
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    await timeoutExpectation;
     relay.close();
     vi.useRealTimers();
   });

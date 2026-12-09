@@ -19,8 +19,8 @@ const OtherTabActiveScreen = ({ identita }: OtherTabActiveScreenProps) => {
         <h1>Tacitus è aperto in un’altra scheda.</h1>
         <p>
           La sessione di <strong>{identita.nickname}</strong> è attiva in
-          un’altra scheda del browser. Per proteggere le chiavi cifrate e i
-          messaggi, questa scheda è stata disconnessa automaticamente.
+          un’altra scheda del browser. Per proteggere i tuoi messaggi ed evitare
+          conflitti, questa scheda è stata disconnessa.
         </p>
         <Button type="button" variant="primary" onClick={handleTakeOver}>
           <RefreshCw size={16} aria-hidden="true" />

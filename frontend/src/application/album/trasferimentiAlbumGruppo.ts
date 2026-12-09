@@ -105,15 +105,15 @@ const transferKey = (groupId: GroupId, fromId: TacitusId, id: string): string =>
 const relayErrorMessage = (codice: string): string => {
   switch (codice) {
     case 'offline_queue_full':
-      return 'La coda offline di un membro è piena (massimo 200 messaggi). Riprova più tardi.';
+      return 'Troppi messaggi in attesa per un membro del gruppo. Riprova più tardi.';
     case 'group_dissolved':
-      return 'Questo Gruppo è stato eliminato dal Creatore.';
+      return 'Questo gruppo è stato eliminato dal creatore.';
     case 'group_member_revoked':
-      return 'Sei stato rimosso da questo Gruppo.';
+      return 'Sei stato rimosso da questo gruppo.';
     case 'payload_too_large':
       return 'Dati inviati troppo grandi.';
     default:
-      return 'Invio Album nel Gruppo non riuscito.';
+      return 'Invio album nel gruppo non riuscito.';
   }
 };
 
@@ -124,7 +124,7 @@ const report = (reason: unknown): void => {
         ? 'Spazio locale esaurito. Album non salvato.'
         : reason instanceof Error
           ? reason.message
-          : 'Trasferimento Album non riuscito.',
+          : 'Trasferimento album non riuscito.',
     ),
   );
 };
@@ -158,7 +158,7 @@ const touch = (transfer: IncomingGroupAlbum): void => {
   clearTimeout(transfer.timer);
   transfer.timer = setTimeout(() => {
     removeIncoming(transfer);
-    report(new Error('Trasferimento Album scaduto. Puoi riprovare.'));
+    report(new Error('Trasferimento album scaduto. Puoi riprovare.'));
   }, GROUP_ALBUM_INCOMING_TIMEOUT_MS);
 };
 
@@ -183,7 +183,7 @@ const allowedIncoming = (
 };
 
 const sendFrame = (groupId: GroupId, frame: GroupAlbumFrame): string | void => {
-  if (!store) throw new Error('Trasferimento Album di gruppo non registrato.');
+  if (!store) throw new Error('Trasferimento album di gruppo non registrato.');
   const body = sessioni.cifraContenuto(
     groupId,
     serializeContenutoMessaggio(frame),
@@ -202,7 +202,7 @@ const sendAndConfirm = (
 ): Promise<void> =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(
-      () => finish(new Error('Trasferimento Album scaduto. Puoi riprovare.')),
+      () => finish(new Error('Trasferimento album scaduto. Puoi riprovare.')),
       GROUP_ALBUM_ACK_TIMEOUT_MS,
     );
     let requestId: string | undefined;
@@ -230,7 +230,7 @@ const sendAndConfirm = (
       finish(
         reason instanceof Error
           ? reason
-          : new Error('Invio Album nel Gruppo non riuscito.'),
+          : new Error('Invio album nel gruppo non riuscito.'),
       );
     }
   });
@@ -249,7 +249,7 @@ export const annullaAlbumGruppo = (
   if (!fromId && outgoing && (!groupId || outgoing.groupId === groupId)) {
     const transfer = outgoing;
     outgoing = undefined;
-    transfer.abort?.(new Error('Trasferimento Album interrotto.'));
+    transfer.abort?.(new Error('Trasferimento album interrotto.'));
     clearProgressIfIdle(transfer.groupId);
   }
 };
@@ -258,7 +258,7 @@ export const inviaAlbumGruppo = async (
   groupId: GroupId,
   images: Uint8Array[],
 ): Promise<boolean> => {
-  if (!store) throw new Error('Trasferimento Album di gruppo non registrato.');
+  if (!store) throw new Error('Trasferimento album di gruppo non registrato.');
   if (outgoing) throw new Error('Attendi la fine dell’album in uscita.');
   if (!images.length || images.length > MAX_IMAGES) {
     throw new Error(`Scegli da 1 a ${MAX_IMAGES} foto.`);
@@ -267,7 +267,7 @@ export const inviaAlbumGruppo = async (
   const sizes = images.map(image => image.length);
   if (countGroupAlbumChunks(sizes) > MAX_GROUP_ALBUM_CHUNKS) {
     throw new Error(
-      `Album troppo grande per il Gruppo: massimo ${MAX_GROUP_ALBUM_CHUNKS} pacchetti totali.`,
+      `Album troppo grande per il gruppo: massimo ${MAX_GROUP_ALBUM_CHUNKS} pacchetti totali.`,
     );
   }
   const initialState = store.getState();
@@ -279,13 +279,13 @@ export const inviaAlbumGruppo = async (
   }
   const gruppo = initialState.gruppi.perGruppo[groupId];
   if (!gruppo || gruppo.stato !== 'attivo') {
-    throw new Error('Il Gruppo non è attivo.');
+    throw new Error('Il gruppo non è attivo.');
   }
   if (
     initialState.gruppi.prontiPerGruppo[groupId] !== true ||
     !sessioni.pronto(groupId)
   ) {
-    throw new Error('Nessun altro membro pronto a ricevere nel Gruppo.');
+    throw new Error('Nessun altro membro pronto a ricevere nel gruppo.');
   }
 
   const transfer: OutgoingGroupAlbum = { groupId, id: crypto.randomUUID() };
@@ -297,7 +297,7 @@ export const inviaAlbumGruppo = async (
     progress(groupId, 'Preparazione album…');
     await saveAlbum(identity, groupId, transfer.id, images);
     if (outgoing !== transfer) {
-      throw new Error('Trasferimento Album interrotto.');
+      throw new Error('Trasferimento album interrotto.');
     }
     await sendAndConfirm(transfer, groupId, {
       type: 'group.album.start',
@@ -308,7 +308,7 @@ export const inviaAlbumGruppo = async (
       const image = images[index];
       for (let offset = 0; offset < image.length; offset += CHUNK_BYTES) {
         if (outgoing !== transfer) {
-          throw new Error('Trasferimento Album interrotto.');
+          throw new Error('Trasferimento album interrotto.');
         }
         const chunk = image.subarray(offset, offset + CHUNK_BYTES);
         progress(
@@ -329,7 +329,7 @@ export const inviaAlbumGruppo = async (
       outgoing !== transfer ||
       latestState.gruppi.perGruppo[groupId]?.stato !== 'attivo'
     ) {
-      throw new Error('Trasferimento Album interrotto.');
+      throw new Error('Trasferimento album interrotto.');
     }
     store.dispatch(
       messaggioGruppoInviato({

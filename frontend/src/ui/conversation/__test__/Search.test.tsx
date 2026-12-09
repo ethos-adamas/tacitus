@@ -18,10 +18,12 @@ import {
 } from '../../../application/store/eventi';
 import {
   gruppoCreato,
+  membroGruppoNicknameAggiornato,
   prontezzaGruppoCambiata,
 } from '../../../application/store/gruppiSlice';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
 import { pannelloContattiImpostato } from '../../../application/store/navigazioneSlice';
+import { contattoNicknameAggiornato } from '../../../application/store/relazioniSlice';
 import { createTestStore } from '../../../application/store/store';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
@@ -225,5 +227,48 @@ describe('Ricerca globale e ricerca in-chat', () => {
       screen.queryByRole('searchbox', { name: 'Cerca nella conversazione' }),
     ).toBeNull();
     expect(document.querySelectorAll('mark.search-highlight')).toHaveLength(0);
+  });
+
+  it('aggiorna i risultati della ricerca globale quando cambia il nickname di un contatto o membro di gruppo', () => {
+    // Given: ricerca globale aperta su "focaccia" e poi "architettura"
+    const { store } = setupAppWithChats();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const globalInput = screen.getByRole('searchbox', {
+      name: 'Cerca in tutte le chat',
+    }) as HTMLInputElement;
+    fireEvent.change(globalInput, { target: { value: 'focaccia' } });
+    expect(
+      screen.getAllByRole('button', { name: /bob.*focaccia/i }),
+    ).toHaveLength(2);
+
+    // When: Bob cambia nickname in "roberto_2" sia nei contatti sia nel gruppo
+    act(() => {
+      store.dispatch(
+        contattoNicknameAggiornato({ tacitusId: bobId, nickname: 'roberto_2' }),
+      );
+      store.dispatch(
+        membroGruppoNicknameAggiornato({
+          groupId,
+          tacitusId: bobId,
+          nickname: 'roberto_2',
+        }),
+      );
+    });
+
+    // Then: i risultati 1-a-1 mostrano il nuovo titolo "roberto_2"
+    expect(
+      screen.getAllByRole('button', { name: /roberto_2.*focaccia/i }),
+    ).toHaveLength(2);
+
+    // When: cerca il messaggio del gruppo inviato da Bob ("architettura") e il titolo del contatto
+    fireEvent.change(globalInput, { target: { value: 'architettura' } });
+    expect(
+      screen.getByRole('button', { name: /roberto_2:.*architettura/i }),
+    ).toBeDefined();
+
+    fireEvent.change(globalInput, { target: { value: 'roberto_2' } });
+    expect(
+      screen.getByRole('button', { name: /roberto_2\s*Contatto/i }),
+    ).toBeDefined();
   });
 });

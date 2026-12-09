@@ -18,10 +18,10 @@ export const useRelazioni = () => {
   const creaIntento = (tacitusIdInserito: string) => {
     const tacitusId = extractTacitusIdInput(tacitusIdInserito);
     if (identita.stato !== 'pronta') {
-      throw new Error('Identità locale assente.');
+      throw new Error('Identità non pronta.');
     }
     if (tacitusId === identita.identita.tacitusId) {
-      throw new Error('Non puoi aggiungere la tua Identità.');
+      throw new Error('Non puoi aggiungere te stesso tra i contatti.');
     }
     const powNonce = solveContactRequestPow(
       identita.identita.tacitusId,

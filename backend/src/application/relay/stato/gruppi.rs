@@ -6,6 +6,7 @@ use crate::{
         relay::{ErroreRelay, EventoRelay, EventoSessione},
     },
     domain::{
+        dispositivi::DeviceId,
         gruppi::{
             GroupId, MASSIME_REVOCHE_PER_GRUPPO, MASSIMI_GRUPPI_IN_MEMORIA,
             MASSIMO_GRUPPI_PER_IDENTITA, MASSIMO_INVITI_PER_GRUPPO, MASSIMO_MEMBRI_PER_GRUPPO,
@@ -19,18 +20,43 @@ use crate::{
     },
 };
 
-use super::{EsitoCodaRelay, GruppoScioltoTombstone, InvitoGruppoPendente, Relay, StanzaGruppo};
+use super::{
+    EsitoCodaRelay, GruppoScioltoTombstone, InvitoGruppoPendente, Relay, SessioneMembroGruppo,
+    StanzaGruppo,
+};
 
 impl Relay {
-    fn identita_principale_della_sessione(
-        &self,
-        sessione: &SessionId,
-    ) -> Result<TacitusId, ErroreRelay> {
-        let identita = self.identita_della_sessione(sessione)?.clone();
-        if !self.device_id_della_sessione(sessione).is_primary() {
-            return Err(ErroreRelay::RichiestaNonValida);
+    fn stanza_sessioni_tutte(stanza: &StanzaGruppo) -> Vec<(TacitusId, DeviceId, SessionId)> {
+        let mut sessions = Vec::new();
+        for (member_id, devices) in &stanza.sessioni_online {
+            for (device_id, entry) in devices {
+                sessions.push((member_id.clone(), device_id.clone(), entry.sessione.clone()));
+            }
         }
-        Ok(identita)
+        sessions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        sessions
+    }
+
+    fn stanza_device_ids_ordinati(stanza: &StanzaGruppo, identita: &TacitusId) -> Vec<DeviceId> {
+        let mut ids: Vec<DeviceId> = stanza
+            .sessioni_online
+            .get(identita)
+            .map(|devices| devices.keys().cloned().collect())
+            .unwrap_or_default();
+        ids.sort();
+        ids
+    }
+
+    fn stanza_sessione_piu_recente(
+        stanza: &StanzaGruppo,
+        identita: &TacitusId,
+    ) -> Option<SessionId> {
+        stanza
+            .sessioni_online
+            .get(identita)?
+            .values()
+            .max_by_key(|s| (s.connected_seq, &s.device_id))
+            .map(|s| s.sessione.clone())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -42,19 +68,33 @@ impl Relay {
         nome: NomeGruppo,
         creatore_id: TacitusId,
         creatore_nickname: String,
+        creatore_identity_nickname: Option<String>,
         creatore_chiave_pubblica: Vec<u8>,
         epoca: u64,
         firma: Vec<u8>,
         revoche: Vec<RevocaGruppo>,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_principale_della_sessione(sessione)?;
+        let mittente = self.identita_della_sessione(sessione)?.clone();
+        let device_id = self.device_id_della_sessione(sessione);
         if epoca == 0 || revoche.len() > MASSIME_REVOCHE_PER_GRUPPO {
             return Err(ErroreRelay::RichiestaNonValida);
         }
-        let creatore_doc =
-            documento_creatore_atteso(&creatore_id, &creatore_nickname, &creatore_chiave_pubblica)
-                .map_err(|_| ErroreRelay::RichiestaNonValida)?;
+        let creatore_identity_nick = creatore_identity_nickname
+            .as_deref()
+            .or_else(|| {
+                self.gruppi
+                    .get(&group_id)
+                    .and_then(|s| s.creatore_identity_nickname.as_deref())
+            })
+            .unwrap_or(creatore_nickname.as_str());
+        let creatore_doc = documento_creatore_atteso(
+            &creatore_id,
+            creatore_identity_nick,
+            &creatore_chiave_pubblica,
+        )
+        .map_err(|_| ErroreRelay::RichiestaNonValida)?;
+        let authoritative_creatore_id_nick = creatore_doc.nickname().to_owned();
         if !verifica_certificato_membro(&group_id, &creatore_doc, &mittente, epoca, &nome, &firma) {
             return Err(ErroreRelay::RichiestaNonValida);
         }
@@ -154,7 +194,12 @@ impl Relay {
         }
 
         let voci_coda = if ha_offline_mittente && let Some(archivio) = self.archivio.as_ref() {
-            match archivio.drena_coda_gruppo(&mittente, &group_id, ora) {
+            match archivio.drena_coda_gruppo_dispositivo(
+                &mittente,
+                Some(&device_id),
+                &group_id,
+                ora,
+            ) {
                 Ok((voci, scaduti)) => {
                     if scaduti > 0 {
                         esito_coda.expired += scaduti as u64;
@@ -174,7 +219,13 @@ impl Relay {
         if let Some(archivio) = self.archivio.as_ref() {
             if persisti_stanza {
                 if archivio
-                    .salva_stanza_gruppo(&group_id, &nome, &creatore_id, ora)
+                    .salva_stanza_gruppo_completa(
+                        &group_id,
+                        &nome,
+                        &creatore_id,
+                        Some(&authoritative_creatore_id_nick),
+                        ora,
+                    )
                     .is_err()
                 {
                     tracing::warn!(evento = "errore_archivio_salva_stanza_gruppo");
@@ -209,6 +260,7 @@ impl Relay {
             }
         }
 
+        let connected_seq = self.alloc_seq();
         let stanza = self
             .gruppi
             .entry(group_id.clone())
@@ -216,11 +268,15 @@ impl Relay {
                 group_id: group_id.clone(),
                 nome: nome.clone(),
                 creatore_id: creatore_id.clone(),
-                membri_online: HashMap::new(),
+                creatore_identity_nickname: Some(authoritative_creatore_id_nick.clone()),
+                sessioni_online: HashMap::new(),
                 membri_verificati: HashMap::new(),
                 inviti_pendenti: HashMap::new(),
                 revoche: HashMap::new(),
             });
+        if stanza.creatore_identity_nickname.is_none() {
+            stanza.creatore_identity_nickname = Some(authoritative_creatore_id_nick);
+        }
 
         let mut revoche_espulse = Vec::new();
         for revoca in revoche_da_applicare {
@@ -251,7 +307,7 @@ impl Relay {
                 .membri_verificati
                 .get(&target_id)
                 .is_some_and(|m| m.epoca <= target_epoca);
-            stanza.membri_online.remove(&target_id);
+            stanza.sessioni_online.remove(&target_id);
             if era_membro {
                 stanza.membri_verificati.remove(&target_id);
                 if let Some(archivio) = self.archivio.as_ref()
@@ -280,26 +336,38 @@ impl Relay {
             }
         }
 
-        let gia_online = stanza.membri_online.contains_key(&mittente);
+        let device_era_gia_online = stanza
+            .sessioni_online
+            .get(&mittente)
+            .is_some_and(|devs| devs.contains_key(&device_id));
         let membro = MembroGruppoOnline {
             tacitus_id: mittente.clone(),
-            nickname,
+            nickname: nickname.clone(),
             epoca: epoca_effettiva,
         };
         stanza
-            .membri_online
-            .insert(mittente.clone(), membro.clone());
+            .sessioni_online
+            .entry(mittente.clone())
+            .or_default()
+            .insert(
+                device_id.clone(),
+                SessioneMembroGruppo {
+                    sessione: sessione.clone(),
+                    device_id: device_id.clone(),
+                    nickname,
+                    connected_seq,
+                },
+            );
         stanza
             .membri_verificati
             .insert(mittente.clone(), membro.clone());
 
         let stato_membri = Self::membri_stato_ordinati(stanza);
         let stato_revoche = Self::revoche_ordinate(stanza);
-        let altri_online: Vec<TacitusId> = stanza
-            .membri_online
-            .keys()
-            .filter(|id| *id != &mittente)
-            .cloned()
+        let device_ids_mittente = Self::stanza_device_ids_ordinati(stanza, &mittente);
+        let altre_sessioni_online: Vec<SessionId> = Self::stanza_sessioni_tutte(stanza)
+            .into_iter()
+            .filter_map(|(_, _, s)| (s != *sessione).then_some(s))
             .collect();
         let altri_verificati: Vec<TacitusId> = stanza
             .membri_verificati
@@ -324,21 +392,21 @@ impl Relay {
             eventi.push(EventoRelay::ConsegnaAccodata {
                 sessione: sessione.clone(),
                 queue_id: voce.id,
-                evento: voce.evento,
+                evento: self.normalizza_evento_accodato(voce.evento),
             });
         }
 
-        if !gia_online {
-            for peer_id in &altri_online {
-                if let Ok(sessione_peer) = self.sessione_attiva(peer_id) {
-                    eventi.push(EventoRelay::Consegna {
-                        sessione: sessione_peer.clone(),
-                        evento: EventoSessione::MembroGruppoOnline {
-                            group_id: group_id.clone(),
-                            membro: membro.clone(),
-                        },
-                    });
-                }
+        if !device_era_gia_online {
+            for sessione_peer in altre_sessioni_online {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: sessione_peer,
+                    evento: EventoSessione::MembroGruppoOnline {
+                        group_id: group_id.clone(),
+                        membro: membro.clone(),
+                        device_id: Some(device_id.clone()),
+                        device_ids: device_ids_mittente.clone(),
+                    },
+                });
             }
         }
 
@@ -389,17 +457,26 @@ impl Relay {
         nome: NomeGruppo,
         destinatario: TacitusId,
         creatore_nickname: String,
+        creatore_identity_nickname: Option<String>,
         creatore_chiave_pubblica: Vec<u8>,
         epoca: u64,
         firma: Vec<u8>,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_principale_della_sessione(sessione)?;
+        let mittente = self.identita_della_sessione(sessione)?.clone();
         if destinatario == mittente || epoca == 0 {
             return Err(ErroreRelay::RichiestaNonValida);
         }
+        let creatore_id_nick = creatore_identity_nickname
+            .as_deref()
+            .or_else(|| {
+                self.gruppi
+                    .get(&group_id)
+                    .and_then(|s| s.creatore_identity_nickname.as_deref())
+            })
+            .unwrap_or(creatore_nickname.as_str());
         let creatore_doc =
-            documento_creatore_atteso(&mittente, &creatore_nickname, &creatore_chiave_pubblica)
+            documento_creatore_atteso(&mittente, creatore_id_nick, &creatore_chiave_pubblica)
                 .map_err(|_| ErroreRelay::RichiestaNonValida)?;
         if !verifica_certificato_membro(
             &group_id,
@@ -466,12 +543,18 @@ impl Relay {
         }
 
         let ora = Self::ora_unix_corrente();
-        let nickname_canonico = creatore_doc.nickname().to_owned();
+        let creatore_identity_nick = creatore_doc.nickname().to_owned();
+        let nickname_canonico = self
+            .identita
+            .get(&mittente)
+            .map(|r| r.identita.nickname().to_owned())
+            .unwrap_or_else(|| creatore_identity_nick.clone());
         let evento_invito = EventoSessione::InvitoGruppoRicevuto {
             group_id: group_id.clone(),
             nome: nome.clone(),
             creatore_id: mittente.clone(),
             creatore_nickname: nickname_canonico.clone(),
+            creatore_identity_nickname: Some(creatore_identity_nick.clone()),
             creatore_chiave_pubblica: creatore_chiave_pubblica.clone(),
             epoca,
             firma: firma.clone(),
@@ -484,14 +567,18 @@ impl Relay {
             .and_then(|stanza| stanza.inviti_pendenti.get(&destinatario))
             .is_some_and(|inv| inv.epoca == epoca);
         let mut eventi_consegna = Vec::new();
-        if let Ok(sessione_target) = self.sessione_attiva(&destinatario) {
-            eventi_consegna.push(EventoRelay::Consegna {
-                sessione: sessione_target.clone(),
-                evento: evento_invito,
-            });
+        let sessioni_target = self.tutte_sessioni_attive_identita(&destinatario);
+        if !sessioni_target.is_empty() {
+            for sessione_target in sessioni_target {
+                eventi_consegna.push(EventoRelay::Consegna {
+                    sessione: sessione_target,
+                    evento: evento_invito.clone(),
+                });
+            }
         } else if persisti_invito && !invito_stessa_epoca_gia_presente {
             self.accoda_evento_offline(
                 &destinatario,
+                None,
                 &evento_invito,
                 ora,
                 true,
@@ -503,7 +590,13 @@ impl Relay {
         if persisti_invito
             && let Some(archivio) = self.archivio.as_ref()
             && (archivio
-                .salva_stanza_gruppo(&group_id, &nome, &mittente, ora)
+                .salva_stanza_gruppo_completa(
+                    &group_id,
+                    &nome,
+                    &mittente,
+                    Some(&creatore_identity_nick),
+                    ora,
+                )
                 .is_err()
                 || archivio
                     .salva_invito_gruppo(
@@ -512,6 +605,7 @@ impl Relay {
                             nome: nome.clone(),
                             creatore_id: mittente.clone(),
                             creatore_nickname: nickname_canonico.clone(),
+                            creatore_identity_nickname: creatore_identity_nick.clone(),
                             creatore_chiave_pubblica: creatore_chiave_pubblica.clone(),
                             destinatario: destinatario.clone(),
                             epoca,
@@ -529,6 +623,7 @@ impl Relay {
             nome: nome.clone(),
             creatore_id: mittente.clone(),
             creatore_nickname: nickname_canonico,
+            creatore_identity_nickname: creatore_identity_nick.clone(),
             creatore_chiave_pubblica,
             epoca,
             firma,
@@ -541,11 +636,15 @@ impl Relay {
                 group_id: group_id.clone(),
                 nome,
                 creatore_id: mittente,
-                membri_online: HashMap::new(),
+                creatore_identity_nickname: Some(creatore_identity_nick.clone()),
+                sessioni_online: HashMap::new(),
                 membri_verificati: HashMap::new(),
                 inviti_pendenti: HashMap::new(),
                 revoche: HashMap::new(),
             });
+        if stanza.creatore_identity_nickname.is_none() {
+            stanza.creatore_identity_nickname = Some(creatore_identity_nick);
+        }
         stanza.inviti_pendenti.insert(destinatario.clone(), invito);
 
         let mut eventi = vec![EventoRelay::Consegna {
@@ -568,7 +667,7 @@ impl Relay {
         destinatario: TacitusId,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_principale_della_sessione(sessione)?;
+        let mittente = self.identita_della_sessione(sessione)?.clone();
         if self
             .gruppi_sciolti
             .contains_key(&(group_id.clone(), mittente.clone()))
@@ -613,11 +712,14 @@ impl Relay {
             group_id: group_id.clone(),
             destinatario: destinatario.clone(),
         };
-        if let Ok(sessione_target) = self.sessione_attiva(&destinatario) {
-            eventi.push(EventoRelay::Consegna {
-                sessione: sessione_target.clone(),
-                evento: evento_annullato,
-            });
+        let sessioni_target = self.tutte_sessioni_attive_identita(&destinatario);
+        if !sessioni_target.is_empty() {
+            for sessione_target in sessioni_target {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: sessione_target,
+                    evento: evento_annullato.clone(),
+                });
+            }
         } else if self.puo_accodare_invito_offline(&mittente, &destinatario) {
             let rimossi = match self
                 .archivio
@@ -640,6 +742,7 @@ impl Relay {
                 let ora = Self::ora_unix_corrente();
                 let _ = self.accoda_evento_offline(
                     &destinatario,
+                    None,
                     &evento_annullato,
                     ora,
                     true,
@@ -659,7 +762,8 @@ impl Relay {
         accettato: bool,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_principale_della_sessione(sessione)?;
+        let mittente = self.identita_della_sessione(sessione)?.clone();
+        let device_id = self.device_id_della_sessione(sessione);
 
         let (creatore_id, invito) = {
             let stanza = self.stanza_attiva(&group_id)?;
@@ -710,6 +814,18 @@ impl Relay {
                     destinatario: mittente.clone(),
                 },
             }];
+            for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+                if attiva != *sessione {
+                    eventi.push(EventoRelay::Consegna {
+                        sessione: attiva,
+                        evento: EventoSessione::InvitoGruppoRifiutato {
+                            richiesta: None,
+                            group_id: group_id.clone(),
+                            destinatario: mittente.clone(),
+                        },
+                    });
+                }
+            }
             self.consegna_o_accoda_gruppo(
                 &mittente,
                 &creatore_id,
@@ -774,6 +890,12 @@ impl Relay {
             .to_owned();
         let ha_offline = self.identita_ha_offline_delivery(&mittente);
 
+        let stanza_creatore_id_nick = self
+            .gruppi
+            .get(&group_id)
+            .and_then(|stanza| stanza.creatore_identity_nickname.clone())
+            .unwrap_or_else(|| invito.creatore_identity_nickname.clone());
+
         if let Some(archivio) = self.archivio.as_ref() {
             if archivio
                 .rimuovi_invito_gruppo(&group_id, &mittente)
@@ -784,7 +906,13 @@ impl Relay {
             }
             if ha_offline
                 && (archivio
-                    .salva_stanza_gruppo(&group_id, &stanza_nome, &creatore_id, ora)
+                    .salva_stanza_gruppo_completa(
+                        &group_id,
+                        &stanza_nome,
+                        &creatore_id,
+                        Some(&stanza_creatore_id_nick),
+                        ora,
+                    )
                     .is_err()
                     || archivio
                         .salva_membro_gruppo(
@@ -804,20 +932,37 @@ impl Relay {
             }
         }
 
+        let connected_seq = self.alloc_seq();
         let stanza = self
             .gruppi
             .get_mut(&group_id)
             .ok_or(ErroreRelay::GruppoNonDisponibile)?;
         stanza.inviti_pendenti.remove(&mittente);
-        let gia_online = stanza.membri_online.contains_key(&mittente);
+        if stanza.creatore_identity_nickname.is_none() {
+            stanza.creatore_identity_nickname = Some(stanza_creatore_id_nick);
+        }
+        let device_era_gia_online = stanza
+            .sessioni_online
+            .get(&mittente)
+            .is_some_and(|devs| devs.contains_key(&device_id));
         let membro = MembroGruppoOnline {
             tacitus_id: mittente.clone(),
-            nickname,
+            nickname: nickname.clone(),
             epoca: epoca_effettiva,
         };
         stanza
-            .membri_online
-            .insert(mittente.clone(), membro.clone());
+            .sessioni_online
+            .entry(mittente.clone())
+            .or_default()
+            .insert(
+                device_id.clone(),
+                SessioneMembroGruppo {
+                    sessione: sessione.clone(),
+                    device_id: device_id.clone(),
+                    nickname,
+                    connected_seq,
+                },
+            );
         stanza
             .membri_verificati
             .insert(mittente.clone(), membro.clone());
@@ -825,11 +970,10 @@ impl Relay {
         let nome = stanza.nome.clone();
         let stato_membri = Self::membri_stato_ordinati(stanza);
         let stato_revoche = Self::revoche_ordinate(stanza);
-        let altri_online: Vec<TacitusId> = stanza
-            .membri_online
-            .keys()
-            .filter(|id| *id != &mittente)
-            .cloned()
+        let device_ids_mittente = Self::stanza_device_ids_ordinati(stanza, &mittente);
+        let altre_sessioni_online: Vec<SessionId> = Self::stanza_sessioni_tutte(stanza)
+            .into_iter()
+            .filter_map(|(_, _, s)| (s != *sessione).then_some(s))
             .collect();
 
         let mut eventi = vec![EventoRelay::Consegna {
@@ -857,17 +1001,17 @@ impl Relay {
             esito_coda,
         );
 
-        if !gia_online {
-            for peer_id in altri_online {
-                if let Ok(sessione_peer) = self.sessione_attiva(&peer_id) {
-                    eventi.push(EventoRelay::Consegna {
-                        sessione: sessione_peer.clone(),
-                        evento: EventoSessione::MembroGruppoOnline {
-                            group_id: group_id.clone(),
-                            membro: membro.clone(),
-                        },
-                    });
-                }
+        if !device_era_gia_online {
+            for sessione_peer in altre_sessioni_online {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: sessione_peer,
+                    evento: EventoSessione::MembroGruppoOnline {
+                        group_id: group_id.clone(),
+                        membro: membro.clone(),
+                        device_id: Some(device_id.clone()),
+                        device_ids: device_ids_mittente.clone(),
+                    },
+                });
             }
         }
 
@@ -885,7 +1029,7 @@ impl Relay {
         firma: Vec<u8>,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_principale_della_sessione(sessione)?;
+        let mittente = self.identita_della_sessione(sessione)?.clone();
         let identita_mittente = self
             .identita
             .get(&mittente)
@@ -904,6 +1048,7 @@ impl Relay {
 
         let creatore_doc = documento_da_identita(&identita_mittente)
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
+        let creatore_id_nick = identita_mittente.identity_nickname().to_owned();
         let (stanza_nome, aggiorna_revoca, rimuovi_invito, persisti_revoca) = {
             let stanza = self
                 .gruppi
@@ -960,7 +1105,13 @@ impl Relay {
             if aggiorna_revoca
                 && persisti_revoca
                 && (archivio
-                    .salva_stanza_gruppo(&group_id, &stanza_nome, &mittente, ora)
+                    .salva_stanza_gruppo_completa(
+                        &group_id,
+                        &stanza_nome,
+                        &mittente,
+                        Some(&creatore_id_nick),
+                        ora,
+                    )
                     .is_err()
                     || archivio
                         .salva_revoca_gruppo(&group_id, &revoca, ora)
@@ -982,7 +1133,7 @@ impl Relay {
             .gruppi
             .get_mut(&group_id)
             .ok_or(ErroreRelay::GruppoNonDisponibile)?;
-        stanza.membri_online.remove(&destinatario);
+        stanza.sessioni_online.remove(&destinatario);
         stanza.membri_verificati.remove(&destinatario);
         if rimuovi_invito {
             stanza.inviti_pendenti.remove(&destinatario);
@@ -1014,6 +1165,19 @@ impl Relay {
                 revoca: revoca.clone(),
             },
         }];
+
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::MembroGruppoRimosso {
+                        richiesta: None,
+                        group_id: group_id.clone(),
+                        revoca: revoca.clone(),
+                    },
+                });
+            }
+        }
 
         for peer_id in altri_verificati {
             self.consegna_o_accoda_gruppo(
@@ -1056,7 +1220,7 @@ impl Relay {
         firma: Vec<u8>,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_principale_della_sessione(sessione)?;
+        let mittente = self.identita_della_sessione(sessione)?.clone();
         if firma.len() != 64 {
             return Err(ErroreRelay::RichiestaNonValida);
         }
@@ -1119,6 +1283,18 @@ impl Relay {
             },
         }];
 
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::GruppoSciolto {
+                        group_id: group_id.clone(),
+                        firma: firma.clone(),
+                    },
+                });
+            }
+        }
+
         if let Some(stanza) = stanza {
             let mut peer_ids: Vec<TacitusId> = stanza
                 .membri_verificati
@@ -1148,11 +1324,14 @@ impl Relay {
                     group_id: group_id.clone(),
                     destinatario: target_id.clone(),
                 };
-                if let Ok(sessione_target) = self.sessione_attiva(&target_id) {
-                    eventi.push(EventoRelay::Consegna {
-                        sessione: sessione_target.clone(),
-                        evento: evento_annullato,
-                    });
+                let sessioni_target = self.tutte_sessioni_attive_identita(&target_id);
+                if !sessioni_target.is_empty() {
+                    for sessione_target in sessioni_target {
+                        eventi.push(EventoRelay::Consegna {
+                            sessione: sessione_target,
+                            evento: evento_annullato.clone(),
+                        });
+                    }
                 } else if self.puo_accodare_invito_offline(&mittente, &target_id) {
                     let rimossi = match self
                         .archivio
@@ -1174,6 +1353,7 @@ impl Relay {
                     if rimossi == 0 {
                         let _ = self.accoda_evento_offline(
                             &target_id,
+                            None,
                             &evento_annullato,
                             ora,
                             true,
@@ -1195,7 +1375,7 @@ impl Relay {
         group_id: GroupId,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_principale_della_sessione(sessione)?;
+        let mittente = self.identita_della_sessione(sessione)?.clone();
         {
             let stanza = self.stanza_attiva(&group_id)?;
             if stanza.creatore_id == mittente {
@@ -1214,7 +1394,7 @@ impl Relay {
             return Err(ErroreRelay::ServizioNonDisponibile);
         }
         let stanza = self.stanza_attiva_mut(&group_id)?;
-        stanza.membri_online.remove(&mittente);
+        stanza.sessioni_online.remove(&mittente);
         stanza.membri_verificati.remove(&mittente);
         let mut altri_verificati: Vec<TacitusId> =
             stanza.membri_verificati.keys().cloned().collect();
@@ -1229,6 +1409,17 @@ impl Relay {
                 group_id: group_id.clone(),
             },
         }];
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::MembroGruppoUscito {
+                        group_id: group_id.clone(),
+                        tacitus_id: mittente.clone(),
+                    },
+                });
+            }
+        }
         for peer_id in altri_verificati {
             self.consegna_o_accoda_gruppo(
                 &mittente,
@@ -1252,32 +1443,108 @@ impl Relay {
         richiesta: RichiestaId,
         group_id: GroupId,
         destinatario: TacitusId,
+        destinatario_device_id: Option<DeviceId>,
         tipo: TipoPayloadPairwiseGruppo,
         corpo: CorpoCifrato,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_principale_della_sessione(&sessione)?;
-        if destinatario == mittente {
+        let mittente = self.identita_della_sessione(&sessione)?.clone();
+        let mittente_device_id = self.device_id_della_sessione(&sessione);
+        if destinatario == mittente
+            && destinatario_device_id
+                .as_ref()
+                .is_none_or(|d| d == &mittente_device_id)
+        {
             return Err(ErroreRelay::RichiestaNonValida);
         }
         let stanza = self.stanza_attiva(&group_id)?;
-        if !stanza.membri_online.contains_key(&mittente) {
+        if !stanza
+            .sessioni_online
+            .get(&mittente)
+            .is_some_and(|devs| devs.contains_key(&mittente_device_id))
+        {
             return Err(ErroreRelay::GruppoNonDisponibile);
         }
         if !stanza.membri_verificati.contains_key(&destinatario)
-            || self.esiste_blocco(&mittente, &destinatario)
+            || (destinatario != mittente && self.esiste_blocco(&mittente, &destinatario))
         {
             return Err(ErroreRelay::ContattoNonDisponibile);
         }
-        if stanza.membri_online.contains_key(&destinatario)
-            && let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario)
+        if let Some(ref target_dev) = destinatario_device_id {
+            if self.dispositivo_revocato(&destinatario, target_dev) {
+                return Err(ErroreRelay::ContattoNonDisponibile);
+            }
+            if let Some(target_entry) = stanza
+                .sessioni_online
+                .get(&destinatario)
+                .and_then(|devs| devs.get(target_dev))
+            {
+                return Ok(vec![EventoRelay::Instradamento {
+                    mittente: sessione,
+                    destinatario: target_entry.sessione.clone(),
+                    ricevuto: EventoSessione::PayloadPairwiseGruppoRicevuto {
+                        group_id: group_id.clone(),
+                        mittente,
+                        mittente_device_id: Some(mittente_device_id),
+                        tipo,
+                        corpo,
+                    },
+                    conferma: EventoSessione::PayloadPairwiseGruppoInviato {
+                        richiesta,
+                        group_id,
+                        destinatario,
+                        tipo,
+                    },
+                }]);
+            }
+            let offline_permesso = if destinatario == mittente {
+                self.archivio.is_some() && self.identita_ha_offline_delivery(&mittente)
+            } else {
+                self.puo_accodare_tra(&mittente, &destinatario)
+            };
+            if !offline_permesso {
+                return Err(ErroreRelay::ContattoNonDisponibile);
+            }
+            let notifica_push = !self.identita_online(&destinatario);
+            let mut eventi = Vec::new();
+            let ricevuto = EventoSessione::PayloadPairwiseGruppoRicevuto {
+                group_id: group_id.clone(),
+                mittente,
+                mittente_device_id: Some(mittente_device_id),
+                tipo,
+                corpo,
+            };
+            self.accoda_evento_offline(
+                &destinatario,
+                Some(target_dev),
+                &ricevuto,
+                Self::ora_unix_corrente(),
+                notifica_push,
+                &mut eventi,
+                esito_coda,
+            )?;
+            eventi.push(EventoRelay::Consegna {
+                sessione,
+                evento: EventoSessione::PayloadPairwiseGruppoInviato {
+                    richiesta,
+                    group_id,
+                    destinatario,
+                    tipo,
+                },
+            });
+            return Ok(eventi);
+        }
+
+        if let Some(sessione_destinatario) =
+            Self::stanza_sessione_piu_recente(stanza, &destinatario)
         {
             return Ok(vec![EventoRelay::Instradamento {
                 mittente: sessione,
-                destinatario: sessione_destinatario.clone(),
+                destinatario: sessione_destinatario,
                 ricevuto: EventoSessione::PayloadPairwiseGruppoRicevuto {
                     group_id: group_id.clone(),
                     mittente,
+                    mittente_device_id: Some(mittente_device_id),
                     tipo,
                     corpo,
                 },
@@ -1292,16 +1559,18 @@ impl Relay {
         if !self.puo_accodare_tra(&mittente, &destinatario) {
             return Err(ErroreRelay::ContattoNonDisponibile);
         }
-        let notifica_push = self.sessione_attiva(&destinatario).is_err();
+        let notifica_push = !self.identita_online(&destinatario);
         let mut eventi = Vec::new();
         let ricevuto = EventoSessione::PayloadPairwiseGruppoRicevuto {
             group_id: group_id.clone(),
             mittente,
+            mittente_device_id: Some(mittente_device_id),
             tipo,
             corpo,
         };
         self.accoda_evento_offline(
             &destinatario,
+            None,
             &ricevuto,
             Self::ora_unix_corrente(),
             notifica_push,
@@ -1328,9 +1597,14 @@ impl Relay {
         corpo: CorpoCifrato,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_principale_della_sessione(&sessione)?;
+        let mittente = self.identita_della_sessione(&sessione)?.clone();
+        let mittente_device_id = self.device_id_della_sessione(&sessione);
         let stanza = self.stanza_attiva(&group_id)?;
-        if !stanza.membri_online.contains_key(&mittente) {
+        if !stanza
+            .sessioni_online
+            .get(&mittente)
+            .is_some_and(|devs| devs.contains_key(&mittente_device_id))
+        {
             return Err(ErroreRelay::GruppoNonDisponibile);
         }
         let mut peer_ids: Vec<&TacitusId> = stanza
@@ -1344,28 +1618,41 @@ impl Relay {
         let ricevuto = EventoSessione::MessaggioGruppoRicevuto {
             group_id: group_id.clone(),
             mittente: mittente.clone(),
+            mittente_device_id: Some(mittente_device_id),
             corpo,
         };
 
         let mut destinatari_online = Vec::new();
+        for (member_id, _, member_session) in Self::stanza_sessioni_tutte(stanza) {
+            if member_session == sessione {
+                continue;
+            }
+            if member_id != mittente && self.esiste_blocco(&mittente, &member_id) {
+                continue;
+            }
+            destinatari_online.push(member_session);
+        }
+
         let mut eventi_coda = Vec::new();
         let mut accodati = 0_u32;
         let mut rifiutati_pieni = 0_u32;
 
         for peer_id in peer_ids {
-            if stanza.membri_online.contains_key(peer_id)
-                && let Ok(sessione_peer) = self.sessione_attiva(peer_id)
+            if stanza
+                .sessioni_online
+                .get(peer_id)
+                .is_some_and(|devs| !devs.is_empty())
             {
-                destinatari_online.push(sessione_peer.clone());
                 continue;
             }
             if !self.puo_accodare_tra(&mittente, peer_id) {
                 continue;
             }
             // Active WebSocket sessions that have not sent group.join yet still drain via group.join without Web Push.
-            let notifica_push = self.sessione_attiva(peer_id).is_err();
+            let notifica_push = !self.identita_online(peer_id);
             match self.accoda_evento_offline(
                 peer_id,
+                None,
                 &ricevuto,
                 ora,
                 notifica_push,
@@ -1408,14 +1695,39 @@ impl Relay {
         Ok(eventi)
     }
 
-    pub(super) fn disconnetti_da_gruppi(&mut self, identita: &TacitusId) -> Vec<EventoRelay> {
+    pub(super) fn disconnetti_sessione_da_gruppi(
+        &mut self,
+        identita: &TacitusId,
+        device_id: &DeviceId,
+        sessione: &SessionId,
+    ) -> Vec<EventoRelay> {
         let mut notifiche = Vec::new();
         let mut da_controllare = Vec::new();
         for (group_id, stanza) in &mut self.gruppi {
-            if stanza.membri_online.remove(identita).is_some() {
+            let rimosso = stanza.sessioni_online.get_mut(identita).and_then(|devs| {
+                if devs.get(device_id).is_some_and(|s| &s.sessione == sessione) {
+                    devs.remove(device_id);
+                    Some(devs.is_empty())
+                } else {
+                    None
+                }
+            });
+            if let Some(vuota) = rimosso {
+                if vuota {
+                    stanza.sessioni_online.remove(identita);
+                }
                 da_controllare.push(group_id.clone());
-                for peer_id in stanza.membri_online.keys() {
-                    notifiche.push((group_id.clone(), peer_id.clone()));
+                let device_ids = Self::stanza_device_ids_ordinati(stanza, identita);
+                let rimane_online = !device_ids.is_empty();
+                for (_, _, peer_session) in Self::stanza_sessioni_tutte(stanza) {
+                    if peer_session != *sessione {
+                        notifiche.push((
+                            group_id.clone(),
+                            peer_session,
+                            rimane_online,
+                            device_ids.clone(),
+                        ));
+                    }
                 }
             }
         }
@@ -1424,17 +1736,18 @@ impl Relay {
         }
         notifiche
             .into_iter()
-            .filter_map(|(group_id, peer_id)| {
-                self.sessione_attiva(&peer_id)
-                    .ok()
-                    .map(|sessione| EventoRelay::Consegna {
-                        sessione: sessione.clone(),
-                        evento: EventoSessione::MembroGruppoOffline {
-                            group_id,
-                            tacitus_id: identita.clone(),
-                        },
-                    })
-            })
+            .map(
+                |(group_id, peer_session, online, device_ids)| EventoRelay::Consegna {
+                    sessione: peer_session,
+                    evento: EventoSessione::MembroGruppoOffline {
+                        group_id,
+                        tacitus_id: identita.clone(),
+                        device_id: Some(device_id.clone()),
+                        online,
+                        device_ids,
+                    },
+                },
+            )
             .collect()
     }
 
@@ -1480,15 +1793,15 @@ impl Relay {
         }
         annullamenti
             .into_iter()
-            .filter_map(|(group_id, target_id)| {
-                self.sessione_attiva(&target_id)
-                    .ok()
-                    .map(|sessione| EventoRelay::Consegna {
-                        sessione: sessione.clone(),
+            .flat_map(|(group_id, target_id)| {
+                self.tutte_sessioni_attive_identita(&target_id)
+                    .into_iter()
+                    .map(move |sessione| EventoRelay::Consegna {
+                        sessione,
                         evento: EventoSessione::InvitoGruppoAnnullato {
                             richiesta: None,
-                            group_id,
-                            destinatario: target_id,
+                            group_id: group_id.clone(),
+                            destinatario: target_id.clone(),
                         },
                     })
             })
@@ -1564,15 +1877,15 @@ impl Relay {
         }
         annullati_per_target
             .into_iter()
-            .filter_map(|(group_id, target_id)| {
-                self.sessione_attiva(&target_id)
-                    .ok()
-                    .map(|sessione| EventoRelay::Consegna {
-                        sessione: sessione.clone(),
+            .flat_map(|(group_id, target_id)| {
+                self.tutte_sessioni_attive_identita(&target_id)
+                    .into_iter()
+                    .map(move |sessione| EventoRelay::Consegna {
+                        sessione,
                         evento: EventoSessione::InvitoGruppoAnnullato {
                             richiesta: None,
-                            group_id,
-                            destinatario: target_id,
+                            group_id: group_id.clone(),
+                            destinatario: target_id.clone(),
                         },
                     })
             })
@@ -1609,6 +1922,7 @@ impl Relay {
                     nome: invito.nome.clone(),
                     creatore_id: invito.creatore_id.clone(),
                     creatore_nickname: invito.creatore_nickname.clone(),
+                    creatore_identity_nickname: Some(invito.creatore_identity_nickname.clone()),
                     creatore_chiave_pubblica: invito.creatore_chiave_pubblica.clone(),
                     epoca: invito.epoca,
                     firma: invito.firma.clone(),
@@ -1632,14 +1946,24 @@ impl Relay {
         eventi: &mut Vec<EventoRelay>,
         esito_coda: &mut EsitoCodaRelay,
     ) {
-        if let Ok(sessione_peer) = self.sessione_attiva(destinatario) {
-            eventi.push(EventoRelay::Consegna {
-                sessione: sessione_peer.clone(),
-                evento,
-            });
+        let sessioni_target = self.tutte_sessioni_attive_identita(destinatario);
+        if !sessioni_target.is_empty() {
+            for sessione_peer in sessioni_target {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: sessione_peer,
+                    evento: evento.clone(),
+                });
+            }
         } else if self.puo_accodare_tra(mittente, destinatario) {
-            let _ =
-                self.accoda_evento_offline(destinatario, &evento, ora, true, eventi, esito_coda);
+            let _ = self.accoda_evento_offline(
+                destinatario,
+                None,
+                &evento,
+                ora,
+                true,
+                eventi,
+                esito_coda,
+            );
         }
     }
 
@@ -1792,11 +2116,15 @@ impl Relay {
         let mut membri: Vec<_> = stanza
             .membri_verificati
             .values()
-            .map(|m| MembroStatoGruppo {
-                tacitus_id: m.tacitus_id.clone(),
-                nickname: m.nickname.clone(),
-                epoca: m.epoca,
-                online: stanza.membri_online.contains_key(&m.tacitus_id),
+            .map(|m| {
+                let device_ids = Self::stanza_device_ids_ordinati(stanza, &m.tacitus_id);
+                MembroStatoGruppo {
+                    tacitus_id: m.tacitus_id.clone(),
+                    nickname: m.nickname.clone(),
+                    epoca: m.epoca,
+                    online: !device_ids.is_empty(),
+                    device_ids,
+                }
             })
             .collect();
         membri.sort_by(|a, b| a.tacitus_id.cmp(&b.tacitus_id));

@@ -71,13 +71,13 @@ it('mostra lo stato attivo e lo rimuove al rilascio', async () => {
   // Then
   await waitFor(() =>
     expect(
-      screen.getByText("Rilascia le foto per aggiungerle all'Album"),
+      screen.getByText("Rilascia le foto per aggiungerle all'album"),
     ).toBeDefined(),
   );
   fireEvent.drop(root, { dataTransfer: transfer });
   await waitFor(() =>
     expect(
-      screen.queryByText("Rilascia le foto per aggiungerle all'Album"),
+      screen.queryByText("Rilascia le foto per aggiungerle all'album"),
     ).toBeNull(),
   );
 });
@@ -172,7 +172,7 @@ it('protegge la pagina dai file rilasciati fuori dal compositore', () => {
   expect(event.defaultPrevented).toBe(true);
 });
 
-it('instrada file generici e immagini rilasciate nella zona File (non compresso) verso onFile', async () => {
+it('instrada file generici e immagini rilasciate nella zona Invia come file originale verso onFile', async () => {
   // Given
   const onFiles = vi.fn();
   const onFile = vi.fn();
@@ -193,13 +193,14 @@ it('instrada file generici e immagini rilasciate nella zona File (non compresso)
   );
   const root = screen.getByRole('presentation');
 
-  // When: si trascina sulla zona File non compresso e si rilascia un'immagine originale
+  // When: si trascina sulla zona Invia come file originale e si rilascia un'immagine originale
   fireEvent.dragEnter(root, { dataTransfer: dataTransferFor([rawImage]) });
-  const fileZone = await screen.findByText('Invia come File (non compresso)');
+  expect(await screen.findByText('Invia come foto')).toBeDefined();
+  const fileZone = screen.getByText('Invia come file originale');
   fireEvent.dragEnter(fileZone, { dataTransfer: dataTransferFor([rawImage]) });
   fireEvent.drop(fileZone, { dataTransfer: dataTransferFor([rawImage]) });
 
-  // Then: l'immagine viene inviata come file non compresso tramite onFile
+  // Then: l'immagine viene inviata come file originale tramite onFile
   await waitFor(() => expect(onFile).toHaveBeenCalledWith(rawImage));
   expect(onFiles).not.toHaveBeenCalled();
 

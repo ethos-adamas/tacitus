@@ -4,6 +4,7 @@ import {
   codaDrenata,
   contattoAssociato,
   contattoRimosso,
+  contattoSbloccato,
   erroreGruppoRelayRicevuto,
   erroreMessaggioGruppoRelayRicevuto,
   erroreMessaggioRelayRicevuto,
@@ -43,6 +44,10 @@ import {
 } from '../store/dispositiviSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
 import {
+  membroGruppoNicknameAggiornato,
+  nicknameProprioInGruppiAggiornato,
+} from '../store/gruppiSlice';
+import {
   identitaLocaleSostituitaDaAltraScheda,
   nicknameLocaleAggiornato,
 } from '../store/identitaLocaleSlice';
@@ -50,11 +55,13 @@ import {
   pushSincronizzazioneCompletata,
   pushSincronizzazioneFallita,
 } from '../store/notificheSlice';
+import { contattoNicknameAggiornato } from '../store/relazioniSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
 import {
   leggiIdentitaLocale,
   memorizzaIdentitaLocale,
 } from '../../infrastructure/identity/identitaLocaleCorrente';
+import { updateStoredIdentityNickname } from '../../infrastructure/identity/identityProvider';
 import { startTabSessionGuard } from '../../infrastructure/layout/tabSessionGuard';
 import { saveIdentity } from '../../infrastructure/persistence/localPersistence';
 import { createRelayConnection } from '../../infrastructure/relay/relayConnection';
@@ -98,11 +105,7 @@ export const useRelayConnection = (): void => {
         sessioniSicureAttive.eliminaTutte();
         sessioniGruppoAttive.eliminaTutti();
         relay?.close();
-        dispatch(
-          erroreMostrato(
-            'Questo dispositivo è stato revocato dal dispositivo principale.',
-          ),
-        );
+        dispatch(erroreMostrato('Questo dispositivo è stato rimosso.'));
       },
       onDisconnected: () => {
         queueDrained = false;
@@ -152,6 +155,7 @@ export const useRelayConnection = (): void => {
                 nickname: frame.nickname,
                 online: frame.online,
                 peerFeatures: frame.peerFeatures,
+                devices: frame.devices,
               }),
             );
             break;
@@ -160,6 +164,11 @@ export const useRelayConnection = (): void => {
             break;
           case 'contatto-rimosso':
             dispatch(contattoRimosso(frame.tacitusId));
+            break;
+          case 'contatto-sbloccato':
+            if (store.getState().relazioni.blocchi[frame.tacitusId]) {
+              dispatch(contattoSbloccato(frame.tacitusId));
+            }
             break;
           case 'presenza-cambiata':
             dispatch(
@@ -194,6 +203,12 @@ export const useRelayConnection = (): void => {
               membroGruppoOnlineRicevuto({
                 groupId: frame.groupId,
                 membro: frame.membro,
+                ...(frame.deviceId !== undefined
+                  ? { deviceId: frame.deviceId }
+                  : {}),
+                ...(frame.deviceIds !== undefined
+                  ? { deviceIds: frame.deviceIds }
+                  : {}),
               }),
             );
             break;
@@ -202,6 +217,13 @@ export const useRelayConnection = (): void => {
               membroGruppoOfflineRicevuto({
                 groupId: frame.groupId,
                 tacitusId: frame.tacitusId,
+                ...(frame.deviceId !== undefined
+                  ? { deviceId: frame.deviceId }
+                  : {}),
+                ...(frame.online !== undefined ? { online: frame.online } : {}),
+                ...(frame.deviceIds !== undefined
+                  ? { deviceIds: frame.deviceIds }
+                  : {}),
               }),
             );
             break;
@@ -238,6 +260,11 @@ export const useRelayConnection = (): void => {
                 nome: frame.nome,
                 creatoreId: frame.creatoreId,
                 creatoreNickname: frame.creatoreNickname,
+                ...(frame.creatoreIdentityNickname !== undefined
+                  ? {
+                      creatoreIdentityNickname: frame.creatoreIdentityNickname,
+                    }
+                  : {}),
                 creatorePublicKey: frame.creatorePublicKey,
                 epoca: frame.epoca,
                 firma: frame.firma,
@@ -276,6 +303,9 @@ export const useRelayConnection = (): void => {
               pairwiseGruppoRicevuto({
                 groupId: frame.groupId,
                 fromId: frame.fromId,
+                ...(frame.fromDeviceId !== undefined
+                  ? { fromDeviceId: frame.fromDeviceId }
+                  : {}),
                 kind: frame.kind,
                 body: frame.body,
               }),
@@ -286,6 +316,9 @@ export const useRelayConnection = (): void => {
               messaggioGruppoCifratoRicevuto({
                 groupId: frame.groupId,
                 fromId: frame.fromId,
+                ...(frame.fromDeviceId !== undefined
+                  ? { fromDeviceId: frame.fromDeviceId }
+                  : {}),
                 body: frame.body,
               }),
             );
@@ -331,6 +364,66 @@ export const useRelayConnection = (): void => {
               }),
             );
             break;
+          case 'nickname-identita-aggiornato': {
+            const current = store.getState().identitaLocale;
+            const shouldApply =
+              current.stato === 'pronta' &&
+              (current.nicknameUpdatedAt === undefined ||
+                frame.aggiornatoIl > current.nicknameUpdatedAt);
+            if (current.stato === 'pronta') {
+              dispatch(
+                nicknameLocaleAggiornato({
+                  nickname: frame.nickname,
+                  aggiornatoIl: frame.aggiornatoIl,
+                }),
+              );
+              if (shouldApply) {
+                dispatch(
+                  nicknameProprioInGruppiAggiornato({
+                    tacitusId: current.identita.tacitusId,
+                    nickname: frame.nickname,
+                  }),
+                );
+              }
+            }
+            if (shouldApply || current.stato !== 'pronta') {
+              try {
+                const local = leggiIdentitaLocale();
+                if (local.nickname !== frame.nickname) {
+                  memorizzaIdentitaLocale({
+                    ...local,
+                    ...(local.identityNickname
+                      ? {}
+                      : { identityNickname: local.nickname }),
+                    nickname: frame.nickname,
+                  });
+                }
+              } catch {
+                // Ignore if local identity is absent.
+              }
+              void updateStoredIdentityNickname(frame.nickname).catch(
+                () => undefined,
+              );
+            }
+            break;
+          }
+          case 'nickname-contatto-aggiornato':
+            dispatch(
+              contattoNicknameAggiornato({
+                tacitusId: frame.tacitusId,
+                nickname: frame.nickname,
+              }),
+            );
+            break;
+          case 'nickname-membro-gruppo-aggiornato':
+            dispatch(
+              membroGruppoNicknameAggiornato({
+                groupId: frame.groupId,
+                tacitusId: frame.tacitusId,
+                nickname: frame.nickname,
+              }),
+            );
+            break;
           case 'autenticazione-richiesta':
           case 'autenticazione-completata':
           case 'errore':
@@ -339,26 +432,75 @@ export const useRelayConnection = (): void => {
       },
       onStateChanged: (state, meta) => {
         queueDrained = false;
-        if (state === 'online' && meta?.nickname) {
+        if (state === 'online' && (meta?.nickname || meta?.identityNickname)) {
           const current = store.getState().identitaLocale;
-          if (
-            current.stato === 'pronta' &&
-            current.identita.nickname !== meta.nickname
-          ) {
-            dispatch(nicknameLocaleAggiornato(meta.nickname));
-            try {
-              const local = leggiIdentitaLocale();
-              const updated = { ...local, nickname: meta.nickname };
-              memorizzaIdentitaLocale(updated);
-              void saveIdentity(updated);
-            } catch {
-              // Ignore if identity changed mid-flight.
+          const currentUpdatedAt =
+            current.stato === 'pronta' ? (current.nicknameUpdatedAt ?? 0) : 0;
+          const hasAuthoritativeTs = meta.nicknameUpdatedAt !== undefined;
+          const isNewerNickname =
+            meta.nickname !== undefined &&
+            (hasAuthoritativeTs
+              ? meta.nicknameUpdatedAt! > currentUpdatedAt
+              : current.stato === 'pronta' &&
+                current.identita.nickname !== meta.nickname);
+          if (current.stato === 'pronta' && meta.nickname && isNewerNickname) {
+            dispatch(
+              nicknameLocaleAggiornato(
+                hasAuthoritativeTs
+                  ? {
+                      nickname: meta.nickname,
+                      aggiornatoIl: meta.nicknameUpdatedAt,
+                    }
+                  : meta.nickname,
+              ),
+            );
+            if (current.identita.nickname !== meta.nickname) {
+              dispatch(
+                nicknameProprioInGruppiAggiornato({
+                  tacitusId: current.identita.tacitusId,
+                  nickname: meta.nickname,
+                }),
+              );
             }
+          }
+          try {
+            const local = leggiIdentitaLocale();
+            const nextNickname =
+              isNewerNickname && meta.nickname ? meta.nickname : local.nickname;
+            const nextIdentityNickname =
+              meta.identityNickname ?? local.identityNickname;
+            if (
+              local.nickname !== nextNickname ||
+              local.identityNickname !== nextIdentityNickname
+            ) {
+              const updated = {
+                ...local,
+                nickname: nextNickname,
+                ...(nextIdentityNickname
+                  ? { identityNickname: nextIdentityNickname }
+                  : {}),
+              };
+              memorizzaIdentitaLocale(updated);
+              if (local.identityNickname !== nextIdentityNickname) {
+                void saveIdentity(updated).catch(() => undefined);
+              } else {
+                void updateStoredIdentityNickname(nextNickname).catch(
+                  () => undefined,
+                );
+              }
+            }
+          } catch {
+            // Ignore if identity changed mid-flight.
           }
         }
         dispatch(
           state === 'online'
-            ? relayConnesso({ vapidPublicKey: meta?.vapidPublicKey ?? null })
+            ? relayConnesso({
+                vapidPublicKey: meta?.vapidPublicKey ?? null,
+                ...(meta?.blockedIds !== undefined
+                  ? { blockedIds: meta.blockedIds }
+                  : {}),
+              })
             : relayInConnessione(),
         );
       },

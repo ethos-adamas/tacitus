@@ -26,6 +26,7 @@ import { identitaLocaleReducer } from './identitaLocaleSlice';
 import { messaggiSalvatiReducer } from './messaggiSalvatiSlice';
 import { notificheReducer } from './notificheSlice';
 import { navigazioneReducer } from './navigazioneSlice';
+import { outboxReducer } from './outboxSlice';
 import { presenzeContattiReducer } from './presenzeContattiSlice';
 import { relazioniReducer } from './relazioniSlice';
 import { sessioniSicureReducer } from './sessioniSicureSlice';
@@ -43,6 +44,7 @@ const reducers = {
   messaggiSalvati: messaggiSalvatiReducer,
   notifiche: notificheReducer,
   navigazione: navigazioneReducer,
+  outbox: outboxReducer,
   presenzeContatti: presenzeContattiReducer,
   relazioni: relazioniReducer,
   sessioniSicure: sessioniSicureReducer,

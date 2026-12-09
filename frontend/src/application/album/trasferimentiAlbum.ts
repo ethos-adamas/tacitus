@@ -16,6 +16,7 @@ import {
   saveAlbum,
 } from '../../infrastructure/persistence/localPersistence';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
+import { LEGACY_DEVICE_ID } from '../../infrastructure/secure-session/sessioniSicure';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 import {
   consensoFotoCambiato,
@@ -61,12 +62,44 @@ const incoming = new Map<TacitusId, Incoming>();
 let outgoing: Outgoing | undefined;
 
 const send = (peer: TacitusId, frame: AlbumFrame) => {
-  const body = sessioniSicureAttive.cifraContenuto(
-    peer,
-    JSON.stringify(frame),
-    Date.now(),
-  );
-  leggiRelay().inviaMessaggio(peer, body);
+  const payload = JSON.stringify(frame);
+  const nowMs = Date.now();
+  const readyDevices = sessioniSicureAttive.dispositiviPronti?.(peer) ?? [];
+  if (
+    readyDevices.length === 0 ||
+    (readyDevices.length === 1 && readyDevices[0] === LEGACY_DEVICE_ID)
+  ) {
+    const body = sessioniSicureAttive.cifraContenuto(peer, payload, nowMs);
+    leggiRelay().inviaMessaggio(peer, body);
+  } else {
+    const state = store.getState();
+    const onlineDevices =
+      state.relazioni?.dispositiviOnlinePerContatto?.[peer] ?? [];
+    const onlineReady =
+      state.presenzeContatti?.[peer] === 'online' &&
+      onlineDevices.length > 0 &&
+      !(onlineDevices.length === 1 && onlineDevices[0] === LEGACY_DEVICE_ID)
+        ? readyDevices.filter(dev => onlineDevices.includes(dev))
+        : [];
+    const targets = onlineReady.length > 0 ? onlineReady : readyDevices;
+    for (const deviceId of targets) {
+      const body =
+        deviceId === LEGACY_DEVICE_ID
+          ? sessioniSicureAttive.cifraContenuto(peer, payload, nowMs)
+          : sessioniSicureAttive.cifraContenuto(
+              peer,
+              payload,
+              nowMs,
+              undefined,
+              deviceId,
+            );
+      if (deviceId === LEGACY_DEVICE_ID) {
+        leggiRelay().inviaMessaggio(peer, body);
+      } else {
+        leggiRelay().inviaMessaggio(peer, body, deviceId);
+      }
+    }
+  }
   store.dispatch(statoCrittograficoAggiornato());
 };
 const report = (reason: unknown) => {
@@ -76,7 +109,7 @@ const report = (reason: unknown) => {
         ? 'Spazio locale esaurito. Album non salvato.'
         : reason instanceof Error
           ? reason.message
-          : 'Trasferimento Album non riuscito.',
+          : 'Trasferimento album non riuscito.',
     ),
   );
 };
@@ -98,7 +131,7 @@ const touch = (transfer: Incoming, timeout = 30_000) => {
     } catch {
       /* disconnected */
     }
-    report(new Error('Trasferimento Album scaduto. Puoi riprovare.'));
+    report(new Error('Trasferimento album scaduto. Puoi riprovare.'));
   }, timeout);
 };
 const allowed = (peer: TacitusId) => {
@@ -149,7 +182,7 @@ const waitFor = (
 ): Promise<void> =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(
-      () => finish(new Error('Trasferimento Album scaduto. Puoi riprovare.')),
+      () => finish(new Error('Trasferimento album scaduto. Puoi riprovare.')),
       timeout,
     );
     const finish = (reason?: Error) => {
@@ -165,7 +198,7 @@ const waitFor = (
         reply.type === 'album.cancel' ||
         (reply.type === 'album.answer' && !reply.accepted)
       )
-        finish(new Error('Album rifiutato dal Contatto.'));
+        finish(new Error('Album rifiutato dal contatto.'));
       else if (match(reply)) finish();
     };
     try {
@@ -174,7 +207,7 @@ const waitFor = (
       finish(
         reason instanceof Error
           ? reason
-          : new Error('Invio Album non riuscito.'),
+          : new Error('Invio album non riuscito.'),
       );
     }
   });
@@ -188,7 +221,7 @@ export const inviaAlbum = async (
     throw new Error('Scegli da 1 a 10 foto.');
   images.forEach(validateWebP);
   if (!sessioniSicureAttive.pronta(peer))
-    throw new Error('Sessione sicura assente.');
+    throw new Error('Connessione protetta non pronta.');
   const transfer: Outgoing = { peer, id: crypto.randomUUID() };
   outgoing = transfer;
   const identity = leggiIdentitaLocale();
@@ -198,7 +231,7 @@ export const inviaAlbum = async (
     progress(peer, 'Preparazione album…');
     await saveAlbum(identity, peer, transfer.id, images);
     if (outgoing !== transfer)
-      throw new Error('Trasferimento Album interrotto.');
+      throw new Error('Trasferimento album interrotto.');
     progress(peer, 'In attesa del consenso…');
     await waitFor(
       transfer,
@@ -215,7 +248,7 @@ export const inviaAlbum = async (
       for (let offset = 0; offset < image.length; offset += CHUNK_BYTES) {
         await new Promise(resolve => setTimeout(resolve, 50));
         if (outgoing !== transfer)
-          throw new Error('Trasferimento Album interrotto.');
+          throw new Error('Trasferimento album interrotto.');
         const chunk = image.subarray(offset, offset + CHUNK_BYTES);
         progress(
           peer,
@@ -239,7 +272,7 @@ export const inviaAlbum = async (
       }
     }
     if (outgoing !== transfer || !store.getState().relazioni.contatti[peer])
-      throw new Error('Trasferimento Album interrotto.');
+      throw new Error('Trasferimento album interrotto.');
     store.dispatch(
       messaggioInviato({
         tacitusId: peer,
@@ -409,7 +442,7 @@ export const annullaAlbum = (peer?: TacitusId): void => {
   if (outgoing && (!peer || outgoing.peer === peer)) {
     const transfer = outgoing;
     outgoing = undefined;
-    transfer.reject?.(new Error('Trasferimento Album interrotto.'));
+    transfer.reject?.(new Error('Trasferimento album interrotto.'));
     progress(transfer.peer);
   }
 };

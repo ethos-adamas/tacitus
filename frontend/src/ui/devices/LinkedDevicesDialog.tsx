@@ -6,32 +6,22 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
-import {
-  Copy,
-  GitMerge,
-  KeyRound,
-  Laptop,
-  RefreshCw,
-  ShieldCheck,
-} from 'lucide-react';
+import { Copy } from 'lucide-react';
 import { encode } from 'uqr';
 import { useDispositivi } from '../../application/hooks/useDispositivi';
 import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
 import type { DispositivoCollegatoView } from '../../application/store/dispositiviSlice';
 import { avvisoMostrato } from '../../application/store/feedbackSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
-import {
-  creaCodiceAccoppiamento,
-  PRIMARY_DEVICE_ID,
-} from '../../domain/sincronizzazioneDispositivi';
+import { creaCodiceAccoppiamento } from '../../domain/sincronizzazioneDispositivi';
 import {
   copyTextToClipboard,
   extractTacitusIdInput,
 } from '../../infrastructure/contacts/contactLink';
 import { toBase64Url } from '../../infrastructure/encoding/base64Url';
 import {
-  createLinkedDeviceIdentity,
-  type LinkedDeviceIdentity,
+  createPendingDevicePairing,
+  type PendingDevicePairing,
 } from '../../infrastructure/identity/identityProvider';
 import { probeLinkedDeviceAuthorization } from '../../infrastructure/relay/relayConnection';
 import { Button } from '../kit/Button';
@@ -42,6 +32,7 @@ import { Modal } from '../kit/Modal';
 type LinkedDevicesDialogProps = {
   open: boolean;
   onClose: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
 };
 
 type MergeChoiceTab = 'keep' | 'switch';
@@ -68,12 +59,11 @@ const buildQrSvgPath = (matrix: boolean[][]): string => {
 
 const DeviceRow = ({ busy, device, isCurrent, onRevoke }: DeviceRowProps) => {
   const handleConfirmRevoke = () => onRevoke(device.deviceId);
-  const canRevoke = !isCurrent && device.deviceId !== PRIMARY_DEVICE_ID;
+  const canRevoke = !isCurrent;
   return (
     <div className="device-row">
       <div className="device-row-meta">
         <div className="device-row-title">
-          <Laptop size={16} aria-hidden="true" />
           <strong>{device.label}</strong>
           {isCurrent && (
             <span className="group-role-badge">Questo dispositivo</span>
@@ -81,10 +71,7 @@ const DeviceRow = ({ busy, device, isCurrent, onRevoke }: DeviceRowProps) => {
         </div>
         <small
           className={`contact-state ${device.online ? 'sessione-sicura' : 'offline'}`}>
-          {device.online ? 'Online' : 'Offline'} ·{' '}
-          {device.deviceId === PRIMARY_DEVICE_ID
-            ? 'Principale'
-            : device.deviceId.slice(0, 11)}
+          {device.online ? 'Online' : 'Offline'}
         </small>
       </div>
       {canRevoke && (
@@ -94,13 +81,13 @@ const DeviceRow = ({ busy, device, isCurrent, onRevoke }: DeviceRowProps) => {
               variant="danger"
               type="button"
               disabled={busy}
-              aria-label={`Revoca ${device.label}`}>
-              Revoca
+              aria-label={`Rimuovi ${device.label}`}>
+              Rimuovi
             </Button>
           }
-          title={`Revocare ${device.label}?`}
-          description="Il dispositivo verrà disconnesso immediatamente e non potrà più riconnettersi a questo Tacitus ID."
-          confirmLabel="Revoca dispositivo"
+          title={`Rimuovere ${device.label}?`}
+          description="Il dispositivo verrà disconnesso e non potrà più accedere."
+          confirmLabel="Rimuovi dispositivo"
           onConfirm={handleConfirmRevoke}
         />
       )}
@@ -108,7 +95,11 @@ const DeviceRow = ({ busy, device, isCurrent, onRevoke }: DeviceRowProps) => {
   );
 };
 
-const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
+const LinkedDevicesDialog = ({
+  onClose,
+  onCloseAutoFocus,
+  open,
+}: LinkedDevicesDialogProps) => {
   const dispatch = useDispatch();
   const identitaState = useSelector(state => state.identitaLocale);
   const contactChatsCount = useSelector(
@@ -124,11 +115,9 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
   const {
     aggiornaDispositivi,
     autorizzaDispositivoDaCodice,
+    canPairDevices,
     deviceIdLocale,
     dispositivi,
-    passkey,
-    passkeySupportata,
-    registraPasskey,
     revocaDispositivo,
     sincronizzaOra,
     ultimoSyncIl,
@@ -139,7 +128,7 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
   const [targetTacitusIdInput, setTargetTacitusIdInput] = useState('');
   const [mergeDeviceLabel, setMergeDeviceLabel] = useState('');
   const [pendingMergeDevice, setPendingMergeDevice] =
-    useState<LinkedDeviceIdentity>();
+    useState<PendingDevicePairing>();
   const [mergePairingCode, setMergePairingCode] = useState<string>();
   const [mergeStatus, setMergeStatus] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -175,10 +164,7 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
       try {
         const result = await probeLinkedDeviceAuthorization(pendingMergeDevice);
         if (result.authorized) {
-          await migraSuDispositivoCollegato({
-            ...pendingMergeDevice,
-            nickname: result.nickname,
-          });
+          await migraSuDispositivoCollegato(result.identity);
           setPendingMergeDevice(undefined);
           setMergePairingCode(undefined);
           setMergeStatus(undefined);
@@ -192,9 +178,7 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
       } catch (reason) {
         if (!silent) {
           setError(
-            reason instanceof Error
-              ? reason.message
-              : 'Verifica dell’unione non riuscita.',
+            reason instanceof Error ? reason.message : 'Unione non riuscita.',
           );
         }
       } finally {
@@ -255,26 +239,10 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
     }
   };
 
-  const handleRegisterPasskey = async () => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await registraPasskey();
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : 'Registrazione Passkey non riuscita.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleAuthorizeSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!pairingCodeInput.trim()) {
-      setError('Incolla il codice di collegamento dell’altro dispositivo.');
+      setError('Incolla il codice generato dall’altro dispositivo.');
       return;
     }
     setBusy(true);
@@ -286,7 +254,7 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
       setError(
         reason instanceof Error
           ? reason.message
-          : 'Autorizzazione dispositivo non riuscita.',
+          : 'Aggiunta dispositivo non riuscita.',
       );
     } finally {
       setBusy(false);
@@ -302,7 +270,7 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
       setError(
         reason instanceof Error
           ? reason.message
-          : 'Revoca dispositivo non riuscita.',
+          : 'Rimozione dispositivo non riuscita.',
       );
     } finally {
       setBusy(false);
@@ -320,7 +288,7 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
       parsedTargetId = extractTacitusIdInput(targetTacitusIdInput);
     } catch {
       setError(
-        'Inserisci un Tacitus ID valido (o incolla il link) del dispositivo che vuoi mantenere.',
+        'Inserisci un Tacitus ID valido del dispositivo che vuoi mantenere.',
       );
       return;
     }
@@ -332,20 +300,21 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
     }
     setBusy(true);
     try {
-      const identity = await createLinkedDeviceIdentity(
+      const pairing = await createPendingDevicePairing(
         parsedTargetId,
-        mergeDeviceLabel || 'Dispositivo unito',
+        mergeDeviceLabel || undefined,
       );
       const code = creaCodiceAccoppiamento({
-        version: 1,
-        deviceId: identity.deviceId,
-        devicePublicKey: toBase64Url(identity.publicKey),
-        label: identity.label,
+        v: 2,
+        deviceId: pairing.deviceId,
+        devicePublicKey: toBase64Url(pairing.devicePublicKey),
+        ephPublicKey: toBase64Url(pairing.ephPublicKey),
+        label: pairing.label,
       });
-      setPendingMergeDevice(identity);
+      setPendingMergeDevice(pairing);
       setMergePairingCode(code);
       setMergeStatus(
-        'Codice generato! Incollalo e approvalo sul dispositivo di cui vuoi mantenere il Tacitus ID, poi completa l’unione.',
+        'Incolla e approva questo codice sull’altro dispositivo, poi completa l’unione.',
       );
     } catch (reason) {
       setError(
@@ -362,7 +331,7 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
     if (!mergePairingCode) return;
     try {
       await copyTextToClipboard(mergePairingCode);
-      dispatch(avvisoMostrato('Codice di collegamento copiato.'));
+      dispatch(avvisoMostrato('Codice copiato.'));
     } catch {
       setError('Copia del codice non riuscita.');
     }
@@ -383,35 +352,9 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
     <Modal
       open={open}
       onOpenChange={handleOpenChange}
-      title="Dispositivi collegati & Passkey"
-      description="Collega più dispositivi allo stesso Tacitus ID con sincronizzazione E2EE eventual-consistent e zero storico sul server.">
-      <section className="device-section">
-        <h3>
-          <KeyRound size={15} aria-hidden="true" /> Passkey sincronizzata
-        </h3>
-        {passkey ? (
-          <p className="device-passkey-active">
-            <ShieldCheck size={15} aria-hidden="true" /> Passkey attiva su{' '}
-            <code>{passkey.rpId}</code> (usata per autorizzare e revocare
-            dispositivi).
-          </p>
-        ) : (
-          <p className="contact-settings-description">
-            Registra una Passkey (iCloud Keychain, Google Password Manager,
-            Bitwarden, 1Password o YubiKey) per autorizzare e revocare i tuoi
-            dispositivi senza dipendere da un singolo device.
-          </p>
-        )}
-        <Button
-          type="button"
-          variant={passkey ? 'ghost' : 'primary'}
-          disabled={busy || !passkeySupportata}
-          onClick={handleRegisterPasskey}>
-          <KeyRound size={16} aria-hidden="true" />
-          {passkey ? 'Aggiorna Passkey' : 'Registra Passkey'}
-        </Button>
-      </section>
-
+      onCloseAutoFocus={onCloseAutoFocus}
+      title="Dispositivi"
+      description="Usa Tacitus su più dispositivi con lo stesso Tacitus ID.">
       <section className="device-section">
         <div className="device-section-header">
           <h3>Dispositivi ({dispositivi.length})</h3>
@@ -420,12 +363,12 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
             variant="ghost"
             onClick={sincronizzaOra}
             disabled={busy}>
-            <RefreshCw size={14} aria-hidden="true" /> Sincronizza ora
+            Aggiorna
           </Button>
         </div>
         {ultimoSyncIl && (
           <p className="contact-settings-description">
-            Ultimo delta-sync E2EE alle{' '}
+            Ultimo aggiornamento alle{' '}
             {new Date(ultimoSyncIl).toLocaleTimeString([], {
               hour: '2-digit',
               minute: '2-digit',
@@ -454,41 +397,43 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
       </section>
 
       <section className="device-section">
-        <h3>Autorizza un nuovo dispositivo</h3>
-        <p className="contact-settings-description">
-          Su un dispositivo nuovo scegli <strong>Collega dispositivo</strong>{' '}
-          nella schermata iniziale (oppure usa <em>Unisci due dispositivi</em>{' '}
-          qui sotto se ha già delle chat), poi incolla qui il codice generato.
-        </p>
-        <form className="device-pair-form" onSubmit={handleAuthorizeSubmit}>
-          <label htmlFor="pairing-code-input">
-            Codice di accoppiamento (<code>tacitus-pair://v1/...</code>)
-          </label>
-          <TextInput
-            id="pairing-code-input"
-            value={pairingCodeInput}
-            onChange={handlePairingInputChange}
-            placeholder="Incolla il codice generato dall’altro dispositivo"
-            disabled={busy}
-          />
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={busy || !pairingCodeInput.trim()}>
-            {passkey ? 'Autorizza con Passkey' : 'Autorizza dispositivo'}
-          </Button>
-        </form>
+        <h3>Aggiungi un dispositivo</h3>
+        {!canPairDevices ? (
+          <p className="contact-settings-description">
+            Questo dispositivo non può approvare altri dispositivi.
+          </p>
+        ) : (
+          <>
+            <p className="contact-settings-description">
+              Su un altro dispositivo apri <strong>Aggiungi dispositivo</strong>{' '}
+              (oppure usa <em>Unisci due dispositivi</em> qui sotto se ha già
+              delle chat), poi incolla qui il codice generato.
+            </p>
+            <form className="device-pair-form" onSubmit={handleAuthorizeSubmit}>
+              <label htmlFor="pairing-code-input">Codice dispositivo</label>
+              <TextInput
+                id="pairing-code-input"
+                value={pairingCodeInput}
+                onChange={handlePairingInputChange}
+                placeholder="Incolla il codice generato dall’altro dispositivo"
+                disabled={busy}
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={busy || !pairingCodeInput.trim()}>
+                Aggiungi dispositivo
+              </Button>
+            </form>
+          </>
+        )}
       </section>
 
       <section className="device-section">
-        <h3>
-          <GitMerge size={15} aria-hidden="true" /> Unisci due dispositivi con
-          Tacitus ID diversi
-        </h3>
+        <h3>Unisci due dispositivi</h3>
         <p className="contact-settings-description">
-          Se hai già chat sia sul portatile sia sul telefono con due Tacitus ID
-          diversi, scegli quale Tacitus ID tenere: le chat di entrambi verranno
-          unite in ordine cronologico senza perdere messaggi.
+          Se hai già delle chat su un altro dispositivo con un Tacitus ID
+          diverso, puoi unirle senza perdere messaggi.
         </p>
         <div
           className="group-tabs"
@@ -516,11 +461,10 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
           <div className="device-pair-form">
             <p className="contact-settings-description">
               1. Copia questo Tacitus ID e sull’altro dispositivo apri{' '}
-              <strong>Dispositivi collegati → Passa a un altro ID</strong>.
+              <strong>Dispositivi → Passa a un altro ID</strong>.
               <br />
-              2. Incolla il codice generato dall’altro dispositivo nella sezione{' '}
-              <em>Autorizza un nuovo dispositivo</em> qui sopra: le chat di
-              entrambi si uniranno automaticamente.
+              2. Incolla il codice generato dall’altro dispositivo qui sopra per
+              unire le chat.
             </p>
             {currentTacitusId && (
               <div className="device-generated-code">
@@ -540,17 +484,16 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
             className="device-pair-form"
             onSubmit={handlePrepareMergeSubmit}>
             <p className="contact-settings-description">
-              Dati locali che verranno preservati e uniti: {contactChatsCount}{' '}
-              {contactChatsCount === 1 ? 'chat contatto' : 'chat contatti'},{' '}
-              {groupsCount} {groupsCount === 1 ? 'gruppo' : 'gruppi'},{' '}
-              {savedMessagesCount}{' '}
+              Chat conservate: {contactChatsCount}{' '}
+              {contactChatsCount === 1 ? 'contatto' : 'contatti'}, {groupsCount}{' '}
+              {groupsCount === 1 ? 'gruppo' : 'gruppi'}, {savedMessagesCount}{' '}
               {savedMessagesCount === 1
                 ? 'messaggio salvato'
                 : 'messaggi salvati'}
               .
             </p>
             <label htmlFor="merge-target-id-input">
-              Tacitus ID da mantenere (o link di contatto)
+              Tacitus ID da mantenere
             </label>
             <TextInput
               id="merge-target-id-input"
@@ -570,7 +513,7 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
               id="merge-device-label-input"
               value={mergeDeviceLabel}
               onChange={handleMergeLabelChange}
-              placeholder="Es. Telefono personale, Laptop"
+              placeholder="Es. Telefono, Laptop"
               maxLength={32}
               disabled={busy}
             />
@@ -578,15 +521,14 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
               type="submit"
               variant="primary"
               disabled={busy || !targetTacitusIdInput.trim()}>
-              Prepara unione e genera codice
+              Genera codice
             </Button>
           </form>
         ) : (
           <div className="device-pair-form">
             <p className="contact-settings-description">
-              1. Sul dispositivo di cui vuoi mantenere il Tacitus ID, incolla e
-              approva questo codice in{' '}
-              <strong>Autorizza un nuovo dispositivo</strong>:
+              1. Sull’altro dispositivo incolla questo codice in{' '}
+              <strong>Aggiungi un dispositivo</strong>:
             </p>
             {mergeQr && (
               <div className="share-qr-card device-qr-card">
@@ -624,15 +566,14 @@ const LinkedDevicesDialog = ({ open, onClose }: LinkedDevicesDialogProps) => {
               variant="primary"
               disabled={busy}
               onClick={handleCompleteMergeNow}>
-              <RefreshCw size={16} aria-hidden="true" />
-              Ho autorizzato — Completa unione chat
+              Completa unione
             </Button>
             <Button
               type="button"
               variant="ghost"
               disabled={busy}
               onClick={handleCancelPendingMerge}>
-              Annulla preparazione
+              Annulla
             </Button>
           </div>
         )}

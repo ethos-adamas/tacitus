@@ -85,7 +85,11 @@ const resolveReplyBannerAuthor = (
     ownId,
     messagesById,
   );
-  return quoteAuthor === 'Tu' ? 'te stesso' : quoteAuthor;
+  return quoteAuthor === 'Tu'
+    ? 'te stesso'
+    : quoteAuthor === 'Contatto'
+      ? 'contatto'
+      : quoteAuthor;
 };
 
 type MessageProps = {
@@ -351,24 +355,18 @@ const ConversationContent = ({
     selectStatoContatto(state, contact.tacitusId),
   );
   const contactOnline = presence === 'online';
-  const offlineCapable = relationship.offlineCapable === true;
-  const canSendText =
-    connection === 'online' &&
-    relationship.stato === 'attiva' &&
-    secureSession === 'pronta' &&
-    (contactOnline || offlineCapable);
-  const composerPlaceholder =
-    connection !== 'online'
-      ? 'In attesa della connessione…'
-      : canSendText
-        ? contactOnline
-          ? 'Scrivi un messaggio'
-          : 'Scrivi un messaggio (verrà consegnato quando torna online)…'
-        : 'Il Contatto deve essere online';
-  const photosDisabled = !canSendText || !contactOnline;
+  const canSendText = relationship.stato === 'attiva';
+  const composerPlaceholder = canSendText
+    ? 'Scrivi un messaggio…'
+    : 'Riattiva il contatto per scrivere';
+  const photosDisabled =
+    connection !== 'online' ||
+    !canSendText ||
+    secureSession !== 'pronta' ||
+    !contactOnline;
   const photosDisabledTitle =
     canSendText && !contactOnline
-      ? 'Le foto possono essere inviate solo quando il Contatto è online'
+      ? 'Le foto possono essere inviate quando il contatto è online'
       : undefined;
   const status =
     contactState === 'sessione-sicura'
@@ -376,9 +374,9 @@ const ConversationContent = ({
       : contactState === 'offline'
         ? 'Offline'
         : contactState === 'negoziazione'
-          ? 'Connessione sicura…'
+          ? 'Connessione…'
           : contactState === 'in-attesa'
-            ? 'In attesa del Contatto'
+            ? 'In attesa del contatto'
             : 'Riattivazione necessaria';
   const { riattiva } = useRelazioni();
   const { aggiornaBozza, impostaRisposta, invia, reagisci, visitaReazione } =
@@ -650,7 +648,7 @@ const ConversationContent = ({
           variant="ghost"
           className="back icon-button"
           onClick={onBack}
-          aria-label="Torna alle Conversazioni">
+          aria-label="Torna alle conversazioni">
           <ArrowLeft size={22} aria-hidden="true" />
         </Button>
         <span className="avatar" aria-hidden="true">
@@ -662,7 +660,7 @@ const ConversationContent = ({
               type="button"
               className="group-title-trigger"
               onClick={openSettings}
-              title="Impostazioni del Contatto">
+              title="Impostazioni del contatto">
               {contact.nickname}
             </button>
           </h2>
@@ -706,7 +704,7 @@ const ConversationContent = ({
         )}
         <div className="messages" ref={messagesRef}>
           {conversation.messaggi.length === 0 && (
-            <p className="empty">La Conversazione è vuota.</p>
+            <p className="empty">La conversazione è vuota.</p>
           )}
           {hasOlder && (
             <div className="history-window-control">
@@ -812,7 +810,7 @@ const Conversation = () => {
           onBack={chiudi}
         />
       ) : (
-        <p className="empty">Scegli una Conversazione.</p>
+        <p className="empty">Scegli una conversazione.</p>
       )}
     </section>
   );

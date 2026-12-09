@@ -143,7 +143,7 @@ it('non monta un pannello di trasferimento quando non ci sono stati attivi', () 
 
   // When / Then
   expect(screen.queryByRole('status')).toBeNull();
-  expect(screen.queryByRole('region', { name: 'Anteprima Album' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Anteprima album' })).toBeNull();
 });
 
 it('raggruppa i comandi del trasferimento e conserva i relativi handler', () => {
@@ -243,7 +243,7 @@ it('mette la foto a sinistra del testo e le emoji dentro il compositore, solo co
     'Aggiungi foto',
     'Allega file',
     'Condividi contatto',
-    'Choose an emoji',
+    'Scegli un’emoji',
     'Messaggio',
     'Invia',
   ]);

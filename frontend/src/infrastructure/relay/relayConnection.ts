@@ -10,10 +10,14 @@ import {
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   authenticationSignature,
-  type LinkedDeviceIdentity,
+  createSymmetricIdentityFromKeyBundle,
+  pairingAuthSignature,
+  type BrowserIdentity,
   type LocalIdentity,
+  type PendingDevicePairing,
 } from '../identity/identityProvider';
 import { toBase64Url } from '../encoding/base64Url';
+import { decryptPairingKeyBundle } from '../security/deviceSyncCrypto';
 import { parseRelayFrame, type RelayFrame } from './relayFrame';
 
 const CLIENT_FEATURES = [
@@ -51,6 +55,7 @@ export type UniscitiAlGruppoPayload = {
   groupName: string;
   creatorId: TacitusId;
   creatorNickname: string;
+  creatorIdentityNickname?: string;
   creatorPublicKey: string;
   memberEpoch: number;
   memberSignature: string;
@@ -66,6 +71,7 @@ export type InviaInvitoGruppoPayload = {
   groupName: string;
   targetId: TacitusId;
   creatorNickname: string;
+  creatorIdentityNickname?: string;
   creatorPublicKey: string;
   memberEpoch: number;
   memberSignature: string;
@@ -98,7 +104,13 @@ type RelayConnectionOptions = {
   onFrame: (frame: Exclude<RelayFrame, { tipo: 'conferma' }>) => void;
   onStateChanged: (
     state: RelayState,
-    meta?: { vapidPublicKey: string | null; nickname?: string },
+    meta?: {
+      vapidPublicKey: string | null;
+      nickname?: string;
+      identityNickname?: string;
+      nicknameUpdatedAt?: number;
+      blockedIds?: TacitusId[];
+    },
   ) => void;
 };
 
@@ -115,6 +127,7 @@ export type AutorizzaDispositivoPayload = {
   epoch: number;
   authKind: 'direct' | 'webauthn';
   signature: string;
+  keyBundle?: string;
   authenticatorData?: string;
   clientDataJson?: string;
 };
@@ -144,8 +157,16 @@ export type RelayCommands = {
   rimuoviContatto: (tacitusId: TacitusId) => void;
   sbloccaContatto: (tacitusId: TacitusId) => void;
   sincronizzaRiconnessioni: (contacts: readonly VoceRiconnessione[]) => void;
-  inviaHandshake: (tacitusId: TacitusId, body: string) => void;
-  inviaMessaggio: (tacitusId: TacitusId, body: string) => string | void;
+  inviaHandshake: (
+    tacitusId: TacitusId,
+    body: string,
+    toDeviceId?: string,
+  ) => void;
+  inviaMessaggio: (
+    tacitusId: TacitusId,
+    body: string,
+    toDeviceId?: string,
+  ) => string | void;
   uniscitiAlGruppo: (params: UniscitiAlGruppoPayload) => void;
   inviaInvitoGruppo: (params: InviaInvitoGruppoPayload) => void;
   annullaInvitoGruppo: (groupId: GroupId, targetId: TacitusId) => void;
@@ -158,6 +179,7 @@ export type RelayCommands = {
     toId: TacitusId,
     kind: 'handshake' | 'sender_key',
     body: string,
+    toDeviceId?: string,
   ) => void;
   inviaMessaggioGruppo: (groupId: GroupId, body: string) => string | void;
   iscriviPush: (endpoint: string, keys: ChiaviPush) => void;
@@ -171,6 +193,11 @@ export type RelayCommands = {
     body: string,
     toDeviceId?: string,
   ) => void;
+  aggiornaNickname?: (
+    nickname: string,
+    updatedAt: number,
+    signature: Uint8Array,
+  ) => Promise<{ nickname: string; updatedAt: number }>;
 };
 
 export type RelayConnection = RelayCommands & {
@@ -181,25 +208,28 @@ export type RelayConnection = RelayCommands & {
 const errorLabels: Record<string, string> = {
   authentication_failed: 'Autenticazione fallita.',
   contact_unavailable: 'Il contatto non è disponibile.',
-  group_dissolved: 'Questo Gruppo è stato eliminato dal Creatore.',
-  group_member_revoked: 'Sei stato rimosso da questo Gruppo.',
-  group_unavailable: 'Il Gruppo non è disponibile.',
-  identity_collision: 'Collisione del Tacitus ID: crea una nuova Identità.',
+  device_revoked: 'Questo dispositivo è stato rimosso.',
+  group_dissolved: 'Questo gruppo è stato eliminato dal creatore.',
+  group_member_revoked: 'Sei stato rimosso da questo gruppo.',
+  group_unavailable: 'Il gruppo non è disponibile.',
+  identity_collision:
+    'Questo Tacitus ID risulta già in uso: crea una nuova identità.',
   invalid_request: 'Richiesta non valida.',
   offline_queue_full:
-    'La coda offline del contatto è piena (massimo 200 messaggi). Riprova quando torna online.',
+    'Troppi messaggi in attesa per questo contatto. Riprova quando torna online.',
   payload_too_large: 'Dati inviati troppo grandi.',
   rate_limited:
     'Hai inviato troppe richieste di contatto. Attendi qualche minuto e riprova.',
-  server_busy: 'Server temporaneamente occupato.',
-  server_unavailable: 'Server temporaneamente non disponibile.',
+  server_busy: 'Servizio temporaneamente occupato.',
+  server_unavailable: 'Servizio temporaneamente non disponibile.',
   too_many_contacts:
-    'Puoi avere al massimo 5 Intenti in attesa. Annullane uno prima di aggiungerne un altro.',
-  too_many_groups: 'Hai raggiunto il limite massimo di Gruppi o inviti.',
+    'Puoi avere al massimo 5 richieste di contatto in attesa. Annullane una prima di aggiungerne un’altra.',
+  too_many_groups: 'Hai raggiunto il limite massimo di gruppi o inviti.',
 };
 
-const CONNECTION_ERROR_MESSAGE = 'Connessione al server non riuscita.';
+const CONNECTION_ERROR_MESSAGE = 'Connessione non riuscita.';
 const CONSECUTIVE_CONNECTION_FAILURES_FOR_ERROR = 3;
+const NICKNAME_UPDATE_TIMEOUT_MS = 10_000;
 
 const socketUrl = () =>
   import.meta.env.VITE_RELAY_URL ??
@@ -208,11 +238,11 @@ const socketUrl = () =>
     : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
 
 export type LinkedDeviceAuthProbe =
-  | { authorized: true; nickname: string }
+  | { authorized: true; identity: BrowserIdentity }
   | { authorized: false; reason: string };
 
 export const probeLinkedDeviceAuthorization = (
-  identity: LinkedDeviceIdentity,
+  pairing: PendingDevicePairing,
 ): Promise<LinkedDeviceAuthProbe> =>
   new Promise(resolve => {
     let settled = false;
@@ -232,7 +262,7 @@ export const probeLinkedDeviceAuthorization = (
       () =>
         finish({
           authorized: false,
-          reason: 'Server non raggiungibile. Riprova tra qualche secondo.',
+          reason: 'Connessione non riuscita. Riprova tra qualche secondo.',
         }),
       8_000,
     );
@@ -241,21 +271,19 @@ export const probeLinkedDeviceAuthorization = (
         try {
           const frame = parseRelayFrame(String(data));
           if (frame.tipo === 'autenticazione-richiesta') {
-            const signature = await authenticationSignature(
-              identity,
-              frame.nonce,
-            );
+            const signature = await pairingAuthSignature(pairing, frame.nonce);
             if (settled || probeSocket.readyState !== WebSocket.OPEN) return;
             probeSocket.send(
               JSON.stringify({
                 v: 3,
                 type: 'auth.respond',
-                nickname: identity.nickname,
-                public_key: toBase64Url(identity.publicKey),
+                nickname: 'tacitus',
+                public_key: toBase64Url(pairing.devicePublicKey),
                 signature: toBase64Url(signature),
                 features: [...CLIENT_FEATURES],
-                device_id: identity.deviceId,
-                tacitus_id: identity.tacitusId,
+                device_id: pairing.deviceId,
+                label: pairing.label,
+                tacitus_id: pairing.tacitusId,
               }),
             );
             probeSocket.send(
@@ -268,7 +296,34 @@ export const probeLinkedDeviceAuthorization = (
             return;
           }
           if (frame.tipo === 'autenticazione-completata') {
-            finish({ authorized: true, nickname: frame.nickname });
+            if (!frame.keyBundle) {
+              finish({
+                authorized: false,
+                reason:
+                  'Questo dispositivo non ha ricevuto i dati di accesso. Usa un dispositivo aggiornato per approvare.',
+              });
+              return;
+            }
+            const bundle = await decryptPairingKeyBundle({
+              ephPrivateKey: pairing.ephPrivateKey,
+              tacitusId: pairing.tacitusId,
+              deviceId: pairing.deviceId,
+              keyBundleJson: frame.keyBundle,
+            });
+            const effectiveUpdatedAt =
+              bundle.nicknameUpdatedAt ?? frame.nicknameUpdatedAt;
+            const identity = await createSymmetricIdentityFromKeyBundle({
+              pkcs8: bundle.identityPkcs8,
+              tacitusId: bundle.tacitusId,
+              identityNickname: bundle.identityNickname,
+              nickname: bundle.nickname,
+              ...(effectiveUpdatedAt !== undefined
+                ? { nicknameUpdatedAt: effectiveUpdatedAt }
+                : {}),
+              deviceId: pairing.deviceId,
+              label: pairing.label,
+            });
+            finish({ authorized: true, identity });
             return;
           }
           if (frame.tipo === 'errore') {
@@ -284,7 +339,7 @@ export const probeLinkedDeviceAuthorization = (
         } catch {
           finish({
             authorized: false,
-            reason: 'Risposta del server non valida.',
+            reason: 'Risposta non valida.',
           });
         }
       })();
@@ -292,7 +347,7 @@ export const probeLinkedDeviceAuthorization = (
     probeSocket.onerror = () =>
       finish({
         authorized: false,
-        reason: 'Connessione al server non riuscita.',
+        reason: 'Connessione non riuscita.',
       });
     probeSocket.onclose = () =>
       finish({
@@ -328,7 +383,24 @@ export const createRelayConnection = ({
     Omit<ErroreGruppoRelay, 'codice'>
   >();
   const richiestePushPendenti = new Map<string, 'subscribe' | 'unsubscribe'>();
+  const richiesteSyncPendenti = new Set<string>();
+  const richiesteNicknamePendenti = new Map<
+    string,
+    {
+      resolve: (value: { nickname: string; updatedAt: number }) => void;
+      reject: (reason: Error) => void;
+      timer: number;
+    }
+  >();
   let socket: WebSocket | undefined;
+
+  const rejectPendingNicknameRequests = (message: string) => {
+    for (const pending of richiesteNicknamePendenti.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(message));
+    }
+    richiesteNicknamePendenti.clear();
+  };
 
   const shouldReportConnectionError = (): boolean => {
     if (
@@ -389,15 +461,15 @@ export const createRelayConnection = ({
           v: 3,
           type: 'auth.respond',
           nickname: identity.nickname,
+          ...(identity.identityNickname
+            ? { identity_nickname: identity.identityNickname }
+            : {}),
           public_key: toBase64Url(identity.publicKey),
           signature: toBase64Url(signature),
           features: [...CLIENT_FEATURES],
-          ...(identity.provider === 'linked-device'
-            ? {
-                device_id: identity.deviceId,
-                tacitus_id: identity.tacitusId,
-              }
-            : {}),
+          ...(identity.deviceId ? { device_id: identity.deviceId } : {}),
+          ...(identity.label ? { label: identity.label } : {}),
+          tacitus_id: identity.tacitusId,
         }),
       );
       socket.send(
@@ -415,6 +487,15 @@ export const createRelayConnection = ({
       onStateChanged('online', {
         vapidPublicKey: frame.vapidPublicKey ?? null,
         nickname: frame.nickname,
+        ...(frame.identityNickname
+          ? { identityNickname: frame.identityNickname }
+          : {}),
+        ...(frame.nicknameUpdatedAt !== undefined
+          ? { nicknameUpdatedAt: frame.nicknameUpdatedAt }
+          : {}),
+        ...(frame.blockedIds !== undefined
+          ? { blockedIds: frame.blockedIds }
+          : {}),
       });
       return;
     }
@@ -425,13 +506,20 @@ export const createRelayConnection = ({
       const pushPendente = frame.richiesta
         ? richiestePushPendenti.get(frame.richiesta)
         : undefined;
+      const syncPendente = frame.richiesta
+        ? richiesteSyncPendenti.delete(frame.richiesta)
+        : false;
       const messaggioPendente = frame.richiesta
         ? richiesteMessaggiPendenti.has(frame.richiesta)
         : false;
+      const nicknamePendente = frame.richiesta
+        ? richiesteNicknamePendenti.get(frame.richiesta)
+        : undefined;
       if (frame.richiesta) {
         richiesteGruppoPendenti.delete(frame.richiesta);
         richiestePushPendenti.delete(frame.richiesta);
         richiesteMessaggiPendenti.delete(frame.richiesta);
+        richiesteNicknamePendenti.delete(frame.richiesta);
       }
       if (pendente) {
         onGroupError?.({ codice: frame.codice, ...pendente });
@@ -442,12 +530,17 @@ export const createRelayConnection = ({
       if (messaggioPendente && frame.richiesta) {
         onMessageRejected?.(frame.richiesta, frame.codice);
       }
-      const errorMessage =
-        errorLabels[frame.codice] ?? 'Il server ha rifiutato la richiesta.';
+      const errorMessage = errorLabels[frame.codice] ?? 'Operazione rifiutata.';
+      if (nicknamePendente) {
+        clearTimeout(nicknamePendente.timer);
+        nicknamePendente.reject(new Error(errorMessage));
+      }
       if (pushPendente === 'subscribe') {
         onPushError?.(errorMessage);
       }
       const suppressRaceToast =
+        Boolean(nicknamePendente) ||
+        syncPendente ||
         (pushPendente === 'subscribe' && onPushError !== undefined) ||
         pushPendente === 'unsubscribe' ||
         (pendente?.azione === 'pairwise-send' &&
@@ -466,6 +559,7 @@ export const createRelayConnection = ({
     }
     if (frame.tipo === 'conferma') {
       richiesteModificaBlocchiPendenti.delete(frame.richiesta);
+      richiesteSyncPendenti.delete(frame.richiesta);
       const gruppoPendente = richiesteGruppoPendenti.get(frame.richiesta);
       richiesteGruppoPendenti.delete(frame.richiesta);
       richiestePushPendenti.delete(frame.richiesta);
@@ -477,10 +571,29 @@ export const createRelayConnection = ({
       }
       return;
     }
-    if (frame.tipo === 'push-iscritto' || frame.tipo === 'push-disiscritto') {
-      richiestePushPendenti.delete(frame.richiesta);
+    if (frame.tipo === 'contatto-sbloccato') {
+      if (frame.richiesta) {
+        richiesteModificaBlocchiPendenti.delete(frame.richiesta);
+      }
+      onFrame(frame);
+      return;
     }
-    if ('richiesta' in frame && frame.richiesta) {
+    if (frame.tipo === 'nickname-identita-aggiornato' && frame.richiesta) {
+      const nicknamePendente = richiesteNicknamePendenti.get(frame.richiesta);
+      if (nicknamePendente) {
+        clearTimeout(nicknamePendente.timer);
+        richiesteNicknamePendenti.delete(frame.richiesta);
+        nicknamePendente.resolve({
+          nickname: frame.nickname,
+          updatedAt: frame.aggiornatoIl,
+        });
+      }
+    }
+    if (
+      frame.tipo !== 'nickname-identita-aggiornato' &&
+      'richiesta' in frame &&
+      frame.richiesta
+    ) {
       richiesteGruppoPendenti.delete(frame.richiesta);
     }
     onFrame(frame);
@@ -496,6 +609,8 @@ export const createRelayConnection = ({
     richiesteMessaggiPendenti.clear();
     richiesteGruppoPendenti.clear();
     richiestePushPendenti.clear();
+    richiesteSyncPendenti.clear();
+    rejectPendingNicknameRequests('Connessione interrotta.');
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     socket?.close();
@@ -535,6 +650,8 @@ export const createRelayConnection = ({
       richiesteMessaggiPendenti.clear();
       richiesteGruppoPendenti.clear();
       richiestePushPendenti.clear();
+      richiesteSyncPendenti.clear();
+      rejectPendingNicknameRequests('Connessione interrotta.');
       onDisconnected();
       const closeReason = event?.reason;
       const closeCode = event?.code;
@@ -554,7 +671,7 @@ export const createRelayConnection = ({
         if (onDeviceRevoked) {
           onDeviceRevoked();
         } else {
-          onError('Questo dispositivo è stato revocato.');
+          onError('Questo dispositivo è stato rimosso.');
         }
         return;
       }
@@ -624,6 +741,8 @@ export const createRelayConnection = ({
     richiesteMessaggiPendenti.clear();
     richiesteGruppoPendenti.clear();
     richiestePushPendenti.clear();
+    richiesteSyncPendenti.clear();
+    rejectPendingNicknameRequests('Connessione interrotta.');
     const currentSocket = socket;
     socket = undefined;
     currentSocket?.close();
@@ -684,8 +803,12 @@ export const createRelayConnection = ({
         tacitus_id: tacitusId,
         action,
       }),
-    inviaHandshake: (tacitusId, body) =>
-      send('handshake.send', { to_id: tacitusId, body }),
+    inviaHandshake: (tacitusId, body, toDeviceId) =>
+      send('handshake.send', {
+        to_id: tacitusId,
+        body,
+        ...(toDeviceId ? { to_device_id: toDeviceId } : {}),
+      }),
     inviaInvitoGruppo: params => {
       sendGroup(
         'group.invite.send',
@@ -694,6 +817,9 @@ export const createRelayConnection = ({
           group_name: params.groupName,
           target_id: params.targetId,
           creator_nickname: params.creatorNickname,
+          ...(params.creatorIdentityNickname
+            ? { creator_identity_nickname: params.creatorIdentityNickname }
+            : {}),
           creator_public_key: params.creatorPublicKey,
           member_epoch: params.memberEpoch,
           member_signature: params.memberSignature,
@@ -705,8 +831,12 @@ export const createRelayConnection = ({
         },
       );
     },
-    inviaMessaggio: (tacitusId, body) => {
-      const requestId = send('message.send', { to_id: tacitusId, body });
+    inviaMessaggio: (tacitusId, body, toDeviceId) => {
+      const requestId = send('message.send', {
+        to_id: tacitusId,
+        body,
+        ...(toDeviceId ? { to_device_id: toDeviceId } : {}),
+      });
       richiesteMessaggiPendenti.set(requestId, tacitusId);
       return requestId;
     },
@@ -716,10 +846,16 @@ export const createRelayConnection = ({
         { group_id: groupId, body },
         { groupId, azione: 'message-send' },
       ),
-    inviaPairwiseGruppo: (groupId, toId, kind, body) => {
+    inviaPairwiseGruppo: (groupId, toId, kind, body, toDeviceId) => {
       sendGroup(
         'group.pairwise.send',
-        { group_id: groupId, to_id: toId, kind, body },
+        {
+          group_id: groupId,
+          to_id: toId,
+          kind,
+          body,
+          ...(toDeviceId ? { to_device_id: toDeviceId } : {}),
+        },
         { groupId, azione: 'pairwise-send', targetId: toId },
       );
     },
@@ -784,6 +920,9 @@ export const createRelayConnection = ({
           group_name: params.groupName,
           creator_id: params.creatorId,
           creator_nickname: params.creatorNickname,
+          ...(params.creatorIdentityNickname
+            ? { creator_identity_nickname: params.creatorIdentityNickname }
+            : {}),
           creator_public_key: params.creatorPublicKey,
           member_epoch: params.memberEpoch,
           member_signature: params.memberSignature,
@@ -811,6 +950,7 @@ export const createRelayConnection = ({
         epoch: params.epoch,
         auth_kind: params.authKind,
         signature: params.signature,
+        ...(params.keyBundle ? { key_bundle: params.keyBundle } : {}),
         ...(params.authenticatorData
           ? { authenticator_data: params.authenticatorData }
           : {}),
@@ -837,11 +977,35 @@ export const createRelayConnection = ({
       send('device.list', {});
     },
     inviaSyncDispositivo: (syncKind, body, toDeviceId) => {
-      send('device.sync.send', {
+      const requestId = send('device.sync.send', {
         sync_kind: syncKind,
         body,
         ...(toDeviceId ? { to_device_id: toDeviceId } : {}),
       });
+      richiesteSyncPendenti.add(requestId);
     },
+    aggiornaNickname: (nickname, updatedAt, signature) =>
+      new Promise((resolve, reject) => {
+        if (socket?.readyState !== WebSocket.OPEN) {
+          reject(
+            new Error(
+              'Connettiti alla rete per cambiare nickname e aggiornare i tuoi contatti.',
+            ),
+          );
+          return;
+        }
+        const requestId = send('identity.nickname.update', {
+          nickname,
+          updated_at: updatedAt,
+          signature: toBase64Url(signature),
+        });
+        const timer = window.setTimeout(() => {
+          if (!richiesteNicknamePendenti.delete(requestId)) return;
+          reject(
+            new Error('Tempo scaduto durante l’aggiornamento del nickname.'),
+          );
+        }, NICKNAME_UPDATE_TIMEOUT_MS);
+        richiesteNicknamePendenti.set(requestId, { resolve, reject, timer });
+      }),
   };
 };

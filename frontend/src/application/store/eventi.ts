@@ -40,6 +40,7 @@ export const contattoAssociato = createAction<{
   nickname: string;
   online: boolean;
   peerFeatures?: string[];
+  devices?: string[];
 }>('relazioni/contattoAssociato');
 
 export const ricevutaRiconnessioneSalvata = createAction<{
@@ -51,6 +52,7 @@ export const presenzaContattoCambiata = createAction<{
   tacitusId: TacitusId;
   online: boolean;
   offlineCapable?: boolean;
+  devices?: string[];
 }>('presenze/presenzaContattoCambiata');
 
 export const relazioneDisattivata = createAction<TacitusId>(
@@ -132,11 +134,13 @@ export const invioMessaggioRichiesto = createAction<TacitusId>(
 
 export const handshakeRicevuto = createAction<{
   tacitusId: TacitusId;
+  fromDeviceId?: string;
   body: string;
 }>('sessioniSicure/handshakeRicevuto');
 
 export const messaggioCifratoRicevuto = createAction<{
   tacitusId: TacitusId;
+  fromDeviceId?: string;
   body: string;
 }>('conversazioni/messaggioCifratoRicevuto');
 
@@ -194,7 +198,7 @@ export const statoGruppoRicevuto = createAction<{
   groupId: GroupId;
   nome: string;
   creatoreId: TacitusId;
-  membri: Array<MembroGruppo & { online?: boolean }>;
+  membri: Array<MembroGruppo & { online?: boolean; deviceIds?: string[] }>;
   membriAutoritativi?: boolean;
   revoche: RevocaGruppo[];
 }>('gruppi/statoGruppoRicevuto');
@@ -203,7 +207,7 @@ export const statoGruppoApplicato = createAction<{
   groupId: GroupId;
   nome: string;
   creatoreId: TacitusId;
-  membri: Array<MembroGruppo & { online?: boolean }>;
+  membri: Array<MembroGruppo & { online?: boolean; deviceIds?: string[] }>;
   membriAutoritativi?: boolean;
   revoche: RevocaGruppo[];
 }>('gruppi/statoGruppoApplicato');
@@ -211,11 +215,16 @@ export const statoGruppoApplicato = createAction<{
 export const membroGruppoOnlineRicevuto = createAction<{
   groupId: GroupId;
   membro: MembroGruppo;
+  deviceId?: string;
+  deviceIds?: string[];
 }>('gruppi/membroGruppoOnlineRicevuto');
 
 export const membroGruppoOfflineRicevuto = createAction<{
   groupId: GroupId;
   tacitusId: TacitusId;
+  deviceId?: string;
+  online?: boolean;
+  deviceIds?: string[];
 }>('gruppi/membroGruppoOfflineRicevuto');
 
 export const membroGruppoUscitoRicevuto = createAction<{
@@ -248,6 +257,7 @@ export const gruppoSciolto = createAction<GroupId>('gruppi/gruppoSciolto');
 export const pairwiseGruppoRicevuto = createAction<{
   groupId: GroupId;
   fromId: TacitusId;
+  fromDeviceId?: string;
   kind: 'handshake' | 'sender_key';
   body: string;
 }>('gruppi/pairwiseGruppoRicevuto');
@@ -255,6 +265,7 @@ export const pairwiseGruppoRicevuto = createAction<{
 export const messaggioGruppoCifratoRicevuto = createAction<{
   groupId: GroupId;
   fromId: TacitusId;
+  fromDeviceId?: string;
   body: string;
 }>('gruppi/messaggioGruppoCifratoRicevuto');
 
@@ -313,6 +324,7 @@ export const reazioneGruppoApplicata = createAction<{
 
 export type RelayConnessoPayload = {
   vapidPublicKey?: string | null;
+  blockedIds?: TacitusId[];
 };
 
 export const relayInConnessione = createAction('relay/inConnessione');
@@ -343,42 +355,6 @@ export const invioContattoCondivisoGruppoRichiesto = createAction<{
   groupId: GroupId;
   contatto: ContattoCondiviso;
 }>('gruppi/invioContattoCondivisoGruppoRichiesto');
-
-export const invioRemotoDispositivoRichiesto = createAction<{
-  tacitusId: TacitusId;
-  testo: string;
-  rispostaA?: RiferimentoRisposta;
-}>('dispositivi/invioRemotoDispositivoRichiesto');
-
-export const invioRemotoGruppoDispositivoRichiesto = createAction<{
-  groupId: GroupId;
-  testo: string;
-  rispostaA?: RiferimentoRisposta;
-  menzioni?: TacitusId[];
-}>('dispositivi/invioRemotoGruppoDispositivoRichiesto');
-
-export const invioContattoCondivisoRemotoDispositivoRichiesto = createAction<{
-  tacitusId: TacitusId;
-  contatto: ContattoCondiviso;
-}>('dispositivi/invioContattoCondivisoRemotoDispositivoRichiesto');
-
-export const invioContattoCondivisoGruppoRemotoDispositivoRichiesto =
-  createAction<{
-    groupId: GroupId;
-    contatto: ContattoCondiviso;
-  }>('dispositivi/invioContattoCondivisoGruppoRemotoDispositivoRichiesto');
-
-export const reazioneRemotaDispositivoRichiesta = createAction<{
-  tacitusId: TacitusId;
-  targetMessageId: string;
-  emoji: string | null;
-}>('dispositivi/reazioneRemotaDispositivoRichiesta');
-
-export const reazioneGruppoRemotaDispositivoRichiesta = createAction<{
-  groupId: GroupId;
-  targetMessageId: string;
-  emoji: string | null;
-}>('dispositivi/reazioneGruppoRemotaDispositivoRichiesta');
 
 export const gruppoRecuperatoDaSync = createAction<GroupId>(
   'gruppi/gruppoRecuperatoDaSync',

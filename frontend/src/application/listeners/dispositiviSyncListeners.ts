@@ -6,6 +6,10 @@ import {
   verifyGroupRevoke,
 } from '../../generated/tacitus_protocol';
 import {
+  normalizzaNickname,
+  validaNickname,
+} from '../../domain/identitaLocale';
+import {
   parseNomeGruppo,
   type CertificatoMembroGruppo,
   type GroupId,
@@ -16,32 +20,34 @@ import {
   type RevocaGruppo,
   type StatoGruppo,
 } from '../../domain/gruppi';
-import {
-  isValidReactionEmoji,
-  isValidReplyMessageId,
-  MAX_MESSAGE_LENGTH,
-  type ContattoCondiviso,
-  type Messaggio,
-  type RiferimentoRisposta,
-} from '../../domain/messaggi';
+import type { Messaggio } from '../../domain/messaggi';
 import {
   calcolaContattiDaRichiedere,
   type BundleMigrazione,
   type ContattoMigrazione,
 } from '../../domain/mergeIdentita';
+import type { Contatto } from '../../domain/relazioni';
 import {
   applicaDeltaIdempotente,
   calcolaDeltaMancante,
-  PRIMARY_DEVICE_ID,
+  haGapLogSyncPerPeer,
   type EventoLogSync,
   type OperazioneSync,
   type VettoreStatoSync,
 } from '../../domain/sincronizzazioneDispositivi';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
-import { fromBase64Url } from '../../infrastructure/encoding/base64Url';
-import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
-import type { LocalIdentity } from '../../infrastructure/identity/identityProvider';
-import { serializeContenutoMessaggio } from '../../infrastructure/messaging/contenutiMessaggio';
+import {
+  fromBase64Url,
+  toBase64Url,
+} from '../../infrastructure/encoding/base64Url';
+import {
+  leggiIdentitaLocale,
+  memorizzaIdentitaLocale,
+} from '../../infrastructure/identity/identitaLocaleCorrente';
+import {
+  updateStoredIdentityNickname,
+  type LocalIdentity,
+} from '../../infrastructure/identity/identityProvider';
 import {
   deletePendingMigration,
   loadPendingMigration,
@@ -55,17 +61,15 @@ import {
   getPeerSyncKey,
   parseSyncHandshake,
   resetDeviceSyncCrypto,
+  resetDeviceSyncSession,
   verifyAndEstablishPeerSyncKey,
   type SyncHandshakeMessage,
 } from '../../infrastructure/security/deviceSyncCrypto';
-import { generaMessaggioId } from '../../infrastructure/secure-session/sessioniSicure';
-import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
-import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 import {
-  bozzaAggiornata,
+  conversazioneSelezionata,
+  letturaConversazioneSincronizzata,
   messaggiConversazioneUniti,
   reazioneSincronizzataApplicata,
-  rispostaImpostata,
 } from '../store/conversazioniSlice';
 import {
   deltaSyncRemotoApplicato,
@@ -76,18 +80,16 @@ import {
 } from '../store/dispositiviSlice';
 import {
   codaDrenata,
-  erroreGruppoRelayRicevuto,
+  contattoAssociato,
+  contattoBloccato,
+  contattoRimosso,
+  contattoSbloccato,
   gruppoRecuperatoDaSync,
   gruppoSciolto,
-  invioContattoCondivisoGruppoRemotoDispositivoRichiesto,
-  invioContattoCondivisoRemotoDispositivoRichiesto,
-  invioRemotoDispositivoRichiesto,
-  invioRemotoGruppoDispositivoRichiesto,
+  gruppoSelezionato,
   invitoGruppoAccettatoRicevuto,
   invitoGruppoAnnullatoRicevuto,
   invitoGruppoRifiutatoRicevuto,
-  membroGruppoOfflineRicevuto,
-  membroGruppoOnlineRicevuto,
   membroGruppoRimosso,
   membroGruppoUscitoRicevuto,
   messaggioGruppoInviato,
@@ -96,33 +98,29 @@ import {
   messaggioRicevuto,
   reazioneApplicata,
   reazioneGruppoApplicata,
-  reazioneGruppoRemotaDispositivoRichiesta,
-  reazioneRemotaDispositivoRichiesta,
   relayDisconnesso,
-  sessioneSicuraAzzerata,
-  sessioneSicuraStabilita,
+  ricevutaRiconnessioneSalvata,
   sincronizzazioneManualeRichiesta,
   statoApplicazioneBloccato,
   statoGruppoApplicato,
   syncDispositivoRicevuto,
 } from '../store/eventi';
-import { avvisoMostrato, erroreMostrato } from '../store/feedbackSlice';
+import { avvisoMostrato } from '../store/feedbackSlice';
 import {
-  bozzaGruppoAggiornata,
   gruppoCreato,
   gruppoEliminatoLocalmente,
   gruppoSincronizzatoUnito,
   gruppoStatoCambiato,
   invitoGruppoAnnullatoLocalmente,
   invitoGruppoInviatoLocale,
+  letturaGruppoSincronizzata,
   membroGruppoRimossoLocalmente,
   muteGruppoAggiornato,
   muteGruppoSincronizzatoApplicato,
-  presenzeGruppiAzzerate,
-  prontezzaGruppoCambiata,
+  nicknameProprioInGruppiAggiornato,
   reazioneGruppoSincronizzataApplicata,
-  rispostaGruppoImpostata,
 } from '../store/gruppiSlice';
+import { nicknameLocaleAggiornato } from '../store/identitaLocaleSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import {
   messaggiSalvatiUniti,
@@ -130,14 +128,27 @@ import {
   reazioneSalvataApplicata,
   reazioneSalvataSincronizzataApplicata,
 } from '../store/messaggiSalvatiSlice';
-import { contattiSincronizzatiUniti } from '../store/relazioniSlice';
+import {
+  contattiSincronizzatiUniti,
+  relazioneSincronizzataApplicata,
+} from '../store/relazioniSlice';
 import type { RootState } from '../store/store';
+
+type SnapshotContactEntry = ContattoMigrazione & {
+  ricevutaRiconnessione?: Contatto['ricevutaRiconnessione'];
+  offlineCapable?: boolean;
+};
 
 type DeviceSyncEnvelope =
   | { kind: 'sync.vector'; vector: VettoreStatoSync }
   | { kind: 'sync.delta'; entries: EventoLogSync[] }
   | { kind: 'sync.snapshot_request' }
-  | { kind: 'sync.snapshot_contacts'; contatti: ContattoMigrazione[] }
+  | {
+      kind: 'sync.snapshot_identity';
+      nickname: string;
+      nicknameUpdatedAt: number;
+    }
+  | { kind: 'sync.snapshot_contacts'; contatti: SnapshotContactEntry[] }
   | {
       kind: 'sync.snapshot_conv';
       tacitusId: TacitusId;
@@ -154,26 +165,11 @@ type DeviceSyncEnvelope =
       membri?: Record<TacitusId, MembroGruppo>;
       invitatiInAttesa?: Record<TacitusId, InvitoGruppoInviato>;
       revoche?: Record<TacitusId, RevocaGruppo>;
-      presenze?: Record<TacitusId, boolean>;
       messaggi: MessaggioGruppo[];
       silenziatoFinoA?: MuteGruppo | null;
       notificaMenzioniQuandoSilenziato?: boolean;
     }
-  | {
-      kind: 'sync.group_cert_recovery';
-      groupId: GroupId;
-      nome: string;
-      creatoreId: TacitusId;
-      epocaCorrente: number;
-      certificatoMembro: CertificatoMembroGruppo;
-      membri?: Record<TacitusId, MembroGruppo>;
-      revoche?: Record<TacitusId, RevocaGruppo>;
-    }
-  | { kind: 'sync.group_deleted'; groupId: GroupId }
-  | { kind: 'sync.snapshot_group_ids'; groupIds: GroupId[] }
   | { kind: 'sync.snapshot_saved'; messaggi: Messaggio[] }
-  | { kind: 'sync.snapshot_ready_contacts'; contatti: TacitusId[] }
-  | { kind: 'sync.snapshot_ready_groups'; gruppi: GroupId[] }
   | { kind: 'sync.migration_contacts'; contatti: ContattoMigrazione[] }
   | {
       kind: 'sync.migration_conv';
@@ -194,54 +190,7 @@ type DeviceSyncEnvelope =
       sorgenteTacitusId: TacitusId;
       contatti: ContattoMigrazione[];
     }
-  | { kind: 'sync.migration_ack' }
-  | {
-      kind: 'sync.remote_send_1to1';
-      requestId: string;
-      tacitusId: TacitusId;
-      testo: string;
-      rispostaA?: RiferimentoRisposta;
-    }
-  | {
-      kind: 'sync.remote_send_group';
-      requestId: string;
-      groupId: GroupId;
-      testo: string;
-      rispostaA?: RiferimentoRisposta;
-      menzioni?: TacitusId[];
-    }
-  | {
-      kind: 'sync.remote_react_1to1';
-      requestId: string;
-      tacitusId: TacitusId;
-      targetMessageId: string;
-      emoji: string | null;
-    }
-  | {
-      kind: 'sync.remote_react_group';
-      requestId: string;
-      groupId: GroupId;
-      targetMessageId: string;
-      emoji: string | null;
-    }
-  | {
-      kind: 'sync.remote_contact_1to1';
-      requestId: string;
-      tacitusId: TacitusId;
-      contatto: ContattoCondiviso;
-    }
-  | {
-      kind: 'sync.remote_contact_group';
-      requestId: string;
-      groupId: GroupId;
-      contatto: ContattoCondiviso;
-    }
-  | { kind: 'sync.remote_send_ack'; requestId: string }
-  | { kind: 'sync.remote_send_error'; requestId: string; message: string };
-
-type PendingRemoteRequest =
-  | { scope: 'contatto'; tacitusId: TacitusId; testo: string }
-  | { scope: 'gruppo'; groupId: GroupId; testo: string };
+  | { kind: 'sync.migration_ack' };
 
 const MAX_CHUNK_ITEMS = 25;
 const MAX_PLAINTEXT_BYTES = 24_000;
@@ -268,16 +217,10 @@ const readLocalIdentitySafe = (): LocalIdentity | undefined => {
   }
 };
 
-const isLinkedDevice = (): boolean =>
-  readLocalIdentitySafe()?.provider === 'linked-device';
-
 const getOnlineSiblingDevices = (state: RootState) =>
   state.dispositivi.dispositivi.filter(
     d => d.deviceId !== state.dispositivi.deviceIdLocale && d.online,
   );
-
-const getOnlinePrimaryDevice = (state: RootState) =>
-  getOnlineSiblingDevices(state).find(d => d.deviceId === PRIMARY_DEVICE_ID);
 
 const BASE64URL_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -325,7 +268,7 @@ const verifyRecoveredGroupPayload = (params: {
   let creatorDoc: IdentityDocument | undefined;
   try {
     creatorDoc = new IdentityDocument(
-      params.cert.creatoreNickname,
+      params.cert.creatoreIdentityNickname ?? params.cert.creatoreNickname,
       fromBase64Url(params.cert.creatorePublicKey),
     );
     if (parseTacitusId(creatorDoc.id) !== params.creatoreId) return undefined;
@@ -469,42 +412,6 @@ const sendChunkedItems = async <T>(
   }
 };
 
-const collectReadyContacts = (state: RootState): TacitusId[] =>
-  (Object.entries(state.sessioniSicure) as Array<[TacitusId, string]>)
-    .filter(
-      ([tacitusId, status]) =>
-        status === 'pronta' && sessioniSicureAttive.pronta(tacitusId),
-    )
-    .map(([tacitusId]) => tacitusId);
-
-const collectReadyGroups = (state: RootState): GroupId[] =>
-  (Object.keys(state.gruppi.prontiPerGruppo) as GroupId[]).filter(
-    groupId =>
-      state.gruppi.perGruppo[groupId]?.stato === 'attivo' &&
-      state.gruppi.prontiPerGruppo[groupId] === true &&
-      sessioniGruppoAttive.pronto(groupId),
-  );
-
-const sendReadyContactsSnapshot = async (
-  state: RootState,
-  targetDeviceId: string,
-): Promise<void> => {
-  await sendEncryptedEnvelope(targetDeviceId, {
-    kind: 'sync.snapshot_ready_contacts',
-    contatti: collectReadyContacts(state),
-  });
-};
-
-const sendReadyGroupsSnapshot = async (
-  state: RootState,
-  targetDeviceId: string,
-): Promise<void> => {
-  await sendEncryptedEnvelope(targetDeviceId, {
-    kind: 'sync.snapshot_ready_groups',
-    gruppi: collectReadyGroups(state),
-  });
-};
-
 const sendGroupSnapshotToPeer = async (
   state: RootState,
   targetDeviceId: string,
@@ -513,7 +420,6 @@ const sendGroupSnapshotToPeer = async (
 ): Promise<void> => {
   const gruppo = state.gruppi.perGruppo[groupId];
   if (!gruppo) return;
-  const presenze = state.gruppi.presenzePerGruppo[groupId] ?? {};
   const baseMeta = {
     kind: 'sync.snapshot_group' as const,
     groupId,
@@ -524,7 +430,6 @@ const sendGroupSnapshotToPeer = async (
     certificatoMembro: gruppo.certificatoMembro,
     membri: gruppo.membri,
     invitatiInAttesa: gruppo.invitatiInAttesa,
-    presenze,
     messaggi: [] as MessaggioGruppo[],
     silenziatoFinoA: gruppo.silenziatoFinoA ?? null,
     ...(gruppo.notificaMenzioniQuandoSilenziato !== undefined
@@ -539,7 +444,6 @@ const sendGroupSnapshotToPeer = async (
     revoche: gruppo.revoche,
   });
   if (!metaSent && Object.keys(gruppo.revoche).length > 0) {
-    // Se revoche eccede il limite frame del relay, invia prima le revoche più recenti che stanno nel budget
     const sortedRevoche = Object.values(gruppo.revoche).sort(
       (a, b) => b.epoca - a.epoca,
     );
@@ -574,11 +478,29 @@ const sendFullSnapshotToPeer = async (
   getState: () => unknown,
   targetDeviceId: string,
 ): Promise<void> => {
-  if (isLinkedDevice()) return;
   const initial = getState() as RootState;
-  const contatti: ContattoMigrazione[] = Object.values(
+  if (
+    initial.identitaLocale.stato === 'pronta' &&
+    initial.identitaLocale.nicknameUpdatedAt !== undefined
+  ) {
+    await sendEncryptedEnvelope(targetDeviceId, {
+      kind: 'sync.snapshot_identity',
+      nickname: initial.identitaLocale.identita.nickname,
+      nicknameUpdatedAt: initial.identitaLocale.nicknameUpdatedAt,
+    });
+  }
+  const contatti: SnapshotContactEntry[] = Object.values(
     initial.relazioni.contatti,
-  ).map(c => ({ tacitusId: c.tacitusId, nickname: c.nickname }));
+  ).map(c => ({
+    tacitusId: c.tacitusId,
+    nickname: c.nickname,
+    ...(c.ricevutaRiconnessione
+      ? { ricevutaRiconnessione: c.ricevutaRiconnessione }
+      : {}),
+    ...(initial.relazioni.relazioni[c.tacitusId]?.offlineCapable
+      ? { offlineCapable: true }
+      : {}),
+  }));
   if (contatti.length > 0) {
     await sendChunkedItems(targetDeviceId, contatti, chunk => ({
       kind: 'sync.snapshot_contacts',
@@ -590,7 +512,7 @@ const sendFullSnapshotToPeer = async (
   ) as TacitusId[];
   for (const tacitusId of convIds) {
     const conv = (getState() as RootState).conversazioni.perContatto[tacitusId];
-    if (!conv) continue;
+    if (!conv || conv.messaggi.length === 0) continue;
     await sendChunkedItems(targetDeviceId, conv.messaggi, chunk => ({
       kind: 'sync.snapshot_conv',
       tacitusId,
@@ -615,13 +537,6 @@ const sendFullSnapshotToPeer = async (
       messaggi: chunk,
     }));
   }
-  const latest = getState() as RootState;
-  await sendEncryptedEnvelope(targetDeviceId, {
-    kind: 'sync.snapshot_group_ids',
-    groupIds: Object.keys(latest.gruppi.perGruppo) as GroupId[],
-  });
-  await sendReadyContactsSnapshot(latest, targetDeviceId);
-  await sendReadyGroupsSnapshot(latest, targetDeviceId);
 };
 
 const sendMigrationBundleToPeer = async (
@@ -668,32 +583,8 @@ const sendMigrationBundleToPeer = async (
   });
 };
 
-const isPrimaryGroupSyncAction = isAnyOf(
-  gruppoCreato,
-  statoGruppoApplicato,
-  gruppoStatoCambiato,
-  prontezzaGruppoCambiata,
-  membroGruppoOnlineRicevuto,
-  membroGruppoOfflineRicevuto,
-  membroGruppoUscitoRicevuto,
-  membroGruppoRimosso,
-  membroGruppoRimossoLocalmente,
-  gruppoSciolto,
-  invitoGruppoInviatoLocale,
-  invitoGruppoAnnullatoLocalmente,
-  invitoGruppoAnnullatoRicevuto,
-  invitoGruppoAccettatoRicevuto,
-  invitoGruppoRifiutatoRicevuto,
-  erroreGruppoRelayRicevuto,
-  gruppoEliminatoLocalmente,
-);
-
-const extractGroupIdFromAction = (
-  action: ReturnType<typeof isPrimaryGroupSyncAction> extends boolean
-    ? Parameters<typeof isPrimaryGroupSyncAction>[0]
-    : never,
-): GroupId | undefined => {
-  if (gruppoEliminatoLocalmente.match(action) || gruppoSciolto.match(action)) {
+const extractGroupIdFromAction = (action: unknown): GroupId | undefined => {
+  if (gruppoSciolto.match(action)) {
     return action.payload;
   }
   if (gruppoCreato.match(action)) {
@@ -702,9 +593,6 @@ const extractGroupIdFromAction = (
   if (
     statoGruppoApplicato.match(action) ||
     gruppoStatoCambiato.match(action) ||
-    prontezzaGruppoCambiata.match(action) ||
-    membroGruppoOnlineRicevuto.match(action) ||
-    membroGruppoOfflineRicevuto.match(action) ||
     membroGruppoUscitoRicevuto.match(action) ||
     membroGruppoRimosso.match(action) ||
     membroGruppoRimossoLocalmente.match(action) ||
@@ -712,22 +600,94 @@ const extractGroupIdFromAction = (
     invitoGruppoAnnullatoLocalmente.match(action) ||
     invitoGruppoAnnullatoRicevuto.match(action) ||
     invitoGruppoAccettatoRicevuto.match(action) ||
-    invitoGruppoRifiutatoRicevuto.match(action) ||
-    erroreGruppoRelayRicevuto.match(action)
+    invitoGruppoRifiutatoRicevuto.match(action)
   ) {
     return action.payload.groupId;
   }
   return undefined;
 };
 
+const isSyncableLocalEvent = isAnyOf(
+  messaggioInviato,
+  messaggioRicevuto,
+  messaggioGruppoInviato,
+  messaggioGruppoRicevuto,
+  messaggioSalvatoAggiunto,
+  muteGruppoAggiornato,
+  reazioneApplicata,
+  reazioneGruppoApplicata,
+  reazioneSalvataApplicata,
+  conversazioneSelezionata,
+  gruppoSelezionato,
+  contattoAssociato,
+  ricevutaRiconnessioneSalvata,
+  contattoRimosso,
+  contattoBloccato,
+  contattoSbloccato,
+  gruppoCreato,
+  statoGruppoApplicato,
+  membroGruppoRimosso,
+  membroGruppoRimossoLocalmente,
+  membroGruppoUscitoRicevuto,
+  gruppoSciolto,
+  gruppoStatoCambiato,
+  gruppoEliminatoLocalmente,
+  invitoGruppoInviatoLocale,
+  invitoGruppoAnnullatoLocalmente,
+  invitoGruppoAnnullatoRicevuto,
+  invitoGruppoAccettatoRicevuto,
+  invitoGruppoRifiutatoRicevuto,
+  nicknameLocaleAggiornato,
+);
+
 export const registerDispositiviSyncListeners = (
   startListening: StartListening,
 ): void => {
   const handshakeSentToPeer = new Set<string>();
+  const lastRepliedPeerNonce = new Map<string, string>();
   const pendingHandshakes = new Map<string, SyncHandshakeMessage>();
   const migrationSendingToPeer = new Set<string>();
+  const snapshotRequestedFromPeer = new Set<string>();
   const peerQueues = new Map<string, Promise<void>>();
-  const pendingRemoteRequests = new Map<string, PendingRemoteRequest>();
+  let applyingRemoteSync = false;
+
+  const applyRemoteNicknameUpdate = (
+    dispatch: (action: { type: string; payload?: unknown }) => unknown,
+    getState: () => unknown,
+    rawNickname: string,
+    aggiornatoIl: number,
+  ) => {
+    const latest = getState() as RootState;
+    if (latest.identitaLocale.stato !== 'pronta') return;
+    if (!Number.isSafeInteger(aggiornatoIl) || aggiornatoIl < 1) return;
+    const currentUpdatedAt = latest.identitaLocale.nicknameUpdatedAt ?? 0;
+    if (aggiornatoIl <= currentUpdatedAt) return;
+    const normalized = normalizzaNickname(rawNickname);
+    if (validaNickname(normalized)) return;
+    dispatch(
+      nicknameLocaleAggiornato({
+        nickname: normalized,
+        aggiornatoIl,
+      }),
+    );
+    dispatch(
+      nicknameProprioInGruppiAggiornato({
+        tacitusId: latest.identitaLocale.identita.tacitusId,
+        nickname: normalized,
+      }),
+    );
+    try {
+      const local = leggiIdentitaLocale();
+      memorizzaIdentitaLocale({
+        ...local,
+        ...(local.identityNickname ? {} : { identityNickname: local.nickname }),
+        nickname: normalized,
+      });
+    } catch {
+      // Ignore if local identity is not mounted in unit test.
+    }
+    void updateStoredIdentityNickname(normalized).catch(() => undefined);
+  };
 
   const enqueuePeerTask = (
     peerDeviceId: string,
@@ -746,49 +706,17 @@ export const registerDispositiviSyncListeners = (
     return next;
   };
 
-  const resetSyncSessionState = () => {
+  const resetSyncSessionState = (preserveReplayHistory: boolean) => {
     handshakeSentToPeer.clear();
+    lastRepliedPeerNonce.clear();
     pendingHandshakes.clear();
     migrationSendingToPeer.clear();
-    pendingRemoteRequests.clear();
+    snapshotRequestedFromPeer.clear();
     peerQueues.clear();
-    resetDeviceSyncCrypto();
-  };
-
-  const resetLinkedDeviceRemoteState = (
-    state: RootState,
-    dispatch: (action: unknown) => unknown,
-  ) => {
-    if (!isLinkedDevice()) return;
-    const hadPendingRequests = pendingRemoteRequests.size > 0;
-    pendingRemoteRequests.clear();
-    if (hadPendingRequests) {
-      dispatch(
-        erroreMostrato(
-          'Dispositivo principale disconnesso durante l’invio. Riprova appena torna online.',
-        ),
-      );
-    }
-    for (const tacitusId of Object.keys(state.sessioniSicure) as TacitusId[]) {
-      if (
-        state.sessioniSicure[tacitusId] === 'pronta' &&
-        !sessioniSicureAttive.pronta(tacitusId)
-      ) {
-        dispatch(sessioneSicuraAzzerata(tacitusId));
-      }
-    }
-    for (const groupId of Object.keys(
-      state.gruppi.prontiPerGruppo,
-    ) as GroupId[]) {
-      if (
-        state.gruppi.prontiPerGruppo[groupId] === true &&
-        !sessioniGruppoAttive.pronto(groupId)
-      ) {
-        dispatch(prontezzaGruppoCambiata({ groupId, pronto: false }));
-      }
-    }
-    if (Object.keys(state.gruppi.presenzePerGruppo).length > 0) {
-      dispatch(presenzeGruppiAzzerate());
+    if (preserveReplayHistory) {
+      resetDeviceSyncSession();
+    } else {
+      resetDeviceSyncCrypto();
     }
   };
 
@@ -799,12 +727,14 @@ export const registerDispositiviSyncListeners = (
   ) => {
     if (state.connessioneRelay !== 'online') return;
     if (state.identitaLocale.stato !== 'pronta') return;
+    if (!state.dispositivi.deviceIdLocale) return;
     if (!force && handshakeSentToPeer.has(peerDeviceId)) return;
     try {
       const localIdentity = leggiIdentitaLocale();
       const handshake = await createSignedSyncHandshake(
         localIdentity,
         state.dispositivi.deviceIdLocale,
+        peerDeviceId,
       );
       handshakeSentToPeer.add(peerDeviceId);
       leggiRelay().inviaSyncDispositivo?.(
@@ -827,11 +757,7 @@ export const registerDispositiviSyncListeners = (
     const localIdentity = readLocalIdentitySafe();
     if (!localIdentity) return;
 
-    if (
-      localIdentity.provider === 'linked-device' &&
-      peerDeviceId === PRIMARY_DEVICE_ID &&
-      !migrationSendingToPeer.has(peerDeviceId)
-    ) {
+    if (!migrationSendingToPeer.has(peerDeviceId)) {
       try {
         const pendingMigration = await loadPendingMigration(
           localIdentity,
@@ -846,38 +772,16 @@ export const registerDispositiviSyncListeners = (
     }
 
     const latest = getState() as RootState;
-    if (
-      localIdentity.provider === 'linked-device' &&
-      peerDeviceId === PRIMARY_DEVICE_ID
-    ) {
-      for (const gruppo of Object.values(latest.gruppi.perGruppo)) {
-        if (
-          gruppo.stato === 'attivo' &&
-          isValidGroupCertificate(gruppo.certificatoMembro)
-        ) {
-          await sendEncryptedEnvelope(peerDeviceId, {
-            kind: 'sync.group_cert_recovery',
-            groupId: gruppo.groupId,
-            nome: gruppo.nome,
-            creatoreId: gruppo.creatoreId,
-            epocaCorrente: gruppo.epocaCorrente,
-            certificatoMembro: gruppo.certificatoMembro,
-            membri: gruppo.membri,
-            revoche: gruppo.revoche,
-          });
-        }
-      }
-    }
-
     await sendEncryptedEnvelope(peerDeviceId, {
       kind: 'sync.vector',
       vector: latest.dispositivi.vettoreSync,
     });
 
     if (
-      localIdentity.provider === 'linked-device' &&
-      peerDeviceId === PRIMARY_DEVICE_ID
+      Object.keys(latest.dispositivi.vettoreSync).length === 0 &&
+      !snapshotRequestedFromPeer.has(peerDeviceId)
     ) {
+      snapshotRequestedFromPeer.add(peerDeviceId);
       await sendEncryptedEnvelope(peerDeviceId, {
         kind: 'sync.snapshot_request',
       });
@@ -891,42 +795,70 @@ export const registerDispositiviSyncListeners = (
   ): Promise<boolean> => {
     const state = getState() as RootState;
     if (state.identitaLocale.stato !== 'pronta') return false;
+    if (
+      state.dispositivi.revoche.some(r => r.targetDeviceId === fromDeviceId)
+    ) {
+      pendingHandshakes.delete(fromDeviceId);
+      return false;
+    }
+    const localIdentity = readLocalIdentitySafe();
+    if (!localIdentity) return false;
     const peerDevice = state.dispositivi.dispositivi.find(
       d => d.deviceId === fromDeviceId,
     );
-    if (!peerDevice) {
-      pendingHandshakes.set(fromDeviceId, handshake);
-      try {
-        leggiRelay().elencaDispositivi?.();
-      } catch {
-        // Ignore if disconnected.
+    const hadPeerKeyBefore = Boolean(getPeerSyncKey(fromDeviceId));
+    try {
+      await verifyAndEstablishPeerSyncKey({
+        tacitusId: state.identitaLocale.identita.tacitusId,
+        localDeviceId: state.dispositivi.deviceIdLocale,
+        peerDeviceId: fromDeviceId,
+        peerIdentityPublicKeyB64: toBase64Url(localIdentity.publicKey),
+        fallbackPeerPublicKeyB64: peerDevice?.devicePublicKey,
+        handshake,
+      });
+    } catch {
+      if (!peerDevice) {
+        pendingHandshakes.set(fromDeviceId, handshake);
+        try {
+          leggiRelay().elencaDispositivi?.();
+        } catch {
+          // Ignore if disconnected.
+        }
       }
       return false;
     }
     pendingHandshakes.delete(fromDeviceId);
-    try {
-      await verifyAndEstablishPeerSyncKey({
-        tacitusId: state.identitaLocale.identita.tacitusId,
-        peerDeviceId: fromDeviceId,
-        peerIdentityPublicKeyB64: peerDevice.devicePublicKey,
-        handshake,
-      });
-    } catch {
-      return false;
+    if (!peerDevice) {
+      try {
+        leggiRelay().elencaDispositivi?.();
+      } catch {
+        // Best-effort device directory refresh.
+      }
     }
-    await initiateHandshakeWithPeer(state, fromDeviceId, false);
+    if (!handshakeSentToPeer.has(fromDeviceId)) {
+      await initiateHandshakeWithPeer(state, fromDeviceId, false);
+    } else if (
+      hadPeerKeyBefore &&
+      lastRepliedPeerNonce.get(fromDeviceId) !== handshake.handshakeNonce
+    ) {
+      lastRepliedPeerNonce.set(fromDeviceId, handshake.handshakeNonce);
+      await initiateHandshakeWithPeer(state, fromDeviceId, true);
+    }
     await runPostHandshakeSync(getState, fromDeviceId);
     return true;
   };
 
   startListening({
-    matcher: isAnyOf(
-      relayDisconnesso,
-      statoApplicazioneBloccato,
-      statoDispositiviResettato,
-    ),
+    actionCreator: relayDisconnesso,
     effect: () => {
-      resetSyncSessionState();
+      resetSyncSessionState(true);
+    },
+  });
+
+  startListening({
+    matcher: isAnyOf(statoApplicazioneBloccato, statoDispositiviResettato),
+    effect: () => {
+      resetSyncSessionState(false);
     },
   });
 
@@ -964,8 +896,8 @@ export const registerDispositiviSyncListeners = (
       dispatch(
         avvisoMostrato(
           siblings.length > 0
-            ? 'Sincronizzazione E2EE avviata con i tuoi dispositivi online.'
-            : 'Nessun altro dispositivo online al momento. Si sincronizzerà automaticamente appena torna online.',
+            ? 'Sincronizzazione avviata con gli altri dispositivi online.'
+            : 'Nessun altro dispositivo online al momento.',
         ),
       );
     },
@@ -973,7 +905,7 @@ export const registerDispositiviSyncListeners = (
 
   startListening({
     matcher: isAnyOf(statoDispositiviAggiornato, presenzaDispositivoAggiornata),
-    effect: async (action, { dispatch, getState }) => {
+    effect: async (action, { getState }) => {
       const state = getState() as RootState;
       if (presenzaDispositivoAggiornata.match(action)) {
         const peerDeviceId = action.payload.deviceId;
@@ -995,14 +927,13 @@ export const registerDispositiviSyncListeners = (
             }
             deletePeerSyncKey(peerDeviceId);
             handshakeSentToPeer.delete(peerDeviceId);
+            snapshotRequestedFromPeer.delete(peerDeviceId);
             await initiateHandshakeWithPeer(latest, peerDeviceId, true);
           } else {
             deletePeerSyncKey(peerDeviceId);
             handshakeSentToPeer.delete(peerDeviceId);
             migrationSendingToPeer.delete(peerDeviceId);
-            if (peerDeviceId === PRIMARY_DEVICE_ID) {
-              resetLinkedDeviceRemoteState(latest, dispatch);
-            }
+            snapshotRequestedFromPeer.delete(peerDeviceId);
           }
         });
         return;
@@ -1015,12 +946,9 @@ export const registerDispositiviSyncListeners = (
             deletePeerSyncKey(device.deviceId);
             handshakeSentToPeer.delete(device.deviceId);
             migrationSendingToPeer.delete(device.deviceId);
+            snapshotRequestedFromPeer.delete(device.deviceId);
           });
         }
-      }
-
-      if (isLinkedDevice() && !getOnlinePrimaryDevice(state)) {
-        resetLinkedDeviceRemoteState(state, dispatch);
       }
 
       const syncedInPending = new Set<string>();
@@ -1051,286 +979,12 @@ export const registerDispositiviSyncListeners = (
   });
 
   startListening({
-    matcher: isAnyOf(sessioneSicuraStabilita, sessioneSicuraAzzerata),
-    effect: async (_action, { getState }) => {
-      if (isLinkedDevice()) return;
-      const peers = getOnlineSiblingDevices(getState() as RootState);
-      if (peers.length === 0) return;
-      for (const peer of peers) {
-        await enqueuePeerTask(peer.deviceId, async () => {
-          await sendReadyContactsSnapshot(
-            getState() as RootState,
-            peer.deviceId,
-          );
-        });
-      }
-    },
-  });
-
-  startListening({
-    matcher: isPrimaryGroupSyncAction,
-    effect: async (action, { getState }) => {
-      if (isLinkedDevice()) return;
-      const peers = getOnlineSiblingDevices(getState() as RootState);
-      if (peers.length === 0) return;
-
-      if (gruppoEliminatoLocalmente.match(action)) {
-        for (const peer of peers) {
-          await enqueuePeerTask(peer.deviceId, async () => {
-            await sendEncryptedEnvelope(peer.deviceId, {
-              kind: 'sync.group_deleted',
-              groupId: action.payload,
-            });
-            await sendReadyGroupsSnapshot(
-              getState() as RootState,
-              peer.deviceId,
-            );
-          });
-        }
-        return;
-      }
-
-      const targetGroupId = extractGroupIdFromAction(action);
-      for (const peer of peers) {
-        await enqueuePeerTask(peer.deviceId, async () => {
-          const latest = getState() as RootState;
-          if (targetGroupId) {
-            await sendGroupSnapshotToPeer(
-              latest,
-              peer.deviceId,
-              targetGroupId,
-              false,
-            );
-          } else {
-            for (const groupId of Object.keys(
-              latest.gruppi.perGruppo,
-            ) as GroupId[]) {
-              await sendGroupSnapshotToPeer(
-                latest,
-                peer.deviceId,
-                groupId,
-                false,
-              );
-            }
-          }
-          await sendReadyGroupsSnapshot(getState() as RootState, peer.deviceId);
-        });
-      }
-    },
-  });
-
-  startListening({
-    actionCreator: invioRemotoGruppoDispositivoRichiesto,
-    effect: async ({ payload }, { dispatch, getState }) => {
-      const state = getState() as RootState;
-      const primary = getOnlinePrimaryDevice(state);
-      if (!primary || !getPeerSyncKey(primary.deviceId)) {
-        dispatch(
-          erroreMostrato(
-            'Per inviare nel Gruppo da questo dispositivo collegato, tieni online il dispositivo principale per completare la cifratura E2EE.',
-          ),
-        );
-        return;
-      }
-      const requestId = generaMessaggioId();
-      pendingRemoteRequests.set(requestId, {
-        scope: 'gruppo',
-        groupId: payload.groupId,
-        testo: payload.testo,
-      });
-      const sent = await sendEncryptedEnvelope(primary.deviceId, {
-        kind: 'sync.remote_send_group',
-        requestId,
-        groupId: payload.groupId,
-        testo: payload.testo,
-        ...(payload.rispostaA ? { rispostaA: payload.rispostaA } : {}),
-        ...(payload.menzioni && payload.menzioni.length > 0
-          ? { menzioni: payload.menzioni }
-          : {}),
-      });
-      if (!sent) {
-        pendingRemoteRequests.delete(requestId);
-        dispatch(
-          erroreMostrato(
-            'Invio nel Gruppo tramite dispositivo principale non riuscito.',
-          ),
-        );
-      }
-    },
-  });
-
-  startListening({
-    actionCreator: invioRemotoDispositivoRichiesto,
-    effect: async ({ payload }, { dispatch, getState }) => {
-      const state = getState() as RootState;
-      const primary = getOnlinePrimaryDevice(state);
-      if (!primary || !getPeerSyncKey(primary.deviceId)) {
-        dispatch(
-          erroreMostrato(
-            'Per inviare da questo dispositivo collegato, tieni online il dispositivo principale per completare la cifratura E2EE.',
-          ),
-        );
-        return;
-      }
-      const requestId = generaMessaggioId();
-      pendingRemoteRequests.set(requestId, {
-        scope: 'contatto',
-        tacitusId: payload.tacitusId,
-        testo: payload.testo,
-      });
-      const sent = await sendEncryptedEnvelope(primary.deviceId, {
-        kind: 'sync.remote_send_1to1',
-        requestId,
-        tacitusId: payload.tacitusId,
-        testo: payload.testo,
-        ...(payload.rispostaA ? { rispostaA: payload.rispostaA } : {}),
-      });
-      if (!sent) {
-        pendingRemoteRequests.delete(requestId);
-        dispatch(
-          erroreMostrato('Invio tramite dispositivo principale non riuscito.'),
-        );
-      }
-    },
-  });
-
-  startListening({
-    actionCreator: reazioneGruppoRemotaDispositivoRichiesta,
-    effect: async ({ payload }, { dispatch, getState }) => {
-      const state = getState() as RootState;
-      const primary = getOnlinePrimaryDevice(state);
-      if (!primary || !getPeerSyncKey(primary.deviceId)) {
-        dispatch(
-          erroreMostrato(
-            'Tieni online il dispositivo principale per inviare reazioni nel Gruppo.',
-          ),
-        );
-        return;
-      }
-      const requestId = generaMessaggioId();
-      const sent = await sendEncryptedEnvelope(primary.deviceId, {
-        kind: 'sync.remote_react_group',
-        requestId,
-        groupId: payload.groupId,
-        targetMessageId: payload.targetMessageId,
-        emoji: payload.emoji,
-      });
-      if (!sent) {
-        dispatch(
-          erroreMostrato(
-            'Invio reazione tramite dispositivo principale fallito.',
-          ),
-        );
-      }
-    },
-  });
-
-  startListening({
-    actionCreator: reazioneRemotaDispositivoRichiesta,
-    effect: async ({ payload }, { dispatch, getState }) => {
-      const state = getState() as RootState;
-      const primary = getOnlinePrimaryDevice(state);
-      if (!primary || !getPeerSyncKey(primary.deviceId)) {
-        dispatch(
-          erroreMostrato(
-            'Tieni online il dispositivo principale per inviare reazioni.',
-          ),
-        );
-        return;
-      }
-      const requestId = generaMessaggioId();
-      const sent = await sendEncryptedEnvelope(primary.deviceId, {
-        kind: 'sync.remote_react_1to1',
-        requestId,
-        tacitusId: payload.tacitusId,
-        targetMessageId: payload.targetMessageId,
-        emoji: payload.emoji,
-      });
-      if (!sent) {
-        dispatch(
-          erroreMostrato(
-            'Invio reazione tramite dispositivo principale fallito.',
-          ),
-        );
-      }
-    },
-  });
-
-  startListening({
-    actionCreator: invioContattoCondivisoGruppoRemotoDispositivoRichiesto,
-    effect: async ({ payload }, { dispatch, getState }) => {
-      const state = getState() as RootState;
-      const primary = getOnlinePrimaryDevice(state);
-      if (!primary || !getPeerSyncKey(primary.deviceId)) {
-        dispatch(
-          erroreMostrato(
-            'Tieni online il dispositivo principale per condividere contatti nel Gruppo.',
-          ),
-        );
-        return;
-      }
-      const requestId = generaMessaggioId();
-      const sent = await sendEncryptedEnvelope(primary.deviceId, {
-        kind: 'sync.remote_contact_group',
-        requestId,
-        groupId: payload.groupId,
-        contatto: payload.contatto,
-      });
-      if (!sent) {
-        dispatch(
-          erroreMostrato(
-            'Condivisione contatto tramite dispositivo principale non riuscita.',
-          ),
-        );
-      }
-    },
-  });
-
-  startListening({
-    actionCreator: invioContattoCondivisoRemotoDispositivoRichiesto,
-    effect: async ({ payload }, { dispatch, getState }) => {
-      const state = getState() as RootState;
-      const primary = getOnlinePrimaryDevice(state);
-      if (!primary || !getPeerSyncKey(primary.deviceId)) {
-        dispatch(
-          erroreMostrato(
-            'Tieni online il dispositivo principale per condividere contatti.',
-          ),
-        );
-        return;
-      }
-      const requestId = generaMessaggioId();
-      const sent = await sendEncryptedEnvelope(primary.deviceId, {
-        kind: 'sync.remote_contact_1to1',
-        requestId,
-        tacitusId: payload.tacitusId,
-        contatto: payload.contatto,
-      });
-      if (!sent) {
-        dispatch(
-          erroreMostrato(
-            'Condivisione contatto tramite dispositivo principale non riuscita.',
-          ),
-        );
-      }
-    },
-  });
-
-  startListening({
-    matcher: isAnyOf(
-      messaggioInviato,
-      messaggioRicevuto,
-      messaggioGruppoInviato,
-      messaggioGruppoRicevuto,
-      messaggioSalvatoAggiunto,
-      muteGruppoAggiornato,
-      reazioneApplicata,
-      reazioneGruppoApplicata,
-      reazioneSalvataApplicata,
-    ),
+    matcher: isSyncableLocalEvent,
     effect: async (action, { dispatch, getState }) => {
+      if (applyingRemoteSync) return;
       const state = getState() as RootState;
       if (state.identitaLocale.stato !== 'pronta') return;
+      if (!state.dispositivi?.deviceIdLocale) return;
 
       let op: OperazioneSync | undefined;
       if (messaggioInviato.match(action) || messaggioRicevuto.match(action)) {
@@ -1388,6 +1042,114 @@ export const registerDispositiviSyncListeners = (
           autoreId: action.payload.autoreId,
           emoji: action.payload.emoji,
         };
+      } else if (conversazioneSelezionata.match(action)) {
+        if (!action.payload) return;
+        const conv = state.conversazioni.perContatto[action.payload];
+        const maxCreatedAt = conv?.messaggi.reduce(
+          (max, m) => Math.max(max, m.creatoIl),
+          0,
+        );
+        if (!maxCreatedAt) return;
+        op = {
+          kind: 'lettura.avanza',
+          scopeKind: 'contatto',
+          scopeId: action.payload,
+          lettoFinoA: maxCreatedAt,
+        };
+      } else if (gruppoSelezionato.match(action)) {
+        if (!action.payload) return;
+        const gruppo = state.gruppi.perGruppo[action.payload];
+        const maxCreatedAt = gruppo?.messaggi.reduce(
+          (max, m) => Math.max(max, m.creatoIl),
+          0,
+        );
+        if (!maxCreatedAt) return;
+        op = {
+          kind: 'lettura.avanza',
+          scopeKind: 'gruppo',
+          scopeId: action.payload,
+          lettoFinoA: maxCreatedAt,
+        };
+      } else if (
+        contattoAssociato.match(action) ||
+        ricevutaRiconnessioneSalvata.match(action)
+      ) {
+        const contatto = state.relazioni.contatti[action.payload.tacitusId];
+        const relazione = state.relazioni.relazioni[action.payload.tacitusId];
+        if (!contatto || !relazione) return;
+        op = {
+          kind: 'relazione.imposta',
+          contatto,
+          relazione,
+        };
+      } else if (contattoRimosso.match(action)) {
+        op = {
+          kind: 'contatto.rimuovi',
+          contattoId: action.payload,
+        };
+      } else if (contattoBloccato.match(action)) {
+        op = {
+          kind: 'contatto.blocco',
+          contattoId: action.payload,
+          bloccato: true,
+        };
+      } else if (contattoSbloccato.match(action)) {
+        op = {
+          kind: 'contatto.blocco',
+          contattoId: action.payload,
+          bloccato: false,
+        };
+      } else if (gruppoEliminatoLocalmente.match(action)) {
+        op = {
+          kind: 'gruppo.rimosso',
+          groupId: action.payload,
+          motivo: 'eliminato',
+        };
+      } else if (nicknameLocaleAggiornato.match(action)) {
+        if (
+          typeof action.payload !== 'object' ||
+          action.payload.aggiornatoIl === undefined
+        ) {
+          return;
+        }
+        const { aggiornatoIl, nickname } = action.payload;
+        const alreadyQueued = state.dispositivi.logSync.some(
+          entry =>
+            entry.op.kind === 'identita.nickname' &&
+            entry.op.aggiornatoIl >= aggiornatoIl &&
+            entry.op.nickname === nickname,
+        );
+        if (alreadyQueued) return;
+        op = {
+          kind: 'identita.nickname',
+          nickname,
+          aggiornatoIl,
+        };
+      } else {
+        const groupId = extractGroupIdFromAction(action);
+        const gruppo = groupId ? state.gruppi.perGruppo[groupId] : undefined;
+        if (!groupId || !gruppo) return;
+        op = {
+          kind: 'gruppo.stato',
+          groupId,
+          nome: gruppo.nome,
+          creatoreId: gruppo.creatoreId,
+          stato: gruppo.stato,
+          epocaCorrente: gruppo.epocaCorrente,
+          certificatoMembro: gruppo.certificatoMembro,
+          membri: gruppo.membri,
+          invitatiInAttesa: gruppo.invitatiInAttesa,
+          revoche: gruppo.revoche,
+          ...(gruppo.silenziatoFinoA !== undefined
+            ? { silenziatoFinoA: gruppo.silenziatoFinoA }
+            : {}),
+          ...(gruppo.notificaMenzioniQuandoSilenziato !== undefined
+            ? {
+                notificaMenzioniQuandoSilenziato:
+                  gruppo.notificaMenzioniQuandoSilenziato,
+              }
+            : {}),
+        };
       }
 
       if (!op) return;
@@ -1435,11 +1197,24 @@ export const registerDispositiviSyncListeners = (
         if (!envelope) return;
 
         const state = getState() as RootState;
-        const linked = isLinkedDevice();
-        const fromPrimary = payload.fromDeviceId === PRIMARY_DEVICE_ID;
+        const ownId =
+          state.identitaLocale.stato === 'pronta'
+            ? state.identitaLocale.identita.tacitusId
+            : undefined;
 
         switch (envelope.kind) {
           case 'sync.vector': {
+            if (
+              haGapLogSyncPerPeer({
+                logLocale: state.dispositivi.logSync,
+                vettoreLocale: state.dispositivi.vettoreSync,
+                vettoreRemoto: envelope.vector,
+                minSeqPerOrigine: state.dispositivi.minSeqPerOrigine,
+              })
+            ) {
+              await sendFullSnapshotToPeer(getState, payload.fromDeviceId);
+              return;
+            }
             const missing = calcolaDeltaMancante(
               state.dispositivi.logSync,
               envelope.vector,
@@ -1451,251 +1226,211 @@ export const registerDispositiviSyncListeners = (
             return;
           }
           case 'sync.snapshot_request': {
-            if (linked) return;
             await sendFullSnapshotToPeer(getState, payload.fromDeviceId);
             return;
           }
-          case 'sync.group_cert_recovery': {
-            if (linked || state.identitaLocale.stato !== 'pronta') return;
-            const ownId = state.identitaLocale.identita.tacitusId;
-            const existing = state.gruppi.perGruppo[envelope.groupId];
-            if (!existing) return;
-            if (existing.creatoreId !== envelope.creatoreId) return;
-            if (
-              existing.stato !== 'rimosso' ||
-              existing.certificatoMembro.firma.trim().length > 0
-            ) {
-              return;
+          case 'sync.snapshot_identity': {
+            applyingRemoteSync = true;
+            try {
+              applyRemoteNicknameUpdate(
+                dispatch,
+                getState,
+                envelope.nickname,
+                envelope.nicknameUpdatedAt,
+              );
+            } finally {
+              applyingRemoteSync = false;
             }
-            const verified = verifyRecoveredGroupPayload({
-              groupId: envelope.groupId,
-              nome: envelope.nome,
-              creatoreId: envelope.creatoreId,
-              ownId,
-              cert: envelope.certificatoMembro,
-              existingRevoche: existing.revoche,
-              incomingRevoche: envelope.revoche,
-            });
-            if (!verified) return;
-            const safeEpoca =
-              Number.isSafeInteger(envelope.epocaCorrente) &&
-              envelope.epocaCorrente >= envelope.certificatoMembro.epoca
-                ? envelope.epocaCorrente
-                : envelope.certificatoMembro.epoca;
-            const mergedMembri = sanitizeRecoveredMembers(
-              existing.membri,
-              envelope.membri,
-            );
-            dispatch(
-              gruppoSincronizzatoUnito({
-                groupId: envelope.groupId,
-                nome: verified.nome,
-                creatoreId: envelope.creatoreId,
-                autorevole: true,
-                stato: 'attivo',
-                epocaCorrente: safeEpoca,
-                certificatoMembro: envelope.certificatoMembro,
-                membri: mergedMembri,
-                revoche: verified.mergedRevoche,
-                messaggi: [],
-              }),
-            );
-            dispatch(gruppoRecuperatoDaSync(envelope.groupId));
             return;
           }
-          case 'sync.snapshot_contacts': {
-            if (!linked || !fromPrimary) return;
-            dispatch(contattiSincronizzatiUniti(envelope.contatti));
-            return;
-          }
+          case 'sync.snapshot_contacts':
           case 'sync.migration_contacts': {
-            if (linked) return;
-            dispatch(contattiSincronizzatiUniti(envelope.contatti));
+            applyingRemoteSync = true;
+            try {
+              const simpleContacts: ContattoMigrazione[] = [];
+              for (const entry of envelope.contatti) {
+                if (
+                  'ricevutaRiconnessione' in entry &&
+                  entry.ricevutaRiconnessione
+                ) {
+                  dispatch(
+                    relazioneSincronizzataApplicata({
+                      contatto: {
+                        tacitusId: entry.tacitusId,
+                        nickname: entry.nickname,
+                        ricevutaRiconnessione: entry.ricevutaRiconnessione,
+                      },
+                      relazione: {
+                        tacitusId: entry.tacitusId,
+                        stato: 'da-riattivare',
+                        ...(entry.offlineCapable
+                          ? { offlineCapable: true }
+                          : {}),
+                      },
+                    }),
+                  );
+                  dispatch(
+                    messaggiConversazioneUniti({
+                      tacitusId: entry.tacitusId,
+                      messaggi: [],
+                    }),
+                  );
+                } else {
+                  simpleContacts.push({
+                    tacitusId: entry.tacitusId,
+                    nickname: entry.nickname,
+                  });
+                }
+              }
+              if (simpleContacts.length > 0) {
+                dispatch(contattiSincronizzatiUniti(simpleContacts));
+              }
+            } finally {
+              applyingRemoteSync = false;
+            }
             return;
           }
-          case 'sync.snapshot_conv': {
-            if (!linked || !fromPrimary) return;
-            dispatch(
-              messaggiConversazioneUniti({
-                tacitusId: envelope.tacitusId,
-                messaggi: envelope.messaggi,
-              }),
-            );
-            return;
-          }
+          case 'sync.snapshot_conv':
           case 'sync.migration_conv': {
-            if (linked) return;
-            dispatch(
-              messaggiConversazioneUniti({
-                tacitusId: envelope.tacitusId,
-                messaggi: envelope.messaggi,
-              }),
-            );
+            applyingRemoteSync = true;
+            try {
+              dispatch(
+                messaggiConversazioneUniti({
+                  tacitusId: envelope.tacitusId,
+                  messaggi: envelope.messaggi,
+                }),
+              );
+            } finally {
+              applyingRemoteSync = false;
+            }
             return;
           }
           case 'sync.snapshot_group': {
-            if (!linked || !fromPrimary) return;
-            const isMetaSnapshot =
-              envelope.stato !== undefined ||
-              envelope.certificatoMembro !== undefined ||
-              envelope.membri !== undefined ||
-              envelope.presenze !== undefined;
-            dispatch(
-              gruppoSincronizzatoUnito({
-                groupId: envelope.groupId,
-                nome: envelope.nome,
-                creatoreId: envelope.creatoreId,
-                autorevole: isMetaSnapshot,
-                ...(envelope.stato !== undefined
-                  ? { stato: envelope.stato }
-                  : {}),
-                ...(envelope.epocaCorrente !== undefined
-                  ? { epocaCorrente: envelope.epocaCorrente }
-                  : {}),
-                ...(envelope.certificatoMembro !== undefined
-                  ? { certificatoMembro: envelope.certificatoMembro }
-                  : {}),
-                ...(envelope.membri !== undefined
-                  ? { membri: envelope.membri }
-                  : {}),
-                ...(envelope.invitatiInAttesa !== undefined
-                  ? { invitatiInAttesa: envelope.invitatiInAttesa }
-                  : {}),
-                ...(envelope.revoche !== undefined
-                  ? { revoche: envelope.revoche }
-                  : {}),
-                ...(envelope.presenze !== undefined
-                  ? { presenze: envelope.presenze }
-                  : {}),
-                messaggi: envelope.messaggi,
-                ...(envelope.silenziatoFinoA !== undefined
-                  ? { silenziatoFinoA: envelope.silenziatoFinoA }
-                  : {}),
-                ...(envelope.notificaMenzioniQuandoSilenziato !== undefined
-                  ? {
-                      notificaMenzioniQuandoSilenziato:
-                        envelope.notificaMenzioniQuandoSilenziato,
-                    }
-                  : {}),
-              }),
-            );
-            return;
-          }
-          case 'sync.group_deleted': {
-            if (!linked || !fromPrimary) return;
-            if (state.gruppi.perGruppo[envelope.groupId]) {
-              dispatch(gruppoEliminatoLocalmente(envelope.groupId));
+            const existing = state.gruppi.perGruppo[envelope.groupId];
+            const wasActive = existing?.stato === 'attivo';
+            const verified =
+              ownId && envelope.certificatoMembro
+                ? verifyRecoveredGroupPayload({
+                    groupId: envelope.groupId,
+                    nome: envelope.nome,
+                    creatoreId: envelope.creatoreId,
+                    ownId,
+                    cert: envelope.certificatoMembro,
+                    existingRevoche: existing?.revoche ?? {},
+                    incomingRevoche: envelope.revoche,
+                  })
+                : undefined;
+            const archivedState =
+              envelope.stato === 'eliminato' || envelope.stato === 'rimosso';
+            const hasAuthoritativeMeta = Boolean(verified) || archivedState;
+            const effectiveStato: StatoGruppo | undefined = verified
+              ? 'attivo'
+              : archivedState
+                ? envelope.stato
+                : undefined;
+
+            applyingRemoteSync = true;
+            try {
+              dispatch(
+                gruppoSincronizzatoUnito({
+                  groupId: envelope.groupId,
+                  nome: verified?.nome ?? envelope.nome,
+                  creatoreId: envelope.creatoreId,
+                  autorevole: hasAuthoritativeMeta,
+                  ...(effectiveStato !== undefined
+                    ? { stato: effectiveStato }
+                    : {}),
+                  ...(envelope.epocaCorrente !== undefined
+                    ? { epocaCorrente: envelope.epocaCorrente }
+                    : {}),
+                  ...(envelope.certificatoMembro !== undefined
+                    ? { certificatoMembro: envelope.certificatoMembro }
+                    : {}),
+                  ...(verified
+                    ? {
+                        membri: sanitizeRecoveredMembers(
+                          existing?.membri ?? {},
+                          envelope.membri,
+                        ),
+                      }
+                    : envelope.membri !== undefined
+                      ? { membri: envelope.membri }
+                      : {}),
+                  ...(envelope.invitatiInAttesa !== undefined
+                    ? { invitatiInAttesa: envelope.invitatiInAttesa }
+                    : {}),
+                  ...(verified
+                    ? { revoche: verified.mergedRevoche }
+                    : envelope.revoche !== undefined
+                      ? { revoche: envelope.revoche }
+                      : {}),
+                  messaggi: envelope.messaggi,
+                  ...(envelope.silenziatoFinoA !== undefined
+                    ? { silenziatoFinoA: envelope.silenziatoFinoA }
+                    : {}),
+                  ...(envelope.notificaMenzioniQuandoSilenziato !== undefined
+                    ? {
+                        notificaMenzioniQuandoSilenziato:
+                          envelope.notificaMenzioniQuandoSilenziato,
+                      }
+                    : {}),
+                }),
+              );
+            } finally {
+              applyingRemoteSync = false;
             }
-            return;
-          }
-          case 'sync.snapshot_group_ids': {
-            if (
-              !linked ||
-              !fromPrimary ||
-              migrationSendingToPeer.has(PRIMARY_DEVICE_ID)
-            ) {
-              return;
-            }
-            const authoritativeIds = new Set<GroupId>(envelope.groupIds);
-            const latest = getState() as RootState;
-            for (const groupId of Object.keys(
-              latest.gruppi.perGruppo,
-            ) as GroupId[]) {
-              if (!authoritativeIds.has(groupId)) {
-                dispatch(gruppoEliminatoLocalmente(groupId));
-              }
+            if (!wasActive && verified) {
+              dispatch(gruppoRecuperatoDaSync(envelope.groupId));
             }
             return;
           }
           case 'sync.migration_group': {
-            if (linked) return;
-            dispatch(
-              gruppoSincronizzatoUnito({
-                groupId: envelope.groupId,
-                nome: envelope.nome,
-                creatoreId: envelope.creatoreId,
-                autorevole: false,
-                messaggi: envelope.messaggi,
-                ...(envelope.silenziatoFinoA !== undefined
-                  ? { silenziatoFinoA: envelope.silenziatoFinoA }
-                  : {}),
-              }),
-            );
+            applyingRemoteSync = true;
+            try {
+              dispatch(
+                gruppoSincronizzatoUnito({
+                  groupId: envelope.groupId,
+                  nome: envelope.nome,
+                  creatoreId: envelope.creatoreId,
+                  autorevole: false,
+                  messaggi: envelope.messaggi,
+                  ...(envelope.silenziatoFinoA !== undefined
+                    ? { silenziatoFinoA: envelope.silenziatoFinoA }
+                    : {}),
+                }),
+              );
+            } finally {
+              applyingRemoteSync = false;
+            }
             return;
           }
-          case 'sync.snapshot_saved': {
-            if (!linked || !fromPrimary) return;
-            dispatch(messaggiSalvatiUniti(envelope.messaggi));
-            return;
-          }
+          case 'sync.snapshot_saved':
           case 'sync.migration_saved': {
-            if (linked) return;
-            dispatch(messaggiSalvatiUniti(envelope.messaggi));
-            return;
-          }
-          case 'sync.snapshot_ready_contacts': {
-            if (!linked || !fromPrimary) return;
-            const latest = getState() as RootState;
-            const readySet = new Set<TacitusId>(envelope.contatti);
-            for (const tacitusId of readySet) {
-              if (
-                latest.relazioni.relazioni[tacitusId]?.stato === 'attiva' &&
-                latest.sessioniSicure[tacitusId] !== 'pronta'
-              ) {
-                dispatch(sessioneSicuraStabilita(tacitusId));
-              }
-            }
-            for (const tacitusId of Object.keys(
-              latest.sessioniSicure,
-            ) as TacitusId[]) {
-              if (
-                !readySet.has(tacitusId) &&
-                latest.sessioniSicure[tacitusId] === 'pronta' &&
-                !sessioniSicureAttive.pronta(tacitusId)
-              ) {
-                dispatch(sessioneSicuraAzzerata(tacitusId));
-              }
-            }
-            return;
-          }
-          case 'sync.snapshot_ready_groups': {
-            if (!linked || !fromPrimary) return;
-            const latest = getState() as RootState;
-            const readySet = new Set<GroupId>(envelope.gruppi);
-            for (const groupId of readySet) {
-              if (
-                latest.gruppi.perGruppo[groupId]?.stato === 'attivo' &&
-                latest.gruppi.prontiPerGruppo[groupId] !== true
-              ) {
-                dispatch(prontezzaGruppoCambiata({ groupId, pronto: true }));
-              }
-            }
-            for (const groupId of Object.keys(
-              latest.gruppi.prontiPerGruppo,
-            ) as GroupId[]) {
-              if (
-                !readySet.has(groupId) &&
-                latest.gruppi.prontiPerGruppo[groupId] === true &&
-                !sessioniGruppoAttive.pronto(groupId)
-              ) {
-                dispatch(prontezzaGruppoCambiata({ groupId, pronto: false }));
-              }
+            applyingRemoteSync = true;
+            try {
+              dispatch(messaggiSalvatiUniti(envelope.messaggi));
+            } finally {
+              applyingRemoteSync = false;
             }
             return;
           }
           case 'sync.migration_done': {
-            if (linked || state.identitaLocale.stato !== 'pronta') return;
-            const localTacitusId = state.identitaLocale.identita.tacitusId;
+            if (!ownId) return;
             const daRichiedere = calcolaContattiDaRichiedere(
               state.relazioni.contatti,
               state.relazioni.blocchi,
-              localTacitusId,
+              ownId,
               { contatti: envelope.contatti },
             );
-            dispatch(contattiSincronizzatiUniti(envelope.contatti));
+            applyingRemoteSync = true;
+            try {
+              dispatch(contattiSincronizzatiUniti(envelope.contatti));
+            } finally {
+              applyingRemoteSync = false;
+            }
             for (const targetId of daRichiedere) {
               try {
-                const nonce = solveContactRequestPow(localTacitusId, targetId);
+                const nonce = solveContactRequestPow(ownId, targetId);
                 leggiRelay().inviaRichiestaContatto(targetId, nonce);
               } catch {
                 // Best-effort contact request for migrated-only contacts.
@@ -1708,447 +1443,19 @@ export const registerDispositiviSyncListeners = (
             dispatch(
               avvisoMostrato(
                 daRichiedere.length > 0
-                  ? `Chat unite senza perdite! Inviata richiesta di contatto a ${daRichiedere.length} ${daRichiedere.length === 1 ? 'nuovo contatto' : 'nuovi contatti'} migrati.`
-                  : 'Chat dell’altro dispositivo unite e sincronizzate senza perdite!',
+                  ? `Chat unite. Inviata richiesta di contatto a ${daRichiedere.length} ${daRichiedere.length === 1 ? 'nuovo contatto' : 'nuovi contatti'}.`
+                  : 'Chat unite e sincronizzate.',
               ),
             );
             return;
           }
           case 'sync.migration_ack': {
-            if (!linked || !fromPrimary) return;
             migrationSendingToPeer.delete(payload.fromDeviceId);
             await deletePendingMigration().catch(() => undefined);
             dispatch(
               avvisoMostrato(
-                'Unione completata: entrambi i dispositivi condividono lo stesso Tacitus ID e tutte le chat.',
+                'Unione completata: entrambi i dispositivi ora usano lo stesso Tacitus ID.',
               ),
-            );
-            return;
-          }
-          case 'sync.remote_send_ack': {
-            if (!linked || !fromPrimary) return;
-            const pending = pendingRemoteRequests.get(envelope.requestId);
-            if (!pending) return;
-            pendingRemoteRequests.delete(envelope.requestId);
-            const latest = getState() as RootState;
-            if (pending.scope === 'gruppo') {
-              const currentDraft =
-                latest.gruppi.perGruppo[pending.groupId]?.bozza ?? '';
-              if (currentDraft.trim() === pending.testo.trim()) {
-                dispatch(
-                  bozzaGruppoAggiornata({
-                    groupId: pending.groupId,
-                    bozza: '',
-                  }),
-                );
-              }
-              dispatch(
-                rispostaGruppoImpostata({
-                  groupId: pending.groupId,
-                  rispostaA: undefined,
-                }),
-              );
-            } else {
-              const currentDraft =
-                latest.conversazioni.perContatto[pending.tacitusId]?.bozza ??
-                '';
-              if (currentDraft.trim() === pending.testo.trim()) {
-                dispatch(
-                  bozzaAggiornata({ tacitusId: pending.tacitusId, bozza: '' }),
-                );
-              }
-              dispatch(
-                rispostaImpostata({
-                  tacitusId: pending.tacitusId,
-                  rispostaA: undefined,
-                }),
-              );
-            }
-            return;
-          }
-          case 'sync.remote_send_error': {
-            if (!linked || !fromPrimary) return;
-            pendingRemoteRequests.delete(envelope.requestId);
-            dispatch(erroreMostrato(envelope.message));
-            return;
-          }
-          case 'sync.remote_send_1to1': {
-            if (linked) return;
-            const trimmed =
-              typeof envelope.testo === 'string' ? envelope.testo.trim() : '';
-            if (!trimmed || trimmed.length > MAX_MESSAGE_LENGTH) {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message: 'Messaggio non valido.',
-              });
-              return;
-            }
-            if (!sessioniSicureAttive.pronta(envelope.tacitusId)) {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message:
-                  'La Sessione sicura non è pronta sul dispositivo principale.',
-              });
-              return;
-            }
-            const creatoIl = Date.now();
-            const messageId = generaMessaggioId();
-            try {
-              const body = envelope.rispostaA
-                ? sessioniSicureAttive.cifraContenuto(
-                    envelope.tacitusId,
-                    serializeContenutoMessaggio({
-                      type: 'chat.reply',
-                      text: envelope.testo,
-                      replyTo: envelope.rispostaA,
-                    }),
-                    creatoIl,
-                    messageId,
-                  )
-                : sessioniSicureAttive.cifra(
-                    envelope.tacitusId,
-                    envelope.testo,
-                    creatoIl,
-                    messageId,
-                  );
-              leggiRelay().inviaMessaggio(envelope.tacitusId, body);
-            } catch {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message: 'Invio tramite dispositivo principale non riuscito.',
-              });
-              return;
-            }
-            dispatch(
-              messaggioInviato({
-                tacitusId: envelope.tacitusId,
-                messaggio: {
-                  id: messageId,
-                  direzione: 'inviato',
-                  testo: envelope.testo,
-                  creatoIl,
-                  ...(envelope.rispostaA
-                    ? { rispostaA: envelope.rispostaA }
-                    : {}),
-                },
-              }),
-            );
-            await sendEncryptedEnvelope(payload.fromDeviceId, {
-              kind: 'sync.remote_send_ack',
-              requestId: envelope.requestId,
-            });
-            return;
-          }
-          case 'sync.remote_send_group': {
-            if (linked) return;
-            const trimmed =
-              typeof envelope.testo === 'string' ? envelope.testo.trim() : '';
-            if (!trimmed || trimmed.length > MAX_MESSAGE_LENGTH) {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message: 'Messaggio non valido.',
-              });
-              return;
-            }
-            const gruppo = state.gruppi.perGruppo[envelope.groupId];
-            if (
-              !gruppo ||
-              gruppo.stato !== 'attivo' ||
-              !sessioniGruppoAttive.pronto(envelope.groupId)
-            ) {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message:
-                  'Nessun altro membro pronto a ricevere nel Gruppo sul dispositivo principale.',
-              });
-              return;
-            }
-            const localIdentity = readLocalIdentitySafe();
-            if (!localIdentity) return;
-            const creatoIl = Date.now();
-            const messageId = generaMessaggioId();
-            const menzioni = envelope.menzioni ?? [];
-            try {
-              const body = envelope.rispostaA
-                ? sessioniGruppoAttive.cifraContenuto(
-                    envelope.groupId,
-                    serializeContenutoMessaggio({
-                      type: 'chat.reply',
-                      text: envelope.testo,
-                      replyTo: envelope.rispostaA,
-                      ...(menzioni.length > 0 ? { mentions: menzioni } : {}),
-                    }),
-                    creatoIl,
-                    messageId,
-                  )
-                : menzioni.length > 0
-                  ? sessioniGruppoAttive.cifraContenuto(
-                      envelope.groupId,
-                      serializeContenutoMessaggio({
-                        type: 'chat.mention',
-                        text: envelope.testo,
-                        mentions: menzioni,
-                      }),
-                      creatoIl,
-                      messageId,
-                    )
-                  : sessioniGruppoAttive.cifraMessaggio(
-                      envelope.groupId,
-                      envelope.testo,
-                      creatoIl,
-                      messageId,
-                    );
-              leggiRelay().inviaMessaggioGruppo(envelope.groupId, body);
-            } catch {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message:
-                  'Invio nel Gruppo tramite dispositivo principale non riuscito.',
-              });
-              return;
-            }
-            dispatch(
-              messaggioGruppoInviato({
-                groupId: envelope.groupId,
-                messaggio: {
-                  id: messageId,
-                  mittenteId: localIdentity.tacitusId,
-                  mittenteNickname: localIdentity.nickname,
-                  direzione: 'inviato',
-                  testo: envelope.testo,
-                  creatoIl,
-                  ...(envelope.rispostaA
-                    ? { rispostaA: envelope.rispostaA }
-                    : {}),
-                  ...(menzioni.length > 0 ? { menzioni } : {}),
-                },
-              }),
-            );
-            await sendEncryptedEnvelope(payload.fromDeviceId, {
-              kind: 'sync.remote_send_ack',
-              requestId: envelope.requestId,
-            });
-            return;
-          }
-          case 'sync.remote_react_1to1': {
-            if (linked || state.identitaLocale.stato !== 'pronta') return;
-            if (
-              !isValidReplyMessageId(envelope.targetMessageId) ||
-              (envelope.emoji !== null && !isValidReactionEmoji(envelope.emoji))
-            ) {
-              return;
-            }
-            const conv = state.conversazioni.perContatto[envelope.tacitusId];
-            if (!conv?.messaggi.some(m => m.id === envelope.targetMessageId)) {
-              return;
-            }
-            if (!sessioniSicureAttive.pronta(envelope.tacitusId)) {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message:
-                  'La Sessione sicura non è pronta sul dispositivo principale.',
-              });
-              return;
-            }
-            const ownId = state.identitaLocale.identita.tacitusId;
-            try {
-              const content = serializeContenutoMessaggio({
-                type: 'chat.reaction',
-                targetMessageId: envelope.targetMessageId,
-                emoji: envelope.emoji,
-              });
-              const body = sessioniSicureAttive.cifraContenuto(
-                envelope.tacitusId,
-                content,
-                Date.now(),
-                generaMessaggioId(),
-              );
-              leggiRelay().inviaMessaggio(envelope.tacitusId, body);
-            } catch {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message: 'Invio reazione non riuscito.',
-              });
-              return;
-            }
-            dispatch(
-              reazioneApplicata({
-                tacitusId: envelope.tacitusId,
-                targetMessageId: envelope.targetMessageId,
-                autoreId: ownId,
-                emoji: envelope.emoji,
-                ricevuta: false,
-              }),
-            );
-            return;
-          }
-          case 'sync.remote_react_group': {
-            if (linked || state.identitaLocale.stato !== 'pronta') return;
-            if (
-              !isValidReplyMessageId(envelope.targetMessageId) ||
-              (envelope.emoji !== null && !isValidReactionEmoji(envelope.emoji))
-            ) {
-              return;
-            }
-            const gruppo = state.gruppi.perGruppo[envelope.groupId];
-            if (
-              !gruppo?.messaggi.some(m => m.id === envelope.targetMessageId)
-            ) {
-              return;
-            }
-            if (
-              gruppo.stato !== 'attivo' ||
-              !sessioniGruppoAttive.pronto(envelope.groupId)
-            ) {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message:
-                  'Nessun altro membro pronto a ricevere nel Gruppo sul dispositivo principale.',
-              });
-              return;
-            }
-            const ownId = state.identitaLocale.identita.tacitusId;
-            try {
-              const content = serializeContenutoMessaggio({
-                type: 'chat.reaction',
-                targetMessageId: envelope.targetMessageId,
-                emoji: envelope.emoji,
-              });
-              const body = sessioniGruppoAttive.cifraContenuto(
-                envelope.groupId,
-                content,
-                Date.now(),
-                generaMessaggioId(),
-              );
-              leggiRelay().inviaMessaggioGruppo(envelope.groupId, body);
-            } catch {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message: 'Invio reazione nel Gruppo non riuscito.',
-              });
-              return;
-            }
-            dispatch(
-              reazioneGruppoApplicata({
-                groupId: envelope.groupId,
-                targetMessageId: envelope.targetMessageId,
-                autoreId: ownId,
-                emoji: envelope.emoji,
-                ricevuta: false,
-              }),
-            );
-            return;
-          }
-          case 'sync.remote_contact_1to1': {
-            if (linked) return;
-            if (!sessioniSicureAttive.pronta(envelope.tacitusId)) {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message:
-                  'La Sessione sicura non è pronta sul dispositivo principale.',
-              });
-              return;
-            }
-            const creatoIl = Date.now();
-            const messageId = generaMessaggioId();
-            try {
-              const body = sessioniSicureAttive.cifraContenuto(
-                envelope.tacitusId,
-                serializeContenutoMessaggio({
-                  type: 'chat.contact',
-                  tacitusId: envelope.contatto.tacitusId,
-                  nickname: envelope.contatto.nickname,
-                }),
-                creatoIl,
-                messageId,
-              );
-              leggiRelay().inviaMessaggio(envelope.tacitusId, body);
-            } catch {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message: 'Condivisione contatto non riuscita.',
-              });
-              return;
-            }
-            dispatch(
-              messaggioInviato({
-                tacitusId: envelope.tacitusId,
-                messaggio: {
-                  id: messageId,
-                  direzione: 'inviato',
-                  testo: '',
-                  creatoIl,
-                  contattoCondiviso: envelope.contatto,
-                },
-              }),
-            );
-            return;
-          }
-          case 'sync.remote_contact_group': {
-            if (linked) return;
-            const gruppo = state.gruppi.perGruppo[envelope.groupId];
-            if (
-              !gruppo ||
-              gruppo.stato !== 'attivo' ||
-              !sessioniGruppoAttive.pronto(envelope.groupId)
-            ) {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message:
-                  'Nessun altro membro pronto a ricevere nel Gruppo sul dispositivo principale.',
-              });
-              return;
-            }
-            const localIdentity = readLocalIdentitySafe();
-            if (!localIdentity) return;
-            const creatoIl = Date.now();
-            const messageId = generaMessaggioId();
-            try {
-              const body = sessioniGruppoAttive.cifraContenuto(
-                envelope.groupId,
-                serializeContenutoMessaggio({
-                  type: 'chat.contact',
-                  tacitusId: envelope.contatto.tacitusId,
-                  nickname: envelope.contatto.nickname,
-                }),
-                creatoIl,
-                messageId,
-              );
-              leggiRelay().inviaMessaggioGruppo(envelope.groupId, body);
-            } catch {
-              await sendEncryptedEnvelope(payload.fromDeviceId, {
-                kind: 'sync.remote_send_error',
-                requestId: envelope.requestId,
-                message: 'Condivisione contatto nel Gruppo non riuscita.',
-              });
-              return;
-            }
-            dispatch(
-              messaggioGruppoInviato({
-                groupId: envelope.groupId,
-                messaggio: {
-                  id: messageId,
-                  mittenteId: localIdentity.tacitusId,
-                  mittenteNickname: localIdentity.nickname,
-                  direzione: 'inviato',
-                  testo: '',
-                  creatoIl,
-                  contattoCondiviso: envelope.contatto,
-                },
-              }),
             );
             return;
           }
@@ -2167,70 +1474,213 @@ export const registerDispositiviSyncListeners = (
               }),
             );
 
-            for (const entry of nuoviEventi) {
-              const { op } = entry;
-              if (op.kind === 'messaggio.contatto') {
-                dispatch(
-                  messaggiConversazioneUniti({
-                    tacitusId: op.contattoId,
-                    messaggi: [op.messaggio],
-                  }),
-                );
-              } else if (op.kind === 'messaggio.gruppo') {
-                const latest = getState() as RootState;
-                const existingGroup = latest.gruppi.perGruppo[op.groupId];
-                if (existingGroup) {
+            const recoveredGroups: GroupId[] = [];
+            applyingRemoteSync = true;
+            try {
+              for (const entry of nuoviEventi) {
+                const { op } = entry;
+                if (op.kind === 'messaggio.contatto') {
+                  dispatch(
+                    messaggiConversazioneUniti({
+                      tacitusId: op.contattoId,
+                      messaggi: [op.messaggio],
+                    }),
+                  );
+                } else if (op.kind === 'messaggio.gruppo') {
+                  const latest = getState() as RootState;
+                  const existingGroup = latest.gruppi.perGruppo[op.groupId];
+                  if (existingGroup) {
+                    dispatch(
+                      gruppoSincronizzatoUnito({
+                        groupId: op.groupId,
+                        nome: existingGroup.nome,
+                        creatoreId: existingGroup.creatoreId,
+                        autorevole: false,
+                        messaggi: [op.messaggio],
+                        incrementaNonLetti: true,
+                      }),
+                    );
+                  }
+                } else if (op.kind === 'messaggio.salvato') {
+                  dispatch(messaggiSalvatiUniti([op.messaggio]));
+                } else if (op.kind === 'gruppo.mute') {
+                  dispatch(
+                    muteGruppoSincronizzatoApplicato({
+                      groupId: op.groupId,
+                      silenziatoFinoA: op.silenziatoFinoA,
+                      notificaMenzioniQuandoSilenziato:
+                        op.notificaMenzioniQuandoSilenziato,
+                    }),
+                  );
+                } else if (op.kind === 'reazione.imposta') {
+                  if (op.scopeKind === 'contatto') {
+                    dispatch(
+                      reazioneSincronizzataApplicata({
+                        tacitusId: op.scopeId as TacitusId,
+                        targetMessageId: op.targetMessageId,
+                        autoreId: op.autoreId,
+                        emoji: op.emoji,
+                      }),
+                    );
+                  } else if (op.scopeKind === 'gruppo') {
+                    dispatch(
+                      reazioneGruppoSincronizzataApplicata({
+                        groupId: op.scopeId as GroupId,
+                        targetMessageId: op.targetMessageId,
+                        autoreId: op.autoreId,
+                        emoji: op.emoji,
+                      }),
+                    );
+                  } else if (op.scopeKind === 'salvati') {
+                    dispatch(
+                      reazioneSalvataSincronizzataApplicata({
+                        targetMessageId: op.targetMessageId,
+                        autoreId: op.autoreId,
+                        emoji: op.emoji,
+                      }),
+                    );
+                  }
+                } else if (op.kind === 'lettura.avanza') {
+                  if (op.scopeKind === 'contatto') {
+                    dispatch(
+                      letturaConversazioneSincronizzata({
+                        tacitusId: op.scopeId as TacitusId,
+                        lettoFinoA: op.lettoFinoA,
+                      }),
+                    );
+                  } else if (op.scopeKind === 'gruppo') {
+                    dispatch(
+                      letturaGruppoSincronizzata({
+                        groupId: op.scopeId as GroupId,
+                        lettoFinoA: op.lettoFinoA,
+                      }),
+                    );
+                  }
+                } else if (op.kind === 'relazione.imposta') {
+                  dispatch(
+                    relazioneSincronizzataApplicata({
+                      contatto: op.contatto,
+                      relazione: op.relazione,
+                    }),
+                  );
+                  dispatch(
+                    messaggiConversazioneUniti({
+                      tacitusId: op.contatto.tacitusId,
+                      messaggi: [],
+                    }),
+                  );
+                  if (
+                    op.contatto.ricevutaRiconnessione &&
+                    (getState() as RootState).connessioneRelay === 'online'
+                  ) {
+                    try {
+                      leggiRelay().sincronizzaRiconnessioni([
+                        {
+                          tacitusId: op.contatto.tacitusId,
+                          nickname: op.contatto.ricevutaRiconnessione.nickname,
+                          publicKey:
+                            op.contatto.ricevutaRiconnessione.publicKey,
+                          signature:
+                            op.contatto.ricevutaRiconnessione.signature,
+                        },
+                      ]);
+                    } catch {
+                      // Best effort reconnect receipt sync.
+                    }
+                  }
+                } else if (op.kind === 'contatto.rimuovi') {
+                  if (
+                    (getState() as RootState).relazioni.contatti[op.contattoId]
+                  ) {
+                    dispatch(contattoRimosso(op.contattoId));
+                  }
+                } else if (op.kind === 'contatto.blocco') {
+                  if (op.bloccato) {
+                    dispatch(contattoBloccato(op.contattoId));
+                  } else {
+                    dispatch(contattoSbloccato(op.contattoId));
+                  }
+                } else if (op.kind === 'gruppo.stato') {
+                  const latest = getState() as RootState;
+                  const existingGroup = latest.gruppi.perGruppo[op.groupId];
+                  const wasActive = existingGroup?.stato === 'attivo';
+                  const verified = ownId
+                    ? verifyRecoveredGroupPayload({
+                        groupId: op.groupId,
+                        nome: op.nome,
+                        creatoreId: op.creatoreId,
+                        ownId,
+                        cert: op.certificatoMembro,
+                        existingRevoche: existingGroup?.revoche ?? {},
+                        incomingRevoche: op.revoche,
+                      })
+                    : undefined;
+                  const isArchived =
+                    op.stato === 'eliminato' || op.stato === 'rimosso';
+                  const effectiveStato: StatoGruppo =
+                    op.stato === 'attivo' && verified
+                      ? 'attivo'
+                      : isArchived
+                        ? op.stato
+                        : 'rimosso';
                   dispatch(
                     gruppoSincronizzatoUnito({
                       groupId: op.groupId,
-                      nome: existingGroup.nome,
-                      creatoreId: existingGroup.creatoreId,
-                      autorevole: false,
-                      messaggi: [op.messaggio],
-                      incrementaNonLetti: true,
+                      nome: verified?.nome ?? op.nome,
+                      creatoreId: op.creatoreId,
+                      autorevole: Boolean(verified) || isArchived,
+                      stato: effectiveStato,
+                      epocaCorrente: op.epocaCorrente,
+                      certificatoMembro: op.certificatoMembro,
+                      membri: verified
+                        ? sanitizeRecoveredMembers(
+                            existingGroup?.membri ?? {},
+                            op.membri,
+                          )
+                        : op.membri,
+                      invitatiInAttesa: op.invitatiInAttesa,
+                      revoche: verified ? verified.mergedRevoche : op.revoche,
+                      messaggi: [],
+                      silenziatoFinoA: op.silenziatoFinoA ?? null,
+                      ...(op.notificaMenzioniQuandoSilenziato !== undefined
+                        ? {
+                            notificaMenzioniQuandoSilenziato:
+                              op.notificaMenzioniQuandoSilenziato,
+                          }
+                        : {}),
                     }),
                   );
-                }
-              } else if (op.kind === 'messaggio.salvato') {
-                dispatch(messaggiSalvatiUniti([op.messaggio]));
-              } else if (op.kind === 'gruppo.mute') {
-                dispatch(
-                  muteGruppoSincronizzatoApplicato({
-                    groupId: op.groupId,
-                    silenziatoFinoA: op.silenziatoFinoA,
-                    notificaMenzioniQuandoSilenziato:
-                      op.notificaMenzioniQuandoSilenziato,
-                  }),
-                );
-              } else if (op.kind === 'reazione.imposta') {
-                if (op.scopeKind === 'contatto') {
-                  dispatch(
-                    reazioneSincronizzataApplicata({
-                      tacitusId: op.scopeId as TacitusId,
-                      targetMessageId: op.targetMessageId,
-                      autoreId: op.autoreId,
-                      emoji: op.emoji,
-                    }),
-                  );
-                } else if (op.scopeKind === 'gruppo') {
-                  dispatch(
-                    reazioneGruppoSincronizzataApplicata({
-                      groupId: op.scopeId as GroupId,
-                      targetMessageId: op.targetMessageId,
-                      autoreId: op.autoreId,
-                      emoji: op.emoji,
-                    }),
-                  );
-                } else if (op.scopeKind === 'salvati') {
-                  dispatch(
-                    reazioneSalvataSincronizzataApplicata({
-                      targetMessageId: op.targetMessageId,
-                      autoreId: op.autoreId,
-                      emoji: op.emoji,
-                    }),
+                  if (!wasActive && effectiveStato === 'attivo' && verified) {
+                    recoveredGroups.push(op.groupId);
+                  }
+                } else if (op.kind === 'gruppo.rimosso') {
+                  const latest = getState() as RootState;
+                  if (latest.gruppi.perGruppo[op.groupId]) {
+                    if (op.motivo === 'eliminato') {
+                      dispatch(gruppoEliminatoLocalmente(op.groupId));
+                    } else {
+                      dispatch(
+                        gruppoStatoCambiato({
+                          groupId: op.groupId,
+                          stato: 'rimosso',
+                        }),
+                      );
+                    }
+                  }
+                } else if (op.kind === 'identita.nickname') {
+                  applyRemoteNicknameUpdate(
+                    dispatch,
+                    getState,
+                    op.nickname,
+                    op.aggiornatoIl,
                   );
                 }
               }
+            } finally {
+              applyingRemoteSync = false;
+            }
+            for (const groupId of recoveredGroups) {
+              dispatch(gruppoRecuperatoDaSync(groupId));
             }
             return;
           }

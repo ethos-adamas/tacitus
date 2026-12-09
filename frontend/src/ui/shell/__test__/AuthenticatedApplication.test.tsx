@@ -90,7 +90,7 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     const { container } = renderShell(1440);
     const shell = container.querySelector('.app-shell') as HTMLElement;
     const separator = screen.getByRole('separator', {
-      name: 'Ridimensiona elenco Conversazioni',
+      name: 'Ridimensiona elenco conversazioni',
     });
 
     // Then
@@ -107,7 +107,7 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     const { container } = renderShell(1440);
     const shell = container.querySelector('.app-shell') as HTMLElement;
     const separator = screen.getByRole('separator', {
-      name: 'Ridimensiona elenco Conversazioni',
+      name: 'Ridimensiona elenco conversazioni',
     });
     const setPointerCapture = vi.fn();
     separator.setPointerCapture = setPointerCapture;
@@ -135,7 +135,7 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     const { container } = renderShell(1440);
     const shell = container.querySelector('.app-shell') as HTMLElement;
     const separator = screen.getByRole('separator', {
-      name: 'Ridimensiona elenco Conversazioni',
+      name: 'Ridimensiona elenco conversazioni',
     });
 
     // When: ArrowRight (+16px)
@@ -185,7 +185,7 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
 
     // Then
     const separator = screen.getByRole('separator', {
-      name: 'Ridimensiona elenco Conversazioni',
+      name: 'Ridimensiona elenco conversazioni',
     });
     expect(shell.style.getPropertyValue('--sidebar-width')).toBe('405px');
     expect(separator.getAttribute('aria-valuemax')).toBe('405');
@@ -216,24 +216,24 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     const shell = container.querySelector('.app-shell') as HTMLElement;
 
     // When
-    fireEvent.click(screen.getByRole('button', { name: 'Riduci Contatti' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Riduci contatti' }));
 
     // Then
     expect(store.getState().navigazione.contattiRidotti).toBe(true);
     expect(shell.classList.contains('sidebar-collapsed')).toBe(true);
     expect(
       screen.queryByRole('separator', {
-        name: 'Ridimensiona elenco Conversazioni',
+        name: 'Ridimensiona elenco conversazioni',
       }),
     ).toBeNull();
 
     // When
-    fireEvent.click(screen.getByRole('button', { name: 'Espandi Contatti' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Espandi contatti' }));
 
     // Then
     expect(
       screen.getByRole('separator', {
-        name: 'Ridimensiona elenco Conversazioni',
+        name: 'Ridimensiona elenco conversazioni',
       }),
     ).toBeDefined();
     expect(shell.style.getPropertyValue('--sidebar-width')).toBe('420px');
@@ -281,12 +281,12 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     expect(shell.classList.contains('conversation-open')).toBe(true);
     expect(screen.getByRole('button', { name: 'Olivetti' })).toBeDefined();
     expect(
-      screen.getByRole('button', { name: 'Impostazioni del Gruppo' }),
+      screen.getByRole('button', { name: 'Impostazioni del gruppo' }),
     ).toBeDefined();
 
     // When: Indietro su mobile chiude la vista del Gruppo
     fireEvent.click(
-      screen.getByRole('button', { name: 'Torna alle Conversazioni' }),
+      screen.getByRole('button', { name: 'Torna alle conversazioni' }),
     );
 
     // Then

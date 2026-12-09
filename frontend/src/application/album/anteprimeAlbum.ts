@@ -72,7 +72,7 @@ const publish = (scopeId: AlbumScopeId, record: RecordAnteprima) => {
 };
 
 const requireStore = (): Pick<AppStore, 'dispatch' | 'getState'> => {
-  if (!appStore) throw new Error('Anteprima Album non registrata.');
+  if (!appStore) throw new Error('Anteprima album non registrata.');
   return appStore;
 };
 
@@ -86,13 +86,13 @@ const requireScopeReady = (
   if (scope === 'gruppo') {
     const gruppo = state.gruppi.perGruppo[scopeId as GroupId];
     if (!gruppo || gruppo.stato !== 'attivo') {
-      throw new Error('Il Gruppo non è attivo.');
+      throw new Error('Il gruppo non è attivo.');
     }
     if (state.connessioneRelay !== 'online') {
       throw new Error('Connessione non disponibile.');
     }
     if (state.gruppi.prontiPerGruppo[scopeId as GroupId] !== true) {
-      throw new Error('Nessun altro membro pronto a ricevere nel Gruppo.');
+      throw new Error('Nessun altro membro pronto a ricevere nel gruppo.');
     }
     return;
   }
@@ -100,11 +100,11 @@ const requireScopeReady = (
     throw new Error('Contatto non disponibile.');
   }
   if (state.sessioniSicure[scopeId as TacitusId] !== 'pronta') {
-    throw new Error('Sessione sicura assente.');
+    throw new Error('Connessione protetta non pronta.');
   }
   if (state.presenzeContatti[scopeId as TacitusId] !== 'online') {
     throw new Error(
-      'Le foto possono essere inviate solo quando il Contatto è online.',
+      'Le foto possono essere inviate solo quando il contatto è online.',
     );
   }
 };
@@ -116,7 +116,7 @@ const preflight = (
   scope: AlbumScope,
 ): RecordAnteprima => {
   if (state.identitaLocale.stato !== 'pronta') {
-    throw new Error('Identità locale assente.');
+    throw new Error('Identità non pronta.');
   }
   requireScopeReady(state, scopeId, scope);
   if (state.album.progresso[scopeId]) {
@@ -127,14 +127,14 @@ const preflight = (
     throw new Error('Attendi la preparazione delle foto.');
   }
   if (record?.invio) {
-    throw new Error('Attendi la fine dell’Album in uscita.');
+    throw new Error('Attendi la fine dell’album in uscita.');
   }
   if (record && record.foto.length + files.length > MAX_IMAGES) {
     const remaining = MAX_IMAGES - record.foto.length;
     if (remaining > 0) {
       throw new Error(`Puoi aggiungere ancora ${remaining} foto.`);
     }
-    throw new Error(`L'Album può contenere al massimo ${MAX_IMAGES} foto.`);
+    throw new Error(`L’album può contenere al massimo ${MAX_IMAGES} foto.`);
   }
   return record ?? { foto: [] };
 };
@@ -222,14 +222,14 @@ export const inviaAnteprima = async (
       throw new Error('Attendi la preparazione delle foto.');
     }
     if (record.invio) {
-      throw new Error('Attendi la fine dell’Album in uscita.');
+      throw new Error('Attendi la fine dell’album in uscita.');
     }
     requireScopeReady(store.getState(), scopeId, scope);
     if (store.getState().album.progresso[scopeId]) {
       throw new Error('Album in trasferimento.');
     }
     if ([...anteprime.values()].some(item => item.invio !== undefined)) {
-      throw new Error('Attendi la fine dell’Album in uscita.');
+      throw new Error('Attendi la fine dell’album in uscita.');
     }
     const token = Symbol('invio');
     record.invio = token;
@@ -274,7 +274,7 @@ export const leggiFotoAnteprima = (
     meta.fotoIds.length !== record.foto.length ||
     meta.fotoIds.some((id, index) => id !== record.foto[index]?.id)
   ) {
-    throw new Error('Metadati Anteprima Album incoerenti.');
+    throw new Error('Metadati anteprima album incoerenti.');
   }
   return record.foto.map(({ id, src }) => ({ id, src }));
 };

@@ -6,7 +6,6 @@ import {
   type KeyboardEvent,
   type ReactElement,
 } from 'react';
-import { BellOff } from 'lucide-react';
 import { useGruppi } from '../../application/hooks/useGruppi';
 import { useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
@@ -58,9 +57,9 @@ const CreatorMemberRow = ({
             Rimuovi
           </Button>
         }
-        title={`Rimuovere ${member.nickname} dal Gruppo?`}
-        description="Il Contatto verrà rimosso subito dal Gruppo e potrà rientrare solo se lo inviterai di nuovo."
-        confirmLabel="Rimuovi dal Gruppo"
+        title={`Rimuovere ${member.nickname} dal gruppo?`}
+        description="Il contatto verrà rimosso subito dal gruppo e potrà rientrare solo se lo inviterai di nuovo."
+        confirmLabel="Rimuovi dal gruppo"
         onConfirm={confirmRemove}
       />
     </div>
@@ -157,7 +156,9 @@ const PendingInvitesList = ({
   onCancelInvite,
 }: PendingInvitesListProps) => {
   if (invites.length === 0) {
-    return <p className="contact-settings-description">0 contatti in attesa</p>;
+    return (
+      <p className="contact-settings-description">Nessun invito in attesa</p>
+    );
   }
   return (
     <div className="group-member-list">
@@ -318,7 +319,7 @@ const GroupSettingsDialog = ({
       open={open}
       onOpenChange={handleOpenChange}
       trigger={trigger}
-      title="Impostazioni del Gruppo">
+      title="Impostazioni del gruppo">
       <div className="contact-identity">
         <strong>{group.nome}</strong>
         <code>{group.groupId}</code>
@@ -339,7 +340,7 @@ const GroupSettingsDialog = ({
               <div
                 className="group-tabs"
                 role="tablist"
-                aria-label="Membri e inviti del Gruppo">
+                aria-label="Membri e inviti del gruppo">
                 <button
                   ref={addedTabRef}
                   type="button"
@@ -399,10 +400,10 @@ const GroupSettingsDialog = ({
           )}
 
           <section className="group-section">
-            <h3>Invita Contatto</h3>
+            <h3>Invita contatto</h3>
             {eligibleContacts.length === 0 ? (
               <p className="contact-settings-description">
-                Nessun altro Contatto disponibile da invitare.
+                Nessun altro contatto disponibile da invitare.
               </p>
             ) : (
               <div className="group-member-list">
@@ -445,9 +446,7 @@ const GroupSettingsDialog = ({
 
       {group.stato === 'attivo' && (
         <section className="group-section">
-          <h3>
-            <BellOff size={15} aria-hidden="true" /> Notifiche del Gruppo
-          </h3>
+          <h3>Notifiche del gruppo</h3>
           <SelectField
             label="Stato notifiche"
             value={currentMuteSelectValue}
@@ -483,30 +482,28 @@ const GroupSettingsDialog = ({
       {error && <p role="alert">{error}</p>}
 
       <section className="contact-management">
-        <h3>Gestione del Gruppo</h3>
+        <h3>Gestione del gruppo</h3>
         {isCreator ? (
           <ConfirmDialog
-            trigger={<Button variant="danger">Elimina Gruppo</Button>}
-            title="Eliminare il Gruppo?"
-            description="Il Gruppo verrà sciolto globalmente per tutti i Membri e la cronologia locale sarà cancellata definitivamente da questo dispositivo."
+            trigger={<Button variant="danger">Elimina gruppo</Button>}
+            title="Eliminare il gruppo?"
+            description="Il gruppo verrà eliminato per tutti i membri e la cronologia sarà cancellata definitivamente da questo dispositivo."
             confirmLabel="Elimina definitivamente"
             onConfirm={handleDeleteGroup}
           />
         ) : group.stato === 'attivo' ? (
           <ConfirmDialog
-            trigger={<Button variant="danger">Esci dal Gruppo</Button>}
-            title="Uscire dal Gruppo?"
-            description={`Abbandonerai ${group.nome} e la cronologia locale sarà cancellata da questo dispositivo.`}
-            confirmLabel="Esci dal Gruppo"
+            trigger={<Button variant="danger">Esci dal gruppo</Button>}
+            title="Uscire dal gruppo?"
+            description={`Abbandonerai ${group.nome} e la cronologia sarà cancellata da questo dispositivo.`}
+            confirmLabel="Esci dal gruppo"
             onConfirm={handleLeaveGroup}
           />
         ) : (
           <ConfirmDialog
-            trigger={
-              <Button variant="danger">Elimina cronologia locale</Button>
-            }
-            title="Eliminare la cronologia locale?"
-            description={`Rimuovere definitivamente ${group.nome} e la cronologia locale da questo dispositivo?`}
+            trigger={<Button variant="danger">Elimina cronologia</Button>}
+            title="Eliminare la cronologia?"
+            description={`Rimuovere definitivamente ${group.nome} e la cronologia da questo dispositivo?`}
             confirmLabel="Elimina definitivamente"
             onConfirm={handleDeleteLocalHistory}
           />

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tacitus_protocol::{parse_device_id, verify_device_certificate, verify_device_revocation};
 
@@ -6,16 +6,18 @@ use crate::{
     application::relay::{ErroreRelay, EventoRelay, EventoSessione, MotivoChiusura},
     domain::{
         dispositivi::{
-            CertificatoDispositivo, DeviceId, MAX_DISPOSITIVI_PER_IDENTITA, PasskeyIdentita,
-            RevocaDispositivo, StatoDispositivoOnline, TipoSyncDispositivo,
+            CertificatoDispositivo, DeviceId, MAX_DISPOSITIVI_PER_IDENTITA,
+            MAX_PAIRING_KEY_BUNDLE_BYTES, PasskeyIdentita, RevocaDispositivo,
+            StatoDispositivoOnline, TipoSyncDispositivo,
         },
         identita::TacitusId,
         relay::{CorpoCifrato, RichiestaId},
-        sessioni::SessionId,
+        sessioni::{Presenza, SessionId},
     },
+    infrastructure::storage::PAIRING_KEY_BUNDLE_TTL_SECS,
 };
 
-use super::Relay;
+use super::{KeyBundlePendente, Relay};
 
 #[derive(Clone, Debug)]
 pub(super) struct DispositivoCollegatoRuntime {
@@ -23,32 +25,37 @@ pub(super) struct DispositivoCollegatoRuntime {
     pub label: String,
     pub device_public_key: Vec<u8>,
     pub epoch: u64,
-    pub sessione: Option<SessionId>,
 }
 
 impl Relay {
     pub(super) fn tutte_sessioni_attive_identita(&self, identita: &TacitusId) -> Vec<SessionId> {
-        let mut sessions = Vec::new();
-        if let Ok(primary) = self.sessione_attiva(identita) {
-            sessions.push(primary.clone());
-        }
-        if let Some(devices) = self.dispositivi_per_identita.get(identita) {
-            for device in devices.values() {
-                if let Some(sessione) = &device.sessione
-                    && !sessions.contains(sessione)
-                {
-                    sessions.push(sessione.clone());
-                }
-            }
-        }
-        sessions
+        self.identita
+            .get(identita)
+            .map(super::IdentitaRegistrata::tutte_sessioni)
+            .unwrap_or_default()
     }
 
     pub(super) fn device_id_della_sessione(&self, sessione: &SessionId) -> DeviceId {
         self.sessione_dispositivo
             .get(sessione)
             .map(|(_, device_id)| device_id.clone())
-            .unwrap_or_else(DeviceId::primary)
+            .unwrap_or_else(DeviceId::legacy)
+    }
+
+    pub(super) fn dispositivo_revocato(&self, identita: &TacitusId, device_id: &DeviceId) -> bool {
+        let Some(revoca) = self
+            .revoche_dispositivi
+            .get(identita)
+            .and_then(|map| map.get(device_id))
+        else {
+            return false;
+        };
+        let reauthorized = self
+            .dispositivi_per_identita
+            .get(identita)
+            .and_then(|map| map.get(device_id))
+            .is_some_and(|dev| dev.epoch > revoca.epoch);
+        !reauthorized
     }
 
     pub(super) fn chiave_autorita_dispositivi(
@@ -111,10 +118,16 @@ impl Relay {
         sessione: &SessionId,
         richiesta: RichiestaId,
         certificato: CertificatoDispositivo,
+        key_bundle: Option<String>,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let identita = self.identita_della_sessione(sessione)?.clone();
-        if certificato.device_id.is_primary() {
-            return Err(ErroreRelay::RichiestaNonValida);
+        if let Some(ref kb) = key_bundle {
+            if kb.is_empty() {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            if kb.len() > MAX_PAIRING_KEY_BUNDLE_BYTES {
+                return Err(ErroreRelay::PayloadTroppoGrande);
+            }
         }
         if let Some(revoca) = self
             .revoche_dispositivi
@@ -155,22 +168,39 @@ impl Relay {
         }
 
         let ora = Self::ora_unix_corrente();
-        if let Some(archivio) = self.archivio.as_ref()
-            && archivio
+        let expires_at = ora.saturating_add(PAIRING_KEY_BUNDLE_TTL_SECS);
+        if let Some(archivio) = self.archivio.as_ref() {
+            if archivio
                 .salva_dispositivo_collegato(&identita, &certificato, ora)
                 .is_err()
-        {
-            tracing::warn!(evento = "errore_archivio_salva_dispositivo");
-            return Err(ErroreRelay::ServizioNonDisponibile);
+            {
+                tracing::warn!(evento = "errore_archivio_salva_dispositivo");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
+            if let Some(ref kb) = key_bundle
+                && archivio
+                    .salva_pairing_key_bundle(&identita, &certificato.device_id, kb, expires_at)
+                    .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_salva_key_bundle");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
         }
 
-        let existing_session = self
-            .dispositivi_per_identita
-            .get(&identita)
-            .and_then(|map| map.get(&certificato.device_id))
-            .and_then(|d| d.sessione.clone());
+        if let Some(kb) = key_bundle {
+            self.pairing_key_bundles.insert(
+                (identita.clone(), certificato.device_id.clone()),
+                KeyBundlePendente {
+                    key_bundle: kb,
+                    expires_at,
+                },
+            );
+        }
 
-        let online = existing_session.is_some();
+        let online = self
+            .identita
+            .get(&identita)
+            .is_some_and(|r| r.connessioni.contains_key(&certificato.device_id));
         let state = StatoDispositivoOnline {
             device_id: certificato.device_id.clone(),
             label: certificato.label.clone(),
@@ -188,7 +218,6 @@ impl Relay {
                     label: certificato.label,
                     device_public_key: certificato.device_public_key,
                     epoch: certificato.epoch,
-                    sessione: existing_session,
                 },
             );
 
@@ -217,7 +246,8 @@ impl Relay {
         revoca: RevocaDispositivo,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let identita = self.identita_della_sessione(sessione)?.clone();
-        if revoca.target_device_id.is_primary() {
+        let mittente_device_id = self.device_id_della_sessione(sessione);
+        if revoca.target_device_id == mittente_device_id {
             return Err(ErroreRelay::RichiestaNonValida);
         }
         let authority_key = self.chiave_autorita_dispositivi(&identita, &revoca.auth_kind)?;
@@ -245,19 +275,53 @@ impl Relay {
             return Err(ErroreRelay::ServizioNonDisponibile);
         }
 
-        let mut eventi = Vec::new();
-        if let Some(removed) = self
+        self.pairing_key_bundles
+            .remove(&(identita.clone(), revoca.target_device_id.clone()));
+        let removed_device = self
             .dispositivi_per_identita
             .get_mut(&identita)
-            .and_then(|map| map.remove(&revoca.target_device_id))
-            && let Some(target_session) = removed.sessione
-        {
+            .and_then(|map| map.remove(&revoca.target_device_id));
+
+        let mut eventi = Vec::new();
+        let removed_runtime = self
+            .identita
+            .get_mut(&identita)
+            .and_then(|runtime| runtime.connessioni.remove(&revoca.target_device_id));
+
+        if let Some(removed_conn) = removed_runtime {
+            let target_session = removed_conn.sessione;
             self.identita_per_sessione.remove(&target_session);
             self.sessione_dispositivo.remove(&target_session);
+            eventi.extend(self.disconnetti_sessione_da_gruppi(
+                &identita,
+                &revoca.target_device_id,
+                &target_session,
+            ));
             eventi.push(EventoRelay::ChiudiSessione {
                 sessione: target_session,
                 motivo: MotivoChiusura::DispositivoRevocato,
             });
+            let label = removed_device
+                .as_ref()
+                .map(|d| d.label.clone())
+                .unwrap_or(removed_conn.label);
+            for attiva in self.tutte_sessioni_attive_identita(&identita) {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::PresenzaDispositivoCambiata {
+                        device_id: revoca.target_device_id.clone(),
+                        label: label.clone(),
+                        online: false,
+                    },
+                });
+            }
+            let remaining_devices = self.dispositivi_online_identita(&identita);
+            let presenza = if remaining_devices.is_empty() {
+                Presenza::Offline
+            } else {
+                Presenza::Online
+            };
+            eventi.extend(self.notifica_presenza(&identita, presenza, remaining_devices));
         }
 
         self.revoche_dispositivi
@@ -288,33 +352,52 @@ impl Relay {
         richiesta: RichiestaId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let identita = self.identita_della_sessione(sessione)?.clone();
-        let mut dispositivi = Vec::new();
-        if let Some(runtime) = self.identita.get(&identita) {
-            dispositivi.push(StatoDispositivoOnline {
-                device_id: DeviceId::primary(),
-                label: "Dispositivo principale".to_owned(),
-                device_public_key: runtime.identita.documento_pubblico().to_vec(),
-                epoch: 1,
-                online: runtime.sessione.attiva(),
-            });
-        }
+        let runtime = self.identita.get(&identita);
+        let identity_pk = runtime
+            .map(|r| r.identita.documento_pubblico().to_vec())
+            .unwrap_or_default();
+
+        let mut by_id: BTreeMap<DeviceId, StatoDispositivoOnline> = BTreeMap::new();
         if let Some(linked) = self.dispositivi_per_identita.get(&identita) {
             for device in linked.values() {
-                dispositivi.push(StatoDispositivoOnline {
-                    device_id: device.device_id.clone(),
-                    label: device.label.clone(),
-                    device_public_key: device.device_public_key.clone(),
-                    epoch: device.epoch,
-                    online: device.sessione.is_some(),
-                });
+                let online = runtime.is_some_and(|r| r.connessioni.contains_key(&device.device_id));
+                by_id.insert(
+                    device.device_id.clone(),
+                    StatoDispositivoOnline {
+                        device_id: device.device_id.clone(),
+                        label: device.label.clone(),
+                        device_public_key: device.device_public_key.clone(),
+                        epoch: device.epoch,
+                        online,
+                    },
+                );
             }
         }
+        if let Some(runtime) = runtime {
+            for conn in runtime.connessioni.values() {
+                by_id
+                    .entry(conn.device_id.clone())
+                    .and_modify(|entry| {
+                        entry.online = true;
+                        entry.label = conn.label.clone();
+                    })
+                    .or_insert_with(|| StatoDispositivoOnline {
+                        device_id: conn.device_id.clone(),
+                        label: conn.label.clone(),
+                        device_public_key: identity_pk.clone(),
+                        epoch: 1,
+                        online: true,
+                    });
+            }
+        }
+        let dispositivi: Vec<StatoDispositivoOnline> = by_id.into_values().collect();
         let passkey = self.passkey_per_identita.get(&identita).cloned();
-        let revoche = self
+        let mut revoche: Vec<RevocaDispositivo> = self
             .revoche_dispositivi
             .get(&identita)
             .map(|map| map.values().cloned().collect())
             .unwrap_or_default();
+        revoche.sort_by(|a, b| a.target_device_id.cmp(&b.target_device_id));
 
         Ok(vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
@@ -344,17 +427,8 @@ impl Relay {
                 if *target_id == mittente_device_id {
                     return Err(ErroreRelay::RichiestaNonValida);
                 }
-                if target_id.is_primary() {
-                    if let Ok(primary_session) = self.sessione_attiva(&identita) {
-                        target_sessions.push(primary_session.clone());
-                    }
-                } else if let Some(dev_session) = self
-                    .dispositivi_per_identita
-                    .get(&identita)
-                    .and_then(|map| map.get(target_id))
-                    .and_then(|dev| dev.sessione.clone())
-                {
-                    target_sessions.push(dev_session);
+                if let Ok(dev_session) = self.sessione_dispositivo_attiva(&identita, target_id) {
+                    target_sessions.push(dev_session.clone());
                 }
             }
             None => {
@@ -387,81 +461,23 @@ impl Relay {
         Ok(eventi)
     }
 
-    pub(super) fn collega_sessione_dispositivo(
+    pub(super) fn consuma_pairing_key_bundle(
         &mut self,
         identita: &TacitusId,
         device_id: &DeviceId,
-        sessione: &SessionId,
-    ) -> Vec<EventoRelay> {
-        let mut eventi = Vec::new();
-        if let Some(device) = self
-            .dispositivi_per_identita
-            .get_mut(identita)
-            .and_then(|map| map.get_mut(device_id))
-        {
-            if let Some(prev) = device.sessione.replace(sessione.clone())
-                && prev != *sessione
-            {
-                self.identita_per_sessione.remove(&prev);
-                self.sessione_dispositivo.remove(&prev);
-                eventi.push(EventoRelay::ChiudiSessione {
-                    sessione: prev,
-                    motivo: MotivoChiusura::SessioneSostituita,
-                });
-            }
-            let label = device.label.clone();
-            self.identita_per_sessione
-                .insert(sessione.clone(), identita.clone());
-            self.sessione_dispositivo
-                .insert(sessione.clone(), (identita.clone(), device_id.clone()));
-            for attiva in self.tutte_sessioni_attive_identita(identita) {
-                if attiva != *sessione {
-                    eventi.push(EventoRelay::Consegna {
-                        sessione: attiva,
-                        evento: EventoSessione::PresenzaDispositivoCambiata {
-                            device_id: device_id.clone(),
-                            label: label.clone(),
-                            online: true,
-                        },
-                    });
-                }
+        ora: i64,
+    ) -> Option<String> {
+        let mem_bundle = self
+            .pairing_key_bundles
+            .remove(&(identita.clone(), device_id.clone()))
+            .filter(|entry| entry.expires_at > ora)
+            .map(|entry| entry.key_bundle);
+        if let Some(archivio) = self.archivio.as_ref() {
+            match archivio.consuma_pairing_key_bundle(identita, device_id, ora) {
+                Ok(db_bundle) => return mem_bundle.or(db_bundle),
+                Err(_) => tracing::warn!(evento = "errore_archivio_consuma_key_bundle"),
             }
         }
-        eventi
-    }
-
-    pub(super) fn disconnetti_dispositivo_secondario(
-        &mut self,
-        sessione: &SessionId,
-    ) -> Option<Vec<EventoRelay>> {
-        let (identita, device_id) = self.sessione_dispositivo.get(sessione)?.clone();
-        if device_id.is_primary() {
-            return None;
-        }
-        self.sessione_dispositivo.remove(sessione);
-        self.identita_per_sessione.remove(sessione);
-        let mut label = String::new();
-        if let Some(device) = self
-            .dispositivi_per_identita
-            .get_mut(&identita)
-            .and_then(|map| map.get_mut(&device_id))
-        {
-            if device.sessione.as_ref() == Some(sessione) {
-                device.sessione = None;
-            }
-            label = device.label.clone();
-        }
-        let mut eventi = Vec::new();
-        for attiva in self.tutte_sessioni_attive_identita(&identita) {
-            eventi.push(EventoRelay::Consegna {
-                sessione: attiva,
-                evento: EventoSessione::PresenzaDispositivoCambiata {
-                    device_id: device_id.clone(),
-                    label: label.clone(),
-                    online: false,
-                },
-            });
-        }
-        Some(eventi)
+        mem_bundle
     }
 }

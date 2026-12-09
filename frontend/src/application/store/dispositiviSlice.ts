@@ -2,7 +2,7 @@ import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import {
   applicaDeltaIdempotente,
   avanzaHlc,
-  PRIMARY_DEVICE_ID,
+  calcolaMinSeqPerOrigine,
   type EventoLogSync,
   type HlcTimestamp,
   type OperazioneSync,
@@ -36,16 +36,18 @@ export type DispositiviState = {
   dispositivi: DispositivoCollegatoView[];
   revoche: RevocaDispositivoView[];
   vettoreSync: VettoreStatoSync;
+  minSeqPerOrigine: VettoreStatoSync;
   logSync: EventoLogSync[];
   hlc?: HlcTimestamp;
   ultimoSyncIl?: number;
 };
 
 const initialState: DispositiviState = {
-  deviceIdLocale: PRIMARY_DEVICE_ID,
+  deviceIdLocale: '',
   dispositivi: [],
   revoche: [],
   vettoreSync: {},
+  minSeqPerOrigine: {},
   logSync: [],
 };
 
@@ -62,6 +64,7 @@ const dispositiviSlice = createSlice({
       state.dispositivi = [];
       state.revoche = [];
       state.vettoreSync = {};
+      state.minSeqPerOrigine = {};
       state.logSync = [];
       state.hlc = undefined;
       state.ultimoSyncIl = undefined;
@@ -134,6 +137,7 @@ const dispositiviSlice = createSlice({
       { payload }: PayloadAction<{ op: OperazioneSync; nowMs: number }>,
     ) => {
       const originDeviceId = state.deviceIdLocale;
+      if (!originDeviceId) return;
       const nextSeq = (state.vettoreSync[originDeviceId] ?? 0) + 1;
       const nextHlc = avanzaHlc(state.hlc, payload.nowMs, originDeviceId);
       const entry: EventoLogSync = {
@@ -142,12 +146,38 @@ const dispositiviSlice = createSlice({
         hlc: nextHlc,
         op: payload.op,
       };
-      const merged = applicaDeltaIdempotente(state.logSync, state.vettoreSync, [
-        entry,
-      ]);
+      const merged = applicaDeltaIdempotente(
+        state.logSync,
+        state.vettoreSync,
+        [entry],
+        state.minSeqPerOrigine,
+      );
       state.logSync = merged.log;
       state.vettoreSync = merged.vettore;
+      state.minSeqPerOrigine = merged.minSeqPerOrigine;
       state.hlc = nextHlc;
+    },
+    statoSyncDispositiviCaricato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        vettoreSync: VettoreStatoSync;
+        minSeqPerOrigine?: VettoreStatoSync;
+        logSync: EventoLogSync[];
+        hlc?: HlcTimestamp;
+        ultimoSyncIl?: number;
+      }>,
+    ) => {
+      state.vettoreSync = { ...payload.vettoreSync };
+      state.logSync = [...payload.logSync];
+      state.minSeqPerOrigine = calcolaMinSeqPerOrigine(
+        payload.logSync,
+        payload.vettoreSync,
+        payload.minSeqPerOrigine,
+      );
+      state.hlc = payload.hlc;
+      state.ultimoSyncIl = payload.ultimoSyncIl;
     },
     deltaSyncRemotoApplicato: (
       state,
@@ -157,9 +187,11 @@ const dispositiviSlice = createSlice({
         state.logSync,
         state.vettoreSync,
         payload.delta,
+        state.minSeqPerOrigine,
       );
       state.logSync = merged.log;
       state.vettoreSync = merged.vettore;
+      state.minSeqPerOrigine = merged.minSeqPerOrigine;
       state.ultimoSyncIl = payload.nowMs;
     },
   },
@@ -175,5 +207,6 @@ export const {
   presenzaDispositivoAggiornata,
   statoDispositiviAggiornato,
   statoDispositiviResettato,
+  statoSyncDispositiviCaricato,
 } = dispositiviSlice.actions;
 export const dispositiviReducer = dispositiviSlice.reducer;

@@ -291,7 +291,7 @@ const MessageComposer = (props: MessageComposerProps) => {
       <div
         className="mention-suggestions"
         role="listbox"
-        aria-label="Menziona un membro del Gruppo">
+        aria-label="Menziona un membro del gruppo">
         {includeAllOption && (
           <MentionOption
             key="all"

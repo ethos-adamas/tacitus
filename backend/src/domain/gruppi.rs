@@ -6,7 +6,10 @@ use tacitus_protocol::{
     verify_group_dissolve, verify_group_member, verify_group_revoke,
 };
 
-use crate::domain::identita::{IdentitaAutenticata, TacitusId};
+use crate::domain::{
+    dispositivi::DeviceId,
+    identita::{IdentitaAutenticata, TacitusId},
+};
 
 pub const MASSIMO_GRUPPI_PER_IDENTITA: usize = 16;
 pub const MASSIMO_MEMBRI_PER_GRUPPO: usize = 32;
@@ -144,6 +147,7 @@ pub struct MembroStatoGruppo {
     pub nickname: String,
     pub epoca: u64,
     pub online: bool,
+    pub device_ids: Vec<DeviceId>,
 }
 
 /// Decodes a base64url-encoded SEC1 public key within wire bounds.
@@ -174,8 +178,11 @@ pub fn decodifica_firma(firma_b64: &str) -> Result<Vec<u8>, GruppoNonValido> {
 pub fn documento_da_identita(
     identita: &IdentitaAutenticata,
 ) -> Result<IdentityDocument, GruppoNonValido> {
-    IdentityDocument::new(identita.nickname(), identita.documento_pubblico().to_vec())
-        .map_err(|_| GruppoNonValido)
+    IdentityDocument::new(
+        identita.identity_nickname(),
+        identita.documento_pubblico().to_vec(),
+    )
+    .map_err(|_| GruppoNonValido)
 }
 
 /// Builds and validates a protocol `IdentityDocument` matching an expected `TacitusId`.

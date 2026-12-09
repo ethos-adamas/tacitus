@@ -50,6 +50,7 @@ export type GruppiState = {
   invitiInAccettazione: Record<GroupId, InvitoGruppoRicevuto>;
   idGruppoAttivo?: GroupId;
   presenzePerGruppo: Record<GroupId, Record<TacitusId, boolean>>;
+  dispositiviOnlinePerMembro: Record<GroupId, Record<TacitusId, string[]>>;
   prontiPerGruppo: Record<GroupId, boolean>;
 };
 
@@ -58,11 +59,13 @@ const initialState: GruppiState = {
   invitiRicevuti: {},
   invitiInAccettazione: {},
   presenzePerGruppo: {},
+  dispositiviOnlinePerMembro: {},
   prontiPerGruppo: {},
 };
 
 const resetVolatileState = (state: GruppiState) => {
   state.presenzePerGruppo = {};
+  state.dispositiviOnlinePerMembro = {};
   state.invitiRicevuti = {};
   state.invitiInAccettazione = {};
 };
@@ -78,6 +81,7 @@ const isRevokedMember = (
 
 const clearActiveSessionState = (state: GruppiState, groupId: GroupId) => {
   delete state.presenzePerGruppo[groupId];
+  delete state.dispositiviOnlinePerMembro[groupId];
   delete state.prontiPerGruppo[groupId];
   if (state.perGruppo[groupId]) {
     delete state.perGruppo[groupId].rispostaInCorso;
@@ -97,6 +101,7 @@ const gruppiSlice = createSlice({
       invitiInAccettazione: {},
       idGruppoAttivo: undefined,
       presenzePerGruppo: {},
+      dispositiviOnlinePerMembro: {},
       prontiPerGruppo: {},
     }),
     bozzaGruppoAggiornata: (
@@ -210,6 +215,11 @@ const gruppiSlice = createSlice({
       }
       if (state.presenzePerGruppo[payload.groupId]) {
         delete state.presenzePerGruppo[payload.groupId][payload.targetId];
+      }
+      if (state.dispositiviOnlinePerMembro[payload.groupId]) {
+        delete state.dispositiviOnlinePerMembro[payload.groupId][
+          payload.targetId
+        ];
       }
     },
     gruppoEliminatoLocalmente: (
@@ -423,6 +433,21 @@ const gruppiSlice = createSlice({
     },
     presenzeGruppiAzzerate: state => {
       state.presenzePerGruppo = {};
+      state.dispositiviOnlinePerMembro = {};
+    },
+    letturaGruppoSincronizzata: (
+      state,
+      { payload }: PayloadAction<{ groupId: GroupId; lettoFinoA: number }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) return;
+      const ricevutiDopo = gruppo.messaggi.filter(
+        m => m.direzione === 'ricevuto' && m.creatoIl > payload.lettoFinoA,
+      ).length;
+      gruppo.nonLetti = Math.min(gruppo.nonLetti, ricevutiDopo);
+      if (gruppo.nonLetti === 0) {
+        delete gruppo.reazioniNonLette;
+      }
     },
     muteGruppoSincronizzatoApplicato: (
       state,
@@ -465,6 +490,79 @@ const gruppiSlice = createSlice({
         payload.autoreId,
         payload.emoji,
       );
+    },
+    membroGruppoNicknameAggiornato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        tacitusId: TacitusId;
+        nickname: string;
+      }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (gruppo) {
+        const membro = gruppo.membri[payload.tacitusId];
+        if (membro) {
+          membro.nickname = payload.nickname;
+        }
+        const invitoInAttesa = gruppo.invitatiInAttesa[payload.tacitusId];
+        if (invitoInAttesa) {
+          invitoInAttesa.nickname = payload.nickname;
+        }
+        if (
+          gruppo.creatoreId === payload.tacitusId &&
+          (gruppo.stato === 'attivo' ||
+            gruppo.certificatoMembro.creatoreNickname !== '')
+        ) {
+          if (!gruppo.certificatoMembro.creatoreIdentityNickname) {
+            gruppo.certificatoMembro.creatoreIdentityNickname =
+              gruppo.certificatoMembro.creatoreNickname;
+          }
+          gruppo.certificatoMembro.creatoreNickname = payload.nickname;
+        }
+      }
+      const invitoRicevutoItem = state.invitiRicevuti[payload.groupId];
+      if (
+        invitoRicevutoItem &&
+        invitoRicevutoItem.creatoreId === payload.tacitusId
+      ) {
+        if (!invitoRicevutoItem.creatoreIdentityNickname) {
+          invitoRicevutoItem.creatoreIdentityNickname =
+            invitoRicevutoItem.creatoreNickname;
+        }
+        invitoRicevutoItem.creatoreNickname = payload.nickname;
+      }
+      const invitoInAcc = state.invitiInAccettazione[payload.groupId];
+      if (invitoInAcc && invitoInAcc.creatoreId === payload.tacitusId) {
+        if (!invitoInAcc.creatoreIdentityNickname) {
+          invitoInAcc.creatoreIdentityNickname = invitoInAcc.creatoreNickname;
+        }
+        invitoInAcc.creatoreNickname = payload.nickname;
+      }
+    },
+    nicknameProprioInGruppiAggiornato: (
+      state,
+      { payload }: PayloadAction<{ tacitusId: TacitusId; nickname: string }>,
+    ) => {
+      Object.values(state.perGruppo).forEach(gruppo => {
+        const membro = gruppo.membri[payload.tacitusId];
+        if (membro) {
+          membro.nickname = payload.nickname;
+        }
+        if (
+          gruppo.creatoreId === payload.tacitusId &&
+          (gruppo.stato === 'attivo' ||
+            gruppo.certificatoMembro.creatoreNickname !== '')
+        ) {
+          if (!gruppo.certificatoMembro.creatoreIdentityNickname) {
+            gruppo.certificatoMembro.creatoreIdentityNickname =
+              gruppo.certificatoMembro.creatoreNickname;
+          }
+          gruppo.certificatoMembro.creatoreNickname = payload.nickname;
+        }
+      });
     },
   },
   extraReducers: builder => {
@@ -559,6 +657,12 @@ const gruppiSlice = createSlice({
         const certificatoMembro = pendingInvite
           ? {
               creatoreNickname: pendingInvite.creatoreNickname,
+              ...(pendingInvite.creatoreIdentityNickname
+                ? {
+                    creatoreIdentityNickname:
+                      pendingInvite.creatoreIdentityNickname,
+                  }
+                : {}),
               creatorePublicKey: pendingInvite.creatorePublicKey,
               epoca: pendingInvite.epoca,
               firma: pendingInvite.firma,
@@ -586,6 +690,7 @@ const gruppiSlice = createSlice({
           });
         }
         const presenze: Record<TacitusId, boolean> = {};
+        const dispositiviPerMembro: Record<TacitusId, string[]> = {};
         for (const membro of payload.membri) {
           if (isRevokedMember(mergedRevoche, membro.tacitusId, membro.epoca)) {
             continue;
@@ -598,7 +703,13 @@ const gruppiSlice = createSlice({
               membro.epoca,
             ),
           };
-          presenze[membro.tacitusId] = membro.online ?? true;
+          const online = membro.online ?? true;
+          presenze[membro.tacitusId] = online;
+          dispositiviPerMembro[membro.tacitusId] = online
+            ? membro.deviceIds && membro.deviceIds.length > 0
+              ? Array.from(new Set(membro.deviceIds))
+              : ['legacy']
+            : [];
         }
 
         const nextInvitati: Record<TacitusId, InvitoGruppoInviato> = {};
@@ -645,6 +756,8 @@ const gruppiSlice = createSlice({
             : {}),
         };
         state.presenzePerGruppo[payload.groupId] = presenze;
+        state.dispositiviOnlinePerMembro[payload.groupId] =
+          dispositiviPerMembro;
       })
       .addCase(membroGruppoOnlineRicevuto, (state, { payload }) => {
         const gruppo = state.perGruppo[payload.groupId];
@@ -673,9 +786,51 @@ const gruppiSlice = createSlice({
         state.presenzePerGruppo[payload.groupId] ??= {};
         state.presenzePerGruppo[payload.groupId][payload.membro.tacitusId] =
           true;
+        state.dispositiviOnlinePerMembro[payload.groupId] ??= {};
+        const devicesMap = state.dispositiviOnlinePerMembro[payload.groupId];
+        if (payload.deviceIds !== undefined) {
+          devicesMap[payload.membro.tacitusId] =
+            payload.deviceIds.length > 0
+              ? Array.from(new Set(payload.deviceIds))
+              : ['legacy'];
+        } else if (payload.deviceId) {
+          const prev = (devicesMap[payload.membro.tacitusId] ?? []).filter(
+            id => id !== 'legacy',
+          );
+          if (!prev.includes(payload.deviceId)) {
+            devicesMap[payload.membro.tacitusId] = [...prev, payload.deviceId];
+          }
+        } else if (!devicesMap[payload.membro.tacitusId]?.length) {
+          devicesMap[payload.membro.tacitusId] = ['legacy'];
+        }
       })
       .addCase(membroGruppoOfflineRicevuto, (state, { payload }) => {
-        if (state.presenzePerGruppo[payload.groupId]) {
+        const devicesMap = state.dispositiviOnlinePerMembro[payload.groupId];
+        if (devicesMap) {
+          if (payload.deviceIds !== undefined) {
+            devicesMap[payload.tacitusId] = Array.from(
+              new Set(payload.deviceIds),
+            );
+          } else if (payload.deviceId) {
+            devicesMap[payload.tacitusId] = (
+              devicesMap[payload.tacitusId] ?? []
+            ).filter(id => id !== payload.deviceId);
+          } else {
+            delete devicesMap[payload.tacitusId];
+          }
+        }
+        const remainingCount = devicesMap?.[payload.tacitusId]?.length ?? 0;
+        const stillOnline =
+          payload.online ??
+          (payload.deviceIds !== undefined
+            ? payload.deviceIds.length > 0
+            : payload.deviceId !== undefined
+              ? remainingCount > 0
+              : false);
+        if (stillOnline) {
+          state.presenzePerGruppo[payload.groupId] ??= {};
+          state.presenzePerGruppo[payload.groupId][payload.tacitusId] = true;
+        } else if (state.presenzePerGruppo[payload.groupId]) {
           delete state.presenzePerGruppo[payload.groupId][payload.tacitusId];
         }
       })
@@ -685,6 +840,11 @@ const gruppiSlice = createSlice({
         delete gruppo.membri[payload.tacitusId];
         if (state.presenzePerGruppo[payload.groupId]) {
           delete state.presenzePerGruppo[payload.groupId][payload.tacitusId];
+        }
+        if (state.dispositiviOnlinePerMembro[payload.groupId]) {
+          delete state.dispositiviOnlinePerMembro[payload.groupId][
+            payload.tacitusId
+          ];
         }
       })
       .addCase(membroGruppoRimosso, (state, { payload }) => {
@@ -714,6 +874,11 @@ const gruppiSlice = createSlice({
         if (state.presenzePerGruppo[payload.groupId]) {
           delete state.presenzePerGruppo[payload.groupId][payload.targetId];
         }
+        if (state.dispositiviOnlinePerMembro[payload.groupId]) {
+          delete state.dispositiviOnlinePerMembro[payload.groupId][
+            payload.targetId
+          ];
+        }
         if (
           payload.targetId === payload.proprioTacitusId &&
           gruppo.certificatoMembro.epoca <= payload.epoca
@@ -735,7 +900,10 @@ const gruppiSlice = createSlice({
           return;
         }
         gruppo.messaggi.push(payload.messaggio);
-        if (state.idGruppoAttivo !== payload.groupId) {
+        if (
+          payload.messaggio.direzione === 'ricevuto' &&
+          state.idGruppoAttivo !== payload.groupId
+        ) {
           gruppo.nonLetti += 1;
         }
       })
@@ -883,9 +1051,12 @@ export const {
   invitoGruppoAnnullatoLocalmente,
   invitoGruppoInviatoLocale,
   invitoGruppoRifiutatoLocalmente,
+  letturaGruppoSincronizzata,
+  membroGruppoNicknameAggiornato,
   membroGruppoRimossoLocalmente,
   muteGruppoAggiornato,
   muteGruppoSincronizzatoApplicato,
+  nicknameProprioInGruppiAggiornato,
   presenzeGruppiAzzerate,
   prontezzaGruppoCambiata,
   reazioneGruppoNonLettaVisitata,

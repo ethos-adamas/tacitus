@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
-import type { GroupId } from '../../domain/gruppi';
+import { normalizeNickname } from '../../generated/tacitus_protocol';
+import type { GroupId, Gruppo } from '../../domain/gruppi';
+import { validaNickname } from '../../domain/identitaLocale';
 import { creaBundleMigrazione } from '../../domain/mergeIdentita';
-import { PRIMARY_DEVICE_ID } from '../../domain/sincronizzazioneDispositivi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { annullaAlbum } from '../album/trasferimentiAlbum';
 import { svuotaAnteprime } from '../album/anteprimeAlbum';
@@ -11,6 +12,7 @@ import { conversazioniCaricate } from '../store/conversazioniSlice';
 import {
   dispositivoLocaleImpostato,
   statoDispositiviResettato,
+  statoSyncDispositiviCaricato,
 } from '../store/dispositiviSlice';
 import {
   sessioniGruppoRipristinate,
@@ -18,14 +20,19 @@ import {
   statoApplicazioneBloccato,
 } from '../store/eventi';
 import { avvisoMostrato, erroreMostrato } from '../store/feedbackSlice';
-import { gruppiCaricati } from '../store/gruppiSlice';
+import {
+  gruppiCaricati,
+  nicknameProprioInGruppiAggiornato,
+} from '../store/gruppiSlice';
 import {
   appLockStatoAggiornato,
   identitaLocaleAssente,
   identitaLocaleBloccata,
   identitaLocaleDisponibile,
+  nicknameLocaleAggiornato,
 } from '../store/identitaLocaleSlice';
 import { messaggiSalvatiCaricati } from '../store/messaggiSalvatiSlice';
+import { outboxCaricata, outboxSvuotata } from '../store/outboxSlice';
 import { relazioniCaricate } from '../store/relazioniSlice';
 import { useDispatch, useStore } from '../store/hooks';
 import type { AppDispatch } from '../store/store';
@@ -36,7 +43,10 @@ import {
 } from '../../infrastructure/identity/identitaLocaleCorrente';
 import {
   createIdentity,
-  type LinkedDeviceIdentity,
+  ensureIdentityDeviceMetadata,
+  signNicknameUpdate,
+  updateStoredIdentityNickname,
+  type BrowserIdentity,
   type LocalIdentity,
 } from '../../infrastructure/identity/identityProvider';
 import {
@@ -68,16 +78,24 @@ import type { PersistedGroupSession } from '../../infrastructure/secure-session/
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 
+const lastNicknameUpdatedAtByTacitusId = new Map<TacitusId, number>();
+
 const hydratePersistedState = async (
-  identity: LocalIdentity,
+  rawIdentity: LocalIdentity,
   dispatch: AppDispatch,
   appLockAttivo: boolean,
   autoLockMinutes: AutoLockMinutes,
   isStillActive: () => boolean = () => true,
 ): Promise<void> => {
+  const { identity, changed } = ensureIdentityDeviceMetadata(rawIdentity);
+  if (changed) {
+    await saveIdentity(identity);
+    if (!isStillActive()) return;
+  }
   const persisted = await loadState(identity);
   if (!isStillActive()) return;
   memorizzaIdentitaLocale(identity);
+  dispatch(dispositivoLocaleImpostato(identity.deviceId!));
   if (persisted) {
     if (persisted.album) dispatch(preferenzeAlbumCaricate(persisted.album));
     dispatch(relazioniCaricate(persisted.relazioni));
@@ -86,21 +104,31 @@ const hydratePersistedState = async (
     if (persisted.messaggiSalvati) {
       dispatch(messaggiSalvatiCaricati(persisted.messaggiSalvati));
     }
+    if (persisted.outbox) {
+      dispatch(outboxCaricata(persisted.outbox));
+    }
+    if (persisted.syncDispositivi) {
+      dispatch(statoSyncDispositiviCaricato(persisted.syncDispositivi));
+    }
     if (persisted.sessioniSicure) {
-      const eligibleSecure: Record<TacitusId, string> = {};
-      (
-        Object.entries(persisted.sessioniSicure) as Array<[TacitusId, string]>
-      ).forEach(([tacitusId, json]) => {
-        const rel = persisted.relazioni.relazioni[tacitusId];
-        if (
-          persisted.relazioni.contatti[tacitusId] &&
-          !persisted.relazioni.blocchi[tacitusId] &&
-          rel?.stato === 'attiva' &&
-          rel.offlineCapable === true
-        ) {
-          eligibleSecure[tacitusId] = json;
-        }
-      });
+      const eligibleSecure: Record<string, string> = {};
+      Object.entries(persisted.sessioniSicure).forEach(
+        ([compositeKey, json]) => {
+          const sep = compositeKey.indexOf('::');
+          const tacitusId = (
+            sep >= 0 ? compositeKey.slice(0, sep) : compositeKey
+          ) as TacitusId;
+          const rel = persisted.relazioni.relazioni[tacitusId];
+          if (
+            persisted.relazioni.contatti[tacitusId] &&
+            !persisted.relazioni.blocchi[tacitusId] &&
+            rel?.stato === 'attiva' &&
+            rel.offlineCapable === true
+          ) {
+            eligibleSecure[compositeKey] = json;
+          }
+        },
+      );
       const restoredContacts = sessioniSicureAttive.ripristinaStati(
         identity,
         eligibleSecure,
@@ -129,19 +157,22 @@ const hydratePersistedState = async (
       }
     }
   }
-  dispatch(
-    dispositivoLocaleImpostato(
-      identity.provider === 'linked-device'
-        ? identity.deviceId
-        : PRIMARY_DEVICE_ID,
-    ),
-  );
+  const identityNicknameUpdatedAt =
+    identity.provider === 'browser' ? identity.nicknameUpdatedAt : undefined;
+  const effectiveNicknameUpdatedAt =
+    persisted?.nicknameUpdatedAt !== undefined &&
+    identityNicknameUpdatedAt !== undefined
+      ? Math.max(persisted.nicknameUpdatedAt, identityNicknameUpdatedAt)
+      : (persisted?.nicknameUpdatedAt ?? identityNicknameUpdatedAt);
   dispatch(
     identitaLocaleDisponibile({
       nickname: identity.nickname,
       tacitusId: identity.tacitusId,
       appLockAttivo,
       autoLockMinutes,
+      ...(effectiveNicknameUpdatedAt !== undefined
+        ? { nicknameUpdatedAt: effectiveNicknameUpdatedAt }
+        : {}),
     }),
   );
 };
@@ -180,7 +211,7 @@ export const useIdentitaLocale = (): void => {
         if (active) {
           dispatch(
             erroreMostrato(
-              'I dati locali non possono essere letti. Cancella i dati per ripartire.',
+              'Impossibile leggere i dati salvati su questo dispositivo. Cancella i dati per ripartire.',
             ),
           );
           dispatch(identitaLocaleAssente());
@@ -198,10 +229,12 @@ export const useGestioneIdentitaLocale = () => {
   const store = useStore();
 
   const crea = async (nickname: string) => {
-    const identity = await createIdentity(nickname);
+    const rawIdentity = await createIdentity(nickname);
+    const { identity } = ensureIdentityDeviceMetadata(rawIdentity);
     await saveIdentity(identity);
     memorizzaIdentitaLocale(identity);
-    dispatch(statoDispositiviResettato(PRIMARY_DEVICE_ID));
+    dispatch(statoDispositiviResettato(identity.deviceId!));
+    dispatch(outboxSvuotata());
     dispatch(
       identitaLocaleDisponibile({
         nickname: identity.nickname,
@@ -212,26 +245,30 @@ export const useGestioneIdentitaLocale = () => {
     );
   };
 
-  const collegaDispositivo = async (identity: LinkedDeviceIdentity) => {
+  const collegaDispositivo = async (rawIdentity: BrowserIdentity) => {
+    const { identity } = ensureIdentityDeviceMetadata(rawIdentity);
     await saveIdentity(identity);
     memorizzaIdentitaLocale(identity);
-    dispatch(statoDispositiviResettato(identity.deviceId));
+    dispatch(statoDispositiviResettato(identity.deviceId!));
+    dispatch(outboxSvuotata());
     dispatch(
       identitaLocaleDisponibile({
         nickname: identity.nickname,
         tacitusId: identity.tacitusId,
         appLockAttivo: false,
         autoLockMinutes: 0,
+        ...(rawIdentity.nicknameUpdatedAt !== undefined
+          ? { nicknameUpdatedAt: rawIdentity.nicknameUpdatedAt }
+          : {}),
       }),
     );
   };
 
-  const migraSuDispositivoCollegato = async (
-    identity: LinkedDeviceIdentity,
-  ) => {
+  const migraSuDispositivoCollegato = async (rawIdentity: BrowserIdentity) => {
+    const { identity } = ensureIdentityDeviceMetadata(rawIdentity);
     const currentState = store.getState();
     if (currentState.identitaLocale.stato !== 'pronta') {
-      throw new Error('Identità locale non disponibile per la migrazione.');
+      throw new Error('Profilo non pronto per il collegamento.');
     }
     const sourceTacitusId = currentState.identitaLocale.identita.tacitusId;
     const bundle = creaBundleMigrazione({
@@ -242,24 +279,29 @@ export const useGestioneIdentitaLocale = () => {
       messaggiSalvati: currentState.messaggiSalvati.dati.messaggi,
     });
     const currentPersisted = buildPersistedState(currentState);
-    const archivedPerGruppo = {} as NonNullable<
-      typeof currentPersisted.gruppi
-    >['perGruppo'];
+    const nextPerGruppo = {} as Record<GroupId, Gruppo>;
     const sourceGroups = currentPersisted.gruppi?.perGruppo ?? {};
     for (const groupId of Object.keys(sourceGroups) as GroupId[]) {
       const gruppo = sourceGroups[groupId];
       if (!gruppo) continue;
-      archivedPerGruppo[groupId] = {
-        ...gruppo,
-        stato: gruppo.stato === 'eliminato' ? 'eliminato' : 'rimosso',
-        certificatoMembro: {
-          creatoreNickname: '',
-          creatorePublicKey: '',
-          epoca: Math.max(1, Math.trunc(gruppo.certificatoMembro.epoca || 1)),
-          firma: '',
-        },
-        invitatiInAttesa: {},
-      };
+      const belongsToTarget =
+        gruppo.creatoreId === identity.tacitusId ||
+        Boolean(gruppo.membri[identity.tacitusId]);
+      if (belongsToTarget) {
+        nextPerGruppo[groupId] = gruppo;
+      } else {
+        nextPerGruppo[groupId] = {
+          ...gruppo,
+          stato: gruppo.stato === 'eliminato' ? 'eliminato' : 'rimosso',
+          certificatoMembro: {
+            creatoreNickname: '',
+            creatorePublicKey: '',
+            epoca: Math.max(1, Math.trunc(gruppo.certificatoMembro.epoca || 1)),
+            firma: '',
+          },
+          invitatiInAttesa: {},
+        };
+      }
     }
     const preservedState = {
       ...currentPersisted,
@@ -275,9 +317,11 @@ export const useGestioneIdentitaLocale = () => {
           ),
         ),
       },
-      gruppi: { perGruppo: archivedPerGruppo },
+      gruppi: { perGruppo: nextPerGruppo },
+      outbox: undefined,
       sessioniSicure: undefined,
       sessioniGruppo: undefined,
+      syncDispositivi: undefined,
     };
     annullaAlbum();
     svuotaAnteprime();
@@ -288,21 +332,25 @@ export const useGestioneIdentitaLocale = () => {
     await enqueueStateSave(identity, preservedState);
     await savePendingMigration(identity, bundle);
     dispatch(relazioniCaricate(preservedState.relazioni));
-    dispatch(gruppiCaricati({ perGruppo: archivedPerGruppo }));
+    dispatch(gruppiCaricati({ perGruppo: nextPerGruppo }));
+    dispatch(outboxSvuotata());
     dispatch(sessioniSicureRipristinate([]));
     dispatch(sessioniGruppoRipristinate([]));
-    dispatch(statoDispositiviResettato(identity.deviceId));
+    dispatch(statoDispositiviResettato(identity.deviceId!));
     dispatch(
       identitaLocaleDisponibile({
         nickname: identity.nickname,
         tacitusId: identity.tacitusId,
         appLockAttivo: currentState.identitaLocale.appLockAttivo,
         autoLockMinutes: currentState.identitaLocale.autoLockMinutes,
+        ...(rawIdentity.nicknameUpdatedAt !== undefined
+          ? { nicknameUpdatedAt: rawIdentity.nicknameUpdatedAt }
+          : {}),
       }),
     );
     dispatch(
       avvisoMostrato(
-        'Dispositivo collegato al nuovo Tacitus ID: unione e sincronizzazione E2EE delle chat avviate.',
+        'Dispositivo aggiunto. Le chat verranno aggiornate in background.',
       ),
     );
   };
@@ -313,7 +361,7 @@ export const useGestioneIdentitaLocale = () => {
       loadAppLockRecord(),
     ]);
     if (!identity || !appLockRecord) {
-      throw new Error('Identità locale o blocco non disponibili.');
+      throw new Error('Dati di accesso non disponibili.');
     }
     const lockKey = await unlockAppLock(appLockRecord, passcode);
     setActiveLockKey(lockKey);
@@ -410,6 +458,77 @@ export const useGestioneIdentitaLocale = () => {
     );
   };
 
+  const cambiaNickname = async (nuovoNickname: string): Promise<void> => {
+    const identita = leggiIdentitaLocale();
+    const state = store.getState();
+    if (state.identitaLocale.stato !== 'pronta') {
+      throw new Error('Identità non disponibile.');
+    }
+    const validationError = validaNickname(nuovoNickname);
+    if (validationError) {
+      throw new Error(validationError);
+    }
+    const normalized = normalizeNickname(nuovoNickname);
+    if (normalized === state.identitaLocale.identita.nickname) {
+      return;
+    }
+    if (state.connessioneRelay !== 'online') {
+      throw new Error(
+        'Connettiti alla rete per cambiare nickname e aggiornare i tuoi contatti.',
+      );
+    }
+    let relay: ReturnType<typeof leggiRelay>;
+    try {
+      relay = leggiRelay();
+    } catch {
+      throw new Error(
+        'Connettiti alla rete per cambiare nickname e aggiornare i tuoi contatti.',
+      );
+    }
+    if (!relay.aggiornaNickname) {
+      throw new Error(
+        'Connettiti alla rete per cambiare nickname e aggiornare i tuoi contatti.',
+      );
+    }
+    const previousUpdatedAt = Math.max(
+      state.identitaLocale.nicknameUpdatedAt ?? 0,
+      lastNicknameUpdatedAtByTacitusId.get(identita.tacitusId) ?? 0,
+    );
+    const updatedAt = Math.max(Date.now(), previousUpdatedAt + 1);
+    const signature = await signNicknameUpdate(identita, normalized, updatedAt);
+    const confirmed = await relay.aggiornaNickname(
+      normalized,
+      updatedAt,
+      signature,
+    );
+    lastNicknameUpdatedAtByTacitusId.set(
+      identita.tacitusId,
+      Math.max(previousUpdatedAt, confirmed.updatedAt),
+    );
+    await updateStoredIdentityNickname(confirmed.nickname);
+    const currentLocal = leggiIdentitaLocale();
+    memorizzaIdentitaLocale({
+      ...currentLocal,
+      ...(currentLocal.identityNickname
+        ? {}
+        : { identityNickname: currentLocal.nickname }),
+      nickname: confirmed.nickname,
+    });
+    dispatch(
+      nicknameLocaleAggiornato({
+        nickname: confirmed.nickname,
+        aggiornatoIl: confirmed.updatedAt,
+      }),
+    );
+    dispatch(
+      nicknameProprioInGruppiAggiornato({
+        tacitusId: identita.tacitusId,
+        nickname: confirmed.nickname,
+      }),
+    );
+    dispatch(avvisoMostrato('Nickname aggiornato.'));
+  };
+
   const cancella = async () => {
     if (webPushSupported()) {
       try {
@@ -425,6 +544,7 @@ export const useGestioneIdentitaLocale = () => {
     sessioniSicureAttive.eliminaTutte();
     sessioniGruppoAttive.eliminaTutti();
     clearActiveLockKey();
+    lastNicknameUpdatedAtByTacitusId.clear();
     await clearLocalData();
     rimuoviIdentitaLocale();
     location.reload();
@@ -433,6 +553,7 @@ export const useGestioneIdentitaLocale = () => {
   return {
     attivaPasscode,
     blocca,
+    cambiaNickname,
     cambiaPasscode,
     cancella,
     collegaDispositivo,

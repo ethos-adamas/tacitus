@@ -40,12 +40,15 @@ const MAX_NICKNAME_BYTES: usize = 24;
 const MAX_TEXT_CHARACTERS: usize = 4_000;
 const MAX_TEXT_BYTES: usize = 16_000;
 const MAX_TIMESTAMP_MS: u64 = 8_640_000_000_000_000;
+/// Maximum timestamp representable losslessly in JavaScript (`Number.MAX_SAFE_INTEGER`) and SQLite `i64`.
+pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const CONTENT_VERSION: u8 = 3;
 const MAX_CONTENT_BYTES: usize = 32_000;
 const PADDING_BUCKETS: [usize; 8] = [256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768];
 const ID_DOMAIN: &[u8] = b"tacitus/id/v2\0";
 const AUTH_DOMAIN: &[u8] = b"tacitus/auth/v2\0";
 const RECONNECT_DOMAIN: &[u8] = b"tacitus/reconnect/v1\0";
+const NICKNAME_UPDATE_DOMAIN: &[u8] = b"tacitus/nickname/v1\0";
 const HANDSHAKE_DOMAIN: &[u8] = b"tacitus/handshake/v2\0";
 const MESSAGE_DOMAIN: &[u8] = b"tacitus/message/v2\0";
 const CONTACT_REQUEST_POW_DOMAIN: &[u8] = b"tacitus/contact-request-pow/v1\0";
@@ -272,6 +275,45 @@ pub fn verify_reconnect_receipt(
 ) -> Result<(), ProtocolError> {
     let payload = reconnect_receipt_payload(beneficiary_id, signer.id())?;
     verify_signature(signer, &payload, signature)
+}
+
+/// Builds the canonical payload signed by an identity key to update its mutable display nickname.
+pub fn nickname_update_payload(
+    tacitus_id: &[u8; 16],
+    new_nickname: &str,
+    updated_at: u64,
+) -> Result<Vec<u8>, ProtocolError> {
+    if !(1..=MAX_SAFE_INTEGER).contains(&updated_at) {
+        return Err(error("invalid nickname timestamp"));
+    }
+    let normalized = normalize_nickname(new_nickname)?;
+    let mut payload = Vec::with_capacity(
+        NICKNAME_UPDATE_DOMAIN.len() + tacitus_id.len() + 2 + normalized.len() + 8,
+    );
+    payload.extend_from_slice(NICKNAME_UPDATE_DOMAIN);
+    payload.extend_from_slice(tacitus_id);
+    put_bytes(&mut payload, normalized.as_bytes())?;
+    payload.extend_from_slice(&updated_at.to_be_bytes());
+    Ok(payload)
+}
+
+/// Verifies an ECDSA P-256 signature over a mutable display nickname update and returns the normalized nickname.
+pub fn verify_nickname_update(
+    tacitus_id: &[u8; 16],
+    new_nickname: &str,
+    updated_at: u64,
+    public_key: &[u8],
+    signature: &[u8],
+) -> Result<String, ProtocolError> {
+    let normalized = normalize_nickname(new_nickname)?;
+    let payload = nickname_update_payload(tacitus_id, &normalized, updated_at)?;
+    let key =
+        VerifyingKey::from_sec1_bytes(public_key).map_err(|_| error("invalid identity key"))?;
+    let signature =
+        Signature::from_slice(signature).map_err(|_| error("invalid identity signature"))?;
+    key.verify(&payload, &signature)
+        .map_err(|_| error("identity signature verification failed"))?;
+    Ok(normalized)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1277,6 +1319,33 @@ pub fn wasm_verify_reconnect_receipt(
 ) -> Result<(), JsValue> {
     let beneficiary = parse_tacitus_id(beneficiary_id).map_err(js_error)?;
     verify_reconnect_receipt(&beneficiary, signer, signature).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = normalizeNickname)]
+pub fn wasm_normalize_nickname(nickname: &str) -> Result<String, JsValue> {
+    normalize_nickname(nickname).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = nicknameUpdatePayload)]
+pub fn wasm_nickname_update_payload(
+    tacitus_id: &str,
+    new_nickname: &str,
+    updated_at: u64,
+) -> Result<Vec<u8>, JsValue> {
+    let tid = parse_tacitus_id(tacitus_id).map_err(js_error)?;
+    nickname_update_payload(&tid, new_nickname, updated_at).map_err(js_error)
+}
+
+#[wasm_bindgen(js_name = verifyNicknameUpdate)]
+pub fn wasm_verify_nickname_update(
+    tacitus_id: &str,
+    new_nickname: &str,
+    updated_at: u64,
+    public_key: &[u8],
+    signature: &[u8],
+) -> Result<String, JsValue> {
+    let tid = parse_tacitus_id(tacitus_id).map_err(js_error)?;
+    verify_nickname_update(&tid, new_nickname, updated_at, public_key, signature).map_err(js_error)
 }
 
 fn has_leading_zero_bits(digest: &[u8], bits: u8) -> bool {

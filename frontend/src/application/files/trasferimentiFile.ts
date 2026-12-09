@@ -28,6 +28,7 @@ import {
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { generaMessaggioId } from '../../infrastructure/secure-session/sessioniSicure';
+import { LEGACY_DEVICE_ID } from '../../infrastructure/secure-session/sessioniSicure';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 import {
   consensoFotoCambiato,
@@ -123,12 +124,44 @@ const groupKey = (groupId: GroupId, fromId: TacitusId, id: string): string =>
   `${groupId}:${fromId}:${id}`;
 
 const sendDirectFrame = (peer: TacitusId, frame: DirectFileFrame): void => {
-  const body = sessioniSicureAttive.cifraContenuto(
-    peer,
-    JSON.stringify(frame),
-    Date.now(),
-  );
-  leggiRelay().inviaMessaggio(peer, body);
+  const payload = JSON.stringify(frame);
+  const nowMs = Date.now();
+  const readyDevices = sessioniSicureAttive.dispositiviPronti?.(peer) ?? [];
+  if (
+    readyDevices.length === 0 ||
+    (readyDevices.length === 1 && readyDevices[0] === LEGACY_DEVICE_ID)
+  ) {
+    const body = sessioniSicureAttive.cifraContenuto(peer, payload, nowMs);
+    leggiRelay().inviaMessaggio(peer, body);
+  } else {
+    const state = store?.getState();
+    const onlineDevices =
+      state?.relazioni?.dispositiviOnlinePerContatto?.[peer] ?? [];
+    const onlineReady =
+      state?.presenzeContatti?.[peer] === 'online' &&
+      onlineDevices.length > 0 &&
+      !(onlineDevices.length === 1 && onlineDevices[0] === LEGACY_DEVICE_ID)
+        ? readyDevices.filter(dev => onlineDevices.includes(dev))
+        : [];
+    const targets = onlineReady.length > 0 ? onlineReady : readyDevices;
+    for (const deviceId of targets) {
+      const body =
+        deviceId === LEGACY_DEVICE_ID
+          ? sessioniSicureAttive.cifraContenuto(peer, payload, nowMs)
+          : sessioniSicureAttive.cifraContenuto(
+              peer,
+              payload,
+              nowMs,
+              undefined,
+              deviceId,
+            );
+      if (deviceId === LEGACY_DEVICE_ID) {
+        leggiRelay().inviaMessaggio(peer, body);
+      } else {
+        leggiRelay().inviaMessaggio(peer, body, deviceId);
+      }
+    }
+  }
   store?.dispatch(statoCrittograficoAggiornato());
 };
 
@@ -209,7 +242,7 @@ const waitForDirectReply = (
         reply.type === 'file.cancel' ||
         (reply.type === 'file.answer' && !reply.accepted)
       ) {
-        finish(new Error('File rifiutato dal Contatto.'));
+        finish(new Error('File rifiutato dal contatto.'));
       } else if (match(reply)) {
         finish();
       }
@@ -278,7 +311,7 @@ export const inviaFileContatto = async (
     throw new Error('Attendi la fine del file in uscita.');
   }
   if (!sessioniSicureAttive.pronta(peer)) {
-    throw new Error('Sessione sicura assente.');
+    throw new Error('Connessione protetta non pronta.');
   }
   const prepared = await prepareLocalFile(rawFile, MAX_FILE_BYTES);
   const id = crypto.randomUUID();
@@ -571,7 +604,7 @@ const sendGroupFileFrame = (
     };
     const abortHandler = (error: Error) => finish(error);
     const timer = setTimeout(
-      () => finish(new Error('Trasferimento file nel Gruppo scaduto.')),
+      () => finish(new Error('Trasferimento file nel gruppo scaduto.')),
       DIRECT_TIMEOUT_MS,
     );
     transfer.abort = abortHandler;
@@ -581,8 +614,8 @@ const sendGroupFileFrame = (
         finish(
           new Error(
             codice === 'offline_queue_full'
-              ? 'La coda offline di un membro è piena. Riprova più tardi.'
-              : 'Invio file nel Gruppo non riuscito.',
+              ? 'Troppi messaggi in attesa per un membro del gruppo. Riprova più tardi.'
+              : 'Invio file nel gruppo non riuscito.',
           ),
         ),
     });
@@ -594,14 +627,14 @@ export const inviaFileGruppo = async (
 ): Promise<boolean> => {
   if (!store) throw new Error('Servizio file non inizializzato.');
   if (outgoingGroup) {
-    throw new Error('Attendi la fine del file in uscita nel Gruppo.');
+    throw new Error('Attendi la fine del file in uscita nel gruppo.');
   }
   const gruppo = store.getState().gruppi.perGruppo[groupId];
   if (!gruppo || gruppo.stato !== 'attivo') {
     throw new Error('Gruppo non attivo.');
   }
   if (!sessioniGruppoAttive.pronto(groupId)) {
-    throw new Error('Sessione sicura del Gruppo non pronta.');
+    throw new Error('Connessione protetta del gruppo non pronta.');
   }
   const prepared = await prepareLocalFile(rawFile, MAX_GROUP_FILE_BYTES);
   const id = crypto.randomUUID();
@@ -762,7 +795,7 @@ export const riceviFrameFileGruppo = async (
   const chunk = fromBase64Url(frame.data);
   if (transfer.offset + chunk.length > transfer.meta.size) {
     removeIncomingGroup(transfer);
-    reportError(new Error('File ricevuto nel Gruppo non valido.'));
+    reportError(new Error('File ricevuto nel gruppo non valido.'));
     return;
   }
   transfer.buffer.set(chunk, transfer.offset);

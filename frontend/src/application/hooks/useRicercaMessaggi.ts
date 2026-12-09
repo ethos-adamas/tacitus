@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { GroupId, Gruppo, MessaggioGruppo } from '../../domain/gruppi';
+import type {
+  GroupId,
+  Gruppo,
+  MembroGruppo,
+  MessaggioGruppo,
+} from '../../domain/gruppi';
 import type { Messaggio } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -12,7 +17,7 @@ import {
   type SearchHit,
   type SearchMatchRange,
 } from '../../infrastructure/search/messageSearchIndex';
-import { useStore } from '../store/hooks';
+import { useSelector } from '../store/hooks';
 
 export type GlobalChatMatch = Readonly<{
   scopeId: string;
@@ -24,11 +29,21 @@ type GlobalSearchCache = {
   index: MessageSearchIndex;
   direct: Map<
     TacitusId,
-    { source: readonly Messaggio[]; mapped: SearchableMessage[] }
+    {
+      source: readonly Messaggio[];
+      nickname: string;
+      mapped: SearchableMessage[];
+    }
   >;
   groups: Map<
     GroupId,
-    { source: readonly MessaggioGruppo[]; mapped: SearchableMessage[] }
+    {
+      source: readonly MessaggioGruppo[];
+      membri: Readonly<Record<TacitusId, MembroGruppo>>;
+      ownId?: TacitusId;
+      ownNickname?: string;
+      mapped: SearchableMessage[];
+    }
   >;
   saved: Map<
     string,
@@ -53,13 +68,21 @@ const toSearchableDirectMessages = (
 
 const toSearchableGroupMessages = (
   messages: readonly MessaggioGruppo[],
+  membri?: Readonly<Record<TacitusId, MembroGruppo>>,
+  ownId?: TacitusId,
+  ownNickname?: string,
 ): SearchableMessage[] =>
   messages.map(item => ({
     id: item.id,
     text: item.testo,
     createdAt: item.creatoIl,
     direction: item.direzione,
-    senderName: item.direzione === 'inviato' ? 'Tu' : item.mittenteNickname,
+    senderName:
+      item.direzione === 'inviato'
+        ? 'Tu'
+        : ownId && item.mittenteId === ownId && ownNickname
+          ? ownNickname
+          : (membri?.[item.mittenteId]?.nickname ?? item.mittenteNickname),
   }));
 
 const matchChatsByTitle = (
@@ -88,7 +111,17 @@ export const useRicercaGlobale = (
   chatMatches: readonly GlobalChatMatch[];
   messageHits: readonly SearchHit[];
 } => {
-  const store = useStore();
+  const contatti = useSelector(state => state.relazioni?.contatti);
+  const conversazioni = useSelector(state => state.conversazioni?.perContatto);
+  const perGruppo = useSelector(state => state.gruppi?.perGruppo);
+  const messaggiSalvati = useSelector(
+    state => state.messaggiSalvati?.dati?.messaggi,
+  );
+  const identita = useSelector(state =>
+    state.identitaLocale?.stato === 'pronta'
+      ? state.identitaLocale.identita
+      : undefined,
+  );
   const [cache] = useState<GlobalSearchCache>(() => ({
     index: createMessageSearchIndex(),
     direct: new Map(),
@@ -110,21 +143,25 @@ export const useRicercaGlobale = (
     if (!active || !trimmed) {
       return { chatMatches: [], messageHits: [] };
     }
-    const state = store.getState();
     const chats: SearchableChat[] = [];
     const seenDirect = new Set<TacitusId>();
-    for (const contatto of Object.values(state.relazioni.contatti)) {
-      const conv = state.conversazioni.perContatto[contatto.tacitusId];
+    for (const contatto of Object.values(contatti ?? {})) {
+      const conv = conversazioni?.[contatto.tacitusId];
       if (!conv) continue;
       seenDirect.add(contatto.tacitusId);
       const cached = cache.direct.get(contatto.tacitusId);
       let mapped: SearchableMessage[];
-      if (cached && cached.source === conv.messaggi) {
+      if (
+        cached &&
+        cached.source === conv.messaggi &&
+        cached.nickname === contatto.nickname
+      ) {
         mapped = cached.mapped;
       } else {
         mapped = toSearchableDirectMessages(conv.messaggi, contatto.nickname);
         cache.direct.set(contatto.tacitusId, {
           source: conv.messaggi,
+          nickname: contatto.nickname,
           mapped,
         });
       }
@@ -140,16 +177,30 @@ export const useRicercaGlobale = (
     }
 
     const seenGroups = new Set<GroupId>();
-    for (const gruppo of Object.values(state.gruppi.perGruppo) as Gruppo[]) {
+    for (const gruppo of Object.values(perGruppo ?? {}) as Gruppo[]) {
       seenGroups.add(gruppo.groupId);
       const cached = cache.groups.get(gruppo.groupId);
       let mapped: SearchableMessage[];
-      if (cached && cached.source === gruppo.messaggi) {
+      if (
+        cached &&
+        cached.source === gruppo.messaggi &&
+        cached.membri === gruppo.membri &&
+        cached.ownId === identita?.tacitusId &&
+        cached.ownNickname === identita?.nickname
+      ) {
         mapped = cached.mapped;
       } else {
-        mapped = toSearchableGroupMessages(gruppo.messaggi);
+        mapped = toSearchableGroupMessages(
+          gruppo.messaggi,
+          gruppo.membri,
+          identita?.tacitusId,
+          identita?.nickname,
+        );
         cache.groups.set(gruppo.groupId, {
           source: gruppo.messaggi,
+          membri: gruppo.membri,
+          ownId: identita?.tacitusId,
+          ownNickname: identita?.nickname,
           mapped,
         });
       }
@@ -164,20 +215,16 @@ export const useRicercaGlobale = (
       if (!seenGroups.has(id)) cache.groups.delete(id);
     }
 
-    if (
-      state.identitaLocale.stato === 'pronta' &&
-      state.messaggiSalvati?.dati
-    ) {
-      const savedMessages = state.messaggiSalvati.dati.messaggi;
-      const savedScopeId = state.identitaLocale.identita.tacitusId;
+    if (identita && messaggiSalvati) {
+      const savedScopeId = identita.tacitusId;
       const cachedSaved = cache.saved.get(savedScopeId);
       let mappedSaved: SearchableMessage[];
-      if (cachedSaved && cachedSaved.source === savedMessages) {
+      if (cachedSaved && cachedSaved.source === messaggiSalvati) {
         mappedSaved = cachedSaved.mapped;
       } else {
-        mappedSaved = toSearchableDirectMessages(savedMessages, 'Tu');
+        mappedSaved = toSearchableDirectMessages(messaggiSalvati, 'Tu');
         cache.saved.set(savedScopeId, {
-          source: savedMessages,
+          source: messaggiSalvati,
           mapped: mappedSaved,
         });
       }
@@ -195,7 +242,16 @@ export const useRicercaGlobale = (
       limit: MAX_GLOBAL_MESSAGE_HITS,
     });
     return { chatMatches, messageHits };
-  }, [active, cache, query, store]);
+  }, [
+    active,
+    cache,
+    contatti,
+    conversazioni,
+    identita,
+    messaggiSalvati,
+    perGruppo,
+    query,
+  ]);
 };
 
 export const useRicercaInChat = (

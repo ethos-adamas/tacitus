@@ -23,6 +23,7 @@ export type StatoGruppo = 'attivo' | 'rimosso' | 'eliminato';
 
 export type CertificatoMembroGruppo = {
   creatoreNickname: string;
+  creatoreIdentityNickname?: string;
   creatorePublicKey: string;
   epoca: number;
   firma: string;
@@ -36,6 +37,7 @@ export type MembroGruppo = {
 
 export type MembroStatoGruppo = MembroGruppo & {
   online: boolean;
+  deviceIds?: string[];
 };
 
 export type InvitoGruppoRicevuto = {
@@ -43,6 +45,7 @@ export type InvitoGruppoRicevuto = {
   nome: string;
   creatoreId: TacitusId;
   creatoreNickname: string;
+  creatoreIdentityNickname?: string;
   creatorePublicKey: string;
   epoca: number;
   firma: string;
@@ -116,7 +119,7 @@ export const parseNomeGruppo = (name: string): string => {
     )
   ) {
     throw new Error(
-      'Inserisci un nome del Gruppo valido (3–32 caratteri stampabili).',
+      'Inserisci un nome del gruppo valido (3–32 caratteri stampabili).',
     );
   }
   return trimmed;

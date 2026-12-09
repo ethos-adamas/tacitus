@@ -1,9 +1,11 @@
 use std::fmt;
 
-use tacitus_protocol::{normalize_device_label, parse_device_id};
+use tacitus_protocol::{format_device_id, normalize_device_label, parse_device_id};
 
 pub const MAX_DISPOSITIVI_PER_IDENTITA: usize = 5;
-pub const PRIMARY_DEVICE_ID: &str = "primary";
+pub const LEGACY_DEVICE_ID: &str = "legacy";
+pub const DEFAULT_DEVICE_LABEL: &str = "Dispositivo";
+pub const MAX_PAIRING_KEY_BUNDLE_BYTES: usize = 32 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DispositivoNonValido;
@@ -16,25 +18,25 @@ impl fmt::Display for DispositivoNonValido {
 
 impl std::error::Error for DispositivoNonValido {}
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeviceId(String);
 
 impl DeviceId {
-    pub fn primary() -> Self {
-        Self(PRIMARY_DEVICE_ID.to_owned())
+    pub fn legacy() -> Self {
+        Self(LEGACY_DEVICE_ID.to_owned())
     }
 
     pub fn parse(raw: &str) -> Result<Self, DispositivoNonValido> {
         let trimmed = raw.trim();
-        if trimmed == PRIMARY_DEVICE_ID {
-            return Ok(Self::primary());
+        if trimmed == LEGACY_DEVICE_ID {
+            return Ok(Self::legacy());
         }
-        parse_device_id(trimmed).map_err(|_| DispositivoNonValido)?;
-        Ok(Self(trimmed.to_owned()))
+        let bytes = parse_device_id(trimmed).map_err(|_| DispositivoNonValido)?;
+        Ok(Self(format_device_id(&bytes)))
     }
 
-    pub fn is_primary(&self) -> bool {
-        self.0 == PRIMARY_DEVICE_ID
+    pub fn is_legacy(&self) -> bool {
+        self.0 == LEGACY_DEVICE_ID
     }
 
     pub fn as_str(&self) -> &str {

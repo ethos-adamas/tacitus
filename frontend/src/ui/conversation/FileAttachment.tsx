@@ -38,7 +38,7 @@ export const FileAttachmentCard = ({
       anchor.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch {
-      setError('File locale non disponibile.');
+      setError('File non disponibile.');
     } finally {
       setDownloading(false);
     }

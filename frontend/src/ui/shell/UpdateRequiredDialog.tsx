@@ -36,7 +36,7 @@ export const UpdateRequiredDialog = ({
         </DialogHeader>
         <DialogDescription className="modal-description">
           È disponibile una versione aggiornata di Tacitus. Aggiorna per
-          continuare; le conversazioni e i dati locali resteranno al sicuro.
+          continuare: conversazioni e allegati resteranno al sicuro.
         </DialogDescription>
         <DialogFooter>
           <Button variant="primary" onClick={onReload}>

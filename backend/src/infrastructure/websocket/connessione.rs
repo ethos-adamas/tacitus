@@ -61,8 +61,10 @@ pub(super) async fn gestisci_connessione(
     let (destinatario, ricevitore) =
         nuovo_canale_sessione_tracciato(sessione.clone(), CAPACITA_MAILBOX_SESSIONE);
     let (tacitus_id, iniziali) = match esito {
-        super::autenticazione::EsitoAutenticazione::Principale {
+        super::autenticazione::EsitoAutenticazione::Identita {
             identita,
+            device_id,
+            label,
             features,
             blocchi,
         } => {
@@ -72,18 +74,29 @@ pub(super) async fn gestisci_connessione(
                 .map(|destinatario| Blocco::new(tacitus_id.clone(), destinatario))
                 .collect();
             let iniziali = match relay
-                .registra_con_drenaggio(RegistrazioneSessione {
-                    identita,
-                    sessione: sessione.clone(),
-                    blocchi,
-                    features,
-                    destinatario,
-                })
+                .registra_con_drenaggio_dispositivo(
+                    RegistrazioneSessione {
+                        identita,
+                        sessione: sessione.clone(),
+                        blocchi,
+                        features,
+                        destinatario,
+                    },
+                    device_id,
+                    label,
+                )
                 .await
             {
                 Ok(iniziali) => iniziali,
                 Err(errore) => {
                     let _ = invia_errore(&mut socket, None, codice_errore(errore)).await;
+                    if matches!(
+                        errore,
+                        ErroreCoordinatore::Relay(ErroreRelay::DispositivoRevocato)
+                    ) {
+                        let _ =
+                            chiudi_socket(&mut socket, MotivoChiusura::DispositivoRevocato).await;
+                    }
                     return;
                 }
             };
@@ -93,12 +106,14 @@ pub(super) async fn gestisci_connessione(
             tacitus_id,
             device_id,
             device_public_key,
+            features,
         } => {
             let iniziali = match relay
                 .registra_dispositivo_collegato(
                     tacitus_id.clone(),
                     device_id,
                     device_public_key,
+                    features,
                     sessione.clone(),
                     destinatario,
                 )
@@ -107,6 +122,13 @@ pub(super) async fn gestisci_connessione(
                 Ok(iniziali) => iniziali,
                 Err(errore) => {
                     let _ = invia_errore(&mut socket, None, codice_errore(errore)).await;
+                    if matches!(
+                        errore,
+                        ErroreCoordinatore::Relay(ErroreRelay::DispositivoRevocato)
+                    ) {
+                        let _ =
+                            chiudi_socket(&mut socket, MotivoChiusura::DispositivoRevocato).await;
+                    }
                     return;
                 }
             };
@@ -155,12 +177,22 @@ async fn invia_iniziali(
         let frame = match item.evento.clone() {
             EventoSessione::AutenticazioneCompletata {
                 nickname,
+                identity_nickname,
+                nickname_updated_at,
                 tacitus_id,
+                device_id,
+                key_bundle,
+                blocked_ids,
             } => FrameServer::AutenticazioneCompletata {
                 v: 3,
                 nickname,
+                identity_nickname,
+                nickname_updated_at,
                 tacitus_id: tacitus_id.to_string(),
+                device_id: Some(device_id.as_str().to_owned()),
+                key_bundle,
                 vapid_public_key: vapid_public_key.map(str::to_owned),
+                blocked_ids: blocked_ids.into_iter().map(|id| id.to_string()).collect(),
             },
             altro => FrameServer::from(altro),
         };
@@ -198,6 +230,7 @@ async fn esegui_actor_sessione(
     let mut riconnessione_sincronizzata = false;
     loop {
         tokio::select! {
+            biased;
             cambiata = ricevitore.chiusura.changed() => {
                 if cambiata.is_err() { break; }
                 let motivo = ricevitore.chiusura.borrow().clone();
@@ -207,7 +240,13 @@ async fn esegui_actor_sessione(
                 }
             }
             item = ricevitore.eventi.recv() => {
-                let Some(item) = item else { break; };
+                let Some(item) = item else {
+                    let motivo = ricevitore.chiusura.borrow().clone();
+                    if let Some(motivo) = motivo {
+                        let _ = chiudi_socket(&mut socket, motivo).await;
+                    }
+                    break;
+                };
                 if invia_frame(&mut socket, &FrameServer::from(item.evento)).await.is_err() {
                     break;
                 }
@@ -495,6 +534,7 @@ fn comando(
         FrameClient::Instrada {
             richiesta,
             destinatario,
+            destinatario_device_id,
             tipo,
             corpo,
         } => {
@@ -503,6 +543,7 @@ fn comando(
                 sessione: sessione.clone(),
                 richiesta,
                 destinatario,
+                destinatario_device_id,
                 tipo,
                 corpo,
             })
@@ -513,6 +554,7 @@ fn comando(
             nome,
             creatore_id,
             creatore_nickname,
+            creatore_identity_nickname,
             creatore_chiave_pubblica,
             epoca,
             firma,
@@ -526,6 +568,7 @@ fn comando(
                 nome,
                 creatore_id,
                 creatore_nickname,
+                creatore_identity_nickname,
                 creatore_chiave_pubblica,
                 epoca,
                 firma,
@@ -538,6 +581,7 @@ fn comando(
             nome,
             destinatario,
             creatore_nickname,
+            creatore_identity_nickname,
             creatore_chiave_pubblica,
             epoca,
             firma,
@@ -550,6 +594,7 @@ fn comando(
                 nome,
                 destinatario,
                 creatore_nickname,
+                creatore_identity_nickname,
                 creatore_chiave_pubblica,
                 epoca,
                 firma,
@@ -626,6 +671,7 @@ fn comando(
             richiesta,
             group_id,
             destinatario,
+            destinatario_device_id,
             tipo,
             corpo,
         } => {
@@ -635,6 +681,7 @@ fn comando(
                 richiesta,
                 group_id,
                 destinatario,
+                destinatario_device_id,
                 tipo,
                 corpo,
             })
@@ -663,12 +710,14 @@ fn comando(
         FrameClient::AutorizzaDispositivo {
             richiesta,
             certificato,
+            key_bundle,
         } => {
             limiti.contatto(ora)?;
             Ok(ComandoRelay::AutorizzaDispositivo {
                 sessione: sessione.clone(),
                 richiesta,
                 certificato,
+                key_bundle,
             })
         }
         FrameClient::RevocaDispositivo { richiesta, revoca } => {
@@ -699,6 +748,21 @@ fn comando(
                 destinatario_device_id,
                 tipo,
                 corpo,
+            })
+        }
+        FrameClient::AggiornaNickname {
+            richiesta,
+            nickname,
+            updated_at,
+            firma,
+        } => {
+            limiti.contatto(ora)?;
+            Ok(ComandoRelay::AggiornaNickname {
+                sessione: sessione.clone(),
+                richiesta,
+                nickname,
+                updated_at,
+                firma,
             })
         }
         FrameClient::RispostaAutenticazione { .. }

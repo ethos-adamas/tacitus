@@ -20,6 +20,7 @@ import { Modal } from '../kit/Modal';
 type ShareIdentityDialogProps = {
   open: boolean;
   onClose: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
   trigger?: ReactElement;
   nickname: string;
   tacitusId: TacitusId;
@@ -41,6 +42,7 @@ const buildQrSvgPath = (matrix: boolean[][]): string => {
 const ShareIdentityDialog = ({
   nickname,
   onClose,
+  onCloseAutoFocus,
   open,
   tacitusId,
   trigger,
@@ -95,9 +97,10 @@ const ShareIdentityDialog = ({
     <Modal
       open={open}
       onOpenChange={handleOpenChange}
+      onCloseAutoFocus={onCloseAutoFocus}
       trigger={trigger}
       title="Il tuo contatto Tacitus"
-      description="Condividi questo QR code o il link: chi lo apre può inviarti una richiesta di contatto anche quando sei offline."
+      description="Chi scansiona il QR o apre il link può aggiungerti ai contatti."
       footer={
         <div className="dialog-actions">
           <Button type="button" onClick={onClose}>

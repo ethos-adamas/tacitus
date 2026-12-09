@@ -16,6 +16,7 @@ import { isIosBrowserNotInstalled } from '../../infrastructure/notifications/web
 import ShareIdentityDialog from '../contacts/ShareIdentityDialog';
 import LinkedDevicesDialog from '../devices/LinkedDevicesDialog';
 import AppLockSettingsDialog from '../identity/AppLockSettingsDialog';
+import ChangeNicknameDialog from '../identity/ChangeNicknameDialog';
 import { Button } from '../kit/Button';
 import { CheckboxField } from '../kit/Fields';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
@@ -34,15 +35,41 @@ const AppHeader = () => {
   const [notificationsPending, setNotificationsPending] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [changeNicknameOpen, setChangeNicknameOpen] = useState(false);
   const [appLockOpen, setAppLockOpen] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const notificationsPendingRef = useRef(false);
+  const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const shareTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const shareSourceRef = useRef<'settings' | 'footer'>('settings');
 
   const openShare = () => {
+    shareSourceRef.current = 'settings';
     setSettingsOpen(false);
     setShareOpen(true);
   };
+  const openShareFromFooter = () => {
+    shareSourceRef.current = 'footer';
+    setShareOpen(true);
+  };
   const closeShare = () => setShareOpen(false);
+  const restoreSettingsFocus = (event: Event) => {
+    event.preventDefault();
+    settingsTriggerRef.current?.focus();
+  };
+  const restoreShareFocus = (event: Event) => {
+    event.preventDefault();
+    if (shareSourceRef.current === 'footer') {
+      shareTriggerRef.current?.focus();
+      return;
+    }
+    settingsTriggerRef.current?.focus();
+  };
+  const openChangeNickname = () => {
+    setSettingsOpen(false);
+    setChangeNicknameOpen(true);
+  };
+  const closeChangeNickname = () => setChangeNicknameOpen(false);
   const openAppLock = () => {
     setSettingsOpen(false);
     setAppLockOpen(true);
@@ -111,13 +138,11 @@ const AppHeader = () => {
           : notifiche.abilitate && notifiche.pushStato === 'sincronizzazione'
             ? 'Attivazione notifiche push in corso…'
             : notifiche.abilitate && notifiche.pushStato === 'attiva'
-              ? 'Notifiche push attive anche quando l’applicazione è chiusa.'
+              ? 'Notifiche attive anche ad app chiusa.'
               : notifiche.abilitate && notifiche.pushStato === 'errore'
                 ? (notifiche.pushErrore ??
-                  'Le notifiche sono disponibili mentre l’applicazione è aperta.')
-                : notifiche.permesso === 'granted'
-                  ? 'Le notifiche sono disponibili mentre l’applicazione è aperta.'
-                  : 'Attivando Notifiche, il browser può chiedere il permesso.';
+                  'Le notifiche sono disponibili ad app aperta.')
+                : undefined;
   const notificationsDisabled =
     notificationsPending ||
     iosInstallHint ||
@@ -139,10 +164,11 @@ const AppHeader = () => {
           onOpenChange={setSettingsOpen}
           trigger={
             <Button
+              ref={settingsTriggerRef}
               variant="ghost"
               className="icon-button"
-              aria-label="Impostazioni Tacitus"
-              title="Impostazioni Tacitus">
+              aria-label="Impostazioni"
+              title="Impostazioni">
               <Settings size={22} aria-hidden="true" />
             </Button>
           }>
@@ -153,18 +179,19 @@ const AppHeader = () => {
               <div className="identity-actions">
                 <Button variant="primary" onClick={openShare}>
                   <QrCode size={18} aria-hidden="true" />
-                  Mostra QR e Link
+                  Mostra QR e link
                 </Button>
                 <Button onClick={shareIdentity}>
                   <Copy size={18} aria-hidden="true" />
                   Copia Tacitus ID
                 </Button>
+                <Button onClick={openChangeNickname}>Cambia nickname</Button>
               </div>
             </div>
             <ThemeSelector />
             <CheckboxField
               checked={fotoAbilitate}
-              label="Ricevi dati (foto e file)"
+              label="Ricevi foto e file"
               onCheckedChange={togglePhotos}
             />
             <CheckboxField
@@ -173,37 +200,34 @@ const AppHeader = () => {
               checked={notifiche.abilitate}
               disabled={notificationsDisabled}
               onCheckedChange={changeNotifications}
-              descriptionId="notifications-help"
+              descriptionId={
+                notificationsHelp ? 'notifications-help' : undefined
+              }
             />
-            <p id="notifications-help" className="settings-help">
-              {notificationsHelp}
-            </p>
+            {notificationsHelp && (
+              <p id="notifications-help" className="settings-help">
+                {notificationsHelp}
+              </p>
+            )}
             {suonoSupportato && (
-              <>
-                <CheckboxField
-                  id="notifications-sound-setting"
-                  label="Suono notifiche"
-                  checked={notifiche.suonoAbilitato}
-                  disabled={soundDisabled}
-                  onCheckedChange={changeNotificationSound}
-                  descriptionId="notifications-sound-help"
-                />
-                <p id="notifications-sound-help" className="settings-help">
-                  Riproduce un segnale acustico su PC quando arriva una
-                  notifica.
-                </p>
-              </>
+              <CheckboxField
+                id="notifications-sound-setting"
+                label="Suono notifiche"
+                checked={notifiche.suonoAbilitato}
+                disabled={soundDisabled}
+                onCheckedChange={changeNotificationSound}
+              />
             )}
             <div className="settings-security-actions">
               <Button type="button" onClick={openDevices}>
                 <Laptop size={16} aria-hidden="true" />
-                Dispositivi collegati & Passkey
+                Dispositivi
               </Button>
               <Button type="button" onClick={openAppLock}>
                 <Lock size={16} aria-hidden="true" />
                 {appLockEnabled
-                  ? 'Blocco con Passcode (attivo)'
-                  : 'Blocco con Passcode'}
+                  ? 'Blocco con passcode (attivo)'
+                  : 'Blocco con passcode'}
               </Button>
               {appLockEnabled && (
                 <Button type="button" variant="ghost" onClick={lockNow}>
@@ -214,43 +238,41 @@ const AppHeader = () => {
             <ConfirmDialog
               trigger={<Button variant="danger">Cancella dati</Button>}
               title="Cancellare definitivamente i dati?"
-              description="Cancella Identità, Contatti e Conversazioni da questo dispositivo."
+              description="Cancella identità, contatti e conversazioni da questo dispositivo."
               confirmLabel="Cancella definitivamente"
               onConfirm={cancella}
             />
-            <small className="settings-help">
-              Tacitus v{version} · ethos-adamas
-            </small>
+            <small className="settings-help">Tacitus v{version}</small>
           </div>
         </SettingsPopover>
       </header>
       <footer
-        className={`local-identity${savedMessagesOpen ? ' selected' : ''}`}>
+        className={`local-identity${savedMessagesOpen ? ' selected' : ''}`}
+        data-connection={connection}>
         <button
           type="button"
           className="local-identity-trigger"
           onClick={openSavedMessages}
-          aria-label="Messaggi salvati"
+          aria-label={`Messaggi salvati (${identity.nickname})${connection === 'offline' ? ', Offline' : connection === 'connecting' ? ', Connessione in corso' : ''}`}
           aria-pressed={savedMessagesOpen}
-          title="Apri Messaggi salvati">
+          title="Apri messaggi salvati">
           <span className="avatar" aria-hidden="true">
             {identity.nickname[0].toUpperCase()}
           </span>
-          <div className="identity-summary">
+          <span className="identity-summary">
             <strong>{identity.nickname}</strong>
-            <span className={`connection ${connection}`}>
-              {connection === 'online'
-                ? 'online'
-                : connection === 'connecting'
-                  ? 'Connessione…'
-                  : 'Offline'}
-            </span>
-          </div>
+            {connection !== 'online' && (
+              <span className={`connection ${connection}`}>
+                {connection === 'connecting' ? 'Connessione…' : 'Offline'}
+              </span>
+            )}
+          </span>
         </button>
         <Button
+          ref={shareTriggerRef}
           className="copy-identity icon-button"
           variant="ghost"
-          onClick={openShare}
+          onClick={openShareFromFooter}
           aria-label="Condividi il tuo contatto"
           title="Mostra QR e link di contatto">
           <QrCode size={22} aria-hidden="true" />
@@ -259,11 +281,25 @@ const AppHeader = () => {
       <ShareIdentityDialog
         open={shareOpen}
         onClose={closeShare}
+        onCloseAutoFocus={restoreShareFocus}
         nickname={identity.nickname}
         tacitusId={identity.tacitusId}
       />
-      <AppLockSettingsDialog open={appLockOpen} onClose={closeAppLock} />
-      <LinkedDevicesDialog open={devicesOpen} onClose={closeDevices} />
+      <ChangeNicknameDialog
+        open={changeNicknameOpen}
+        onClose={closeChangeNickname}
+        onCloseAutoFocus={restoreSettingsFocus}
+      />
+      <AppLockSettingsDialog
+        open={appLockOpen}
+        onClose={closeAppLock}
+        onCloseAutoFocus={restoreSettingsFocus}
+      />
+      <LinkedDevicesDialog
+        open={devicesOpen}
+        onClose={closeDevices}
+        onCloseAutoFocus={restoreSettingsFocus}
+      />
     </>
   );
 };

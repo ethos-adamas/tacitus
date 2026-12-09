@@ -15,6 +15,7 @@ import {
   relayConnesso,
   relayDisconnesso,
   ricevutaRiconnessioneSalvata,
+  richiestaContattoRicevuta,
   sessioneSicuraStabilita,
 } from '../eventi';
 import { createTestStore, type RootState } from '../store';
@@ -28,18 +29,30 @@ import {
   rispostaImpostata,
 } from '../conversazioniSlice';
 import { feedbackReducer } from '../feedbackSlice';
+import {
+  gruppiReducer,
+  gruppoCreato,
+  membroGruppoNicknameAggiornato,
+  nicknameProprioInGruppiAggiornato,
+} from '../gruppiSlice';
 import { identitaLocaleReducer } from '../identitaLocaleSlice';
 import type { StartListening } from '../listenerMiddleware';
 import { navigazioneReducer } from '../navigazioneSlice';
 import { notificheReducer } from '../notificheSlice';
 import { presenzeContattiReducer } from '../presenzeContattiSlice';
-import { relazioniCaricate, relazioniReducer } from '../relazioniSlice';
+import {
+  contattiSincronizzatiUniti,
+  contattoNicknameAggiornato,
+  relazioniCaricate,
+  relazioniReducer,
+} from '../relazioniSlice';
 import { selectConversazione, selectStatoContatto } from '../selectors';
 import { sessioniSicureReducer } from '../sessioniSicureSlice';
 import { temaReducer } from '../temaSlice';
 import { registerMessaggiListeners } from '../../listeners/messaggiListeners';
 import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
 import type { GestoreSessioniSicure } from '../../../infrastructure/secure-session/sessioniSicure';
+import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 
 const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
@@ -57,6 +70,7 @@ const createListenerStore = (relay: RelayCommands) => {
     cifraContenuto: vi.fn(),
     cifra: vi.fn(),
     decifra: vi.fn(),
+    dispositiviPronti: vi.fn(() => []),
     elimina: vi.fn(),
     eliminaTutte: vi.fn(),
     esportaStati: vi.fn(() => ({})),
@@ -777,5 +791,184 @@ describe('Messaggistica privata', () => {
       selectConversazione(stato(store), ALICE_ID)?.reazioniNonLette,
     ).toBeUndefined();
     expect(selectConversazione(stato(store), ALICE_ID)?.nonLetti).toBe(0);
+  });
+
+  it('aggiorna nickname di contatti, richieste e membri gruppo preservando ricevutaRiconnessione e certificatoMembro', () => {
+    // Given
+    const store = createTestStore();
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const ricevuta = {
+      nickname: 'alice_orig',
+      publicKey: 'pk-alice',
+      signature: 'sig-alice',
+    };
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice_orig',
+        online: true,
+      }),
+    );
+    store.dispatch(
+      ricevutaRiconnessioneSalvata({ tacitusId: ALICE_ID, ricevuta }),
+    );
+    store.dispatch(
+      richiestaContattoRicevuta({
+        tacitusId: CAROL_ID,
+        nickname: 'carol_orig',
+        creatoIl: 100,
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Squadra',
+        creatoreId: ALICE_ID,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice_orig',
+          creatoreIdentityNickname: 'alice_orig',
+          creatorePublicKey: 'pk-alice',
+          epoca: 1,
+          firma: 'sig-cert',
+        },
+        membri: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            nickname: 'alice_orig',
+            epoca: 1,
+          },
+          [BOB_ID]: { tacitusId: BOB_ID, nickname: 'bob_orig', epoca: 1 },
+        },
+        invitatiInAttesa: {
+          [CAROL_ID]: {
+            tacitusId: CAROL_ID,
+            nickname: 'carol_orig',
+            epoca: 1,
+            firma: 'sig-inv',
+          },
+        },
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch({
+      type: 'gruppi/invitoGruppoRicevuto',
+      payload: {
+        groupId: parseGroupId('6G6DX-6P175-0PJ6E-Q37T0-Q94YJC'),
+        nome: 'Invito',
+        creatoreId: ALICE_ID,
+        creatoreNickname: 'alice_orig',
+        creatoreIdentityNickname: 'alice_orig',
+        creatorePublicKey: 'pk-alice',
+        epoca: 1,
+        firma: 'sig-inc',
+      },
+    });
+
+    // When
+    store.dispatch(
+      contattoNicknameAggiornato({ tacitusId: ALICE_ID, nickname: 'alice_2' }),
+    );
+    store.dispatch(
+      contattoNicknameAggiornato({ tacitusId: CAROL_ID, nickname: 'carol_2' }),
+    );
+    store.dispatch(
+      contattiSincronizzatiUniti([
+        { tacitusId: ALICE_ID, nickname: 'alice_3' },
+      ]),
+    );
+    store.dispatch(
+      membroGruppoNicknameAggiornato({
+        groupId,
+        tacitusId: ALICE_ID,
+        nickname: 'alice_3',
+      }),
+    );
+    store.dispatch(
+      membroGruppoNicknameAggiornato({
+        groupId,
+        tacitusId: CAROL_ID,
+        nickname: 'carol_2',
+      }),
+    );
+    store.dispatch(
+      membroGruppoNicknameAggiornato({
+        groupId: parseGroupId('6G6DX-6P175-0PJ6E-Q37T0-Q94YJC'),
+        tacitusId: ALICE_ID,
+        nickname: 'alice_3',
+      }),
+    );
+    store.dispatch(
+      nicknameProprioInGruppiAggiornato({
+        tacitusId: BOB_ID,
+        nickname: 'bob_2',
+      }),
+    );
+
+    // Then: display nickname aggiornati, campi di verifica immutabili intatti
+    expect(stato(store).relazioni.contatti[ALICE_ID].nickname).toBe('alice_3');
+    expect(
+      stato(store).relazioni.contatti[ALICE_ID].ricevutaRiconnessione,
+    ).toEqual(ricevuta);
+    expect(stato(store).relazioni.richiesteRicevute[CAROL_ID].nickname).toBe(
+      'carol_2',
+    );
+    const gruppo = stato(store).gruppi.perGruppo[groupId];
+    expect(gruppo.membri[ALICE_ID].nickname).toBe('alice_3');
+    expect(gruppo.membri[BOB_ID].nickname).toBe('bob_2');
+    expect(gruppo.invitatiInAttesa[CAROL_ID].nickname).toBe('carol_2');
+    expect(gruppo.certificatoMembro.creatoreNickname).toBe('alice_3');
+    expect(gruppo.certificatoMembro.creatoreIdentityNickname).toBe(
+      'alice_orig',
+    );
+    const inv =
+      stato(store).gruppi.invitiRicevuti[
+        parseGroupId('6G6DX-6P175-0PJ6E-Q37T0-Q94YJC')
+      ];
+    expect(inv.creatoreNickname).toBe('alice_3');
+    expect(inv.creatoreIdentityNickname).toBe('alice_orig');
+
+    // When: l'utente locale è creatore di un altro gruppo e aggiorna il proprio nickname
+    const ownGroupId = parseGroupId('7G7DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    store.dispatch(
+      gruppoCreato({
+        groupId: ownGroupId,
+        nome: 'MioGruppo',
+        creatoreId: BOB_ID,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'bob_2',
+          creatoreIdentityNickname: 'bob_orig',
+          creatorePublicKey: 'pk-bob',
+          epoca: 1,
+          firma: 'sig-own',
+        },
+        membri: {
+          [BOB_ID]: { tacitusId: BOB_ID, nickname: 'bob_2', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      nicknameProprioInGruppiAggiornato({
+        tacitusId: BOB_ID,
+        nickname: 'bob_3',
+      }),
+    );
+    const ownGroup = stato(store).gruppi.perGruppo[ownGroupId];
+    expect(ownGroup.certificatoMembro.creatoreNickname).toBe('bob_3');
+    expect(ownGroup.certificatoMembro.creatoreIdentityNickname).toBe(
+      'bob_orig',
+    );
+    void gruppiReducer;
   });
 });

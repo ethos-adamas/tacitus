@@ -46,7 +46,7 @@ const AppLockScreen = ({ identita }: AppLockScreenProps) => {
 
   return (
     <main className="landing">
-      <div className="setup app-lock-card">
+      <div className="identity-card app-lock-card">
         <Brand />
         <div className="app-lock-identity">
           <span className="avatar" aria-hidden="true">
@@ -54,13 +54,13 @@ const AppLockScreen = ({ identita }: AppLockScreenProps) => {
           </span>
           <div>
             <strong>{identita.nickname}</strong>
-            <p className="muted">
-              <Lock size={14} aria-hidden="true" /> Tacitus è bloccato in locale
+            <p className="settings-help">
+              <Lock size={14} aria-hidden="true" /> Tacitus è bloccato
             </p>
           </div>
         </div>
         <form className="app-lock-form" onSubmit={handleSubmit}>
-          <label htmlFor="app-lock-passcode">Passcode locale</label>
+          <label htmlFor="app-lock-passcode">Passcode</label>
           <TextInput
             id="app-lock-passcode"
             type="password"
@@ -87,10 +87,10 @@ const AppLockScreen = ({ identita }: AppLockScreenProps) => {
           <ConfirmDialog
             trigger={
               <Button variant="ghost" type="button" disabled={unlocking}>
-                Passcode dimenticato? Cancella dati locali
+                Passcode dimenticato? Cancella i dati
               </Button>
             }
-            title="Cancella tutti i dati locali"
+            title="Cancella tutti i dati"
             description="Rimuove definitivamente identità, chat, foto e file salvati su questo dispositivo per ripartire da zero."
             confirmLabel="Cancella tutto"
             onConfirm={cancella}

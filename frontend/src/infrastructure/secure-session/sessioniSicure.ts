@@ -17,39 +17,75 @@ export type MessaggioDecifrato = {
   content?: string;
 };
 
+export const LEGACY_DEVICE_ID = 'legacy';
+
+const sessionKey = (tacitusId: TacitusId, deviceId?: string): string =>
+  `${tacitusId}::${deviceId || LEGACY_DEVICE_ID}`;
+
+const parseSessionKey = (
+  key: string,
+): { tacitusId: TacitusId; deviceId: string } => {
+  const separator = key.indexOf('::');
+  if (separator < 0) {
+    return { tacitusId: key as TacitusId, deviceId: LEGACY_DEVICE_ID };
+  }
+  return {
+    tacitusId: key.slice(0, separator) as TacitusId,
+    deviceId: key.slice(separator + 2) || LEGACY_DEVICE_ID,
+  };
+};
+
+const formatPersistedKey = (tacitusId: TacitusId, deviceId: string): string =>
+  deviceId === LEGACY_DEVICE_ID ? tacitusId : `${tacitusId}::${deviceId}`;
+
 export type GestoreSessioniSicure = {
   avvia: (
     identita: LocalIdentity,
     tacitusId: TacitusId,
-    options?: { forza?: boolean },
+    options?: { forza?: boolean; deviceId?: string },
   ) => void;
-  chiavePubblicaPeer: (tacitusId: TacitusId) => Uint8Array | undefined;
+  chiavePubblicaPeer: (
+    tacitusId: TacitusId,
+    deviceId?: string,
+  ) => Uint8Array | undefined;
+  nicknamePeer?: (
+    tacitusId: TacitusId,
+    deviceId?: string,
+  ) => string | undefined;
   cifraContenuto: (
     tacitusId: TacitusId,
     contenuto: string,
     creatoIl: number,
     messageId?: string,
+    deviceId?: string,
   ) => string;
   cifra: (
     tacitusId: TacitusId,
     testo: string,
     creatoIl: number,
     messageId?: string,
+    deviceId?: string,
   ) => string;
-  decifra: (tacitusId: TacitusId, body: string) => MessaggioDecifrato;
-  elimina: (tacitusId: TacitusId) => void;
+  decifra: (
+    tacitusId: TacitusId,
+    body: string,
+    deviceId?: string,
+  ) => MessaggioDecifrato;
+  dispositiviPronti: (tacitusId: TacitusId) => string[];
+  elimina: (tacitusId: TacitusId, deviceId?: string) => void;
   eliminaTutte: () => void;
-  esportaStati: () => Record<TacitusId, string>;
-  inNegoziazione: (tacitusId: TacitusId) => boolean;
-  pronta: (tacitusId: TacitusId) => boolean;
+  esportaStati: () => Record<string, string>;
+  inNegoziazione: (tacitusId: TacitusId, deviceId?: string) => boolean;
+  pronta: (tacitusId: TacitusId, deviceId?: string) => boolean;
   ricevi: (
     identita: LocalIdentity,
     tacitusId: TacitusId,
     body: string,
+    deviceId?: string,
   ) => Promise<{ nickname?: string; pronta: boolean }>;
   ripristinaStati: (
     identita: LocalIdentity,
-    stati: Record<TacitusId, string>,
+    stati: Record<string, string>,
   ) => TacitusId[];
 };
 
@@ -94,13 +130,34 @@ const extractHandshakeType = (body: string): string | undefined => {
 };
 
 export const createSessioniSicure = (
-  inviaHandshake: (tacitusId: TacitusId, body: string) => void,
+  inviaHandshake: (
+    tacitusId: TacitusId,
+    body: string,
+    toDeviceId?: string,
+  ) => void,
 ): GestoreSessioniSicure => {
-  const sessioni = new Map<TacitusId, PeerSession>();
+  const sessioni = new Map<string, PeerSession>();
 
-  const elimina = (tacitusId: TacitusId) => {
-    sessioni.get(tacitusId)?.free();
-    sessioni.delete(tacitusId);
+  const matchingKeysForPeer = (tacitusId: TacitusId): string[] => {
+    const prefix = `${tacitusId}::`;
+    const matches: string[] = [];
+    sessioni.forEach((_sessione, key) => {
+      if (key.startsWith(prefix)) matches.push(key);
+    });
+    return matches;
+  };
+
+  const elimina = (tacitusId: TacitusId, deviceId?: string) => {
+    if (deviceId !== undefined) {
+      const key = sessionKey(tacitusId, deviceId);
+      sessioni.get(key)?.free();
+      sessioni.delete(key);
+      return;
+    }
+    for (const key of matchingKeysForPeer(tacitusId)) {
+      sessioni.get(key)?.free();
+      sessioni.delete(key);
+    }
   };
 
   const eliminaTutte = () => {
@@ -108,36 +165,69 @@ export const createSessioniSicure = (
     sessioni.clear();
   };
 
-  const inviaInUscita = (tacitusId: TacitusId, sessione: PeerSession) => {
+  const inviaInUscita = (
+    tacitusId: TacitusId,
+    deviceId: string,
+    sessione: PeerSession,
+  ) => {
     const body = sessione.takeOutbound();
-    if (body) inviaHandshake(tacitusId, body);
+    if (!body) return;
+    if (deviceId !== LEGACY_DEVICE_ID) {
+      inviaHandshake(tacitusId, body, deviceId);
+    } else {
+      inviaHandshake(tacitusId, body);
+    }
+  };
+
+  const shouldLocalInitiate = (
+    identita: LocalIdentity,
+    peerId: TacitusId,
+    peerDeviceId: string,
+  ): boolean => {
+    const localDevice = identita.deviceId || LEGACY_DEVICE_ID;
+    return (
+      `${identita.tacitusId}::${localDevice}` < `${peerId}::${peerDeviceId}`
+    );
   };
 
   const avvia = (
     identita: LocalIdentity,
     tacitusId: TacitusId,
-    options?: { forza?: boolean },
+    options?: { forza?: boolean; deviceId?: string },
   ) => {
-    if (sessioni.has(tacitusId)) return;
-    if (!options?.forza && identita.tacitusId >= tacitusId) return;
+    const deviceId = options?.deviceId || LEGACY_DEVICE_ID;
+    const key = sessionKey(tacitusId, deviceId);
+    if (sessioni.has(key)) return;
+    if (
+      !options?.forza &&
+      !shouldLocalInitiate(identita, tacitusId, deviceId)
+    ) {
+      return;
+    }
     const sessione = PeerSession.start(identityDocument(identita), tacitusId);
-    sessioni.set(tacitusId, sessione);
-    inviaInUscita(tacitusId, sessione);
+    sessioni.set(key, sessione);
+    inviaInUscita(tacitusId, deviceId, sessione);
   };
 
   const ricevi = async (
     identita: LocalIdentity,
     tacitusId: TacitusId,
     body: string,
+    deviceId = LEGACY_DEVICE_ID,
   ) => {
     const parsedType = extractHandshakeType(body);
-    const existing = sessioni.get(tacitusId);
+    const key = sessionKey(tacitusId, deviceId);
+    const existing = sessioni.get(key);
     const wasReady = existing?.ready === true;
     let cleanupSession: PeerSession | undefined;
     try {
       let sessione: PeerSession;
       if (parsedType === 'offer') {
-        if (existing && !wasReady && identita.tacitusId < tacitusId) {
+        if (
+          existing &&
+          !wasReady &&
+          shouldLocalInitiate(identita, tacitusId, deviceId)
+        ) {
           return { pronta: false };
         }
         sessione = PeerSession.answer(
@@ -146,7 +236,7 @@ export const createSessioniSicure = (
           body,
         );
         existing?.free();
-        sessioni.set(tacitusId, sessione);
+        sessioni.set(key, sessione);
         cleanupSession = sessione;
       } else if (!existing) {
         throw new Error('Offerta di handshake mancante.');
@@ -160,33 +250,58 @@ export const createSessioniSicure = (
       const payload = sessione.signaturePayload();
       if (payload) {
         const signature = await sign(identita, payload);
-        if (sessioni.get(tacitusId) !== sessione) return { pronta: false };
+        if (sessioni.get(key) !== sessione) return { pronta: false };
         sessione.completeSignature(signature);
       }
-      inviaInUscita(tacitusId, sessione);
+      inviaInUscita(tacitusId, deviceId, sessione);
       return { nickname: sessione.peerNickname, pronta: sessione.ready };
     } catch (reason) {
-      if (cleanupSession && sessioni.get(tacitusId) === cleanupSession) {
-        elimina(tacitusId);
+      if (cleanupSession && sessioni.get(key) === cleanupSession) {
+        elimina(tacitusId, deviceId);
       }
       throw reason;
     }
   };
 
-  const pronta = (tacitusId: TacitusId) =>
-    sessioni.get(tacitusId)?.ready === true;
-
-  const inNegoziazione = (tacitusId: TacitusId) => {
-    const sessione = sessioni.get(tacitusId);
-    return sessione !== undefined && !sessione.ready;
+  const pronta = (tacitusId: TacitusId, deviceId?: string) => {
+    if (deviceId !== undefined) {
+      return sessioni.get(sessionKey(tacitusId, deviceId))?.ready === true;
+    }
+    return matchingKeysForPeer(tacitusId).some(
+      key => sessioni.get(key)?.ready === true,
+    );
   };
 
-  const esportaStati = (): Record<TacitusId, string> => {
-    const result: Record<TacitusId, string> = {};
-    sessioni.forEach((sessione, tacitusId) => {
+  const inNegoziazione = (tacitusId: TacitusId, deviceId?: string) => {
+    if (deviceId !== undefined) {
+      const sessione = sessioni.get(sessionKey(tacitusId, deviceId));
+      return sessione !== undefined && !sessione.ready;
+    }
+    if (pronta(tacitusId)) return false;
+    return matchingKeysForPeer(tacitusId).some(key => {
+      const sessione = sessioni.get(key);
+      return sessione !== undefined && !sessione.ready;
+    });
+  };
+
+  const dispositiviPronti = (tacitusId: TacitusId): string[] => {
+    const readyDevices: string[] = [];
+    for (const key of matchingKeysForPeer(tacitusId)) {
+      if (sessioni.get(key)?.ready === true) {
+        readyDevices.push(parseSessionKey(key).deviceId);
+      }
+    }
+    return readyDevices;
+  };
+
+  const esportaStati = (): Record<string, string> => {
+    const result: Record<string, string> = {};
+    sessioni.forEach((sessione, compositeKey) => {
       if (!sessione.ready) return;
       try {
-        result[tacitusId] = sessione.exportStateJson();
+        const { tacitusId, deviceId } = parseSessionKey(compositeKey);
+        result[formatPersistedKey(tacitusId, deviceId)] =
+          sessione.exportStateJson();
       } catch {
         return;
       }
@@ -196,12 +311,12 @@ export const createSessioniSicure = (
 
   const ripristinaStati = (
     identita: LocalIdentity,
-    stati: Record<TacitusId, string>,
+    stati: Record<string, string>,
   ): TacitusId[] => {
     eliminaTutte();
-    const restored: TacitusId[] = [];
-    Object.entries(stati).forEach(([rawId, json]) => {
-      const tacitusId = rawId as TacitusId;
+    const restoredPeers = new Set<TacitusId>();
+    Object.entries(stati).forEach(([rawKey, json]) => {
+      const { tacitusId, deviceId } = parseSessionKey(rawKey);
       try {
         const sessione = PeerSession.importStateJson(
           identityDocument(identita),
@@ -209,8 +324,8 @@ export const createSessioniSicure = (
           json,
         );
         if (sessione.ready) {
-          sessioni.set(tacitusId, sessione);
-          restored.push(tacitusId);
+          sessioni.set(sessionKey(tacitusId, deviceId), sessione);
+          restoredPeers.add(tacitusId);
         } else {
           sessione.free();
         }
@@ -218,18 +333,49 @@ export const createSessioniSicure = (
         return;
       }
     });
-    return restored;
+    return Array.from(restoredPeers);
   };
 
-  const chiavePubblicaPeer = (tacitusId: TacitusId) => {
-    const sessione = sessioni.get(tacitusId);
-    return sessione?.ready ? sessione.peerPublicKey : undefined;
+  const chiavePubblicaPeer = (tacitusId: TacitusId, deviceId?: string) => {
+    if (deviceId !== undefined) {
+      const sessione = sessioni.get(sessionKey(tacitusId, deviceId));
+      return sessione?.ready ? sessione.peerPublicKey : undefined;
+    }
+    for (const key of matchingKeysForPeer(tacitusId)) {
+      const sessione = sessioni.get(key);
+      if (sessione?.ready) return sessione.peerPublicKey;
+    }
+    return undefined;
   };
 
-  const requireReadySession = (tacitusId: TacitusId): PeerSession => {
-    const sessione = sessioni.get(tacitusId);
-    if (!sessione?.ready) throw new Error('Sessione sicura assente.');
-    return sessione;
+  const nicknamePeer = (tacitusId: TacitusId, deviceId?: string) => {
+    if (deviceId !== undefined) {
+      const sessione = sessioni.get(sessionKey(tacitusId, deviceId));
+      return sessione?.ready ? sessione.peerNickname : undefined;
+    }
+    for (const key of matchingKeysForPeer(tacitusId)) {
+      const sessione = sessioni.get(key);
+      if (sessione?.ready) return sessione.peerNickname;
+    }
+    return undefined;
+  };
+
+  const requireReadySession = (
+    tacitusId: TacitusId,
+    deviceId?: string,
+  ): PeerSession => {
+    if (deviceId !== undefined) {
+      const sessione = sessioni.get(sessionKey(tacitusId, deviceId));
+      if (!sessione?.ready) throw new Error('Sessione sicura assente.');
+      return sessione;
+    }
+    const legacy = sessioni.get(sessionKey(tacitusId, LEGACY_DEVICE_ID));
+    if (legacy?.ready) return legacy;
+    for (const key of matchingKeysForPeer(tacitusId)) {
+      const sessione = sessioni.get(key);
+      if (sessione?.ready) return sessione;
+    }
+    throw new Error('Sessione sicura assente.');
   };
 
   const cifra = (
@@ -237,8 +383,9 @@ export const createSessioniSicure = (
     testo: string,
     creatoIl: number,
     messageId?: string,
+    deviceId?: string,
   ) => {
-    const sessione = requireReadySession(tacitusId);
+    const sessione = requireReadySession(tacitusId, deviceId);
     return messageId !== undefined
       ? sessione.encryptWithId(testo, BigInt(creatoIl), messageId)
       : sessione.encrypt(testo, BigInt(creatoIl));
@@ -249,15 +396,18 @@ export const createSessioniSicure = (
     contenuto: string,
     creatoIl: number,
     messageId?: string,
+    deviceId?: string,
   ) => {
-    const sessione = requireReadySession(tacitusId);
+    const sessione = requireReadySession(tacitusId, deviceId);
     return messageId !== undefined
       ? sessione.encryptContentWithId(contenuto, BigInt(creatoIl), messageId)
       : sessione.encryptContent(contenuto, BigInt(creatoIl));
   };
 
-  const decifra = (tacitusId: TacitusId, body: string) =>
-    parseMessaggioDecifrato(requireReadySession(tacitusId).decrypt(body));
+  const decifra = (tacitusId: TacitusId, body: string, deviceId?: string) =>
+    parseMessaggioDecifrato(
+      requireReadySession(tacitusId, deviceId).decrypt(body),
+    );
 
   return {
     avvia,
@@ -265,10 +415,12 @@ export const createSessioniSicure = (
     cifra,
     cifraContenuto,
     decifra,
+    dispositiviPronti,
     elimina,
     eliminaTutte,
     esportaStati,
     inNegoziazione,
+    nicknamePeer,
     pronta,
     ricevi,
     ripristinaStati,

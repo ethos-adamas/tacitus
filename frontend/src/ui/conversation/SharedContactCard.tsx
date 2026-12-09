@@ -82,7 +82,7 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
       </div>
       <div className="shared-contact-actions">
         {isSelf ? (
-          <span className="shared-contact-status">Il tuo profilo</span>
+          <span className="shared-contact-status">Il tuo contatto</span>
         ) : existingContact ? (
           <Button type="button" variant="ghost" onClick={handleOpenChat}>
             <MessageSquare size={15} aria-hidden="true" />
@@ -101,7 +101,7 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
             disabled={!isOnline}
             onClick={handleAddContact}>
             <UserPlus size={15} aria-hidden="true" />
-            Aggiungi Contatto
+            Aggiungi contatto
           </Button>
         )}
       </div>
@@ -123,7 +123,7 @@ const ShareContactRow = ({ contatto, onShare }: ShareContactRowProps) => {
         <div className="group-member-name">
           <strong>{contatto.nickname}</strong>
         </div>
-        <small className="contact-request-code">{contatto.tacitusId}</small>
+        <code className="contact-request-code">{contatto.tacitusId}</code>
       </div>
       <Button
         type="button"
@@ -185,8 +185,8 @@ export const ShareContactPicker = ({
     <Modal
       open={open}
       onOpenChange={handleOpenChange}
-      title="Condividi un Contatto"
-      description="Inoltra un contatto della tua rubrica in modo cifrato: il destinatario potrà inviargli una richiesta direttamente da Tacitus."
+      title="Condividi un contatto"
+      description="Inoltra un contatto della tua rubrica: il destinatario potrà inviargli una richiesta direttamente da Tacitus."
       trigger={
         <Button
           type="button"
@@ -200,7 +200,7 @@ export const ShareContactPicker = ({
       }>
       {shareableContacts.length === 0 ? (
         <p className="contact-settings-description">
-          Nessun altro Contatto disponibile da condividere.
+          Nessun altro contatto disponibile da condividere.
         </p>
       ) : (
         <div className="group-member-list">

@@ -100,12 +100,12 @@ const CreateGroupDialog = ({
         .filter(id => selectedIds[id] === true);
       if (selected.length === 0) {
         throw new Error(
-          'Seleziona almeno un Contatto in rubrica per creare un Gruppo.',
+          'Seleziona almeno un contatto in rubrica per creare un gruppo.',
         );
       }
       if (selected.length > MAX_GROUP_PENDING_INVITES) {
         throw new Error(
-          `Puoi invitare al massimo ${MAX_GROUP_PENDING_INVITES} Contatti per Gruppo.`,
+          `Puoi invitare al massimo ${MAX_GROUP_PENDING_INVITES} contatti per gruppo.`,
         );
       }
       pendingRef.current = true;
@@ -121,7 +121,7 @@ const CreateGroupDialog = ({
       setSubmitError(
         reason instanceof Error
           ? reason.message
-          : 'Creazione del Gruppo non riuscita.',
+          : 'Creazione del gruppo non riuscita.',
       );
     }
   };
@@ -131,8 +131,8 @@ const CreateGroupDialog = ({
       open={open}
       onOpenChange={changeOpen}
       trigger={trigger}
-      title="Crea Gruppo"
-      description="Scegli un nome (3–32 caratteri) e almeno un Contatto dalla rubrica. I messaggi sono solo testuali e cifrati tra i membri online."
+      title="Crea gruppo"
+      description="Scegli un nome e almeno un contatto da invitare."
       footer={
         <div className="dialog-actions">
           <Button type="button" onClick={close} disabled={pending}>
@@ -143,13 +143,13 @@ const CreateGroupDialog = ({
             form="create-group-form"
             variant="primary"
             disabled={contatti.length === 0 || pending}>
-            Crea Gruppo
+            Crea gruppo
           </Button>
         </div>
       }>
       <form id="create-group-form" onSubmit={submit} noValidate>
         <label className="field-label">
-          Nome del Gruppo
+          Nome del gruppo
           <TextInput
             value={nomeInserito}
             onChange={changeNome}
@@ -162,7 +162,7 @@ const CreateGroupDialog = ({
         </label>
         {contatti.length === 0 ? (
           <p className="contact-settings-description">
-            Aggiungi prima almeno un Contatto per creare un Gruppo.
+            Aggiungi prima almeno un contatto per creare un gruppo.
           </p>
         ) : (
           <fieldset className="group-member-picker">

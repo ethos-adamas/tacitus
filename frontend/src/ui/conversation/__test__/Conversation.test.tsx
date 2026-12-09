@@ -18,6 +18,7 @@ import {
   messaggioRicevuto,
   presenzaContattoCambiata,
   reazioneRichiesta,
+  relazioneDisattivata,
   relayConnesso,
   relayDisconnesso,
   sessioneSicuraStabilita,
@@ -105,9 +106,7 @@ describe('Conversation offline UX', () => {
     expect(screen.getByText('Offline')).toBeDefined();
     const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
     expect(textarea.disabled).toBe(false);
-    expect(textarea.placeholder).toContain(
-      'verrà consegnato quando torna online',
-    );
+    expect(textarea.placeholder).toBe('Scrivi un messaggio…');
     const photoButton = screen.getByRole('button', {
       name: 'Aggiungi foto',
     }) as HTMLButtonElement;
@@ -131,8 +130,8 @@ describe('Conversation offline UX', () => {
     expect(store.getState().feedback.errore).toBeUndefined();
   });
 
-  it('mantiene disabilitato il compositore per un peer 1.4.0 offline e quando il relay non è online', () => {
-    // Given / When: peer 1.4.0 offline
+  it('mantiene abilitato il compositore locale per relazioni attive offline e lo disabilita solo se la relazione non è attiva', () => {
+    // Given / When: peer offline senza sessione pronta
     renderConversation({
       relayOnline: true,
       contactOnline: false,
@@ -140,28 +139,45 @@ describe('Conversation offline UX', () => {
       ready: false,
     });
 
-    // Then
-    const legacyTextarea = screen.getByLabelText(
+    // Then: compositore locale resta abilitato per accodamento nell'outbox
+    const offlinePeerTextarea = screen.getByLabelText(
       'Messaggio',
     ) as HTMLTextAreaElement;
-    expect(legacyTextarea.disabled).toBe(true);
-    expect(legacyTextarea.placeholder).toBe('Il Contatto deve essere online');
+    expect(offlinePeerTextarea.disabled).toBe(false);
+    expect(offlinePeerTextarea.placeholder).toBe('Scrivi un messaggio…');
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Aggiungi foto',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
 
     cleanup();
 
-    // Given / When: peer 2.0.0 con sessione ripristinata ma relay offline
-    renderConversation({
+    // Given / When: relay offline ma relazione attiva -> compositore ancora abilitato
+    const { store } = renderConversation({
       relayOnline: false,
       contactOnline: false,
       offlineCapable: true,
       ready: true,
     });
 
-    // Then
     const disconnectedTextarea = screen.getByLabelText(
       'Messaggio',
     ) as HTMLTextAreaElement;
+    expect(disconnectedTextarea.disabled).toBe(false);
+    expect(disconnectedTextarea.placeholder).toBe('Scrivi un messaggio…');
+
+    // When: la relazione diventa non attiva (da-riattivare) -> compositore disabilitato
+    act(() => {
+      store.dispatch(relazioneDisattivata(bobId));
+    });
+
     expect(disconnectedTextarea.disabled).toBe(true);
+    expect(disconnectedTextarea.placeholder).toBe(
+      'Riattiva il contatto per scrivere',
+    );
   });
 });
 
@@ -348,7 +364,7 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
   });
 
   it('disabilita menu contestuale e toggle pillole quando l’invio non è consentito e scorre al focus del compositore', () => {
-    // Given: relay offline (sola lettura)
+    // Given: relazione in sola lettura (da riattivare)
     const { store } = renderConversation({
       relayOnline: false,
       contactOnline: false,
@@ -357,6 +373,7 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
       withLocalIdentity: true,
     });
     act(() => {
+      store.dispatch(relazioneDisattivata(bobId));
       store.dispatch(
         messaggioRicevuto({
           tacitusId: bobId,
@@ -632,7 +649,7 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
     expect(quotes).toEqual(['bob', 'Contatto', 'Tu']);
   });
 
-  it('apre Impostazioni del Contatto cliccando sia il nome del Contatto nell’intestazione sia il pulsante 3 puntini', () => {
+  it('apre Impostazioni del contatto cliccando sia il nome del contatto nell’intestazione sia il pulsante 3 puntini', () => {
     // Given
     const { container } = renderConversation({
       relayOnline: true,
@@ -647,19 +664,19 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
 
     // Then
     expect(screen.getByRole('dialog')).toBeDefined();
-    expect(screen.getByText('Impostazioni del Contatto')).toBeDefined();
+    expect(screen.getByText('Impostazioni del contatto')).toBeDefined();
 
     // When: chiude e clicca i 3 puntini
     fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
     expect(screen.queryByRole('dialog')).toBeNull();
 
     fireEvent.click(
-      screen.getByRole('button', { name: 'Impostazioni del Contatto' }),
+      screen.getByRole('button', { name: 'Impostazioni del contatto' }),
     );
 
     // Then
     expect(screen.getByRole('dialog')).toBeDefined();
-    expect(screen.getByText('Impostazioni del Contatto')).toBeDefined();
+    expect(screen.getByText('Impostazioni del contatto')).toBeDefined();
   });
 
   it('mantiene lo scroll fermo quando scrollato in alto, impila NewMessagesButton sotto UnreadReactionButton e scorre in fondo al click o invio proprio', () => {
@@ -886,5 +903,42 @@ describe('Conversation render isolation', () => {
 
     // Then: soltanto il nuovo messaggio viene renderizzato
     expect(timeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('mostra i messaggi di stato vuoto in sentence-case e usa contatto minuscolo a metà frase', () => {
+    // Given: nessuna conversazione selezionata
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+    const { rerender } = render(
+      <Provider store={store}>
+        <Conversation />
+      </Provider>,
+    );
+
+    // Then: stato vuoto senza maiuscole improprie
+    expect(screen.getByText('Scegli una conversazione.')).toBeDefined();
+
+    // When: apre una conversazione vuota con Bob
+    act(() => {
+      store.dispatch(
+        contattoAssociato({
+          tacitusId: bobId,
+          nickname: 'bob',
+          online: true,
+          peerFeatures: ['reconnect_receipt'],
+        }),
+      );
+      store.dispatch(conversazioneSelezionata(bobId));
+    });
+    rerender(
+      <Provider store={store}>
+        <Conversation />
+      </Provider>,
+    );
+
+    // Then
+    expect(screen.getByText('La conversazione è vuota.')).toBeDefined();
   });
 });

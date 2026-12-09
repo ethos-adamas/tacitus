@@ -215,3 +215,12 @@ it('lascia gestire il click nativo al tap touch quando la textarea non ha focus 
   fireEvent.click(sendButton);
   expect(onSend).toHaveBeenCalledTimes(1);
 });
+
+it('espone etichette accessibili in italiano sul pulsante emoji', () => {
+  // Given / When
+  renderComposer();
+
+  // Then
+  expect(screen.getByRole('button', { name: 'Scegli un’emoji' })).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Choose an emoji' })).toBeNull();
+});

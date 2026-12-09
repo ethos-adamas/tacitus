@@ -75,13 +75,23 @@ describe('Messaggi salvati e gesture swipe PWA su mobile', () => {
     const { store } = setupAuthenticatedApp();
 
     // When: clicca sul pulsante della propria identità in basso a sinistra
-    fireEvent.click(screen.getByRole('button', { name: 'Messaggi salvati' }));
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Messaggi salvati (daniele), Offline',
+      }),
+    );
 
-    // Then: si apre lo spazio Messaggi salvati
+    // Then: si apre lo spazio Messaggi salvati con sottotitolo calmo (nessun pallino telemetry)
     expect(store.getState().messaggiSalvati.aperta).toBe(true);
     expect(
-      screen.getByRole('button', { name: 'Messaggi salvati', pressed: true }),
+      screen.getByRole('button', {
+        name: 'Messaggi salvati (daniele), Offline',
+        pressed: true,
+      }),
     ).toBeDefined();
+    const subtitle = screen.getByText('Appunti personali');
+    expect(subtitle.className).toBe('conversation-subtitle');
+    expect(screen.queryByText(/Solo su questo dispositivo/)).toBeNull();
 
     // When: scrive una nota con un link e la salva
     const composer = screen.getByPlaceholderText('Scrivi una nota salvata…');

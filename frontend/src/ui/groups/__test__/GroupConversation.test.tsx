@@ -13,7 +13,11 @@ import {
   relayConnesso,
   relayDisconnesso,
 } from '../../../application/store/eventi';
-import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { gruppoCreato } from '../../../application/store/gruppiSlice';
+import {
+  identitaLocaleDisponibile,
+  nicknameLocaleAggiornato,
+} from '../../../application/store/identitaLocaleSlice';
 import { createTestStore } from '../../../application/store/store';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
@@ -254,14 +258,14 @@ describe('GroupConversation', () => {
 
     // Then
     expect(screen.getByRole('dialog')).toBeDefined();
-    expect(screen.getByText('Impostazioni del Gruppo')).toBeDefined();
+    expect(screen.getByText('Impostazioni del gruppo')).toBeDefined();
 
     // When: chiude e clicca i 3 puntini
     fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
     expect(screen.queryByRole('dialog')).toBeNull();
 
     fireEvent.click(
-      screen.getByRole('button', { name: 'Impostazioni del Gruppo' }),
+      screen.getByRole('button', { name: 'Impostazioni del gruppo' }),
     );
 
     // Then
@@ -270,14 +274,14 @@ describe('GroupConversation', () => {
     // When: chiude e preme Indietro
     fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
     fireEvent.click(
-      screen.getByRole('button', { name: 'Torna alle Conversazioni' }),
+      screen.getByRole('button', { name: 'Torna alle conversazioni' }),
     );
 
     // Then
     expect(mockUseGruppi.selezionaGruppo).toHaveBeenCalledWith(undefined);
   });
 
-  it('disabilita il controllo foto e il compositore quando si è soli online e non pronti', () => {
+  it('disabilita il controllo foto ma mantiene abilitato il compositore locale quando non pronto', () => {
     // Given / When
     renderGroupConversation({
       gruppo: makeGroup(),
@@ -294,8 +298,8 @@ describe('GroupConversation', () => {
     }) as HTMLButtonElement;
     expect(photoButton.disabled).toBe(true);
     const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
-    expect(textarea.disabled).toBe(true);
-    expect(textarea.placeholder).toBe('In attesa di altri membri online');
+    expect(textarea.disabled).toBe(false);
+    expect(textarea.placeholder).toBe('Scrivi un messaggio…');
   });
 
   it('mostra il banner in sola lettura e disabilita il compositore quando il Gruppo è rimosso', () => {
@@ -309,9 +313,9 @@ describe('GroupConversation', () => {
     });
 
     // Then
-    expect(screen.getByText('Sei stato rimosso dal Gruppo')).toBeDefined();
+    expect(screen.getByText('Sei stato rimosso dal gruppo')).toBeDefined();
     expect(screen.getByRole('status').textContent).toContain(
-      'Sei stato rimosso dal Gruppo',
+      'Sei stato rimosso dal gruppo: puoi solo leggere i messaggi.',
     );
     expect(
       (screen.getByLabelText('Messaggio') as HTMLTextAreaElement).disabled,
@@ -329,19 +333,17 @@ describe('GroupConversation', () => {
     });
 
     // Then
-    expect(
-      screen.getByText('Il Gruppo è stato eliminato dal Creatore'),
-    ).toBeDefined();
+    expect(screen.getByText('Gruppo eliminato')).toBeDefined();
     expect(screen.getByRole('status').textContent).toContain(
-      'Il Gruppo è stato eliminato dal Creatore',
+      'Il gruppo è stato eliminato: puoi solo leggere i messaggi.',
     );
     expect(
       (screen.getByLabelText('Messaggio') as HTMLTextAreaElement).disabled,
     ).toBe(true);
   });
 
-  it('abilita il compositore del Gruppo quando il relay è online e SenderKey è distribuita anche se gli altri membri sono offline', () => {
-    // Given / When: solo noi online ma SenderKey già distribuita e relay online
+  it('mantiene abilitato il compositore locale del gruppo sia online sia offline e disabilita le foto quando disconnesso', () => {
+    // Given / When: solo noi online con SenderKey pronta e relay online
     renderGroupConversation(
       {
         gruppo: makeGroup(),
@@ -356,13 +358,11 @@ describe('GroupConversation', () => {
     // Then
     const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
     expect(textarea.disabled).toBe(false);
-    expect(textarea.placeholder).toBe(
-      'Scrivi un messaggio (consegna al rientro dei membri)',
-    );
+    expect(textarea.placeholder).toBe('Scrivi un messaggio…');
 
     cleanup();
 
-    // When: relay non connesso -> compositore disabilitato anche se pronto è true
+    // When: relay non connesso -> compositore locale resta abilitato, foto disabilitate
     renderGroupConversation(
       {
         gruppo: makeGroup(),
@@ -378,7 +378,15 @@ describe('GroupConversation', () => {
     const offlineTextarea = screen.getByLabelText(
       'Messaggio',
     ) as HTMLTextAreaElement;
-    expect(offlineTextarea.disabled).toBe(true);
+    expect(offlineTextarea.disabled).toBe(false);
+    expect(offlineTextarea.placeholder).toBe('Scrivi un messaggio…');
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Aggiungi foto',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
   });
 
   it('abilita foto, anteprima, AlbumGallery e PhotoViewer nei gruppi', async () => {
@@ -420,14 +428,14 @@ describe('GroupConversation', () => {
     }) as HTMLButtonElement;
     expect(photoButton.disabled).toBe(false);
     expect(
-      screen.getByRole('region', { name: 'Anteprima Album' }),
+      screen.getByRole('region', { name: 'Anteprima album' }),
     ).toBeDefined();
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Apri Foto 1' })).toBeDefined(),
+      expect(screen.getByRole('button', { name: 'Apri foto 1' })).toBeDefined(),
     );
 
     // When: apre una foto dell'album
-    fireEvent.click(screen.getByRole('button', { name: 'Apri Foto 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apri foto 1' }));
 
     // Then: si apre PhotoViewer lightbox
     expect(screen.getByRole('dialog', { name: 'Foto 1' })).toBeDefined();
@@ -713,5 +721,155 @@ describe('GroupConversation', () => {
     expect(
       screen.queryByRole('button', { name: 'Vai ai nuovi messaggi' }),
     ).toBeNull();
+  });
+
+  it('risolve dinamicamente il nickname dei messaggi esistenti quando un membro o l’utente cambia nickname', () => {
+    // Given
+    const initialGroup = makeGroup({
+      messaggi: [
+        {
+          id: 'm1',
+          mittenteId: aliceId,
+          mittenteNickname: 'alice',
+          direzione: 'ricevuto',
+          testo: 'Messaggio prima del cambio',
+          creatoIl: 1000,
+        },
+        {
+          id: 'm2',
+          mittenteId: bobId,
+          mittenteNickname: 'bob',
+          direzione: 'inviato',
+          testo: 'Risposta prima del cambio',
+          creatoIl: 2000,
+        },
+      ],
+    });
+    const active = {
+      gruppo: initialGroup,
+      presenze: { [aliceId]: true, [bobId]: true },
+      onlineCount: 2,
+      pronto: true,
+      sonoCreatore: false,
+    };
+    const { container, rerender, store } = renderGroupConversation(active);
+    expect(container.querySelector('.group-message-sender')?.textContent).toBe(
+      'alice',
+    );
+
+    // When: Alice aggiorna il proprio nickname in group.membri e Bob aggiorna il proprio in identitaLocale
+    mockUseGruppi.gruppoAttivo = {
+      ...active,
+      gruppo: {
+        ...initialGroup,
+        membri: {
+          ...initialGroup.membri,
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice_nuova', epoca: 1 },
+        },
+      },
+    };
+    act(() => {
+      store.dispatch(nicknameLocaleAggiornato('bob_nuovo'));
+    });
+    rerender(
+      <Provider store={store}>
+        <GroupConversation />
+      </Provider>,
+    );
+
+    // Then: la bolla già renderizzata mostra subito il nuovo nickname di Alice
+    expect(container.querySelector('.group-message-sender')?.textContent).toBe(
+      'alice_nuova',
+    );
+  });
+
+  it('usa i messaggi vuoti in sentence-case, aria-label minuscolo nelle menzioni e lookup O(1) su ownSenderIds e senderNicknameById', () => {
+    // Given: nessun gruppo attivo selezionato
+    mockUseGruppi.gruppoAttivo = undefined;
+    const store = createTestStore();
+    const { rerender } = render(
+      <Provider store={store}>
+        <GroupConversation />
+      </Provider>,
+    );
+
+    // Then
+    expect(screen.getByText('Scegli una conversazione.')).toBeDefined();
+
+    // Given: gruppo attivo senza messaggi
+    const emptyGroup = makeGroup({ messaggi: [] });
+    mockUseGruppi.gruppoAttivo = {
+      gruppo: emptyGroup,
+      presenze: {},
+      onlineCount: 1,
+      pronto: true,
+      sonoCreatore: false,
+    };
+    rerender(
+      <Provider store={store}>
+        <GroupConversation />
+      </Provider>,
+    );
+
+    // Then
+    expect(screen.getByText('La conversazione è vuota.')).toBeDefined();
+
+    // When: gruppo con menzione aperta e messaggio inviato storico senza identitaLocale pronta
+    const formerId = parseTacitusId('4J4FZ-8R397-2RL8G-S59W2-S160LE');
+    const mentionGroup = makeGroup({
+      bozza: '@al',
+      messaggi: [
+        {
+          id: 'own-1',
+          mittenteId: bobId,
+          mittenteNickname: 'bob',
+          direzione: 'inviato',
+          testo: 'Mio messaggio',
+          creatoIl: 1000,
+          reazioni: {
+            [bobId]: '👍',
+            [formerId]: '👍',
+          },
+        },
+        {
+          id: 'former-1',
+          mittenteId: formerId,
+          mittenteNickname: 'ex_alice',
+          direzione: 'ricevuto',
+          testo: 'Ciao',
+          creatoIl: 2000,
+        },
+      ],
+    });
+    act(() => {
+      store.dispatch(gruppoCreato(mentionGroup));
+    });
+    mockUseGruppi.gruppoAttivo = {
+      gruppo: mentionGroup,
+      presenze: {},
+      onlineCount: 1,
+      pronto: true,
+      sonoCreatore: false,
+    };
+    rerender(
+      <Provider store={store}>
+        <GroupConversation />
+      </Provider>,
+    );
+
+    // Then: listbox menzioni usa "Menziona un membro del gruppo"
+    expect(
+      screen.getByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+    ).toBeDefined();
+
+    // When: apre il dettaglio reazioni
+    fireEvent.click(screen.getByRole('button', { name: '👍 2' }));
+
+    // Then: effectiveOwnId (via messageLookup.ownSenderIds) risolve "Tu" e senderNicknameById risolve "ex_alice"
+    const popover = within(
+      document.querySelector('.reaction-details-popover') as HTMLElement,
+    );
+    expect(popover.getByText('Tu')).toBeDefined();
+    expect(popover.getByText('ex_alice')).toBeDefined();
   });
 });
