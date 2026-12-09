@@ -31,6 +31,14 @@ export const useRelazioni = () => {
   };
 
   const riattiva = (tacitusId: TacitusId) => {
+    if (identita.stato === 'pronta') {
+      const powNonce = solveContactRequestPow(
+        identita.identita.tacitusId,
+        tacitusId,
+      );
+      leggiRelay().inviaRichiestaContatto(tacitusId, powNonce);
+      return;
+    }
     leggiRelay().aggiungiContatto(tacitusId);
   };
 

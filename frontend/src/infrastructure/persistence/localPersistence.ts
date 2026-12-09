@@ -1033,15 +1033,41 @@ export const parsePersistedState = (value: unknown): PersistedState => {
   const snapshot = record(value);
   const conversazioni = record(snapshot.conversazioni);
   const relazioni = record(snapshot.relazioni);
+  const perContatto = entriesByTacitusId(
+    conversazioni.perContatto,
+    parseConversation,
+  );
+  const parsedContatti = entriesByTacitusId<Contatto>(
+    relazioni.contatti,
+    parseContactItem,
+  );
+  const parsedRelazioni = entriesByTacitusId<Relazione>(
+    relazioni.relazioni,
+    parseRelationItem,
+  );
+  // Auto-heal snapshots where a synced/migrated contact was persisted before its empty conversation or relation entry.
+  for (const tacitusId of Object.keys(parsedContatti) as TacitusId[]) {
+    if (!perContatto[tacitusId]) {
+      perContatto[tacitusId] = {
+        tacitusId,
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      };
+    }
+    if (!parsedRelazioni[tacitusId]) {
+      parsedRelazioni[tacitusId] = {
+        tacitusId,
+        stato: 'da-riattivare',
+      };
+    }
+  }
   return {
     ...(snapshot.album !== undefined
       ? { album: parseAlbumPreferences(snapshot.album) }
       : {}),
     conversazioni: {
-      perContatto: entriesByTacitusId(
-        conversazioni.perContatto,
-        parseConversation,
-      ),
+      perContatto,
     },
     ...(snapshot.gruppi !== undefined
       ? { gruppi: parsePersistedGroups(snapshot.gruppi) }
@@ -1075,14 +1101,8 @@ export const parsePersistedState = (value: unknown): PersistedState => {
           return { tacitusId };
         },
       ),
-      contatti: entriesByTacitusId<Contatto>(
-        relazioni.contatti,
-        parseContactItem,
-      ),
-      relazioni: entriesByTacitusId<Relazione>(
-        relazioni.relazioni,
-        parseRelationItem,
-      ),
+      contatti: parsedContatti,
+      relazioni: parsedRelazioni,
     },
     ...(snapshot.sessioniSicure !== undefined
       ? {

@@ -1421,7 +1421,8 @@ export const registerDispositiviSyncListeners = (
               state.relazioni.blocchi,
               ownId,
               { contatti: envelope.contatti },
-            );
+              state.relazioni.relazioni,
+            ).filter(targetId => !state.relazioni.intenti[targetId]);
             applyingRemoteSync = true;
             try {
               dispatch(contattiSincronizzatiUniti(envelope.contatti));

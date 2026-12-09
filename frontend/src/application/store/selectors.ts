@@ -65,7 +65,7 @@ const statoContatto = (
   tacitusId: TacitusId,
 ): StatoContatto => {
   if (relazioni.intenti[tacitusId]) return 'in-attesa';
-  if (relazioni.relazioni[tacitusId].stato === 'da-riattivare') {
+  if (relazioni.relazioni[tacitusId]?.stato !== 'attiva') {
     return 'riattivazione-necessaria';
   }
   if (presenzeContatti[tacitusId] === 'offline') return 'offline';
@@ -126,7 +126,7 @@ export const selectElencoConversazioni = createSelector(
         tipo: 'conversazione' as const,
         tacitusId,
         nickname: contatto.nickname,
-        nonLetti: conversazioni.perContatto[tacitusId].nonLetti,
+        nonLetti: conversazioni.perContatto[tacitusId]?.nonLetti ?? 0,
         attiva: conversazioni.idConversazioneAttiva === tacitusId,
         stato: statoContatto(
           relazioni,

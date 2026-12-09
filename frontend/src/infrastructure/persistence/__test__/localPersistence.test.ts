@@ -886,4 +886,34 @@ describe('snapshot locale cifrato', () => {
     expect(parsed.syncDispositivi?.ultimoSyncIl).toBe(3000);
     expect(parsed.syncDispositivi?.logSync).toHaveLength(1);
   });
+
+  it('autoripara uno snapshot con contatti migrati privi di conversazione o relazione in perContatto', () => {
+    // Given: snapshot salvato dopo sync.migration_contacts senza conversazione per un contatto a 0 messaggi
+    const rawSnapshot = {
+      conversazioni: { perContatto: {} },
+      relazioni: {
+        blocchi: {},
+        intenti: {},
+        contatti: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'erica' },
+        },
+        relazioni: {},
+      },
+    };
+
+    // When
+    const parsed = parsePersistedState(rawSnapshot);
+
+    // Then: conversazione vuota e relazione da-riattivare vengono ripristinate senza errori
+    expect(parsed.conversazioni.perContatto[ALICE_ID]).toEqual({
+      tacitusId: ALICE_ID,
+      messaggi: [],
+      bozza: '',
+      nonLetti: 0,
+    });
+    expect(parsed.relazioni.relazioni[ALICE_ID]).toEqual({
+      tacitusId: ALICE_ID,
+      stato: 'da-riattivare',
+    });
+  });
 });

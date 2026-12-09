@@ -303,10 +303,19 @@ export const useGestioneIdentitaLocale = () => {
         };
       }
     }
+    const sanitizedContatti = Object.fromEntries(
+      Object.entries(currentPersisted.relazioni.contatti).map(
+        ([id, contatto]) => [
+          id,
+          { tacitusId: contatto.tacitusId, nickname: contatto.nickname },
+        ],
+      ),
+    );
     const preservedState = {
       ...currentPersisted,
       relazioni: {
         ...currentPersisted.relazioni,
+        contatti: sanitizedContatti,
         intenti: {},
         relazioni: Object.fromEntries(
           Object.entries(currentPersisted.relazioni.relazioni).map(

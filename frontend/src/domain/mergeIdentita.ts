@@ -1,7 +1,7 @@
 import type { GroupId, MessaggioGruppo, MuteGruppo } from './gruppi';
 import { parseGroupId, parseNomeGruppo } from './gruppi';
 import type { Messaggio } from './messaggi';
-import type { Blocco, Contatto } from './relazioni';
+import type { Blocco, Contatto, Relazione } from './relazioni';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
 export type ContattoMigrazione = {
@@ -156,13 +156,17 @@ export const calcolaContattiDaRichiedere = (
   blocchi: Record<TacitusId, Blocco>,
   identitaLocaleId: TacitusId,
   bundle: Pick<BundleMigrazione, 'contatti'>,
+  relazioniEsistenti?: Record<TacitusId, Relazione>,
 ): TacitusId[] => {
   const result: TacitusId[] = [];
   const seen = new Set<TacitusId>();
   for (const contatto of bundle.contatti) {
+    const alreadyActive = relazioniEsistenti
+      ? relazioniEsistenti[contatto.tacitusId]?.stato === 'attiva'
+      : Boolean(contattiEsistenti[contatto.tacitusId]);
     if (
       contatto.tacitusId === identitaLocaleId ||
-      contattiEsistenti[contatto.tacitusId] ||
+      alreadyActive ||
       blocchi[contatto.tacitusId] ||
       seen.has(contatto.tacitusId)
     ) {

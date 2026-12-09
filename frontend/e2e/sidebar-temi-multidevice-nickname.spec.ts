@@ -815,4 +815,170 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
 
     await closePersonas(alice, bob);
   });
+
+  test('unione da dispositivo con gruppi e contatti (anche senza messaggi) verso dispositivo nuovo vuoto: nessun crash al reload e richieste automatiche inviate', async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    // Given: Laptop con 2 contatti (uno con messaggi, uno senza messaggi) e 1 gruppo; Telefono nuovo e vuoto
+    const laptop = await createPersona(browser, 'daniele_lap');
+    const toblavoro = await createPersona(browser, 'toblavoro_m');
+    const erica = await createPersona(browser, 'erica_m');
+    const phone = await createPersona(browser, 'daniele_ph');
+    const phoneErrors: string[] = [];
+    phone.page.on('pageerror', error => phoneErrors.push(error.message));
+
+    await matchContacts(laptop, toblavoro);
+    await matchContacts(laptop, erica);
+
+    // Crea gruppo CUP su Laptop con toblavoro
+    await ensureConversationListVisible(laptop.page);
+    await laptop.page.getByRole('button', { name: 'Crea gruppo' }).click();
+    await laptop.page.getByLabel('Nome del gruppo').fill('CUP');
+    await laptop.page.getByRole('checkbox', { name: /toblavoro_m/ }).click();
+    await laptop.page
+      .getByRole('button', { name: 'Crea gruppo', exact: true })
+      .click();
+    await ensureConversationListVisible(toblavoro.page);
+    await toblavoro.page
+      .locator('.group-invite')
+      .getByRole('button', { name: 'Accetta', exact: true })
+      .click();
+    await ensureConversationListVisible(laptop.page);
+    await expect(
+      laptop.page.locator('#conversation-list').getByRole('button', {
+        name: /^CUP,/,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    // Invia un messaggio solo a toblavoro (erica resta con 0 messaggi!)
+    await laptop.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /toblavoro_m, Online/ })
+      .click();
+    await laptop.page.getByLabel('Messaggio').fill('messaggio pre-unione');
+    await laptop.page
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
+    await expect(
+      laptop.page.getByText('messaggio pre-unione', { exact: true }),
+    ).toBeVisible();
+
+    // When: Laptop passa al Tacitus ID del Telefono vuoto
+    await ensureConversationListVisible(laptop.page);
+    await laptop.page.getByLabel('Impostazioni', { exact: true }).click();
+    await laptop.page
+      .getByRole('button', { name: 'Dispositivi', exact: true })
+      .click();
+    await laptop.page.getByRole('tab', { name: 'Passa a un altro ID' }).click();
+    await laptop.page
+      .getByRole('textbox', { name: /Tacitus ID da mantenere/i })
+      .fill(phone.tacitusId);
+    await laptop.page
+      .getByLabel(/Nome di questo dispositivo/i)
+      .fill('Portatile');
+    await laptop.page
+      .getByRole('button', { name: 'Genera codice', exact: true })
+      .click();
+    const mergeCode = await laptop.page
+      .getByTestId('merge-pairing-code')
+      .innerText();
+
+    await ensureConversationListVisible(phone.page);
+    await phone.page.getByLabel('Impostazioni', { exact: true }).click();
+    await phone.page
+      .getByRole('button', { name: 'Dispositivi', exact: true })
+      .click();
+    await phone.page
+      .getByLabel('Codice dispositivo', { exact: true })
+      .fill(mergeCode);
+    await phone.page
+      .getByRole('button', { name: 'Aggiungi dispositivo', exact: true })
+      .click();
+    await expect(
+      phone.page.getByText('Portatile', { exact: true }),
+    ).toBeVisible({ timeout: 10_000 });
+    await phone.page.keyboard.press('Escape');
+
+    await expect(
+      laptop.page.getByRole('dialog', { name: 'Dispositivi' }),
+    ).toBeHidden({ timeout: 15_000 });
+
+    // Then: Telefono mostra tutti i contatti (inclusa erica senza messaggi) e il gruppo senza crash, anche dopo reload
+    await expect(
+      phone.page.locator('#conversation-list').getByRole('button', {
+        name: /toblavoro_m/,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      phone.page.locator('#conversation-list').getByRole('button', {
+        name: /erica_m/,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      phone.page.locator('#conversation-list').getByRole('button', {
+        name: /^CUP,/,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      phone.page.getByText('Tacitus non può essere visualizzato.'),
+    ).toHaveCount(0);
+
+    await phone.page.reload();
+    await expect(
+      phone.page.locator('#conversation-list').getByRole('button', {
+        name: /erica_m/,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      phone.page.getByText('Tacitus non può essere visualizzato.'),
+    ).toHaveCount(0);
+
+    // And: entrambi i contatti migrati ricevono la richiesta automatica e accettandola tornano Online su entrambi i dispositivi
+    await ensureConversationListVisible(toblavoro.page);
+    const reqToblavoro = toblavoro.page
+      .locator('.contact-request')
+      .filter({ hasText: 'daniele_ph' });
+    await expect(reqToblavoro).toBeVisible({ timeout: 15_000 });
+    await ensureConversationListVisible(erica.page);
+    await expect(
+      erica.page.locator('.contact-request').filter({ hasText: 'daniele_ph' }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await reqToblavoro
+      .getByRole('button', { name: 'Accetta', exact: true })
+      .click();
+    await expect(
+      laptop.page.locator('#conversation-list').getByRole('button', {
+        name: /toblavoro_m, Online/,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      phone.page.locator('#conversation-list').getByRole('button', {
+        name: /toblavoro_m, Online/,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await laptop.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /toblavoro_m, Online/ })
+      .click();
+    await expect(
+      laptop.page.getByText('messaggio pre-unione', { exact: true }),
+    ).toBeVisible();
+    await laptop.page.getByLabel('Messaggio').fill('funziona dopo unione');
+    await laptop.page
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
+    await toblavoro.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /daniele_ph, Online/ })
+      .click();
+    await expect(
+      toblavoro.page.getByText('funziona dopo unione', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+    expect(phoneErrors).toEqual([]);
+
+    await closePersonas(laptop, phone, toblavoro, erica);
+  });
 });

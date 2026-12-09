@@ -43,10 +43,15 @@ import { presenzeContattiReducer } from '../presenzeContattiSlice';
 import {
   contattiSincronizzatiUniti,
   contattoNicknameAggiornato,
+  relazioneSincronizzataApplicata,
   relazioniCaricate,
   relazioniReducer,
 } from '../relazioniSlice';
-import { selectConversazione, selectStatoContatto } from '../selectors';
+import {
+  selectConversazione,
+  selectElencoConversazioni,
+  selectStatoContatto,
+} from '../selectors';
 import { sessioniSicureReducer } from '../sessioniSicureSlice';
 import { temaReducer } from '../temaSlice';
 import { registerMessaggiListeners } from '../../listeners/messaggiListeners';
@@ -970,5 +975,53 @@ describe('Messaggistica privata', () => {
       'bob_orig',
     );
     void gruppiReducer;
+  });
+
+  it('crea conversazioni vuote su contattiSincronizzatiUniti e relazioneSincronizzataApplicata senza far crashare selectElencoConversazioni', () => {
+    // Given
+    const store = createTestStore();
+
+    // When: sincronizza un contatto senza messaggi (come durante una migrazione)
+    store.dispatch(
+      contattiSincronizzatiUniti([{ tacitusId: ALICE_ID, nickname: 'erica' }]),
+    );
+    store.dispatch(
+      relazioneSincronizzataApplicata({
+        contatto: { tacitusId: BOB_ID, nickname: 'toblavoro' },
+        relazione: { tacitusId: BOB_ID, stato: 'da-riattivare' },
+      }),
+    );
+
+    // Then: entrambi hanno la conversazione inizializzata e il selettore elenco non lancia eccezioni
+    expect(selectConversazione(stato(store), ALICE_ID)).toEqual({
+      tacitusId: ALICE_ID,
+      messaggi: [],
+      bozza: '',
+      nonLetti: 0,
+    });
+    expect(selectConversazione(stato(store), BOB_ID)).toEqual({
+      tacitusId: BOB_ID,
+      messaggi: [],
+      bozza: '',
+      nonLetti: 0,
+    });
+    expect(selectElencoConversazioni(stato(store))).toEqual([
+      {
+        tipo: 'conversazione',
+        tacitusId: ALICE_ID,
+        nickname: 'erica',
+        nonLetti: 0,
+        attiva: false,
+        stato: 'riattivazione-necessaria',
+      },
+      {
+        tipo: 'conversazione',
+        tacitusId: BOB_ID,
+        nickname: 'toblavoro',
+        nonLetti: 0,
+        attiva: false,
+        stato: 'riattivazione-necessaria',
+      },
+    ]);
   });
 });

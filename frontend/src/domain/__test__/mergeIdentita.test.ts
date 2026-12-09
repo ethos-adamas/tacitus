@@ -105,4 +105,34 @@ describe('mergeIdentita', () => {
     expect(parseBundleMigrazione({ version: 2 })).toBeUndefined();
     expect(daRichiedere).toEqual([ID_MARIA]);
   });
+
+  it('include i contatti già inseriti come da-riattivare quando vengono fornite le relazioni esistenti', () => {
+    // Given: sync.migration_contacts ha già aggiunto entrambi i contatti, ma solo Piero ha una relazione attiva
+    const bundle = {
+      contatti: [
+        { tacitusId: ID_PIERO, nickname: 'piero' },
+        { tacitusId: ID_MARIA, nickname: 'maria' },
+      ],
+    };
+    const contattiEsistenti = {
+      [ID_PIERO]: { tacitusId: ID_PIERO, nickname: 'piero' },
+      [ID_MARIA]: { tacitusId: ID_MARIA, nickname: 'maria' },
+    };
+    const relazioniEsistenti = {
+      [ID_PIERO]: { tacitusId: ID_PIERO, stato: 'attiva' as const },
+      [ID_MARIA]: { tacitusId: ID_MARIA, stato: 'da-riattivare' as const },
+    };
+
+    // When
+    const daRichiedere = calcolaContattiDaRichiedere(
+      contattiEsistenti,
+      {},
+      ID_PC,
+      bundle,
+      relazioniEsistenti,
+    );
+
+    // Then: Maria deve ricevere la richiesta di contatto automatica
+    expect(daRichiedere).toEqual([ID_MARIA]);
+  });
 });

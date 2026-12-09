@@ -2,6 +2,13 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.2.1
+
+Correzione urgente sull'unione di due dispositivi e sulla riattivazione dei contatti migrati.
+
+- **Risolto crash dopo unione con contatti senza messaggi**: sincronizzando o migrando contatti privi di messaggi viene sempre inizializzata la relativa conversazione vuota, con auto-riparazione automatica di eventuali snapshot già salvati così l'app riparte subito al ricaricamento senza perdere dati.
+- **Richieste di contatto automatiche e pulsante *Riattiva* affidabili dopo l'unione**: l'unione verso un nuovo `Tacitus ID` invia correttamente le richieste di contatto ai contatti migrati (rimuovendo le vecchie ricevute di riconnessione scadute) e il pulsante **Riattiva** invia ora una vera richiesta di contatto persistente anziché un intento volatile.
+
 ## 3.2.0
 
 Tacitus 3.2.0 rende l'uso su più dispositivi completamente paritario e istantaneo, introduce la modifica del nickname con aggiornamento automatico per tutti i contatti e i gruppi, corregge le sovrapposizioni nella barra laterale sinistra e ripulisce l'interfaccia rimuovendo elementi superflui.

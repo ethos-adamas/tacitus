@@ -13,6 +13,10 @@ import {
 import { unisciMessaggiCronologici } from '../../domain/mergeIdentita';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
+  contattiSincronizzatiUniti,
+  relazioneSincronizzataApplicata,
+} from './relazioniSlice';
+import {
   contattoAssociato,
   contattoBloccato,
   contattoRimosso,
@@ -51,7 +55,12 @@ const conversazioniSlice = createSlice({
       state,
       { payload }: PayloadAction<{ tacitusId: TacitusId; bozza: string }>,
     ) => {
-      state.perContatto[payload.tacitusId].bozza = payload.bozza;
+      const conversazione =
+        state.perContatto[payload.tacitusId] ??
+        (state.perContatto[payload.tacitusId] = creaConversazione(
+          payload.tacitusId,
+        ));
+      conversazione.bozza = payload.bozza;
     },
     rispostaImpostata: (
       state,
@@ -137,6 +146,17 @@ const conversazioniSlice = createSlice({
           payload.tacitusId,
         );
       })
+      .addCase(relazioneSincronizzataApplicata, (state, { payload }) => {
+        const id = payload.contatto.tacitusId;
+        state.perContatto[id] ??= creaConversazione(id);
+      })
+      .addCase(contattiSincronizzatiUniti, (state, { payload }) => {
+        for (const item of payload) {
+          state.perContatto[item.tacitusId] ??= creaConversazione(
+            item.tacitusId,
+          );
+        }
+      })
       .addCase(contattoRimosso, (state, { payload }) => {
         delete state.perContatto[payload];
         if (state.idConversazioneAttiva === payload) {
@@ -150,7 +170,11 @@ const conversazioniSlice = createSlice({
         }
       })
       .addCase(messaggioRicevuto, (state, { payload }) => {
-        const conversazione = state.perContatto[payload.tacitusId];
+        const conversazione =
+          state.perContatto[payload.tacitusId] ??
+          (state.perContatto[payload.tacitusId] = creaConversazione(
+            payload.tacitusId,
+          ));
         if (
           conversazione.messaggi.some(({ id }) => id === payload.messaggio.id)
         )
@@ -161,7 +185,11 @@ const conversazioniSlice = createSlice({
         }
       })
       .addCase(messaggioInviato, (state, { payload }) => {
-        const conversazione = state.perContatto[payload.tacitusId];
+        const conversazione =
+          state.perContatto[payload.tacitusId] ??
+          (state.perContatto[payload.tacitusId] = creaConversazione(
+            payload.tacitusId,
+          ));
         if (
           !conversazione.messaggi.some(({ id }) => id === payload.messaggio.id)
         ) {
