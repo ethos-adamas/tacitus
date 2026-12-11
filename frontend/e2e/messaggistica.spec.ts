@@ -1174,7 +1174,7 @@ test('lo spazio esaurito produce un errore senza cancellare la cronologia', asyn
   await alice.page.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (...args) {
-      if (this.name === 'snapshot')
+      if (this.name === 'snapshot' || this.name === 'partitions')
         throw new DOMException('Quota piena', 'QuotaExceededError');
       return put.apply(this, args);
     };
@@ -1203,7 +1203,7 @@ test('un commit locale interrotto viene segnalato come salvataggio fallito', asy
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (...args) {
       const request = put.apply(this, args);
-      if (this.name === 'snapshot')
+      if (this.name === 'snapshot' || this.name === 'partitions')
         request.addEventListener('success', () => this.transaction.abort());
       return request;
     };

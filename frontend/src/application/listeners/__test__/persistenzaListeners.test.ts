@@ -279,6 +279,7 @@ describe('persistenza della Messaggistica', () => {
       }),
     );
     store.dispatch(gruppoSelezionato(groupId));
+    await Promise.resolve();
     vi.mocked(enqueueStateSave).mockClear();
 
     // When
@@ -842,7 +843,7 @@ describe('persistenza della Messaggistica', () => {
     );
     vi.mocked(enqueueStateSave).mockClear();
 
-    // When: arrivano 5 messaggi ravvicinati + 3 aggiornamenti crittografici
+    // When: arrivano 5 messaggi ravvicinati + 3 aggiornamenti crittografici nello stesso tick
     for (let i = 1; i <= 5; i += 1) {
       store.dispatch(
         messaggioRicevuto({
@@ -857,13 +858,12 @@ describe('persistenza della Messaggistica', () => {
       );
       store.dispatch(statoCrittograficoAggiornato());
     }
-    await vi.advanceTimersByTimeAsync(50);
     expect(enqueueStateSave).not.toHaveBeenCalled();
 
-    // When: trascorre la finestra micro-debounce
-    await vi.advanceTimersByTimeAsync(150);
+    // When: si completa il microtask (senza attendere timer lunghi che potrebbero perdere dati su reload)
+    await Promise.resolve();
 
-    // Then: 1 solo salvataggio con tutti i 5 messaggi
+    // Then: 1 solo salvataggio immediato con tutti i 5 messaggi
     expect(enqueueStateSave).toHaveBeenCalledTimes(1);
     expect(
       vi.mocked(enqueueStateSave).mock.calls[0][1].conversazioni.perContatto[
@@ -871,7 +871,7 @@ describe('persistenza della Messaggistica', () => {
       ].messaggi,
     ).toHaveLength(5);
 
-    // When: nuovo messaggio pendente e arriva pagehide -> flush immediato
+    // When: nuovo messaggio pendente e arriva pagehide -> flush immediato sincrono
     vi.mocked(enqueueStateSave).mockClear();
     store.dispatch(
       messaggioRicevuto({

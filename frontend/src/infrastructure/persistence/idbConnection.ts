@@ -7,6 +7,7 @@ export const SNAPSHOT_STORE = 'snapshot';
 export const PARTITION_STORE = 'partitions';
 
 let clearing = false;
+let wiped = false;
 let cachedDb: IDBDatabase | undefined;
 let cachedDbPromise: Promise<IDBDatabase> | undefined;
 let cachedIndexedDbFactory: IDBFactory | undefined;
@@ -16,13 +17,29 @@ export const onDatabaseConnectionReset = (listener: () => void): void => {
   resetListeners.add(listener);
 };
 
-export const isClearingLocalData = (): boolean => clearing;
+export const isClearingLocalData = (): boolean => clearing || wiped;
+
+export const isClearInProgress = (): boolean => clearing;
+
+export const isLocalDataWiped = (): boolean => wiped;
 
 export const setClearingLocalData = (value: boolean): void => {
   clearing = value;
+  if (value) {
+    wiped = true;
+  }
+};
+
+export const releaseWipedLatch = (): void => {
+  if (!clearing) {
+    wiped = false;
+  }
 };
 
 export const resetDatabaseConnection = (): void => {
+  if (!clearing) {
+    wiped = false;
+  }
   const db = cachedDb;
   cachedDb = undefined;
   cachedDbPromise = undefined;
@@ -40,7 +57,7 @@ export const resetDatabaseConnection = (): void => {
 };
 
 export const openDatabase = (): Promise<IDBDatabase> => {
-  if (clearing) {
+  if (clearing || wiped) {
     return Promise.reject(new Error('Cancellazione dati in corso.'));
   }
   const currentFactory = globalThis.indexedDB;
@@ -69,7 +86,7 @@ export const openDatabase = (): Promise<IDBDatabase> => {
     };
     openReq.onsuccess = () => {
       const db = openReq.result;
-      if (clearing || cachedIndexedDbFactory !== currentFactory) {
+      if (clearing || wiped || cachedIndexedDbFactory !== currentFactory) {
         db.close();
         if (cachedDbPromise === promise) {
           cachedDbPromise = undefined;

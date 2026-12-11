@@ -1093,12 +1093,23 @@ describe('snapshot locale cifrato', () => {
       storageKey,
     };
 
-    // When: clearLocalData termina con successo e poi viene salvata una nuova identità
+    // When: clearLocalData termina con successo; un salvataggio tardivo prima di una nuova identità viene respinto senza riaprire il DB
+    const openSpy = vi.spyOn(mem.indexedDB, 'open');
     await clearLocalData();
+    openSpy.mockClear();
+    await expect(
+      enqueueStateSave(identity, {
+        conversazioni: { perContatto: {} },
+        relazioni: { intenti: {}, blocchi: {}, contatti: {}, relazioni: {} },
+      }),
+    ).rejects.toThrow('Cancellazione dati in corso.');
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // And: salvando una nuova identità la persistenza viene riabilitata sullo stesso runtime
     await saveIdentity(identity);
     const reloaded = await loadIdentity();
 
-    // Then: il flag clearing è stato resettato in finally e la persistenza funziona di nuovo
+    // Then: la nuova identità è salvata e ricaricata correttamente
     expect(reloaded?.tacitusId).toBe(ALICE_ID);
     expect(reloaded?.nickname).toBe('alice');
   });

@@ -112,7 +112,6 @@ import {
 } from '../runtime/applicationPorts';
 
 const DRAFT_SAVE_DELAY_MS = 500;
-const FREQUENT_SAVE_DELAY_MS = 120;
 
 let activeFlushPending: (() => void) | undefined;
 let lifecycleListenersAttached = false;
@@ -311,7 +310,7 @@ export const registerPersistenzaListeners = (
   const activeGroupSessions = sessioniGruppo ?? resolvedPorts.groupSessions;
   ensureLifecycleListeners();
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
-  let pendingKind: 'frequent' | 'draft' | undefined;
+  let microtaskScheduled = false;
   let latestContext:
     | {
         getState: () => RootState;
@@ -324,7 +323,7 @@ export const registerPersistenzaListeners = (
       clearTimeout(pendingTimer);
       pendingTimer = undefined;
     }
-    pendingKind = undefined;
+    microtaskScheduled = false;
   };
 
   const commitSave = (
@@ -352,7 +351,7 @@ export const registerPersistenzaListeners = (
   };
 
   const flushNow = (): void => {
-    if (pendingTimer === undefined) return;
+    if (pendingTimer === undefined && !microtaskScheduled) return;
     clearScheduledSave();
     if (latestContext) {
       commitSave(latestContext.getState, latestContext.dispatch);
@@ -451,12 +450,11 @@ export const registerPersistenzaListeners = (
       if (readState().identitaLocale.stato !== 'pronta') return;
 
       if (isDraftAction(action)) {
-        // Don't delay a shorter pending message/sync save behind a 500ms draft debounce.
-        if (pendingKind === 'frequent' && pendingTimer !== undefined) {
+        // Don't delay a scheduled microtask message/sync save behind a 500ms draft debounce.
+        if (microtaskScheduled) {
           return;
         }
         clearScheduledSave();
-        pendingKind = 'draft';
         pendingTimer = setTimeout(() => {
           clearScheduledSave();
           commitSave(readState, dispatch);
@@ -465,12 +463,18 @@ export const registerPersistenzaListeners = (
       }
 
       if (isFrequentSaveAction(action)) {
-        clearScheduledSave();
-        pendingKind = 'frequent';
-        pendingTimer = setTimeout(() => {
-          clearScheduledSave();
-          commitSave(readState, dispatch);
-        }, FREQUENT_SAVE_DELAY_MS);
+        if (pendingTimer !== undefined) {
+          clearTimeout(pendingTimer);
+          pendingTimer = undefined;
+        }
+        if (!microtaskScheduled) {
+          microtaskScheduled = true;
+          queueMicrotask(() => {
+            if (!microtaskScheduled) return;
+            microtaskScheduled = false;
+            commitSave(readState, dispatch);
+          });
+        }
         return;
       }
 

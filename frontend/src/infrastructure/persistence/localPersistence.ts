@@ -40,9 +40,12 @@ import {
   idbReadAllKeys,
   idbReadMany,
   idbWrite,
+  isClearInProgress,
   isClearingLocalData,
+  isLocalDataWiped,
   onDatabaseConnectionReset,
   openDatabase,
+  releaseWipedLatch,
   resetDatabaseConnection,
   setClearingLocalData,
   type StoreBatchWrite,
@@ -119,6 +122,7 @@ export const resetLegacyData = async (): Promise<void> => {
 };
 
 export const loadIdentity = async (): Promise<LocalIdentity | undefined> => {
+  if (isLocalDataWiped() && !isClearInProgress()) return undefined;
   const database = await openDatabase();
   const value = await idbRead(database, IDENTITY_STORE, 'current');
   if (!value) return undefined;
@@ -126,15 +130,16 @@ export const loadIdentity = async (): Promise<LocalIdentity | undefined> => {
 };
 
 export const saveIdentity = (identity: LocalIdentity): Promise<void> => {
-  if (isClearingLocalData()) {
+  if (isClearInProgress()) {
     return Promise.reject(new Error('Cancellazione dati in corso.'));
   }
   const op = pendingIdentityOps
     .catch(() => undefined)
     .then(async () => {
-      if (isClearingLocalData()) {
+      if (isClearInProgress()) {
         throw new Error('Cancellazione dati in corso.');
       }
+      releaseWipedLatch();
       const database = await openDatabase();
       await idbWrite(database, IDENTITY_STORE, identity);
     });
