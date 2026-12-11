@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import {
   expect,
   test,
@@ -9,7 +10,11 @@ import {
 
 const GITHUB_REPO_URL = 'https://github.com/ethos-adamas/tacitus';
 const CHANGELOG_STORAGE_KEY = 'tacitus.v3.changelog.lastReadVersion';
-const CURRENT_VERSION = '3.4.0';
+const CURRENT_VERSION = (
+  JSON.parse(
+    readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+  ) as { version: string }
+).version;
 const PREVIOUS_VERSION = '3.3.0';
 const FORBIDDEN_TECHNICAL_TERMS = [
   'IndexedDB',

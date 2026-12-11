@@ -2,6 +2,16 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.5.0
+
+Tacitus 3.5.0 rende l'app sensibilmente più leggera all'avvio, più reattiva durante la scrittura, lo scorrimento e l'invio di foto e file, e ancora più affidabile nella sincronizzazione tra dispositivi e al rientro dopo una disconnessione.
+
+- **Avvio più veloce e caricamento su richiesta**: all'apertura viene scaricato solo l'essenziale, mentre i temi opzionali (*Rétro* ed *Evangelion*), i loro caratteri, il visualizzatore foto e le finestre secondarie si caricano solo quando li usi.
+- **Scrittura, scorrimento e allegati più fluidi**: i messaggi vengono salvati sul dispositivo aggiornando soltanto la conversazione modificata, riducendo l'uso di memoria durante foto e file; scorrere chat lunghe, ridimensionare la barra laterale e trascinare le chat su smartphone è ora completamente fluido, e l'invio di nuove richieste di contatto non blocca più l'interfaccia.
+- **Trasferimenti file più sicuri e affidabili**: la conferma di ricezione di un file viene inviata solo dopo il salvataggio effettivo sul dispositivo destinatario, rispettando sempre i consensi e annullando correttamente i trasferimenti in corso se un partecipante viene rimosso o l'app viene bloccata.
+- **Riconnessione e multi-dispositivo ancora più stabili**: in caso di caduta della rete l'app attende con intervalli progressivi e si riconnette appena torni online, l'ordinamento dei messaggi tra più dispositivi resta coerente anche con orologi leggermente disallineati e i dispositivi collegati ricevono subito i messaggi in attesa al rientro.
+- **Piccole rifiniture visive e di stabilità**: il selettore emoji segue ora il tema scuro anche con *Evangelion*, i raggruppamenti degli orari nei *Messaggi salvati* sono coerenti con le altre chat e l'eliminazione dei dati locali impedisce qualsiasi riscrittura tardiva.
+
 ## 3.4.0
 
 Tacitus 3.4.0 introduce una finitura in vetro satinato per i temi Chiaro e Scuro, porta la cronologia delle novità direttamente dentro l'app e aggiunge il collegamento rapido alla pagina del progetto su GitHub.

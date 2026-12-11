@@ -2,6 +2,7 @@ import { createElement, type ReactNode } from 'react';
 import { Provider, type ProviderProps } from 'react-redux';
 import { renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { version as currentAppVersion } from '../../../../package.json';
 import { createTestStore } from '../../store/store';
 import { useChangelog } from '../useChangelog';
 
@@ -80,7 +81,7 @@ describe('useChangelog lazy loading', () => {
     );
     expect(source).toMatch(/import\(\s*['"]@changelog\?raw['"]\s*\)/);
     expect(parseChangelogSpy).not.toHaveBeenCalled();
-    expect(result.current.versioneCorrente).toBe('3.4.0');
+    expect(result.current.versioneCorrente).toBe(currentAppVersion);
     expect(result.current.nonLetto).toBe(true);
   });
 
@@ -102,7 +103,7 @@ describe('useChangelog lazy loading', () => {
     await waitFor(() => {
       expect(result.current.versioni.length).toBeGreaterThan(5);
     });
-    expect(result.current.versioni[0]?.versione).toBe('3.4.0');
+    expect(result.current.versioni[0]?.versione).toBe(currentAppVersion);
     expect(result.current.versioni.at(-1)?.versione).toBe('0.1.0');
     expect(parseChangelogSpy).toHaveBeenCalledTimes(1);
 

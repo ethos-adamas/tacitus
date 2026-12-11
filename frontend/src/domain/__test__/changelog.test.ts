@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import bundledChangelog from '@changelog?raw';
+import { version as currentAppVersion } from '../../../package.json';
 import {
   confrontaVersioni,
   haNovitaNonLette,
@@ -163,7 +164,7 @@ describe('changelog — parser markdown', () => {
     ]);
   });
 
-  it('parsa correttamente il CHANGELOG.md reale con 3.4.0 in testa e senza gergo software o architetturale', () => {
+  it('parsa correttamente il CHANGELOG.md reale con la versione corrente in testa e senza gergo software o architetturale', () => {
     // Given
     const forbiddenTerms: readonly RegExp[] = [
       /\bIndexedDB\b/i,
@@ -204,7 +205,7 @@ describe('changelog — parser markdown', () => {
 
     // Then
     expect(versions.length).toBeGreaterThanOrEqual(20);
-    expect(versions[0]?.versione).toBe('3.4.0');
+    expect(versions[0]?.versione).toBe(currentAppVersion);
     expect(versions[0]?.riepilogo).toBeTruthy();
     expect(versions[0]?.voci.length).toBeGreaterThanOrEqual(3);
     expect(versions[versions.length - 1]?.versione).toBe('0.1.0');

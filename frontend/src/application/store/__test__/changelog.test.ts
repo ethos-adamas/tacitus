@@ -2,6 +2,7 @@ import { createElement, type ReactNode } from 'react';
 import { Provider, type ProviderProps } from 'react-redux';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { version as currentAppVersion } from '../../../../package.json';
 import {
   CHANGELOG_LAST_READ_VERSION_KEY,
   saveLastReadChangelogVersion,
@@ -119,7 +120,7 @@ describe('stato del changelog', () => {
     const { result } = renderHook(() => useChangelog(), { wrapper });
 
     // Then
-    expect(result.current.versioni[0]?.versione).toBe('3.4.0');
+    expect(result.current.versioni[0]?.versione).toBe(currentAppVersion);
     expect(result.current.nonLetto).toBe(true);
     expect(result.current.ultimaVersioneLetta).toBeUndefined();
 
