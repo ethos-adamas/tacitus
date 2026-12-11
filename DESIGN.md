@@ -238,13 +238,13 @@ Tacitus is a quiet Olivetti office object, rounded and precise. The Olivetti gra
 
 The signature move: every Contatto owns a flat colour field. It fills their avatar in the list and floods the band of their open Conversazione, so you always know who you are writing to. Red is Olivetti's voice for action and is spent only on sending and on unread counts.
 
-Light ("Lettera 22") is warm grey paper with an azure-green rail. Dark ("Notte") keeps the same roles at night. Rétro ("M24") is a green phosphor screen with a CGA field palette and an amber action colour; it keeps the same shapes and spacing. Evangelion ("MAGI/NERV", inspired by 1995 EVA-UI Original) is an obsidian and phosphor-amber command console with rectilinear `0px` geometry, subtle CRT halation, a Status Plate MAGI conversation header, emergency hazard stripes on destructive alerts and error toasts, and a faint AT-Field hex backdrop on empty/onboarding surfaces—while preserving identical layout metrics across all four themes (`light` / `dark` / `retro` / `evangelion`).
+Light ("Lettera 22") is warm grey paper with an azure-green rail. Dark ("Notte") keeps the same roles at night. Both `light` and `dark` layer floating controls, conversation chrome and overlays in **Option 1 ("Vetro Satinato")** frosted Liquid Glass so messages, albums and contacts visibly glide behind translucent frosted surfaces while preserving identical box dimensions. Rétro ("M24") is a flat green phosphor screen with a CGA field palette and an amber action colour; it keeps the same shapes and spacing with no glass effects. Evangelion ("MAGI/NERV", inspired by 1995 EVA-UI Original) is an obsidian and phosphor-amber command console with rectilinear `0px` geometry, subtle CRT halation, a Status Plate MAGI conversation header, emergency hazard stripes on destructive alerts and error toasts, and a faint AT-Field hex backdrop on empty/onboarding surfaces—while preserving identical layout metrics across all four themes (`light` / `dark` / `retro` / `evangelion`).
 
 **Key Characteristics:**
 
 - One topology, spacing rhythm and fixed structural metrics across all four themes (`light` / `dark` / `retro` / `evangelion`), guaranteeing zero layout shift when switching themes.
 - Light, Dark and Rétro share rounded Olivetti geometry; Evangelion switches corners to rectilinear `0px` console edges without changing box dimensions.
-- Flat colour fields identify people; no drop shadows, glass or gradients on resting surfaces (Evangelion limits glow to subtle CSS halation on active/alarm elements).
+- Flat colour fields identify people; in `light` and `dark`, floating chrome and overlays use restrained Vetro Satinato frosted glass (`backdrop-filter`) over scrolling content, while `retro` and `evangelion` remain completely flat (Evangelion limits glow to subtle CSS halation on active/alarm elements).
 - Desktop is relaxed: 16px reading text, 40px avatars, a 52px composer.
 - One Conversazione at a time on phones, its band running under the status bar.
 
@@ -301,9 +301,15 @@ The document never scrolls: `html` and `body` hide overflow and overscroll, and 
 
 ## Elevation & Depth
 
-Resting surfaces are flat and separated by tone (plus crisp amber hairline dividers in evangelion): no cast shadow and no backdrop blur. Overlays (settings, dialogs, emoji panel, toasts) share `--overlay-shadow`. In **Evangelion**, active and alarm elements carry subtle CSS halation glow evoking 1995 CRT phosphor bloom, empty and onboarding surfaces display a subtle AT-Field hex pattern backdrop, and destructive AlertDialogs and error toasts display emergency hazard stripes. Across all themes, error toasts auto-dismiss after 5 seconds with a smooth exit transition. The photo viewer is a near-black full-screen lightbox in every theme.
+In **Light** and **Dark**, Tacitus uses **Option 1 ("Vetro Satinato")** frosted Liquid Glass strictly scoped to `:root[data-theme='light']` and `:root[data-theme='dark']`:
 
-**The Flat Field Rule.** Depth on resting surfaces comes from tone (and hairline console frames in evangelion), never from drop shadows, glass or gradients.
+- **Real see-through scrolling in `.conversation`**: `.messages-area` spans rows `1 / 4` (`z-index: 1`) while the `64px` `.conversation-title` band (`grid-row: 1; z-index: 4`) and floating `.conversation-composer` (`grid-row: 3; z-index: 4; pointer-events: none` with interactive children) float above it, so text messages and photo albums visibly scroll behind both frosted surfaces with zero layout shift.
+- **Satin frosted materials**: tinted translucent contact-field header (`color-mix(in srgb, var(--field) 74%/72%, transparent)` + `blur(20px) saturate(195%/190%)`), frosted floating composer pill (`blur(22px) saturate(190%)`), frosted sidebar header, footer and sticky `Conversazioni` bar (`blur(20px) saturate(185%)`), and frosted overlays/dialogs/menus/jump pills/toasts (`blur(18–24px)` with top specular hairline and soft depth shadow). Modal backdrops (`.app-dialog-overlay`) carry a light `blur(6px)`.
+- **Accessibility fallbacks**: `@media (prefers-reduced-transparency: reduce)` and `@media (forced-colors: active)` remove `backdrop-filter` cleanly and restore opaque surfaces and high-contrast `ButtonText` borders.
+
+**Rétro** and **Evangelion** remain 100% opaque and flat (no `backdrop-filter`, no `.messages-area` row-spanning). Overlays in those themes share `--overlay-shadow`. In **Evangelion**, active and alarm elements carry subtle CSS halation glow evoking 1995 CRT phosphor bloom, empty and onboarding surfaces display a subtle AT-Field hex pattern backdrop, and destructive AlertDialogs and error toasts display emergency hazard stripes. Across all themes, error toasts auto-dismiss after 5 seconds with a smooth exit transition. The photo viewer is a near-black full-screen lightbox in every theme.
+
+**The Motivated Glass Rule.** Vetro Satinato frosted translucency belongs strictly to floating chrome and overlays in `light` and `dark` where content scrolls beneath; message bubbles stay calm and opaque, `retro` and `evangelion` stay untouched, and switching themes never moves the shell.
 
 ## Shapes
 
@@ -353,7 +359,7 @@ Album tiles are a two-column grid of 4:3 tiles with 14px corners; a single photo
 
 ### Don't:
 
-- **Don't** add drop shadows, glass, decorative gradients or side stripes to resting surfaces (reserve Evangelion CSS halation for active/alarm elements and emergency hazard stripes for destructive AlertDialogs and error toasts).
+- **Don't** apply Liquid Glass (`backdrop-filter`) to `retro` or `evangelion`, to resting message bubbles, or without `@media (prefers-reduced-transparency: reduce)` and `@media (forced-colors: active)` fallbacks.
 - **Don't** use contact fields for anything but people.
 - **Don't** set messages or the composer in interface/display voices (VT323, Barlow Condensed or Shippori Mincho B1).
 - **Don't** let the document scroll; scroll the history and list only.

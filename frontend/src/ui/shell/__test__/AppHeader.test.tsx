@@ -10,6 +10,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { pannelloContattiImpostato } from '../../../application/store/navigazioneSlice';
 import {
   relayConnesso,
   relayDisconnesso,
@@ -27,8 +28,10 @@ import {
   rimuoviRelay,
 } from '../../../infrastructure/relay/relayAttivo';
 import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
+import { CHANGELOG_LAST_READ_VERSION_KEY } from '../../../infrastructure/version/changelogStorage';
 import { version } from '../../../../package.json';
 import AppHeader from '../AppHeader';
+import { GITHUB_REPO_URL } from '../GitHubLink';
 
 const {
   notificationSoundEnabled,
@@ -665,4 +668,168 @@ it('ripristina il focus su Impostazioni alla chiusura di ShareIdentityDialog, Ap
 
   // Then: focus sul pulsante Impostazioni
   await waitFor(() => expect(document.activeElement).toBe(settingsButton));
+});
+
+const stubMemoryLocalStorage = (initialEntries?: Record<string, string>) => {
+  const storage = new Map<string, string>(
+    initialEntries ? Object.entries(initialEntries) : [],
+  );
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+    clear: () => storage.clear(),
+  });
+  return storage;
+};
+
+it('mostra il badge non letto sul pulsante Novità e il link GitHub, apre la cronologia e persiste la lettura in localStorage', async () => {
+  // Given: client nuovo senza ultima versione letta in localStorage
+  const storage = stubMemoryLocalStorage();
+  const store = createTestStore();
+  store.dispatch(identitaLocaleDisponibile({ nickname: 'alice', tacitusId }));
+
+  // When
+  render(
+    <Provider store={store}>
+      <AppHeader />
+    </Provider>,
+  );
+
+  // Then: link GitHub presente e pulsante Novità in stato non letto con puntino
+  const githubLink = screen.getByRole('link', {
+    name: 'Apri Tacitus su GitHub',
+  });
+  expect(githubLink.getAttribute('href')).toBe(GITHUB_REPO_URL);
+  expect(githubLink.getAttribute('href')).toBe(
+    'https://github.com/ethos-adamas/tacitus',
+  );
+  expect(githubLink.getAttribute('target')).toBe('_blank');
+  expect(githubLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+  const changelogButton = screen.getByRole('button', {
+    name: 'Novità della versione (nuove da leggere)',
+  });
+  expect(changelogButton.getAttribute('data-unread')).toBe('true');
+  expect(changelogButton.querySelector('.changelog-unread-dot')).not.toBeNull();
+
+  const settingsButton = screen.getByLabelText('Impostazioni', { exact: true });
+  expect(settingsButton.querySelector('.changelog-unread-dot')).toBeNull();
+
+  // When: clicca il pulsante Novità nell'intestazione
+  fireEvent.click(changelogButton);
+
+  // Then: si apre ChangelogDialog con v3.4.0 dal CHANGELOG reale, versione corrente marcata Nuova e lettura salvata
+  expect(
+    screen.getByRole('heading', { name: 'Novità e versioni' }),
+  ).toBeDefined();
+  expect(screen.getByRole('heading', { name: 'v3.4.0' })).toBeDefined();
+  const currentReleaseArticle = screen
+    .getByRole('heading', { name: `v${version}` })
+    .closest('article.changelog-release');
+  expect(
+    currentReleaseArticle?.querySelector('.changelog-release-new')?.textContent,
+  ).toBe('Nuova');
+  expect(storage.get(CHANGELOG_LAST_READ_VERSION_KEY)).toBe(version);
+  expect(changelogButton.getAttribute('data-unread')).toBe('false');
+  expect(changelogButton.getAttribute('aria-label')).toBe(
+    'Novità e cronologia delle versioni',
+  );
+  expect(changelogButton.querySelector('.changelog-unread-dot')).toBeNull();
+
+  // When: chiude la modale Novità dal pulsante Chiudi nel footer
+  const closeButton = document.querySelector(
+    '.changelog-footer button',
+  ) as HTMLButtonElement;
+  fireEvent.click(closeButton);
+
+  // Then: il focus ritorna sul pulsante Novità nell'intestazione
+  await waitFor(() => expect(document.activeElement).toBe(changelogButton));
+});
+
+it('mostra "Novità" nel footer delle Impostazioni prima della lettura, "Letto" dopo la lettura e il link GitHub', async () => {
+  // Given: client aggiornato da una versione precedente (3.3.0)
+  const storage = stubMemoryLocalStorage({
+    [CHANGELOG_LAST_READ_VERSION_KEY]: '3.3.0',
+  });
+  const store = createTestStore();
+  store.dispatch(identitaLocaleDisponibile({ nickname: 'alice', tacitusId }));
+  render(
+    <Provider store={store}>
+      <AppHeader />
+    </Provider>,
+  );
+  const settingsButton = screen.getByLabelText('Impostazioni', { exact: true });
+
+  // When: apre Impostazioni prima di leggere le novità
+  fireEvent.click(settingsButton);
+
+  // Then: footer mostra pulsante changelog con badge "Novità" e link GitHub
+  const settingsChangelogButton = document.querySelector(
+    '.settings-changelog-button',
+  ) as HTMLButtonElement;
+  expect(settingsChangelogButton).not.toBeNull();
+  expect(settingsChangelogButton.getAttribute('data-unread')).toBe('true');
+  expect(settingsChangelogButton.textContent).toContain(`Tacitus v${version}`);
+  expect(
+    settingsChangelogButton.querySelector('.changelog-status-badge')
+      ?.textContent,
+  ).toBe('Novità');
+
+  const footerGithubLink = document.querySelector(
+    '.settings-footer-actions a.project-github-link',
+  );
+  expect(footerGithubLink?.getAttribute('href')).toBe(
+    'https://github.com/ethos-adamas/tacitus',
+  );
+  expect(footerGithubLink?.getAttribute('target')).toBe('_blank');
+  expect(footerGithubLink?.getAttribute('rel')).toBe('noopener noreferrer');
+
+  // When: clicca il pulsante nel footer per aprire le novità
+  fireEvent.click(settingsChangelogButton);
+
+  // Then: Impostazioni si chiude, ChangelogDialog si apre e persiste la versione corrente
+  expect(document.querySelector('.settings-panel')).toBeNull();
+  expect(
+    screen.getByRole('heading', { name: 'Novità e versioni' }),
+  ).toBeDefined();
+  expect(storage.get(CHANGELOG_LAST_READ_VERSION_KEY)).toBe(version);
+
+  // When: chiude ChangelogDialog e riapre Impostazioni
+  const closeButton = document.querySelector(
+    '.changelog-footer button',
+  ) as HTMLButtonElement;
+  fireEvent.click(closeButton);
+  await waitFor(() => expect(document.activeElement).toBe(settingsButton));
+  fireEvent.click(settingsButton);
+
+  // Then: il footer ora mostra badge "Letto" e data-unread="false"
+  const updatedFooterButton = document.querySelector(
+    '.settings-changelog-button',
+  ) as HTMLButtonElement;
+  expect(updatedFooterButton.getAttribute('data-unread')).toBe('false');
+  expect(
+    updatedFooterButton.querySelector('.changelog-status-badge.read')
+      ?.textContent,
+  ).toBe('Letto');
+});
+
+it('mostra il puntino non letto sul pulsante Impostazioni quando la barra laterale è ridotta', () => {
+  // Given: client con novità non lette e barra laterale ridotta
+  stubMemoryLocalStorage();
+  const store = createTestStore();
+  store.dispatch(identitaLocaleDisponibile({ nickname: 'alice', tacitusId }));
+  store.dispatch(pannelloContattiImpostato(true));
+
+  // When
+  render(
+    <Provider store={store}>
+      <AppHeader />
+    </Provider>,
+  );
+
+  // Then: Impostazioni resta visibile (senza classe changelog-trigger) e mostra .changelog-unread-dot
+  const settingsButton = screen.getByLabelText('Impostazioni', { exact: true });
+  expect(settingsButton.classList.contains('changelog-trigger')).toBe(false);
+  expect(settingsButton.querySelector('.changelog-unread-dot')).not.toBeNull();
 });

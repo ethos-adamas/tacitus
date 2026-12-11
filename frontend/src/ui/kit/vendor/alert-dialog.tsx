@@ -14,7 +14,10 @@ export const AlertDialogOverlay = forwardRef<
 >(({ className, ...props }, ref) => (
   <AlertDialogPrimitive.AlertDialog.Overlay
     ref={ref}
-    className={cn('fixed inset-0 z-[60] bg-[var(--backdrop)]', className)}
+    className={cn(
+      'app-dialog-overlay fixed inset-0 z-[60] bg-[var(--backdrop)]',
+      className,
+    )}
     {...props}
   />
 ));

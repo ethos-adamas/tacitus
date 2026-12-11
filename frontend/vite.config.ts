@@ -48,15 +48,27 @@ export default defineConfig(({ command }) => {
       __APP_BUILD_ID__: JSON.stringify(buildId),
     },
     resolve: {
-      alias: {
-        '@': fileURLToPath(new URL('./src', import.meta.url)),
-      },
+      alias: [
+        {
+          find: '@',
+          replacement: fileURLToPath(new URL('./src', import.meta.url)),
+        },
+        {
+          find: /^@changelog(\?.*)?$/,
+          replacement: `${fileURLToPath(
+            new URL('../CHANGELOG.md', import.meta.url),
+          )}$1`,
+        },
+      ],
     },
     test: {
       environment: 'jsdom',
       include: ['src/**/__test__/*.test.{ts,tsx}'],
     },
     server: {
+      fs: {
+        allow: ['..'],
+      },
       proxy: {
         '/ws': { target: 'ws://localhost:3000', ws: true },
       },

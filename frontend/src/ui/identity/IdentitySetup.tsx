@@ -1,14 +1,18 @@
 import Brand from '../shell/Brand';
-import { Copy, Settings } from 'lucide-react';
+import ChangelogDialog from '../shell/ChangelogDialog';
+import { GitHubLink } from '../shell/GitHubLink';
+import { Copy, ScrollText, Settings } from 'lucide-react';
 import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from 'react';
 import { encode } from 'uqr';
+import { useChangelog } from '../../application/hooks/useChangelog';
 import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
 import {
   avvisoMostrato,
@@ -33,7 +37,6 @@ import { Button } from '../kit/Button';
 import { SettingsPopover } from '../kit/SettingsPopover';
 import ThemeSelector from '../shell/ThemeSelector';
 import { TextInput } from '../kit/Fields';
-import { version } from '../../../package.json';
 
 type SetupTab = 'create' | 'link';
 
@@ -53,7 +56,18 @@ const buildQrSvgPath = (matrix: boolean[][]): string => {
 const IdentitySetup = () => {
   const dispatch = useDispatch();
   const { collegaDispositivo, crea } = useGestioneIdentitaLocale();
+  const { versioneCorrente, ultimaVersioneLetta, nonLetto, segnaComeLetto } =
+    useChangelog();
   const error = useSelector(state => state.feedback.errore);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [hadUnreadOnOpen, setHadUnreadOnOpen] = useState(false);
+  const [lastReadBeforeOpen, setLastReadBeforeOpen] = useState<
+    string | undefined
+  >(undefined);
+  const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const changelogTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const changelogSourceRef = useRef<'header' | 'settings'>('header');
   const [activeTab, setActiveTab] = useState<SetupTab>('create');
   const [nickname, setNickname] = useState('');
   const [targetIdInput, setTargetIdInput] = useState('');
@@ -208,23 +222,100 @@ const IdentitySetup = () => {
     setLinkError(undefined);
   };
 
+  const openChangelogFromHeader = () => {
+    changelogSourceRef.current = 'header';
+    setHadUnreadOnOpen(nonLetto);
+    setLastReadBeforeOpen(ultimaVersioneLetta);
+    segnaComeLetto();
+    setChangelogOpen(true);
+  };
+
+  const openChangelogFromSettings = () => {
+    changelogSourceRef.current = 'settings';
+    setSettingsOpen(false);
+    setHadUnreadOnOpen(nonLetto);
+    setLastReadBeforeOpen(ultimaVersioneLetta);
+    segnaComeLetto();
+    setChangelogOpen(true);
+  };
+
+  const closeChangelog = () => setChangelogOpen(false);
+
+  const restoreChangelogFocus = (event: Event) => {
+    event.preventDefault();
+    if (changelogSourceRef.current === 'header') {
+      changelogTriggerRef.current?.focus();
+      return;
+    }
+    settingsTriggerRef.current?.focus();
+  };
+
   return (
     <>
-      <SettingsPopover
-        trigger={
-          <Button
-            variant="ghost"
-            className="landing-settings icon-button"
-            aria-label="Impostazioni Tacitus"
-            title="Impostazioni Tacitus">
-            <Settings size={22} aria-hidden="true" />
-          </Button>
-        }>
-        <div className="settings-content">
-          <ThemeSelector />
-          <small className="settings-help">Tacitus v{version}</small>
-        </div>
-      </SettingsPopover>
+      <div className="landing-actions">
+        <GitHubLink />
+        <Button
+          ref={changelogTriggerRef}
+          type="button"
+          variant="ghost"
+          className="icon-button changelog-trigger"
+          onClick={openChangelogFromHeader}
+          aria-label={
+            nonLetto
+              ? 'Novità della versione (nuove da leggere)'
+              : 'Novità e cronologia delle versioni'
+          }
+          title={
+            nonLetto
+              ? 'Nuova versione disponibile — clicca per leggere le novità'
+              : 'Novità e cronologia delle versioni'
+          }
+          data-unread={nonLetto ? 'true' : 'false'}>
+          <ScrollText size={20} aria-hidden="true" />
+          {nonLetto && (
+            <span className="changelog-unread-dot" aria-hidden="true" />
+          )}
+        </Button>
+        <SettingsPopover
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          trigger={
+            <Button
+              ref={settingsTriggerRef}
+              variant="ghost"
+              className="landing-settings icon-button"
+              aria-label="Impostazioni Tacitus"
+              title="Impostazioni Tacitus">
+              <Settings size={22} aria-hidden="true" />
+            </Button>
+          }>
+          <div className="settings-content">
+            <ThemeSelector />
+            <div className="settings-footer">
+              <Button
+                type="button"
+                variant="ghost"
+                className="settings-changelog-button"
+                onClick={openChangelogFromSettings}
+                data-unread={nonLetto ? 'true' : 'false'}>
+                <span>Tacitus v{versioneCorrente}</span>
+                <span
+                  className={
+                    nonLetto
+                      ? 'changelog-status-badge unread'
+                      : 'changelog-status-badge read'
+                  }
+                  data-status={nonLetto ? 'unread' : 'read'}>
+                  {nonLetto ? 'Novità' : 'Letto'}
+                </span>
+              </Button>
+              <div className="settings-footer-actions">
+                <GitHubLink />
+              </div>
+            </div>
+          </div>
+        </SettingsPopover>
+      </div>
       <main className="landing">
         <section className="identity-card">
           <Brand />
@@ -376,6 +467,13 @@ const IdentitySetup = () => {
           )}
         </section>
       </main>
+      <ChangelogDialog
+        open={changelogOpen}
+        onClose={closeChangelog}
+        onCloseAutoFocus={restoreChangelogFocus}
+        hadUnreadOnOpen={hadUnreadOnOpen}
+        lastReadBeforeOpen={lastReadBeforeOpen}
+      />
     </>
   );
 };

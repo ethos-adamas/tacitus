@@ -2,68 +2,76 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.4.0
+
+Tacitus 3.4.0 introduce una finitura in vetro satinato per i temi Chiaro e Scuro, porta la cronologia delle novità direttamente dentro l'app e aggiunge il collegamento rapido alla pagina del progetto su GitHub.
+
+- **Vetro satinato sui temi Chiaro e Scuro**: l'intestazione della conversazione, la barra di scrittura, il titolo dell'elenco chat e i pannelli a comparsa dei temi *Chiaro* e *Scuro* adottano una finitura in vetro satinato semitrasparente che lascia intravedere delicatamente messaggi, foto e contatti durante lo scorrimento, mantenendo la piena leggibilità (con rispetto automatico dell'impostazione di sistema per ridurre le trasparenze). I temi *Rétro* ed *Evangelion* restano invariati.
+- **Novità e cronologia delle versioni nell'app**: un pulsante dedicato in alto nella barra laterale e nelle *Impostazioni* apre in qualsiasi momento la cronologia completa delle versioni; quando Tacitus si aggiorna sul dispositivo, un indicatore discreto avvisa che sono presenti novità ancora da leggere e si azzera appena le consulti.
+- **Link diretto al progetto su GitHub**: l'icona di GitHub nell'intestazione e nelle *Impostazioni* permette di aprire subito la pagina del progetto.
+
 ## 3.3.0
 
 Tacitus 3.3.0 aggiunge il nuovo tema **Evangelion**, permette di assegnare un **nome locale** ai propri contatti visibile solo sul proprio dispositivo e rende più pulita la gestione dei messaggi di errore con chiusura automatica dopo 5 secondi.
 
-- **Nuovo tema Evangelion**: nelle *Impostazioni* è ora disponibile **Evangelion** come quarto tema opzionale (ispirato a EVA-UI Original 1995 MAGI/NERV), completo di palette ossidiana/ambra/vermiglio/cel-menta, font self-hosted offline (`Barlow Condensed`, `Share Tech Mono`, `Shippori Mincho B1`), geometria tattica squadrata, fascia conversazione *Status Plate*, dialoghi di emergenza con banda hazard e zero spostamenti del layout nel cambio tema.
-- **Nickname locale per i contatti**: dalle *Impostazioni del contatto* puoi impostare un nome personalizzato visibile soltanto a te (salvato cifrato in locale, mai condiviso con il contatto né con terzi), evidenziato da un'icona discreta accanto al nome e con il nickname originale sempre consultabile nella testata chat, in sidebar, nei gruppi, nella ricerca globale e nei dettagli contatto, oltre al ripristino rapido all'originale.
-- **Chiusura automatica dei messaggi di errore**: i banner di errore scompaiono automaticamente con una transizione fluida dopo 5 secondi, mantenendo il pulsante di chiusura manuale e il reset automatico del timer se arrivano nuovi errori.
+- **Nuovo tema Evangelion**: nelle *Impostazioni* è ora disponibile **Evangelion** come quarto tema opzionale (ispirato a EVA-UI Original 1995 MAGI/NERV), completo di palette ossidiana, ambra, vermiglio e verde menta, caratteri dedicati disponibili anche offline, geometria tattica squadrata, fascia conversazione *Status Plate*, dialoghi di emergenza con banda hazard e nessuno spostamento dell'interfaccia nel cambio tema.
+- **Nickname locale per i contatti**: dalle *Impostazioni del contatto* puoi impostare un nome personalizzato visibile soltanto a te (salvato in forma cifrata sul dispositivo, mai condiviso con il contatto né con terzi), evidenziato da un'icona discreta accanto al nome e con il nickname originale sempre consultabile nell'intestazione della chat, nella barra laterale, nei gruppi, nella ricerca globale e nei dettagli del contatto, oltre al ripristino rapido all'originale.
+- **Chiusura automatica dei messaggi di errore**: gli avvisi di errore scompaiono automaticamente con una transizione fluida dopo 5 secondi, mantenendo comunque il pulsante di chiusura manuale e riavviando il conto alla rovescia se arriva un nuovo avviso.
 
 ## 3.2.1
 
 Correzione urgente sull'unione di due dispositivi e sulla riattivazione dei contatti migrati.
 
-- **Risolto crash dopo unione con contatti senza messaggi**: sincronizzando o migrando contatti privi di messaggi viene sempre inizializzata la relativa conversazione vuota, con auto-riparazione automatica di eventuali snapshot già salvati così l'app riparte subito al ricaricamento senza perdere dati.
-- **Richieste di contatto automatiche e pulsante *Riattiva* affidabili dopo l'unione**: l'unione verso un nuovo `Tacitus ID` invia correttamente le richieste di contatto ai contatti migrati (rimuovendo le vecchie ricevute di riconnessione scadute) e il pulsante **Riattiva** invia ora una vera richiesta di contatto persistente anziché un intento volatile.
+- **Risolto blocco imprevisto dopo l'unione con contatti senza messaggi**: sincronizzando o trasferendo contatti privi di messaggi viene sempre preparata correttamente la relativa conversazione vuota, con riparazione automatica dei dati già salvati così l'app riparte subito al ricaricamento senza perdere nulla.
+- **Richieste di contatto automatiche e pulsante *Riattiva* affidabili dopo l'unione**: passando a un altro Tacitus ID vengono inviate correttamente le richieste ai contatti trasferiti (ripulendo eventuali collegamenti scaduti) e il pulsante **Riattiva** invia ora una richiesta di contatto completa che resta valida anche se l'altra persona è momentaneamente offline.
 
 ## 3.2.0
 
 Tacitus 3.2.0 rende l'uso su più dispositivi completamente paritario e istantaneo, introduce la modifica del nickname con aggiornamento automatico per tutti i contatti e i gruppi, corregge le sovrapposizioni nella barra laterale sinistra e ripulisce l'interfaccia rimuovendo elementi superflui.
 
-- **Dispositivi indipendenti e chat sempre immediata**: ogni dispositivo collegato allo stesso Tacitus ID opera alla pari senza alcuna distinzione tra dispositivo principale e secondario. L'invio dei messaggi in chat 1-a-1 e nei gruppi è sempre istantaneo senza attese bloccanti, mentre la condivisione tra i tuoi dispositivi aperti avviene in background.
+- **Dispositivi indipendenti e chat sempre immediata**: ogni dispositivo collegato allo stesso Tacitus ID opera alla pari senza alcuna distinzione tra dispositivo principale e secondario. L'invio dei messaggi in chat singole e nei gruppi è sempre istantaneo senza attese bloccanti, mentre la condivisione tra i tuoi dispositivi aperti avviene automaticamente in secondo piano.
 - **Cambio nickname**: dalle *Impostazioni* è ora possibile modificare il proprio nickname in qualsiasi momento mantenendo invariato il Tacitus ID; la modifica aggiorna automaticamente contatti, gruppi e gli altri dispositivi.
-- **Correzione sovrapposizioni barra laterale**: risolto il bug che faceva sovrapporre le richieste di contatto in attesa, le identità bloccate e le righe multi-linea alle conversazioni sottostanti, preservando la stabilità del layout su tutti i temi (`Chiaro`, `Scuro`, `Rétro`).
-- **Pulizia interfaccia e accessibilità**: rimossi testi tecnici superflui, indicatori ridondanti e variabili CSS non definite, migliorando il contrasto dei badge silenziati e la gestione del focus nelle modali.
+- **Correzione sovrapposizioni barra laterale**: risolto il problema che faceva sovrapporre le richieste di contatto in attesa, le identità bloccate e le righe su più linee alle conversazioni sottostanti, mantenendo ordinata l'impaginazione su tutti i temi (*Chiaro*, *Scuro*, *Rétro*).
+- **Pulizia dell'interfaccia e accessibilità**: rimossi testi tecnici e indicatori superflui, migliorando la leggibilità delle etichette delle chat silenziate e la navigazione da tastiera nelle finestre a comparsa.
 
 ## 3.1.0
 
-Tacitus 3.1.0 completa l'esperienza **Multi-Device end-to-end**: ora un nuovo dispositivo può unirsi a un Tacitus ID esistente direttamente dalla schermata di accesso, due dispositivi già esistenti possono fondersi sotto un unico Tacitus ID unendo tutte le chat senza perdere messaggi, e tutte le modali sono scrollabili comodamente su mobile.
+Tacitus 3.1.0 completa l'esperienza **multi-dispositivo protetta end-to-end**: ora un nuovo dispositivo può unirsi a un Tacitus ID esistente direttamente dalla schermata di accesso, due dispositivi già esistenti possono unirsi sotto un unico Tacitus ID mantenendo tutte le chat senza perdere messaggi, e tutte le finestre a comparsa scorrono comodamente anche su telefono.
 
-- **Accesso da nuovo dispositivo su Tacitus ID esistente**: nella schermata iniziale è ora presente la scheda **Collega dispositivo** per collegare un nuovo smartphone, tablet o PC a un dispositivo già autenticato tramite codice/QR, autenticazione `device_id` crittografica e sincronizzazione automatica E2EE delle chat e dei Messaggi salvati.
-- **Unione di due dispositivi già autenticati con merge cronologico senza perdite**: in *Dispositivi collegati & Passkey* puoi scegliere quale Tacitus ID mantenere (*Tieni questo ID* oppure *Passa a un altro ID*); le chat 1-a-1 con gli stessi contatti, i gruppi e i Messaggi salvati di entrambi i dispositivi vengono fusi in ordine cronologico senza duplicati né perdite, mentre ai contatti presenti solo sul dispositivo migrato viene inviata automaticamente la richiesta di contatto dal Tacitus ID scelto.
-- **Canale di sincronizzazione E2EE tra dispositivi + invio coordinato**: gli scambi `device.sync` tra dispositivi dello stesso Tacitus ID sono cifrati end-to-end tramite ECDH P-256 firmato + HKDF-SHA-256 + AES-256-GCM (zero testo in chiaro sul server), con supporto per inviare messaggi anche dal dispositivo collegato.
-- **Scroll fluido su mobile per Impostazioni e tutte le modali**: risolto il blocco dello scroll nel pannello *Impostazioni Tacitus* e in tutte le finestre modali su smartphone, con chiusura automatica del pannello impostazioni all'apertura di una sotto-modale.
+- **Accesso da nuovo dispositivo su Tacitus ID esistente**: nella schermata iniziale è ora presente la scheda **Collega dispositivo** per abbinare un nuovo smartphone, tablet o computer a un dispositivo già attivo tramite codice o QR code, con verifica di sicurezza automatica e sincronizzazione cifrata end-to-end delle chat e dei Messaggi salvati.
+- **Unione di due dispositivi già attivi senza perdere messaggi**: in *Dispositivi collegati & Passkey* puoi scegliere quale Tacitus ID mantenere (*Tieni questo ID* oppure *Passa a un altro ID*); le chat singole con gli stessi contatti, i gruppi e i Messaggi salvati di entrambi i dispositivi vengono uniti in ordine cronologico senza duplicati né perdite, mentre ai contatti presenti solo sul dispositivo trasferito viene inviata automaticamente la richiesta di contatto dal Tacitus ID scelto.
+- **Sincronizzazione cifrata end-to-end tra i tuoi dispositivi**: gli aggiornamenti tra dispositivi collegati allo stesso Tacitus ID viaggiano sempre protetti da cifratura end-to-end — senza mai lasciare alcun contenuto leggibile sul server — e puoi inviare messaggi liberamente anche dal dispositivo appena collegato.
+- **Scorrimento fluido su smartphone per Impostazioni e finestre**: risolto il blocco dello scorrimento nel pannello *Impostazioni Tacitus* e in tutte le finestre a comparsa su smartphone, con chiusura automatica del pannello impostazioni quando apri una sezione dedicata.
 
 ## 3.0.0
 
-Tacitus 3.0.0 inaugura l'architettura **Multi-Device con Passkey e sincronizzazione eventual-consistent (zero storico sul server)**, il **Blocco locale cifrato con Passcode**, le **menzioni `@nickname` e `@all`** con **mute selettivo nei gruppi**, la **condivisione contatti in-app** e il **drag & drop a doppia zona** per foto compresse o file originali non compressi.
+Tacitus 3.0.0 introduce l'uso su **più dispositivi con Passkey senza salvare alcuna cronologia sul server**, il **blocco dell'app con codice personale**, le **menzioni `@nickname` e `@all`** con **silenziamento selettivo nei gruppi**, la **condivisione di contatti in chat** e il **trascinamento a doppia scelta** per inviare foto leggere oppure file originali senza compressione.
 
-- **Multi-Device senza storico sul server (Passkey + Eventual Consistency)**: collega più dispositivi allo stesso Tacitus ID autorizzandoli e revocandoli tramite **Passkey WebAuthn sincronizzata** (iCloud Keychain, Google Password Manager, Bitwarden, 1Password o YubiKey) verificata crittograficamente in Rust. I dispositivi operano alla pari e si sincronizzano direttamente tra loro in E2EE tramite log CRDT con Hybrid Logical Clock e anti-entropy delta-sync, senza mai salvare cronologia sul server.
-- **Blocco locale cifrato con Passcode (App Lock)**: opzione nelle Impostazioni per proteggere l'accesso su PC e smartphone con un passcode locale (PBKDF2 + doppio strato AES-GCM sui dati in IndexedDB), blocco manuale immediato e blocco automatico per inattività (1, 5, 15 o 30 minuti) con pulizia della memoria.
-- **Menzioni `@nickname` e `@all` nei Gruppi**: digitando `@` nel compositore di gruppo appare il selettore dei membri con **`@all`** per taggare tutti; le menzioni viaggiano cifrate E2EE e sono evidenziate nella conversazione.
-- **Mute selettivo dei Gruppi**: nelle impostazioni del gruppo puoi silenziare le notifiche per 1 ora, 8 ore, 24 ore o sempre, con indicatore dedicato in sidebar e opzione per continuare a ricevere le notifiche quando vieni menzionato (`@tuonome` o `@all`).
-- **Condivisione Contatti direttamente in Tacitus**: dal pulsante *Condividi contatto* nel compositore puoi inoltrare una scheda contatto cifrata E2EE in chat 1-a-1 o in gruppo; il destinatario può cliccare **Aggiungi Contatto** direttamente dalla scheda per inviare la richiesta di contatto senza uscire dall'app.
-- **Drag & Drop a doppia zona (Foto vs File originale) e terminologia "Dati"**: trascinando file sulla chat puoi scegliere tra **Invia come Foto (compresso)** e **Invia come File (non compresso)** (anche per immagini originali in alta qualità); i consensi sono stati uniformati in **Dati** (foto e file).
-- **Correzione layout sidebar ridotta**: risolti gli overflow verticali dei controlli e del footer identità quando la barra laterale desktop è collassata, con test di regressione dedicato.
+- **Più dispositivi sullo stesso Tacitus ID, senza cronologia sul server**: collega più dispositivi alla tua identità autorizzandoli e revocandoli con una **Passkey** (iCloud Keychain, Google Password Manager, Bitwarden, 1Password o YubiKey). I dispositivi lavorano alla pari e si riallineano direttamente tra loro in forma cifrata end-to-end, senza mai custodire le tue conversazioni sul server.
+- **Blocco dell'app con codice personale (Passcode)**: opzione nelle Impostazioni per proteggere l'accesso su computer e smartphone con un codice personale che mantiene cifrati i dati sul dispositivo, con blocco manuale immediato e blocco automatico dopo un periodo di inattività (1, 5, 15 o 30 minuti).
+- **Menzioni `@nickname` e `@all` nei Gruppi**: digitando `@` mentre scrivi in un gruppo appare l'elenco dei partecipanti con **`@all`** per avvisare tutti; le menzioni viaggiano protette da cifratura end-to-end e vengono evidenziate nella conversazione.
+- **Silenziamento selettivo dei Gruppi**: nelle impostazioni del gruppo puoi silenziare le notifiche per 1 ora, 8 ore, 24 ore o sempre, con un indicatore dedicato nella barra laterale e l'opzione per continuare a ricevere avvisi quando vieni menzionato (`@tuonome` o `@all`).
+- **Condivisione contatti direttamente in Tacitus**: dal pulsante *Condividi contatto* nella barra di scrittura puoi inoltrare una scheda contatto protetta da cifratura end-to-end in una chat singola o in un gruppo; chi la riceve può premere **Aggiungi Contatto** direttamente dalla scheda per inviare la richiesta senza uscire dall'app.
+- **Trascinamento a doppia scelta (Foto o File originale)**: trascinando uno o più elementi sulla chat puoi scegliere tra **Invia come Foto (compresso)** e **Invia come File (non compresso)**, così da poter inviare anche immagini in qualità originale; i consensi per foto e allegati sono stati riuniti nella voce **Dati**.
+- **Barra laterale compatta più ordinata**: risolte le sovrapposizioni verticali dei pulsanti e della tua scheda identità quando la barra laterale su computer è ridotta.
 
 ## 2.5.0
 
-La versione 2.5.0 introduce lo spazio personale **Messaggi salvati**, l'invio cifrato di file di qualsiasi tipo, i link cliccabili nei messaggi e le gesture swipe per smartphone e PWA, oltre a due correzioni importanti su foto e notifiche delle reazioni.
+La versione 2.5.0 introduce lo spazio personale **Messaggi salvati**, l'invio cifrato di file di qualsiasi tipo, i link cliccabili nei messaggi e i gesti di scorrimento per smartphone, oltre a due correzioni importanti su foto e notifiche delle reazioni.
 
-- **Messaggi salvati (chat con te stesso)**: toccando o cliccando sulla tua identità in basso a sinistra apri uno spazio personale cifrato sul dispositivo — disponibile anche offline — dove salvare note, link, foto e file, completo di ricerca globale/interna, risposte, reazioni e galleria Media.
-- **Invio di qualsiasi file**: accanto al selettore foto nel compositore trovi ora il pulsante graffetta per inviare e scaricare in modo cifrato documenti, archivi o qualsiasi altro file (fino a 10 MB nelle chat singole e nei Messaggi salvati, fino a 2 MB nei gruppi).
+- **Messaggi salvati (chat con te stesso)**: toccando o cliccando sulla tua identità in basso a sinistra apri uno spazio personale cifrato sul dispositivo — disponibile anche offline — dove salvare note, link, foto e file, completo di ricerca globale e interna, risposte, reazioni e galleria Media.
+- **Invio di qualsiasi file**: accanto al selettore foto nella barra di scrittura trovi ora il pulsante graffetta per inviare e scaricare in modo cifrato documenti, archivi o qualsiasi altro file (fino a 10 MB nelle chat singole e nei Messaggi salvati, fino a 2 MB nei gruppi).
 - **Link cliccabili nei messaggi**: gli indirizzi web (`https://`, `http://`, `www.`) diventano automaticamente link sicuri apribili in una nuova scheda, mantenendo anche le evidenziazioni della ricerca.
-- **Gesture swipe su mobile e PWA**: su smartphone puoi scorrere con il dito verso destra dentro una conversazione per tornare all'elenco chat, e scorrere verso sinistra sull'elenco per rientrare subito nell'ultima chat aperta.
-- **Navigazione completa tra tutte le foto della chat**: aprendo una foto dentro una conversazione puoi ora scorrere tra tutte le foto dell'intera cronologia della chat (con caricamento on-demand degli album fuori finestra), proprio come nella sezione Media.
+- **Gesti di scorrimento su smartphone**: su telefono puoi scorrere con il dito verso destra dentro una conversazione per tornare all'elenco chat, e scorrere verso sinistra sull'elenco per rientrare subito nell'ultima chat aperta.
+- **Navigazione completa tra tutte le foto della chat**: aprendo una foto dentro una conversazione puoi ora scorrere tra tutte le foto dell'intera cronologia della chat con caricamento progressivo man mano che sfogli, proprio come nella sezione Media.
 - **Nessuna notifica per reazioni già viste dal vivo**: le reazioni sui tuoi messaggi non mostrano più notifiche né il pulsante del cuore quando stai già guardando quel messaggio in tempo reale nella chat aperta (e restano comunque silenziate le reazioni sui messaggi altrui).
 
 ## 2.4.1
 
 La versione 2.4.1 rende istantanea l'apertura delle conversazioni molto lunghe, corregge la visualizzazione delle foto nella sezione Media e uniforma l'interfaccia nel passaggio al tema Rétro.
 
-- **Apertura istantanea anche nelle chat con migliaia di messaggi**: all'apertura di una conversazione vengono caricati subito soltanto gli ultimi messaggi (o la finestra attorno al punto salvato o al messaggio cercato) e gli album visibili, caricando il resto della cronologia su richiesta durante lo scorrimento e liberando la memoria dei media fuori schermo.
-- **Foto individuali e nitide nella sezione Media**: ogni foto condivisa appare ora come miniatura quadrata ben separata senza sovrapposizioni, con caricamento progressivo a blocchi, apertura singola a schermo intero e rilascio della memoria alla chiusura del pannello.
+- **Apertura istantanea anche nelle chat con migliaia di messaggi**: all'apertura di una conversazione appaiono subito i messaggi più recenti (o il punto esatto in cui stavi leggendo) e le foto visibili, caricando il resto della cronologia man mano che scorri così da mantenere l'app sempre fluida e leggera.
+- **Foto individuali e nitide nella sezione Media**: ogni foto condivisa appare ora come miniatura quadrata ben separata senza sovrapposizioni, con caricamento progressivo durante lo scorrimento e apertura singola a schermo intero.
 - **Nessuno spostamento dell'interfaccia cambiando tema**: passare tra tema Chiaro, Scuro e Rétro mantiene ora identiche le altezze delle barre, delle righe e dei controlli senza movimenti dell'interfaccia.
 
 ## 2.4.0
@@ -78,8 +86,8 @@ La versione 2.4.0 introduce la ricerca istantanea su tutte le conversazioni e de
 
 La versione 2.3.1 risolve due problemi di fluidità e lettura emersi nelle conversazioni lunghe e ricche di foto.
 
-- **Digitazione fluida anche nelle chat lunghe**: scrivere un messaggio nella casella di testo aggiorna ora soltanto il compositore senza ri-renderizzare l'intera cronologia dei messaggi né la barra laterale, eliminando i rallentamenti sia nelle chat singole sia nei gruppi.
-- **Posizione di lettura affidabile anche con foto e album**: cambiando chat su computer e smartphone — o mettendo l'app in background — la posizione resta ancorata esattamente al messaggio che stavi leggendo anche mentre foto e album terminano di caricarsi.
+- **Digitazione fluida anche nelle chat lunghe**: scrivere nella casella di testo è ora immediato anche nelle conversazioni e nei gruppi con moltissimi messaggi, eliminando i rallentamenti durante la scrittura.
+- **Posizione di lettura affidabile anche con foto e album**: cambiando chat su computer e smartphone — o mettendo l'app in secondo piano — la posizione resta ancorata esattamente al messaggio che stavi leggendo anche mentre foto e album terminano di caricarsi.
 
 ## 2.3.0
 
@@ -87,8 +95,8 @@ La versione 2.3.0 rende immediato aggiungere nuove persone su Tacitus: non serve
 
 - **Link personale fisso e QR code integrato**: dal pulsante QR in basso nella barra laterale (o dalle Impostazioni) puoi mostrare il tuo codice QR o condividere direttamente il tuo link personale con la finestra di condivisione del telefono o copiandolo negli appunti.
 - **Aggiunta in un tocco dal link**: aprendo un link di contatto Tacitus — anche prima di aver creato un'Identità — il codice viene riconosciuto automaticamente e ti propone subito di inviare la richiesta. Puoi anche incollare un intero link direttamente nel campo *Aggiungi Contatto*.
-- **Richieste di contatto asincrone con Accetta, Rifiuta e Blocca**: puoi inviare una richiesta di contatto anche quando l'altra persona è offline; la richiesta resta valida fino a 7 giorni, attiva una notifica generica e appare in cima all'elenco conversazioni (anche con barra laterale ridotta) così chi la riceve può accettare, rifiutare o bloccare in qualsiasi momento. Se vi aggiungete a vicenda, il collegamento si completa automaticamente.
-- **Protezione anti-spam invisibile**: ogni richiesta di contatto include una prova computazionale leggera sul dispositivo (pochi millisecondi per chi usa l'app normalmente, costosa per i bot), limiti di frequenza e tetti sulle richieste pendenti; bloccare un mittente silenzia definitivamente qualsiasi nuova richiesta.
+- **Richieste di contatto anche offline con Accetta, Rifiuta e Blocca**: puoi inviare una richiesta di contatto anche quando l'altra persona non è connessa; la richiesta resta valida fino a 7 giorni, attiva una notifica generica e appare in cima all'elenco conversazioni (anche con la barra laterale ridotta) così chi la riceve può accettare, rifiutare o bloccare in qualsiasi momento. Se vi aggiungete a vicenda, il collegamento si completa automaticamente.
+- **Protezione anti-spam invisibile**: le richieste di contatto includono verifiche automatiche trasparenti che ostacolano gli invii automatici indesiderati e limitano gli abusi; bloccare una persona impedisce definitivamente qualsiasi nuova richiesta da parte sua.
 
 ## 2.2.2
 
@@ -122,7 +130,7 @@ La versione 2.1.0 rende le conversazioni più vive ed espressive nelle chat sing
 - **Risposte dirette ai singoli messaggi**: sia nelle chat singole sia nei gruppi puoi rispondere a un messaggio specifico in modo chiaro, vedendo l'anteprima della citazione mentre scrivi e toccando la citazione nei messaggi ricevuti per tornare subito al punto originale della conversazione.
 - **Reazioni emoji sui messaggi**: fai clic con il tasto destro su computer — oppure tieni premuto un messaggio su telefono per isolarlo su uno sfondo sfocato — per reagire con un'emoji. La barra rapida impara nel tempo le tue 6 emoji più usate, con la possibilità di aprire l'elenco completo per sceglierne qualsiasi altra. Quando qualcuno reagisce a un tuo messaggio ricevi una notifica, vedi il conteggio dei messaggi non letti e trovi un pulsante rapido in basso a destra nella chat per saltare subito al messaggio interessato.
 - **Foto e album anche nei gruppi**: puoi inviare da 1 a 10 foto direttamente dentro un gruppo, sfogliarle nella galleria o a schermo intero con ingrandimento e persino rispondere o reagire a un singolo album.
-- **Aggiornamento automatico dell'app**: quando viene pubblicata una nuova versione di Tacitus, l'app si aggiorna da sola all'apertura o al ritorno in primo piano, così usi sempre la versione più recente senza dover svuotare la cache.
+- **Aggiornamento automatico dell'app**: quando viene pubblicata una nuova versione di Tacitus, l'app si aggiorna da sola all'apertura o al ritorno in primo piano, così usi sempre la versione più recente senza dover fare nulla di manuale.
 - **Sistemazioni su smartphone e leggibilità**: la chat scorre automaticamente fino all'ultimo messaggio quando si apre la tastiera sul telefono, è stato bloccato lo zoom accidentale dell'interfaccia (compreso l'ingrandimento automatico sui campi di testo su iPhone, lasciando intatto lo zoom sulle foto a schermo intero) e la selezione del testo è ora ben visibile anche dentro i tuoi messaggi inviati.
 
 ## 2.0.0
@@ -137,7 +145,7 @@ La versione 2.0.0 trasforma Tacitus da chat utilizzabile solo dal vivo a messagg
 - **Riconnessione automatica dei contatti salvati**: i contatti con cui hai già stretto un legame si ritrovano da soli quando riapri l'app o dopo lunghe disconnessioni, senza dover premere «Riattiva».
 - **Suono opzionale per le notifiche su computer**: nelle impostazioni è disponibile la voce **Suono notifiche** per riprodurre un breve segnale acustico quando arriva una notifica su computer (con una breve anteprima sonora al momento dell'attivazione).
 - **Barra laterale ridimensionabile su computer**: su schermo grande puoi trascinare il bordo dell'elenco conversazioni (oppure usare le frecce da tastiera) per regolarne la larghezza a piacere; l'impostazione resta salvata sul dispositivo.
-- **Pannello di monitoraggio privato per chi gestisce il server**: aggiunto un sistema di controllo interno accessibile solo privatamente a chi amministra il servizio per osservare traffico, code e stato di salute tramite statistiche aggregate e anonime, senza mai accedere a nomi, contatti o messaggi.
+- **Monitoraggio anonimo dello stato del servizio**: chi gestisce il servizio può controllarne la salute e l'affidabilità tramite statistiche completamente aggregate e anonime, senza mai accedere a nomi, contatti o messaggi.
 
 ## 1.4.0 — 22 ottobre 2026
 

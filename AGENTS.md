@@ -12,6 +12,10 @@ The default five-label triage vocabulary is used. See `docs/agents/triage-labels
 
 This repo uses a multi-context layout. See `docs/agents/domain.md`.
 
+### Changelog
+
+Every new release MUST update root `CHANGELOG.md` in plain, user-facing Italian without software or architectural details, because the app displays `CHANGELOG.md` directly to end users.
+
 ### Frontend code
 
 - Declare application functions and React components as `const name = () => {}`.

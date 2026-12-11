@@ -3,6 +3,7 @@ import { registerAlbumGruppoListeners } from '../album/trasferimentiAlbumGruppo'
 import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
 import { registerFileListeners } from '../files/trasferimentiFile';
 import { albumReducer } from './albumSlice';
+import { changelogReducer } from './changelogSlice';
 import {
   combineReducers,
   configureStore,
@@ -35,6 +36,7 @@ import { listenerMiddleware } from './listenerMiddleware';
 
 const reducers = {
   album: albumReducer,
+  changelog: changelogReducer,
   connessioneRelay: connessioneRelayReducer,
   conversazioni: conversazioniReducer,
   dispositivi: dispositiviReducer,
@@ -60,6 +62,7 @@ const rootReducer = (
   if (statoApplicazioneBloccato.match(action) && state) {
     return combinedReducer(
       {
+        changelog: state.changelog,
         identitaLocale: state.identitaLocale,
         tema: state.tema,
         notifiche: state.notifiche,

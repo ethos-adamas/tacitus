@@ -605,4 +605,186 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       /\.contact-renamed-icon[^{]*\{[^}]*color:\s*currentColor\s*;[^}]*opacity:\s*1\s*;/,
     );
   });
+
+  it('isola il Liquid Glass Vetro Satinato ai soli temi light e dark con scorrimento trasparente, fallback accessibili e zero impatto su retro/evangelion', async () => {
+    // Given: il foglio di stile completo index.css
+    const css = await loadIndexCss();
+
+    // When: si estraggono le regole Liquid Glass, i fallback reduced-transparency e tutte le regole scoped su retro/evangelion
+    const glassHeaderLayoutBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='light'\]\s+\.conversation-title,\s*:root\[data-theme='dark'\]\s+\.conversation-title\s*\{([^}]+)\}/,
+    );
+    const lightHeaderBlock = extractRuleBody(
+      css,
+      /\}\s*:root\[data-theme='light'\]\s+\.conversation-title\s*\{([^}]+)\}/,
+    );
+    const darkHeaderBlock = extractRuleBody(
+      css,
+      /\}\s*:root\[data-theme='dark'\]\s+\.conversation-title\s*\{([^}]+)\}/,
+    );
+    const glassMessagesAreaBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='light'\]\s+\.messages-area,\s*:root\[data-theme='dark'\]\s+\.messages-area\s*\{([^}]+)\}/,
+    );
+    const glassComposerWrapBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='light'\]\s+\.conversation-composer,\s*:root\[data-theme='dark'\]\s+\.conversation-composer\s*\{([^}]+)\}/,
+    );
+    const glassComposerBeforeBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='light'\]\s+\.composer::before,\s*:root\[data-theme='dark'\]\s+\.composer::before\s*\{([^}]+)\}/,
+    );
+    const glassComposerChildrenBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='light'\]\s+\.composer\s*>\s*:not\(\.emoji-picker-panel\):not\(\.emoji-suggestions\),\s*:root\[data-theme='dark'\]\s+\.composer\s*>\s*:not\(\.emoji-picker-panel\):not\(\.emoji-suggestions\)\s*\{([^}]+)\}/,
+    );
+    const glassSettingsPanelBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='light'\]\s+\.settings-panel,\s*:root\[data-theme='dark'\]\s+\.settings-panel\s*\{([^}]+)\}/,
+    );
+    const glassStickyPanelTitleBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='light'\]\s+\.app-shell:not\(\.sidebar-collapsed\)\s+\.panel-title,\s*:root\[data-theme='dark'\]\s+\.app-shell:not\(\.sidebar-collapsed\)\s+\.panel-title\s*\{([^}]+)\}/,
+    );
+    const reducedTransparencyMatch = css.match(
+      /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{([\s\S]*?)\n\}/,
+    );
+    expect(reducedTransparencyMatch).not.toBeNull();
+    const reducedTransparencyBlock = reducedTransparencyMatch?.[1] ?? '';
+
+    const allRuleBlocks = [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)].map(
+      match => ({
+        selector: match[1].trim(),
+        body: match[2].trim(),
+      }),
+    );
+    const retroAndEvaRules = allRuleBlocks.filter(
+      rule =>
+        rule.selector.includes("data-theme='retro'") ||
+        rule.selector.includes("data-theme='evangelion'"),
+    );
+
+    // Then: light e dark applicano Vetro Satinato con scorrimento reale dietro header e composer
+    expect(glassHeaderLayoutBlock).toMatch(/grid-row:\s*1\s*;/);
+    expect(glassHeaderLayoutBlock).toMatch(/z-index:\s*4\s*;/);
+    expect(lightHeaderBlock).toMatch(
+      /background:\s*color-mix\(in srgb,\s*var\(--field\)\s+74%,\s*transparent\)\s*;/,
+    );
+    expect(lightHeaderBlock).toMatch(
+      /backdrop-filter:\s*blur\(20px\)\s+saturate\(195%\)\s*;/,
+    );
+    expect(darkHeaderBlock).toMatch(
+      /background:\s*color-mix\(in srgb,\s*var\(--field\)\s+72%,\s*transparent\)\s*;/,
+    );
+    expect(darkHeaderBlock).toMatch(
+      /backdrop-filter:\s*blur\(20px\)\s+saturate\(190%\)\s*;/,
+    );
+    expect(glassMessagesAreaBlock).toMatch(/grid-row:\s*1\s*\/\s*4\s*;/);
+    expect(glassMessagesAreaBlock).toMatch(/z-index:\s*1\s*;/);
+    expect(glassComposerWrapBlock).toMatch(/grid-row:\s*3\s*;/);
+    expect(glassComposerWrapBlock).toMatch(/pointer-events:\s*none\s*;/);
+    expect(glassComposerBeforeBlock).toMatch(/z-index:\s*0\s*;/);
+    expect(glassComposerBeforeBlock).toMatch(/backdrop-filter:\s*blur\(/);
+    expect(glassComposerChildrenBlock).toMatch(/position:\s*relative\s*;/);
+    expect(glassComposerChildrenBlock).toMatch(/z-index:\s*1\s*;/);
+    expect(glassSettingsPanelBlock).toMatch(
+      /backdrop-filter:\s*blur\(24px\)\s+saturate\(200%\)\s*;/,
+    );
+    expect(glassStickyPanelTitleBlock).toMatch(/position:\s*sticky\s*;/);
+    expect(glassStickyPanelTitleBlock).toMatch(/backdrop-filter:\s*blur\(/);
+    expect(glassStickyPanelTitleBlock).not.toMatch(
+      /(?:^|;)\s*(?:min-)?height:/,
+    );
+    expect(glassStickyPanelTitleBlock).not.toMatch(/(?:^|;)\s*padding/);
+
+    // Then: .conversation-list resta sempre in grid-row: 2 (mai estesa dietro .local-identity)
+    expect(css).not.toMatch(
+      /\.conversation-list[^{]*\{[^}]*grid-row:\s*(?:1\s*\/\s*4|2\s*\/\s*4)/,
+    );
+
+    // Then: prefers-reduced-transparency disabilita backdrop-filter e ripristina sfondi opachi
+    expect(reducedTransparencyBlock).toMatch(/backdrop-filter:\s*none\s*;/);
+    expect(reducedTransparencyBlock).toMatch(
+      /-webkit-backdrop-filter:\s*none\s*;/,
+    );
+    expect(reducedTransparencyBlock).toMatch(
+      /background:\s*var\(--field\)\s*;/,
+    );
+    expect(reducedTransparencyBlock).toMatch(
+      /background:\s*var\(--surface\)\s*;/,
+    );
+    expect(reducedTransparencyBlock).toMatch(
+      /background:\s*var\(--input\)\s*;/,
+    );
+    expect(reducedTransparencyBlock).toMatch(/background:\s*var\(--rail\)\s*;/);
+
+    // Then: né retro né evangelion introducono backdrop-filter o grid-row spanning su .messages-area
+    expect(retroAndEvaRules.length).toBeGreaterThan(0);
+    for (const rule of retroAndEvaRules) {
+      expect(
+        rule.body,
+        `${rule.selector} non deve introdurre backdrop-filter`,
+      ).not.toMatch(/backdrop-filter/);
+      if (rule.selector.includes('.messages-area')) {
+        expect(
+          rule.body,
+          `${rule.selector} non deve estendere grid-row su retro/evangelion`,
+        ).not.toMatch(/grid-row:/);
+      }
+    }
+
+    // Then: gli stili Changelog e GitHub coprono tutti i temi senza introdurre slittamenti
+    expect(
+      extractRuleBody(css, /\.changelog-release-version\s*\{([^}]+)\}/),
+    ).toContain('calc(16px * var(--ui))/22px');
+    expect(
+      extractRuleBody(css, /\.changelog-status-badge\s*\{([^}]+)\}/),
+    ).toContain('calc(11px * var(--ui))/16px');
+    expect(
+      extractRuleBody(css, /\.changelog-release-new\s*\{([^}]+)\}/),
+    ).toContain('calc(11px * var(--ui))/16px');
+    expect(css).toMatch(
+      /\.sidebar-collapsed\s+\.app-header-actions\s+\.project-github-link,\s*\.sidebar-collapsed\s+\.app-header-actions\s+\.changelog-trigger\s*\{\s*display:\s*none\s*;\s*\}/,
+    );
+  });
+
+  it('dichiara sempre -webkit-backdrop-filter prima di backdrop-filter per il build LightningCSS e non tronca TACITUS a 240px in Evangelion', async () => {
+    // Given: tutte le regole CSS di index.css
+    const css = await loadIndexCss();
+    const ruleBlocks = [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)].map(
+      match => ({
+        selector: match[1].trim(),
+        body: match[2].trim(),
+      }),
+    );
+
+    // When: si ispezionano tutte le regole con -webkit-backdrop-filter
+    const prefixedRules = ruleBlocks.filter(rule =>
+      rule.body.includes('-webkit-backdrop-filter:'),
+    );
+
+    // Then: ogni regola con prefisso -webkit- dichiara il prefisso prima della proprietà standard backdrop-filter
+    expect(prefixedRules.length).toBeGreaterThan(0);
+    for (const rule of prefixedRules) {
+      const webkitIndex = rule.body.indexOf('-webkit-backdrop-filter:');
+      const standardMatch = /(?:^|[;\s])backdrop-filter:/.exec(rule.body);
+      expect(
+        standardMatch,
+        `${rule.selector} deve dichiarare anche backdrop-filter standard`,
+      ).not.toBeNull();
+      expect(
+        webkitIndex,
+        `${rule.selector} deve dichiarare -webkit-backdrop-filter prima di backdrop-filter`,
+      ).toBeLessThan(standardMatch?.index ?? -1);
+    }
+
+    // Then: in Evangelion .app-header nasconde il suffisso 通信 sotto 268px così TACITUS resta integro a 240px
+    expect(css).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\.app-header\s*\{[^}]*container-type:\s*inline-size\s*;[^}]*\}/,
+    );
+    expect(css).toMatch(
+      /@container\s*\(max-width:\s*268px\)\s*\{\s*:root\[data-theme='evangelion'\]\s+\.app-header\s+\.brand::after\s*\{\s*display:\s*none\s*;\s*\}\s*\}/,
+    );
+  });
 });
