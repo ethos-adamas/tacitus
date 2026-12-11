@@ -85,6 +85,7 @@ vi.mock('../../../infrastructure/persistence/localPersistence', () => ({
   loadIdentity: loadIdentityMock,
   loadState: loadStateMock,
   resetLegacyData: resetLegacyDataMock,
+  rewrapEncryptedState: vi.fn(async () => undefined),
   saveIdentity: saveIdentityMock,
   savePendingMigration: savePendingMigrationMock,
   updateStoredIdentityNickname: vi.fn(async (newNickname: string) => {

@@ -1,8 +1,15 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { Provider } from 'react-redux';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
+import { verifyContactRequestPow } from '../../../infrastructure/protocol/protocolAdapter';
+import {
+  registraRelay,
+  rimuoviRelay,
+} from '../../../infrastructure/relay/relayAttivo';
+import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
 import { contattoAssociato } from '../../store/eventi';
 import {
   identitaLocaleDisponibile,
@@ -15,6 +22,10 @@ const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const BOB_ID = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
 
 describe('useRelazioni hook', () => {
+  beforeAll(() => {
+    initProtocolForTest();
+  });
+
   afterEach(() => {
     cleanup();
   });
@@ -72,5 +83,39 @@ describe('useRelazioni hook', () => {
     );
     expect(result.current.impostaNicknameLocale).toBe(firstImpostaNickname);
     expect(result.current.creaIntento).toBe(firstCreaIntento);
+  });
+
+  it('calcola la Proof-of-Work in modo asincrono in creaIntento e riattiva prima di inviare la richiesta al relay', async () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    const inviaRichiestaContatto = vi.fn();
+    const relay = { inviaRichiestaContatto } as unknown as RelayCommands;
+    registraRelay(relay);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useRelazioni(), { wrapper });
+
+    try {
+      // When
+      await result.current.creaIntento(BOB_ID);
+      await result.current.riattiva(BOB_ID);
+
+      // Then
+      expect(inviaRichiestaContatto).toHaveBeenCalledTimes(2);
+      const [firstTarget, firstNonce] = inviaRichiestaContatto.mock
+        .calls[0] as [string, number];
+      const [secondTarget, secondNonce] = inviaRichiestaContatto.mock
+        .calls[1] as [string, number];
+      expect(firstTarget).toBe(BOB_ID);
+      expect(secondTarget).toBe(BOB_ID);
+      expect(verifyContactRequestPow(ALICE_ID, BOB_ID, firstNonce)).toBe(true);
+      expect(verifyContactRequestPow(ALICE_ID, BOB_ID, secondNonce)).toBe(true);
+    } finally {
+      rimuoviRelay(relay);
+    }
   });
 });

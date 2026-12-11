@@ -4,7 +4,8 @@ import { useConversazioneAttiva } from '../../application/hooks/useConversazione
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useScambioMessaggi } from '../../application/hooks/useScambioMessaggi';
 import { useSessioniSicure } from '../../application/hooks/useSessioniSicure';
-import { useSelector } from '../../application/store/hooks';
+import { erroreMostrato } from '../../application/store/feedbackSlice';
+import { useDispatch, useSelector } from '../../application/store/hooks';
 import {
   selectBozzaConversazione,
   selectStatoContatto,
@@ -174,6 +175,7 @@ const ConversationContent = ({
       : undefined;
   const status = contactStatusLabel(contactState);
 
+  const dispatch = useDispatch();
   const { riattiva } = useRelazioni();
   const { aggiornaBozza, impostaRisposta, invia, reagisci, visitaReazione } =
     useScambioMessaggi(contact.tacitusId);
@@ -190,10 +192,17 @@ const ConversationContent = ({
     onReact: reagisci,
   });
 
-  const reactivate = useCallback(
-    () => riattiva(contact.tacitusId),
-    [contact.tacitusId, riattiva],
-  );
+  const reactivate = useCallback(() => {
+    void riattiva(contact.tacitusId).catch(reason => {
+      dispatch(
+        erroreMostrato(
+          reason instanceof Error
+            ? reason.message
+            : 'Riattivazione contatto non riuscita.',
+        ),
+      );
+    });
+  }, [contact.tacitusId, dispatch, riattiva]);
 
   const handleReplyFromMenu = useCallback(
     (message: Messaggio | MessaggioGruppo) => {

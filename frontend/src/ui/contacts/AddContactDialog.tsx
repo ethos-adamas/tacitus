@@ -30,6 +30,7 @@ const AddContactDialogBody = ({
     initialTacitusId ?? '',
   );
   const [submitError, setSubmitError] = useState<string>();
+  const [submitting, setSubmitting] = useState(false);
 
   const changeTacitusId = (event: ChangeEvent<HTMLInputElement>) => {
     setTacitusIdInserito(event.target.value);
@@ -45,17 +46,26 @@ const AddContactDialogBody = ({
     if (!nextOpen) close();
   };
 
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
+  const submitContact = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setSubmitError(undefined);
     try {
-      creaIntento(tacitusIdInserito);
+      await creaIntento(tacitusIdInserito);
       close();
     } catch (reason) {
       const message =
         reason instanceof Error ? reason.message : 'Tacitus ID non valido.';
       setSubmitError(message);
       dispatch(erroreMostrato(message));
+    } finally {
+      setSubmitting(false);
     }
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void submitContact();
   };
 
   return (
@@ -70,7 +80,11 @@ const AddContactDialogBody = ({
           <Button type="button" onClick={close}>
             Annulla
           </Button>
-          <Button type="submit" form="add-contact-form" variant="primary">
+          <Button
+            type="submit"
+            form="add-contact-form"
+            variant="primary"
+            disabled={submitting}>
             Aggiungi
           </Button>
         </div>

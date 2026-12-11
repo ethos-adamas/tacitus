@@ -1,14 +1,20 @@
 export const DATABASE = 'tacitus-v3';
 export const LEGACY_DATABASE = 'tacitus-v2';
-export const VERSION = 2;
+export const VERSION = 4;
 export const ASSET_STORE = 'assets';
 export const IDENTITY_STORE = 'identity';
 export const SNAPSHOT_STORE = 'snapshot';
+export const PARTITION_STORE = 'partitions';
 
 let clearing = false;
 let cachedDb: IDBDatabase | undefined;
 let cachedDbPromise: Promise<IDBDatabase> | undefined;
 let cachedIndexedDbFactory: IDBFactory | undefined;
+const resetListeners = new Set<() => void>();
+
+export const onDatabaseConnectionReset = (listener: () => void): void => {
+  resetListeners.add(listener);
+};
 
 export const isClearingLocalData = (): boolean => clearing;
 
@@ -21,6 +27,9 @@ export const resetDatabaseConnection = (): void => {
   cachedDb = undefined;
   cachedDbPromise = undefined;
   cachedIndexedDbFactory = undefined;
+  for (const listener of resetListeners) {
+    listener();
+  }
   if (db) {
     try {
       db.close();
@@ -50,7 +59,12 @@ export const openDatabase = (): Promise<IDBDatabase> => {
       }
       if (!openReq.result.objectStoreNames.contains(IDENTITY_STORE)) {
         openReq.result.createObjectStore(IDENTITY_STORE);
+      }
+      if (!openReq.result.objectStoreNames.contains(SNAPSHOT_STORE)) {
         openReq.result.createObjectStore(SNAPSHOT_STORE);
+      }
+      if (!openReq.result.objectStoreNames.contains(PARTITION_STORE)) {
+        openReq.result.createObjectStore(PARTITION_STORE);
       }
     };
     openReq.onsuccess = () => {
@@ -105,6 +119,65 @@ export const idbReadAllKeys = (
   store: string,
 ): Promise<IDBValidKey[]> =>
   idbRequest(database.transaction(store).objectStore(store).getAllKeys());
+
+export const idbReadMany = async (
+  database: IDBDatabase,
+  store: string,
+  keys: readonly IDBValidKey[],
+): Promise<Map<IDBValidKey, unknown>> => {
+  if (keys.length === 0) return new Map();
+  const transaction = database.transaction(store);
+  const objectStore = transaction.objectStore(store);
+  const values = await Promise.all(
+    keys.map(key => idbRequest(objectStore.get(key))),
+  );
+  const result = new Map<IDBValidKey, unknown>();
+  keys.forEach((key, index) => {
+    if (values[index] !== undefined) {
+      result.set(key, values[index]);
+    }
+  });
+  return result;
+};
+
+export type StoreBatchWrite = {
+  store: string;
+  puts?: ReadonlyArray<readonly [key: IDBValidKey, value: unknown]>;
+  deletes?: ReadonlyArray<IDBValidKey>;
+};
+
+export const idbCommitBatch = (
+  database: IDBDatabase,
+  batches: readonly StoreBatchWrite[],
+  abortMessage = 'Salvataggio interrotto.',
+): Promise<void> => {
+  const nonEmpty = batches.filter(
+    batch => (batch.puts?.length ?? 0) > 0 || (batch.deletes?.length ?? 0) > 0,
+  );
+  if (nonEmpty.length === 0) return Promise.resolve();
+  const storeNames = [...new Set(nonEmpty.map(batch => batch.store))];
+  const txTarget: string | string[] =
+    storeNames.length === 1 ? storeNames[0] : storeNames;
+  return new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(txTarget, 'readwrite');
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () =>
+      reject(transaction.error ?? new DOMException(abortMessage, 'AbortError'));
+    for (const batch of nonEmpty) {
+      const objectStore = transaction.objectStore(batch.store);
+      if (batch.puts) {
+        for (const [key, value] of batch.puts) {
+          objectStore.put(value, key);
+        }
+      }
+      if (batch.deletes) {
+        for (const key of batch.deletes) {
+          objectStore.delete(key);
+        }
+      }
+    }
+  });
+};
 
 export const idbWrite = (
   database: IDBDatabase,

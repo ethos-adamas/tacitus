@@ -31,6 +31,7 @@ type SharedContactCardProps = {
 export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
   const dispatch = useDispatch();
   const { creaIntento } = useRelazioni();
+  const [adding, setAdding] = useState(false);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
       ? state.identitaLocale.identita.tacitusId
@@ -58,9 +59,11 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
     dispatch(conversazioneSelezionata(contatto.tacitusId));
   };
 
-  const handleAddContact = () => {
+  const addContact = async () => {
+    if (adding) return;
+    setAdding(true);
     try {
-      creaIntento(contatto.tacitusId);
+      await creaIntento(contatto.tacitusId);
       dispatch(
         avvisoMostrato(`Richiesta di contatto inviata a ${contatto.nickname}.`),
       );
@@ -72,7 +75,13 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
             : 'Invio richiesta di contatto non riuscito.',
         ),
       );
+    } finally {
+      setAdding(false);
     }
+  };
+
+  const handleAddContact = () => {
+    void addContact();
   };
 
   return (
@@ -123,7 +132,7 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
           <Button
             type="button"
             variant="primary"
-            disabled={!isOnline}
+            disabled={!isOnline || adding}
             onClick={handleAddContact}>
             <UserPlus size={15} aria-hidden="true" />
             Aggiungi contatto

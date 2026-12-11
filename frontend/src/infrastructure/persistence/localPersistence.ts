@@ -10,7 +10,11 @@ import type {
 import type { LocalIdentity } from '../identity/localIdentityTypes';
 import {
   clearActiveLockKey,
+  getActiveLockKey,
+  isLockWrappedSnapshot,
+  openWithLockKey,
   parseAppLockRecord,
+  sealWithLockKey,
   type AppLockRecord,
 } from '../security/appLock';
 import { clearAllBrowserPreferences } from './browserPreferences';
@@ -23,30 +27,55 @@ import {
   saveFile,
 } from './encryptedAssetStore';
 import {
+  ASSET_STORE,
   DATABASE,
   IDENTITY_STORE,
   LEGACY_DATABASE,
+  PARTITION_STORE,
   SNAPSHOT_STORE,
   deleteDatabase,
+  idbCommitBatch,
   idbDelete,
   idbRead,
+  idbReadAllKeys,
+  idbReadMany,
   idbWrite,
   isClearingLocalData,
+  onDatabaseConnectionReset,
   openDatabase,
   resetDatabaseConnection,
   setClearingLocalData,
+  type StoreBatchWrite,
 } from './idbConnection';
 import {
   decryptSnapshot,
   encryptSnapshot,
+  invalidData,
   openValue,
+  parseEncryptedSnapshot,
   parseLocalIdentity,
   parsePersistedState,
   sealValue,
   type EncryptedSnapshot,
+  type StoredSnapshot,
 } from './snapshotCodec';
+import {
+  META_PARTITION_KEY,
+  PARTITION_SCHEMA_VERSION,
+  SAVED_PARTITION_KEY,
+  conversationPartitionKey,
+  createSavedPartitionSnapshot,
+  diffDirtyPartitions,
+  extractPartitionedView,
+  groupPartitionKey,
+  matchesSavedContext,
+  parsePartitionedMeta,
+  reassemblePartitionedState,
+  type SavedPartitionSnapshot,
+} from './statePartitions';
 
 const STORAGE_VERSION_KEY = 'tacitus.storage.version';
+const LEGACY_SNAPSHOT_KEY = 'current';
 
 export type { EncryptedSnapshot, PersistedDeviceSyncState, PersistedState };
 export {
@@ -71,8 +100,14 @@ type QueuedSnapshot = {
 };
 
 let activeSavePromise: Promise<void> | undefined;
+let activeRewrapPromise: Promise<void> | undefined;
 let nextSnapshot: QueuedSnapshot | undefined;
 let pendingIdentityOps: Promise<unknown> = Promise.resolve();
+let lastSavedPartitionRefs: SavedPartitionSnapshot | undefined;
+
+onDatabaseConnectionReset(() => {
+  lastSavedPartitionRefs = undefined;
+});
 
 export const resetLegacyData = async (): Promise<void> => {
   if (localStorage.getItem(STORAGE_VERSION_KEY) === '3') return;
@@ -168,11 +203,188 @@ export const deleteAppLockRecord = async (): Promise<void> => {
   );
 };
 
+export const isStoredStateLocked = async (): Promise<boolean> => {
+  const database = await openDatabase();
+  const partitionMeta = await idbRead(
+    database,
+    PARTITION_STORE,
+    META_PARTITION_KEY,
+  );
+  if (partitionMeta !== undefined) {
+    if (isLockWrappedSnapshot(partitionMeta)) return true;
+    const keys = await idbReadAllKeys(database, PARTITION_STORE);
+    const otherKeys = keys.filter(key => key !== META_PARTITION_KEY);
+    if (otherKeys.length > 0) {
+      const entries = await idbReadMany(database, PARTITION_STORE, otherKeys);
+      for (const value of entries.values()) {
+        if (isLockWrappedSnapshot(value)) return true;
+      }
+    }
+    return false;
+  }
+  const legacySnapshot = await idbRead(
+    database,
+    SNAPSHOT_STORE,
+    LEGACY_SNAPSHOT_KEY,
+  );
+  if (legacySnapshot !== undefined) {
+    return isLockWrappedSnapshot(legacySnapshot);
+  }
+  return false;
+};
+
+const rewrapStoredRecord = async (
+  identity: LocalIdentity,
+  stored: unknown,
+  previousLockKey: CryptoKey | undefined,
+  nextLockKey: CryptoKey | undefined,
+  verifyStorageKey: boolean,
+): Promise<StoredSnapshot> => {
+  let innerRaw: unknown = stored;
+  if (isLockWrappedSnapshot(stored)) {
+    if (!previousLockKey) {
+      throw new Error('App bloccata: inserisci il codice di sblocco.');
+    }
+    innerRaw = await openWithLockKey(previousLockKey, stored);
+  }
+  const inner = parseEncryptedSnapshot(innerRaw);
+  if (verifyStorageKey) {
+    await decryptSnapshot(identity.storageKey, inner);
+  }
+  if (nextLockKey) {
+    return sealWithLockKey(nextLockKey, inner);
+  }
+  return inner;
+};
+
+export const rewrapEncryptedState = async (
+  identity: LocalIdentity,
+  previousLockKey: CryptoKey | undefined,
+  nextLockKey: CryptoKey | undefined,
+): Promise<void> => {
+  if (isClearingLocalData()) {
+    throw new Error('Cancellazione dati in corso.');
+  }
+  const run = async (): Promise<void> => {
+    await activeSavePromise?.catch(() => undefined);
+    await awaitPendingAssetOps();
+    if (isClearingLocalData()) {
+      throw new Error('Cancellazione dati in corso.');
+    }
+    lastSavedPartitionRefs = undefined;
+    const database = await openDatabase();
+
+    const stores = [PARTITION_STORE, SNAPSHOT_STORE, ASSET_STORE] as const;
+    const storeKeyLists = await Promise.all(
+      stores.map(store => idbReadAllKeys(database, store)),
+    );
+    const storeEntries = await Promise.all(
+      stores.map((store, index) =>
+        idbReadMany(database, store, storeKeyLists[index]),
+      ),
+    );
+
+    const batches: StoreBatchWrite[] = [];
+    for (let index = 0; index < stores.length; index += 1) {
+      const store = stores[index];
+      const entries = storeEntries[index];
+      if (entries.size === 0) continue;
+      const rewrapped = await Promise.all(
+        [...entries.entries()].map(async ([key, stored]) => {
+          const shouldVerify =
+            (store === PARTITION_STORE && key === META_PARTITION_KEY) ||
+            (store === SNAPSHOT_STORE && key === LEGACY_SNAPSHOT_KEY);
+          const nextValue = await rewrapStoredRecord(
+            identity,
+            stored,
+            previousLockKey,
+            nextLockKey,
+            shouldVerify,
+          );
+          return [key, nextValue] as const;
+        }),
+      );
+      batches.push({ store, puts: rewrapped });
+    }
+
+    await idbCommitBatch(
+      database,
+      batches,
+      'Aggiornamento cifratura locale interrotto.',
+    );
+    lastSavedPartitionRefs = undefined;
+  };
+
+  const op = (activeRewrapPromise ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(run);
+  activeRewrapPromise = op;
+  try {
+    await op;
+  } finally {
+    if (activeRewrapPromise === op) {
+      activeRewrapPromise = undefined;
+    }
+  }
+};
+
 export const loadState = async (
   identity: LocalIdentity,
 ): Promise<PersistedState | undefined> => {
   const database = await openDatabase();
-  const encrypted = await idbRead(database, SNAPSHOT_STORE, 'current');
+  const encryptedMeta = await idbRead(
+    database,
+    PARTITION_STORE,
+    META_PARTITION_KEY,
+  );
+  if (encryptedMeta !== undefined) {
+    const rawMeta = await openValue(identity, encryptedMeta);
+    const parsedMeta = parsePartitionedMeta(rawMeta);
+    const keysToRead: string[] = [
+      ...parsedMeta.conversationIds.map(conversationPartitionKey),
+      ...parsedMeta.groupIds.map(groupPartitionKey),
+      ...(parsedMeta.hasSavedMessages ? [SAVED_PARTITION_KEY] : []),
+    ];
+    const encryptedPartitions = await idbReadMany(
+      database,
+      PARTITION_STORE,
+      keysToRead,
+    );
+    const decryptedEntries = await Promise.all(
+      keysToRead.map(async key => {
+        const encrypted = encryptedPartitions.get(key);
+        if (encrypted === undefined) {
+          return invalidData();
+        }
+        return [key, await openValue(identity, encrypted)] as const;
+      }),
+    );
+    const decryptedMap = new Map<string, unknown>(decryptedEntries);
+    const persisted = reassemblePartitionedState(parsedMeta, decryptedMap);
+    const activeLockKey = getActiveLockKey();
+    if (
+      !matchesSavedContext(
+        lastSavedPartitionRefs,
+        database,
+        identity,
+        activeLockKey,
+      )
+    ) {
+      lastSavedPartitionRefs = createSavedPartitionSnapshot(
+        database,
+        identity,
+        activeLockKey,
+        extractPartitionedView(persisted),
+      );
+    }
+    return persisted;
+  }
+
+  const encrypted = await idbRead(
+    database,
+    SNAPSHOT_STORE,
+    LEGACY_SNAPSHOT_KEY,
+  );
   if (!encrypted) return undefined;
   return parsePersistedState(await openValue(identity, encrypted));
 };
@@ -181,9 +393,107 @@ export const saveState = async (
   identity: LocalIdentity,
   state: PersistedState,
 ): Promise<void> => {
-  const encrypted = await sealValue(identity, state);
+  if (isClearingLocalData()) {
+    throw new Error('Cancellazione dati in corso.');
+  }
   const database = await openDatabase();
-  await idbWrite(database, SNAPSHOT_STORE, encrypted);
+  const activeLockKey = getActiveLockKey();
+  const nextView = extractPartitionedView(state);
+  const previous = matchesSavedContext(
+    lastSavedPartitionRefs,
+    database,
+    identity,
+    activeLockKey,
+  )
+    ? lastSavedPartitionRefs
+    : undefined;
+
+  let needsLegacyCleanup = false;
+  let existingStoreKeys: IDBValidKey[] | undefined;
+  if (!previous) {
+    const [keys, legacyRecord] = await Promise.all([
+      idbReadAllKeys(database, PARTITION_STORE),
+      idbRead(database, SNAPSHOT_STORE, LEGACY_SNAPSHOT_KEY),
+    ]);
+    existingStoreKeys = keys;
+    needsLegacyCleanup = legacyRecord !== undefined;
+  }
+
+  const diff = diffDirtyPartitions(previous, nextView, existingStoreKeys);
+  const hasPartitionChanges =
+    diff.dirtyMeta ||
+    diff.dirtyConvIds.length > 0 ||
+    diff.dirtyGroupIds.length > 0 ||
+    diff.dirtySaved ||
+    diff.deletedKeys.length > 0;
+  if (!hasPartitionChanges && !needsLegacyCleanup) {
+    return;
+  }
+
+  const encryptTasks: Array<Promise<readonly [string, StoredSnapshot]>> = [];
+  if (diff.dirtyMeta) {
+    encryptTasks.push(
+      sealValue(identity, nextView.meta).then(
+        sealed => [META_PARTITION_KEY, sealed] as const,
+      ),
+    );
+  }
+  for (const tacitusId of diff.dirtyConvIds) {
+    const messaggi = nextView.convMessages.get(tacitusId);
+    if (!messaggi) continue;
+    encryptTasks.push(
+      sealValue(identity, {
+        version: PARTITION_SCHEMA_VERSION,
+        tacitusId,
+        messaggi,
+      }).then(sealed => [conversationPartitionKey(tacitusId), sealed] as const),
+    );
+  }
+  for (const groupId of diff.dirtyGroupIds) {
+    const messaggi = nextView.groupMessages.get(groupId);
+    if (!messaggi) continue;
+    encryptTasks.push(
+      sealValue(identity, {
+        version: PARTITION_SCHEMA_VERSION,
+        groupId,
+        messaggi,
+      }).then(sealed => [groupPartitionKey(groupId), sealed] as const),
+    );
+  }
+  if (diff.dirtySaved && nextView.savedMessages !== undefined) {
+    encryptTasks.push(
+      sealValue(identity, {
+        version: PARTITION_SCHEMA_VERSION,
+        messaggi: nextView.savedMessages,
+      }).then(sealed => [SAVED_PARTITION_KEY, sealed] as const),
+    );
+  }
+
+  const puts = await Promise.all(encryptTasks);
+  const batches: StoreBatchWrite[] = [
+    {
+      store: PARTITION_STORE,
+      puts,
+      deletes: diff.deletedKeys,
+    },
+  ];
+  if (needsLegacyCleanup) {
+    batches.push({
+      store: SNAPSHOT_STORE,
+      deletes: [LEGACY_SNAPSHOT_KEY],
+    });
+  }
+
+  await idbCommitBatch(database, batches);
+
+  if (!isClearingLocalData() && getActiveLockKey() === activeLockKey) {
+    lastSavedPartitionRefs = createSavedPartitionSnapshot(
+      database,
+      identity,
+      activeLockKey,
+      nextView,
+    );
+  }
 };
 
 export const savePendingMigration = async (
@@ -221,8 +531,12 @@ export const deletePendingMigration = async (): Promise<void> => {
 const pumpStateSave = async (): Promise<void> => {
   try {
     while (nextSnapshot) {
+      if (activeRewrapPromise) {
+        await activeRewrapPromise.catch(() => undefined);
+      }
       const batch = nextSnapshot;
       nextSnapshot = undefined;
+      if (!batch) break;
       if (isClearingLocalData()) {
         const err = new Error('Cancellazione dati in corso.');
         batch.waiters.forEach(waiter => waiter.reject(err));
@@ -271,6 +585,7 @@ export const enqueueStateSave = (
 export const clearLocalData = async (): Promise<void> => {
   setClearingLocalData(true);
   clearActiveLockKey();
+  lastSavedPartitionRefs = undefined;
   if (nextSnapshot) {
     const queued = nextSnapshot;
     nextSnapshot = undefined;
@@ -278,6 +593,7 @@ export const clearLocalData = async (): Promise<void> => {
     queued.waiters.forEach(waiter => waiter.reject(err));
   }
   try {
+    await activeRewrapPromise?.catch(() => undefined);
     await activeSavePromise?.catch(() => undefined);
     await pendingIdentityOps.catch(() => undefined);
     await awaitPendingAssetOps();
@@ -286,6 +602,7 @@ export const clearLocalData = async (): Promise<void> => {
     clearAllBrowserPreferences();
     localStorage.clear();
   } finally {
+    lastSavedPartitionRefs = undefined;
     setClearingLocalData(false);
   }
 };

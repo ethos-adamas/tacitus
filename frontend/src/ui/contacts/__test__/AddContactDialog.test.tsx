@@ -46,7 +46,7 @@ const renderDialog = (onClose = vi.fn()) => {
   return render(<Harness />);
 };
 
-it('invia un Tacitus ID valido e chiude la modale', () => {
+it('invia un Tacitus ID valido e chiude la modale', async () => {
   // Given
   const onClose = vi.fn();
   renderDialog(onClose);
@@ -65,7 +65,7 @@ it('invia un Tacitus ID valido e chiude la modale', () => {
 
   // Then
   expect(creaIntento).toHaveBeenCalledWith('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
-  expect(onClose).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
 });
 
 it('mantiene aperta la modale per un ID errato e svuota il campo alla riapertura', async () => {

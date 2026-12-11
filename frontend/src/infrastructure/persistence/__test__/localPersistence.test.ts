@@ -4,18 +4,30 @@ import { parseTacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../encoding/base64Url';
 import { REACTION_FREQUENCY_KEY } from '../../emoji/reactionFrequency';
 import {
+  clearActiveLockKey,
+  createAppLock,
+  setActiveLockKey,
+  unlockAppLock,
+} from '../../security/appLock';
+import {
   clearLocalData,
   decryptSnapshot,
+  deleteAppLockRecord,
   deleteContactAlbums,
   encryptSnapshot,
   enqueueStateSave,
+  isStoredStateLocked,
   loadAlbum,
   loadIdentity,
   loadState,
   parsePersistedState,
+  resetDatabaseConnection,
+  rewrapEncryptedState,
   saveAlbum,
+  saveAppLockRecord,
   saveFile,
   saveIdentity,
+  saveState,
   updateStoredIdentityNickname,
   type PersistedState,
 } from '../localPersistence';
@@ -75,7 +87,16 @@ const createMemoryIndexedDb = () => {
             ensureStore(name);
           },
           close: () => undefined,
-          transaction: (storeName: string) => {
+          transaction: (storeNames: string | string[]) => {
+            let completeScheduled = false;
+            let aborted = false;
+            const scheduleComplete = () => {
+              if (completeScheduled || aborted) return;
+              completeScheduled = true;
+              queueMicrotask(() => {
+                if (!aborted) tx.oncomplete?.();
+              });
+            };
             const tx: {
               error?: DOMException | null;
               oncomplete?: () => void;
@@ -89,10 +110,11 @@ const createMemoryIndexedDb = () => {
                   getAllKeys: () => makeRequest(() => [...map.keys()]),
                   put: (value: unknown, key: IDBValidKey) => {
                     map.set(key, value);
-                    queueMicrotask(() => tx.oncomplete?.());
+                    scheduleComplete();
                   },
                   add: (value: unknown, key: IDBValidKey) => {
                     if (map.has(key)) {
+                      aborted = true;
                       tx.error = new DOMException(
                         'Duplicate',
                         'ConstraintError',
@@ -101,16 +123,16 @@ const createMemoryIndexedDb = () => {
                       return;
                     }
                     map.set(key, value);
-                    queueMicrotask(() => tx.oncomplete?.());
+                    scheduleComplete();
                   },
                   delete: (key: IDBValidKey) => {
                     map.delete(key);
-                    queueMicrotask(() => tx.oncomplete?.());
+                    scheduleComplete();
                   },
                 };
               },
             };
-            void storeName;
+            void storeNames;
             return tx;
           },
         };
@@ -132,6 +154,9 @@ const createMemoryIndexedDb = () => {
 
 describe('snapshot locale cifrato', () => {
   afterEach(() => {
+    clearActiveLockKey();
+    resetDatabaseConnection();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
   it('rifiuta uno snapshot manomesso', async () => {
@@ -1134,13 +1159,13 @@ describe('snapshot locale cifrato', () => {
         const origStore = tx.objectStore.bind(tx);
         tx.objectStore = (storeName: string) => {
           const store = origStore(storeName);
-          if (storeName === 'snapshot') {
+          if (storeName === 'partitions') {
             const origPut = store.put as (
               value: unknown,
               key: IDBValidKey,
             ) => void;
             store.put = (value: unknown, key: IDBValidKey) => {
-              if (key === 'current') snapshotWrites += 1;
+              if (key === 'meta') snapshotWrites += 1;
               origPut(value, key);
             };
           }
@@ -1316,14 +1341,14 @@ describe('snapshot locale cifrato', () => {
         const origStore = tx.objectStore.bind(tx);
         tx.objectStore = (storeName: string) => {
           const store = origStore(storeName);
-          if (storeName === 'snapshot') {
+          if (storeName === 'partitions') {
             const origPut = store.put as (
               value: unknown,
               key: IDBValidKey,
             ) => void;
             store.put = (value: unknown, key: IDBValidKey) => {
-              if (key === 'current') {
-                mem.stores.get('snapshot')?.set(key, value);
+              if (key === 'meta') {
+                mem.stores.get('partitions')?.set(key, value);
                 releaseSnapshotWrite = () => tx.oncomplete?.();
                 return;
               }
@@ -1419,5 +1444,621 @@ describe('snapshot locale cifrato', () => {
     expect(second?.identityNickname).toBe('alice_base');
     expect(loaded?.nickname).toBe('alice_final');
     expect(loaded?.identityNickname).toBe('alice_base');
+  });
+
+  const createTestIdentity = async () => {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    );
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    return {
+      provider: 'browser' as const,
+      nickname: 'alice',
+      tacitusId: ALICE_ID,
+      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      privateKey: pair.privateKey,
+      storageKey,
+    };
+  };
+
+  const CONTACT_A = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+  const CONTACT_B = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+  const CONTACT_C = parseTacitusId('4J4FZ-8R397-2RM8G-S59W2-S160ME');
+  const CONTACT_D = parseTacitusId('5K5G0-9S4A8-3SN9H-T6AX3-T271NF');
+  const GROUP_1 = GROUP_ID;
+  const GROUP_2 = parseGroupId('6M6H1-AT5B9-4TP0J-V7BY4-V382PG');
+
+  const createMultiPartitionState = (): PersistedState => ({
+    album: { abilitate: true, contatti: { [CONTACT_A]: 'allow' } },
+    conversazioni: {
+      perContatto: {
+        [CONTACT_A]: {
+          tacitusId: CONTACT_A,
+          bozza: 'bozza-a',
+          nonLetti: 0,
+          messaggi: [
+            {
+              id: 'm-a-1',
+              direzione: 'ricevuto',
+              testo: 'ciao da A',
+              creatoIl: 1001,
+            },
+          ],
+        },
+        [CONTACT_B]: {
+          tacitusId: CONTACT_B,
+          bozza: '',
+          nonLetti: 2,
+          messaggi: [
+            {
+              id: 'm-b-1',
+              direzione: 'inviato',
+              testo: 'ciao B',
+              creatoIl: 1002,
+            },
+          ],
+        },
+        [CONTACT_C]: {
+          tacitusId: CONTACT_C,
+          bozza: '',
+          nonLetti: 0,
+          messaggi: [
+            {
+              id: 'm-c-1',
+              direzione: 'ricevuto',
+              testo: 'ciao da C',
+              creatoIl: 1003,
+            },
+          ],
+        },
+        [CONTACT_D]: {
+          tacitusId: CONTACT_D,
+          bozza: '',
+          nonLetti: 0,
+          messaggi: [
+            {
+              id: 'm-d-1',
+              direzione: 'inviato',
+              testo: 'ciao D',
+              creatoIl: 1004,
+            },
+          ],
+        },
+      },
+    },
+    gruppi: {
+      perGruppo: {
+        [GROUP_1]: {
+          groupId: GROUP_1,
+          nome: 'Gruppo Uno',
+          creatoreId: ALICE_ID,
+          stato: 'attivo',
+          epocaCorrente: 1,
+          certificatoMembro: {
+            creatoreNickname: 'alice',
+            creatorePublicKey: VALID_PUBLIC_KEY,
+            epoca: 1,
+            firma: VALID_SIGNATURE,
+          },
+          membri: {
+            [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+          },
+          invitatiInAttesa: {},
+          revoche: {},
+          messaggi: [
+            {
+              id: 'g1-m1',
+              mittenteId: ALICE_ID,
+              mittenteNickname: 'alice',
+              direzione: 'inviato',
+              testo: 'messaggio gruppo 1',
+              creatoIl: 2001,
+            },
+          ],
+          bozza: '',
+          nonLetti: 0,
+        },
+        [GROUP_2]: {
+          groupId: GROUP_2,
+          nome: 'Gruppo Due',
+          creatoreId: ALICE_ID,
+          stato: 'attivo',
+          epocaCorrente: 1,
+          certificatoMembro: {
+            creatoreNickname: 'alice',
+            creatorePublicKey: VALID_PUBLIC_KEY,
+            epoca: 1,
+            firma: VALID_SIGNATURE,
+          },
+          membri: {
+            [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+          },
+          invitatiInAttesa: {},
+          revoche: {},
+          messaggi: [
+            {
+              id: 'g2-m1',
+              mittenteId: ALICE_ID,
+              mittenteNickname: 'alice',
+              direzione: 'inviato',
+              testo: 'messaggio gruppo 2',
+              creatoIl: 2002,
+            },
+          ],
+          bozza: 'bozza g2',
+          nonLetti: 1,
+        },
+      },
+    },
+    messaggiSalvati: {
+      bozza: 'nota',
+      messaggi: [
+        {
+          id: 'saved-1',
+          direzione: 'inviato',
+          testo: 'appunto segreto',
+          creatoIl: 3001,
+        },
+      ],
+    },
+    outbox: [
+      {
+        id: 'out-1',
+        kind: 'contatto.messaggio',
+        contattoId: CONTACT_A,
+        testo: 'in coda',
+        creatoIl: 4001,
+      },
+    ],
+    relazioni: {
+      blocchi: {},
+      intenti: {},
+      contatti: {
+        [CONTACT_A]: { tacitusId: CONTACT_A, nickname: 'alfa' },
+        [CONTACT_B]: { tacitusId: CONTACT_B, nickname: 'bravo' },
+        [CONTACT_C]: { tacitusId: CONTACT_C, nickname: 'charlie' },
+        [CONTACT_D]: { tacitusId: CONTACT_D, nickname: 'delta' },
+      },
+      relazioni: {
+        [CONTACT_A]: {
+          tacitusId: CONTACT_A,
+          stato: 'attiva',
+          offlineCapable: true,
+        },
+        [CONTACT_B]: { tacitusId: CONTACT_B, stato: 'attiva' },
+        [CONTACT_C]: { tacitusId: CONTACT_C, stato: 'da-riattivare' },
+        [CONTACT_D]: { tacitusId: CONTACT_D, stato: 'attiva' },
+      },
+    },
+    sessioniSicure: {
+      [CONTACT_A]: JSON.stringify({ version: 1, ratchet: 'a' }),
+    },
+    sessioniGruppo: {
+      [GROUP_1]: {
+        pairwise: { [CONTACT_A]: JSON.stringify({ version: 1, pw: '1' }) },
+        senderKey: JSON.stringify({ version: 1, sk: '1' }),
+        distributedKeyIds: { [CONTACT_A]: 'k1' },
+        receiverKeys: {
+          [CONTACT_A]: { k1: JSON.stringify({ version: 1, rk: '1' }) },
+        },
+        lastSyncedPeers: [CONTACT_A],
+      },
+    },
+    syncDispositivi: {
+      vettoreSync: { dev1: 3 },
+      logSync: [],
+      ultimoSyncIl: 5000,
+    },
+    nicknameUpdatedAt: 6000,
+  });
+
+  it('carica trasparentemente uno snapshot monolitico legacy v3 sotto DB v4 e lo migra a partizioni v4 al successivo saveState rimuovendo il blob legacy', async () => {
+    // Given: un database con uno snapshot monolitico v3 in snapshot['current'] e nessuna partizione v4
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const legacyState = createMultiPartitionState();
+    const encryptedLegacy = await encryptSnapshot(
+      identity.storageKey,
+      legacyState,
+    );
+    mem.stores.set('snapshot', new Map([['current', encryptedLegacy]]));
+
+    // When: loadState legge lo snapshot legacy v3
+    const loadedFromLegacy = await loadState(identity);
+
+    // Then: tutti i dati legacy vengono caricati integralmente senza perdita
+    expect(loadedFromLegacy).toEqual(legacyState);
+    expect(mem.stores.get('snapshot')?.has('current')).toBe(true);
+    expect(mem.stores.get('partitions')?.size ?? 0).toBe(0);
+
+    // When: il successivo saveState salva lo stato
+    await saveState(identity, loadedFromLegacy!);
+
+    // Then: i dati sono ora partizionati in 'partitions', il blob monolitico legacy è rimosso e il reload restituisce dati identici
+    expect(mem.stores.get('snapshot')?.has('current')).toBe(false);
+    const partitionKeys = [...(mem.stores.get('partitions')?.keys() ?? [])];
+    expect(partitionKeys).toEqual(
+      expect.arrayContaining([
+        'meta',
+        `conv:${CONTACT_A}`,
+        `conv:${CONTACT_B}`,
+        `conv:${CONTACT_C}`,
+        `conv:${CONTACT_D}`,
+        `group:${GROUP_1}`,
+        `group:${GROUP_2}`,
+        'saved',
+      ]),
+    );
+    resetDatabaseConnection();
+    const reloadedV4 = await loadState(identity);
+    expect(reloadedV4).toEqual(legacyState);
+  });
+
+  it('elimina la write amplification cifrando e scrivendo soltanto le partizioni modificate', async () => {
+    // Given: stato v4 salvato con 4 contatti, 2 gruppi e messaggi salvati
+    const mem = createMemoryIndexedDb();
+    const writtenPartitionKeys: IDBValidKey[] = [];
+    const baseOpen = mem.indexedDB.open.bind(mem.indexedDB);
+    mem.indexedDB.open = () => {
+      const req = baseOpen();
+      const db = req.result as {
+        transaction: (names: string | string[]) => {
+          objectStore: (storeName: string) => Record<string, unknown>;
+        };
+      };
+      const origTx = db.transaction.bind(db);
+      db.transaction = (names: string | string[]) => {
+        const tx = origTx(names);
+        const origStore = tx.objectStore.bind(tx);
+        tx.objectStore = (storeName: string) => {
+          const store = origStore(storeName);
+          if (storeName === 'partitions') {
+            const origPut = store.put as (
+              value: unknown,
+              key: IDBValidKey,
+            ) => void;
+            store.put = (value: unknown, key: IDBValidKey) => {
+              writtenPartitionKeys.push(key);
+              origPut(value, key);
+            };
+          }
+          return store;
+        };
+        return tx;
+      };
+      return req;
+    };
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const initialState = createMultiPartitionState();
+    await saveState(identity, initialState);
+
+    // When: si aggiunge 1 messaggio al solo Contatto A senza toccare metadati né altri contatti/gruppi/salvati
+    writtenPartitionKeys.length = 0;
+    const encryptSpy = vi.spyOn(crypto.subtle, 'encrypt');
+    const stateAfterMessageToA: PersistedState = {
+      ...initialState,
+      conversazioni: {
+        perContatto: {
+          ...initialState.conversazioni.perContatto,
+          [CONTACT_A]: {
+            ...initialState.conversazioni.perContatto[CONTACT_A],
+            messaggi: [
+              ...initialState.conversazioni.perContatto[CONTACT_A].messaggi,
+              {
+                id: 'm-a-2',
+                direzione: 'inviato',
+                testo: 'nuovo messaggio per A',
+                creatoIl: 1010,
+              },
+            ],
+          },
+        },
+      },
+    };
+    await saveState(identity, stateAfterMessageToA);
+
+    // Then: cifrata e scritta SOLO la partizione conv:<A> (0 scritture per meta, B-D, gruppi 1-2, saved)
+    expect(encryptSpy).toHaveBeenCalledTimes(1);
+    expect(writtenPartitionKeys).toEqual([`conv:${CONTACT_A}`]);
+
+    // When: si aggiunge 1 messaggio al Contatto A aggiornando anche nonLetti (metadata modificato)
+    writtenPartitionKeys.length = 0;
+    encryptSpy.mockClear();
+    const stateAfterUnreadUpdate: PersistedState = {
+      ...stateAfterMessageToA,
+      conversazioni: {
+        perContatto: {
+          ...stateAfterMessageToA.conversazioni.perContatto,
+          [CONTACT_A]: {
+            ...stateAfterMessageToA.conversazioni.perContatto[CONTACT_A],
+            nonLetti: 1,
+            messaggi: [
+              ...stateAfterMessageToA.conversazioni.perContatto[CONTACT_A]
+                .messaggi,
+              {
+                id: 'm-a-3',
+                direzione: 'ricevuto',
+                testo: 'risposta da A',
+                creatoIl: 1011,
+              },
+            ],
+          },
+        },
+      },
+    };
+    await saveState(identity, stateAfterUnreadUpdate);
+
+    // Then: cifrate e scritte SOLO meta e conv:<A>, 0 scritture per contatti B-D, gruppi 1-2 o saved
+    expect(encryptSpy).toHaveBeenCalledTimes(2);
+    expect(writtenPartitionKeys.sort()).toEqual([`conv:${CONTACT_A}`, 'meta']);
+    expect(writtenPartitionKeys).not.toContain(`conv:${CONTACT_B}`);
+    expect(writtenPartitionKeys).not.toContain(`conv:${CONTACT_C}`);
+    expect(writtenPartitionKeys).not.toContain(`conv:${CONTACT_D}`);
+    expect(writtenPartitionKeys).not.toContain(`group:${GROUP_1}`);
+    expect(writtenPartitionKeys).not.toContain(`group:${GROUP_2}`);
+    expect(writtenPartitionKeys).not.toContain('saved');
+
+    // Then: il ricaricamento completo restituisce tutti i dati aggiornati e invariati
+    const reloaded = await loadState(identity);
+    expect(reloaded).toEqual(stateAfterUnreadUpdate);
+  });
+
+  it('rimuove le partizioni conv:<id>, group:<id> e saved quando contatti, gruppi o salvati vengono eliminati', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const initialState = createMultiPartitionState();
+    await saveState(identity, initialState);
+    expect(mem.stores.get('partitions')?.has(`conv:${CONTACT_B}`)).toBe(true);
+    expect(mem.stores.get('partitions')?.has(`group:${GROUP_2}`)).toBe(true);
+    expect(mem.stores.get('partitions')?.has('saved')).toBe(true);
+
+    // When: si rimuovono Contatto B, Gruppo 2 e i Messaggi salvati
+    const remainingContacts = { ...initialState.conversazioni.perContatto };
+    delete remainingContacts[CONTACT_B];
+    const remainingContactRecords = { ...initialState.relazioni.contatti };
+    delete remainingContactRecords[CONTACT_B];
+    const remainingRelations = { ...initialState.relazioni.relazioni };
+    delete remainingRelations[CONTACT_B];
+    const remainingGroups = { ...initialState.gruppi!.perGruppo };
+    delete remainingGroups[GROUP_2];
+    const prunedState: PersistedState = {
+      ...initialState,
+      conversazioni: { perContatto: remainingContacts },
+      gruppi: { perGruppo: remainingGroups },
+      messaggiSalvati: undefined,
+      relazioni: {
+        ...initialState.relazioni,
+        contatti: remainingContactRecords,
+        relazioni: remainingRelations,
+      },
+    };
+    await saveState(identity, prunedState);
+
+    // Then: le partizioni eliminate sono state rimosse da IndexedDB e non ricompaiono al reload
+    expect(mem.stores.get('partitions')?.has(`conv:${CONTACT_B}`)).toBe(false);
+    expect(mem.stores.get('partitions')?.has(`group:${GROUP_2}`)).toBe(false);
+    expect(mem.stores.get('partitions')?.has('saved')).toBe(false);
+    expect(mem.stores.get('partitions')?.has(`conv:${CONTACT_A}`)).toBe(true);
+    expect(mem.stores.get('partitions')?.has(`group:${GROUP_1}`)).toBe(true);
+
+    resetDatabaseConnection();
+    const reloaded = await loadState(identity);
+    expect(reloaded?.conversazioni.perContatto[CONTACT_B]).toBeUndefined();
+    expect(reloaded?.gruppi?.perGruppo[GROUP_2]).toBeUndefined();
+    expect(reloaded?.messaggiSalvati).toBeUndefined();
+    expect(reloaded?.conversazioni.perContatto[CONTACT_A].messaggi).toEqual(
+      initialState.conversazioni.perContatto[CONTACT_A].messaggi,
+    );
+  });
+
+  it('supporta il ciclo completo App Lock con isStoredStateLocked e rewrapEncryptedState su partizioni v4 e asset', async () => {
+    // Given: stato v4 partizionato + un album cifrato salvati senza App Lock
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const initialState = createMultiPartitionState();
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 18, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+      0x38, 0x4c, 5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0,
+    ]);
+    const albumId = crypto.randomUUID();
+    await saveIdentity(identity);
+    await saveState(identity, initialState);
+    await saveAlbum(identity, CONTACT_A, albumId, [webp]);
+    expect(await isStoredStateLocked()).toBe(false);
+
+    // When: attiva App Lock e ricifra atomicamente tutte le partizioni e gli asset
+    const { record, lockKey } = await createAppLock('passcode-v4', 5);
+    await rewrapEncryptedState(identity, undefined, lockKey);
+    setActiveLockKey(lockKey);
+    await saveAppLockRecord(record);
+
+    // Then: lo stato salvato risulta bloccato e senza chiave in memoria non può essere aperto
+    expect(await isStoredStateLocked()).toBe(true);
+    clearActiveLockKey();
+    await expect(loadState(identity)).rejects.toThrow(
+      'App bloccata: inserisci il codice di sblocco.',
+    );
+    await expect(loadAlbum(identity, CONTACT_A, albumId)).rejects.toThrow(
+      'App bloccata: inserisci il codice di sblocco.',
+    );
+
+    // When: sblocca con passcode e ricarica da DB pulito
+    resetDatabaseConnection();
+    const unlockedKey = await unlockAppLock(record, 'passcode-v4');
+    setActiveLockKey(unlockedKey);
+    const reloadedLocked = await loadState(identity);
+    const reloadedAlbum = await loadAlbum(identity, CONTACT_A, albumId);
+
+    // Then: tutti i dati partizionati e l'album sono integri
+    expect(reloadedLocked).toEqual(initialState);
+    expect(reloadedAlbum).toHaveLength(1);
+
+    // When: disattiva App Lock con rewrapEncryptedState e ricarica senza chiave attiva
+    await rewrapEncryptedState(identity, unlockedKey, undefined);
+    clearActiveLockKey();
+    await deleteAppLockRecord();
+    resetDatabaseConnection();
+
+    // Then: stato non più bloccato e leggibile senza lockKey
+    expect(await isStoredStateLocked()).toBe(false);
+    const reloadedUnlocked = await loadState(identity);
+    const reloadedAlbumUnlocked = await loadAlbum(identity, CONTACT_A, albumId);
+    expect(reloadedUnlocked).toEqual(initialState);
+    expect(reloadedAlbumUnlocked).toHaveLength(1);
+  });
+
+  it('cifra solo la partizione di gruppo o salvati modificata, salta scritture no-op e rifiuta partizioni scambiate o mancanti', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    const writtenPartitionKeys: IDBValidKey[] = [];
+    const baseOpen = mem.indexedDB.open.bind(mem.indexedDB);
+    mem.indexedDB.open = () => {
+      const req = baseOpen();
+      const db = req.result as {
+        transaction: (names: string | string[]) => {
+          objectStore: (storeName: string) => Record<string, unknown>;
+        };
+      };
+      const origTx = db.transaction.bind(db);
+      db.transaction = (names: string | string[]) => {
+        const tx = origTx(names);
+        const origStore = tx.objectStore.bind(tx);
+        tx.objectStore = (storeName: string) => {
+          const store = origStore(storeName);
+          if (storeName === 'partitions') {
+            const origPut = store.put as (
+              value: unknown,
+              key: IDBValidKey,
+            ) => void;
+            store.put = (value: unknown, key: IDBValidKey) => {
+              writtenPartitionKeys.push(key);
+              origPut(value, key);
+            };
+          }
+          return store;
+        };
+        return tx;
+      };
+      return req;
+    };
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const state1 = createMultiPartitionState();
+    await saveState(identity, state1);
+
+    // When: ri-salva stato identico senza modifiche
+    writtenPartitionKeys.length = 0;
+    const encryptSpy = vi.spyOn(crypto.subtle, 'encrypt');
+    await saveState(identity, state1);
+
+    // Then: 0 cifrature e 0 scritture
+    expect(encryptSpy).not.toHaveBeenCalled();
+    expect(writtenPartitionKeys).toEqual([]);
+
+    // When: aggiunge 1 messaggio al solo Gruppo 1
+    const state2: PersistedState = {
+      ...state1,
+      gruppi: {
+        perGruppo: {
+          ...state1.gruppi!.perGruppo,
+          [GROUP_1]: {
+            ...state1.gruppi!.perGruppo[GROUP_1],
+            messaggi: [
+              ...state1.gruppi!.perGruppo[GROUP_1].messaggi,
+              {
+                id: 'g1-m2',
+                mittenteId: ALICE_ID,
+                mittenteNickname: 'alice',
+                direzione: 'inviato',
+                testo: 'nuovo messaggio gruppo 1',
+                creatoIl: 2010,
+              },
+            ],
+          },
+        },
+      },
+    };
+    await saveState(identity, state2);
+
+    // Then: scritta solo group:<GROUP_1>
+    expect(encryptSpy).toHaveBeenCalledTimes(1);
+    expect(writtenPartitionKeys).toEqual([`group:${GROUP_1}`]);
+
+    // When: aggiunge 1 messaggio ai Messaggi salvati
+    writtenPartitionKeys.length = 0;
+    encryptSpy.mockClear();
+    const state3: PersistedState = {
+      ...state2,
+      messaggiSalvati: {
+        ...state2.messaggiSalvati!,
+        messaggi: [
+          ...state2.messaggiSalvati!.messaggi,
+          {
+            id: 'saved-2',
+            direzione: 'inviato',
+            testo: 'secondo appunto',
+            creatoIl: 3002,
+          },
+        ],
+      },
+    };
+    await saveState(identity, state3);
+
+    // Then: scritta solo 'saved'
+    expect(encryptSpy).toHaveBeenCalledTimes(1);
+    expect(writtenPartitionKeys).toEqual(['saved']);
+
+    // When / Then: scambio illecito di ciphertext tra due partizioni contatto viene rifiutato
+    const partitionsStore = mem.stores.get('partitions')!;
+    const savedA = partitionsStore.get(`conv:${CONTACT_A}`);
+    const savedB = partitionsStore.get(`conv:${CONTACT_B}`);
+    partitionsStore.set(`conv:${CONTACT_B}`, savedA);
+    await expect(loadState(identity)).rejects.toThrow(
+      'Dati salvati non validi.',
+    );
+
+    // When / Then: rimozione illecita di una partizione elencata nel manifest viene rifiutata
+    partitionsStore.set(`conv:${CONTACT_B}`, savedB);
+    partitionsStore.delete(`conv:${CONTACT_C}`);
+    await expect(loadState(identity)).rejects.toThrow(
+      'Dati salvati non validi.',
+    );
+  });
+
+  it('supporta rewrapEncryptedState e isStoredStateLocked anche su snapshot legacy v3 non ancora migrato', async () => {
+    // Given: snapshot legacy v3 in snapshot['current'] senza partizioni v4
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const legacyState = createMultiPartitionState();
+    const encryptedLegacy = await encryptSnapshot(
+      identity.storageKey,
+      legacyState,
+    );
+    mem.stores.set('snapshot', new Map([['current', encryptedLegacy]]));
+    expect(await isStoredStateLocked()).toBe(false);
+
+    // When: attiva App Lock prima ancora che avvenga un saveState v4
+    const { lockKey } = await createAppLock('legacy-pin', 5);
+    await rewrapEncryptedState(identity, undefined, lockKey);
+
+    // Then: isStoredStateLocked rileva il blocco sul record legacy e il load sbloccato funziona
+    expect(await isStoredStateLocked()).toBe(true);
+    await expect(loadState(identity)).rejects.toThrow(
+      'App bloccata: inserisci il codice di sblocco.',
+    );
+    setActiveLockKey(lockKey);
+    expect(await loadState(identity)).toEqual(legacyState);
   });
 });

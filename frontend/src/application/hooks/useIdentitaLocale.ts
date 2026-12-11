@@ -64,6 +64,7 @@ import {
   loadIdentity,
   loadState,
   resetLegacyData,
+  rewrapEncryptedState,
   saveAppLockRecord,
   saveIdentity,
   savePendingMigration,
@@ -73,6 +74,7 @@ import {
   changeAppLockPasscode,
   clearActiveLockKey,
   createAppLock,
+  getActiveLockKey,
   setActiveLockKey,
   unlockAppLock,
   type AutoLockMinutes,
@@ -415,7 +417,9 @@ export const useGestioneIdentitaLocale = () => {
     autoLockMinutes: AutoLockMinutes,
   ) => {
     const identity = leggiIdentitaLocale();
+    flushPendingPersistence();
     const { record, lockKey } = await createAppLock(passcode, autoLockMinutes);
+    await rewrapEncryptedState(identity, getActiveLockKey(), lockKey);
     setActiveLockKey(lockKey);
     await saveAppLockRecord(record);
     await enqueueStateSave(identity, buildPersistedState(store.getState()));
@@ -432,7 +436,9 @@ export const useGestioneIdentitaLocale = () => {
     const identity = leggiIdentitaLocale();
     const record = await loadAppLockRecord();
     if (!record) return;
-    await unlockAppLock(record, currentPasscode);
+    const currentLockKey = await unlockAppLock(record, currentPasscode);
+    flushPendingPersistence();
+    await rewrapEncryptedState(identity, currentLockKey, undefined);
     clearActiveLockKey();
     await deleteAppLockRecord();
     await enqueueStateSave(identity, buildPersistedState(store.getState()));

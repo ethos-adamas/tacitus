@@ -166,7 +166,7 @@ export const decryptSnapshot = async (
   return JSON.parse(new TextDecoder().decode(plaintext));
 };
 
-const parseEncryptedSnapshot = (value: unknown): EncryptedSnapshot => {
+export const parseEncryptedSnapshot = (value: unknown): EncryptedSnapshot => {
   const snapshot = record(value);
   if (
     !(snapshot.nonce instanceof Uint8Array) ||

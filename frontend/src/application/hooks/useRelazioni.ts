@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { solveContactRequestPow } from '../../infrastructure/protocol/protocolAdapter';
+import { solveContactRequestPowAsync } from '../../infrastructure/protocol/powSolver';
 import { haNicknameLocale, parseNicknameLocale } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { extractTacitusIdInput } from '../../infrastructure/contacts/contactLink';
@@ -20,7 +20,7 @@ export const useRelazioni = () => {
   const store = useStore();
 
   const creaIntento = useCallback(
-    (tacitusIdInserito: string) => {
+    async (tacitusIdInserito: string): Promise<void> => {
       const tacitusId = extractTacitusIdInput(tacitusIdInserito);
       const identita = store.getState().identitaLocale;
       if (identita.stato !== 'pronta') {
@@ -29,7 +29,7 @@ export const useRelazioni = () => {
       if (tacitusId === identita.identita.tacitusId) {
         throw new Error('Non puoi aggiungere te stesso tra i contatti.');
       }
-      const powNonce = solveContactRequestPow(
+      const powNonce = await solveContactRequestPowAsync(
         identita.identita.tacitusId,
         tacitusId,
       );
@@ -39,10 +39,10 @@ export const useRelazioni = () => {
   );
 
   const riattiva = useCallback(
-    (tacitusId: TacitusId) => {
+    async (tacitusId: TacitusId): Promise<void> => {
       const identita = store.getState().identitaLocale;
       if (identita.stato === 'pronta') {
-        const powNonce = solveContactRequestPow(
+        const powNonce = await solveContactRequestPowAsync(
           identita.identita.tacitusId,
           tacitusId,
         );

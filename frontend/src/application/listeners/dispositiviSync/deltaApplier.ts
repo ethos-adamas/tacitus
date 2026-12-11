@@ -11,7 +11,7 @@ import {
   type OperazioneSync,
 } from '../../../domain/sincronizzazioneDispositivi';
 import type { TacitusId } from '../../../domain/tacitusId';
-import { solveContactRequestPow } from '../../../infrastructure/protocol/protocolAdapter';
+import { solveContactRequestPowAsync } from '../../../infrastructure/protocol/powSolver';
 import {
   conversazioneSelezionata,
   letturaConversazioneSincronizzata,
@@ -605,7 +605,7 @@ export const handleDecryptedEnvelope = async (
       }
       for (const targetId of daRichiedere) {
         try {
-          const nonce = solveContactRequestPow(ownId, targetId);
+          const nonce = await solveContactRequestPowAsync(ownId, targetId);
           ctx.ports.getRelay().inviaRichiestaContatto(targetId, nonce);
         } catch {
           // Best-effort contact request for migrated-only contacts.
