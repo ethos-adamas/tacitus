@@ -16,8 +16,10 @@ use tacitus_backend::{
     application::{
         ports::{
             archivio_relay::{
-                ArchivioRelay, ErroreArchivio, EsitoAccodamentoOffline, InvitoGruppoPersistito,
-                MembroGruppoPersistito, MetaIdentita, StatoPersistitoRelay, VoceCodaOffline,
+                ArchivioDispositivi, ArchivioGruppi, ArchivioIdentita, ArchivioPush, ArchivioRelay,
+                ArchivioRelazioni, CodaOffline, ErroreArchivio, EsitoAccodamentoOffline,
+                InvitoGruppoPersistito, MembroGruppoPersistito, MetaIdentita,
+                PushSubscriptionRecord, StatoPersistitoRelay, VoceCodaOffline,
             },
             coordinatore_relay::{CoordinatoreRelay, ErroreCoordinatore, RegistrazioneSessione},
         },
@@ -2454,11 +2456,7 @@ struct FailingArchivio {
     coda_piena_con_scaduti: Option<usize>,
 }
 
-impl ArchivioRelay for FailingArchivio {
-    fn carica_stato(&self, _ora: i64) -> Result<(StatoPersistitoRelay, usize), ErroreArchivio> {
-        Ok((StatoPersistitoRelay::default(), 0))
-    }
-
+impl ArchivioIdentita for FailingArchivio {
     fn salva_meta_identita_completa(
         &self,
         _tacitus_id: &TacitusId,
@@ -2494,7 +2492,9 @@ impl ArchivioRelay for FailingArchivio {
             features: vec!["offline_delivery".to_owned()],
         }))
     }
+}
 
+impl ArchivioRelazioni for FailingArchivio {
     fn unisci_blocchi_attivi(
         &self,
         _da: &TacitusId,
@@ -2574,6 +2574,16 @@ impl ArchivioRelay for FailingArchivio {
         Ok(())
     }
 
+    fn rimuovi_richieste_contatto_per_coppia(
+        &self,
+        _prima: &TacitusId,
+        _seconda: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+}
+
+impl ArchivioDispositivi for FailingArchivio {
     fn salva_passkey(
         &self,
         _tacitus_id: &TacitusId,
@@ -2629,16 +2639,10 @@ impl ArchivioRelay for FailingArchivio {
     ) -> Result<Option<String>, ErroreArchivio> {
         Ok(None)
     }
+}
 
-    fn rimuovi_richieste_contatto_per_coppia(
-        &self,
-        _prima: &TacitusId,
-        _seconda: &TacitusId,
-    ) -> Result<(), ErroreArchivio> {
-        Ok(())
-    }
-
-    fn salva_stanza_gruppo_completa(
+impl ArchivioGruppi for FailingArchivio {
+    fn salva_gruppo_completo(
         &self,
         _group_id: &GroupId,
         _nome: &NomeGruppo,
@@ -2691,7 +2695,7 @@ impl ArchivioRelay for FailingArchivio {
         Ok(())
     }
 
-    fn rimuovi_stanza_gruppo(&self, _group_id: &GroupId) -> Result<(), ErroreArchivio> {
+    fn rimuovi_gruppo(&self, _group_id: &GroupId) -> Result<(), ErroreArchivio> {
         Ok(())
     }
 
@@ -2712,7 +2716,9 @@ impl ArchivioRelay for FailingArchivio {
     ) -> Result<(), ErroreArchivio> {
         Ok(())
     }
+}
 
+impl CodaOffline for FailingArchivio {
     fn accoda_offline_dispositivo(
         &self,
         _destinatario: &TacitusId,
@@ -2794,15 +2800,60 @@ impl ArchivioRelay for FailingArchivio {
     ) -> Result<usize, ErroreArchivio> {
         Ok(0)
     }
+}
 
-    fn pulisci_scadenze(
+impl ArchivioPush for FailingArchivio {
+    fn salva_sottoscrizione_push(
+        &self,
+        _tacitus_id: &TacitusId,
+        _endpoint: &str,
+        _p256dh: &str,
+        _auth: &str,
+        _ora: i64,
+    ) -> Result<usize, ErroreArchivio> {
+        Ok(0)
+    }
+
+    fn rimuovi_sottoscrizione_push(
+        &self,
+        _tacitus_id: &TacitusId,
+        _endpoint: &str,
+    ) -> Result<(bool, usize), ErroreArchivio> {
+        Ok((false, 0))
+    }
+
+    fn rimuovi_sottoscrizione_push_per_endpoint(
+        &self,
+        _endpoint: &str,
+    ) -> Result<(bool, usize), ErroreArchivio> {
+        Ok((false, 0))
+    }
+
+    fn elenca_sottoscrizioni_push(
+        &self,
+        _tacitus_id: &TacitusId,
+    ) -> Result<Vec<PushSubscriptionRecord>, ErroreArchivio> {
+        Ok(Vec::new())
+    }
+
+    fn conta_iscrizioni_push(&self) -> Result<usize, ErroreArchivio> {
+        Ok(0)
+    }
+}
+
+impl ArchivioRelay for FailingArchivio {
+    fn carica_stato(&self, _ora: i64) -> Result<(StatoPersistitoRelay, usize), ErroreArchivio> {
+        Ok((StatoPersistitoRelay::default(), 0))
+    }
+
+    fn pulisci_scadenze_dettagliato(
         &self,
         _ora: i64,
     ) -> Result<(usize, Vec<(GroupId, TacitusId)>), ErroreArchivio> {
         Ok((0, Vec::new()))
     }
 
-    fn conteggio_coda_offline(&self) -> Result<usize, ErroreArchivio> {
+    fn conta_coda_offline(&self) -> Result<usize, ErroreArchivio> {
         Ok(0)
     }
 }

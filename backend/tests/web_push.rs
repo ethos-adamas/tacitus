@@ -725,7 +725,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     let coalesce_window = Duration::from_millis(200);
     let push_worker = avvia_web_push_worker_con_opzioni(
         push_rx,
-        store.clone(),
+        Arc::new(store.clone()),
         metriche.clone(),
         vapid_cfg.clone(),
         transport,

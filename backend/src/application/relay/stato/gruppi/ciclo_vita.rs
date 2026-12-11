@@ -1,0 +1,714 @@
+use std::collections::HashMap;
+
+use crate::{
+    application::{
+        ports::archivio_relay::MembroGruppoPersistito,
+        relay::{ErroreRelay, EventoRelay, EventoSessione},
+    },
+    domain::{
+        gruppi::{
+            GroupId, MASSIME_REVOCHE_PER_GRUPPO, MASSIMI_GRUPPI_IN_MEMORIA, MASSIMI_GRUPPI_SCIOLTI,
+            MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA, MASSIMO_GRUPPI_PER_IDENTITA,
+            MASSIMO_MEMBRI_PER_GRUPPO, MembroGruppoOnline, documento_creatore_atteso,
+            documento_da_identita, verifica_certificato_membro, verifica_scioglimento_gruppo,
+        },
+        identita::TacitusId,
+        relay::RichiestaId,
+        sessioni::SessionId,
+    },
+};
+
+use super::{
+    super::{EsitoCodaRelay, GruppoAttivo, GruppoScioltoTombstone, Relay, SessioneMembroGruppo},
+    ComandoUnioneGruppo,
+};
+
+impl Relay {
+    pub(in crate::application::relay::stato) fn unisciti_al_gruppo(
+        &mut self,
+        comando: ComandoUnioneGruppo,
+        esito_coda: &mut EsitoCodaRelay,
+    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        let ComandoUnioneGruppo {
+            sessione,
+            richiesta,
+            group_id,
+            nome,
+            creatore_id,
+            creatore_nickname,
+            creatore_identity_nickname,
+            creatore_chiave_pubblica,
+            epoca,
+            firma,
+            revoche,
+        } = comando;
+        let mittente = self.identita_della_sessione(&sessione)?.clone();
+        let device_id = self.device_id_della_sessione(&sessione);
+        if epoca == 0 || revoche.len() > MASSIME_REVOCHE_PER_GRUPPO {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+        let creatore_identity_nick = creatore_identity_nickname
+            .as_deref()
+            .or_else(|| {
+                self.gruppi
+                    .get(&group_id)
+                    .and_then(|g| g.creatore_identity_nickname.as_deref())
+            })
+            .unwrap_or(creatore_nickname.as_str());
+        let creatore_doc = documento_creatore_atteso(
+            &creatore_id,
+            creatore_identity_nick,
+            &creatore_chiave_pubblica,
+        )
+        .map_err(|_| ErroreRelay::RichiestaNonValida)?;
+        let authoritative_creatore_id_nick = creatore_doc.nickname().to_owned();
+        if !verifica_certificato_membro(&group_id, &creatore_doc, &mittente, epoca, &nome, &firma) {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+        for revoca in &revoche {
+            if !revoca.verifica(&group_id, &creatore_doc) {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+        }
+        if self
+            .gruppi_sciolti
+            .contains_key(&(group_id.clone(), creatore_id.clone()))
+        {
+            return Err(ErroreRelay::GruppoSciolto);
+        }
+
+        if let Some(gruppo) = self.gruppi.get(&group_id) {
+            if gruppo.creatore_id != creatore_id || gruppo.nome != nome {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            let gia_membro = gruppo.membri_verificati.contains_key(&mittente);
+            let gia_partecipante = Self::identita_partecipa_al_gruppo(gruppo, &mittente);
+            if !gia_partecipante
+                && self.conteggio_gruppi_attivi(&mittente) >= MASSIMO_GRUPPI_PER_IDENTITA
+            {
+                return Err(ErroreRelay::TroppiGruppi);
+            }
+            if !gia_membro && gruppo.membri_verificati.len() >= MASSIMO_MEMBRI_PER_GRUPPO {
+                return Err(ErroreRelay::GruppoNonDisponibile);
+            }
+            if gruppo
+                .revoche
+                .get(&mittente)
+                .is_some_and(|r| r.epoca() >= epoca)
+            {
+                return Err(ErroreRelay::MembroGruppoRevocato);
+            }
+        } else {
+            if self.conteggio_gruppi_attivi(&mittente) >= MASSIMO_GRUPPI_PER_IDENTITA {
+                return Err(ErroreRelay::TroppiGruppi);
+            }
+            if self.gruppi.len() >= MASSIMI_GRUPPI_IN_MEMORIA {
+                return Err(ErroreRelay::CapacitaEsaurita);
+            }
+        }
+
+        if revoche
+            .iter()
+            .any(|r| r.destinatario() == &mittente && r.epoca() >= epoca)
+        {
+            return Err(ErroreRelay::MembroGruppoRevocato);
+        }
+
+        let nickname = self
+            .identita
+            .get(&mittente)
+            .ok_or(ErroreRelay::AutenticazioneFallita)?
+            .identita
+            .nickname()
+            .to_owned();
+
+        let ora = self.ora_unix_corrente();
+        let ha_offline_mittente = self.identita_ha_offline_delivery(&mittente);
+        let persisti_gruppo = ha_offline_mittente
+            || self.identita_ha_offline_delivery(&creatore_id)
+            || self
+                .gruppi
+                .get(&group_id)
+                .is_some_and(|gruppo| self.gruppo_ha_persistenza_attiva(gruppo));
+        let epoca_effettiva = self
+            .gruppi
+            .get(&group_id)
+            .and_then(|gruppo| gruppo.membri_verificati.get(&mittente))
+            .map_or(epoca, |esistente| esistente.epoca.max(epoca));
+
+        let mut revoche_da_applicare = Vec::new();
+        {
+            let existing_revocations = self.gruppi.get(&group_id).map(|g| &g.revoche);
+            let existing_count = existing_revocations.map_or(0, HashMap::len);
+            let mut inserted_new = 0_usize;
+            for revoca in &revoche {
+                let aggiorna = match existing_revocations.and_then(|r| r.get(revoca.destinatario()))
+                {
+                    Some(esistente) => revoca.epoca() > esistente.epoca(),
+                    None => {
+                        if existing_count + inserted_new < MASSIME_REVOCHE_PER_GRUPPO {
+                            inserted_new += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if aggiorna {
+                    revoche_da_applicare.push(revoca.clone());
+                }
+            }
+        }
+
+        let voci_coda = if ha_offline_mittente && let Some(archivio) = self.archivio.as_ref() {
+            match archivio.drena_coda_gruppo_dispositivo(
+                &mittente,
+                Some(&device_id),
+                &group_id,
+                ora,
+            ) {
+                Ok((voci, scaduti)) => {
+                    if scaduti > 0 {
+                        esito_coda.expired += scaduti as u64;
+                        esito_coda.queue_changed = true;
+                    }
+                    voci
+                }
+                Err(_) => {
+                    tracing::warn!(evento = "errore_archivio_drena_coda_gruppo");
+                    return Err(ErroreRelay::ServizioNonDisponibile);
+                }
+            }
+        } else {
+            Vec::new()
+        };
+
+        if let Some(archivio) = self.archivio.as_ref() {
+            if persisti_gruppo {
+                if archivio
+                    .salva_gruppo_completo(
+                        &group_id,
+                        &nome,
+                        &creatore_id,
+                        Some(&authoritative_creatore_id_nick),
+                        ora,
+                    )
+                    .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_salva_gruppo");
+                    return Err(ErroreRelay::ServizioNonDisponibile);
+                }
+                for revoca in &revoche_da_applicare {
+                    if archivio
+                        .salva_revoca_gruppo(&group_id, revoca, ora)
+                        .is_err()
+                    {
+                        tracing::warn!(evento = "errore_archivio_salva_revoca_gruppo");
+                        return Err(ErroreRelay::ServizioNonDisponibile);
+                    }
+                }
+            }
+            if ha_offline_mittente
+                && archivio
+                    .salva_membro_gruppo(
+                        &group_id,
+                        &MembroGruppoPersistito {
+                            tacitus_id: mittente.clone(),
+                            nickname: nickname.clone(),
+                            epoca: epoca_effettiva,
+                            firma: firma.clone(),
+                        },
+                        ora,
+                    )
+                    .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_salva_membro_gruppo");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
+        }
+
+        let connected_seq = self.alloc_seq();
+        let mut inviti_coda_da_rimuovere = Vec::new();
+        let mut revoche_espulse = Vec::new();
+        let mut identita_revocate_toccate = Vec::new();
+        {
+            let gruppo = self
+                .gruppi
+                .entry(group_id.clone())
+                .or_insert_with(|| GruppoAttivo {
+                    group_id: group_id.clone(),
+                    nome: nome.clone(),
+                    creatore_id: creatore_id.clone(),
+                    creatore_identity_nickname: Some(authoritative_creatore_id_nick.clone()),
+                    sessioni_online: HashMap::new(),
+                    membri_verificati: HashMap::new(),
+                    inviti_pendenti: HashMap::new(),
+                    revoche: HashMap::new(),
+                });
+            if gruppo.creatore_identity_nickname.is_none() {
+                gruppo.creatore_identity_nickname = Some(authoritative_creatore_id_nick);
+            }
+
+            for revoca in revoche_da_applicare {
+                let target_id = revoca.destinatario().clone();
+                let target_epoca = revoca.epoca();
+                gruppo.revoche.insert(target_id.clone(), revoca.clone());
+                if gruppo
+                    .inviti_pendenti
+                    .get(&target_id)
+                    .is_some_and(|inv| inv.epoca <= target_epoca)
+                {
+                    gruppo.inviti_pendenti.remove(&target_id);
+                    if let Some(archivio) = self.archivio.as_ref()
+                        && archivio
+                            .rimuovi_invito_gruppo(&group_id, &target_id)
+                            .is_err()
+                    {
+                        tracing::warn!(evento = "errore_archivio_rimuovi_invito_gruppo");
+                    }
+                    inviti_coda_da_rimuovere.push(target_id.clone());
+                }
+                let era_membro = gruppo
+                    .membri_verificati
+                    .get(&target_id)
+                    .is_some_and(|m| m.epoca <= target_epoca);
+                gruppo.sessioni_online.remove(&target_id);
+                if era_membro {
+                    gruppo.membri_verificati.remove(&target_id);
+                    if let Some(archivio) = self.archivio.as_ref()
+                        && archivio
+                            .rimuovi_membro_gruppo(&group_id, &target_id)
+                            .is_err()
+                    {
+                        tracing::warn!(evento = "errore_archivio_rimuovi_membro_gruppo");
+                    }
+                    revoche_espulse.push(revoca);
+                }
+                identita_revocate_toccate.push(target_id);
+            }
+
+            if gruppo
+                .inviti_pendenti
+                .get(&mittente)
+                .is_some_and(|inv| inv.epoca <= epoca)
+            {
+                gruppo.inviti_pendenti.remove(&mittente);
+                if let Some(archivio) = self.archivio.as_ref()
+                    && archivio
+                        .rimuovi_invito_gruppo(&group_id, &mittente)
+                        .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_rimuovi_invito_gruppo");
+                }
+            }
+        }
+        for target_id in inviti_coda_da_rimuovere {
+            self.rimuovi_invito_accodato_con_esito(&target_id, &group_id, esito_coda);
+        }
+
+        let membro = MembroGruppoOnline {
+            tacitus_id: mittente.clone(),
+            nickname: nickname.clone(),
+            epoca: epoca_effettiva,
+        };
+        let (
+            device_era_gia_online,
+            stato_membri,
+            stato_revoche,
+            device_ids_mittente,
+            altre_sessioni_online,
+            altri_verificati,
+        ) = {
+            let gruppo = self
+                .gruppi
+                .get_mut(&group_id)
+                .ok_or(ErroreRelay::GruppoNonDisponibile)?;
+            let device_era_gia_online = gruppo
+                .sessioni_online
+                .get(&mittente)
+                .is_some_and(|devs| devs.contains_key(&device_id));
+            gruppo
+                .sessioni_online
+                .entry(mittente.clone())
+                .or_default()
+                .insert(
+                    device_id.clone(),
+                    SessioneMembroGruppo {
+                        sessione: sessione.clone(),
+                        device_id: device_id.clone(),
+                        nickname,
+                        connected_seq,
+                    },
+                );
+            gruppo
+                .membri_verificati
+                .insert(mittente.clone(), membro.clone());
+
+            let stato_membri = Self::membri_stato_ordinati(gruppo);
+            let stato_revoche = Self::revoche_ordinate(gruppo);
+            let device_ids_mittente = Self::gruppo_device_ids_ordinati(gruppo, &mittente);
+            let altre_sessioni_online: Vec<SessionId> = Self::gruppo_sessioni_tutte(gruppo)
+                .into_iter()
+                .filter_map(|(_, _, s)| (s != sessione).then_some(s))
+                .collect();
+            let altri_verificati: Vec<TacitusId> = gruppo
+                .membri_verificati
+                .keys()
+                .filter(|id| *id != &mittente)
+                .cloned()
+                .collect();
+            (
+                device_era_gia_online,
+                stato_membri,
+                stato_revoche,
+                device_ids_mittente,
+                altre_sessioni_online,
+                altri_verificati,
+            )
+        };
+        for target_id in identita_revocate_toccate {
+            self.sincronizza_indice_gruppo_per_identita(&target_id, &group_id);
+        }
+        self.sincronizza_indice_gruppo_per_identita(&creatore_id, &group_id);
+        self.sincronizza_indice_gruppo_per_identita(&mittente, &group_id);
+
+        let mut eventi = vec![EventoRelay::Consegna {
+            sessione: sessione.clone(),
+            evento: EventoSessione::StatoGruppo {
+                richiesta,
+                group_id: group_id.clone(),
+                nome,
+                creatore_id,
+                membri: stato_membri,
+                revoche: stato_revoche,
+            },
+        }];
+
+        for voce in voci_coda {
+            eventi.push(EventoRelay::ConsegnaAccodata {
+                sessione: sessione.clone(),
+                queue_id: voce.id,
+                evento: self.normalizza_evento_accodato(voce.evento),
+            });
+        }
+
+        if !device_era_gia_online {
+            for sessione_peer in altre_sessioni_online {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: sessione_peer,
+                    evento: EventoSessione::MembroGruppoOnline {
+                        group_id: group_id.clone(),
+                        membro: membro.clone(),
+                        device_id: Some(device_id.clone()),
+                        device_ids: device_ids_mittente.clone(),
+                    },
+                });
+            }
+        }
+
+        for revoca in revoche_espulse {
+            for peer_id in &altri_verificati {
+                if peer_id == revoca.destinatario() {
+                    continue;
+                }
+                self.consegna_o_accoda_gruppo(
+                    &mittente,
+                    peer_id,
+                    EventoSessione::MembroGruppoRimosso {
+                        richiesta: None,
+                        group_id: group_id.clone(),
+                        revoca: revoca.clone(),
+                    },
+                    ora,
+                    &mut eventi,
+                    esito_coda,
+                );
+            }
+            if revoca.destinatario() != &mittente {
+                let target = revoca.destinatario().clone();
+                self.consegna_o_accoda_gruppo(
+                    &mittente,
+                    &target,
+                    EventoSessione::MembroGruppoRimosso {
+                        richiesta: None,
+                        group_id: group_id.clone(),
+                        revoca,
+                    },
+                    ora,
+                    &mut eventi,
+                    esito_coda,
+                );
+            }
+        }
+
+        Ok(eventi)
+    }
+
+    pub(in crate::application::relay::stato) fn elimina_gruppo(
+        &mut self,
+        sessione: &SessionId,
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        firma: Vec<u8>,
+        esito_coda: &mut EsitoCodaRelay,
+    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        let mittente = self.identita_della_sessione(sessione)?.clone();
+        if firma.len() != 64 {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+        if self
+            .gruppi_sciolti
+            .contains_key(&(group_id.clone(), mittente.clone()))
+        {
+            return Err(ErroreRelay::GruppoSciolto);
+        }
+        let gruppo_creatore = match self.gruppi.get(&group_id) {
+            Some(gruppo) => gruppo.creatore_id.clone(),
+            None if self.gruppi_sciolti.keys().any(|(gid, _)| gid == &group_id) => {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            None => return Err(ErroreRelay::GruppoNonDisponibile),
+        };
+        if gruppo_creatore != mittente {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+        let identita_mittente = self
+            .identita
+            .get(&mittente)
+            .ok_or(ErroreRelay::AutenticazioneFallita)?
+            .identita
+            .clone();
+        let creatore_doc = documento_da_identita(&identita_mittente)
+            .map_err(|_| ErroreRelay::RichiestaNonValida)?;
+        if !verifica_scioglimento_gruppo(&group_id, &creatore_doc, &firma) {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+
+        let ora = self.ora_unix_corrente();
+        let persisti_tombstone = self.identita_ha_offline_delivery(&mittente)
+            || self
+                .gruppi
+                .get(&group_id)
+                .is_some_and(|g| self.gruppo_ha_persistenza_attiva(g));
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio.rimuovi_gruppo(&group_id).is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_rimuovi_gruppo_elimina");
+            return Err(ErroreRelay::ServizioNonDisponibile);
+        }
+        let gruppo = self.rimuovi_gruppo_e_indici(&group_id);
+        self.registra_tombstone(
+            group_id.clone(),
+            mittente.clone(),
+            GruppoScioltoTombstone {
+                firma: firma.clone(),
+            },
+            ora,
+            persisti_tombstone,
+        );
+
+        let mut eventi = vec![EventoRelay::Consegna {
+            sessione: sessione.clone(),
+            evento: EventoSessione::GruppoEliminato {
+                richiesta,
+                group_id: group_id.clone(),
+            },
+        }];
+
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::GruppoSciolto {
+                        group_id: group_id.clone(),
+                        firma: firma.clone(),
+                    },
+                });
+            }
+        }
+
+        if let Some(gruppo) = gruppo {
+            let mut peer_ids: Vec<TacitusId> = gruppo
+                .membri_verificati
+                .keys()
+                .filter(|id| *id != &mittente)
+                .cloned()
+                .collect();
+            peer_ids.sort();
+            for peer_id in peer_ids {
+                self.consegna_o_accoda_gruppo(
+                    &mittente,
+                    &peer_id,
+                    EventoSessione::GruppoSciolto {
+                        group_id: group_id.clone(),
+                        firma: firma.clone(),
+                    },
+                    ora,
+                    &mut eventi,
+                    esito_coda,
+                );
+            }
+            let mut invitees: Vec<TacitusId> = gruppo.inviti_pendenti.keys().cloned().collect();
+            invitees.sort();
+            for target_id in invitees {
+                self.notifica_annullamento_invito(
+                    &mittente,
+                    &target_id,
+                    &group_id,
+                    ora,
+                    &mut eventi,
+                    esito_coda,
+                );
+            }
+        }
+
+        Ok(eventi)
+    }
+
+    pub(in crate::application::relay::stato) fn abbandona_gruppo(
+        &mut self,
+        sessione: &SessionId,
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        esito_coda: &mut EsitoCodaRelay,
+    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        let mittente = self.identita_della_sessione(sessione)?.clone();
+        {
+            let gruppo = self.gruppo_attivo(&group_id)?;
+            if gruppo.creatore_id == mittente {
+                return Err(ErroreRelay::RichiestaNonValida);
+            }
+            if !gruppo.membri_verificati.contains_key(&mittente) {
+                return Err(ErroreRelay::GruppoNonDisponibile);
+            }
+        }
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio
+                .rimuovi_membro_gruppo(&group_id, &mittente)
+                .is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_abbandona_gruppo");
+            return Err(ErroreRelay::ServizioNonDisponibile);
+        }
+        let gruppo = self.gruppo_attivo_mut(&group_id)?;
+        gruppo.sessioni_online.remove(&mittente);
+        gruppo.membri_verificati.remove(&mittente);
+        let mut altri_verificati: Vec<TacitusId> =
+            gruppo.membri_verificati.keys().cloned().collect();
+        altri_verificati.sort();
+        self.sincronizza_indice_gruppo_per_identita(&mittente, &group_id);
+        self.rimuovi_gruppo_se_inattivo(&group_id);
+
+        let ora = self.ora_unix_corrente();
+        let mut eventi = vec![EventoRelay::Consegna {
+            sessione: sessione.clone(),
+            evento: EventoSessione::GruppoAbbandonato {
+                richiesta,
+                group_id: group_id.clone(),
+            },
+        }];
+        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
+            if attiva != *sessione {
+                eventi.push(EventoRelay::Consegna {
+                    sessione: attiva,
+                    evento: EventoSessione::MembroGruppoUscito {
+                        group_id: group_id.clone(),
+                        tacitus_id: mittente.clone(),
+                    },
+                });
+            }
+        }
+        for peer_id in altri_verificati {
+            self.consegna_o_accoda_gruppo(
+                &mittente,
+                &peer_id,
+                EventoSessione::MembroGruppoUscito {
+                    group_id: group_id.clone(),
+                    tacitus_id: mittente.clone(),
+                },
+                ora,
+                &mut eventi,
+                esito_coda,
+            );
+        }
+        Ok(eventi)
+    }
+
+    fn registra_tombstone(
+        &mut self,
+        group_id: GroupId,
+        creatore_id: TacitusId,
+        tombstone: GruppoScioltoTombstone,
+        ora: i64,
+        persisti: bool,
+    ) {
+        let firma = tombstone.firma.clone();
+        let evicted =
+            self.registra_tombstone_locale(group_id.clone(), creatore_id.clone(), tombstone);
+        if persisti && let Some(archivio) = self.archivio.as_ref() {
+            for (ev_gid, ev_creator) in evicted {
+                if archivio
+                    .rimuovi_scioglimento_gruppo(&ev_gid, &ev_creator)
+                    .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_rimuovi_scioglimento");
+                }
+            }
+            if archivio
+                .salva_scioglimento_gruppo(&group_id, &creatore_id, &firma, ora)
+                .is_err()
+            {
+                tracing::warn!(evento = "errore_archivio_salva_scioglimento");
+            }
+        }
+    }
+
+    pub(in crate::application::relay::stato) fn registra_tombstone_locale(
+        &mut self,
+        group_id: GroupId,
+        creatore_id: TacitusId,
+        tombstone: GruppoScioltoTombstone,
+    ) -> Vec<(GroupId, TacitusId)> {
+        let mut evicted = Vec::new();
+        let chiave = (group_id.clone(), creatore_id.clone());
+        if !self.gruppi_sciolti.contains_key(&chiave) {
+            let coda_creatore = self
+                .ordine_tombstone_per_identita
+                .entry(creatore_id.clone())
+                .or_default();
+            if coda_creatore.len() >= MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA
+                && let Some(vecchio_gid) = coda_creatore.pop_front()
+            {
+                let vecchia_chiave = (vecchio_gid, creatore_id.clone());
+                self.gruppi_sciolti.remove(&vecchia_chiave);
+                self.ordine_gruppi_sciolti
+                    .retain(|entry| entry != &vecchia_chiave);
+                evicted.push(vecchia_chiave);
+            }
+            if self.ordine_gruppi_sciolti.len() >= MASSIMI_GRUPPI_SCIOLTI
+                && let Some((vecchio_gid, vecchio_creatore)) =
+                    self.ordine_gruppi_sciolti.pop_front()
+            {
+                self.gruppi_sciolti
+                    .remove(&(vecchio_gid.clone(), vecchio_creatore.clone()));
+                if let Some(coda) = self
+                    .ordine_tombstone_per_identita
+                    .get_mut(&vecchio_creatore)
+                {
+                    coda.retain(|gid| gid != &vecchio_gid);
+                    if coda.is_empty() {
+                        self.ordine_tombstone_per_identita.remove(&vecchio_creatore);
+                    }
+                }
+                evicted.push((vecchio_gid, vecchio_creatore));
+            }
+            self.ordine_tombstone_per_identita
+                .entry(creatore_id)
+                .or_default()
+                .push_back(group_id);
+            self.ordine_gruppi_sciolti.push_back(chiave.clone());
+        }
+        self.gruppi_sciolti.insert(chiave, tombstone);
+        evicted
+    }
+}

@@ -23,11 +23,9 @@ use tokio::{
 use url::{Host, Url};
 
 use crate::{
+    application::ports::archivio_relay::{ArchivioPush, PushSubscriptionRecord},
     domain::identita::TacitusId,
-    infrastructure::{
-        osservabilita::{EsitoWebPush, Metriche},
-        storage::{PushSubscriptionRecord, SqliteStore},
-    },
+    infrastructure::osservabilita::{EsitoWebPush, Metriche},
 };
 
 use super::{
@@ -467,13 +465,13 @@ impl PushTransport for ReqwestPushTransport {
 /// Spawns the production non-blocking Web Push worker with 5-second per-recipient coalescing.
 pub fn avvia_web_push_worker(
     push_rx: mpsc::Receiver<TacitusId>,
-    store: SqliteStore,
+    archivio_push: Arc<dyn ArchivioPush>,
     metriche: Metriche,
     vapid: VapidConfig,
 ) -> JoinHandle<()> {
     avvia_web_push_worker_con_opzioni(
         push_rx,
-        store,
+        archivio_push,
         metriche,
         vapid,
         Arc::new(ReqwestPushTransport::new()),
@@ -484,7 +482,7 @@ pub fn avvia_web_push_worker(
 /// Spawns the Web Push worker with an injectable transport and coalescing window (for integration tests).
 pub fn avvia_web_push_worker_con_opzioni(
     mut push_rx: mpsc::Receiver<TacitusId>,
-    store: SqliteStore,
+    archivio_push: Arc<dyn ArchivioPush>,
     metriche: Metriche,
     vapid: VapidConfig,
     transport: Arc<dyn PushTransport>,
@@ -512,10 +510,10 @@ pub fn avvia_web_push_worker_con_opzioni(
                         continue;
                     }
 
-                    let store_read = store.clone();
+                    let push_read = Arc::clone(&archivio_push);
                     let recipient_query = recipient.clone();
                     let subs = match tokio::task::spawn_blocking(move || {
-                        store_read.list_push_subscriptions(&recipient_query)
+                        push_read.elenca_sottoscrizioni_push(&recipient_query)
                     })
                     .await
                     {
@@ -541,7 +539,7 @@ pub fn avvia_web_push_worker_con_opzioni(
                     }
                     cooldowns.insert(recipient, now + coalesce_window);
 
-                    let store_task = store.clone();
+                    let push_task = Arc::clone(&archivio_push);
                     let metriche_task = metriche.clone();
                     let vapid_task = vapid.clone();
                     let transport_task = Arc::clone(&transport);
@@ -550,7 +548,7 @@ pub fn avvia_web_push_worker_con_opzioni(
                         let _batch_guard = batch_permit;
                         invia_a_sottoscrizioni(
                             subs,
-                            store_task,
+                            push_task,
                             metriche_task,
                             vapid_task,
                             transport_task,
@@ -568,7 +566,7 @@ pub fn avvia_web_push_worker_con_opzioni(
 
 async fn invia_a_sottoscrizioni(
     subs: Vec<PushSubscriptionRecord>,
-    store: SqliteStore,
+    archivio_push: Arc<dyn ArchivioPush>,
     metriche: Metriche,
     vapid: VapidConfig,
     transport: Arc<dyn PushTransport>,
@@ -576,7 +574,7 @@ async fn invia_a_sottoscrizioni(
 ) {
     let mut dispatches = JoinSet::new();
     for sub in subs {
-        let store = store.clone();
+        let archivio_push = Arc::clone(&archivio_push);
         let metriche = metriche.clone();
         let vapid = vapid.clone();
         let transport = Arc::clone(&transport);
@@ -586,7 +584,7 @@ async fn invia_a_sottoscrizioni(
             else {
                 let endpoint_del = sub.endpoint;
                 if let Ok(Ok((_, total))) = tokio::task::spawn_blocking(move || {
-                    store.delete_push_subscription_by_endpoint(&endpoint_del)
+                    archivio_push.rimuovi_sottoscrizione_push_per_endpoint(&endpoint_del)
                 })
                 .await
                 {
@@ -625,7 +623,7 @@ async fn invia_a_sottoscrizioni(
                 EsitoHttpPush::Gone => {
                     let endpoint_del = sub.endpoint;
                     if let Ok(Ok((_, total))) = tokio::task::spawn_blocking(move || {
-                        store.delete_push_subscription_by_endpoint(&endpoint_del)
+                        archivio_push.rimuovi_sottoscrizione_push_per_endpoint(&endpoint_del)
                     })
                     .await
                     {

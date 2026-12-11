@@ -38,6 +38,16 @@ use crate::{
 
 const INTERVALLO_PULIZIA_SCADENZE: Duration = Duration::from_secs(15 * 60);
 
+pub struct RegistrazioneDispositivo {
+    pub tacitus_id: TacitusId,
+    pub device_id: DeviceId,
+    pub device_public_key: Vec<u8>,
+    pub blocchi: Vec<Blocco>,
+    pub features: Vec<String>,
+    pub sessione: SessionId,
+    pub destinatario: Arc<dyn DestinatarioSessione>,
+}
+
 enum MessaggioActor {
     Esegui {
         comando: ComandoRelay,
@@ -51,13 +61,7 @@ enum MessaggioActor {
         risposta: oneshot::Sender<Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>>,
     },
     RegistraDispositivo {
-        tacitus_id: TacitusId,
-        device_id: DeviceId,
-        device_public_key: Vec<u8>,
-        blocchi: Vec<Blocco>,
-        features: Vec<String>,
-        sessione: SessionId,
-        destinatario: Arc<dyn DestinatarioSessione>,
+        registrazione: RegistrazioneDispositivo,
         risposta: oneshot::Sender<Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>>,
     },
     Scadenza(ComandoRelay),
@@ -178,27 +182,14 @@ impl RelayHandle {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn registra_dispositivo_collegato(
         &self,
-        tacitus_id: TacitusId,
-        device_id: DeviceId,
-        device_public_key: Vec<u8>,
-        blocchi: Vec<Blocco>,
-        features: Vec<String>,
-        sessione: SessionId,
-        destinatario: Arc<dyn DestinatarioSessione>,
+        registrazione: RegistrazioneDispositivo,
     ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
     {
         self.invia_richiesta_actor(
             |risposta| MessaggioActor::RegistraDispositivo {
-                tacitus_id,
-                device_id,
-                device_public_key,
-                blocchi,
-                features,
-                sessione,
-                destinatario,
+                registrazione,
                 risposta,
             },
             true,
@@ -480,24 +471,10 @@ impl RelayActor {
                             let _ = risposta.send(risultato);
                         }
                         MessaggioActor::RegistraDispositivo {
-                            tacitus_id,
-                            device_id,
-                            device_public_key,
-                            blocchi,
-                            features,
-                            sessione,
-                            destinatario,
+                            registrazione,
                             risposta,
                         } => {
-                            let risultato = self.registra_dispositivo(
-                                tacitus_id,
-                                device_id,
-                                device_public_key,
-                                blocchi,
-                                features,
-                                sessione,
-                                destinatario,
-                            );
+                            let risultato = self.registra_dispositivo(registrazione);
                             let _ = risposta.send(risultato);
                         }
                         MessaggioActor::Scadenza(comando) => {
@@ -677,17 +654,19 @@ impl RelayActor {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn registra_dispositivo(
         &mut self,
-        tacitus_id: TacitusId,
-        device_id: DeviceId,
-        device_public_key: Vec<u8>,
-        blocchi: Vec<Blocco>,
-        features: Vec<String>,
-        sessione: SessionId,
-        destinatario: Arc<dyn DestinatarioSessione>,
+        registrazione: RegistrazioneDispositivo,
     ) -> Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore> {
+        let RegistrazioneDispositivo {
+            tacitus_id,
+            device_id,
+            device_public_key,
+            blocchi,
+            features,
+            sessione,
+            destinatario,
+        } = registrazione;
         self.destinatari
             .insert(sessione.clone(), Arc::clone(&destinatario));
         let (risultato, esito_coda) = self.relay.registra_dispositivo_collegato_con_dettagli(

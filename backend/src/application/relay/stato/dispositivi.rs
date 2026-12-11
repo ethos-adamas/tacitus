@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
-use tacitus_protocol::{parse_device_id, verify_device_certificate, verify_device_revocation};
+use tacitus_protocol::{
+    DeviceAuthProof, DeviceCertificateCheck, DeviceRevocationCheck, parse_device_id,
+    verify_device_certificate, verify_device_revocation,
+};
 
 use crate::{
     application::relay::{ErroreRelay, EventoRelay, EventoSessione, MotivoChiusura},
@@ -83,7 +86,7 @@ impl Relay {
         passkey: PasskeyIdentita,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let identita = self.identita_della_sessione(sessione)?.clone();
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         if let Some(archivio) = self.archivio.as_ref()
             && archivio.salva_passkey(&identita, &passkey, ora).is_err()
         {
@@ -140,18 +143,22 @@ impl Relay {
             self.chiave_autorita_dispositivi(&identita, &certificato.autorizzazione)?;
         let did_bytes = parse_device_id(certificato.device_id.as_str())
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
-        verify_device_certificate(
-            &identita.to_bytes(),
-            &authority_key,
-            &did_bytes,
-            &certificato.device_public_key,
-            &certificato.label,
-            certificato.epoch,
+        let proof = DeviceAuthProof::from_parts(
             certificato.autorizzazione.auth_kind(),
             certificato.autorizzazione.firma(),
             certificato.autorizzazione.authenticator_data(),
             certificato.autorizzazione.client_data_json(),
         )
+        .map_err(|_| ErroreRelay::AutenticazioneFallita)?;
+        verify_device_certificate(&DeviceCertificateCheck {
+            tacitus_id: &identita.to_bytes(),
+            authority_public_key: &authority_key,
+            device_id: &did_bytes,
+            device_public_key: &certificato.device_public_key,
+            label: &certificato.label,
+            epoch: certificato.epoch,
+            proof,
+        })
         .map_err(|_| ErroreRelay::AutenticazioneFallita)?;
 
         let current_count = self
@@ -166,7 +173,7 @@ impl Relay {
             return Err(ErroreRelay::CapacitaEsaurita);
         }
 
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         let expires_at = ora.saturating_add(PAIRING_KEY_BUNDLE_TTL_SECS);
         if let Some(archivio) = self.archivio.as_ref() {
             if archivio
@@ -252,19 +259,23 @@ impl Relay {
         let authority_key = self.chiave_autorita_dispositivi(&identita, &revoca.autorizzazione)?;
         let did_bytes = parse_device_id(revoca.target_device_id.as_str())
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
-        verify_device_revocation(
-            &identita.to_bytes(),
-            &authority_key,
-            &did_bytes,
-            revoca.epoch,
+        let proof = DeviceAuthProof::from_parts(
             revoca.autorizzazione.auth_kind(),
             revoca.autorizzazione.firma(),
             revoca.autorizzazione.authenticator_data(),
             revoca.autorizzazione.client_data_json(),
         )
         .map_err(|_| ErroreRelay::AutenticazioneFallita)?;
+        verify_device_revocation(&DeviceRevocationCheck {
+            tacitus_id: &identita.to_bytes(),
+            authority_public_key: &authority_key,
+            target_device_id: &did_bytes,
+            epoch: revoca.epoch,
+            proof,
+        })
+        .map_err(|_| ErroreRelay::AutenticazioneFallita)?;
 
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         if let Some(archivio) = self.archivio.as_ref()
             && archivio
                 .salva_revoca_dispositivo(&identita, &revoca, ora)

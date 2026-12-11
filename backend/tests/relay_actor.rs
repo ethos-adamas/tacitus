@@ -610,13 +610,15 @@ async fn pulizia_scadenze_actor_rimuove_pairing_key_bundle_e_cronologia_richiest
     let (dev2_dest, _dev2_eventi) = nuovo_canale_sessione(dev2_s.clone(), 16);
     let iniziali_dev2 = relay
         .registra_dispositivo_collegato(
-            alice_tid,
-            dev2,
-            dev2_pk,
-            vec![],
-            vec!["offline_delivery".to_owned()],
-            dev2_s,
-            dev2_dest,
+            tacitus_backend::infrastructure::actors::RegistrazioneDispositivo {
+                tacitus_id: alice_tid,
+                device_id: dev2,
+                device_public_key: dev2_pk,
+                blocchi: vec![],
+                features: vec!["offline_delivery".to_owned()],
+                sessione: dev2_s,
+                destinatario: dev2_dest,
+            },
         )
         .await
         .unwrap();

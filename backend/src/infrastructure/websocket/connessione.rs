@@ -118,13 +118,15 @@ pub(super) async fn gestisci_connessione(
                 .collect();
             let iniziali = match relay
                 .registra_dispositivo_collegato(
-                    tacitus_id.clone(),
-                    device_id,
-                    device_public_key,
-                    blocchi,
-                    features,
-                    sessione.clone(),
-                    destinatario,
+                    crate::infrastructure::actors::RegistrazioneDispositivo {
+                        tacitus_id: tacitus_id.clone(),
+                        device_id,
+                        device_public_key,
+                        blocchi,
+                        features,
+                        sessione: sessione.clone(),
+                        destinatario,
+                    },
                 )
                 .await
             {

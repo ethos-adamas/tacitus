@@ -1,9 +1,4 @@
 #[cfg(feature = "client-crypto")]
-use aes_gcm_siv::{
-    Aes256GcmSiv, KeyInit, Nonce,
-    aead::{Aead, Payload},
-};
-#[cfg(feature = "client-crypto")]
 use p256::{
     ecdsa::{
         Signature, SigningKey, VerifyingKey,
@@ -18,18 +13,21 @@ use std::collections::BTreeMap;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-#[cfg(feature = "wasm")]
-use crate::js_error;
 #[cfg(feature = "client-crypto")]
-use crate::{
-    CONTENT_VERSION, DecryptedMessage, PADDING_BUCKETS, VERSION, chain_keys, decode, decode_fixed,
-    decode_padded_plaintext, decode_secret_fixed, encode, padded_plaintext,
-    padded_plaintext_with_id, random_array, validate_message_content, validate_message_text,
+use crate::codec::{decode, decode_fixed, decode_secret_fixed, encode, random_array};
+use crate::codec::{fixed, format_tacitus_id, parse_tacitus_id};
+#[cfg(feature = "client-crypto")]
+use crate::identity::VERSION;
+use crate::identity::{IdentityDocument, verify_signature};
+#[cfg(feature = "client-crypto")]
+use crate::ratchet::{
+    CONTENT_VERSION, DecryptedMessage, PADDING_BUCKETS, aead_encrypt, chain_keys,
+    decrypt_padded_message, padded_plaintext, padded_plaintext_with_id, validate_message_content,
+    validate_message_text,
 };
-use crate::{
-    IdentityDocument, ProtocolError, error, fixed, format_tacitus_id, parse_tacitus_id,
-    verify_signature,
-};
+#[cfg(feature = "wasm")]
+use crate::wasm::js_error;
+use crate::{ProtocolError, error};
 
 pub const MIN_GROUP_NAME_CHARS: usize = 3;
 pub const MAX_GROUP_NAME_CHARS: usize = 32;
@@ -377,27 +375,20 @@ impl GroupSenderKey {
             };
             let associated_data = header.associated_data()?;
             let (mut next_chain, mut message_key) = chain_keys(&self.chain_key);
-            let cipher = match Aes256GcmSiv::new_from_slice(&message_key) {
-                Ok(cipher) => cipher,
-                Err(_) => {
-                    next_chain.zeroize();
-                    message_key.zeroize();
-                    return Err(error("invalid message key"));
-                }
-            };
-            let encrypted = cipher.encrypt(
-                &Nonce::from(nonce),
-                Payload {
-                    msg: &plaintext,
-                    aad: &associated_data,
-                },
+            let encrypted = aead_encrypt(
+                &message_key,
+                &nonce,
+                &associated_data,
+                &plaintext,
+                "invalid message key",
+                "cannot encrypt group message",
             );
             message_key.zeroize();
             let ciphertext = match encrypted {
                 Ok(ciphertext) => ciphertext,
-                Err(_) => {
+                Err(err) => {
                     next_chain.zeroize();
-                    return Err(error("cannot encrypt group message"));
+                    return Err(err);
                 }
             };
             let signature: Signature = match self
@@ -614,7 +605,13 @@ impl GroupReceiverKey {
             let Some(mut msg_key) = self.skipped_keys.get(&msg_iter).copied() else {
                 return Err(error("out-of-order or replayed group message"));
             };
-            let decrypted = decrypt_group_payload(&msg_key, &nonce, &associated_data, &ciphertext);
+            let decrypted = decrypt_padded_message(
+                &msg_key,
+                &nonce,
+                &associated_data,
+                &ciphertext,
+                "group message authentication failed",
+            );
             msg_key.zeroize();
             let message = decrypted?;
             if let Some(mut consumed) = self.skipped_keys.remove(&msg_iter) {
@@ -647,7 +644,13 @@ impl GroupReceiverKey {
         candidate_chain = next_chain;
         next_chain.zeroize();
 
-        let decrypted = decrypt_group_payload(&message_key, &nonce, &associated_data, &ciphertext);
+        let decrypted = decrypt_padded_message(
+            &message_key,
+            &nonce,
+            &associated_data,
+            &ciphertext,
+            "group message authentication failed",
+        );
         message_key.zeroize();
         let message = match decrypted {
             Ok(message) => message,
@@ -1054,29 +1057,6 @@ fn generate_ephemeral_signing_key() -> Result<SigningKey, ProtocolError> {
         }
     }
     Err(error("random generator unavailable"))
-}
-
-#[cfg(feature = "client-crypto")]
-fn decrypt_group_payload(
-    message_key: &[u8; 32],
-    nonce: &[u8; 12],
-    associated_data: &[u8],
-    ciphertext: &[u8],
-) -> Result<DecryptedMessage, ProtocolError> {
-    let cipher =
-        Aes256GcmSiv::new_from_slice(message_key).map_err(|_| error("invalid message key"))?;
-    let mut plaintext = cipher
-        .decrypt(
-            &Nonce::from(*nonce),
-            Payload {
-                msg: ciphertext,
-                aad: associated_data,
-            },
-        )
-        .map_err(|_| error("group message authentication failed"))?;
-    let result = decode_padded_plaintext(&plaintext);
-    plaintext.zeroize();
-    result
 }
 
 #[cfg(all(test, feature = "client-crypto"))]

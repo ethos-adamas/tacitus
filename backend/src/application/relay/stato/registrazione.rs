@@ -132,7 +132,7 @@ impl Relay {
                 .map_or_else(|| DEFAULT_DEVICE_LABEL.to_owned(), |d| d.label.clone())
         });
 
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         self.pulisci_tombstone_blocchi_scaduti(ora);
         let blocchi_effettivi: Vec<Blocco> = blocchi
             .into_iter()
@@ -491,7 +491,7 @@ impl Relay {
             return (Err(ErroreRelay::CapacitaEsaurita), esito_coda);
         }
 
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         self.pulisci_tombstone_blocchi_scaduti(ora);
         let blocchi_effettivi: Vec<Blocco> = blocchi
             .into_iter()
@@ -738,7 +738,7 @@ impl Relay {
         let validated_nickname =
             Nickname::parse(&normalized).map_err(|_| ErroreRelay::RichiestaNonValida)?;
 
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         if let Some(archivio) = self.archivio.as_ref()
             && archivio
                 .aggiorna_nickname_identita(&mittente, validated_nickname.as_str(), updated_at, ora)
@@ -784,21 +784,21 @@ impl Relay {
             .map(|set| set.iter().cloned().collect())
             .unwrap_or_default();
         for group_id in gruppi_candidati {
-            let Some(stanza) = self.gruppi.get_mut(&group_id) else {
+            let Some(gruppo) = self.gruppi.get_mut(&group_id) else {
                 continue;
             };
             let mut touched_group = false;
-            if let Some(member) = stanza.membri_verificati.get_mut(&mittente) {
+            if let Some(member) = gruppo.membri_verificati.get_mut(&mittente) {
                 member.nickname = normalized.clone();
                 touched_group = true;
             }
-            if let Some(dev_sessions) = stanza.sessioni_online.get_mut(&mittente) {
+            if let Some(dev_sessions) = gruppo.sessioni_online.get_mut(&mittente) {
                 for entry in dev_sessions.values_mut() {
                     entry.nickname = normalized.clone();
                 }
             }
             let mut touched_invite_targets: Vec<TacitusId> = Vec::new();
-            for (target_id, inv) in &mut stanza.inviti_pendenti {
+            for (target_id, inv) in &mut gruppo.inviti_pendenti {
                 if inv.creatore_id == mittente {
                     inv.creatore_nickname = normalized.clone();
                     if *target_id != mittente {
@@ -808,7 +808,7 @@ impl Relay {
             }
             if touched_group || !touched_invite_targets.is_empty() {
                 let mut peers_set: HashSet<TacitusId> = if touched_group {
-                    stanza
+                    gruppo
                         .membri_verificati
                         .keys()
                         .filter(|id| *id != &mittente)

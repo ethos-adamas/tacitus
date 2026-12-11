@@ -5,11 +5,12 @@ use sha2::{Digest, Sha256};
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-#[cfg(feature = "wasm")]
-use crate::js_error;
 #[cfg(feature = "client-crypto")]
-use crate::random_array;
-use crate::{ProtocolError, error, fixed, format_tacitus_id, parse_tacitus_id};
+use crate::codec::random_array;
+use crate::codec::{fixed, format_tacitus_id, parse_tacitus_id};
+#[cfg(feature = "wasm")]
+use crate::wasm::js_error;
+use crate::{ProtocolError, error};
 
 const MIN_DEVICE_LABEL_CHARS: usize = 1;
 const MAX_DEVICE_LABEL_CHARS: usize = 32;
@@ -22,6 +23,67 @@ struct WebAuthnClientData {
     #[serde(rename = "type")]
     kind: String,
     challenge: String,
+}
+
+/// Cryptographic authority proof attached to a device authorization or revocation certificate.
+#[derive(Clone, Copy, Debug)]
+pub enum DeviceAuthProof<'a> {
+    Direct {
+        signature: &'a [u8],
+    },
+    WebAuthn {
+        signature: &'a [u8],
+        authenticator_data: &'a [u8],
+        client_data_json: &'a [u8],
+    },
+}
+
+impl<'a> DeviceAuthProof<'a> {
+    /// Parses a wire `auth_kind` (`"direct"` or `"webauthn"`) and its signature components into a typed proof.
+    pub fn from_parts(
+        auth_kind: &str,
+        signature: &'a [u8],
+        authenticator_data: Option<&'a [u8]>,
+        client_data_json: Option<&'a [u8]>,
+    ) -> Result<Self, ProtocolError> {
+        match auth_kind {
+            "direct" => Ok(Self::Direct { signature }),
+            "webauthn" => {
+                let authenticator_data = authenticator_data
+                    .ok_or_else(|| error("missing WebAuthn authenticatorData"))?;
+                let client_data_json =
+                    client_data_json.ok_or_else(|| error("missing WebAuthn clientDataJSON"))?;
+                Ok(Self::WebAuthn {
+                    signature,
+                    authenticator_data,
+                    client_data_json,
+                })
+            }
+            _ => Err(error("unsupported device auth kind")),
+        }
+    }
+}
+
+/// Command parameter object carrying all inputs required to verify a device authorization certificate.
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceCertificateCheck<'a> {
+    pub tacitus_id: &'a [u8],
+    pub authority_public_key: &'a [u8],
+    pub device_id: &'a [u8],
+    pub device_public_key: &'a [u8],
+    pub label: &'a str,
+    pub epoch: u64,
+    pub proof: DeviceAuthProof<'a>,
+}
+
+/// Command parameter object carrying all inputs required to verify a device revocation certificate.
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceRevocationCheck<'a> {
+    pub tacitus_id: &'a [u8],
+    pub authority_public_key: &'a [u8],
+    pub target_device_id: &'a [u8],
+    pub epoch: u64,
+    pub proof: DeviceAuthProof<'a>,
 }
 
 /// Generates a random 128-bit Device ID formatted in Crockford Base32 (`5-5-5-5-6`).
@@ -199,70 +261,105 @@ pub fn verify_webauthn_p256_signature(
     verify_direct_p256_signature(public_key, &signed_data, signature)
 }
 
-/// Verifies a device authorization certificate signed directly or via WebAuthn Passkey.
-#[allow(clippy::too_many_arguments)]
-pub fn verify_device_certificate(
-    tacitus_id: &[u8],
+fn verify_authority_signature(
     authority_public_key: &[u8],
-    device_id: &[u8],
-    device_public_key: &[u8],
-    label: &str,
-    epoch: u64,
-    auth_kind: &str,
-    signature: &[u8],
-    authenticator_data: Option<&[u8]>,
-    client_data_json: Option<&[u8]>,
+    payload: &[u8],
+    proof: DeviceAuthProof<'_>,
 ) -> Result<(), ProtocolError> {
-    let payload =
-        device_certificate_payload(tacitus_id, device_id, device_public_key, label, epoch)?;
-    match auth_kind {
-        "direct" => verify_direct_p256_signature(authority_public_key, &payload, signature),
-        "webauthn" => {
-            let auth_data =
-                authenticator_data.ok_or_else(|| error("missing WebAuthn authenticatorData"))?;
-            let client_data =
-                client_data_json.ok_or_else(|| error("missing WebAuthn clientDataJSON"))?;
-            verify_webauthn_p256_signature(
-                authority_public_key,
-                auth_data,
-                client_data,
-                signature,
-                &payload,
-            )
+    match proof {
+        DeviceAuthProof::Direct { signature } => {
+            verify_direct_p256_signature(authority_public_key, payload, signature)
         }
-        _ => Err(error("unsupported device auth kind")),
+        DeviceAuthProof::WebAuthn {
+            signature,
+            authenticator_data,
+            client_data_json,
+        } => verify_webauthn_p256_signature(
+            authority_public_key,
+            authenticator_data,
+            client_data_json,
+            signature,
+            payload,
+        ),
     }
 }
 
+/// Verifies a device authorization certificate signed directly or via WebAuthn Passkey.
+pub fn verify_device_certificate(check: &DeviceCertificateCheck<'_>) -> Result<(), ProtocolError> {
+    let payload = device_certificate_payload(
+        check.tacitus_id,
+        check.device_id,
+        check.device_public_key,
+        check.label,
+        check.epoch,
+    )?;
+    verify_authority_signature(check.authority_public_key, &payload, check.proof)
+}
+
 /// Verifies a device revocation certificate signed directly or via WebAuthn Passkey.
-#[allow(clippy::too_many_arguments)]
-pub fn verify_device_revocation(
-    tacitus_id: &[u8],
-    authority_public_key: &[u8],
-    target_device_id: &[u8],
-    epoch: u64,
-    auth_kind: &str,
-    signature: &[u8],
-    authenticator_data: Option<&[u8]>,
-    client_data_json: Option<&[u8]>,
-) -> Result<(), ProtocolError> {
-    let payload = device_revocation_payload(tacitus_id, target_device_id, epoch)?;
-    match auth_kind {
-        "direct" => verify_direct_p256_signature(authority_public_key, &payload, signature),
-        "webauthn" => {
-            let auth_data =
-                authenticator_data.ok_or_else(|| error("missing WebAuthn authenticatorData"))?;
-            let client_data =
-                client_data_json.ok_or_else(|| error("missing WebAuthn clientDataJSON"))?;
-            verify_webauthn_p256_signature(
-                authority_public_key,
-                auth_data,
-                client_data,
-                signature,
-                &payload,
-            )
+pub fn verify_device_revocation(check: &DeviceRevocationCheck<'_>) -> Result<(), ProtocolError> {
+    let payload = device_revocation_payload(check.tacitus_id, check.target_device_id, check.epoch)?;
+    verify_authority_signature(check.authority_public_key, &payload, check.proof)
+}
+
+#[cfg(feature = "wasm")]
+#[wasm_bindgen(js_name = DeviceAuthProof)]
+pub struct WasmDeviceAuthProof {
+    auth_kind: String,
+    signature: Vec<u8>,
+    authenticator_data: Option<Vec<u8>>,
+    client_data_json: Option<Vec<u8>>,
+}
+
+#[cfg(feature = "wasm")]
+#[wasm_bindgen(js_class = DeviceAuthProof)]
+impl WasmDeviceAuthProof {
+    #[wasm_bindgen(js_name = direct)]
+    pub fn direct(signature: Vec<u8>) -> Self {
+        Self {
+            auth_kind: "direct".to_owned(),
+            signature,
+            authenticator_data: None,
+            client_data_json: None,
         }
-        _ => Err(error("unsupported device auth kind")),
+    }
+
+    #[wasm_bindgen(js_name = webauthn)]
+    pub fn webauthn(
+        signature: Vec<u8>,
+        authenticator_data: Vec<u8>,
+        client_data_json: Vec<u8>,
+    ) -> Self {
+        Self {
+            auth_kind: "webauthn".to_owned(),
+            signature,
+            authenticator_data: Some(authenticator_data),
+            client_data_json: Some(client_data_json),
+        }
+    }
+
+    #[wasm_bindgen(js_name = fromParts)]
+    pub fn from_parts(
+        auth_kind: String,
+        signature: Vec<u8>,
+        authenticator_data: Option<Vec<u8>>,
+        client_data_json: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            auth_kind,
+            signature,
+            authenticator_data,
+            client_data_json,
+        }
+    }
+
+    fn as_proof(&self) -> Result<DeviceAuthProof<'_>, ProtocolError> {
+        DeviceAuthProof::from_parts(
+            &self.auth_kind,
+            &self.signature,
+            self.authenticator_data.as_deref(),
+            self.client_data_json.as_deref(),
+        )
     }
 }
 
@@ -313,7 +410,6 @@ pub fn wasm_device_auth_payload(
 
 #[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyDeviceCertificate)]
-#[allow(clippy::too_many_arguments)]
 pub fn wasm_verify_device_certificate(
     tacitus_id: &str,
     authority_public_key: &[u8],
@@ -321,53 +417,42 @@ pub fn wasm_verify_device_certificate(
     device_public_key: &[u8],
     label: &str,
     epoch: u64,
-    auth_kind: &str,
-    signature: &[u8],
-    authenticator_data: Option<Vec<u8>>,
-    client_data_json: Option<Vec<u8>>,
+    proof: &WasmDeviceAuthProof,
 ) -> Result<(), JsValue> {
     let tid = parse_tacitus_id(tacitus_id).map_err(js_error)?;
     let did = parse_device_id(device_id).map_err(js_error)?;
-    verify_device_certificate(
-        &tid,
+    let proof = proof.as_proof().map_err(js_error)?;
+    verify_device_certificate(&DeviceCertificateCheck {
+        tacitus_id: &tid,
         authority_public_key,
-        &did,
+        device_id: &did,
         device_public_key,
         label,
         epoch,
-        auth_kind,
-        signature,
-        authenticator_data.as_deref(),
-        client_data_json.as_deref(),
-    )
+        proof,
+    })
     .map_err(js_error)
 }
 
 #[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyDeviceRevocation)]
-#[allow(clippy::too_many_arguments)]
 pub fn wasm_verify_device_revocation(
     tacitus_id: &str,
     authority_public_key: &[u8],
     target_device_id: &str,
     epoch: u64,
-    auth_kind: &str,
-    signature: &[u8],
-    authenticator_data: Option<Vec<u8>>,
-    client_data_json: Option<Vec<u8>>,
+    proof: &WasmDeviceAuthProof,
 ) -> Result<(), JsValue> {
     let tid = parse_tacitus_id(tacitus_id).map_err(js_error)?;
     let did = parse_device_id(target_device_id).map_err(js_error)?;
-    verify_device_revocation(
-        &tid,
+    let proof = proof.as_proof().map_err(js_error)?;
+    verify_device_revocation(&DeviceRevocationCheck {
+        tacitus_id: &tid,
         authority_public_key,
-        &did,
+        target_device_id: &did,
         epoch,
-        auth_kind,
-        signature,
-        authenticator_data.as_deref(),
-        client_data_json.as_deref(),
-    )
+        proof,
+    })
     .map_err(js_error)
 }
 
@@ -410,48 +495,47 @@ mod tests {
         let cert_payload =
             device_certificate_payload(&tid, &did, &dev_pk, "Desktop Linux", 1).unwrap();
         let cert_sig: Signature = root_sk.sign(&cert_payload);
-        verify_device_certificate(
-            &tid,
-            &root_pk,
-            &did,
-            &dev_pk,
-            "Desktop Linux",
-            1,
-            "direct",
-            cert_sig.to_bytes().as_slice(),
-            None,
-            None,
-        )
+        let cert_sig_bytes = cert_sig.to_bytes();
+        verify_device_certificate(&DeviceCertificateCheck {
+            tacitus_id: &tid,
+            authority_public_key: &root_pk,
+            device_id: &did,
+            device_public_key: &dev_pk,
+            label: "Desktop Linux",
+            epoch: 1,
+            proof: DeviceAuthProof::Direct {
+                signature: cert_sig_bytes.as_slice(),
+            },
+        })
         .unwrap();
 
         assert!(
-            verify_device_certificate(
-                &tid,
-                &root_pk,
-                &did,
-                &dev_pk,
-                "Tampered Label",
-                1,
-                "direct",
-                cert_sig.to_bytes().as_slice(),
-                None,
-                None,
-            )
+            verify_device_certificate(&DeviceCertificateCheck {
+                tacitus_id: &tid,
+                authority_public_key: &root_pk,
+                device_id: &did,
+                device_public_key: &dev_pk,
+                label: "Tampered Label",
+                epoch: 1,
+                proof: DeviceAuthProof::Direct {
+                    signature: cert_sig_bytes.as_slice(),
+                },
+            })
             .is_err()
         );
 
         let rev_payload = device_revocation_payload(&tid, &did, 2).unwrap();
         let rev_sig: Signature = root_sk.sign(&rev_payload);
-        verify_device_revocation(
-            &tid,
-            &root_pk,
-            &did,
-            2,
-            "direct",
-            rev_sig.to_bytes().as_slice(),
-            None,
-            None,
-        )
+        let rev_sig_bytes = rev_sig.to_bytes();
+        verify_device_revocation(&DeviceRevocationCheck {
+            tacitus_id: &tid,
+            authority_public_key: &root_pk,
+            target_device_id: &did,
+            epoch: 2,
+            proof: DeviceAuthProof::Direct {
+                signature: rev_sig_bytes.as_slice(),
+            },
+        })
         .unwrap();
     }
 
@@ -478,34 +562,35 @@ mod tests {
         let sig: Signature = passkey_sk.sign(&signed_data);
         let der_sig = sig.to_der();
 
-        verify_device_certificate(
-            &tid,
-            &passkey_pk,
-            &did,
-            &dev_pk,
-            "iPhone 16",
-            1,
+        let proof = DeviceAuthProof::from_parts(
             "webauthn",
             der_sig.as_bytes(),
             Some(&auth_data),
             Some(&client_data_json),
         )
         .unwrap();
+        verify_device_certificate(&DeviceCertificateCheck {
+            tacitus_id: &tid,
+            authority_public_key: &passkey_pk,
+            device_id: &did,
+            device_public_key: &dev_pk,
+            label: "iPhone 16",
+            epoch: 1,
+            proof,
+        })
+        .unwrap();
 
         // Wrong epoch changes payload -> challenge mismatch
         assert!(
-            verify_device_certificate(
-                &tid,
-                &passkey_pk,
-                &did,
-                &dev_pk,
-                "iPhone 16",
-                2,
-                "webauthn",
-                der_sig.as_bytes(),
-                Some(&auth_data),
-                Some(&client_data_json),
-            )
+            verify_device_certificate(&DeviceCertificateCheck {
+                tacitus_id: &tid,
+                authority_public_key: &passkey_pk,
+                device_id: &did,
+                device_public_key: &dev_pk,
+                label: "iPhone 16",
+                epoch: 2,
+                proof,
+            })
             .is_err()
         );
     }

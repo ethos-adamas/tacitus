@@ -76,7 +76,7 @@ pub struct InvitoGruppoPersistito {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StanzaGruppoPersistita {
+pub struct GruppoPersistito {
     pub group_id: GroupId,
     pub nome: NomeGruppo,
     pub creatore_id: TacitusId,
@@ -110,6 +110,16 @@ pub struct PairingKeyBundlePersistito {
     pub expires_at: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushSubscriptionRecord {
+    pub id: i64,
+    pub tacitus_id: TacitusId,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub updated_at: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatoPersistitoRelay {
     pub meta_identita: Vec<MetaIdentita>,
@@ -117,7 +127,7 @@ pub struct StatoPersistitoRelay {
     pub block_tombstones: Vec<(Blocco, i64)>,
     pub relazioni: Vec<RelazionePersistita>,
     pub richieste_contatto: Vec<RichiestaContattoPersistita>,
-    pub gruppi: Vec<StanzaGruppoPersistita>,
+    pub gruppi: Vec<GruppoPersistito>,
     pub scioglimenti: Vec<ScioglimentoGruppoPersistito>,
     pub passkey: Vec<(TacitusId, PasskeyIdentita)>,
     pub dispositivi_collegati: Vec<(TacitusId, CertificatoDispositivo)>,
@@ -138,9 +148,8 @@ pub enum EsitoAccodamentoOffline {
     PayloadTroppoGrande,
 }
 
-pub trait ArchivioRelay: Send + Sync + 'static {
-    fn carica_stato(&self, ora: i64) -> Result<(StatoPersistitoRelay, usize), ErroreArchivio>;
-
+/// Port ristretto per i metadati pubblici delle Identità.
+pub trait ArchivioIdentita: Send + Sync {
     fn salva_meta_identita_completa(
         &self,
         tacitus_id: &TacitusId,
@@ -163,7 +172,10 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         &self,
         tacitus_id: &TacitusId,
     ) -> Result<Option<MetaIdentita>, ErroreArchivio>;
+}
 
+/// Port ristretto per Blocchi, tombstone di sblocco, Relazioni verificate e Richieste di contatto.
+pub trait ArchivioRelazioni: Send + Sync {
     fn unisci_blocchi_attivi(
         &self,
         da: &TacitusId,
@@ -210,6 +222,75 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         destinatario: &TacitusId,
     ) -> Result<(), ErroreArchivio>;
 
+    fn rimuovi_richieste_contatto_per_coppia(
+        &self,
+        prima: &TacitusId,
+        seconda: &TacitusId,
+    ) -> Result<(), ErroreArchivio>;
+}
+
+/// Port ristretto per i metadati verificati dei Gruppi (membri, inviti, revoche, scioglimenti).
+pub trait ArchivioGruppi: Send + Sync {
+    fn salva_gruppo_completo(
+        &self,
+        group_id: &GroupId,
+        nome: &NomeGruppo,
+        creatore_id: &TacitusId,
+        creatore_identity_nickname: Option<&str>,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio>;
+
+    fn salva_membro_gruppo(
+        &self,
+        group_id: &GroupId,
+        membro: &MembroGruppoPersistito,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio>;
+
+    fn rimuovi_membro_gruppo(
+        &self,
+        group_id: &GroupId,
+        tacitus_id: &TacitusId,
+    ) -> Result<(), ErroreArchivio>;
+
+    fn salva_invito_gruppo(
+        &self,
+        invito: &InvitoGruppoPersistito,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio>;
+
+    fn rimuovi_invito_gruppo(
+        &self,
+        group_id: &GroupId,
+        destinatario: &TacitusId,
+    ) -> Result<(), ErroreArchivio>;
+
+    fn salva_revoca_gruppo(
+        &self,
+        group_id: &GroupId,
+        revoca: &RevocaGruppo,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio>;
+
+    fn rimuovi_gruppo(&self, group_id: &GroupId) -> Result<(), ErroreArchivio>;
+
+    fn salva_scioglimento_gruppo(
+        &self,
+        group_id: &GroupId,
+        creatore_id: &TacitusId,
+        firma: &[u8],
+        ora: i64,
+    ) -> Result<(), ErroreArchivio>;
+
+    fn rimuovi_scioglimento_gruppo(
+        &self,
+        group_id: &GroupId,
+        creatore_id: &TacitusId,
+    ) -> Result<(), ErroreArchivio>;
+}
+
+/// Port ristretto per Dispositivi collegati, revoche, passkey e pairing key bundle.
+pub trait ArchivioDispositivi: Send + Sync {
     fn salva_passkey(
         &self,
         tacitus_id: &TacitusId,
@@ -253,70 +334,10 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         device_id: &DeviceId,
         ora: i64,
     ) -> Result<Option<String>, ErroreArchivio>;
+}
 
-    fn rimuovi_richieste_contatto_per_coppia(
-        &self,
-        prima: &TacitusId,
-        seconda: &TacitusId,
-    ) -> Result<(), ErroreArchivio>;
-
-    fn salva_stanza_gruppo_completa(
-        &self,
-        group_id: &GroupId,
-        nome: &NomeGruppo,
-        creatore_id: &TacitusId,
-        creatore_identity_nickname: Option<&str>,
-        ora: i64,
-    ) -> Result<(), ErroreArchivio>;
-
-    fn salva_membro_gruppo(
-        &self,
-        group_id: &GroupId,
-        membro: &MembroGruppoPersistito,
-        ora: i64,
-    ) -> Result<(), ErroreArchivio>;
-
-    fn rimuovi_membro_gruppo(
-        &self,
-        group_id: &GroupId,
-        tacitus_id: &TacitusId,
-    ) -> Result<(), ErroreArchivio>;
-
-    fn salva_invito_gruppo(
-        &self,
-        invito: &InvitoGruppoPersistito,
-        ora: i64,
-    ) -> Result<(), ErroreArchivio>;
-
-    fn rimuovi_invito_gruppo(
-        &self,
-        group_id: &GroupId,
-        destinatario: &TacitusId,
-    ) -> Result<(), ErroreArchivio>;
-
-    fn salva_revoca_gruppo(
-        &self,
-        group_id: &GroupId,
-        revoca: &RevocaGruppo,
-        ora: i64,
-    ) -> Result<(), ErroreArchivio>;
-
-    fn rimuovi_stanza_gruppo(&self, group_id: &GroupId) -> Result<(), ErroreArchivio>;
-
-    fn salva_scioglimento_gruppo(
-        &self,
-        group_id: &GroupId,
-        creatore_id: &TacitusId,
-        firma: &[u8],
-        ora: i64,
-    ) -> Result<(), ErroreArchivio>;
-
-    fn rimuovi_scioglimento_gruppo(
-        &self,
-        group_id: &GroupId,
-        creatore_id: &TacitusId,
-    ) -> Result<(), ErroreArchivio>;
-
+/// Port ristretto per la coda cifrata temporanea offline.
+pub trait CodaOffline: Send + Sync {
     fn accoda_offline_dispositivo(
         &self,
         destinatario: &TacitusId,
@@ -362,11 +383,56 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         destinatario: &TacitusId,
         group_id: &GroupId,
     ) -> Result<usize, ErroreArchivio>;
+}
 
-    fn pulisci_scadenze(
+/// Port ristretto per le sottoscrizioni Web Push.
+pub trait ArchivioPush: Send + Sync {
+    fn salva_sottoscrizione_push(
+        &self,
+        tacitus_id: &TacitusId,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        ora: i64,
+    ) -> Result<usize, ErroreArchivio>;
+
+    fn rimuovi_sottoscrizione_push(
+        &self,
+        tacitus_id: &TacitusId,
+        endpoint: &str,
+    ) -> Result<(bool, usize), ErroreArchivio>;
+
+    fn rimuovi_sottoscrizione_push_per_endpoint(
+        &self,
+        endpoint: &str,
+    ) -> Result<(bool, usize), ErroreArchivio>;
+
+    fn elenca_sottoscrizioni_push(
+        &self,
+        tacitus_id: &TacitusId,
+    ) -> Result<Vec<PushSubscriptionRecord>, ErroreArchivio>;
+
+    fn conta_iscrizioni_push(&self) -> Result<usize, ErroreArchivio>;
+}
+
+/// Port composito usato dal `Relay` per idratazione, manutenzione scadenze e accesso ai 6 aggregati.
+pub trait ArchivioRelay:
+    ArchivioIdentita
+    + ArchivioRelazioni
+    + ArchivioGruppi
+    + ArchivioDispositivi
+    + CodaOffline
+    + ArchivioPush
+    + Send
+    + Sync
+    + 'static
+{
+    fn carica_stato(&self, ora: i64) -> Result<(StatoPersistitoRelay, usize), ErroreArchivio>;
+
+    fn pulisci_scadenze_dettagliato(
         &self,
         ora: i64,
     ) -> Result<(usize, Vec<(GroupId, TacitusId)>), ErroreArchivio>;
 
-    fn conteggio_coda_offline(&self) -> Result<usize, ErroreArchivio>;
+    fn conta_coda_offline(&self) -> Result<usize, ErroreArchivio>;
 }

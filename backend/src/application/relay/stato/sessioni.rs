@@ -141,7 +141,7 @@ impl Relay {
             self.blocchi.retain(|blocco| blocco.da != *identita);
         }
         self.identita.remove(identita);
-        self.pulisci_stanze_gruppo_dopo_scadenza();
+        self.pulisci_gruppi_dopo_scadenza();
         eventi
     }
 

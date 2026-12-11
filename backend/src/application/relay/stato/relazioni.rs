@@ -19,7 +19,25 @@ use crate::{
     },
 };
 
-use super::{EsitoCodaRelay, Relay, RichiestaContattoPendente};
+use super::{EsitoCodaRelay, Relay, RichiestaAccodamentoOffline, RichiestaContattoPendente};
+
+pub(super) struct ComandoInstradamento {
+    pub sessione: SessionId,
+    pub richiesta: RichiestaId,
+    pub destinatario: TacitusId,
+    pub destinatario_device_id: Option<DeviceId>,
+    pub tipo: TipoPayload,
+    pub corpo: CorpoCifrato,
+}
+
+struct DettagliPeerRelazione {
+    sessioni_attive: Vec<SessionId>,
+    nickname: String,
+    presenza: Presenza,
+    features: Vec<String>,
+    ha_offline: bool,
+    devices: Vec<DeviceId>,
+}
 
 enum AzioneRiconnessione {
     Associa(TacitusId),
@@ -44,7 +62,7 @@ impl Relay {
         if self.relazioni.contains(&relazione) {
             return self.snapshot_relazione(sessione, &destinatario);
         }
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         self.pulisci_richieste_contatto_scadute(ora);
         if self
             .richieste_contatto
@@ -94,7 +112,7 @@ impl Relay {
             return self.snapshot_relazione(sessione, &destinatario);
         }
 
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         self.pulisci_richieste_contatto_scadute(ora);
 
         // Mutual contact request or reciprocal live intent auto-matches immediately.
@@ -290,7 +308,7 @@ impl Relay {
         if destinatario == mittente_richiesta {
             return Err(ErroreRelay::RichiestaNonValida);
         }
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         self.pulisci_richieste_contatto_scadute(ora);
         let chiave = (mittente_richiesta.clone(), destinatario.clone());
         match azione {
@@ -682,7 +700,7 @@ impl Relay {
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
         let blocco = Blocco::new(mittente.clone(), destinatario.clone());
-        let ora = Self::ora_unix_corrente();
+        let ora = self.ora_unix_corrente();
         if let Some(archivio) = self.archivio.as_ref()
             && archivio.rimuovi_blocco_con_tombstone(&blocco, ora).is_err()
         {
@@ -712,17 +730,19 @@ impl Relay {
         Ok(eventi)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn instrada(
         &self,
-        sessione: SessionId,
-        richiesta: RichiestaId,
-        destinatario: TacitusId,
-        destinatario_device_id: Option<DeviceId>,
-        tipo: TipoPayload,
-        corpo: CorpoCifrato,
+        comando: ComandoInstradamento,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        let ComandoInstradamento {
+            sessione,
+            richiesta,
+            destinatario,
+            destinatario_device_id,
+            tipo,
+            corpo,
+        } = comando;
         let mittente = self.identita_della_sessione(&sessione)?.clone();
         let mittente_device_id = self.device_id_della_sessione(&sessione);
         let relazione = Relazione::new(mittente.clone(), destinatario.clone());
@@ -730,72 +750,29 @@ impl Relay {
             return Err(ErroreRelay::ContattoNonDisponibile);
         }
 
-        if let Some(ref target_dev) = destinatario_device_id {
-            if self.dispositivo_revocato(&destinatario, target_dev) {
-                return Err(ErroreRelay::ContattoNonDisponibile);
-            }
-            if let Ok(sessione_destinatario) =
+        let sessione_destinatario = match destinatario_device_id.as_ref() {
+            Some(target_dev) => {
+                if self.dispositivo_revocato(&destinatario, target_dev) {
+                    return Err(ErroreRelay::ContattoNonDisponibile);
+                }
                 self.sessione_dispositivo_attiva(&destinatario, target_dev)
-            {
-                return Ok(vec![EventoRelay::Instradamento {
-                    mittente: sessione,
-                    destinatario: sessione_destinatario.clone(),
-                    ricevuto: EventoSessione::PayloadRicevuto {
-                        mittente,
-                        mittente_device_id: Some(mittente_device_id),
-                        tipo,
-                        corpo,
-                    },
-                    conferma: EventoSessione::PayloadInviato {
-                        richiesta,
-                        tipo,
-                        accodato: false,
-                    },
-                }]);
+                    .ok()
+                    .cloned()
             }
-            if !self.relazioni_offline_capable.contains(&relazione)
-                || !self.puo_accodare_tra(&mittente, &destinatario)
-            {
-                return Err(ErroreRelay::ContattoNonDisponibile);
-            }
-            let notifica_push = !self.identita_online(&destinatario);
-            let mut eventi = Vec::new();
-            let ricevuto = EventoSessione::PayloadRicevuto {
-                mittente,
-                mittente_device_id: Some(mittente_device_id),
-                tipo,
-                corpo,
-            };
-            self.accoda_evento_offline(
-                &destinatario,
-                Some(target_dev),
-                &ricevuto,
-                Self::ora_unix_corrente(),
-                notifica_push,
-                &mut eventi,
-                esito_coda,
-            )?;
-            eventi.push(EventoRelay::Consegna {
-                sessione,
-                evento: EventoSessione::PayloadInviato {
-                    richiesta,
-                    tipo,
-                    accodato: true,
-                },
-            });
-            return Ok(eventi);
-        }
+            None => self.sessione_attiva(&destinatario).ok().cloned(),
+        };
 
-        if let Ok(sessione_destinatario) = self.sessione_attiva(&destinatario) {
+        let ricevuto = EventoSessione::PayloadRicevuto {
+            mittente: mittente.clone(),
+            mittente_device_id: Some(mittente_device_id),
+            tipo,
+            corpo,
+        };
+        if let Some(sessione_destinatario) = sessione_destinatario {
             return Ok(vec![EventoRelay::Instradamento {
                 mittente: sessione,
-                destinatario: sessione_destinatario.clone(),
-                ricevuto: EventoSessione::PayloadRicevuto {
-                    mittente,
-                    mittente_device_id: Some(mittente_device_id),
-                    tipo,
-                    corpo,
-                },
+                destinatario: sessione_destinatario,
+                ricevuto,
                 conferma: EventoSessione::PayloadInviato {
                     richiesta,
                     tipo,
@@ -803,25 +780,26 @@ impl Relay {
                 },
             }]);
         }
-        if tipo != TipoPayload::Messaggio
-            || !self.relazioni_offline_capable.contains(&relazione)
-            || !self.puo_accodare_tra(&mittente, &destinatario)
-        {
+
+        let consentito_offline = (destinatario_device_id.is_some()
+            || tipo == TipoPayload::Messaggio)
+            && self.relazioni_offline_capable.contains(&relazione)
+            && self.puo_accodare_tra(&mittente, &destinatario);
+        if !consentito_offline {
             return Err(ErroreRelay::ContattoNonDisponibile);
         }
+
+        let notifica_push =
+            destinatario_device_id.is_none() || !self.identita_online(&destinatario);
         let mut eventi = Vec::new();
-        let ricevuto = EventoSessione::PayloadRicevuto {
-            mittente,
-            mittente_device_id: Some(mittente_device_id),
-            tipo,
-            corpo,
-        };
         self.accoda_evento_offline(
-            &destinatario,
-            None,
-            &ricevuto,
-            Self::ora_unix_corrente(),
-            true,
+            RichiestaAccodamentoOffline {
+                destinatario: &destinatario,
+                target_device_id: destinatario_device_id.as_ref(),
+                evento: &ricevuto,
+                ora: self.ora_unix_corrente(),
+                notifica_push,
+            },
             &mut eventi,
             esito_coda,
         )?;
@@ -842,93 +820,120 @@ impl Relay {
             && self.identita_online(da)
     }
 
+    fn dettagli_peer_relazione(
+        &self,
+        accettante: &TacitusId,
+        altro: &TacitusId,
+        consenti_offline: bool,
+    ) -> Result<DettagliPeerRelazione, ErroreRelay> {
+        if let Some(altro_runtime) = self.identita.get(altro) {
+            return Ok(DettagliPeerRelazione {
+                sessioni_attive: altro_runtime.tutte_sessioni(),
+                nickname: altro_runtime.identita.nickname().to_owned(),
+                presenza: altro_runtime.presenza(),
+                features: altro_runtime.features.clone(),
+                ha_offline: altro_runtime.ha_offline_delivery(),
+                devices: altro_runtime.device_ids_ordinati(),
+            });
+        }
+        if !consenti_offline {
+            return Err(ErroreRelay::ContattoNonDisponibile);
+        }
+        if let Some((nickname, features)) = self.meta_identita(altro) {
+            let ha_offline = crate::domain::sessioni::has_offline_delivery(&features);
+            return Ok(DettagliPeerRelazione {
+                sessioni_attive: Vec::new(),
+                nickname,
+                presenza: Presenza::Offline,
+                features,
+                ha_offline,
+                devices: Vec::new(),
+            });
+        }
+        if let Some(pendente) = self
+            .richieste_contatto
+            .get(&(altro.clone(), accettante.clone()))
+        {
+            return Ok(DettagliPeerRelazione {
+                sessioni_attive: Vec::new(),
+                nickname: pendente.mittente_nickname.clone(),
+                presenza: Presenza::Offline,
+                features: vec!["offline_delivery".to_owned()],
+                ha_offline: true,
+                devices: Vec::new(),
+            });
+        }
+        Err(ErroreRelay::ContattoNonDisponibile)
+    }
+
     fn stabilisci_relazione_asincrona(
         &mut self,
         accettante: &TacitusId,
         altro: &TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        self.stabilisci_relazione_interna(accettante, altro, true)
+    }
+
+    fn stabilisci_relazione(
+        &mut self,
+        mittente: &TacitusId,
+        destinatario: &TacitusId,
+    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        self.stabilisci_relazione_interna(mittente, destinatario, false)
+    }
+
+    fn stabilisci_relazione_interna(
+        &mut self,
+        accettante: &TacitusId,
+        altro: &TacitusId,
+        asincrona: bool,
+    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        let errore_accettante_assente = if asincrona {
+            ErroreRelay::AutenticazioneFallita
+        } else {
+            ErroreRelay::ContattoNonDisponibile
+        };
         let accettante_runtime = self
             .identita
             .get(accettante)
-            .ok_or(ErroreRelay::AutenticazioneFallita)?;
+            .ok_or(errore_accettante_assente)?;
         let accettante_sessioni = accettante_runtime.tutte_sessioni();
         if accettante_sessioni.is_empty() {
-            return Err(ErroreRelay::AutenticazioneFallita);
+            return Err(errore_accettante_assente);
         }
         let accettante_nickname = accettante_runtime.identita.nickname().to_owned();
         let accettante_features = accettante_runtime.features.clone();
         let accettante_ha_offline = accettante_runtime.ha_offline_delivery();
         let accettante_devices = accettante_runtime.device_ids_ordinati();
 
-        let (
-            altro_sessioni_attive,
-            altro_nickname,
-            altro_presenza,
-            altro_features,
-            altro_ha_offline,
-            altro_devices,
-        ) = if let Some(altro_runtime) = self.identita.get(altro) {
-            (
-                altro_runtime.tutte_sessioni(),
-                altro_runtime.identita.nickname().to_owned(),
-                altro_runtime.presenza(),
-                altro_runtime.features.clone(),
-                altro_runtime.ha_offline_delivery(),
-                altro_runtime.device_ids_ordinati(),
-            )
-        } else if let Some((nickname, features)) = self.meta_identita(altro) {
-            let offline = crate::domain::sessioni::has_offline_delivery(&features);
-            (
-                Vec::new(),
-                nickname,
-                Presenza::Offline,
-                features,
-                offline,
-                Vec::new(),
-            )
-        } else if let Some(pendente) = self
-            .richieste_contatto
-            .get(&(altro.clone(), accettante.clone()))
-        {
-            (
-                Vec::new(),
-                pendente.mittente_nickname.clone(),
-                Presenza::Offline,
-                vec!["offline_delivery".to_owned()],
-                true,
-                Vec::new(),
-            )
-        } else {
-            return Err(ErroreRelay::ContattoNonDisponibile);
-        };
-
-        let offline_capable = accettante_ha_offline && altro_ha_offline;
-        if altro_sessioni_attive.is_empty() && !offline_capable {
+        let altro_peer = self.dettagli_peer_relazione(accettante, altro, asincrona)?;
+        let offline_capable = accettante_ha_offline && altro_peer.ha_offline;
+        if altro_peer.sessioni_attive.is_empty() && (!asincrona || !offline_capable) {
             return Err(ErroreRelay::ContattoNonDisponibile);
         }
 
-        if let Some(archivio) = self.archivio.as_ref()
-            && (archivio
-                .salva_relazione(
-                    accettante,
-                    altro,
-                    offline_capable,
-                    Self::ora_unix_corrente(),
-                )
+        let ora = self.ora_unix_corrente();
+        if let Some(archivio) = self.archivio.as_ref() {
+            let salvataggio_fallito = archivio
+                .salva_relazione(accettante, altro, offline_capable, ora)
                 .is_err()
-                || archivio
-                    .rimuovi_richieste_contatto_per_coppia(accettante, altro)
-                    .is_err())
-        {
-            tracing::warn!(evento = "errore_archivio_salva_relazione_asincrona");
-            return Err(ErroreRelay::ServizioNonDisponibile);
+                || (asincrona
+                    && archivio
+                        .rimuovi_richieste_contatto_per_coppia(accettante, altro)
+                        .is_err());
+            if salvataggio_fallito {
+                tracing::warn!(evento = "errore_archivio_salva_relazione");
+                return Err(ErroreRelay::ServizioNonDisponibile);
+            }
         }
 
         self.inserisci_relazione_locale(accettante.clone(), altro.clone(), offline_capable);
-        self.richieste_contatto
-            .remove(&(accettante.clone(), altro.clone()));
-        self.richieste_contatto
-            .remove(&(altro.clone(), accettante.clone()));
+        if asincrona {
+            self.richieste_contatto
+                .remove(&(accettante.clone(), altro.clone()));
+            self.richieste_contatto
+                .remove(&(altro.clone(), accettante.clone()));
+        }
         self.rimuovi_intenti_reciproci(accettante, altro);
 
         let mut eventi = Vec::new();
@@ -937,15 +942,15 @@ impl Relay {
                 sessione: accettante_sessione,
                 evento: EventoSessione::RelazioneStabilita {
                     tacitus_id: altro.clone(),
-                    nickname: altro_nickname.clone(),
-                    presenza: altro_presenza,
-                    peer_features: altro_features.clone(),
-                    devices: altro_devices.clone(),
+                    nickname: altro_peer.nickname.clone(),
+                    presenza: altro_peer.presenza,
+                    peer_features: altro_peer.features.clone(),
+                    devices: altro_peer.devices.clone(),
                 },
             });
         }
-        if !altro_sessioni_attive.is_empty() {
-            for sessione_altro in altro_sessioni_attive {
+        if !altro_peer.sessioni_attive.is_empty() {
+            for sessione_altro in altro_peer.sessioni_attive {
                 eventi.push(EventoRelay::Consegna {
                     sessione: sessione_altro,
                     evento: EventoSessione::RelazioneStabilita {
@@ -960,75 +965,6 @@ impl Relay {
         } else {
             eventi.push(EventoRelay::ElementoAccodatoOffline {
                 destinatario: altro.clone(),
-            });
-        }
-        Ok(eventi)
-    }
-
-    fn stabilisci_relazione(
-        &mut self,
-        mittente: &TacitusId,
-        destinatario: &TacitusId,
-    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let destinatario_runtime = self
-            .identita
-            .get(destinatario)
-            .ok_or(ErroreRelay::ContattoNonDisponibile)?;
-        let mittente_runtime = self
-            .identita
-            .get(mittente)
-            .ok_or(ErroreRelay::ContattoNonDisponibile)?;
-        let offline_capable =
-            mittente_runtime.ha_offline_delivery() && destinatario_runtime.ha_offline_delivery();
-        let mittente_sessioni = mittente_runtime.tutte_sessioni();
-        let mittente_nickname = mittente_runtime.identita.nickname().to_owned();
-        let mittente_features = mittente_runtime.features.clone();
-        let mittente_devices = mittente_runtime.device_ids_ordinati();
-        let destinatario_sessioni = destinatario_runtime.tutte_sessioni();
-        let destinatario_nickname = destinatario_runtime.identita.nickname().to_owned();
-        let destinatario_features = destinatario_runtime.features.clone();
-        let destinatario_devices = destinatario_runtime.device_ids_ordinati();
-        if mittente_sessioni.is_empty() || destinatario_sessioni.is_empty() {
-            return Err(ErroreRelay::ContattoNonDisponibile);
-        }
-        if let Some(archivio) = self.archivio.as_ref()
-            && archivio
-                .salva_relazione(
-                    mittente,
-                    destinatario,
-                    offline_capable,
-                    Self::ora_unix_corrente(),
-                )
-                .is_err()
-        {
-            tracing::warn!(evento = "errore_archivio_salva_relazione");
-            return Err(ErroreRelay::ServizioNonDisponibile);
-        }
-        self.inserisci_relazione_locale(mittente.clone(), destinatario.clone(), offline_capable);
-        self.rimuovi_intenti_reciproci(mittente, destinatario);
-        let mut eventi = Vec::new();
-        for mittente_sessione in mittente_sessioni {
-            eventi.push(EventoRelay::Consegna {
-                sessione: mittente_sessione,
-                evento: EventoSessione::RelazioneStabilita {
-                    tacitus_id: destinatario.clone(),
-                    nickname: destinatario_nickname.clone(),
-                    presenza: Presenza::Online,
-                    peer_features: destinatario_features.clone(),
-                    devices: destinatario_devices.clone(),
-                },
-            });
-        }
-        for destinatario_sessione in destinatario_sessioni {
-            eventi.push(EventoRelay::Consegna {
-                sessione: destinatario_sessione,
-                evento: EventoSessione::RelazioneStabilita {
-                    tacitus_id: mittente.clone(),
-                    nickname: mittente_nickname.clone(),
-                    presenza: Presenza::Online,
-                    peer_features: mittente_features.clone(),
-                    devices: mittente_devices.clone(),
-                },
             });
         }
         Ok(eventi)

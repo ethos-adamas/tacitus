@@ -2,7 +2,7 @@
 use wasm_bindgen::prelude::*;
 
 #[cfg(feature = "wasm")]
-use crate::js_error;
+use crate::wasm::js_error;
 use crate::{ProtocolError, error};
 
 pub fn encode_webp(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ProtocolError> {

@@ -1,4 +1,4 @@
-use std::{process::ExitCode, time::Duration};
+use std::{process::ExitCode, sync::Arc, time::Duration};
 
 use tacitus_backend::{
     application::ports::coordinatore_relay::CoordinatoreRelay,
@@ -41,7 +41,8 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
     let metriche = Metriche::new();
     let (push_tx, push_worker) = if let Some(vapid) = configurazione.vapid.clone() {
         let (push_tx, push_rx) = mpsc::channel(PUSH_CHANNEL_CAPACITY);
-        let worker = avvia_web_push_worker(push_rx, store.clone(), metriche.clone(), vapid);
+        let worker =
+            avvia_web_push_worker(push_rx, Arc::new(store.clone()), metriche.clone(), vapid);
         info!(evento = "web_push_abilitato");
         (Some(push_tx), Some(worker))
     } else {
