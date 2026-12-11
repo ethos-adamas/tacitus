@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import {
+  contattoAssociato,
   relayConnesso,
   relayDisconnesso,
 } from '../../../application/store/eventi';
@@ -18,6 +19,7 @@ import {
   identitaLocaleDisponibile,
   nicknameLocaleAggiornato,
 } from '../../../application/store/identitaLocaleSlice';
+import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
 import { createTestStore } from '../../../application/store/store';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
@@ -871,5 +873,144 @@ describe('GroupConversation', () => {
     );
     expect(popover.getByText('Tu')).toBeDefined();
     expect(popover.getByText('ex_alice')).toBeDefined();
+  });
+
+  it('mostra il nickname locale con indicatore e originale su mittenti, risposte e reazioni, ma inserisce sempre la @menzione canonica', () => {
+    // Given: Alice è rinominata localmente in "Alice Ufficio", Carol mantiene il nickname originale
+    const gruppo = makeGroup({
+      bozza: 'Ciao @uff',
+      rispostaInCorso: {
+        messageId: 'gm-1',
+        senderId: aliceId,
+        excerpt: 'Messaggio di Alice',
+      },
+      messaggi: [
+        {
+          id: 'gm-1',
+          mittenteId: aliceId,
+          mittenteNickname: 'alice',
+          direzione: 'ricevuto',
+          testo: 'Messaggio di Alice',
+          creatoIl: 1000,
+          reazioni: { [aliceId]: '👍', [bobId]: '👍' },
+        },
+        {
+          id: 'gm-2',
+          mittenteId: bobId,
+          mittenteNickname: 'bob',
+          direzione: 'inviato',
+          testo: 'Risposta a Alice',
+          creatoIl: 2000,
+          rispostaA: {
+            messageId: 'gm-1',
+            senderId: aliceId,
+            excerpt: 'Messaggio di Alice',
+          },
+        },
+        {
+          id: 'gm-3',
+          mittenteId: carolId,
+          mittenteNickname: 'carol',
+          direzione: 'ricevuto',
+          testo: 'Messaggio di Carol',
+          creatoIl: 3000,
+        },
+      ],
+    });
+
+    const { container, store } = renderGroupConversation(
+      {
+        gruppo,
+        presenze: { [aliceId]: true, [bobId]: true, [carolId]: true },
+        onlineCount: 3,
+        pronto: true,
+        sonoCreatore: false,
+      },
+      true,
+    );
+
+    // When: registra i contatti con nickname locale per Alice e carica la bozza del gruppo
+    act(() => {
+      store.dispatch(
+        contattoAssociato({
+          tacitusId: aliceId,
+          nickname: 'alice',
+          online: true,
+        }),
+      );
+      store.dispatch(
+        contattoNicknameLocaleImpostato({
+          tacitusId: aliceId,
+          nicknameLocale: 'Alice Ufficio',
+        }),
+      );
+      store.dispatch(
+        contattoAssociato({
+          tacitusId: carolId,
+          nickname: 'carol',
+          online: true,
+        }),
+      );
+      store.dispatch(gruppoCreato(gruppo));
+    });
+
+    // Then: bolla di Alice mostra il nome locale, l'icona di rinomina e il title con l'originale; Carol no
+    const senderLabels = Array.from(
+      container.querySelectorAll('.group-message-sender'),
+    );
+    expect(senderLabels).toHaveLength(2);
+    expect(
+      senderLabels[0].querySelector('.group-message-sender-name')?.textContent,
+    ).toBe('Alice Ufficio');
+    expect(senderLabels[0].getAttribute('title')).toBe(
+      'Alice Ufficio (originale: alice)',
+    );
+    expect(
+      senderLabels[0].querySelector('.contact-renamed-icon'),
+    ).not.toBeNull();
+
+    expect(
+      senderLabels[1].querySelector('.group-message-sender-name')?.textContent,
+    ).toBe('carol');
+    expect(senderLabels[1].getAttribute('title')).toBeNull();
+    expect(senderLabels[1].querySelector('.contact-renamed-icon')).toBeNull();
+
+    // Then: ReplyBanner e ReplyQuote risolvono il nickname locale di Alice
+    expect(screen.getByText('Rispondi a Alice Ufficio')).toBeDefined();
+    expect(document.querySelector('.reply-quote-author')?.textContent).toBe(
+      'Alice Ufficio',
+    );
+
+    // When: apre il popover delle reazioni su gm-1
+    fireEvent.click(screen.getByRole('button', { name: '👍 2' }));
+
+    // Then: l'autore della reazione mostra il nickname locale
+    const reactionPopover = within(
+      document.querySelector('.reaction-details-popover') as HTMLElement,
+    );
+    expect(reactionPopover.getByText('Tu')).toBeDefined();
+    expect(reactionPopover.getByText('Alice Ufficio')).toBeDefined();
+    expect(reactionPopover.queryByText('alice')).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    // Then: la query @uff nel compositore trova Alice tramite nickname locale, mostra @alice con sottotitolo locale
+    const mentionList = screen.getByRole('listbox', {
+      name: 'Menziona un membro del gruppo',
+    });
+    const options = within(mentionList).getAllByRole('option');
+    expect(options).toHaveLength(1);
+    expect(options[0].textContent).toContain('@alice');
+    expect(
+      options[0].querySelector('.mention-suggestion-sub')?.textContent,
+    ).toBe('Alice Ufficio');
+
+    // When: seleziona il suggerimento
+    fireEvent.click(options[0]);
+
+    // Then: inserisce nel testo la menzione canonica di protocollo (@alice ), mai il nickname locale
+    expect(mockUseGruppi.aggiornaBozzaGruppo).toHaveBeenCalledWith(
+      groupId,
+      'Ciao @alice ',
+    );
   });
 });

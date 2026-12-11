@@ -23,6 +23,7 @@ import {
 } from '../../../application/store/eventi';
 import { gruppoCreato } from '../../../application/store/gruppiSlice';
 import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
+import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { clearPendingContactLink } from '../../../infrastructure/contacts/contactLink';
@@ -482,5 +483,73 @@ describe('elenco delle Conversazioni', () => {
     expect(screen.queryByText('Sessione sicura')).toBeNull();
     expect(screen.getByText('Online')).toBeDefined();
     expect(screen.getByText('Foto da accettare')).toBeDefined();
+  });
+
+  it('mostra il nome locale con icona rinominato e mantiene il nickname originale in title e aria-label', () => {
+    // Given
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const inviteGroupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC' as GroupId;
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+    );
+    store.dispatch(sessioneSicuraStabilita(bobId));
+    store.dispatch(
+      contattoNicknameLocaleImpostato({
+        tacitusId: bobId,
+        nicknameLocale: 'Roberto lavoro',
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: carolId,
+        nickname: 'carol',
+        online: true,
+      }),
+    );
+    store.dispatch(sessioneSicuraStabilita(carolId));
+    store.dispatch(
+      invitoGruppoRicevuto({
+        groupId: inviteGroupId,
+        nome: 'Progetto',
+        creatoreId: bobId,
+        creatoreNickname: 'bob',
+        creatorePublicKey: 'pk-bob',
+        epoca: 1,
+        firma: 'sig',
+      }),
+    );
+
+    // When
+    render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    // Then: il contatto rinominato mostra nome locale, avatar aggiornato, icona e originale in title/aria-label
+    const renamedRow = screen.getByRole('button', {
+      name: 'Roberto lavoro (originale: bob), Online',
+    });
+    expect(renamedRow.getAttribute('title')).toBe(
+      'Roberto lavoro (originale: bob) · Online',
+    );
+    expect(renamedRow.querySelector('.avatar')?.textContent).toBe('R');
+    expect(
+      renamedRow.querySelector('.contact-name-row .contact-name-title')
+        ?.textContent,
+    ).toBe('Roberto lavoro');
+    expect(
+      renamedRow.querySelector('.contact-name-row .contact-renamed-icon'),
+    ).not.toBeNull();
+
+    // Then: il contatto non rinominato mantiene etichette identiche senza icona
+    const plainRow = screen.getByRole('button', { name: 'carol, Online' });
+    expect(plainRow.getAttribute('title')).toBe('carol · Online');
+    expect(plainRow.querySelector('.contact-renamed-icon')).toBeNull();
+
+    // Then: anche l’invito di gruppo dal contatto rinominato mostra il nome locale
+    expect(screen.getByText('Invito da Roberto lavoro')).toBeDefined();
   });
 });

@@ -1,0 +1,111 @@
+/* Minimal self-hosted Shippori Mincho B1 800 subsets for Evangelion HUD kanji (通信 暗号 待機 設定 緊急 警告). */
+
+/* 緊 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-94-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+7DCA;
+}
+
+/* 警 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-96-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+8B66;
+}
+
+/* 暗 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-99-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+6697;
+}
+
+/* 急 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-108-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+6025;
+}
+
+/* 待 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-110-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+5F85;
+}
+
+/* 号 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-113-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+53F7;
+}
+
+/* 信告 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-114-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+4FE1, U+544A;
+}
+
+/* 機設 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-115-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+6A5F, U+8A2D;
+}
+
+/* 通 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-116-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+901A;
+}
+
+/* 定 */
+@font-face {
+  font-family: 'Shippori Mincho B1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 800;
+  src: url('@fontsource/shippori-mincho-b1/files/shippori-mincho-b1-117-800-normal.woff2')
+    format('woff2');
+  unicode-range: U+5B9A;
+}

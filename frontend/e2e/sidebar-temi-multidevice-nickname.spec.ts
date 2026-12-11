@@ -119,7 +119,7 @@ const settleLayout = async (page: Page): Promise<void> => {
 
 const selectTheme = async (
   page: Page,
-  theme: 'light' | 'dark' | 'retro',
+  theme: 'light' | 'dark' | 'retro' | 'evangelion',
 ): Promise<void> => {
   await page.getByLabel('Impostazioni', { exact: true }).click();
   await page.getByLabel('Tema').selectOption(theme);
@@ -230,7 +230,7 @@ const readLayoutMetrics = async (
   }, selectors);
 
 test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Multi-Device & Mutable Nickname', () => {
-  test('sidebar non-overlap (340px, 240px, 76px, mobile) con IntentRow sopra GroupRow/ConversationRow e zero layout shift tra temi light/dark/retro', async ({
+  test('sidebar non-overlap (340px, 240px, 76px, mobile) con IntentRow sopra GroupRow/ConversationRow e zero layout shift tra temi light/dark/retro/evangelion', async ({
     browser,
   }, testInfo) => {
     test.setTimeout(90_000);
@@ -307,7 +307,7 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       // Then: 76px collapsed rail has zero overlaps
       await assertSidebarNonOverlap(alice.page, false);
 
-      // When: restoring desktop sidebar and checking zero layout shift across light -> dark -> retro -> light
+      // When: restoring desktop sidebar and checking zero layout shift across light -> dark -> retro -> evangelion -> light
       await alice.page
         .getByRole('button', { name: 'Espandi contatti', exact: true })
         .click();
@@ -330,8 +330,23 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
         desktopSelectors,
       );
 
-      for (const nextTheme of ['dark', 'retro', 'light'] as const) {
+      for (const nextTheme of [
+        'dark',
+        'retro',
+        'evangelion',
+        'light',
+      ] as const) {
         await selectTheme(alice.page, nextTheme);
+        if (nextTheme === 'evangelion') {
+          const conversationRadius = await alice.page.evaluate(() => {
+            const el = document.querySelector<HTMLElement>('.conversation');
+            if (!el) {
+              throw new Error('Missing element for selector .conversation');
+            }
+            return getComputedStyle(el).borderRadius;
+          });
+          expect(conversationRadius).toBe('0px');
+        }
         const currentMetrics = await readLayoutMetrics(
           alice.page,
           desktopSelectors,
@@ -371,7 +386,12 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
         sidebarSelectors,
       );
 
-      for (const nextTheme of ['dark', 'retro', 'light'] as const) {
+      for (const nextTheme of [
+        'dark',
+        'retro',
+        'evangelion',
+        'light',
+      ] as const) {
         await selectTheme(alice.page, nextTheme);
         const currentMetrics = await readLayoutMetrics(
           alice.page,
@@ -404,7 +424,12 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
         '.conversation-title',
       ]);
 
-      for (const nextTheme of ['dark', 'retro', 'light'] as const) {
+      for (const nextTheme of [
+        'dark',
+        'retro',
+        'evangelion',
+        'light',
+      ] as const) {
         await ensureConversationListVisible(alice.page);
         await selectTheme(alice.page, nextTheme);
         await alice.page
@@ -980,5 +1005,261 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
     expect(phoneErrors).toEqual([]);
 
     await closePersonas(laptop, phone, toblavoro, erica);
+  });
+
+  test('nickname locale contatto: visibile solo localmente con evidenziazione e originale tracciabile, persistente al reload, zero layout shift e ripristinabile', async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+
+    // Given: Alice (alice_loc) e Bob (bob_orig) stabiliscono contatto 1:1 e gruppo condiviso con messaggi
+    const alice = await createPersona(browser, 'alice_loc');
+    const bob = await createPersona(browser, 'bob_orig');
+    await matchContacts(alice, bob);
+
+    await alice.page
+      .getByRole('button', { name: 'Crea gruppo', exact: true })
+      .click();
+    await alice.page.getByLabel('Nome del gruppo').fill('Gruppo Alias');
+    await alice.page.getByRole('checkbox', { name: 'bob_orig' }).check();
+    await alice.page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Crea gruppo' })
+      .click();
+
+    const bobInvite = bob.page.locator('.group-invite', {
+      hasText: 'Gruppo Alias',
+    });
+    await expect(bobInvite).toBeVisible({ timeout: 15_000 });
+    await bobInvite.getByRole('button', { name: 'Accetta' }).click();
+    await openGroupIfClosed(bob.page, 'Gruppo Alias');
+    await expect(
+      bob.page.locator('.conversation-title').getByText('2 online'),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await bob.page.getByLabel('Messaggio').fill('ciao dal gruppo');
+    await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
+    await openGroupIfClosed(alice.page, 'Gruppo Alias');
+    await expect(
+      alice.page.getByText('ciao dal gruppo', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await ensureConversationListVisible(bob.page);
+    await bob.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /alice_loc, Online/ })
+      .click();
+    await bob.page.getByLabel('Messaggio').fill('ciao 1a1');
+    await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
+
+    // When: Alice apre la chat 1:1 con Bob e imposta il nome locale "Marco Ufficio"
+    await ensureConversationListVisible(alice.page);
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /bob_orig, Online/ })
+      .click();
+    await expect(alice.page.getByText('ciao 1a1', { exact: true })).toBeVisible(
+      { timeout: 15_000 },
+    );
+
+    await alice.page
+      .getByRole('button', { name: 'Impostazioni del contatto', exact: true })
+      .click();
+    const contactDialog = alice.page.getByRole('dialog', {
+      name: 'Impostazioni del contatto',
+    });
+    await expect(contactDialog).toBeVisible();
+    await contactDialog
+      .getByRole('button', { name: 'Imposta nome locale', exact: true })
+      .click();
+    await contactDialog
+      .getByLabel('Nome locale', { exact: true })
+      .fill('Marco Ufficio');
+    await contactDialog
+      .getByRole('button', { name: 'Salva', exact: true })
+      .click();
+    await contactDialog.getByRole('button', { name: 'Chiudi' }).last().click();
+    await expect(contactDialog).toBeHidden();
+
+    // Then: intestazione chat 1:1 di Alice mostra nome locale, icona e hint originale
+    const header = alice.page.locator('.conversation-title');
+    await expect(header).toContainText('Marco Ufficio');
+    await expect(header.locator('.contact-renamed-icon')).toBeVisible();
+    await expect(header).toContainText('originale: bob_orig');
+
+    // And: sidebar mostra "Marco Ufficio" con icona e tooltip con originale; su desktop zero layout shift tra tutti i temi
+    const renamedSidebarRow = alice.page
+      .locator('#conversation-list button.contact')
+      .filter({ hasText: 'Marco Ufficio' });
+
+    if (!testInfo.project.use.isMobile) {
+      await expect(renamedSidebarRow).toBeVisible();
+      await expect(
+        renamedSidebarRow.locator('.contact-renamed-icon'),
+      ).toBeVisible();
+      await expect(renamedSidebarRow).toHaveAttribute(
+        'title',
+        /originale: bob_orig/,
+      );
+
+      await alice.page.setViewportSize({ width: 1280, height: 800 });
+      await selectTheme(alice.page, 'light');
+      const lightHeaderMetrics = await readLayoutMetrics(alice.page, [
+        '.conversation-title',
+      ]);
+
+      for (const nextTheme of [
+        'dark',
+        'retro',
+        'evangelion',
+        'light',
+      ] as const) {
+        await selectTheme(alice.page, nextTheme);
+        const currentHeaderMetrics = await readLayoutMetrics(alice.page, [
+          '.conversation-title',
+        ]);
+        expect(
+          Math.abs(
+            currentHeaderMetrics['.conversation-title'].height -
+              lightHeaderMetrics['.conversation-title'].height,
+          ),
+          `${nextTheme} .conversation-title height shift with local nickname`,
+        ).toBeLessThanOrEqual(1);
+      }
+    } else {
+      await ensureConversationListVisible(alice.page);
+      await expect(renamedSidebarRow).toBeVisible();
+      await expect(
+        renamedSidebarRow.locator('.contact-renamed-icon'),
+      ).toBeVisible();
+      await expect(renamedSidebarRow).toHaveAttribute(
+        'title',
+        /originale: bob_orig/,
+      );
+      await renamedSidebarRow.click();
+    }
+
+    // And: riaprendo Impostazioni del contatto resta visibile il nickname originale
+    await alice.page
+      .getByRole('button', { name: 'Impostazioni del contatto', exact: true })
+      .click();
+    await expect(contactDialog).toBeVisible();
+    await expect(contactDialog).toContainText('Nickname originale: bob_orig');
+    await contactDialog.getByRole('button', { name: 'Chiudi' }).last().click();
+    await expect(contactDialog).toBeHidden();
+
+    // And: nel gruppo condiviso il mittente mostra "Marco Ufficio" con icona di rinomina
+    await ensureConversationListVisible(alice.page);
+    await alice.page
+      .locator('#conversation-list')
+      .getByRole('button', { name: /^Gruppo Alias,/ })
+      .click();
+    await expect(
+      alice.page.getByText('ciao dal gruppo', { exact: true }),
+    ).toBeVisible();
+    const groupSender = alice.page.locator('.group-message-sender', {
+      hasText: 'Marco Ufficio',
+    });
+    await expect(groupSender).toBeVisible({ timeout: 15_000 });
+    await expect(groupSender.locator('.contact-renamed-icon')).toBeVisible();
+
+    // And: la ricerca globale trova la chat sia cercando l'originale (bob_orig) sia il nome locale (Marco Ufficio)
+    await ensureConversationListVisible(alice.page);
+    await alice.page
+      .getByRole('button', { name: 'Cerca in tutte le chat', exact: true })
+      .click();
+    const globalSearch = alice.page.getByRole('search', {
+      name: 'Ricerca globale',
+    });
+    const globalSearchInput = globalSearch.getByRole('searchbox', {
+      name: 'Cerca in tutte le chat',
+    });
+
+    await globalSearchInput.fill('bob_orig');
+    await expect(
+      globalSearch
+        .locator('.global-search-chat-row')
+        .filter({ hasText: 'Marco Ufficio' }),
+    ).toBeVisible();
+
+    await globalSearchInput.fill('Marco Ufficio');
+    await expect(
+      globalSearch
+        .locator('.global-search-chat-row')
+        .filter({ hasText: 'Marco Ufficio' }),
+    ).toBeVisible();
+
+    await globalSearch
+      .getByRole('button', { name: 'Chiudi ricerca globale', exact: true })
+      .click();
+    await expect(globalSearch).toHaveCount(0);
+
+    // And: ricaricando la pagina di Alice il nome locale persiste dallo storage cifrato
+    await alice.page.reload();
+    await expect(alice.page.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 15_000 },
+    );
+    await expect(renamedSidebarRow).toBeVisible({ timeout: 15_000 });
+    await expect(
+      renamedSidebarRow.locator('.contact-renamed-icon'),
+    ).toBeVisible();
+    await expect(renamedSidebarRow).toHaveAttribute(
+      'title',
+      /originale: bob_orig/,
+    );
+
+    // And: isolamento stretto lato Bob — "Marco Ufficio" non compare mai sul dispositivo di Bob
+    await expect(bob.page.locator('body')).not.toContainText('Marco Ufficio');
+    await expect(bob.page.locator('.conversation-title')).toContainText(
+      'alice_loc',
+    );
+    await ensureConversationListVisible(bob.page);
+    await expect(bob.page.locator('.identity-summary strong')).toHaveText(
+      'bob_orig',
+    );
+    await expect(
+      bob.page
+        .locator('#conversation-list button.contact')
+        .filter({ hasText: 'alice_loc' }),
+    ).toBeVisible();
+    await expect(bob.page.locator('body')).not.toContainText('Marco Ufficio');
+
+    // When: Alice ripristina il nickname originale da Impostazioni del contatto
+    await renamedSidebarRow.click();
+    await expect(header).toContainText('Marco Ufficio');
+    await alice.page
+      .getByRole('button', { name: 'Impostazioni del contatto', exact: true })
+      .click();
+    await expect(contactDialog).toBeVisible();
+    await contactDialog
+      .getByRole('button', { name: 'Modifica nome locale', exact: true })
+      .click();
+    await contactDialog
+      .getByRole('button', { name: 'Ripristina originale', exact: true })
+      .click();
+    await contactDialog.getByRole('button', { name: 'Chiudi' }).last().click();
+    await expect(contactDialog).toBeHidden();
+
+    // Then: header e sidebar tornano a bob_orig senza icona né hint originale
+    await expect(header).toContainText('bob_orig');
+    await expect(header).not.toContainText('Marco Ufficio');
+    await expect(header).not.toContainText('originale:');
+    await expect(header.locator('.contact-renamed-icon')).toHaveCount(0);
+
+    await ensureConversationListVisible(alice.page);
+    const restoredSidebarRow = alice.page
+      .locator('#conversation-list button.contact')
+      .filter({ hasText: 'bob_orig' });
+    await expect(restoredSidebarRow).toBeVisible();
+    await expect(
+      restoredSidebarRow.locator('.contact-renamed-icon'),
+    ).toHaveCount(0);
+    const restoredTitle = await restoredSidebarRow.getAttribute('title');
+    expect(restoredTitle ?? '').not.toContain('originale:');
+    await expect(renamedSidebarRow).toHaveCount(0);
+
+    await closePersonas(alice, bob);
   });
 });

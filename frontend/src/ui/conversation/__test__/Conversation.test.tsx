@@ -24,6 +24,7 @@ import {
   sessioneSicuraStabilita,
 } from '../../../application/store/eventi';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
 import {
   selectConversazioneAttiva,
   selectElencoConversazioni,
@@ -811,6 +812,85 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
     expect(
       screen.queryByRole('button', { name: 'Vai ai nuovi messaggi' }),
     ).toBeNull();
+  });
+
+  it('mostra nome locale, icona e riferimento originale nell’intestazione e usa il nome locale nelle citazioni di risposta', () => {
+    // Given
+    const { container, store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+    act(() => {
+      store.dispatch(
+        contattoNicknameLocaleImpostato({
+          tacitusId: bobId,
+          nicknameLocale: 'Roberto lavoro',
+        }),
+      );
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'msg-bob-orig',
+            direzione: 'ricevuto',
+            testo: 'Ci sentiamo alle 15',
+            creatoIl: 1000,
+          },
+        }),
+      );
+      store.dispatch(
+        messaggioInviato({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'msg-alice-reply',
+            direzione: 'inviato',
+            testo: 'Perfetto!',
+            creatoIl: 2000,
+            rispostaA: {
+              messageId: 'msg-bob-orig',
+              senderId: bobId,
+              excerpt: 'Ci sentiamo alle 15',
+            },
+          },
+        }),
+      );
+    });
+
+    // Then: intestazione con nome locale, avatar, icona e originale discreto
+    const titleBar = container.querySelector('.conversation-title')!;
+    expect(titleBar.querySelector('.avatar')?.textContent).toBe('R');
+    const titleButton = screen.getByRole('button', { name: 'Roberto lavoro' });
+    expect(titleButton.getAttribute('title')).toBe(
+      'Impostazioni di Roberto lavoro (nickname originale: bob)',
+    );
+    expect(
+      titleButton.querySelector('.conversation-title-name')?.textContent,
+    ).toBe('Roberto lavoro');
+    expect(titleButton.querySelector('.contact-renamed-icon')).not.toBeNull();
+    expect(
+      titleBar.querySelector('.contact-original-hint')?.textContent,
+    ).toContain('originale: bob');
+
+    // Then: la citazione di risposta usa il nome locale
+    expect(
+      container.querySelector('.reply-quote .reply-quote-author')?.textContent,
+    ).toBe('Roberto lavoro');
+
+    // When: apre il menu contestuale sul messaggio di Bob e clicca Rispondi
+    const bobMessage = container.querySelector(
+      '[data-message-id="msg-bob-orig"]',
+    ) as HTMLElement;
+    fireEvent.contextMenu(bobMessage, {
+      clientX: 100,
+      clientY: 120,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Rispondi' }));
+
+    // Then: il banner di risposta usa il nome locale
+    expect(screen.getByText('Rispondi a Roberto lavoro')).toBeDefined();
   });
 });
 

@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
 } from 'react';
+import { PenLine } from 'lucide-react';
 import { useGruppi } from '../../application/hooks/useGruppi';
 import { useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
@@ -18,7 +19,11 @@ import {
   type MembroGruppo,
   type MuteGruppo,
 } from '../../domain/gruppi';
-import type { Contatto } from '../../domain/relazioni';
+import {
+  haNicknameLocale,
+  nomeVisualizzatoContatto,
+  type Contatto,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
@@ -30,22 +35,41 @@ type CreatorTab = 'added' | 'pending';
 
 type CreatorMemberRowProps = {
   member: MembroGruppo;
+  contatto?: Contatto;
   online: boolean;
   onRemove: (targetId: TacitusId) => Promise<void>;
 };
 
 const CreatorMemberRow = ({
+  contatto,
   member,
   online,
   onRemove,
 }: CreatorMemberRowProps) => {
+  const displayName = contatto
+    ? nomeVisualizzatoContatto(contatto)
+    : member.nickname;
+  const originalNickname =
+    contatto && haNicknameLocale(contatto) ? contatto.nickname : undefined;
   const confirmRemove = () => onRemove(member.tacitusId);
   return (
     <div className="group-member-row">
       <div className="group-member-meta">
         <div className="group-member-name">
-          <strong>{member.nickname}</strong>
+          <strong>{displayName}</strong>
+          {originalNickname && (
+            <PenLine
+              size={13}
+              className="contact-renamed-icon"
+              aria-hidden="true"
+            />
+          )}
         </div>
+        {originalNickname && (
+          <small className="group-member-original">
+            originale: {originalNickname}
+          </small>
+        )}
         <small
           className={`contact-state ${online ? 'sessione-sicura' : 'offline'}`}>
           {online ? 'Online' : 'Offline'}
@@ -53,11 +77,11 @@ const CreatorMemberRow = ({
       </div>
       <ConfirmDialog
         trigger={
-          <Button variant="danger" aria-label={`Rimuovi ${member.nickname}`}>
+          <Button variant="danger" aria-label={`Rimuovi ${displayName}`}>
             Rimuovi
           </Button>
         }
-        title={`Rimuovere ${member.nickname} dal gruppo?`}
+        title={`Rimuovere ${displayName} dal gruppo?`}
         description="Il contatto verrà rimosso subito dal gruppo e potrà rientrare solo se lo inviterai di nuovo."
         confirmLabel="Rimuovi dal gruppo"
         onConfirm={confirmRemove}
@@ -68,23 +92,45 @@ const CreatorMemberRow = ({
 
 type PendingInviteRowProps = {
   invite: InvitoGruppoInviato;
+  contatto?: Contatto;
   onCancel: (targetId: TacitusId) => void;
 };
 
-const PendingInviteRow = ({ invite, onCancel }: PendingInviteRowProps) => {
+const PendingInviteRow = ({
+  contatto,
+  invite,
+  onCancel,
+}: PendingInviteRowProps) => {
+  const displayName = contatto
+    ? nomeVisualizzatoContatto(contatto)
+    : invite.nickname;
+  const originalNickname =
+    contatto && haNicknameLocale(contatto) ? contatto.nickname : undefined;
   const handleCancel = () => onCancel(invite.tacitusId);
   return (
     <div className="group-member-row">
       <div className="group-member-meta">
         <div className="group-member-name">
-          <strong>{invite.nickname}</strong>
+          <strong>{displayName}</strong>
+          {originalNickname && (
+            <PenLine
+              size={13}
+              className="contact-renamed-icon"
+              aria-hidden="true"
+            />
+          )}
         </div>
+        {originalNickname && (
+          <small className="group-member-original">
+            originale: {originalNickname}
+          </small>
+        )}
         <small className="contact-state negoziazione">In attesa</small>
       </div>
       <Button
         type="button"
         onClick={handleCancel}
-        aria-label={`Annulla invito per ${invite.nickname}`}>
+        aria-label={`Annulla invito per ${displayName}`}>
         Annulla invito
       </Button>
     </div>
@@ -102,19 +148,35 @@ const InviteContactRow = ({
   disabled,
   onInvite,
 }: InviteContactRowProps) => {
+  const displayName = nomeVisualizzatoContatto(contatto);
+  const originalNickname = haNicknameLocale(contatto)
+    ? contatto.nickname
+    : undefined;
   const handleInvite = () => onInvite(contatto.tacitusId);
   return (
     <div className="group-member-row">
       <div className="group-member-meta">
         <div className="group-member-name">
-          <strong>{contatto.nickname}</strong>
+          <strong>{displayName}</strong>
+          {originalNickname && (
+            <PenLine
+              size={13}
+              className="contact-renamed-icon"
+              aria-hidden="true"
+            />
+          )}
         </div>
+        {originalNickname && (
+          <small className="group-member-original">
+            originale: {originalNickname}
+          </small>
+        )}
       </div>
       <Button
         type="button"
         disabled={disabled}
         onClick={handleInvite}
-        aria-label={`Invita ${contatto.nickname}`}>
+        aria-label={`Invita ${displayName}`}>
         Invita
       </Button>
     </div>
@@ -123,35 +185,58 @@ const InviteContactRow = ({
 
 type MemberReadonlyRowProps = {
   member: MembroGruppo;
+  contatto?: Contatto;
   isCreator: boolean;
   online: boolean;
 };
 
 const MemberReadonlyRow = ({
+  contatto,
   isCreator,
   member,
   online,
-}: MemberReadonlyRowProps) => (
-  <div className="group-member-row">
-    <div className="group-member-meta">
-      <div className="group-member-name">
-        <strong>{member.nickname}</strong>
-        {isCreator && <span className="group-role-badge">Creatore</span>}
+}: MemberReadonlyRowProps) => {
+  const displayName = contatto
+    ? nomeVisualizzatoContatto(contatto)
+    : member.nickname;
+  const originalNickname =
+    contatto && haNicknameLocale(contatto) ? contatto.nickname : undefined;
+  return (
+    <div className="group-member-row">
+      <div className="group-member-meta">
+        <div className="group-member-name">
+          <strong>{displayName}</strong>
+          {originalNickname && (
+            <PenLine
+              size={13}
+              className="contact-renamed-icon"
+              aria-hidden="true"
+            />
+          )}
+          {isCreator && <span className="group-role-badge">Creatore</span>}
+        </div>
+        {originalNickname && (
+          <small className="group-member-original">
+            originale: {originalNickname}
+          </small>
+        )}
+        <small
+          className={`contact-state ${online ? 'sessione-sicura' : 'offline'}`}>
+          {online ? 'Online' : 'Offline'}
+        </small>
       </div>
-      <small
-        className={`contact-state ${online ? 'sessione-sicura' : 'offline'}`}>
-        {online ? 'Online' : 'Offline'}
-      </small>
     </div>
-  </div>
-);
+  );
+};
 
 type PendingInvitesListProps = {
   invites: InvitoGruppoInviato[];
+  contattiById: Readonly<Record<TacitusId, Contatto>>;
   onCancelInvite: (targetId: TacitusId) => void;
 };
 
 const PendingInvitesList = ({
+  contattiById,
   invites,
   onCancelInvite,
 }: PendingInvitesListProps) => {
@@ -166,6 +251,7 @@ const PendingInvitesList = ({
         <PendingInviteRow
           key={invite.tacitusId}
           invite={invite}
+          contatto={contattiById[invite.tacitusId]}
           onCancel={onCancelInvite}
         />
       ))}
@@ -210,6 +296,7 @@ const GroupSettingsDialog = ({
     invitaContatto,
     rimuoviMembro,
   } = useGruppi();
+  const contattiById = useSelector(state => state.relazioni.contatti);
   const contatti = useSelector(selectContatti);
   const blocchi = useSelector(state => state.relazioni.blocchi);
   const error = useSelector(state => state.feedback.errore);
@@ -332,6 +419,7 @@ const GroupSettingsDialog = ({
               <h3>In attesa ({pendingInvites.length})</h3>
               <PendingInvitesList
                 invites={pendingInvites}
+                contattiById={contattiById}
                 onCancelInvite={handleCancelInvite}
               />
             </section>
@@ -379,6 +467,7 @@ const GroupSettingsDialog = ({
                     <CreatorMemberRow
                       key={member.tacitusId}
                       member={member}
+                      contatto={contattiById[member.tacitusId]}
                       online={presences[member.tacitusId] === true}
                       onRemove={handleRemoveMember}
                     />
@@ -392,6 +481,7 @@ const GroupSettingsDialog = ({
                   tabIndex={0}>
                   <PendingInvitesList
                     invites={pendingInvites}
+                    contattiById={contattiById}
                     onCancelInvite={handleCancelInvite}
                   />
                 </div>
@@ -429,6 +519,7 @@ const GroupSettingsDialog = ({
               <MemberReadonlyRow
                 key={member.tacitusId}
                 member={member}
+                contatto={contattiById[member.tacitusId]}
                 isCreator={member.tacitusId === group.creatoreId}
                 online={presences[member.tacitusId] === true}
               />

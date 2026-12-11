@@ -6,6 +6,11 @@ import type {
   MessaggioGruppo,
 } from '../../domain/gruppi';
 import type { Messaggio } from '../../domain/messaggi';
+import {
+  haNicknameLocale,
+  nomeVisualizzatoContatto,
+  type Contatto,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   createMessageSearchIndex,
@@ -23,6 +28,8 @@ export type GlobalChatMatch = Readonly<{
   scopeId: string;
   kind: SearchChatKind;
   title: string;
+  originalNickname?: string;
+  renamed?: boolean;
 }>;
 
 type GlobalSearchCache = {
@@ -40,6 +47,7 @@ type GlobalSearchCache = {
     {
       source: readonly MessaggioGruppo[];
       membri: Readonly<Record<TacitusId, MembroGruppo>>;
+      contatti?: Readonly<Record<TacitusId, Contatto>>;
       ownId?: TacitusId;
       ownNickname?: string;
       mapped: SearchableMessage[];
@@ -71,6 +79,7 @@ const toSearchableGroupMessages = (
   membri?: Readonly<Record<TacitusId, MembroGruppo>>,
   ownId?: TacitusId,
   ownNickname?: string,
+  contatti?: Readonly<Record<TacitusId, Contatto>>,
 ): SearchableMessage[] =>
   messages.map(item => ({
     id: item.id,
@@ -82,22 +91,38 @@ const toSearchableGroupMessages = (
         ? 'Tu'
         : ownId && item.mittenteId === ownId && ownNickname
           ? ownNickname
-          : (membri?.[item.mittenteId]?.nickname ?? item.mittenteNickname),
+          : contatti?.[item.mittenteId]
+            ? nomeVisualizzatoContatto(contatti[item.mittenteId])
+            : (membri?.[item.mittenteId]?.nickname ?? item.mittenteNickname),
   }));
 
 const matchChatsByTitle = (
   chats: readonly SearchableChat[],
   query: string,
+  originalByScopeId: ReadonlyMap<string, string>,
 ): GlobalChatMatch[] => {
   const { normalized } = normalizeSearchText(query.trim());
   if (!normalized) return [];
   const matches: GlobalChatMatch[] = [];
   for (const chat of chats) {
-    if (normalizeSearchText(chat.title).normalized.includes(normalized)) {
+    const originalNickname =
+      chat.kind === 'contatto'
+        ? originalByScopeId.get(chat.scopeId)
+        : undefined;
+    const titleMatches = normalizeSearchText(chat.title).normalized.includes(
+      normalized,
+    );
+    const originalMatches =
+      originalNickname !== undefined &&
+      normalizeSearchText(originalNickname).normalized.includes(normalized);
+    if (titleMatches || originalMatches) {
       matches.push({
         scopeId: chat.scopeId,
         kind: chat.kind,
         title: chat.title,
+        ...(originalNickname !== undefined
+          ? { originalNickname, renamed: true }
+          : {}),
       });
     }
   }
@@ -144,31 +169,36 @@ export const useRicercaGlobale = (
       return { chatMatches: [], messageHits: [] };
     }
     const chats: SearchableChat[] = [];
+    const originalByScopeId = new Map<string, string>();
     const seenDirect = new Set<TacitusId>();
     for (const contatto of Object.values(contatti ?? {})) {
       const conv = conversazioni?.[contatto.tacitusId];
       if (!conv) continue;
       seenDirect.add(contatto.tacitusId);
+      const displayName = nomeVisualizzatoContatto(contatto);
+      if (haNicknameLocale(contatto)) {
+        originalByScopeId.set(contatto.tacitusId, contatto.nickname);
+      }
       const cached = cache.direct.get(contatto.tacitusId);
       let mapped: SearchableMessage[];
       if (
         cached &&
         cached.source === conv.messaggi &&
-        cached.nickname === contatto.nickname
+        cached.nickname === displayName
       ) {
         mapped = cached.mapped;
       } else {
-        mapped = toSearchableDirectMessages(conv.messaggi, contatto.nickname);
+        mapped = toSearchableDirectMessages(conv.messaggi, displayName);
         cache.direct.set(contatto.tacitusId, {
           source: conv.messaggi,
-          nickname: contatto.nickname,
+          nickname: displayName,
           mapped,
         });
       }
       chats.push({
         scopeId: contatto.tacitusId,
         kind: 'contatto',
-        title: contatto.nickname,
+        title: displayName,
         messages: mapped,
       });
     }
@@ -185,6 +215,7 @@ export const useRicercaGlobale = (
         cached &&
         cached.source === gruppo.messaggi &&
         cached.membri === gruppo.membri &&
+        cached.contatti === contatti &&
         cached.ownId === identita?.tacitusId &&
         cached.ownNickname === identita?.nickname
       ) {
@@ -195,10 +226,12 @@ export const useRicercaGlobale = (
           gruppo.membri,
           identita?.tacitusId,
           identita?.nickname,
+          contatti,
         );
         cache.groups.set(gruppo.groupId, {
           source: gruppo.messaggi,
           membri: gruppo.membri,
+          contatti,
           ownId: identita?.tacitusId,
           ownNickname: identita?.nickname,
           mapped,
@@ -237,7 +270,7 @@ export const useRicercaGlobale = (
     }
 
     cache.index.syncChats(chats);
-    const chatMatches = matchChatsByTitle(chats, trimmed);
+    const chatMatches = matchChatsByTitle(chats, trimmed, originalByScopeId);
     const messageHits = cache.index.search(trimmed, {
       limit: MAX_GLOBAL_MESSAGE_HITS,
     });

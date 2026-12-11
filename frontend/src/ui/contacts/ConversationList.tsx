@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   BellOff,
   PanelLeftClose,
+  PenLine,
   Plus,
   Search,
   ShieldBan,
@@ -29,9 +30,10 @@ import {
   type VoceElencoGruppo,
 } from '../../application/store/selectors';
 import type { GroupId, InvitoGruppoRicevuto } from '../../domain/gruppi';
-import type {
-  RichiestaContattoRicevuta,
-  StatoContatto,
+import {
+  nomeVisualizzatoContatto,
+  type RichiestaContattoRicevuta,
+  type StatoContatto,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -94,30 +96,44 @@ type ConversationRowProps = Extract<
 const ConversationRow = ({
   attiva,
   nickname,
+  nicknameOriginale,
   nonLetti,
   onSelect,
+  rinominato,
   stato,
   tacitusId,
 }: ConversationRowProps) => {
   const fotoInAttesa = useSelector(state => !!state.album.offerte[tacitusId]);
   const select = () => onSelect(tacitusId);
+  const accessibleName = rinominato
+    ? `${nickname} (originale: ${nicknameOriginale})`
+    : nickname;
   return (
     <Button
       type="button"
       variant="ghost"
       className={`!grid contact ${stato} ${attiva ? 'selected' : ''}`}
       aria-current={attiva ? 'true' : undefined}
-      aria-label={`${nickname}, ${statusLabel[stato]}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-      title={`${nickname} · ${statusLabel[stato]}`}
+      aria-label={`${accessibleName}, ${statusLabel[stato]}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+      title={`${accessibleName} · ${statusLabel[stato]}`}
       onClick={select}>
       <span
         className="avatar"
         data-field={contactField(tacitusId)}
         aria-hidden="true">
-        {nickname[0].toUpperCase()}
+        {Array.from(nickname)[0]?.toUpperCase() ?? '?'}
       </span>
       <span>
-        <strong>{nickname}</strong>
+        <span className="contact-name-row">
+          <strong className="contact-name-title">{nickname}</strong>
+          {rinominato && (
+            <PenLine
+              size={13}
+              className="contact-renamed-icon"
+              aria-hidden="true"
+            />
+          )}
+        </span>
         <small className={`contact-state ${stato}`}>{statusLabel[stato]}</small>
         {fotoInAttesa && <small>Foto da accettare</small>}
       </span>
@@ -141,6 +157,12 @@ const GroupInviteRow = ({
   onDecline,
   onExpand,
 }: GroupInviteRowProps) => {
+  const creatorContact = useSelector(
+    state => state.relazioni.contatti[invito.creatoreId],
+  );
+  const creatorName = creatorContact
+    ? nomeVisualizzatoContatto(creatorContact)
+    : invito.creatoreNickname;
   const accept = () => onAccept(invito.groupId);
   const decline = () => onDecline(invito.groupId);
   const content = (
@@ -153,12 +175,12 @@ const GroupInviteRow = ({
       </span>
       <span className="group-invite-info">
         <strong>{invito.nome}</strong>
-        <small>Invito da {invito.creatoreNickname}</small>
+        <small>Invito da {creatorName}</small>
       </span>
     </>
   );
   if (collapsed) {
-    const expandLabel = `Invito al gruppo ${invito.nome} da ${invito.creatoreNickname}, espandi per rispondere`;
+    const expandLabel = `Invito al gruppo ${invito.nome} da ${creatorName}, espandi per rispondere`;
     return (
       <Button
         type="button"
@@ -177,7 +199,7 @@ const GroupInviteRow = ({
   return (
     <div
       className="contact group-invite"
-      title={`Invito a ${invito.nome} da ${invito.creatoreNickname}`}>
+      title={`Invito a ${invito.nome} da ${creatorName}`}>
       {content}
       <div className="group-invite-actions">
         <Button type="button" variant="primary" onClick={accept}>

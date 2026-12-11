@@ -1,5 +1,6 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import {
+  normalizzaNicknameLocale,
   OFFLINE_DELIVERY_FEATURE,
   type Blocco,
   type Contatto,
@@ -78,11 +79,20 @@ const relazioniSlice = createSlice({
       const id = payload.contatto.tacitusId;
       if (state.blocchi[id]) return;
       const existingContact = state.contatti[id];
+      const nicknameLocale =
+        existingContact?.nicknameLocale ?? payload.contatto.nicknameLocale;
+      const ricevutaRiconnessione =
+        payload.contatto.ricevutaRiconnessione ??
+        existingContact?.ricevutaRiconnessione;
       state.contatti[id] = {
-        ...payload.contatto,
-        ricevutaRiconnessione:
-          payload.contatto.ricevutaRiconnessione ??
-          existingContact?.ricevutaRiconnessione,
+        tacitusId: payload.contatto.tacitusId,
+        nickname: payload.contatto.nickname,
+        ...(nicknameLocale && nicknameLocale !== payload.contatto.nickname
+          ? { nicknameLocale }
+          : {}),
+        ...(ricevutaRiconnessione !== undefined
+          ? { ricevutaRiconnessione }
+          : {}),
       };
       const existingRelazione = state.relazioni[id];
       if (!existingRelazione) {
@@ -114,6 +124,9 @@ const relazioniSlice = createSlice({
           };
         } else if (existing.nickname !== item.nickname) {
           existing.nickname = item.nickname;
+          if (existing.nicknameLocale === item.nickname) {
+            delete existing.nicknameLocale;
+          }
         }
         if (!state.relazioni[item.tacitusId]) {
           state.relazioni[item.tacitusId] = {
@@ -130,10 +143,30 @@ const relazioniSlice = createSlice({
       const contatto = state.contatti[payload.tacitusId];
       if (contatto) {
         contatto.nickname = payload.nickname;
+        if (contatto.nicknameLocale === payload.nickname) {
+          delete contatto.nicknameLocale;
+        }
       }
       const richiesta = state.richiesteRicevute[payload.tacitusId];
       if (richiesta) {
         richiesta.nickname = payload.nickname;
+      }
+    },
+    contattoNicknameLocaleImpostato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{ tacitusId: TacitusId; nicknameLocale?: string }>,
+    ) => {
+      const contatto = state.contatti[payload.tacitusId];
+      if (!contatto) return;
+      const normalized = payload.nicknameLocale
+        ? normalizzaNicknameLocale(payload.nicknameLocale)
+        : '';
+      if (!normalized || normalized === contatto.nickname) {
+        delete contatto.nicknameLocale;
+      } else {
+        contatto.nicknameLocale = normalized;
       }
     },
   },
@@ -161,11 +194,16 @@ const relazioniSlice = createSlice({
       .addCase(contattoAssociato, (state, { payload }) => {
         delete state.intenti[payload.tacitusId];
         delete state.richiesteRicevute[payload.tacitusId];
-        const ricevuta =
-          state.contatti[payload.tacitusId]?.ricevutaRiconnessione;
+        const existingContact = state.contatti[payload.tacitusId];
+        const ricevuta = existingContact?.ricevutaRiconnessione;
+        const existingNicknameLocale = existingContact?.nicknameLocale;
         state.contatti[payload.tacitusId] = {
           tacitusId: payload.tacitusId,
           nickname: payload.nickname,
+          ...(existingNicknameLocale &&
+          existingNicknameLocale !== payload.nickname
+            ? { nicknameLocale: existingNicknameLocale }
+            : {}),
           ...(ricevuta ? { ricevutaRiconnessione: ricevuta } : {}),
         };
         const offlineCapable =
@@ -257,6 +295,7 @@ const relazioniSlice = createSlice({
 export const {
   contattiSincronizzatiUniti,
   contattoNicknameAggiornato,
+  contattoNicknameLocaleImpostato,
   relazioneSincronizzataApplicata,
   relazioniCaricate,
 } = relazioniSlice.actions;

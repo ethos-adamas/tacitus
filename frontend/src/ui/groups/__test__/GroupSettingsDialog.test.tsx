@@ -4,11 +4,13 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { Provider } from 'react-redux';
 import { contattoAssociato } from '../../../application/store/eventi';
+import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
 import { createTestStore } from '../../../application/store/store';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
@@ -75,7 +77,11 @@ const renderDialog = (options: {
   group: Gruppo;
   presences?: Record<TacitusId, boolean>;
   isCreator: boolean;
-  contacts?: Array<{ tacitusId: TacitusId; nickname: string }>;
+  contacts?: Array<{
+    tacitusId: TacitusId;
+    nickname: string;
+    nicknameLocale?: string;
+  }>;
 }) => {
   const store = createTestStore();
   options.contacts?.forEach(contact => {
@@ -86,6 +92,14 @@ const renderDialog = (options: {
         online: true,
       }),
     );
+    if (contact.nicknameLocale) {
+      store.dispatch(
+        contattoNicknameLocaleImpostato({
+          tacitusId: contact.tacitusId,
+          nicknameLocale: contact.nicknameLocale,
+        }),
+      );
+    }
   });
 
   const Harness = () => {
@@ -386,5 +400,111 @@ describe('GroupSettingsDialog', () => {
       screen.getByRole('button', { name: 'Elimina definitivamente' }),
     );
     expect(eliminaCronologiaLocale).toHaveBeenCalledWith(groupId);
+  });
+
+  it('mostra il nickname locale con icona di rinomina e originale per membri, inviti in attesa e contatti invitabili', () => {
+    // Given: gruppo con membro bob, invito in attesa erin, e contatti invitabili dave (rinominato) e carol (non rinominato)
+    const group = baseGroup({
+      membri: {
+        [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+        [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+      },
+      invitatiInAttesa: {
+        [erinId]: {
+          tacitusId: erinId,
+          nickname: 'erin',
+          epoca: 1,
+          firma: 'sig-erin',
+        },
+      },
+    });
+
+    // When: il creatore apre le impostazioni del gruppo
+    renderDialog({
+      group,
+      presences: { [aliceId]: true, [bobId]: true },
+      isCreator: true,
+      contacts: [
+        { tacitusId: bobId, nickname: 'bob', nicknameLocale: 'Roberto Casa' },
+        { tacitusId: erinId, nickname: 'erin', nicknameLocale: 'Erika Lavoro' },
+        {
+          tacitusId: daveId,
+          nickname: 'dave',
+          nicknameLocale: 'Davide Studio',
+        },
+        { tacitusId: carolId, nickname: 'carol' },
+      ],
+    });
+
+    // Then: il membro aggiunto mostra nome locale, icona e "originale: bob", con aria-label e conferma aggiornati
+    const bobRow = screen
+      .getByText('Roberto Casa')
+      .closest('.group-member-row') as HTMLElement;
+    expect(bobRow.querySelector('.contact-renamed-icon')).not.toBeNull();
+    expect(within(bobRow).getByText('originale: bob').className).toContain(
+      'group-member-original',
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Rimuovi Roberto Casa' }),
+    );
+    expect(
+      screen.getByText('Rimuovere Roberto Casa dal gruppo?'),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
+
+    // Then: il contatto invitabile rinominato mostra nome locale, icona e originale; quello non rinominato no
+    const daveRow = screen
+      .getByText('Davide Studio')
+      .closest('.group-member-row') as HTMLElement;
+    expect(daveRow.querySelector('.contact-renamed-icon')).not.toBeNull();
+    expect(within(daveRow).getByText('originale: dave').className).toContain(
+      'group-member-original',
+    );
+    expect(
+      screen.getByRole('button', { name: 'Invita Davide Studio' }),
+    ).toBeDefined();
+
+    const carolRow = screen
+      .getByText('carol')
+      .closest('.group-member-row') as HTMLElement;
+    expect(carolRow.querySelector('.contact-renamed-icon')).toBeNull();
+    expect(carolRow.querySelector('.group-member-original')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Invita carol' })).toBeDefined();
+
+    // When: passa al tab In attesa
+    fireEvent.click(screen.getByRole('tab', { name: 'In attesa (1)' }));
+
+    // Then: l'invito in attesa mostra nome locale, icona, originale e pulsante con aria-label aggiornato
+    const erinRow = screen
+      .getByText('Erika Lavoro')
+      .closest('.group-member-row') as HTMLElement;
+    expect(erinRow.querySelector('.contact-renamed-icon')).not.toBeNull();
+    expect(within(erinRow).getByText('originale: erin').className).toContain(
+      'group-member-original',
+    );
+    expect(
+      screen.getByRole('button', { name: 'Annulla invito per Erika Lavoro' }),
+    ).toBeDefined();
+
+    // When: un membro non creatore apre la vista in sola lettura con creatore rinominato localmente
+    cleanup();
+    renderDialog({
+      group,
+      presences: { [aliceId]: true, [bobId]: true },
+      isCreator: false,
+      contacts: [
+        { tacitusId: aliceId, nickname: 'alice', nicknameLocale: 'Alice Capo' },
+      ],
+    });
+
+    // Then: la riga readonly del creatore mostra nome locale, icona, badge Creatore e originale
+    const aliceRow = screen
+      .getByText('Alice Capo')
+      .closest('.group-member-row') as HTMLElement;
+    expect(aliceRow.querySelector('.contact-renamed-icon')).not.toBeNull();
+    expect(within(aliceRow).getByText('Creatore')).toBeDefined();
+    expect(within(aliceRow).getByText('originale: alice').className).toContain(
+      'group-member-original',
+    );
   });
 });

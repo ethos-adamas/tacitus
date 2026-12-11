@@ -8,7 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowLeft, Ellipsis, Search, Users } from 'lucide-react';
+import { ArrowLeft, Ellipsis, PenLine, Search, Users } from 'lucide-react';
 import { useGruppi } from '../../application/hooks/useGruppi';
 import { useRicercaInChat } from '../../application/hooks/useRicercaMessaggi';
 import { useDispatch, useSelector } from '../../application/store/hooks';
@@ -31,6 +31,11 @@ import {
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
+import {
+  haNicknameLocale,
+  nomeVisualizzatoContatto,
+  type Contatto,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
@@ -91,9 +96,27 @@ const isOwnGroupSender = (
   return lookup.ownSenderIds.has(senderId);
 };
 
+const resolveContactDisplayName = (
+  tacitusId: TacitusId,
+  fallbackNickname: string,
+  contatti: Readonly<Record<TacitusId, Contatto>>,
+): string => {
+  const contatto = contatti[tacitusId];
+  return contatto ? nomeVisualizzatoContatto(contatto) : fallbackNickname;
+};
+
+const resolveContactOriginalNickname = (
+  tacitusId: TacitusId,
+  contatti: Readonly<Record<TacitusId, Contatto>>,
+): string | undefined => {
+  const contatto = contatti[tacitusId];
+  return contatto && haNicknameLocale(contatto) ? contatto.nickname : undefined;
+};
+
 const resolveGroupSenderName = (
   message: MessaggioGruppo,
   members: Readonly<Record<TacitusId, MembroGruppo>>,
+  contatti: Readonly<Record<TacitusId, Contatto>>,
   ownId: TacitusId | undefined,
   selfNickname: string | undefined,
 ): string => {
@@ -104,27 +127,43 @@ const resolveGroupSenderName = (
       message.mittenteNickname
     );
   }
-  return members[message.mittenteId]?.nickname ?? message.mittenteNickname;
+  const fallbackNickname =
+    members[message.mittenteId]?.nickname ?? message.mittenteNickname;
+  return resolveContactDisplayName(
+    message.mittenteId,
+    fallbackNickname,
+    contatti,
+  );
 };
 
 const resolveGroupReplyQuoteAuthor = (
   replyTo: RiferimentoRisposta,
   lookup: GroupMessageLookup,
   members: Readonly<Record<TacitusId, MembroGruppo>>,
+  contatti: Readonly<Record<TacitusId, Contatto>>,
   ownId: TacitusId | undefined,
 ): string => {
   if (!replyTo.senderId) {
     const target = lookup.byId.get(replyTo.messageId);
     if (!target) return 'Membro';
-    return target.direzione === 'inviato'
-      ? 'Tu'
-      : (members[target.mittenteId]?.nickname ?? target.mittenteNickname);
+    if (target.direzione === 'inviato') return 'Tu';
+    const fallbackNickname =
+      members[target.mittenteId]?.nickname ?? target.mittenteNickname;
+    return resolveContactDisplayName(
+      target.mittenteId,
+      fallbackNickname,
+      contatti,
+    );
   }
   if (isOwnGroupSender(replyTo.senderId, ownId, lookup)) return 'Tu';
-  return (
+  const fallbackNickname =
     members[replyTo.senderId]?.nickname ??
     lookup.senderNicknameById.get(replyTo.senderId) ??
-    'Membro'
+    'Membro';
+  return resolveContactDisplayName(
+    replyTo.senderId,
+    fallbackNickname,
+    contatti,
   );
 };
 
@@ -132,12 +171,14 @@ const resolveGroupReplyBannerAuthor = (
   replyTo: RiferimentoRisposta,
   lookup: GroupMessageLookup,
   members: Readonly<Record<TacitusId, MembroGruppo>>,
+  contatti: Readonly<Record<TacitusId, Contatto>>,
   ownId: TacitusId | undefined,
 ): string => {
   const quoteAuthor = resolveGroupReplyQuoteAuthor(
     replyTo,
     lookup,
     members,
+    contatti,
     ownId,
   );
   return quoteAuthor === 'Tu' ? 'te stesso' : quoteAuthor;
@@ -148,6 +189,7 @@ type GroupMessageProps = {
   groupId: GroupId;
   ownId?: TacitusId;
   senderName: string;
+  senderOriginalNickname?: string;
   replyAuthor?: string;
   showSender: boolean;
   showTimestamp: boolean;
@@ -191,6 +233,7 @@ const GroupMessage = memo(
     resolveReactionAuthorName,
     selfNickname,
     senderName,
+    senderOriginalNickname,
     showSender,
     showTimestamp,
   }: GroupMessageProps) => (
@@ -203,11 +246,23 @@ const GroupMessage = memo(
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}>
       {showSender && (
-        <strong
+        <span
           className="group-message-sender"
-          data-field={contactField(message.mittenteId)}>
-          {senderName}
-        </strong>
+          data-field={contactField(message.mittenteId)}
+          title={
+            senderOriginalNickname
+              ? `${senderName} (originale: ${senderOriginalNickname})`
+              : undefined
+          }>
+          <span className="group-message-sender-name">{senderName}</span>
+          {senderOriginalNickname && (
+            <PenLine
+              size={11}
+              className="contact-renamed-icon"
+              aria-hidden="true"
+            />
+          )}
+        </span>
       )}
       {message.rispostaA && (
         <ReplyQuote
@@ -266,6 +321,7 @@ type GroupMessageHistoryProps = {
   previousBoundaryMessage?: MessaggioGruppo;
   nextBoundaryMessage?: MessaggioGruppo;
   members: Readonly<Record<TacitusId, MembroGruppo>>;
+  contatti: Readonly<Record<TacitusId, Contatto>>;
   ownId?: TacitusId;
   mentionNicknames: readonly string[];
   selfNickname?: string;
@@ -286,6 +342,7 @@ type GroupMessageHistoryProps = {
 
 const GroupMessageHistory = memo(
   ({
+    contatti,
     groupId,
     highlightedMessageId,
     members,
@@ -338,15 +395,22 @@ const GroupMessageHistory = memo(
           senderName={resolveGroupSenderName(
             message,
             members,
+            contatti,
             ownId,
             selfNickname,
           )}
+          senderOriginalNickname={
+            showSender && !(ownId && message.mittenteId === ownId)
+              ? resolveContactOriginalNickname(message.mittenteId, contatti)
+              : undefined
+          }
           replyAuthor={
             message.rispostaA
               ? resolveGroupReplyQuoteAuthor(
                   message.rispostaA,
                   messageLookup,
                   members,
+                  contatti,
                   ownId,
                 )
               : undefined
@@ -491,6 +555,7 @@ const GroupConversationContent = ({
   const dispatch = useDispatch();
   const connection = useSelector(state => state.connessioneRelay);
   const theme = useSelector(state => state.tema.effettivo);
+  const contatti = useSelector(state => state.relazioni.contatti);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
       ? state.identitaLocale.identita.tacitusId
@@ -518,9 +583,24 @@ const GroupConversationContent = ({
     () =>
       Object.values(group.membri)
         .filter(member => member.tacitusId !== effectiveOwnId)
-        .map(member => ({ id: member.tacitusId, nickname: member.nickname }))
-        .sort((a, b) => a.nickname.localeCompare(b.nickname)),
-    [effectiveOwnId, group.membri],
+        .map(member => {
+          const contatto = contatti[member.tacitusId];
+          const hasLocal = Boolean(contatto && haNicknameLocale(contatto));
+          const localName = contatto
+            ? nomeVisualizzatoContatto(contatto)
+            : undefined;
+          return {
+            id: member.tacitusId,
+            nickname: member.nickname,
+            ...(hasLocal && localName ? { displayName: localName } : {}),
+          };
+        })
+        .sort((a, b) =>
+          (a.displayName ?? a.nickname).localeCompare(
+            b.displayName ?? b.nickname,
+          ),
+        ),
+    [contatti, effectiveOwnId, group.membri],
   );
   const mentionNicknames = useMemo<string[]>(
     () => Object.values(group.membri).map(member => member.nickname),
@@ -660,13 +740,13 @@ const GroupConversationContent = ({
   const resolveReactionAuthorName = useCallback(
     (tacitusId: TacitusId): string => {
       if (effectiveOwnId && tacitusId === effectiveOwnId) return 'Tu';
-      return (
+      const fallbackNickname =
         group.membri[tacitusId]?.nickname ??
         messageLookup.senderNicknameById.get(tacitusId) ??
-        'Membro'
-      );
+        'Membro';
+      return resolveContactDisplayName(tacitusId, fallbackNickname, contatti);
     },
-    [effectiveOwnId, group.membri, messageLookup],
+    [contatti, effectiveOwnId, group.membri, messageLookup],
   );
 
   const {
@@ -769,6 +849,7 @@ const GroupConversationContent = ({
       ? resolveGroupSenderName(
           focusedMessage,
           group.membri,
+          contatti,
           effectiveOwnId,
           ownNickname,
         )
@@ -780,6 +861,7 @@ const GroupConversationContent = ({
           focusedMessage.rispostaA,
           messageLookup,
           group.membri,
+          contatti,
           effectiveOwnId,
         ),
       }
@@ -794,10 +876,17 @@ const GroupConversationContent = ({
             group.rispostaInCorso,
             messageLookup,
             group.membri,
+            contatti,
             effectiveOwnId,
           )
         : undefined,
-    [effectiveOwnId, group.membri, group.rispostaInCorso, messageLookup],
+    [
+      contatti,
+      effectiveOwnId,
+      group.membri,
+      group.rispostaInCorso,
+      messageLookup,
+    ],
   );
   const unreadReactionCount = group.reazioniNonLette?.length ?? 0;
 
@@ -889,6 +978,7 @@ const GroupConversationContent = ({
             previousBoundaryMessage={previousBoundaryMessage}
             nextBoundaryMessage={nextBoundaryMessage}
             members={group.membri}
+            contatti={contatti}
             ownId={effectiveOwnId}
             mentionNicknames={mentionNicknames}
             selfNickname={ownNickname}

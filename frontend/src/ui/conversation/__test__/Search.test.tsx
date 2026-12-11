@@ -23,7 +23,10 @@ import {
 } from '../../../application/store/gruppiSlice';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
 import { pannelloContattiImpostato } from '../../../application/store/navigazioneSlice';
-import { contattoNicknameAggiornato } from '../../../application/store/relazioniSlice';
+import {
+  contattoNicknameAggiornato,
+  contattoNicknameLocaleImpostato,
+} from '../../../application/store/relazioniSlice';
 import { createTestStore } from '../../../application/store/store';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
@@ -270,5 +273,48 @@ describe('Ricerca globale e ricerca in-chat', () => {
     expect(
       screen.getByRole('button', { name: /roberto_2\s*Contatto/i }),
     ).toBeDefined();
+  });
+
+  it('trova un contatto rinominato sia per nome locale sia per nickname originale e mostra icona e originale', () => {
+    // Given: Bob ha un nome locale "Roberto lavoro"
+    const { store } = setupAppWithChats();
+    act(() => {
+      store.dispatch(
+        contattoNicknameLocaleImpostato({
+          tacitusId: bobId,
+          nicknameLocale: 'Roberto lavoro',
+        }),
+      );
+    });
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const globalInput = screen.getByRole('searchbox', {
+      name: 'Cerca in tutte le chat',
+    }) as HTMLInputElement;
+
+    // When: cerca per nome locale
+    fireEvent.change(globalInput, { target: { value: 'Roberto lavoro' } });
+
+    // Then: trova il contatto con titolo locale, icona rinominato e sottotitolo originale
+    const localMatch = screen.getByRole('button', {
+      name: /Roberto lavoro\s*Contatto · originale: bob/i,
+    });
+    expect(
+      localMatch.querySelector('.contact-name-row .contact-name-title')
+        ?.textContent,
+    ).toBe('Roberto lavoro');
+    expect(
+      localMatch.querySelector('.contact-name-row .contact-renamed-icon'),
+    ).not.toBeNull();
+
+    // When: cerca per nickname originale
+    fireEvent.change(globalInput, { target: { value: 'bob' } });
+
+    // Then: trova comunque lo stesso contatto mostrando il nome locale e il riferimento originale
+    const originalMatch = screen.getByRole('button', {
+      name: /Roberto lavoro\s*Contatto · originale: bob/i,
+    });
+    expect(
+      originalMatch.querySelector('.contact-name-row .contact-renamed-icon'),
+    ).not.toBeNull();
   });
 });

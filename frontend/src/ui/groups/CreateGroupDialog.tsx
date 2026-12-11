@@ -13,7 +13,11 @@ import {
   MAX_GROUP_PENDING_INVITES,
   parseNomeGruppo,
 } from '../../domain/gruppi';
-import type { Contatto } from '../../domain/relazioni';
+import {
+  haNicknameLocale,
+  nomeVisualizzatoContatto,
+  type Contatto,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
 import { CheckboxField, TextInput } from '../kit/Fields';
@@ -32,11 +36,17 @@ const ContactCheckboxRow = ({
   disabled,
   onToggle,
 }: ContactCheckboxRowProps) => {
+  const displayName = nomeVisualizzatoContatto(contatto);
+  const isRenamed = haNicknameLocale(contatto);
   const handleChange = (nextChecked: boolean) =>
     onToggle(contatto.tacitusId, nextChecked);
   return (
     <CheckboxField
-      label={contatto.nickname}
+      label={
+        isRenamed
+          ? `${displayName} (originale: ${contatto.nickname})`
+          : displayName
+      }
       checked={checked}
       disabled={disabled}
       onCheckedChange={handleChange}

@@ -18,6 +18,7 @@ import { ShareContactPicker } from './SharedContactCard';
 export type MentionCandidate = Readonly<{
   id: TacitusId;
   nickname: string;
+  displayName?: string;
 }>;
 
 const TRAILING_MENTION_QUERY = /(?:^|\s)@([a-zA-Z0-9._-]{0,24})$/;
@@ -272,8 +273,14 @@ const MessageComposer = (props: MessageComposerProps) => {
       'tutti'.startsWith(activeMention.query));
   const matchingMentions = activeMention
     ? (props.mentionCandidates ?? [])
-        .filter(candidate =>
-          candidate.nickname.toLowerCase().includes(activeMention.query),
+        .filter(
+          candidate =>
+            candidate.nickname.toLowerCase().includes(activeMention.query) ||
+            Boolean(
+              candidate.displayName
+                ?.toLowerCase()
+                .includes(activeMention.query),
+            ),
         )
         .slice(0, includeAllOption ? 5 : 6)
     : [];
@@ -304,6 +311,12 @@ const MessageComposer = (props: MessageComposerProps) => {
           <MentionOption
             key={candidate.id}
             nickname={candidate.nickname}
+            subtitle={
+              candidate.displayName &&
+              candidate.displayName !== candidate.nickname
+                ? candidate.displayName
+                : undefined
+            }
             onSelect={handleSelectMention}
           />
         ))}

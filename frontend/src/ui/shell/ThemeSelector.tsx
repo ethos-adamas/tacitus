@@ -7,7 +7,8 @@ const isThemeChoice = (value: string): value is SceltaTema =>
   value === 'system' ||
   value === 'light' ||
   value === 'dark' ||
-  value === 'retro';
+  value === 'retro' ||
+  value === 'evangelion';
 
 const ThemeSelector = () => {
   const { scelta, selezionaTema } = useTema();
@@ -21,6 +22,7 @@ const ThemeSelector = () => {
       <option value="light">Chiaro</option>
       <option value="dark">Scuro</option>
       <option value="retro">Rétro</option>
+      <option value="evangelion">Evangelion</option>
     </SelectField>
   );
 };

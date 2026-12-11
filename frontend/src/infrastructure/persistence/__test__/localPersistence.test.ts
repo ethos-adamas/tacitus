@@ -916,4 +916,119 @@ describe('snapshot locale cifrato', () => {
       stato: 'da-riattivare',
     });
   });
+
+  it('persiste e valida nicknameLocale dei contatti garantendo retrocompatibilità e rifiutando valori malformati', async () => {
+    // Given
+    const key = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const baseSnapshot = {
+      conversazioni: {
+        perContatto: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            bozza: '',
+            messaggi: [],
+            nonLetti: 0,
+          },
+        },
+      },
+      relazioni: {
+        blocchi: {},
+        intenti: {},
+        contatti: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            nickname: 'alice',
+          },
+        },
+        relazioni: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, stato: 'attiva' },
+        },
+      },
+    };
+    const renamedSnapshot = {
+      ...baseSnapshot,
+      relazioni: {
+        ...baseSnapshot.relazioni,
+        contatti: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            nickname: 'alice',
+            nicknameLocale: '  Alice   Lavoro  ',
+          },
+        },
+      },
+    };
+    const sameAsCanonicalSnapshot = {
+      ...baseSnapshot,
+      relazioni: {
+        ...baseSnapshot.relazioni,
+        contatti: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            nickname: 'alice',
+            nicknameLocale: 'alice',
+          },
+        },
+      },
+    };
+
+    // When
+    const parsedLegacy = parsePersistedState(baseSnapshot);
+    const encryptedRenamed = await encryptSnapshot(key, renamedSnapshot);
+    const parsedRenamed = parsePersistedState(
+      await decryptSnapshot(key, encryptedRenamed),
+    );
+    const parsedSameAsCanonical = parsePersistedState(sameAsCanonicalSnapshot);
+
+    // Then: snapshot legacy privo di nicknameLocale e round-trip valido
+    expect(parsedLegacy.relazioni.contatti[ALICE_ID]).toEqual({
+      tacitusId: ALICE_ID,
+      nickname: 'alice',
+    });
+    expect('nicknameLocale' in parsedLegacy.relazioni.contatti[ALICE_ID]).toBe(
+      false,
+    );
+    expect(parsedRenamed.relazioni.contatti[ALICE_ID]).toEqual({
+      tacitusId: ALICE_ID,
+      nickname: 'alice',
+      nicknameLocale: 'Alice Lavoro',
+    });
+    expect(parsedSameAsCanonical.relazioni.contatti[ALICE_ID]).toEqual({
+      tacitusId: ALICE_ID,
+      nickname: 'alice',
+    });
+    expect(
+      'nicknameLocale' in parsedSameAsCanonical.relazioni.contatti[ALICE_ID],
+    ).toBe(false);
+
+    // Then: valori non stringa, con caratteri di controllo o troppo lunghi vengono rifiutati al confine
+    for (const invalidLocale of [
+      123,
+      null,
+      'alice\u0000bad',
+      'alice\nbad',
+      'alice\u007fbad',
+      'a'.repeat(33),
+    ]) {
+      expect(() =>
+        parsePersistedState({
+          ...baseSnapshot,
+          relazioni: {
+            ...baseSnapshot.relazioni,
+            contatti: {
+              [ALICE_ID]: {
+                tacitusId: ALICE_ID,
+                nickname: 'alice',
+                nicknameLocale: invalidLocale,
+              },
+            },
+          },
+        }),
+      ).toThrow('Dati salvati non validi.');
+    }
+  });
 });

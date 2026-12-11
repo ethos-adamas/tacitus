@@ -2,6 +2,14 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.3.0
+
+Tacitus 3.3.0 aggiunge il nuovo tema **Evangelion**, permette di assegnare un **nome locale** ai propri contatti visibile solo sul proprio dispositivo e rende più pulita la gestione dei messaggi di errore con chiusura automatica dopo 5 secondi.
+
+- **Nuovo tema Evangelion**: nelle *Impostazioni* è ora disponibile **Evangelion** come quarto tema opzionale (ispirato a EVA-UI Original 1995 MAGI/NERV), completo di palette ossidiana/ambra/vermiglio/cel-menta, font self-hosted offline (`Barlow Condensed`, `Share Tech Mono`, `Shippori Mincho B1`), geometria tattica squadrata, fascia conversazione *Status Plate*, dialoghi di emergenza con banda hazard e zero spostamenti del layout nel cambio tema.
+- **Nickname locale per i contatti**: dalle *Impostazioni del contatto* puoi impostare un nome personalizzato visibile soltanto a te (salvato cifrato in locale, mai condiviso con il contatto né con terzi), evidenziato da un'icona discreta accanto al nome e con il nickname originale sempre consultabile nella testata chat, in sidebar, nei gruppi, nella ricerca globale e nei dettagli contatto, oltre al ripristino rapido all'originale.
+- **Chiusura automatica dei messaggi di errore**: i banner di errore scompaiono automaticamente con una transizione fluida dopo 5 secondi, mantenendo il pulsante di chiusura manuale e il reset automatico del timer se arrivano nuovi errori.
+
 ## 3.2.1
 
 Correzione urgente sull'unione di due dispositivi e sulla riattivazione dei contatti migrati.

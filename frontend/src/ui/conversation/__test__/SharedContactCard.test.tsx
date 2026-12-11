@@ -1,8 +1,12 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { contattoAssociato } from '../../../application/store/eventi';
+import {
+  contattoAssociato,
+  invioContattoCondivisoRichiesto,
+} from '../../../application/store/eventi';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
 import { createTestStore } from '../../../application/store/store';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
@@ -112,5 +116,105 @@ describe('SharedContactCard & chat.contact E2EE payload', () => {
     const codeElement = document.querySelector('code.contact-request-code');
     expect(codeElement?.textContent).toBe(PIERO_ID);
     expect(document.querySelector('small.contact-request-code')).toBeNull();
+  });
+
+  it('mostra il nome locale nel selettore di condivisione ma inoltra sempre il nickname originale canonico', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: PIERO_ID,
+        nickname: 'piero',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+    store.dispatch(
+      contattoNicknameLocaleImpostato({
+        tacitusId: PIERO_ID,
+        nicknameLocale: 'Zio Piero',
+      }),
+    );
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    render(
+      <Provider store={store}>
+        <ShareContactPicker
+          scope="contatto"
+          targetId={DANIELE_ID}
+          disabled={false}
+        />
+      </Provider>,
+    );
+
+    // When: apre il picker e inoltra il contatto rinominato
+    fireEvent.click(screen.getByRole('button', { name: 'Condividi contatto' }));
+
+    // Then: mostra nome locale, icona e nickname originale nella rubrica
+    expect(
+      document.querySelector('.group-member-name strong')?.textContent,
+    ).toBe('Zio Piero');
+    expect(
+      document.querySelector('.group-member-name .contact-renamed-icon'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.shared-contact-original')?.textContent,
+    ).toBe('originale: piero');
+
+    // When: clicca Inoltra
+    fireEvent.click(screen.getByRole('button', { name: 'Inoltra Zio Piero' }));
+
+    // Then: il payload inoltrato contiene il nickname originale 'piero' e mai il nicknameLocale
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      invioContattoCondivisoRichiesto({
+        tacitusId: DANIELE_ID,
+        contatto: { tacitusId: PIERO_ID, nickname: 'piero' },
+      }),
+    );
+  });
+
+  it('mostra il nome locale e il riferimento originale nella scheda ricevuta per un contatto già in rubrica', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'daniele', tacitusId: DANIELE_ID }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: PIERO_ID,
+        nickname: 'piero',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+    store.dispatch(
+      contattoNicknameLocaleImpostato({
+        tacitusId: PIERO_ID,
+        nicknameLocale: 'Zio Piero',
+      }),
+    );
+
+    // When
+    const { container } = render(
+      <Provider store={store}>
+        <SharedContactCard
+          contatto={{ tacitusId: PIERO_ID, nickname: 'piero' }}
+        />
+      </Provider>,
+    );
+
+    // Then
+    expect(container.querySelector('.avatar')?.textContent).toBe('Z');
+    expect(
+      container.querySelector('.contact-name-row .contact-name-title')
+        ?.textContent,
+    ).toBe('Zio Piero');
+    expect(
+      container.querySelector('.contact-name-row .contact-renamed-icon'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('.shared-contact-original')?.textContent,
+    ).toBe('originale: piero');
+    expect(screen.getByRole('button', { name: 'Apri chat' })).toBeDefined();
   });
 });

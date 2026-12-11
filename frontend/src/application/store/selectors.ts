@@ -6,7 +6,11 @@ import {
   type Gruppo,
   type StatoGruppo,
 } from '../../domain/gruppi';
-import type { StatoContatto } from '../../domain/relazioni';
+import {
+  haNicknameLocale,
+  nomeVisualizzatoContatto,
+  type StatoContatto,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import type { RootState } from './store';
 
@@ -95,6 +99,8 @@ export type VoceElencoConversazioni =
       tipo: 'conversazione';
       tacitusId: TacitusId;
       nickname: string;
+      nicknameOriginale: string;
+      rinominato: boolean;
       nonLetti: number;
       attiva: boolean;
       stato: StatoContatto;
@@ -125,7 +131,9 @@ export const selectElencoConversazioni = createSelector(
       return {
         tipo: 'conversazione' as const,
         tacitusId,
-        nickname: contatto.nickname,
+        nickname: nomeVisualizzatoContatto(contatto),
+        nicknameOriginale: contatto.nickname,
+        rinominato: haNicknameLocale(contatto),
         nonLetti: conversazioni.perContatto[tacitusId]?.nonLetti ?? 0,
         attiva: conversazioni.idConversazioneAttiva === tacitusId,
         stato: statoContatto(

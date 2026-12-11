@@ -3,17 +3,23 @@ import { relayConnesso } from './eventi';
 
 export type FeedbackState = {
   errore?: string;
+  erroreSequenza: number;
   avviso?: string;
 };
 
 const CONNECTION_ERROR_MESSAGE = 'Connessione non riuscita.';
 
+const initialState: FeedbackState = {
+  erroreSequenza: 0,
+};
+
 const feedbackSlice = createSlice({
   name: 'feedback',
-  initialState: {} as FeedbackState,
+  initialState,
   reducers: {
     erroreMostrato: (state, { payload }: PayloadAction<string>) => {
       state.errore = payload;
+      state.erroreSequenza += 1;
     },
     erroreNascosto: state => {
       state.errore = undefined;

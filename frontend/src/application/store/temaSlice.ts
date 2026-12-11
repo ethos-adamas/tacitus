@@ -11,7 +11,7 @@ const temaSlice = createSlice({
       payload,
     temaDiSistemaCambiato: (
       state,
-      { payload }: PayloadAction<Exclude<Tema, 'retro'>>,
+      { payload }: PayloadAction<Exclude<Tema, 'retro' | 'evangelion'>>,
     ) => {
       if (state.scelta === 'system') state.effettivo = payload;
     },

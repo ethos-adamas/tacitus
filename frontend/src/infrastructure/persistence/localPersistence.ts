@@ -43,12 +43,13 @@ import {
   type OperazioneSync,
   type VettoreStatoSync,
 } from '../../domain/sincronizzazioneDispositivi';
-import type {
-  Blocco,
-  Contatto,
-  IntentoDiContatto,
-  Relazione,
-  RicevutaRiconnessione,
+import {
+  parseNicknameLocale,
+  type Blocco,
+  type Contatto,
+  type IntentoDiContatto,
+  type Relazione,
+  type RicevutaRiconnessione,
 } from '../../domain/relazioni';
 import {
   parseBundleMigrazione,
@@ -704,9 +705,21 @@ const parseContactItem = (
   if (parseTacitusId(string(item.tacitusId)) !== tacitusId) {
     return invalidData();
   }
+  const nickname = string(item.nickname);
+  let nicknameLocale: string | undefined;
+  if (item.nicknameLocale !== undefined) {
+    try {
+      nicknameLocale = parseNicknameLocale(string(item.nicknameLocale));
+    } catch {
+      return invalidData();
+    }
+  }
   return {
     tacitusId,
-    nickname: string(item.nickname),
+    nickname,
+    ...(nicknameLocale && nicknameLocale !== nickname
+      ? { nicknameLocale }
+      : {}),
     ...(item.ricevutaRiconnessione !== undefined
       ? {
           ricevutaRiconnessione: parseReconnectReceipt(

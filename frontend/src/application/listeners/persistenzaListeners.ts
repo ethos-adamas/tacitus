@@ -89,6 +89,7 @@ import {
 import {
   contattiSincronizzatiUniti,
   contattoNicknameAggiornato,
+  contattoNicknameLocaleImpostato,
   relazioneSincronizzataApplicata,
   relazioniCaricate,
 } from '../store/relazioniSlice';
@@ -246,6 +247,7 @@ export const registerPersistenzaListeners = (
       contattoAssociato,
       contattoBloccato,
       contattoNicknameAggiornato,
+      contattoNicknameLocaleImpostato,
       contattoRimosso,
       contattoSbloccato,
       contattiSincronizzatiUniti,

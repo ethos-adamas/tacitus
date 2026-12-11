@@ -63,6 +63,27 @@ colors:
   "field-magenta-retro": "#ff55ff"
   "field-lilac-retro": "#aaaaff"
   "field-orange-retro": "#ff8855"
+  "page-evangelion": "#060405"
+  "rail-evangelion": "#0b0607"
+  "surface-evangelion": "#090506"
+  "selected-evangelion": "#1b0e09"
+  "input-evangelion": "#060405"
+  "text-evangelion": "#f4e8dc"
+  "muted-evangelion": "#bfa38c"
+  "line-evangelion": "#f0872447"
+  "action-evangelion": "#f08724"
+  "on-action-evangelion": "#060405"
+  "outgoing-evangelion": "#1d0f06"
+  "incoming-evangelion": "#0f0809"
+  "secure-evangelion": "#5ee39b"
+  "danger-evangelion": "#ff473e"
+  "focus-evangelion": "#f08724"
+  "field-amber-evangelion": "#f08724"
+  "field-blue-evangelion": "#4c96ff"
+  "field-mint-evangelion": "#5ee39b"
+  "field-violet-evangelion": "#b37bff"
+  "field-vermilion-evangelion": "#ff5a36"
+  "field-gold-evangelion": "#f2d16b"
 typography:
   brand:
     fontFamily: "'Archivo Variable', ui-sans-serif, system-ui, sans-serif"
@@ -111,6 +132,18 @@ typography:
     fontFamily: "'JetBrains Mono Variable', ui-monospace, monospace"
     fontSize: "14px"
     lineHeight: "22px"
+  evangelion-voice:
+    fontFamily: "'Barlow Condensed', ui-sans-serif, system-ui, sans-serif"
+    fontSize: "calc(15px * 1.06)"
+    fontWeight: 600
+  evangelion-reading:
+    fontFamily: "'Share Tech Mono', ui-monospace, monospace"
+    fontSize: "14.5px"
+    lineHeight: "22px"
+  evangelion-kanji:
+    fontFamily: "'Shippori Mincho B1', serif"
+    fontWeight: 800
+    transform: "scaleX(0.76)"
 rounded:
   "panel": "20px"
   "bubble": "16px"
@@ -205,12 +238,13 @@ Tacitus is a quiet Olivetti office object, rounded and precise. The Olivetti gra
 
 The signature move: every Contatto owns a flat colour field. It fills their avatar in the list and floods the band of their open Conversazione, so you always know who you are writing to. Red is Olivetti's voice for action and is spent only on sending and on unread counts.
 
-Light ("Lettera 22") is warm grey paper with an azure-green rail. Dark ("Notte") keeps the same roles at night. Rétro ("M24") is a green phosphor screen with a CGA field palette and an amber action colour; it keeps the same shapes and spacing.
+Light ("Lettera 22") is warm grey paper with an azure-green rail. Dark ("Notte") keeps the same roles at night. Rétro ("M24") is a green phosphor screen with a CGA field palette and an amber action colour; it keeps the same shapes and spacing. Evangelion ("MAGI/NERV", inspired by 1995 EVA-UI Original) is an obsidian and phosphor-amber command console with rectilinear `0px` geometry, subtle CRT halation, a Status Plate MAGI conversation header, emergency hazard stripes on destructive alerts and error toasts, and a faint AT-Field hex backdrop on empty/onboarding surfaces—while preserving identical layout metrics across all four themes (`light` / `dark` / `retro` / `evangelion`).
 
 **Key Characteristics:**
 
-- One topology, spacing rhythm and set of radii in all three themes.
-- Flat colour fields identify people; no gradients, glass or cast shadows on resting surfaces.
+- One topology, spacing rhythm and fixed structural metrics across all four themes (`light` / `dark` / `retro` / `evangelion`), guaranteeing zero layout shift when switching themes.
+- Light, Dark and Rétro share rounded Olivetti geometry; Evangelion switches corners to rectilinear `0px` console edges without changing box dimensions.
+- Flat colour fields identify people; no drop shadows, glass or gradients on resting surfaces (Evangelion limits glow to subtle CSS halation on active/alarm elements).
 - Desktop is relaxed: 16px reading text, 40px avatars, a 52px composer.
 - One Conversazione at a time on phones, its band running under the status bar.
 
@@ -220,29 +254,30 @@ Restrained neutrals tinted from each theme's world, six contact fields, and one 
 
 ### Primary
 
-- **Olivetti Red** (`action-*`; amber in rétro): send, primary buttons, unread badges and the caret. Nothing else is red.
+- **Olivetti Red** (`action-*`; amber in rétro and phosphor amber `#f08724` in evangelion): send, primary buttons, unread badges and the caret. Nothing else carries the action colour.
 
 ### Secondary
 
-- **Contact Fields** (`field-*`, six per theme): avatar fills and the open Conversazione's band. `contactField()` hashes the Tacitus ID, so a Contatto keeps its colour. Each field has a paired ink (`--field-ink-N`) with sufficient contrast; ochre and olive take dark ink.
+- **Contact Fields** (`field-*`, six per theme): avatar fills and the open Conversazione's band (or the Status Plate's left bar, bottom edge and solid avatar in evangelion). `contactField()` hashes the Tacitus ID, so a Contatto keeps its colour. Each field has a paired ink (`--field-ink-N`) with sufficient contrast; ochre and olive take dark ink, and evangelion pairs amber, blue, mint, violet, vermilion and gold fields with dark obsidian ink.
 
 ### Neutral
 
-- **Paper / Night / Phosphor** (`page-*`): the outer canvas.
+- **Paper / Night / Phosphor / Obsidian** (`page-*`): the outer canvas.
 - **Rail** (`rail-*`): the navigation column, whose tint carries the shell's colour.
 - **Reading Plane** (`surface-*`): the opaque Conversazione and every dialog.
 - **Selection** (`selected-*`): the selected contact row and emoji suggestion.
 - **Ink and Muted** (`text-*`, `muted-*`): primary and secondary text; muted carries status, timestamps and section labels.
 - **Bubbles** (`outgoing-*`, `incoming-*`): direction is shown by tone and alignment.
 - **Secure** (`secure-*`): the filled status dot of a Sessione sicura and an online relay. Other states use a hollow ring.
+- **Danger** (`danger-*`): destructive actions and error states; in evangelion (`#ff473e`), paired with emergency hazard stripes on destructive AlertDialogs and error toasts.
 
-**The Red Acts Rule.** Red (amber in rétro) marks only what acts or demands attention now: send, primary action, unread. Never decoration, never a state label.
+**The Red Acts Rule.** Red (amber in rétro and evangelion) marks only what acts or demands attention now: send, primary action, unread. Never decoration, never a state label.
 
 **The Field Belongs to a Person Rule.** Contact fields identify a Contatto and nothing else; never use them for UI chrome, states or categories.
 
 ## Typography
 
-**Interface and reading:** Archivo (self-hosted variable). **Typewriter:** Courier Prime for timestamps, Tacitus IDs and the relay status. **Rétro:** VT323 is the interface voice (brand, names, labels, buttons), scaled by `--ui: 1.2` inside fixed pixel line-heights so switching themes never shifts layout; JetBrains Mono carries messages (`14px/22px` desktop, `13.5px/20px` phone to match Archivo's advance width), statuses and the composer, and also the typewriter role.
+**Interface and reading:** Archivo (self-hosted variable). **Typewriter:** Courier Prime for timestamps, Tacitus IDs and the relay status. **Rétro:** VT323 is the interface voice (brand, names, labels, buttons), scaled by `--ui: 1.2` inside fixed pixel line-heights so switching themes never shifts layout; JetBrains Mono carries messages (`14px/22px` desktop, `13.5px/20px` phone to match Archivo's advance width), statuses and the composer, and also the typewriter role. **Evangelion:** Barlow Condensed is the interface voice (`--ui: 1.06` inside the same fixed pixel line-heights); Share Tech Mono carries messages (`14.5px/22px` desktop), statuses, the composer and the typewriter role; Shippori Mincho B1 (`800`, horizontally compressed via `scaleX(0.76)`) is reserved strictly for decorative `aria-hidden` HUD kanji accents with empty CSS alt-text (`""`) so assistive technologies ignore them.
 
 ### Hierarchy
 
@@ -254,7 +289,7 @@ Restrained neutrals tinted from each theme's world, six contact fields, and one 
 - **Status:** 13px muted with a 7px dot; 12px in the phone band.
 - **Typewriter:** 11px timestamps, 12px relay status.
 
-**The Two Voices Rule.** Rétro changes the interface voice, never the readability of messages or the geometry of the shell: messages and composer stay in a clean monospace, and switching between light, dark and rétro causes zero layout shift.
+**The Two Voices Rule.** Rétro and Evangelion change the interface voice, never the readability of messages or the geometry of the shell: messages and composer stay in a clean monospace, and switching between `light`, `dark`, `retro` and `evangelion` causes zero layout shift.
 
 ## Layout
 
@@ -266,13 +301,13 @@ The document never scrolls: `html` and `body` hide overflow and overscroll, and 
 
 ## Elevation & Depth
 
-Resting surfaces are flat and separated by tone only: no shadow and no blur. Overlays (settings, dialogs, emoji panel, toasts) share the soft `--overlay-shadow`. The photo viewer is a near-black full-screen lightbox in every theme.
+Resting surfaces are flat and separated by tone (plus crisp amber hairline dividers in evangelion): no cast shadow and no backdrop blur. Overlays (settings, dialogs, emoji panel, toasts) share `--overlay-shadow`. In **Evangelion**, active and alarm elements carry subtle CSS halation glow evoking 1995 CRT phosphor bloom, empty and onboarding surfaces display a subtle AT-Field hex pattern backdrop, and destructive AlertDialogs and error toasts display emergency hazard stripes. Across all themes, error toasts auto-dismiss after 5 seconds with a smooth exit transition. The photo viewer is a near-black full-screen lightbox in every theme.
 
-**The Flat Field Rule.** Depth on resting surfaces comes from tone, never from shadows, glass or gradients.
+**The Flat Field Rule.** Depth on resting surfaces comes from tone (and hairline console frames in evangelion), never from drop shadows, glass or gradients.
 
 ## Shapes
 
-All three themes share the same geometry: 20px panels and dialogs, 16px bubbles, 14px rows and photo tiles, 12px fields, pill buttons, toasts and composer, circular avatars, icon buttons and send. Checkboxes use 6px corners. Lucide outline icons use a 1.75 stroke; the send mark is the filled custom arrow.
+Light, Dark and Rétro share the same rounded geometry: 20px panels and dialogs, 16px bubbles, 14px rows and photo tiles, 12px fields, pill buttons, toasts and composer, circular avatars, icon buttons and send, and 6px checkbox corners. **Evangelion** switches panels (including `.conversation`), dialogs, rows, bubbles, fields, buttons, toasts, composer, avatars and tiles to rectilinear `0px` command-console geometry while keeping every box dimension and line-height fixed so theme switches cause zero layout shift. Lucide outline icons use a 1.75 stroke; the send mark is the filled custom arrow.
 
 ## Components
 
@@ -286,11 +321,15 @@ Fields use the input surface, a 1px line border, 12px corners and the reading fo
 
 ### Navigation
 
-Contact rows are 60px desktop and 64px phone, with 40/44px field-coloured avatars, a single-line name and status, and an unread pill on the right. Selection fills the row with the selection tone. Offline and reactivation-required rows dim their avatar to 45%. Intents and blocked identities use a dashed empty avatar.
+Contact rows are 60px desktop and 64px phone, with 40/44px field-coloured avatars, a single-line name and status, and an unread pill on the right. Contacts with a local-only nickname show a quiet monochrome Lucide `PenLine` icon (`.contact-renamed-icon`) beside the truncated single-line name while keeping the original nickname discoverable via tooltip and global search, without changing row height across any theme. Selection fills the row with the selection tone. Offline and reactivation-required rows dim their avatar to 45%. Intents and blocked identities use a dashed empty avatar.
 
 ### Conversation band
 
-The signature component: the open Conversazione's header is filled with the Contatto's field and set in its ink. The avatar inverts (ink fill, field letter). Riattiva becomes an outlined pill in the band's ink.
+The signature component: in Light, Dark and Rétro, the open Conversazione's header is filled with the Contatto's field and set in its ink, the avatar inverts (ink fill, field letter), and Riattiva becomes an outlined pill in the band's ink. In **Evangelion**, the header becomes a **Status Plate MAGI**: a dark obsidian console plate carrying the Contatto's colour field as a left accent bar, bottom edge hairline and solid field-coloured avatar, while preserving the fixed `64px` band height. When a Contatto is renamed locally, the band pairs the displayed name with the monochrome `PenLine` icon and places a single-line `originale: <nick>` hint inline on the status row so the `64px` height stays fixed with zero layout shift across all four themes (`light`, `dark`, `retro`, `evangelion`).
+
+### Contact settings & local nicknames
+
+Local-only contact nicknames are edited inline inside Contact Settings (`.contact-local-nickname-form`) with no nested modal, showing `Nickname originale: <nick>` alongside save and restore-original actions. The same quiet monochrome `PenLine` cue marks renamed contacts in sidebar rows, the `64px` conversation band, and group message sender labels with single-line ellipsis truncation and zero layout shift across all four themes.
 
 ### Composer
 
@@ -308,15 +347,16 @@ Album tiles are a two-column grid of 4:3 tiles with 14px corners; a single photo
 - **Do** keep red/amber for send, primary actions and unread only.
 - **Do** keep 44px targets, visible focus, safe areas and the visual-viewport behaviour.
 - **Do** keep consent, offline states, errors and destructive actions explicit in text; a dot never replaces its label.
-- **Do** scale every interface-voice size by `var(--ui)` within fixed pixel line-heights so rétro stays legible with zero layout shift.
+- **Do** scale every interface-voice size by `var(--ui)` within fixed pixel line-heights so rétro (`1.2`) and evangelion (`1.06`) stay legible with zero layout shift.
+- **Do** keep decorative Evangelion HUD kanji `aria-hidden` (with empty CSS alt-text `""`) and auto-dismiss error toasts after 5 seconds with a smooth exit transition.
 - **Do** keep chat history rendering windowed (lazy-loading older/newer chunks) and media grids wrapped in an independent scroll container so every photo stays individually visible.
 
 ### Don't:
 
-- **Don't** add shadows, glass, gradients or side stripes to resting surfaces.
+- **Don't** add drop shadows, glass, decorative gradients or side stripes to resting surfaces (reserve Evangelion CSS halation for active/alarm elements and emergency hazard stripes for destructive AlertDialogs and error toasts).
 - **Don't** use contact fields for anything but people.
-- **Don't** set messages or the composer in VT323.
+- **Don't** set messages or the composer in interface/display voices (VT323, Barlow Condensed or Shippori Mincho B1).
 - **Don't** let the document scroll; scroll the history and list only.
 - **Don't** infer secure-session readiness, delivery or last activity from decorative indicators.
 - **Don't** put `max-height` directly on a CSS Grid of `aspect-ratio: 1 / 1` tiles or mount thousands of messages/albums eagerly on chat open.
-- **Don't** let theme switches (`light` / `dark` / `retro`) alter structural shell heights, control heights, or line-heights.
+- **Don't** let theme switches (`light` / `dark` / `retro` / `evangelion`) alter structural shell heights, control heights, or line-heights.

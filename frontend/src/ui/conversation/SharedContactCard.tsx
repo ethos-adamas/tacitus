@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, MessageSquare, UserPlus } from 'lucide-react';
+import { Check, MessageSquare, PenLine, UserPlus } from 'lucide-react';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { conversazioneSelezionata } from '../../application/store/conversazioniSlice';
 import {
@@ -14,7 +14,11 @@ import { useDispatch, useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
 import type { GroupId } from '../../domain/gruppi';
 import type { ContattoCondiviso } from '../../domain/messaggi';
-import type { Contatto } from '../../domain/relazioni';
+import {
+  haNicknameLocale,
+  nomeVisualizzatoContatto,
+  type Contatto,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { contactField } from '../contacts/contactField';
 import { Button } from '../kit/Button';
@@ -44,6 +48,11 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
   const isOnline = useSelector(state => state.connessioneRelay === 'online');
 
   const isSelf = ownId === contatto.tacitusId;
+  const isRenamed =
+    existingContact !== undefined && haNicknameLocale(existingContact);
+  const displayName = isRenamed
+    ? nomeVisualizzatoContatto(existingContact)
+    : contatto.nickname;
 
   const handleOpenChat = () => {
     dispatch(conversazioneSelezionata(contatto.tacitusId));
@@ -73,10 +82,26 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
           className="avatar"
           data-field={contactField(contatto.tacitusId)}
           aria-hidden="true">
-          {contatto.nickname[0].toUpperCase()}
+          {Array.from(displayName)[0]?.toUpperCase() ?? '?'}
         </span>
         <div className="shared-contact-meta">
-          <strong>{contatto.nickname}</strong>
+          {isRenamed ? (
+            <>
+              <span className="contact-name-row">
+                <strong className="contact-name-title">{displayName}</strong>
+                <PenLine
+                  size={13}
+                  className="contact-renamed-icon"
+                  aria-hidden="true"
+                />
+              </span>
+              <small className="shared-contact-original">
+                originale: {existingContact.nickname}
+              </small>
+            </>
+          ) : (
+            <strong>{contatto.nickname}</strong>
+          )}
           <code>{contatto.tacitusId}</code>
         </div>
       </div>
@@ -115,21 +140,35 @@ type ShareContactRowProps = {
 };
 
 const ShareContactRow = ({ contatto, onShare }: ShareContactRowProps) => {
+  const displayName = nomeVisualizzatoContatto(contatto);
+  const isRenamed = haNicknameLocale(contatto);
   const handleClick = () =>
     onShare({ tacitusId: contatto.tacitusId, nickname: contatto.nickname });
   return (
     <div className="group-member-row">
       <div className="group-member-meta">
         <div className="group-member-name">
-          <strong>{contatto.nickname}</strong>
+          <strong>{displayName}</strong>
+          {isRenamed && (
+            <PenLine
+              size={13}
+              className="contact-renamed-icon"
+              aria-hidden="true"
+            />
+          )}
         </div>
+        {isRenamed && (
+          <small className="shared-contact-original">
+            originale: {contatto.nickname}
+          </small>
+        )}
         <code className="contact-request-code">{contatto.tacitusId}</code>
       </div>
       <Button
         type="button"
         variant="primary"
         onClick={handleClick}
-        aria-label={`Inoltra ${contatto.nickname}`}>
+        aria-label={`Inoltra ${displayName}`}>
         Inoltra
       </Button>
     </div>

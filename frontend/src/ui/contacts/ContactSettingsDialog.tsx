@@ -1,11 +1,25 @@
-import { useState } from 'react';
-import { Ellipsis } from 'lucide-react';
+import {
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
+import { Ellipsis, PenLine } from 'lucide-react';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useSelector } from '../../application/store/hooks';
 import type { Messaggio } from '../../domain/messaggi';
+import {
+  haNicknameLocale,
+  MAX_LOCAL_NICKNAME_LENGTH,
+  nomeVisualizzatoContatto,
+  normalizzaNicknameLocale,
+  validaNicknameLocale,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
+import { TextInput } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
 import { AlbumConsent } from '../conversation/Album';
 import ChatMediaSection from '../conversation/ChatMediaSection';
@@ -28,9 +42,18 @@ const ContactSettingsDialog = ({
   tacitusId,
 }: ContactSettingsDialogProps) => {
   const [internalOpen, setInternalOpen] = useState(false);
+  const [editingLocalNickname, setEditingLocalNickname] = useState(false);
+  const [draftLocalNickname, setDraftLocalNickname] = useState('');
+  const [localNicknameError, setLocalNicknameError] = useState<string>();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const inputId = useId();
+  const helpId = useId();
+  const errorId = useId();
   const isControlled = open !== undefined;
   const dialogOpen = isControlled ? open : internalOpen;
-  const { bloccaContatto, rimuoviContatto } = useRelazioni();
+  const { bloccaContatto, impostaNicknameLocale, rimuoviContatto } =
+    useRelazioni();
+  const contatto = useSelector(state => state.relazioni.contatti[tacitusId]);
   const ricezioneGlobale = useSelector(
     state => state.album.preferenze.abilitate,
   );
@@ -40,12 +63,70 @@ const ContactSettingsDialog = ({
   );
   const error = useSelector(state => state.feedback.errore);
 
+  const originalNickname = contatto?.nickname ?? nickname;
+  const currentLocalNickname = contatto?.nicknameLocale;
+  const displayName = contatto ? nomeVisualizzatoContatto(contatto) : nickname;
+  const isRenamed = contatto ? haNicknameLocale(contatto) : false;
+
+  const normalizedDraft = normalizzaNicknameLocale(draftLocalNickname);
+  const effectiveDraft =
+    normalizedDraft && normalizedDraft !== originalNickname
+      ? normalizedDraft
+      : undefined;
+  const unchanged =
+    effectiveDraft === (isRenamed ? currentLocalNickname : undefined);
+
+  const resetLocalNicknameEditor = () => {
+    setEditingLocalNickname(false);
+    setDraftLocalNickname('');
+    setLocalNicknameError(undefined);
+  };
+
   const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      resetLocalNicknameEditor();
+    }
     if (!isControlled) {
       setInternalOpen(nextOpen);
     }
     onOpenChange?.(nextOpen);
   };
+
+  const openLocalNicknameEditor = () => {
+    setDraftLocalNickname(isRenamed ? (currentLocalNickname ?? '') : '');
+    setLocalNicknameError(undefined);
+    setEditingLocalNickname(true);
+  };
+
+  const cancelLocalNicknameEdit = () => {
+    resetLocalNicknameEditor();
+  };
+
+  const handleLocalNicknameChange = (event: ChangeEvent<HTMLInputElement>) => {
+    setDraftLocalNickname(event.target.value);
+    if (localNicknameError) {
+      setLocalNicknameError(undefined);
+    }
+  };
+
+  const handleSaveLocalNickname = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const validationError = validaNicknameLocale(draftLocalNickname);
+    if (validationError) {
+      setLocalNicknameError(validationError);
+      inputRef.current?.focus();
+      return;
+    }
+    if (unchanged) return;
+    impostaNicknameLocale(tacitusId, draftLocalNickname);
+    resetLocalNicknameEditor();
+  };
+
+  const handleResetLocalNickname = () => {
+    impostaNicknameLocale(tacitusId, '');
+    resetLocalNicknameEditor();
+  };
+
   const removeContact = () => rimuoviContatto(tacitusId);
   const blockContact = () => bloccaContatto(tacitusId);
 
@@ -59,14 +140,83 @@ const ContactSettingsDialog = ({
           variant="ghost"
           className="contact-settings-trigger icon-button"
           aria-label="Impostazioni del contatto"
-          title={`Opzioni di ${nickname}`}>
+          title={`Opzioni di ${displayName}`}>
           <Ellipsis size={22} aria-hidden="true" />
         </Button>
       }
       title="Impostazioni del contatto">
       <div className="contact-identity">
-        <strong>{nickname}</strong>
+        <div className="contact-identity-header">
+          <strong className="contact-identity-name">{displayName}</strong>
+          {isRenamed && (
+            <PenLine
+              size={14}
+              className="contact-renamed-icon"
+              aria-hidden="true"
+            />
+          )}
+        </div>
+        {isRenamed && (
+          <p className="contact-original-nickname">
+            Nickname originale: <span>{originalNickname}</span>
+          </p>
+        )}
         <code>{tacitusId}</code>
+        {editingLocalNickname ? (
+          <form
+            className="contact-local-nickname-form"
+            onSubmit={handleSaveLocalNickname}
+            noValidate>
+            <label className="field-label" htmlFor={inputId}>
+              Nome locale
+              <TextInput
+                ref={inputRef}
+                id={inputId}
+                value={draftLocalNickname}
+                onChange={handleLocalNicknameChange}
+                maxLength={MAX_LOCAL_NICKNAME_LENGTH}
+                placeholder={originalNickname}
+                aria-invalid={Boolean(localNicknameError)}
+                aria-describedby={
+                  localNicknameError ? `${helpId} ${errorId}` : helpId
+                }
+                enterKeyHint="done"
+                autoFocus
+              />
+            </label>
+            <small id={helpId} className="settings-help">
+              {isRenamed
+                ? 'Visibile solo a te.'
+                : `Visibile solo a te. Nickname originale: ${originalNickname}.`}
+            </small>
+            {localNicknameError && (
+              <p id={errorId} className="error" role="alert">
+                {localNicknameError}
+              </p>
+            )}
+            <div className="contact-local-nickname-actions">
+              {isRenamed && (
+                <Button type="button" onClick={handleResetLocalNickname}>
+                  Ripristina originale
+                </Button>
+              )}
+              <Button type="button" onClick={cancelLocalNicknameEdit}>
+                Annulla
+              </Button>
+              <Button type="submit" variant="primary" disabled={unchanged}>
+                Salva
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <Button
+            type="button"
+            className="contact-local-nickname-trigger"
+            onClick={openLocalNicknameEditor}>
+            <PenLine size={16} aria-hidden="true" />
+            {isRenamed ? 'Modifica nome locale' : 'Imposta nome locale'}
+          </Button>
+        )}
       </div>
       <AlbumConsent tacitusId={tacitusId} />
       {!ricezioneGlobale && (
@@ -77,7 +227,7 @@ const ContactSettingsDialog = ({
       <ChatMediaSection
         scopeId={tacitusId}
         messages={messages}
-        contactName={nickname}
+        contactName={displayName}
         open={dialogOpen}
         onJumpToMessage={onJumpToMessage}
       />
@@ -87,14 +237,14 @@ const ContactSettingsDialog = ({
         <ConfirmDialog
           trigger={<Button variant="danger">Rimuovi contatto</Button>}
           title="Rimuovere il contatto?"
-          description={`Rimuovere ${nickname} e cancellare messaggi, foto e file?`}
+          description={`Rimuovere ${displayName} e cancellare messaggi, foto e file?`}
           confirmLabel="Rimuovi definitivamente"
           onConfirm={removeContact}
         />
         <ConfirmDialog
           trigger={<Button variant="danger">Blocca contatto</Button>}
           title="Bloccare il contatto?"
-          description={`Bloccare ${nickname} e cancellare messaggi, foto e file?`}
+          description={`Bloccare ${displayName} e cancellare messaggi, foto e file?`}
           confirmLabel="Blocca definitivamente"
           onConfirm={blockContact}
         />

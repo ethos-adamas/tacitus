@@ -6,7 +6,7 @@ import {
   type ChangeEvent,
   type KeyboardEvent,
 } from 'react';
-import { Bookmark, Search, Users, X } from 'lucide-react';
+import { Bookmark, PenLine, Search, Users, X } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -80,17 +80,28 @@ const ChatResultRow = ({ active, chat, onSelect }: ChatResultRowProps) => {
         ) : chat.kind === 'salvati' ? (
           <Bookmark size={18} />
         ) : (
-          (chat.title[0]?.toUpperCase() ?? '?')
+          (Array.from(chat.title)[0]?.toUpperCase() ?? '?')
         )}
       </span>
       <span className="global-search-chat-meta">
-        <strong>{chat.title}</strong>
+        <span className="contact-name-row">
+          <strong className="contact-name-title">{chat.title}</strong>
+          {chat.renamed && (
+            <PenLine
+              size={13}
+              className="contact-renamed-icon"
+              aria-hidden="true"
+            />
+          )}
+        </span>
         <small>
           {chat.kind === 'gruppo'
             ? 'Gruppo'
             : chat.kind === 'salvati'
               ? 'Spazio personale'
-              : 'Contatto'}
+              : chat.renamed && chat.originalNickname
+                ? `Contatto · originale: ${chat.originalNickname}`
+                : 'Contatto'}
         </small>
       </span>
     </Button>
@@ -131,7 +142,7 @@ const MessageResultRow = ({ active, hit, onSelect }: MessageResultRowProps) => {
         ) : hit.kind === 'salvati' ? (
           <Bookmark size={18} />
         ) : (
-          (hit.chatTitle[0]?.toUpperCase() ?? '?')
+          (Array.from(hit.chatTitle)[0]?.toUpperCase() ?? '?')
         )}
       </span>
       <span className="global-search-hit-body">

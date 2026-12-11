@@ -5,7 +5,10 @@ const THEME_KEY = 'tacitus.v3.theme';
 export const loadThemeChoice = (): SceltaTema => {
   try {
     const saved = localStorage.getItem(THEME_KEY);
-    return saved === 'light' || saved === 'dark' || saved === 'retro'
+    return saved === 'light' ||
+      saved === 'dark' ||
+      saved === 'retro' ||
+      saved === 'evangelion'
       ? saved
       : 'system';
   } catch {
@@ -29,6 +32,7 @@ const THEME_COLOR_BY_THEME: Record<Tema, string> = {
   light: '#dfe5e2',
   dark: '#1a1e1d',
   retro: '#0b130d',
+  evangelion: '#0b0607',
 };
 
 let lastAppliedTheme: Tema | undefined;

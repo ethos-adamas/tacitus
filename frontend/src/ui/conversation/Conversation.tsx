@@ -8,7 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowLeft, Search } from 'lucide-react';
+import { ArrowLeft, PenLine, Search } from 'lucide-react';
 import { useConversazioneAttiva } from '../../application/hooks/useConversazioneAttiva';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useRicercaInChat } from '../../application/hooks/useRicercaMessaggi';
@@ -29,10 +29,12 @@ import {
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
-import type {
-  Contatto,
-  PresenzaContatto,
-  Relazione,
+import {
+  haNicknameLocale,
+  nomeVisualizzatoContatto,
+  type Contatto,
+  type PresenzaContatto,
+  type Relazione,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
@@ -65,10 +67,11 @@ const resolveReplyQuoteAuthor = (
   ownId: TacitusId | undefined,
   messagesById: ReadonlyMap<string, Messaggio>,
 ): string => {
-  if (replyTo.senderId === contact.tacitusId) return contact.nickname;
+  const contactDisplayName = nomeVisualizzatoContatto(contact);
+  if (replyTo.senderId === contact.tacitusId) return contactDisplayName;
   if (ownId && replyTo.senderId === ownId) return 'Tu';
   const target = messagesById.get(replyTo.messageId);
-  if (target?.direzione === 'ricevuto') return contact.nickname;
+  if (target?.direzione === 'ricevuto') return contactDisplayName;
   if (target?.direzione === 'inviato') return 'Tu';
   return 'Contatto';
 };
@@ -392,10 +395,12 @@ const ConversationContent = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchIndex, setSearchIndex] = useState(0);
   const [searchFocusTrigger, setSearchFocusTrigger] = useState(0);
+  const displayName = nomeVisualizzatoContatto(contact);
+  const isRenamed = haNicknameLocale(contact);
   const { hits: searchHits, rangesByMessageId } = useRicercaInChat(
     contact.tacitusId,
     'contatto',
-    contact.nickname,
+    displayName,
     conversation.messaggi,
     searchQuery,
     searchOpen,
@@ -652,7 +657,7 @@ const ConversationContent = ({
           <ArrowLeft size={22} aria-hidden="true" />
         </Button>
         <span className="avatar" aria-hidden="true">
-          {contact.nickname[0].toUpperCase()}
+          {Array.from(displayName)[0]?.toUpperCase() ?? '?'}
         </span>
         <div className="conversation-heading">
           <h2 className="group-title-heading">
@@ -660,11 +665,29 @@ const ConversationContent = ({
               type="button"
               className="group-title-trigger"
               onClick={openSettings}
-              title="Impostazioni del contatto">
-              {contact.nickname}
+              title={
+                isRenamed
+                  ? `Impostazioni di ${displayName} (nickname originale: ${contact.nickname})`
+                  : 'Impostazioni del contatto'
+              }>
+              <span className="conversation-title-name">{displayName}</span>
+              {isRenamed && (
+                <PenLine
+                  size={14}
+                  className="contact-renamed-icon"
+                  aria-hidden="true"
+                />
+              )}
             </button>
           </h2>
-          <small className={`contact-state ${contactState}`}>{status}</small>
+          <small className={`contact-state ${contactState}`}>
+            <span className="contact-state-label">{status}</span>
+            {isRenamed && (
+              <span className="contact-original-hint">
+                {' · '}originale: {contact.nickname}
+              </span>
+            )}
+          </small>
         </div>
         {relationship.stato === 'da-riattivare' && !contactIntentPending && (
           <Button disabled={connection !== 'online'} onClick={reactivate}>

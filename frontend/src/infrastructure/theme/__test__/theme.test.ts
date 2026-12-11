@@ -31,6 +31,21 @@ describe('tema', () => {
     expect(resolveTheme('retro', true)).toBe('retro');
   });
 
+  it('valida la scelta salvata evangelion e la risolve indipendentemente dal sistema', () => {
+    // Given
+    localStorage.setItem('tacitus.v3.theme', 'evangelion');
+
+    // When
+    const loaded = loadThemeChoice();
+    const resolvedWithLightSystem = resolveTheme('evangelion', false);
+    const resolvedWithDarkSystem = resolveTheme('evangelion', true);
+
+    // Then
+    expect(loaded).toBe('evangelion');
+    expect(resolvedWithLightSystem).toBe('evangelion');
+    expect(resolvedWithDarkSystem).toBe('evangelion');
+  });
+
   it('usa system per valori assenti o sconosciuti', () => {
     // Given / When / Then
     expect(loadThemeChoice()).toBe('system');
@@ -186,6 +201,41 @@ describe('tema', () => {
       .querySelectorAll(
         'meta[name="theme-color"], meta[name="color-scheme"], meta[name="apple-mobile-web-app-status-bar-style"]',
       )
+      .forEach(node => node.remove());
+  });
+
+  it('applica il tema evangelion con classe dark, color-scheme dark, theme-color e background dedicati', () => {
+    // Given
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    document
+      .querySelectorAll('meta[name="theme-color"], meta[name="color-scheme"]')
+      .forEach(node => node.remove());
+
+    // When
+    applyTheme('evangelion');
+
+    // Then
+    expect(document.documentElement.dataset.theme).toBe('evangelion');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.style.colorScheme).toBe('dark');
+    expect(
+      document
+        .querySelector('meta[name="color-scheme"]')
+        ?.getAttribute('content'),
+    ).toBe('dark');
+    expect(
+      document
+        .querySelector('meta[name="theme-color"]')
+        ?.getAttribute('content'),
+    ).toBe('#0b0607');
+    expect(document.documentElement.style.backgroundColor).toBe(
+      'rgb(11, 6, 7)',
+    );
+    expect(document.body.style.backgroundColor).toBe('rgb(11, 6, 7)');
+
+    document
+      .querySelectorAll('meta[name="theme-color"], meta[name="color-scheme"]')
       .forEach(node => node.remove());
   });
 });

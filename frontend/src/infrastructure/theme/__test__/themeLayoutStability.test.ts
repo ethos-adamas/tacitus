@@ -372,4 +372,237 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     expect(css).toMatch(/\.conversation-subtitle\s*\{/);
     expect(css).not.toMatch(/\.conversation-subtitle::before/);
   });
+
+  it('calibra il tema Evangelion con geometria 0px e metriche fisse senza slittamento del layout tra i temi', async () => {
+    // Given: le definizioni del tema Evangelion e i relativi override strutturali in index.css
+    const css = await loadIndexCss();
+
+    // When: si estraggono i token e gli override principali di :root[data-theme='evangelion']
+    const evaBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s*\{([^}]+)\}/,
+    );
+    const evaConversationTitle = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s+\.conversation-title\s*\{([^}]+)\}/,
+    );
+    const evaContact = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s+\.contact\s*\{([^}]+)\}/,
+    );
+    const evaPanelTitleHeading = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s+\.panel-title\s+h1\s*\{([^}]+)\}/,
+    );
+    const evaQrCard = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s+\.share-qr-card\s*\{([^}]+)\}/,
+    );
+
+    // Then: --ui <= 1.2, dimensioni lettura calibrate e geometria rettilinea a 0px
+    const uiScaleMatch = evaBlock.match(/--ui:\s*([0-9.]+)\s*;/);
+    expect(uiScaleMatch).not.toBeNull();
+    expect(Number(uiScaleMatch?.[1])).toBeLessThanOrEqual(1.2);
+    expect(evaBlock).toMatch(/--reading-size:\s*14\.5px\s*;/);
+    expect(evaBlock).toMatch(/--reading-size-mobile:\s*14px\s*;/);
+    expect(evaBlock).toMatch(/--radius-panel:\s*0px\s*;/);
+    expect(evaBlock).toMatch(/--radius-bubble:\s*0px\s*;/);
+    expect(evaBlock).toMatch(/--radius-control:\s*0px\s*;/);
+    expect(evaBlock).toMatch(/--font-eva-jp:/);
+    expect(evaBlock).toMatch(/--eva-alert:/);
+    expect(evaBlock).toMatch(/--surface-2:/);
+    expect(evaBlock).toMatch(/--line-strong:/);
+    for (let fieldIndex = 0; fieldIndex < 6; fieldIndex += 1) {
+      expect(evaBlock).toMatch(new RegExp(`--field-${fieldIndex}:`));
+      expect(evaBlock).toMatch(new RegExp(`--field-ink-${fieldIndex}:`));
+    }
+
+    // Then: gli override strutturali non alterano le altezze fisse della shell né il QR scansionabile
+    expect(evaConversationTitle).not.toMatch(/(?:^|;)\s*(?:min-)?height:/);
+    expect(evaConversationTitle).not.toMatch(/(?:^|;)\s*padding/);
+    expect(evaContact).not.toMatch(/(?:^|;)\s*border:/);
+    expect(evaPanelTitleHeading).toMatch(/line-height:\s*18px\s*;/);
+    expect(evaQrCard).toMatch(/background:\s*#ffffff\s*;/i);
+  });
+
+  it('definisce transizioni fluide di ingresso e uscita per .toast e .toast.toast-exiting con fallback prefers-reduced-motion', async () => {
+    // Given: le regole CSS dei toast e della media query prefers-reduced-motion in index.css
+    const css = await loadIndexCss();
+
+    // When: si estraggono le regole di .toast, .toast.toast-exiting e prefers-reduced-motion: reduce
+    const toastBlock = extractRuleBody(css, /\n\.toast\s*\{([^}]+)\}/);
+    const toastExitingBlock = extractRuleBody(
+      css,
+      /\.toast\.toast-exiting\s*\{([^}]+)\}/,
+    );
+    const reducedMotionMatch = css.match(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/,
+    );
+    expect(reducedMotionMatch).not.toBeNull();
+    const reducedMotionBlock = reducedMotionMatch?.[1] ?? '';
+
+    // Then: .toast resta centrato orizzontalmente con translate e anima ingresso e uscita
+    expect(css).toMatch(/@keyframes\s+toast-enter\s*\{/);
+    expect(toastBlock).toMatch(/left:\s*50%\s*;/);
+    expect(toastBlock).toMatch(/translate:\s*-50%\s*;/);
+    expect(toastBlock).toMatch(/animation:\s*toast-enter\b/);
+    expect(toastBlock).toMatch(/transition:[^;]*opacity[^;]*transform/);
+
+    // Then: .toast.toast-exiting sfuma e trasla verso l'alto disabilitando i click
+    expect(toastExitingBlock).toMatch(/opacity:\s*0\s*;/);
+    expect(toastExitingBlock).toMatch(/transform:\s*translateY\(-8px\)\s*;/);
+    expect(toastExitingBlock).toMatch(/pointer-events:\s*none\s*;/);
+
+    // Then: prefers-reduced-motion rimuove animazione e spostamento senza salti
+    expect(reducedMotionBlock).toMatch(
+      /\.toast\s*\{[^}]*animation:\s*none\s*;/,
+    );
+    expect(reducedMotionBlock).toMatch(
+      /\.toast\.toast-exiting\s*\{[^}]*transform:\s*none\s*;/,
+    );
+  });
+
+  it('garantisce troncamento stabile, parità Evangelion e zero layout shift per il nickname locale del contatto', async () => {
+    // Given: le regole CSS del nickname locale del contatto e gli override dei temi in index.css
+    const css = await loadIndexCss();
+
+    // When: si estraggono le regole di sidebar, intestazione conversazione, gruppo, impostazioni, Evangelion e forced-colors
+    const contactBlock = extractRuleBody(css, /\n\.contact\s*\{([^}]+)\}/);
+    const contactNameRowBlock = extractRuleBody(
+      css,
+      /\.contact-name-row\s*\{([^}]+)\}/,
+    );
+    const contactNameTitleBlock = extractRuleBody(
+      css,
+      /\.contact-name-title\s*\{([^}]+)\}/,
+    );
+    const contactRenamedIconBlock = extractRuleBody(
+      css,
+      /\n\.contact-renamed-icon\s*\{([^}]+)\}/,
+    );
+    const conversationTitleBlock = extractRuleBody(
+      css,
+      /\.conversation-title\s*\{([^}]+)\}/,
+    );
+    const groupTitleTriggerBlock = extractRuleBody(
+      css,
+      /\.group-title-trigger\s*\{([^}]+)\}/,
+    );
+    const conversationTitleNameBlock = extractRuleBody(
+      css,
+      /\.conversation-title-name\s*\{([^}]+)\}/,
+    );
+    const conversationTitleRenamedIconBlock = extractRuleBody(
+      css,
+      /\n\.conversation-title\s+\.contact-renamed-icon\s*\{([^}]+)\}/,
+    );
+    const groupMessageSenderBlock = extractRuleBody(
+      css,
+      /\.group-message-sender\s*\{([^}]+)\}/,
+    );
+    const groupMessageSenderNameBlock = extractRuleBody(
+      css,
+      /\.group-message-sender-name\s*\{([^}]+)\}/,
+    );
+    const contactOriginalNicknameBlock = extractRuleBody(
+      css,
+      /\n\.contact-original-nickname\s*\{([^}]+)\}/,
+    );
+    const groupMemberOriginalBlock = extractRuleBody(
+      css,
+      /\.group-member-original\s*\{([^}]+)\}/,
+    );
+    const sharedContactOriginalBlock = extractRuleBody(
+      css,
+      /\.shared-contact-original\s*\{([^}]+)\}/,
+    );
+    const evaRenamedIconBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s+\.contact-renamed-icon\s*\{([^}]+)\}/,
+    );
+    const evaTitleRenamedIconBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s+\.conversation-title\s+\.contact-renamed-icon\s*\{([^}]+)\}/,
+    );
+    const evaOriginalHintBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s+\.contact-original-hint\s*\{([^}]+)\}/,
+    );
+    const evaOriginalNicknameSpanBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s+\.contact-original-nickname\s+span\s*\{([^}]+)\}/,
+    );
+    const evaLocalNicknameFormBlock = extractRuleBody(
+      css,
+      /:root\[data-theme='evangelion'\]\s+\.contact-local-nickname-form\s*\{([^}]+)\}/,
+    );
+    const forcedColorsMatch = css.match(
+      /@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/,
+    );
+    expect(forcedColorsMatch).not.toBeNull();
+    const forcedColorsBlock = forcedColorsMatch?.[1] ?? '';
+
+    // Then: sidebar tronca su una riga in .contact-name-title senza tagliare .contact-renamed-icon
+    expect(contactNameRowBlock).toMatch(/display:\s*flex\s*;/);
+    expect(contactNameRowBlock).toMatch(/align-items:\s*center\s*;/);
+    expect(contactNameRowBlock).toMatch(/min-width:\s*0\s*;/);
+    expect(contactNameTitleBlock).toMatch(/min-width:\s*0\s*;/);
+    expect(contactNameTitleBlock).toMatch(/overflow:\s*hidden\s*;/);
+    expect(contactNameTitleBlock).toMatch(/text-overflow:\s*ellipsis\s*;/);
+    expect(contactNameTitleBlock).toMatch(/white-space:\s*nowrap\s*;/);
+    expect(contactRenamedIconBlock).toMatch(/flex-shrink:\s*0\s*;/);
+    expect(contactRenamedIconBlock).toMatch(/color:\s*var\(--muted\)\s*;/);
+
+    // Then: l'intestazione conversazione mantiene 64px fissi e tronca .conversation-title-name dentro .group-title-trigger
+    expect(conversationTitleBlock).toMatch(/height:\s*64px\s*;/);
+    expect(conversationTitleBlock).toMatch(/min-height:\s*64px\s*;/);
+    expect(contactBlock).toMatch(/min-height:\s*60px\s*;/);
+    expect(contactBlock).toMatch(/height:\s*auto\s*;/);
+    expect(groupTitleTriggerBlock).toMatch(/display:\s*inline-flex\s*;/);
+    expect(groupTitleTriggerBlock).toMatch(/align-items:\s*center\s*;/);
+    expect(groupTitleTriggerBlock).toMatch(
+      /max-width:\s*(?:100%|calc\(100% \+ 6px\))\s*;/,
+    );
+    expect(groupTitleTriggerBlock).toMatch(/min-width:\s*0\s*;/);
+    expect(conversationTitleNameBlock).toMatch(/min-width:\s*0\s*;/);
+    expect(conversationTitleNameBlock).toMatch(/overflow:\s*hidden\s*;/);
+    expect(conversationTitleNameBlock).toMatch(/text-overflow:\s*ellipsis\s*;/);
+    expect(conversationTitleNameBlock).toMatch(/white-space:\s*nowrap\s*;/);
+    expect(conversationTitleRenamedIconBlock).toMatch(/color:\s*inherit\s*;/);
+    expect(conversationTitleRenamedIconBlock).toMatch(/opacity:\s*1\s*;/);
+    expect(contactRenamedIconBlock).toMatch(/opacity:\s*1\s*;/);
+
+    // Then: mittente gruppo e sottotitoli del nickname originale mantengono metriche fisse e troncamento sicuro
+    expect(groupMessageSenderBlock).toMatch(/display:\s*inline-flex\s*;/);
+    expect(groupMessageSenderBlock).toMatch(/max-width:\s*100%\s*;/);
+    expect(groupMessageSenderBlock).toContain('calc(12px * var(--ui))/16px');
+    expect(groupMessageSenderNameBlock).toMatch(/min-width:\s*0\s*;/);
+    expect(groupMessageSenderNameBlock).toMatch(
+      /text-overflow:\s*ellipsis\s*;/,
+    );
+    expect(contactOriginalNicknameBlock).toContain('13px/18px');
+    expect(groupMemberOriginalBlock).toContain('12px/16px');
+    expect(groupMemberOriginalBlock).toMatch(/text-overflow:\s*ellipsis\s*;/);
+    expect(sharedContactOriginalBlock).toContain('12px/16px');
+    expect(sharedContactOriginalBlock).toMatch(/text-overflow:\s*ellipsis\s*;/);
+
+    // Then: il tema Evangelion copre icona, hint e form locale senza alterare altezze o introdurre variabili non definite
+    expect(evaRenamedIconBlock).toMatch(/color:\s*var\(--action\)\s*;/);
+    expect(evaTitleRenamedIconBlock).toMatch(
+      /color:\s*var\(--field,\s*var\(--action\)\)\s*;/,
+    );
+    expect(evaOriginalHintBlock).toMatch(/color:\s*var\(--muted\)\s*;/);
+    expect(evaOriginalHintBlock).toMatch(/opacity:\s*1\s*;/);
+    expect(evaOriginalNicknameSpanBlock).toMatch(
+      /color:\s*var\(--action\)\s*;/,
+    );
+    expect(evaLocalNicknameFormBlock).toMatch(
+      /border-top-color:\s*var\(--line-strong\)\s*;/,
+    );
+
+    // Then: forced-colors mantiene visibile .contact-renamed-icon
+    expect(forcedColorsBlock).toMatch(
+      /\.contact-renamed-icon[^{]*\{[^}]*color:\s*currentColor\s*;[^}]*opacity:\s*1\s*;/,
+    );
+  });
 });
