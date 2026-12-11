@@ -1,5 +1,6 @@
 import type { GroupId } from '../../domain/gruppi';
 import {
+  MASSIMO_BLOCCHI_PER_IDENTITA,
   MAX_RECONNECT_RECEIPTS,
   OFFLINE_DELIVERY_FEATURE,
   RECONNECT_RECEIPT_FEATURE,
@@ -111,6 +112,7 @@ type RelayConnectionOptions = {
       blockedIds?: TacitusId[];
     },
   ) => void;
+  random?: () => number;
 };
 
 export type RegistraPasskeyPayload = {
@@ -229,6 +231,22 @@ const errorLabels: Record<string, string> = {
 const CONNECTION_ERROR_MESSAGE = 'Connessione non riuscita.';
 const CONSECUTIVE_CONNECTION_FAILURES_FOR_ERROR = 3;
 const NICKNAME_UPDATE_TIMEOUT_MS = 10_000;
+const RECONNECT_BASE_DELAY_MS = 1_000;
+const RECONNECT_BACKOFF_FACTOR = 2;
+const RECONNECT_MAX_DELAY_MS = 30_000;
+const RECONNECT_JITTER_RATIO = 0.25;
+
+const computeReconnectDelayMs = (
+  attempt: number,
+  random: () => number,
+): number => {
+  const base = Math.min(
+    RECONNECT_MAX_DELAY_MS,
+    RECONNECT_BASE_DELAY_MS * RECONNECT_BACKOFF_FACTOR ** Math.max(0, attempt),
+  );
+  const jittered = base * (1 + (random() * 2 - 1) * RECONNECT_JITTER_RATIO);
+  return Math.round(Math.min(RECONNECT_MAX_DELAY_MS, Math.max(0, jittered)));
+};
 
 const socketUrl = () =>
   import.meta.env.VITE_RELAY_URL ??
@@ -367,9 +385,11 @@ export const createRelayConnection = ({
   onDeviceRevoked,
   onFrame,
   onStateChanged,
+  random = Math.random,
 }: RelayConnectionOptions): RelayConnection => {
   let currentIdentity: LocalIdentity | undefined;
   let reconnectTimer: number | undefined;
+  let reconnectAttempt = 0;
   let consecutiveFailures = 0;
   let reportedConnectionError = false;
   let lifecycleListenersAttached = false;
@@ -397,6 +417,15 @@ export const createRelayConnection = ({
       pending.reject(new Error(message));
     }
     richiesteNicknamePendenti.clear();
+  };
+
+  const clearPendingRequests = () => {
+    richiesteModificaBlocchiPendenti.clear();
+    richiesteMessaggiPendenti.clear();
+    richiesteGruppoPendenti.clear();
+    richiestePushPendenti.clear();
+    richiesteSyncPendenti.clear();
+    rejectPendingNicknameRequests('Connessione interrotta.');
   };
 
   const shouldReportConnectionError = (): boolean => {
@@ -473,12 +502,13 @@ export const createRelayConnection = ({
         JSON.stringify({
           v: 3,
           type: 'contact.blocks.sync',
-          tacitus_ids: leggiBlocchi(),
+          tacitus_ids: leggiBlocchi().slice(0, MASSIMO_BLOCCHI_PER_IDENTITA),
         }),
       );
       return;
     }
     if (frame.tipo === 'autenticazione-completata') {
+      reconnectAttempt = 0;
       consecutiveFailures = 0;
       reportedConnectionError = false;
       onStateChanged('online', {
@@ -568,6 +598,11 @@ export const createRelayConnection = ({
       }
       return;
     }
+    if (frame.tipo === 'push-iscritto' || frame.tipo === 'push-disiscritto') {
+      richiestePushPendenti.delete(frame.richiesta);
+      onFrame(frame);
+      return;
+    }
     if (frame.tipo === 'contatto-sbloccato') {
       if (frame.richiesta) {
         richiesteModificaBlocchiPendenti.delete(frame.richiesta);
@@ -598,16 +633,12 @@ export const createRelayConnection = ({
 
   const openSocket = (identity: LocalIdentity, isReconnect: boolean) => {
     if (!isReconnect) {
+      reconnectAttempt = 0;
       consecutiveFailures = 0;
       reportedConnectionError = false;
     }
     currentIdentity = identity;
-    richiesteModificaBlocchiPendenti.clear();
-    richiesteMessaggiPendenti.clear();
-    richiesteGruppoPendenti.clear();
-    richiestePushPendenti.clear();
-    richiesteSyncPendenti.clear();
-    rejectPendingNicknameRequests('Connessione interrotta.');
+    clearPendingRequests();
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     socket?.close();
@@ -644,11 +675,7 @@ export const createRelayConnection = ({
     nextSocket.onclose = event => {
       if (socket !== nextSocket) return;
       socket = undefined;
-      richiesteMessaggiPendenti.clear();
-      richiesteGruppoPendenti.clear();
-      richiestePushPendenti.clear();
-      richiesteSyncPendenti.clear();
-      rejectPendingNicknameRequests('Connessione interrotta.');
+      clearPendingRequests();
       onDisconnected();
       const closeReason = event?.reason;
       const closeCode = event?.code;
@@ -674,12 +701,21 @@ export const createRelayConnection = ({
       }
       if (currentIdentity === identity) {
         recordFailure();
-        reconnectTimer = window.setTimeout(
-          () => openSocket(identity, true),
-          2_000,
-        );
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          const delayMs = computeReconnectDelayMs(reconnectAttempt, random);
+          reconnectAttempt += 1;
+          reconnectTimer = window.setTimeout(
+            () => openSocket(identity, true),
+            delayMs,
+          );
+        }
       }
     };
+  };
+
+  const pauseReconnectWhileOffline = () => {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
   };
 
   const reconnectIfResumed = () => {
@@ -688,6 +724,9 @@ export const createRelayConnection = ({
       typeof document !== 'undefined' &&
       document.visibilityState === 'hidden'
     ) {
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return;
     }
     if (
@@ -701,6 +740,11 @@ export const createRelayConnection = ({
     }
   };
 
+  const reconnectOnOnline = () => {
+    reconnectAttempt = 0;
+    reconnectIfResumed();
+  };
+
   const attachLifecycleListeners = () => {
     if (lifecycleListenersAttached) return;
     lifecycleListenersAttached = true;
@@ -708,7 +752,8 @@ export const createRelayConnection = ({
       document.addEventListener('visibilitychange', reconnectIfResumed);
     }
     if (typeof window !== 'undefined') {
-      window.addEventListener('online', reconnectIfResumed);
+      window.addEventListener('online', reconnectOnOnline);
+      window.addEventListener('offline', pauseReconnectWhileOffline);
     }
   };
 
@@ -719,7 +764,8 @@ export const createRelayConnection = ({
       document.removeEventListener('visibilitychange', reconnectIfResumed);
     }
     if (typeof window !== 'undefined') {
-      window.removeEventListener('online', reconnectIfResumed);
+      window.removeEventListener('online', reconnectOnOnline);
+      window.removeEventListener('offline', pauseReconnectWhileOffline);
     }
   };
 
@@ -730,16 +776,13 @@ export const createRelayConnection = ({
 
   const close = () => {
     currentIdentity = undefined;
+    reconnectAttempt = 0;
     consecutiveFailures = 0;
     reportedConnectionError = false;
     detachLifecycleListeners();
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
-    richiesteMessaggiPendenti.clear();
-    richiesteGruppoPendenti.clear();
-    richiestePushPendenti.clear();
-    richiesteSyncPendenti.clear();
-    rejectPendingNicknameRequests('Connessione interrotta.');
+    clearPendingRequests();
     const currentSocket = socket;
     socket = undefined;
     currentSocket?.close();

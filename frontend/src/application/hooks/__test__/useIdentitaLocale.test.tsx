@@ -35,6 +35,8 @@ import {
 } from '../useIdentitaLocale';
 
 const {
+  annullaAlbumGruppoMock,
+  annullaFileMock,
   clearLocalDataMock,
   enqueueStateSaveMock,
   loadIdentityMock,
@@ -45,6 +47,8 @@ const {
   unsubscribeWebPushMock,
   webPushSupportedMock,
 } = vi.hoisted(() => ({
+  annullaAlbumGruppoMock: vi.fn(),
+  annullaFileMock: vi.fn(),
   clearLocalDataMock: vi.fn(async () => undefined),
   enqueueStateSaveMock: vi.fn(async () => undefined),
   loadIdentityMock: vi.fn(),
@@ -55,6 +59,26 @@ const {
   unsubscribeWebPushMock: vi.fn(),
   webPushSupportedMock: vi.fn(() => true),
 }));
+
+vi.mock('../../album/trasferimentiAlbumGruppo', async () => {
+  const actual = await vi.importActual<
+    typeof import('../../album/trasferimentiAlbumGruppo')
+  >('../../album/trasferimentiAlbumGruppo');
+  return {
+    ...actual,
+    annullaAlbumGruppo: annullaAlbumGruppoMock,
+  };
+});
+
+vi.mock('../../files/trasferimentiFile', async () => {
+  const actual = await vi.importActual<
+    typeof import('../../files/trasferimentiFile')
+  >('../../files/trasferimentiFile');
+  return {
+    ...actual,
+    annullaFile: annullaFileMock,
+  };
+});
 
 vi.mock('../../../infrastructure/persistence/localPersistence', () => ({
   clearLocalData: clearLocalDataMock,
@@ -628,5 +652,49 @@ describe('useGestioneIdentitaLocale', () => {
     } finally {
       rimuoviRelay(relay);
     }
+  });
+
+  it('blocca() annulla in modo sincrono album di gruppo e trasferimenti file attivi', () => {
+    // Given: identità pronta con blocco app attivo
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: 'alice',
+        tacitusId: aliceId,
+        appLockAttivo: true,
+        autoLockMinutes: 5,
+      }),
+    );
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useGestioneIdentitaLocale(), {
+      wrapper,
+    });
+
+    // When: l'utente blocca l'applicazione
+    result.current.blocca();
+
+    // Then: gli album di gruppo e i trasferimenti file attivi vengono annullati sincronicamente
+    expect(annullaAlbumGruppoMock).toHaveBeenCalledTimes(1);
+    expect(annullaFileMock).toHaveBeenCalledTimes(1);
+    expect(store.getState().identitaLocale.stato).toBe('bloccata');
+  });
+
+  it('migraSuDispositivoCollegato usa la terminologia di dominio Identità locale quando non pronta', async () => {
+    // Given: stato identitaLocale non ancora pronto
+    const store = createTestStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useGestioneIdentitaLocale(), {
+      wrapper,
+    });
+    const targetIdentity = await createIdentity('alice');
+
+    // When / Then: rigetta usando il termine canonico "Identità locale"
+    await expect(
+      result.current.migraSuDispositivoCollegato(targetIdentity),
+    ).rejects.toThrow('Identità locale non pronta per il collegamento.');
   });
 });

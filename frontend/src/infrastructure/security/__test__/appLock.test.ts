@@ -7,6 +7,7 @@ import {
   isLockWrappedSnapshot,
   openWithLockKey,
   parseAppLockRecord,
+  parseAutoLockMinutes,
   sealWithLockKey,
   setActiveLockKey,
   unlockAppLock,
@@ -88,5 +89,21 @@ describe('appLock (cifratura locale con passcode)', () => {
 
     // Then
     expect(getActiveLockKey()).toBeUndefined();
+  });
+
+  it('valida AutoLockMinutes tramite allowlist esplicita rifiutando stringhe vuote e valori fuori elenco', () => {
+    // Given / When / Then
+    expect(parseAutoLockMinutes('0')).toBe(0);
+    expect(parseAutoLockMinutes('1')).toBe(1);
+    expect(parseAutoLockMinutes('5')).toBe(5);
+    expect(parseAutoLockMinutes('15')).toBe(15);
+    expect(parseAutoLockMinutes('30')).toBe(30);
+    expect(parseAutoLockMinutes(15)).toBe(15);
+    expect(parseAutoLockMinutes('')).toBeUndefined();
+    expect(parseAutoLockMinutes('   ')).toBeUndefined();
+    expect(parseAutoLockMinutes('999')).toBeUndefined();
+    expect(parseAutoLockMinutes('abc')).toBeUndefined();
+    expect(parseAutoLockMinutes(NaN)).toBeUndefined();
+    expect(parseAutoLockMinutes(null)).toBeUndefined();
   });
 });

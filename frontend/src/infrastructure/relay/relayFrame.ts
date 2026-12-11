@@ -30,6 +30,7 @@ export type RelayFrame =
       richiesta: string;
       queued?: boolean;
       queuedCount?: number;
+      delivered?: number;
     }
   | { tipo: 'push-iscritto'; richiesta: string }
   | { tipo: 'push-disiscritto'; richiesta: string }
@@ -827,11 +828,14 @@ const parseRecord = (record: Record<string, unknown>): RelayFrame => {
         label: nonEmptyStringOf(record, 'label'),
         online: booleanOf(record, 'online'),
       };
-    case 'device.sync.sent':
+    case 'device.sync.sent': {
+      const delivered = optionalNonNegativeIntOf(record, 'delivered');
       return {
         tipo: 'conferma',
         richiesta: nonEmptyStringOf(record, 'request_id'),
+        ...(delivered !== undefined ? { delivered } : {}),
       };
+    }
     case 'device.sync.received': {
       const syncKind = stringOf(record, 'sync_kind');
       if (

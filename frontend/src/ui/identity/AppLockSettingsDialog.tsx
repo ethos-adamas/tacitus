@@ -4,6 +4,7 @@ import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLo
 import { useSelector } from '../../application/store/hooks';
 import {
   AUTO_LOCK_OPTIONS,
+  parseAutoLockMinutes,
   validatePasscode,
   type AutoLockMinutes,
 } from '../../infrastructure/security/appLock';
@@ -88,7 +89,8 @@ const AppLockSettingsDialog = ({
   };
 
   const handleAutoLockChange = (event: ChangeEvent<HTMLSelectElement>) => {
-    const minutes = Number(event.target.value) as AutoLockMinutes;
+    const minutes = parseAutoLockMinutes(event.target.value);
+    if (minutes === undefined) return;
     setAutoLockMinutes(minutes);
     if (isEnabled) {
       void impostaAutoLock(minutes);

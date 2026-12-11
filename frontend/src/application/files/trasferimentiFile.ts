@@ -53,6 +53,7 @@ import {
   presenzaContattoCambiata,
   relazioneDisattivata,
   relayDisconnesso,
+  statoApplicazioneBloccato,
   statoCrittograficoAggiornato,
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
@@ -855,7 +856,11 @@ export const salvaFileLocale = async (
   return meta;
 };
 
-export const annullaFile = (scopeId: TacitusId | GroupId): void => {
+export const annullaFile = (scopeId?: TacitusId | GroupId): void => {
+  if (scopeId === undefined) {
+    clearAllFileTransfers();
+    return;
+  }
   if (outgoingDirect?.peer === scopeId) {
     const active = outgoingDirect;
     outgoingDirect = undefined;
@@ -957,7 +962,12 @@ export const registerFileListeners = (
   });
 
   startListening({
-    matcher: isAnyOf(relayDisconnesso, identitaLocaleAssente, gruppiCaricati),
+    matcher: isAnyOf(
+      relayDisconnesso,
+      identitaLocaleAssente,
+      statoApplicazioneBloccato,
+      gruppiCaricati,
+    ),
     effect: () => {
       clearAllFileTransfers();
     },

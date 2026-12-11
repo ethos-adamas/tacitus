@@ -149,6 +149,7 @@ const SavedMessage = memo(
 
 type SavedMessageHistoryProps = {
   messages: readonly Messaggio[];
+  nextBoundaryMessage?: Messaggio;
   ownId: TacitusId;
   highlightedMessageId?: string;
   rangesByMessageId?: ReadonlyMap<string, readonly SearchMatchRange[]>;
@@ -167,6 +168,7 @@ const SavedMessageHistory = memo(
   ({
     highlightedMessageId,
     messages,
+    nextBoundaryMessage,
     onAlbumLoaded,
     onContextMenu,
     onJumpToMessage,
@@ -179,25 +181,28 @@ const SavedMessageHistory = memo(
     ownId,
     rangesByMessageId,
   }: SavedMessageHistoryProps) =>
-    messages.map((message, index) => (
-      <SavedMessage
-        key={message.id}
-        message={message}
-        ownId={ownId}
-        showTimestamp={index === messages.length - 1}
-        highlighted={highlightedMessageId === message.id}
-        highlightRanges={rangesByMessageId?.get(message.id)}
-        onAlbumLoaded={onAlbumLoaded}
-        onOpenPhoto={onOpenPhoto}
-        onJumpToMessage={onJumpToMessage}
-        onToggleReaction={onToggleReaction}
-        onContextMenu={onContextMenu}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
-      />
-    )),
+    messages.map((message, index) => {
+      const next = messages[index + 1] ?? nextBoundaryMessage;
+      return (
+        <SavedMessage
+          key={message.id}
+          message={message}
+          ownId={ownId}
+          showTimestamp={next?.direzione !== message.direzione}
+          highlighted={highlightedMessageId === message.id}
+          highlightRanges={rangesByMessageId?.get(message.id)}
+          onAlbumLoaded={onAlbumLoaded}
+          onOpenPhoto={onOpenPhoto}
+          onJumpToMessage={onJumpToMessage}
+          onToggleReaction={onToggleReaction}
+          onContextMenu={onContextMenu}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+        />
+      );
+    }),
 );
 
 type SavedComposerProps = {
@@ -344,6 +349,7 @@ const SavedMessagesConversation = () => {
     isCompensatingScrollRef,
     loadNewer,
     loadOlder,
+    nextBoundaryMessage,
     revealMessage,
     snapToTail,
     visibleMessages,
@@ -569,23 +575,20 @@ const SavedMessagesConversation = () => {
 
   const handleSearchPrevious = useCallback(() => {
     if (searchHits.length === 0) return;
-    setSearchIndex(current => {
-      const next = (current + 1) % searchHits.length;
-      cancelPendingRestore();
-      jumpToMessage(searchHits[next].messageId);
-      return next;
-    });
-  }, [cancelPendingRestore, jumpToMessage, searchHits]);
+    const next = (boundedSearchIndex + 1) % searchHits.length;
+    setSearchIndex(next);
+    cancelPendingRestore();
+    jumpToMessage(searchHits[next].messageId);
+  }, [boundedSearchIndex, cancelPendingRestore, jumpToMessage, searchHits]);
 
   const handleSearchNext = useCallback(() => {
     if (searchHits.length === 0) return;
-    setSearchIndex(current => {
-      const next = (current - 1 + searchHits.length) % searchHits.length;
-      cancelPendingRestore();
-      jumpToMessage(searchHits[next].messageId);
-      return next;
-    });
-  }, [cancelPendingRestore, jumpToMessage, searchHits]);
+    const next =
+      (boundedSearchIndex - 1 + searchHits.length) % searchHits.length;
+    setSearchIndex(next);
+    cancelPendingRestore();
+    jumpToMessage(searchHits[next].messageId);
+  }, [boundedSearchIndex, cancelPendingRestore, jumpToMessage, searchHits]);
 
   useEffect(() => {
     if (!searchOpen || searchHits.length === 0) return;
@@ -727,6 +730,7 @@ const SavedMessagesConversation = () => {
           )}
           <SavedMessageHistory
             messages={visibleMessages}
+            nextBoundaryMessage={nextBoundaryMessage}
             ownId={ownId}
             highlightedMessageId={highlightedMessageId}
             rangesByMessageId={rangesByMessageId}

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../encoding/base64Url';
 import type { LocalIdentity } from '../../identity/identityProvider';
@@ -41,6 +41,7 @@ const makeTestBrowserIdentity = async (
 };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   resetDeviceSyncCrypto();
 });
 
@@ -201,5 +202,29 @@ describe('deviceSyncCrypto', () => {
         keyBundleJson: bundleJson,
       }),
     ).rejects.toThrow();
+  });
+
+  it('rimuove dalla cache la promise rigettata di generateKey consentendo un nuovo tentativo', async () => {
+    // Given: la prima generazione ECDH fallisce in modo transitorio
+    const tid = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const deviceA = await makeTestBrowserIdentity(tid, 'alice');
+    const generateKeySpy = vi
+      .spyOn(crypto.subtle, 'generateKey')
+      .mockRejectedValueOnce(new Error('errore transitorio crypto'));
+
+    // When: il primo createSignedSyncHandshake fallisce e il secondo ritenta sullo stesso scope
+    await expect(
+      createSignedSyncHandshake(deviceA, 'deviceA', 'deviceB'),
+    ).rejects.toThrow('errore transitorio crypto');
+    const retryHandshake = await createSignedSyncHandshake(
+      deviceA,
+      'deviceA',
+      'deviceB',
+    );
+
+    // Then: il secondo tentativo riesce senza restare bloccato sulla promise rigettata
+    expect(generateKeySpy).toHaveBeenCalledTimes(2);
+    expect(retryHandshake.kind).toBe('sync.ecdh');
+    expect(retryHandshake.ephemeralPublicKey.length).toBeGreaterThan(0);
   });
 });

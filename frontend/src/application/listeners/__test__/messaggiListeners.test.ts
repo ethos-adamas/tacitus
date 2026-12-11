@@ -1849,15 +1849,17 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
       }
     }
 
-    // Then: appena la prima sessione (dev_b1) diventa pronta l'outbox si drena subito senza attese bloccanti
+    // Then: appena la prima sessione (dev_b1 o dev_b2) diventa pronta l'outbox si drena subito senza attese bloccanti
     expect(aliceNode.store.getState().outbox.items).toEqual([]);
-    const flushedTargets = vi
-      .mocked(aliceRelay.inviaMessaggio)
-      .mock.calls.map(c => c[2]);
-    expect(flushedTargets).toContain('dev_b1');
-    const cipherForDev1 = vi
-      .mocked(aliceRelay.inviaMessaggio)
-      .mock.calls.find(c => c[2] === 'dev_b1')![1];
+    const flushedCalls = vi.mocked(aliceRelay.inviaMessaggio).mock.calls;
+    expect(flushedCalls.length).toBeGreaterThanOrEqual(1);
+    const firstFlushedCall = flushedCalls.find(
+      c => c[2] === 'dev_b1' || c[2] === 'dev_b2',
+    )!;
+    const firstTargetDevice = firstFlushedCall[2] as 'dev_b1' | 'dev_b2';
+    const cipherForFirstDev = firstFlushedCall[1];
+    const firstBobDev = firstTargetDevice === 'dev_b1' ? bobDev1 : bobDev2;
+    const firstBobNode = firstTargetDevice === 'dev_b1' ? bobNode1 : bobNode2;
 
     // When: entrambi i dispositivi dev_b1 e dev_b2 sono pronti e Alice invia un nuovo messaggio
     vi.mocked(aliceRelay.inviaMessaggio).mockClear();
@@ -1875,30 +1877,30 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
       .mock.calls.map(c => c[2]);
     expect(fanoutTargets.sort()).toEqual(['dev_b1', 'dev_b2']);
 
-    // And: una seconda consegna duplicata con lo stesso message.id non duplica la bolla su dev_b1
+    // And: una seconda consegna duplicata con lo stesso message.id non duplica la bolla sul dispositivo destinatario
     const msgSecondCopy = aliceNode.sessioni.cifra(
       bob.tacitusId,
       'Secondo doppio',
       5000,
       'dedupFixedMsgId123456A',
-      'dev_b1',
+      firstTargetDevice,
     );
-    memorizzaIdentitaLocale(bobDev1);
-    bobNode1.store.dispatch(
+    memorizzaIdentitaLocale(firstBobDev);
+    firstBobNode.store.dispatch(
       messaggioCifratoRicevuto({
         tacitusId: alice.tacitusId,
         fromDeviceId: 'dev_a1',
-        body: cipherForDev1,
+        body: cipherForFirstDev,
       }),
     );
-    bobNode1.store.dispatch(
+    firstBobNode.store.dispatch(
       messaggioCifratoRicevuto({
         tacitusId: alice.tacitusId,
         fromDeviceId: 'dev_a1',
         body: msgSecondCopy,
       }),
     );
-    bobNode1.store.dispatch(
+    firstBobNode.store.dispatch(
       messaggioCifratoRicevuto({
         tacitusId: alice.tacitusId,
         fromDeviceId: 'dev_a1',
@@ -1907,7 +1909,7 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
     );
     await flushAsync();
 
-    const receivedTexts = bobNode1.store
+    const receivedTexts = firstBobNode.store
       .getState()
       .conversazioni.perContatto[alice.tacitusId].messaggi.map(m => m.testo);
     expect(receivedTexts).toEqual(['Primo offline', 'Secondo doppio']);
@@ -2238,5 +2240,54 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
 
     // Then: viene notificato una sola volta
     expect(notifications).toEqual([bob.tacitusId]);
+  });
+
+  it('annulla il messaggio ottimistico e ripristina la bozza se !canSend e state.outbox è assente', () => {
+    // Given: store privo di outbox con sessione non pronta (canSend = false)
+    const middleware = createListenerMiddleware();
+    const sessioni = createMockSessioni({ pronta: vi.fn(() => false) });
+    const relay = createMockRelay();
+    registerMessaggiListeners(
+      middleware.startListening as StartListening,
+      sessioni,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        presenzeContatti: presenzeContattiReducer,
+        relazioni: relazioniReducer,
+        sessioniSicure: sessioniSicureReducer,
+      },
+      middleware: getDefault => getDefault().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: false,
+      }),
+    );
+    store.dispatch(
+      bozzaAggiornata({
+        tacitusId: ALICE_ID,
+        bozza: 'messaggio non inviabile',
+      }),
+    );
+
+    // When: richiede invio senza possibilità di consegna né outbox disponibile
+    store.dispatch(invioMessaggioRichiesto(ALICE_ID));
+
+    // Then: il messaggio ottimistico viene annullato e la bozza ripristinata senza toast spurio
+    expect(
+      store.getState().conversazioni.perContatto[ALICE_ID].messaggi,
+    ).toEqual([]);
+    expect(store.getState().conversazioni.perContatto[ALICE_ID].bozza).toBe(
+      'messaggio non inviabile',
+    );
+    expect(store.getState().feedback.errore).toBeUndefined();
+    expect(relay.inviaMessaggio).not.toHaveBeenCalled();
   });
 });

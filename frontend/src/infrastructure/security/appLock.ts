@@ -36,6 +36,21 @@ export const isAutoLockMinutes = (value: unknown): value is AutoLockMinutes =>
   typeof value === 'number' &&
   AUTO_LOCK_OPTIONS.includes(value as AutoLockMinutes);
 
+export const parseAutoLockMinutes = (
+  value: unknown,
+): AutoLockMinutes | undefined => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    return AUTO_LOCK_OPTIONS.find(option => option === parsed);
+  }
+  if (typeof value === 'number') {
+    return AUTO_LOCK_OPTIONS.find(option => option === value);
+  }
+  return undefined;
+};
+
 export const validatePasscode = (passcode: string): string | undefined => {
   if (passcode.length < MIN_PASSCODE_LENGTH) {
     return `Il passcode deve avere almeno ${MIN_PASSCODE_LENGTH} caratteri.`;

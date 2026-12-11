@@ -1,4 +1,4 @@
-import type { TacitusId } from './tacitusId';
+import { parseTacitusId, type TacitusId } from './tacitusId';
 
 export const MAX_MESSAGE_LENGTH = 4_000;
 export const MAX_REPLY_MESSAGE_ID_LENGTH = 64;
@@ -121,30 +121,225 @@ export const estrattoRisposta = (messaggio: {
   return excerpt;
 };
 
-export const applicaReazione = (
-  messaggi: ReadonlyArray<{
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isValidAttachmentId = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= MAX_REPLY_MESSAGE_ID_LENGTH &&
+  !/[\p{Cc}\s]/u.test(value);
+
+const parseOptionalAlbum = (
+  value: unknown,
+): { ok: true; value?: { id: string; count: number } } | { ok: false } => {
+  if (value === undefined) return { ok: true };
+  if (!isRecord(value)) return { ok: false };
+  const { id, count } = value;
+  if (
+    !isValidAttachmentId(id) ||
+    typeof count !== 'number' ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 10
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, value: { id, count } };
+};
+
+const parseOptionalFile = (
+  value: unknown,
+): { ok: true; value?: AllegatoFile } | { ok: false } => {
+  if (value === undefined) return { ok: true };
+  if (!isRecord(value)) return { ok: false };
+  const { id, name, mimeType, size } = value;
+  if (
+    !isValidAttachmentId(id) ||
+    typeof name !== 'string' ||
+    !isValidFileName(name) ||
+    typeof mimeType !== 'string' ||
+    !isValidFileMimeType(mimeType) ||
+    typeof size !== 'number' ||
+    !Number.isSafeInteger(size) ||
+    size < 1 ||
+    size > MAX_FILE_BYTES
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, value: { id, name, mimeType, size } };
+};
+
+const parseOptionalSharedContact = (
+  value: unknown,
+): { ok: true; value?: ContattoCondiviso } | { ok: false } => {
+  if (value === undefined) return { ok: true };
+  if (!isRecord(value)) return { ok: false };
+  if (
+    typeof value.tacitusId !== 'string' ||
+    typeof value.nickname !== 'string'
+  ) {
+    return { ok: false };
+  }
+  const nickname = value.nickname;
+  if (
+    !nickname.trim() ||
+    [...nickname].length > 24 ||
+    /\p{Cc}/u.test(nickname)
+  ) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: {
+        tacitusId: parseTacitusId(value.tacitusId),
+        nickname,
+      },
+    };
+  } catch {
+    return { ok: false };
+  }
+};
+
+const parseOptionalReply = (
+  value: unknown,
+): { ok: true; value?: RiferimentoRisposta } | { ok: false } => {
+  if (value === undefined) return { ok: true };
+  if (!isRecord(value)) return { ok: false };
+  const { messageId, excerpt, senderId } = value;
+  if (
+    typeof messageId !== 'string' ||
+    !isValidReplyMessageId(messageId) ||
+    typeof excerpt !== 'string' ||
+    !isValidReplyExcerpt(excerpt)
+  ) {
+    return { ok: false };
+  }
+  if (senderId === undefined) {
+    return { ok: true, value: { messageId, excerpt } };
+  }
+  if (typeof senderId !== 'string') return { ok: false };
+  try {
+    return {
+      ok: true,
+      value: {
+        messageId,
+        senderId: parseTacitusId(senderId),
+        excerpt,
+      },
+    };
+  } catch {
+    return { ok: false };
+  }
+};
+
+const parseOptionalReactions = (
+  value: unknown,
+): { ok: true; value?: Record<TacitusId, string> } | { ok: false } => {
+  if (value === undefined) return { ok: true };
+  if (!isRecord(value)) return { ok: false };
+  const entries = Object.entries(value);
+  if (entries.length === 0) return { ok: true };
+  const result: Record<TacitusId, string> = {};
+  for (const [rawId, rawEmoji] of entries) {
+    if (typeof rawEmoji !== 'string' || !isValidReactionEmoji(rawEmoji)) {
+      return { ok: false };
+    }
+    try {
+      result[parseTacitusId(rawId)] = rawEmoji;
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, value: result };
+};
+
+export const parseMessaggio = (value: unknown): Messaggio | undefined => {
+  if (!isRecord(value)) return undefined;
+  const { id, direzione, testo, creatoIl } = value;
+  if (
+    typeof id !== 'string' ||
+    !id.trim() ||
+    id.length > 128 ||
+    /\p{Cc}/u.test(id)
+  ) {
+    return undefined;
+  }
+  if (direzione !== 'ricevuto' && direzione !== 'inviato') return undefined;
+  if (typeof testo !== 'string') return undefined;
+  if (
+    typeof creatoIl !== 'number' ||
+    !Number.isSafeInteger(creatoIl) ||
+    creatoIl < 1
+  ) {
+    return undefined;
+  }
+  const album = parseOptionalAlbum(value.album);
+  const file = parseOptionalFile(value.file);
+  const contattoCondiviso = parseOptionalSharedContact(value.contattoCondiviso);
+  const rispostaA = parseOptionalReply(value.rispostaA);
+  const reazioni = parseOptionalReactions(value.reazioni);
+  if (
+    !album.ok ||
+    !file.ok ||
+    !contattoCondiviso.ok ||
+    !rispostaA.ok ||
+    !reazioni.ok
+  ) {
+    return undefined;
+  }
+  return {
+    id,
+    direzione,
+    testo,
+    creatoIl,
+    ...(album.value ? { album: album.value } : {}),
+    ...(file.value ? { file: file.value } : {}),
+    ...(contattoCondiviso.value
+      ? { contattoCondiviso: contattoCondiviso.value }
+      : {}),
+    ...(rispostaA.value ? { rispostaA: rispostaA.value } : {}),
+    ...(reazioni.value ? { reazioni: reazioni.value } : {}),
+  };
+};
+
+export const applicaReazione = <
+  T extends {
     id: string;
     direzione: 'ricevuto' | 'inviato';
     reazioni?: Record<TacitusId, string>;
-  }>,
+  },
+>(
+  messaggi: readonly T[],
   targetMessageId: string,
   autoreId: TacitusId,
   emoji: string | null,
-): 'ricevuto' | 'inviato' | undefined => {
-  const messaggio = messaggi.find(item => item.id === targetMessageId);
-  if (!messaggio) return undefined;
+): { messaggi: T[]; direzione?: 'ricevuto' | 'inviato' } => {
+  const index = messaggi.findIndex(item => item.id === targetMessageId);
+  if (index < 0) return { messaggi: messaggi.slice() };
+  const target = messaggi[index];
+  const nextMessaggi = messaggi.slice();
   if (emoji === null) {
-    if (messaggio.reazioni) {
-      delete messaggio.reazioni[autoreId];
-      if (Object.keys(messaggio.reazioni).length === 0) {
-        delete messaggio.reazioni;
-      }
+    if (!target.reazioni || !(autoreId in target.reazioni)) {
+      return { messaggi: nextMessaggi, direzione: target.direzione };
     }
-    return messaggio.direzione;
+    const nextReazioni: Record<TacitusId, string> = { ...target.reazioni };
+    delete nextReazioni[autoreId];
+    if (Object.keys(nextReazioni).length === 0) {
+      const updated: T = { ...target };
+      delete updated.reazioni;
+      nextMessaggi[index] = updated;
+    } else {
+      nextMessaggi[index] = { ...target, reazioni: nextReazioni };
+    }
+    return { messaggi: nextMessaggi, direzione: target.direzione };
   }
-  messaggio.reazioni ??= {};
-  messaggio.reazioni[autoreId] = emoji;
-  return messaggio.direzione;
+  nextMessaggi[index] = {
+    ...target,
+    reazioni: { ...(target.reazioni ?? {}), [autoreId]: emoji },
+  };
+  return { messaggi: nextMessaggi, direzione: target.direzione };
 };
 
 export const accodaReazioneNonLetta = (

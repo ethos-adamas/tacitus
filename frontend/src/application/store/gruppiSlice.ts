@@ -484,12 +484,13 @@ const gruppiSlice = createSlice({
     ) => {
       const gruppo = state.perGruppo[payload.groupId];
       if (!gruppo) return;
-      applicaReazione(
+      const { messaggi } = applicaReazione(
         gruppo.messaggi,
         payload.targetMessageId,
         payload.autoreId,
         payload.emoji,
       );
+      gruppo.messaggi = messaggi;
     },
     membroGruppoNicknameAggiornato: (
       state,
@@ -938,12 +939,13 @@ const gruppiSlice = createSlice({
       .addCase(reazioneGruppoApplicata, (state, { payload }) => {
         const gruppo = state.perGruppo[payload.groupId];
         if (!gruppo || gruppo.stato !== 'attivo') return;
-        const appliedDirection = applicaReazione(
+        const { direzione: appliedDirection, messaggi } = applicaReazione(
           gruppo.messaggi,
           payload.targetMessageId,
           payload.autoreId,
           payload.emoji,
         );
+        gruppo.messaggi = messaggi;
         if (
           appliedDirection !== 'inviato' ||
           !payload.ricevuta ||

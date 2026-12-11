@@ -529,4 +529,50 @@ describe('frame del Relay', () => {
       'Frame ricevuto non valido.',
     );
   });
+
+  it('preserva delivered su device.sync.sent e rifiuta valori non validi', () => {
+    // Given
+    const sent = JSON.stringify({
+      v: 3,
+      type: 'device.sync.sent',
+      request_id: 'req-sync-1',
+      delivered: 2,
+    });
+    const sentZero = JSON.stringify({
+      v: 3,
+      type: 'device.sync.sent',
+      request_id: 'req-sync-2',
+      delivered: 0,
+    });
+    const sentLegacy = JSON.stringify({
+      v: 3,
+      type: 'device.sync.sent',
+      request_id: 'req-sync-3',
+    });
+    const sentBadDelivered = JSON.stringify({
+      v: 3,
+      type: 'device.sync.sent',
+      request_id: 'req-sync-4',
+      delivered: -1,
+    });
+
+    // When / Then
+    expect(parseRelayFrame(sent)).toEqual({
+      tipo: 'conferma',
+      richiesta: 'req-sync-1',
+      delivered: 2,
+    });
+    expect(parseRelayFrame(sentZero)).toEqual({
+      tipo: 'conferma',
+      richiesta: 'req-sync-2',
+      delivered: 0,
+    });
+    expect(parseRelayFrame(sentLegacy)).toEqual({
+      tipo: 'conferma',
+      richiesta: 'req-sync-3',
+    });
+    expect(() => parseRelayFrame(sentBadDelivered)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+  });
 });

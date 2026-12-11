@@ -235,4 +235,100 @@ describe('sessioniSicureListeners', () => {
       'Connessione protetta non riuscita.',
     );
   });
+
+  it('recupera handshakeQueue dopo un errore transitorio in coda e continua a elaborare i handshake successivi', async () => {
+    // Given: un contatto online con un handshake bufferizzato prima di codaDrenata;
+    // durante il drenaggio `avvia` lancia un errore transitorio (es. disconnessione durante inviaHandshake)
+    const avvia = vi.fn().mockImplementationOnce(() => {
+      throw new Error('Relay non connesso');
+    });
+    const ricevi = vi
+      .fn<GestoreSessioniSicure['ricevi']>()
+      .mockResolvedValueOnce({ pronta: false })
+      .mockResolvedValueOnce({ pronta: true });
+    const sessioni = createMockSessioni({ avvia, ricevi });
+    const store = setupStore(sessioni);
+    store.dispatch(relayConnesso());
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: BOB_ID,
+        nickname: 'bob',
+        online: true,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: CAROL_ID,
+        nickname: 'carol',
+        online: true,
+      }),
+    );
+    store.dispatch(handshakeRicevuto({ tacitusId: BOB_ID, body: 'hs-1' }));
+
+    // When: codaDrenata esegue il buffer e incontra l'errore di avvia, poi arriva un secondo handshake
+    store.dispatch(codaDrenata());
+    await flushAsync();
+    store.dispatch(handshakeRicevuto({ tacitusId: CAROL_ID, body: 'hs-2' }));
+
+    // Then: la coda non resta avvelenata e il secondo handshake viene elaborato con successo
+    await vi.waitFor(() => {
+      expect(ricevi).toHaveBeenCalledWith(
+        aliceIdentity,
+        CAROL_ID,
+        'hs-2',
+        undefined,
+      );
+    });
+    expect(store.getState().sessioniSicure[CAROL_ID]).toBe('pronta');
+  });
+
+  it('recupera handshakeQueue anche se il primo handshake in arrivo genera un rigetto inatteso', async () => {
+    // Given: il primo handshake fallisce generando un errore anche nel gestore di fallback
+    let failProntaOnce = false;
+    const pronta = vi.fn(() => {
+      if (failProntaOnce) {
+        failProntaOnce = false;
+        throw new Error('stato sessione corrotto');
+      }
+      return false;
+    });
+    const ricevi = vi
+      .fn<GestoreSessioniSicure['ricevi']>()
+      .mockRejectedValueOnce(new Error('errore transitorio'))
+      .mockResolvedValueOnce({ pronta: true });
+    const sessioni = createMockSessioni({ pronta, ricevi });
+    const store = setupStore(sessioni);
+    store.dispatch(relayConnesso());
+    store.dispatch(codaDrenata());
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: BOB_ID,
+        nickname: 'bob',
+        online: true,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: CAROL_ID,
+        nickname: 'carol',
+        online: true,
+      }),
+    );
+
+    // When: il primo handshake rigetta la promise in coda, poi arriva un secondo handshake
+    failProntaOnce = true;
+    store.dispatch(handshakeRicevuto({ tacitusId: BOB_ID, body: 'hs-fail' }));
+    store.dispatch(handshakeRicevuto({ tacitusId: CAROL_ID, body: 'hs-ok' }));
+
+    // Then: il secondo handshake viene comunque eseguito e porta la sessione a pronta
+    await vi.waitFor(() => {
+      expect(ricevi).toHaveBeenCalledWith(
+        aliceIdentity,
+        CAROL_ID,
+        'hs-ok',
+        undefined,
+      );
+    });
+    expect(store.getState().sessioniSicure[CAROL_ID]).toBe('pronta');
+  });
 });

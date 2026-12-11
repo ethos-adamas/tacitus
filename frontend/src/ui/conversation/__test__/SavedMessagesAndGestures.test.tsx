@@ -10,6 +10,8 @@ import {
   sessioneSicuraStabilita,
 } from '../../../application/store/eventi';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { messaggiSalvatiCaricati } from '../../../application/store/messaggiSalvatiSlice';
+import { navigazioneMessaggioRichiesta } from '../../../application/store/navigazioneSlice';
 import { createTestStore } from '../../../application/store/store';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import AuthenticatedApplication from '../../shell/AuthenticatedApplication';
@@ -156,5 +158,45 @@ describe('Messaggi salvati e gesture swipe PWA su mobile', () => {
       changedTouches: [{ clientX: 150, clientY: 205 }],
     });
     expect(store.getState().conversazioni.idConversazioneAttiva).toBe(bobId);
+  });
+
+  it('usa nextBoundaryMessage in Messaggi salvati per non mostrare un timestamp spurio sul bordo della finestra', () => {
+    // Given: 100 messaggi salvati e navigazione verso il primo messaggio (finestra centrata con hasNewer=true)
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'daniele', tacitusId: aliceId }),
+    );
+    const messages = Array.from({ length: 100 }, (_, index) => ({
+      id: `saved-${index}`,
+      direzione: 'inviato' as const,
+      testo: `Nota numero ${index}`,
+      creatoIl: 1_700_000_000_000 + index * 1_000,
+    }));
+    store.dispatch(messaggiSalvatiCaricati({ bozza: '', messaggi: messages }));
+    store.dispatch(
+      navigazioneMessaggioRichiesta({ scopeId: aliceId, messageId: 'saved-0' }),
+    );
+
+    const { container } = render(
+      <Provider store={store}>
+        <AuthenticatedApplication />
+      </Provider>,
+    );
+
+    // When: apre Messaggi salvati con finestra non ancorata alla coda
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Messaggi salvati (daniele), Offline',
+      }),
+    );
+
+    // Then: esistono messaggi successivi oltre il bordo della finestra e l'ultimo visibile non mostra <time>
+    const renderedArticles = container.querySelectorAll(
+      'article[data-message-id]',
+    );
+    expect(renderedArticles.length).toBeLessThan(100);
+    const lastVisible = renderedArticles[renderedArticles.length - 1];
+    expect(lastVisible.getAttribute('data-message-id')).not.toBe('saved-99');
+    expect(lastVisible.querySelector('time')).toBeNull();
   });
 });

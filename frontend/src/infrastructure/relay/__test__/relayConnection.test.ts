@@ -506,6 +506,7 @@ describe('Connessione Relay', () => {
       onError,
       onFrame: vi.fn(),
       onStateChanged: vi.fn(),
+      random: () => 0.5,
     });
     relay.connect(identity);
 
@@ -662,6 +663,233 @@ describe('Connessione Relay', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await timeoutExpectation;
     relay.close();
+    vi.useRealTimers();
+  });
+
+  it('pulisce richiestePushPendenti su push.subscribed e push.unsubscribed senza sopprimere o instradare errori tardivi', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const onError = vi.fn();
+    const onPushError = vi.fn();
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError,
+      onPushError,
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+
+    // When: iscriviPush e disiscriviPush vengono confermati da push.subscribed e push.unsubscribed
+    relay.iscriviPush('https://push.example.test/sub', {
+      p256dh: 'p256dh-b64url',
+      auth: 'auth-b64url',
+    });
+    relay.disiscriviPush('https://push.example.test/sub');
+    const subReqId = JSON.parse(socket.sent[0]).request_id;
+    const unsubReqId = JSON.parse(socket.sent[1]).request_id;
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'push.subscribed',
+        request_id: subReqId,
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'push.unsubscribed',
+        request_id: unsubReqId,
+      }),
+    });
+    await flushEvents();
+
+    // When: arrivano successivamente errori con gli stessi request_id già conclusi
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'error',
+        request_id: subReqId,
+        code: 'server_unavailable',
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'error',
+        request_id: unsubReqId,
+        code: 'invalid_request',
+      }),
+    });
+    await flushEvents();
+
+    // Then: richiestePushPendenti era già stata svuotata, quindi onPushError non scatta
+    expect(onPushError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(2);
+    relay.close();
+  });
+
+  it('tronca contact.blocks.sync al limite di 1024 blocchi lato client', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const { createRelayConnection } = await import('../relayConnection');
+    const troppiBlocchi = Array.from(
+      { length: 1_100 },
+      () => identity.tacitusId,
+    );
+    const relay = createRelayConnection({
+      leggiBlocchi: () => troppiBlocchi,
+      onDisconnected: vi.fn(),
+      onError: vi.fn(),
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+    });
+
+    // When
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'auth.challenge',
+        nonce: 'challenge',
+      }),
+    });
+    await flushEvents();
+
+    // Then
+    const syncFrame = JSON.parse(socket.sent[1]);
+    expect(syncFrame.type).toBe('contact.blocks.sync');
+    expect(syncFrame.tacitus_ids).toHaveLength(1_024);
+    relay.close();
+  });
+
+  it('applica backoff esponenziale con jitter sulla riconnessione, azzera su auth.ready e mette in pausa offline', async () => {
+    // Given
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const originalOnline = navigator.onLine;
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError: vi.fn(),
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+      random: () => 0.5,
+    });
+    relay.connect(identity);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    // When / Then: 1° tentativo a 1000ms, 2° a 2000ms, 3° a 4000ms, 4° a 8000ms, 5° a 16000ms, 6° a 30000ms (cap)
+    const expectedDelays = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
+    for (let i = 0; i < expectedDelays.length; i += 1) {
+      const delay = expectedDelays[i];
+      FakeWebSocket.instances[i].onclose?.();
+      vi.advanceTimersByTime(delay - 1);
+      expect(FakeWebSocket.instances).toHaveLength(i + 1);
+      vi.advanceTimersByTime(1);
+      expect(FakeWebSocket.instances).toHaveLength(i + 2);
+    }
+
+    // When: auth.ready resetta il contatore backoff
+    const currentSocket = FakeWebSocket.instances.at(-1)!;
+    currentSocket.onmessage?.({
+      data: JSON.stringify({
+        v: 3,
+        type: 'auth.ready',
+        nickname: identity.nickname,
+        tacitus_id: identity.tacitusId,
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Then: una disconnessione successiva riparte dal delay base (1000ms)
+    const countBeforeClose = FakeWebSocket.instances.length;
+    currentSocket.onclose?.();
+    vi.advanceTimersByTime(999);
+    expect(FakeWebSocket.instances).toHaveLength(countBeforeClose);
+    vi.advanceTimersByTime(1);
+    expect(FakeWebSocket.instances).toHaveLength(countBeforeClose + 1);
+
+    // When: il browser va offline prima della chiusura
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+    const offlineSocket = FakeWebSocket.instances.at(-1)!;
+    const countWhileOffline = FakeWebSocket.instances.length;
+    offlineSocket.onclose?.();
+    vi.advanceTimersByTime(60_000);
+
+    // Then: nessuno storm di riconnessioni finché offline
+    expect(FakeWebSocket.instances).toHaveLength(countWhileOffline);
+
+    // When: il browser torna online
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    window.dispatchEvent(new Event('online'));
+
+    // Then: la riconnessione riparte immediatamente
+    expect(FakeWebSocket.instances).toHaveLength(countWhileOffline + 1);
+
+    relay.close();
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      value: originalOnline,
+    });
+    vi.useRealTimers();
+  });
+
+  it('applica jitter ±25% al delay di riconnessione', async () => {
+    // Given
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const { createRelayConnection } = await import('../relayConnection');
+    const relayMin = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError: vi.fn(),
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+      random: () => 0,
+    });
+    const relayMax = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError: vi.fn(),
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+      random: () => 1,
+    });
+
+    // When
+    relayMin.connect(identity);
+    relayMax.connect(identity);
+    FakeWebSocket.instances[0].onclose?.();
+    FakeWebSocket.instances[1].onclose?.();
+
+    // Then: random=0 -> 750ms, random=1 -> 1250ms
+    vi.advanceTimersByTime(749);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    vi.advanceTimersByTime(499);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(FakeWebSocket.instances).toHaveLength(4);
+
+    relayMin.close();
+    relayMax.close();
     vi.useRealTimers();
   });
 });

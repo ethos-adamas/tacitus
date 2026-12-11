@@ -9,6 +9,7 @@ import {
   deleteContactAlbums,
   encryptSnapshot,
   loadAlbum,
+  loadIdentity,
   parsePersistedState,
   saveAlbum,
   saveIdentity,
@@ -1030,5 +1031,45 @@ describe('snapshot locale cifrato', () => {
         }),
       ).toThrow('Dati salvati non validi.');
     }
+  });
+
+  it('ripristina clearing = false al termine di clearLocalData consentendo nuovi salvataggi sullo stesso runtime', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+      clear: () => storage.clear(),
+    });
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    );
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const identity = {
+      provider: 'browser' as const,
+      nickname: 'alice',
+      tacitusId: ALICE_ID,
+      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      privateKey: pair.privateKey,
+      storageKey,
+    };
+
+    // When: clearLocalData termina con successo e poi viene salvata una nuova identità
+    await clearLocalData();
+    await saveIdentity(identity);
+    const reloaded = await loadIdentity();
+
+    // Then: il flag clearing è stato resettato in finally e la persistenza funziona di nuovo
+    expect(reloaded?.tacitusId).toBe(ALICE_ID);
+    expect(reloaded?.nickname).toBe('alice');
   });
 });

@@ -18,7 +18,7 @@ const EmojiPicker = ({ dataSource, onChoose, theme }: EmojiPickerProps) => {
     void import('emoji-picker-element/picker').then(({ default: Picker }) => {
       if (cancelled || !pickerRef.current) return;
       picker = new Picker({ dataSource, locale: 'en' });
-      picker.className = theme === 'retro' ? 'dark' : theme;
+      picker.className = theme === 'light' ? 'light' : 'dark';
       const choose = (event: Event) => {
         if (!(event instanceof CustomEvent)) return;
         const unicode = event.detail?.unicode;

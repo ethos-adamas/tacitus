@@ -1153,4 +1153,110 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
       ),
     ).toBe(false);
   });
+
+  it('rifiuta silenziosamente buste device.sync cifrate malformate senza corrompere lo stato applicativo', async () => {
+    // Given: due dispositivi simmetrici autenticati con stato pulito
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    sentSyncFrames = [];
+
+    const malformedEnvelopes: unknown[] = [
+      { kind: 'sync.unknown_variant', payload: 123 },
+      { kind: 'sync.vector', vector: 'not-a-record' },
+      { kind: 'sync.vector', vector: { [BETA_DEVICE_ID]: -1 } },
+      { kind: 'sync.delta', entries: 'not-an-array' },
+      {
+        kind: 'sync.delta',
+        entries: [
+          {
+            originDeviceId: BETA_DEVICE_ID,
+            seq: 1,
+            hlc: { wallMs: 5000, counter: 0, deviceId: BETA_DEVICE_ID },
+            op: {
+              kind: 'reazione.imposta',
+              scopeKind: 'contatto',
+              scopeId: 'non-un-tacitus-id',
+              targetMessageId: 'm-1',
+              autoreId: bobId,
+              emoji: '🔥',
+            },
+          },
+        ],
+      },
+      {
+        kind: 'sync.delta',
+        entries: [
+          {
+            originDeviceId: BETA_DEVICE_ID,
+            seq: 2,
+            hlc: { wallMs: 5001, counter: 0, deviceId: BETA_DEVICE_ID },
+            op: {
+              kind: 'messaggio.salvato',
+              messaggio: { id: 123, direzione: 'bogus', testo: null },
+            },
+          },
+        ],
+      },
+      {
+        kind: 'sync.snapshot_identity',
+        nickname: 'daniele_corrupted',
+        nicknameUpdatedAt: 'non-numero',
+      },
+      {
+        kind: 'sync.snapshot_contacts',
+        contatti: [{ tacitusId: 'non-valido', nickname: 'bob' }],
+      },
+      {
+        kind: 'sync.snapshot_conv',
+        tacitusId: bobId,
+        messaggi: [{ id: 'bad', direzione: 'x', testo: 99, creatoIl: -5 }],
+      },
+      {
+        kind: 'sync.snapshot_saved',
+        messaggi: [
+          { id: '', direzione: 'inviato', testo: 'corrotto', creatoIl: 0 },
+        ],
+      },
+      {
+        kind: 'sync.snapshot_group',
+        groupId: 'not-a-group-id',
+        nome: 'Test',
+        creatoreId: aliceBase.tacitusId,
+        messaggi: [],
+      },
+      {
+        kind: 'sync.migration_done',
+        sorgenteTacitusId: 'not-a-tacitus-id',
+        contatti: [],
+      },
+    ];
+
+    // When: il peer invia ciascuna busta corrotta cifrata con la chiave di sessione valida
+    for (const badEnvelope of malformedEnvelopes) {
+      const cipher = await encryptSyncPayload(syncKey, badEnvelope);
+      store.dispatch(
+        syncDispositivoRicevuto({
+          fromDeviceId: BETA_DEVICE_ID,
+          syncKind: 'delta',
+          body: cipher,
+        }),
+      );
+    }
+    await flushMicrotasks(16);
+
+    // Then: nessuna busta corrotta viene applicata né genera frame di risposta o errori
+    const state = store.getState();
+    expect(state.dispositivi.logSync).toEqual([]);
+    expect(state.dispositivi.vettoreSync).toEqual({});
+    expect(state.conversazioni.perContatto).toEqual({});
+    expect(state.messaggiSalvati.dati.messaggi).toEqual([]);
+    expect(state.gruppi.perGruppo).toEqual({});
+    expect(state.relazioni.contatti).toEqual({});
+    expect(state.identitaLocale).toMatchObject({
+      stato: 'pronta',
+      identita: { nickname: aliceAlpha.nickname },
+    });
+    expect(state.feedback.errore).toBeUndefined();
+    expect(sentSyncFrames).toHaveLength(0);
+  });
 });

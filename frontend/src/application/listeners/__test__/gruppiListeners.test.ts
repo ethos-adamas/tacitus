@@ -3512,4 +3512,88 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
     );
     sessioniGruppo.eliminaTutti();
   });
+
+  it('annulla il messaggio ottimistico di gruppo e ripristina la bozza se !canSend e state.outbox è assente', async () => {
+    // Given: store privo di outbox con gruppo attivo ma relay disconnesso (canSend = false)
+    const groupId = parseGroupId(generateGroupId());
+    const aliceCert = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'GruppoRollback',
+        ),
+      ),
+    );
+    memorizzaIdentitaLocale(alice);
+    const middleware = createListenerMiddleware();
+    const relay = createMockRelay();
+    const sessioniGruppo = createSessioniGruppo((gid, toId, kind, body) =>
+      relay.inviaPairwiseGruppo(gid, toId, kind, body),
+    );
+    registerGruppiListeners(
+      middleware.startListening as StartListening,
+      sessioniGruppo,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: alice.nickname,
+        tacitusId: alice.tacitusId,
+      }),
+    );
+    store.dispatch(relayDisconnesso());
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'GruppoRollback',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: aliceCert,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: 'messaggio gruppo non inviabile',
+        nonLetti: 0,
+      }),
+    );
+
+    // When: richiede l'invio del messaggio mentre il relay è offline e state.outbox è undefined
+    store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+
+    // Then: il messaggio ottimistico viene rimosso e la bozza ripristinata senza toast spurio
+    expect(store.getState().gruppi.perGruppo[groupId].messaggi).toEqual([]);
+    expect(store.getState().gruppi.perGruppo[groupId].bozza).toBe(
+      'messaggio gruppo non inviabile',
+    );
+    expect(store.getState().feedback.errore).toBeUndefined();
+    expect(relay.inviaMessaggioGruppo).not.toHaveBeenCalled();
+    sessioniGruppo.eliminaTutti();
+  });
 });

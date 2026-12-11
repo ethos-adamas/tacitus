@@ -1,4 +1,5 @@
 import {
+  parseMessaggio,
   type AllegatoFile,
   type ContattoCondiviso,
   type RiferimentoRisposta,
@@ -123,6 +124,65 @@ export const parseNomeGruppo = (name: string): string => {
     );
   }
   return trimmed;
+};
+
+export const parseMuteGruppo = (value: unknown): MuteGruppo | undefined => {
+  if (value === 'sempre') return 'sempre';
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+    return value;
+  }
+  return undefined;
+};
+
+export const parseMessaggioGruppo = (
+  value: unknown,
+): MessaggioGruppo | undefined => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const base = parseMessaggio(value);
+  if (!base) return undefined;
+  const item = value as Record<string, unknown>;
+  if (
+    typeof item.mittenteId !== 'string' ||
+    typeof item.mittenteNickname !== 'string' ||
+    !item.mittenteNickname.trim()
+  ) {
+    return undefined;
+  }
+  let mittenteId: TacitusId;
+  try {
+    mittenteId = parseTacitusId(item.mittenteId);
+  } catch {
+    return undefined;
+  }
+  let menzioni: TacitusId[] | undefined;
+  if (item.menzioni !== undefined) {
+    if (
+      !Array.isArray(item.menzioni) ||
+      item.menzioni.length > MAX_GROUP_MENTIONS
+    ) {
+      return undefined;
+    }
+    const unique = new Set<TacitusId>();
+    for (const rawMention of item.menzioni) {
+      if (typeof rawMention !== 'string') return undefined;
+      try {
+        unique.add(parseTacitusId(rawMention));
+      } catch {
+        return undefined;
+      }
+    }
+    if (unique.size > 0) {
+      menzioni = [...unique];
+    }
+  }
+  return {
+    ...base,
+    mittenteId,
+    mittenteNickname: item.mittenteNickname,
+    ...(menzioni ? { menzioni } : {}),
+  };
 };
 
 export const isGruppoSilenziato = (

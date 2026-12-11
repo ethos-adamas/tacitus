@@ -5,7 +5,9 @@ import { validaNickname } from '../../domain/identitaLocale';
 import { creaBundleMigrazione } from '../../domain/mergeIdentita';
 import type { TacitusId } from '../../domain/tacitusId';
 import { annullaAlbum } from '../album/trasferimentiAlbum';
+import { annullaAlbumGruppo } from '../album/trasferimentiAlbumGruppo';
 import { svuotaAnteprime } from '../album/anteprimeAlbum';
+import { annullaFile } from '../files/trasferimentiFile';
 import { buildPersistedState } from '../listeners/persistenzaListeners';
 import { preferenzeAlbumCaricate } from '../store/albumSlice';
 import { conversazioniCaricate } from '../store/conversazioniSlice';
@@ -267,7 +269,7 @@ export const useGestioneIdentitaLocale = () => {
     const { identity } = ensureIdentityDeviceMetadata(rawIdentity);
     const currentState = store.getState();
     if (currentState.identitaLocale.stato !== 'pronta') {
-      throw new Error('Profilo non pronto per il collegamento.');
+      throw new Error('Identità locale non pronta per il collegamento.');
     }
     const sourceTacitusId = currentState.identitaLocale.identita.tacitusId;
     const bundle = creaBundleMigrazione({
@@ -332,6 +334,8 @@ export const useGestioneIdentitaLocale = () => {
       syncDispositivi: undefined,
     };
     annullaAlbum();
+    annullaAlbumGruppo();
+    annullaFile();
     svuotaAnteprime();
     sessioniSicureAttive.eliminaTutte();
     sessioniGruppoAttive.eliminaTutti();
@@ -390,6 +394,8 @@ export const useGestioneIdentitaLocale = () => {
     const state = store.getState().identitaLocale;
     if (state.stato !== 'pronta' || !state.appLockAttivo) return;
     annullaAlbum();
+    annullaAlbumGruppo();
+    annullaFile();
     svuotaAnteprime();
     sessioniSicureAttive.eliminaTutte();
     sessioniGruppoAttive.eliminaTutti();
@@ -548,6 +554,8 @@ export const useGestioneIdentitaLocale = () => {
       }
     }
     annullaAlbum();
+    annullaAlbumGruppo();
+    annullaFile();
     svuotaAnteprime();
     sessioniSicureAttive.eliminaTutte();
     sessioniGruppoAttive.eliminaTutti();

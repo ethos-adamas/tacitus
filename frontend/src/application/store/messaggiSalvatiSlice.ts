@@ -73,12 +73,13 @@ const messaggiSalvatiSlice = createSlice({
         emoji: string | null;
       }>,
     ) => {
-      applicaReazione(
+      const { messaggi } = applicaReazione(
         state.dati.messaggi,
         payload.targetMessageId,
         payload.autoreId,
         payload.emoji,
       );
+      state.dati.messaggi = messaggi;
     },
     messaggiSalvatiUniti: (state, { payload }: PayloadAction<Messaggio[]>) => {
       const { uniti } = unisciMessaggiCronologici(state.dati.messaggi, payload);
@@ -94,12 +95,13 @@ const messaggiSalvatiSlice = createSlice({
         emoji: string | null;
       }>,
     ) => {
-      applicaReazione(
+      const { messaggi } = applicaReazione(
         state.dati.messaggi,
         payload.targetMessageId,
         payload.autoreId,
         payload.emoji,
       );
+      state.dati.messaggi = messaggi;
     },
   },
   extraReducers: builder => {

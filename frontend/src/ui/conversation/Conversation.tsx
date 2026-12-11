@@ -554,23 +554,20 @@ const ConversationContent = ({
 
   const handleSearchPrevious = useCallback(() => {
     if (searchHits.length === 0) return;
-    setSearchIndex(current => {
-      const next = (current + 1) % searchHits.length;
-      cancelPendingRestore();
-      jumpToMessage(searchHits[next].messageId);
-      return next;
-    });
-  }, [cancelPendingRestore, jumpToMessage, searchHits]);
+    const next = (boundedSearchIndex + 1) % searchHits.length;
+    setSearchIndex(next);
+    cancelPendingRestore();
+    jumpToMessage(searchHits[next].messageId);
+  }, [boundedSearchIndex, cancelPendingRestore, jumpToMessage, searchHits]);
 
   const handleSearchNext = useCallback(() => {
     if (searchHits.length === 0) return;
-    setSearchIndex(current => {
-      const next = (current - 1 + searchHits.length) % searchHits.length;
-      cancelPendingRestore();
-      jumpToMessage(searchHits[next].messageId);
-      return next;
-    });
-  }, [cancelPendingRestore, jumpToMessage, searchHits]);
+    const next =
+      (boundedSearchIndex - 1 + searchHits.length) % searchHits.length;
+    setSearchIndex(next);
+    cancelPendingRestore();
+    jumpToMessage(searchHits[next].messageId);
+  }, [boundedSearchIndex, cancelPendingRestore, jumpToMessage, searchHits]);
 
   useEffect(() => {
     if (!searchOpen || searchHits.length === 0) return;

@@ -1625,6 +1625,15 @@ export const registerGruppiListeners = (
               ...(menzioni.length > 0 ? { menzioni } : {}),
             }),
           );
+        } else {
+          dispatch(
+            messaggioGruppoNonInviato({
+              groupId,
+              messageId,
+              testo,
+              ...(rispostaA ? { rispostaA } : {}),
+            }),
+          );
         }
       } catch (reason) {
         dispatch(
@@ -1712,6 +1721,14 @@ export const registerGruppiListeners = (
               testo: '',
               creatoIl,
               contattoCondiviso: payload.contatto,
+            }),
+          );
+        } else {
+          dispatch(
+            messaggioGruppoNonInviato({
+              groupId: payload.groupId,
+              messageId,
+              testo: '',
             }),
           );
         }
@@ -1822,6 +1839,16 @@ export const registerGruppiListeners = (
               messageId: targetMessageId,
               emoji,
               creatoIl: nowMs,
+            }),
+          );
+        } else {
+          dispatch(
+            reazioneGruppoApplicata({
+              groupId,
+              targetMessageId,
+              autoreId: ownId,
+              emoji: previousEmoji,
+              ricevuta: false,
             }),
           );
         }

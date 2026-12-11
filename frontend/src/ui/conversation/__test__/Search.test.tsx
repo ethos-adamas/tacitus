@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import {
   act,
   cleanup,
@@ -13,6 +14,8 @@ import {
 } from '../../../application/store/conversazioniSlice';
 import {
   contattoAssociato,
+  gruppoSelezionato,
+  messaggiSalvatiSelezionati,
   relayConnesso,
   sessioneSicuraStabilita,
 } from '../../../application/store/eventi';
@@ -22,6 +25,7 @@ import {
   prontezzaGruppoCambiata,
 } from '../../../application/store/gruppiSlice';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { messaggiSalvatiCaricati } from '../../../application/store/messaggiSalvatiSlice';
 import { pannelloContattiImpostato } from '../../../application/store/navigazioneSlice';
 import {
   contattoNicknameAggiornato,
@@ -316,5 +320,158 @@ describe('Ricerca globale e ricerca in-chat', () => {
     expect(
       originalMatch.querySelector('.contact-name-row .contact-renamed-icon'),
     ).not.toBeNull();
+  });
+
+  it('non invoca jumpToMessage due volte in StrictMode durante la navigazione Su/Giù della ricerca in-chat (1:1, gruppo e salvati)', () => {
+    // Given: store con almeno 2 risultati per chat 1:1, gruppo e messaggi salvati montato in StrictMode
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+    store.dispatch(relayConnesso());
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bobId,
+        nickname: 'bob',
+        online: true,
+        peerFeatures: ['reconnect_receipt', 'groups', 'offline_delivery'],
+      }),
+    );
+    store.dispatch(sessioneSicuraStabilita(bobId));
+    store.dispatch(
+      conversazioniCaricate({
+        perContatto: {
+          [bobId]: {
+            tacitusId: bobId,
+            bozza: '',
+            nonLetti: 0,
+            messaggi: [
+              {
+                id: 'c-1',
+                direzione: 'ricevuto',
+                testo: 'alpha uno',
+                creatoIl: 1_700_000_001_000,
+              },
+              {
+                id: 'c-2',
+                direzione: 'inviato',
+                testo: 'alpha due',
+                creatoIl: 1_700_000_002_000,
+              },
+            ],
+          },
+        },
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Olivetti',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk-alice',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [
+          {
+            id: 'g-1',
+            direzione: 'ricevuto',
+            mittenteId: bobId,
+            mittenteNickname: 'bob',
+            testo: 'alpha gruppo uno',
+            creatoIl: 1_700_000_003_000,
+          },
+          {
+            id: 'g-2',
+            direzione: 'inviato',
+            mittenteId: aliceId,
+            mittenteNickname: 'alice',
+            testo: 'alpha gruppo due',
+            creatoIl: 1_700_000_004_000,
+          },
+        ],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(prontezzaGruppoCambiata({ groupId, pronto: true }));
+    store.dispatch(
+      messaggiSalvatiCaricati({
+        bozza: '',
+        messaggi: [
+          {
+            id: 's-1',
+            direzione: 'inviato',
+            testo: 'alpha nota uno',
+            creatoIl: 1_700_000_005_000,
+          },
+          {
+            id: 's-2',
+            direzione: 'inviato',
+            testo: 'alpha nota due',
+            creatoIl: 1_700_000_006_000,
+          },
+        ],
+      }),
+    );
+
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    render(
+      <StrictMode>
+        <Provider store={store}>
+          <AuthenticatedApplication />
+        </Provider>
+      </StrictMode>,
+    );
+
+    const assertSingleJumpOnNavigation = (openView: () => void) => {
+      act(() => {
+        openView();
+      });
+      fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+      const searchInput = screen.getByRole('searchbox', {
+        name: 'Cerca nella conversazione',
+      });
+      fireEvent.change(searchInput, { target: { value: 'alpha' } });
+      expect(screen.getByText('1 / 2')).toBeDefined();
+
+      // When: clic su Risultato precedente e Risultato successivo sotto StrictMode
+      scrollIntoView.mockClear();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Risultato precedente' }),
+      );
+      // Then: un solo jump per clic (nessuna doppia invocazione da state updater impuro)
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      scrollIntoView.mockClear();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Risultato successivo' }),
+      );
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      fireEvent.keyDown(searchInput, { key: 'Escape' });
+    };
+
+    assertSingleJumpOnNavigation(() =>
+      store.dispatch(conversazioneSelezionata(bobId)),
+    );
+    assertSingleJumpOnNavigation(() =>
+      store.dispatch(gruppoSelezionato(groupId)),
+    );
+    assertSingleJumpOnNavigation(() =>
+      store.dispatch(messaggiSalvatiSelezionati(true)),
+    );
   });
 });

@@ -639,6 +639,15 @@ export const registerMessaggiListeners = (
               ...(rispostaA ? { rispostaA } : {}),
             }),
           );
+        } else {
+          dispatch(
+            messaggioNonInviato({
+              tacitusId,
+              messageId,
+              testo,
+              ...(rispostaA ? { rispostaA } : {}),
+            }),
+          );
         }
       } catch (reason) {
         dispatch(
@@ -773,6 +782,16 @@ export const registerMessaggiListeners = (
               messageId: targetMessageId,
               emoji,
               creatoIl: nowMs,
+            }),
+          );
+        } else {
+          dispatch(
+            reazioneApplicata({
+              tacitusId,
+              targetMessageId,
+              autoreId: ownId,
+              emoji: previousEmoji,
+              ricevuta: false,
             }),
           );
         }
@@ -1167,6 +1186,14 @@ export const registerMessaggiListeners = (
               testo: '',
               creatoIl,
               contattoCondiviso: payload.contatto,
+            }),
+          );
+        } else {
+          dispatch(
+            messaggioNonInviato({
+              tacitusId: payload.tacitusId,
+              messageId,
+              testo: '',
             }),
           );
         }

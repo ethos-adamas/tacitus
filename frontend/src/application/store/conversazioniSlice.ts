@@ -117,12 +117,13 @@ const conversazioniSlice = createSlice({
     ) => {
       const conversazione = state.perContatto[payload.tacitusId];
       if (!conversazione) return;
-      applicaReazione(
+      const { messaggi } = applicaReazione(
         conversazione.messaggi,
         payload.targetMessageId,
         payload.autoreId,
         payload.emoji,
       );
+      conversazione.messaggi = messaggi;
     },
     letturaConversazioneSincronizzata: (
       state,
@@ -220,12 +221,13 @@ const conversazioniSlice = createSlice({
       .addCase(reazioneApplicata, (state, { payload }) => {
         const conversazione = state.perContatto[payload.tacitusId];
         if (!conversazione) return;
-        const appliedDirection = applicaReazione(
+        const { direzione: appliedDirection, messaggi } = applicaReazione(
           conversazione.messaggi,
           payload.targetMessageId,
           payload.autoreId,
           payload.emoji,
         );
+        conversazione.messaggi = messaggi;
         if (
           appliedDirection !== 'inviato' ||
           !payload.ricevuta ||

@@ -1,6 +1,11 @@
 import type { GroupId, MessaggioGruppo, MuteGruppo } from './gruppi';
-import { parseGroupId, parseNomeGruppo } from './gruppi';
-import type { Messaggio } from './messaggi';
+import {
+  parseGroupId,
+  parseMessaggioGruppo,
+  parseMuteGruppo,
+  parseNomeGruppo,
+} from './gruppi';
+import { parseMessaggio, type Messaggio } from './messaggi';
 import type { Blocco, Contatto, Relazione } from './relazioni';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
@@ -199,7 +204,8 @@ export const parseBundleMigrazione = (
       if (
         !isRecord(item) ||
         typeof item.tacitusId !== 'string' ||
-        typeof item.nickname !== 'string'
+        typeof item.nickname !== 'string' ||
+        !item.nickname.trim()
       ) {
         return undefined;
       }
@@ -211,7 +217,13 @@ export const parseBundleMigrazione = (
     const conversazioni: Record<TacitusId, Messaggio[]> = {};
     for (const [key, value] of Object.entries(raw.conversazioni)) {
       if (!Array.isArray(value)) return undefined;
-      conversazioni[parseTacitusId(key)] = value as Messaggio[];
+      const messaggi: Messaggio[] = [];
+      for (const item of value) {
+        const parsedMessage = parseMessaggio(item);
+        if (!parsedMessage) return undefined;
+        messaggi.push(parsedMessage);
+      }
+      conversazioni[parseTacitusId(key)] = messaggi;
     }
     const gruppi: Record<GroupId, GruppoMigrazione> = {};
     for (const [key, value] of Object.entries(raw.gruppi)) {
@@ -224,16 +236,30 @@ export const parseBundleMigrazione = (
         return undefined;
       }
       const groupId = parseGroupId(key);
+      const messaggi: MessaggioGruppo[] = [];
+      for (const item of value.messaggi) {
+        const parsedGroupMessage = parseMessaggioGruppo(item);
+        if (!parsedGroupMessage) return undefined;
+        messaggi.push(parsedGroupMessage);
+      }
+      let mute: MuteGruppo | undefined;
+      if (value.mute !== undefined) {
+        mute = parseMuteGruppo(value.mute);
+        if (mute === undefined) return undefined;
+      }
       gruppi[groupId] = {
         groupId,
         nome: parseNomeGruppo(value.nome),
         creatoreId: parseTacitusId(value.creatoreId),
-        messaggi: value.messaggi as MessaggioGruppo[],
-        ...(value.mute === 'sempre' ||
-        (typeof value.mute === 'number' && Number.isFinite(value.mute))
-          ? { mute: value.mute as MuteGruppo }
-          : {}),
+        messaggi,
+        ...(mute !== undefined ? { mute } : {}),
       };
+    }
+    const messaggiSalvati: Messaggio[] = [];
+    for (const item of raw.messaggiSalvati) {
+      const parsedMessage = parseMessaggio(item);
+      if (!parsedMessage) return undefined;
+      messaggiSalvati.push(parsedMessage);
     }
     return {
       version: 1,
@@ -242,7 +268,7 @@ export const parseBundleMigrazione = (
       contatti,
       conversazioni,
       gruppi,
-      messaggiSalvati: raw.messaggiSalvati as Messaggio[],
+      messaggiSalvati,
     };
   } catch {
     return undefined;

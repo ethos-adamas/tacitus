@@ -3,6 +3,8 @@ import {
   applicaDeltaIdempotente,
   avanzaHlc,
   calcolaMinSeqPerOrigine,
+  confrontaHlc,
+  fondiHlc,
   type EventoLogSync,
   type HlcTimestamp,
   type OperazioneSync,
@@ -192,6 +194,23 @@ const dispositiviSlice = createSlice({
       state.logSync = merged.log;
       state.vettoreSync = merged.vettore;
       state.minSeqPerOrigine = merged.minSeqPerOrigine;
+      const localDeviceId = state.deviceIdLocale || state.hlc?.deviceId || '';
+      const entriesToMerge =
+        merged.nuoviEventi.length > 0 ? merged.nuoviEventi : payload.delta;
+      for (const entry of entriesToMerge) {
+        if (
+          merged.nuoviEventi.length > 0 ||
+          !state.hlc ||
+          confrontaHlc(state.hlc, entry.hlc) <= 0
+        ) {
+          state.hlc = fondiHlc(
+            state.hlc,
+            entry.hlc,
+            payload.nowMs,
+            localDeviceId,
+          );
+        }
+      }
       state.ultimoSyncIl = payload.nowMs;
     },
   },

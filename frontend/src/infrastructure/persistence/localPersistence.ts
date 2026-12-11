@@ -1671,8 +1671,7 @@ export const clearLocalData = async (): Promise<void> => {
     localStorage.removeItem(CHAT_SCROLL_POSITIONS_KEY);
     clearChatScrollPositions();
     localStorage.clear();
-  } catch (reason) {
+  } finally {
     clearing = false;
-    throw reason;
   }
 };

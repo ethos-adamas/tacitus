@@ -40,7 +40,11 @@ export const registerSessioniSicureListeners = (
     fromDeviceId?: string;
     body: string;
   }> = [];
-  let handshakeQueue = Promise.resolve();
+  let handshakeQueue: Promise<void> = Promise.resolve();
+
+  const enqueueHandshake = (step: () => void | Promise<void>) => {
+    handshakeQueue = handshakeQueue.then(() => step()).catch(() => undefined);
+  };
 
   const removeBufferedHandshakes = (tacitusId: TacitusId) => {
     for (let index = pendingHandshakes.length - 1; index >= 0; index -= 1) {
@@ -80,10 +84,14 @@ export const registerSessioniSicureListeners = (
       ) {
         continue;
       }
-      sessioni.avvia(localIdentity, tacitusId, {
-        forza: offlineCapable,
-        ...(deviceId !== LEGACY_DEVICE_ID ? { deviceId } : {}),
-      });
+      try {
+        sessioni.avvia(localIdentity, tacitusId, {
+          forza: offlineCapable,
+          ...(deviceId !== LEGACY_DEVICE_ID ? { deviceId } : {}),
+        });
+      } catch {
+        continue;
+      }
     }
     if (
       !sessioni.pronta(tacitusId) &&
@@ -127,7 +135,7 @@ export const registerSessioniSicureListeners = (
     }
     if (phase === 'draining-buffer') {
       const myGen = drainGeneration;
-      handshakeQueue = handshakeQueue.then(() => {
+      enqueueHandshake(() => {
         if (drainGeneration === myGen && phase === 'ready') {
           initiateIfNeeded(getState() as RootState, tacitusId, dispatch);
         }
@@ -199,16 +207,20 @@ export const registerSessioniSicureListeners = (
       }
       phase = 'draining-buffer';
       const buffered = pendingHandshakes.splice(0, pendingHandshakes.length);
-      handshakeQueue = handshakeQueue.then(async () => {
+      enqueueHandshake(async () => {
         for (const item of buffered) {
           if (drainGeneration !== myGen) return;
-          await processHandshake(
-            item.tacitusId,
-            item.fromDeviceId,
-            item.body,
-            dispatch,
-            getState,
-          );
+          try {
+            await processHandshake(
+              item.tacitusId,
+              item.fromDeviceId,
+              item.body,
+              dispatch,
+              getState,
+            );
+          } catch {
+            // Isolate per-handshake failures so remaining buffered handshakes still drain.
+          }
         }
         if (drainGeneration !== myGen) return;
         phase = 'ready';
@@ -265,7 +277,7 @@ export const registerSessioniSicureListeners = (
         pendingHandshakes.push(payload);
         return;
       }
-      handshakeQueue = handshakeQueue.then(() =>
+      enqueueHandshake(() =>
         processHandshake(
           payload.tacitusId,
           payload.fromDeviceId,

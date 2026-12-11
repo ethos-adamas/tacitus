@@ -109,6 +109,11 @@ const getOrCreateLocalHandshake = (
     };
   })();
   localHandshakesByScope.set(scope, created);
+  void created.catch(() => {
+    if (localHandshakesByScope.get(scope) === created) {
+      localHandshakesByScope.delete(scope);
+    }
+  });
   return created;
 };
 
