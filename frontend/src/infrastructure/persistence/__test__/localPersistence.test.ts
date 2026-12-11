@@ -8,11 +8,15 @@ import {
   decryptSnapshot,
   deleteContactAlbums,
   encryptSnapshot,
+  enqueueStateSave,
   loadAlbum,
   loadIdentity,
+  loadState,
   parsePersistedState,
   saveAlbum,
+  saveFile,
   saveIdentity,
+  type PersistedState,
 } from '../localPersistence';
 
 const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
@@ -1071,5 +1075,305 @@ describe('snapshot locale cifrato', () => {
     // Then: il flag clearing è stato resettato in finally e la persistenza funziona di nuovo
     expect(reloaded?.tacitusId).toBe(ALICE_ID);
     expect(reloaded?.nickname).toBe('alice');
+  });
+
+  it('riusa un singolo handle IDBDatabase in cache tra letture e scritture consecutive', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    const openSpy = vi.spyOn(mem.indexedDB, 'open');
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    );
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const identity = {
+      provider: 'browser' as const,
+      nickname: 'alice',
+      tacitusId: ALICE_ID,
+      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      privateKey: pair.privateKey,
+      storageKey,
+    };
+    const state: PersistedState = {
+      conversazioni: { perContatto: {} },
+      relazioni: { blocchi: {}, intenti: {}, contatti: {}, relazioni: {} },
+    };
+
+    // When
+    await saveIdentity(identity);
+    await loadIdentity();
+    await enqueueStateSave(identity, state);
+    await loadState(identity);
+
+    // Then: un'unica chiamata a indexedDB.open
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesce 10 enqueueStateSave ravvicinati in al massimo 2 scritture cifrate salvando l’ultimo stato', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    let snapshotWrites = 0;
+    const baseOpen = mem.indexedDB.open.bind(mem.indexedDB);
+    mem.indexedDB.open = () => {
+      const req = baseOpen();
+      const db = req.result as {
+        transaction: (name: string) => {
+          objectStore: (storeName: string) => Record<string, unknown>;
+        };
+      };
+      const origTx = db.transaction.bind(db);
+      db.transaction = (name: string) => {
+        const tx = origTx(name);
+        const origStore = tx.objectStore.bind(tx);
+        tx.objectStore = (storeName: string) => {
+          const store = origStore(storeName);
+          if (storeName === 'snapshot') {
+            const origPut = store.put as (
+              value: unknown,
+              key: IDBValidKey,
+            ) => void;
+            store.put = (value: unknown, key: IDBValidKey) => {
+              if (key === 'current') snapshotWrites += 1;
+              origPut(value, key);
+            };
+          }
+          return store;
+        };
+        return tx;
+      };
+      return req;
+    };
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    );
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const identity = {
+      provider: 'browser' as const,
+      nickname: 'alice',
+      tacitusId: ALICE_ID,
+      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      privateKey: pair.privateKey,
+      storageKey,
+    };
+
+    const makeState = (draft: string): PersistedState => ({
+      conversazioni: {
+        perContatto: {
+          [ALICE_ID]: {
+            tacitusId: ALICE_ID,
+            bozza: draft,
+            messaggi: [],
+            nonLetti: 0,
+          },
+        },
+      },
+      relazioni: { blocchi: {}, intenti: {}, contatti: {}, relazioni: {} },
+    });
+
+    // When: 10 salvataggi ravvicinati senza await intermedi
+    const promises: Promise<void>[] = [];
+    for (let i = 1; i <= 10; i += 1) {
+      promises.push(enqueueStateSave(identity, makeState(`draft-${i}`)));
+    }
+    await Promise.all(promises);
+    const loaded = await loadState(identity);
+
+    // Then: al massimo 2 scritture e ultimo snapshot persistito
+    expect(snapshotWrites).toBeLessThanOrEqual(2);
+    expect(loaded?.conversazioni.perContatto[ALICE_ID].bozza).toBe('draft-10');
+  });
+
+  it('usa l’indice cifrato degli scope in deleteContactAlbums senza decifrare gli asset di altri scope e mantiene fallback legacy', async () => {
+    // Given
+    const bobId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const mem = createMemoryIndexedDb();
+    const assetReads: IDBValidKey[] = [];
+    const baseOpen = mem.indexedDB.open.bind(mem.indexedDB);
+    mem.indexedDB.open = () => {
+      const req = baseOpen();
+      const db = req.result as {
+        transaction: (name: string) => {
+          objectStore: (storeName: string) => Record<string, unknown>;
+        };
+      };
+      const origTx = db.transaction.bind(db);
+      db.transaction = (name: string) => {
+        const tx = origTx(name);
+        const origStore = tx.objectStore.bind(tx);
+        tx.objectStore = (storeName: string) => {
+          const store = origStore(storeName);
+          if (storeName === 'assets') {
+            const origGet = store.get as (key: IDBValidKey) => IDBRequest;
+            store.get = (key: IDBValidKey) => {
+              assetReads.push(key);
+              return origGet(key);
+            };
+          }
+          return store;
+        };
+        return tx;
+      };
+      return req;
+    };
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    );
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const identity = {
+      provider: 'browser' as const,
+      nickname: 'alice',
+      tacitusId: ALICE_ID,
+      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      privateKey: pair.privateKey,
+      storageKey,
+    };
+    await saveIdentity(identity);
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 18, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+      0x38, 0x4c, 5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0,
+    ]);
+    const aliceAlbumId = crypto.randomUUID();
+    const bobAlbumId = crypto.randomUUID();
+    const bobFileId = crypto.randomUUID();
+    await saveAlbum(identity, ALICE_ID, aliceAlbumId, [webp]);
+    await saveAlbum(identity, bobId, bobAlbumId, [webp]);
+    await saveFile(
+      identity,
+      bobId,
+      {
+        id: bobFileId,
+        name: 'doc.txt',
+        mimeType: 'text/plain',
+        size: 4,
+      },
+      new Uint8Array([1, 2, 3, 4]),
+    );
+
+    // When: elimina tutti gli asset di ALICE_ID
+    assetReads.length = 0;
+    await deleteContactAlbums(ALICE_ID);
+
+    // Then: gli asset di bobId NON vengono nemmeno letti/decifrati, ma aliceAlbumId è rimosso
+    expect(assetReads).not.toContain(bobAlbumId);
+    expect(assetReads).not.toContain(bobFileId);
+    await expect(loadAlbum(identity, ALICE_ID, aliceAlbumId)).rejects.toThrow(
+      'Foto non disponibili su questo dispositivo.',
+    );
+    await expect(loadAlbum(identity, bobId, bobAlbumId)).resolves.toHaveLength(
+      1,
+    );
+
+    // When: database legacy senza indice -> fallback a scansione completa rimuove comunque gli asset di bobId
+    mem.stores.get('snapshot')?.delete('asset-scope-index');
+    await deleteContactAlbums(bobId);
+
+    // Then
+    await expect(loadAlbum(identity, bobId, bobAlbumId)).rejects.toThrow(
+      'Foto non disponibili su questo dispositivo.',
+    );
+    expect(mem.stores.get('assets')?.has(bobFileId)).toBe(false);
+  });
+
+  it('esegue saveAlbum su coda dedicata senza bloccarsi dietro una scrittura snapshot lenta', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    let releaseSnapshotWrite: (() => void) | undefined;
+    const baseOpen = mem.indexedDB.open.bind(mem.indexedDB);
+    mem.indexedDB.open = () => {
+      const req = baseOpen();
+      const db = req.result as {
+        transaction: (name: string) => {
+          objectStore: (storeName: string) => Record<string, unknown>;
+        };
+      };
+      const origTx = db.transaction.bind(db);
+      db.transaction = (name: string) => {
+        const tx = origTx(name) as {
+          oncomplete?: () => void;
+          objectStore: (storeName: string) => Record<string, unknown>;
+        };
+        const origStore = tx.objectStore.bind(tx);
+        tx.objectStore = (storeName: string) => {
+          const store = origStore(storeName);
+          if (storeName === 'snapshot') {
+            const origPut = store.put as (
+              value: unknown,
+              key: IDBValidKey,
+            ) => void;
+            store.put = (value: unknown, key: IDBValidKey) => {
+              if (key === 'current') {
+                mem.stores.get('snapshot')?.set(key, value);
+                releaseSnapshotWrite = () => tx.oncomplete?.();
+                return;
+              }
+              origPut(value, key);
+            };
+          }
+          return store;
+        };
+        return tx;
+      };
+      return req;
+    };
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    );
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const identity = {
+      provider: 'browser' as const,
+      nickname: 'alice',
+      tacitusId: ALICE_ID,
+      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      privateKey: pair.privateKey,
+      storageKey,
+    };
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 18, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+      0x38, 0x4c, 5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0,
+    ]);
+    const state: PersistedState = {
+      conversazioni: { perContatto: {} },
+      relazioni: { blocchi: {}, intenti: {}, contatti: {}, relazioni: {} },
+    };
+
+    // When: uno snapshot resta bloccato in scrittura e nel frattempo viene salvato un album
+    const slowSnapshot = enqueueStateSave(identity, state);
+    await vi.waitFor(() => expect(releaseSnapshotWrite).toBeDefined());
+    const albumId = crypto.randomUUID();
+    let albumFinishedWhileSnapshotPending = false;
+    await saveAlbum(identity, ALICE_ID, albumId, [webp]);
+    albumFinishedWhileSnapshotPending = true;
+
+    // Then: saveAlbum si è completato prima che la scrittura snapshot terminasse
+    expect(albumFinishedWhileSnapshotPending).toBe(true);
+    releaseSnapshotWrite?.();
+    await slowSnapshot;
   });
 });

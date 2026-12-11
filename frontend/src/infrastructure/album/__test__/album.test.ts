@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { parseAlbumFrame } from '../album';
+import { describe, expect, it, vi } from 'vitest';
+import { toBase64Url } from '../../encoding/base64Url';
+import { CHUNK_BYTES, parseAlbumFrame } from '../album';
 
 describe('contenuto Album non fidato', () => {
   it('ammette solo offerte limitate e chunk contigui validabili', () => {
@@ -29,5 +30,60 @@ describe('contenuto Album non fidato', () => {
       { type: 'album.unknown', id },
     ])
       expect(() => parseAlbumFrame(JSON.stringify(frame))).toThrow();
+  });
+
+  it('valida la dimensione dei chunk album senza decodificare base64 con atob', () => {
+    // Given
+    const id = crypto.randomUUID();
+    const maxChunkData = toBase64Url(new Uint8Array(CHUNK_BYTES));
+    const oversizedData = toBase64Url(new Uint8Array(CHUNK_BYTES + 1));
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+
+    try {
+      // When
+      const parsed = parseAlbumFrame(
+        JSON.stringify({
+          type: 'album.chunk',
+          id,
+          index: 0,
+          offset: 0,
+          data: maxChunkData,
+        }),
+      );
+
+      // Then
+      expect(parsed).toEqual({
+        type: 'album.chunk',
+        id,
+        index: 0,
+        offset: 0,
+        data: maxChunkData,
+      });
+      expect(() =>
+        parseAlbumFrame(
+          JSON.stringify({
+            type: 'album.chunk',
+            id,
+            index: 0,
+            offset: 0,
+            data: oversizedData,
+          }),
+        ),
+      ).toThrow();
+      expect(() =>
+        parseAlbumFrame(
+          JSON.stringify({
+            type: 'album.chunk',
+            id,
+            index: 0,
+            offset: 0,
+            data: 'AAAAA',
+          }),
+        ),
+      ).toThrow();
+      expect(atobSpy).not.toHaveBeenCalled();
+    } finally {
+      atobSpy.mockRestore();
+    }
   });
 });

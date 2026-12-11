@@ -112,7 +112,7 @@ describe('ChatMediaSection', () => {
 
     // When: clicca sulla prima foto -> apre PhotoViewer
     fireEvent.click(screen.getByRole('button', { name: /Foto 1 di Tu/ }));
-    expect(screen.getByText('1 / 3')).toBeDefined();
+    expect(await screen.findByText('1 / 3')).toBeDefined();
 
     // When: chiude PhotoViewer e clicca Mostra nella chat sull'album vecchio di Bob
     fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
@@ -172,7 +172,7 @@ describe('ChatMediaSection', () => {
       document.querySelectorAll<HTMLButtonElement>('.chat-media-thumb');
     expect(thumbs).toHaveLength(18);
     fireEvent.click(thumbs[14]);
-    expect(screen.getByText('15 / 18')).toBeDefined();
+    expect(await screen.findByText('15 / 18')).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
 
     // When: si chiude la modale -> rilascia dalla memoria le immagini caricate
@@ -185,5 +185,31 @@ describe('ChatMediaSection', () => {
       />,
     );
     expect(screen.queryAllByRole('img')).toHaveLength(0);
+  });
+
+  it('quando è chiuso (open=false) non esegue scansioni O(N) sui messaggi e non monta il corpo Media', () => {
+    // Given: un array di messaggi con spy su filter
+    const messages: MediaMessage[] = Array.from({ length: 50 }, (_, index) => ({
+      id: `m-${index}`,
+      creatoIl: 1_700_000_000_000 + index * 1000,
+      direzione: 'ricevuto',
+      album: { id: `album-${index}`, count: 1 },
+    }));
+    const filterSpy = vi.spyOn(messages, 'filter');
+
+    // When: renderizzato chiuso
+    const { container } = render(
+      <ChatMediaSection
+        scopeId={bobId}
+        messages={messages}
+        contactName="Bob"
+        open={false}
+      />,
+    );
+
+    // Then: nessuna scansione filter sui messaggi e nessun DOM interno montato
+    expect(filterSpy).not.toHaveBeenCalled();
+    expect(container.querySelector('.chat-media-section')).toBeNull();
+    expect(loadAlbum).not.toHaveBeenCalled();
   });
 });

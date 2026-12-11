@@ -48,7 +48,10 @@ import {
   contattoNicknameAggiornato,
   relazioniReducer,
 } from '../../store/relazioniSlice';
-import { registerPersistenzaListeners } from '../persistenzaListeners';
+import {
+  flushPendingPersistence,
+  registerPersistenzaListeners,
+} from '../persistenzaListeners';
 import { enqueueStateSave } from '../../../infrastructure/persistence/localPersistence';
 import type { GestoreSessioniGruppo } from '../../../infrastructure/secure-session/sessioniGruppo';
 import type { GestoreSessioniSicure } from '../../../infrastructure/secure-session/sessioniSicure';
@@ -76,6 +79,7 @@ const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 describe('persistenza della Messaggistica', () => {
   it('salva l’azzeramento dei non letti senza lo stato UI transitorio', async () => {
     // Given
+    vi.useFakeTimers();
     const middleware = createListenerMiddleware();
     registerPersistenzaListeners(middleware.startListening as StartListening);
     const store = configureStore({
@@ -110,11 +114,12 @@ describe('persistenza della Messaggistica', () => {
         },
       }),
     );
+    await vi.advanceTimersByTimeAsync(200);
     vi.mocked(enqueueStateSave).mockClear();
 
     // When
     store.dispatch(conversazioneSelezionata(ALICE_ID));
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(200);
 
     // Then
     expect(enqueueStateSave).toHaveBeenCalledWith(
@@ -294,6 +299,7 @@ describe('persistenza della Messaggistica', () => {
 
   it('salva sessioniSicure (solo offlineCapable) e sessioniGruppo su eventi crittografici ed elimina le chiavi su rimozione/blocco/scioglimento', async () => {
     // Given
+    vi.useFakeTimers();
     const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const BOB_ID = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const secureStates: Record<string, string> = {
@@ -380,17 +386,17 @@ describe('persistenza della Messaggistica', () => {
     // When
     store.dispatch(sessioneSicuraStabilita(ALICE_ID));
     store.dispatch(statoCrittograficoAggiornato());
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(200);
 
-    // Then: solo ALICE_ID (offlineCapable) è incluso in sessioniSicure, più sessioniGruppo
-    expect(enqueueStateSave).toHaveBeenCalledTimes(2);
+    // Then: gli eventi crittografici ravvicinati coalescono in 1 salvataggio con solo ALICE_ID (offlineCapable) + sessioniGruppo
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
     const firstSaved = vi.mocked(enqueueStateSave).mock.calls[0][1];
     expect(firstSaved.sessioniSicure).toEqual({
       [ALICE_ID]: secureStates[ALICE_ID],
     });
     expect(firstSaved.sessioniGruppo).toEqual(groupStates);
 
-    // When: contatto rimosso e gruppo sciolto (simulando la pulizia in-memory eseguita prima dai rispettivi listener)
+    // When: contatto rimosso e gruppo sciolto (immediati)
     vi.mocked(enqueueStateSave).mockClear();
     delete secureStates[ALICE_ID];
     delete groupStates[groupId];
@@ -410,6 +416,7 @@ describe('persistenza della Messaggistica', () => {
 
   it('persiste il rollback su messaggioNonInviato, messaggioGruppoNonInviato e sessioneSicuraAzzerata', async () => {
     // Given
+    vi.useFakeTimers();
     const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const middleware = createListenerMiddleware();
     registerPersistenzaListeners(middleware.startListening as StartListening);
@@ -483,6 +490,7 @@ describe('persistenza della Messaggistica', () => {
         },
       }),
     );
+    await vi.advanceTimersByTimeAsync(200);
     vi.mocked(enqueueStateSave).mockClear();
 
     // When
@@ -501,11 +509,11 @@ describe('persistenza della Messaggistica', () => {
       }),
     );
     store.dispatch(sessioneSicuraAzzerata(ALICE_ID));
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(200);
 
-    // Then
-    expect(enqueueStateSave).toHaveBeenCalledTimes(3);
-    const saved = vi.mocked(enqueueStateSave).mock.calls[2][1];
+    // Then: coalesced in 1 salvataggio con tutti i rollback
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    const saved = vi.mocked(enqueueStateSave).mock.calls[0][1];
     expect(saved.conversazioni.perContatto[ALICE_ID].messaggi).toEqual([]);
     expect(saved.conversazioni.perContatto[ALICE_ID].bozza).toBe('riprova');
     expect(saved.gruppi?.perGruppo[groupId].messaggi).toEqual([]);
@@ -514,6 +522,7 @@ describe('persistenza della Messaggistica', () => {
 
   it('persiste reazioni e reazioniNonLette escludendo rispostaInCorso e rimuovendo array vuoti', async () => {
     // Given
+    vi.useFakeTimers();
     const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const middleware = createListenerMiddleware();
     registerPersistenzaListeners(middleware.startListening as StartListening);
@@ -594,6 +603,7 @@ describe('persistenza della Messaggistica', () => {
         rispostaA: { messageId: 'gm-1', excerpt: 'salve' },
       }),
     );
+    await vi.advanceTimersByTimeAsync(200);
     vi.mocked(enqueueStateSave).mockClear();
 
     // When
@@ -615,11 +625,11 @@ describe('persistenza della Messaggistica', () => {
         ricevuta: true,
       }),
     );
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(200);
 
     // Then
-    expect(enqueueStateSave).toHaveBeenCalledTimes(2);
-    const savedWithReactions = vi.mocked(enqueueStateSave).mock.calls[1][1];
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    const savedWithReactions = vi.mocked(enqueueStateSave).mock.calls[0][1];
     expect(
       'rispostaInCorso' in
         savedWithReactions.conversazioni.perContatto[ALICE_ID],
@@ -643,11 +653,11 @@ describe('persistenza della Messaggistica', () => {
     store.dispatch(
       reazioneGruppoNonLettaVisitata({ groupId, messageId: 'gm-1' }),
     );
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(200);
 
     // Then
-    expect(enqueueStateSave).toHaveBeenCalledTimes(2);
-    const savedCleared = vi.mocked(enqueueStateSave).mock.calls[1][1];
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    const savedCleared = vi.mocked(enqueueStateSave).mock.calls[0][1];
     expect(
       savedCleared.conversazioni.perContatto[ALICE_ID].reazioniNonLette,
     ).toBeUndefined();
@@ -658,6 +668,7 @@ describe('persistenza della Messaggistica', () => {
 
   it('persiste le modifiche a outbox e stato sync dispositivi tramite enqueueStateSave', async () => {
     // Given
+    vi.useFakeTimers();
     const bobId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
     const middleware = createListenerMiddleware();
     registerPersistenzaListeners(middleware.startListening as StartListening);
@@ -701,11 +712,11 @@ describe('persistenza della Messaggistica', () => {
         nowMs: 4000,
       }),
     );
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(200);
 
     // Then
-    expect(enqueueStateSave).toHaveBeenCalledTimes(2);
-    const persisted = vi.mocked(enqueueStateSave).mock.calls[1][1];
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    const persisted = vi.mocked(enqueueStateSave).mock.calls[0][1];
     expect(persisted.outbox).toHaveLength(1);
     expect(persisted.outbox?.[0].id).toBe('out-1');
     expect(persisted.syncDispositivi?.logSync).toHaveLength(1);
@@ -713,7 +724,7 @@ describe('persistenza della Messaggistica', () => {
     // When: rimozione da outbox persiste outbox vuota (omessa)
     vi.mocked(enqueueStateSave).mockClear();
     store.dispatch(outboxRimossa('out-1'));
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(200);
     expect(vi.mocked(enqueueStateSave).mock.calls[0][1].outbox).toBeUndefined();
   });
 
@@ -801,6 +812,108 @@ describe('persistenza della Messaggistica', () => {
     expect(saved.gruppi?.perGruppo[groupId].membri[bobId].nickname).toBe(
       'bob_2',
     );
+  });
+
+  it('coalesce burst di messaggi/crypto con micro-debounce e fa flush immediato su pagehide e flushPendingPersistence', async () => {
+    // Given
+    vi.useFakeTimers();
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+      }),
+    );
+    vi.mocked(enqueueStateSave).mockClear();
+
+    // When: arrivano 5 messaggi ravvicinati + 3 aggiornamenti crittografici
+    for (let i = 1; i <= 5; i += 1) {
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: ALICE_ID,
+          messaggio: {
+            id: `m-${i}`,
+            direzione: 'ricevuto',
+            testo: `testo-${i}`,
+            creatoIl: i,
+          },
+        }),
+      );
+      store.dispatch(statoCrittograficoAggiornato());
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    expect(enqueueStateSave).not.toHaveBeenCalled();
+
+    // When: trascorre la finestra micro-debounce
+    await vi.advanceTimersByTimeAsync(150);
+
+    // Then: 1 solo salvataggio con tutti i 5 messaggi
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    expect(
+      vi.mocked(enqueueStateSave).mock.calls[0][1].conversazioni.perContatto[
+        ALICE_ID
+      ].messaggi,
+    ).toHaveLength(5);
+
+    // When: nuovo messaggio pendente e arriva pagehide -> flush immediato
+    vi.mocked(enqueueStateSave).mockClear();
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: ALICE_ID,
+        messaggio: {
+          id: 'm-6',
+          direzione: 'ricevuto',
+          testo: 'prima-di-pagehide',
+          creatoIl: 6,
+        },
+      }),
+    );
+    expect(enqueueStateSave).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    expect(
+      vi.mocked(enqueueStateSave).mock.calls[0][1].conversazioni.perContatto[
+        ALICE_ID
+      ].messaggi,
+    ).toHaveLength(6);
+
+    // When: altro messaggio pendente e flushPendingPersistence() (es. prima del blocco app)
+    vi.mocked(enqueueStateSave).mockClear();
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: ALICE_ID,
+        messaggio: {
+          id: 'm-7',
+          direzione: 'ricevuto',
+          testo: 'prima-del-blocco',
+          creatoIl: 7,
+        },
+      }),
+    );
+    expect(enqueueStateSave).not.toHaveBeenCalled();
+    flushPendingPersistence();
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    expect(
+      vi.mocked(enqueueStateSave).mock.calls[0][1].conversazioni.perContatto[
+        ALICE_ID
+      ].messaggi,
+    ).toHaveLength(7);
   });
 });
 

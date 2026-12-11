@@ -183,14 +183,27 @@ const dispositiviSlice = createSlice({
     },
     deltaSyncRemotoApplicato: (
       state,
-      { payload }: PayloadAction<{ delta: EventoLogSync[]; nowMs: number }>,
+      {
+        payload,
+      }: PayloadAction<{
+        delta: EventoLogSync[];
+        nowMs: number;
+        precomputed?: {
+          log: EventoLogSync[];
+          vettore: VettoreStatoSync;
+          nuoviEventi: EventoLogSync[];
+          minSeqPerOrigine: VettoreStatoSync;
+        };
+      }>,
     ) => {
-      const merged = applicaDeltaIdempotente(
-        state.logSync,
-        state.vettoreSync,
-        payload.delta,
-        state.minSeqPerOrigine,
-      );
+      const merged =
+        payload.precomputed ??
+        applicaDeltaIdempotente(
+          state.logSync,
+          state.vettoreSync,
+          payload.delta,
+          state.minSeqPerOrigine,
+        );
       state.logSync = merged.log;
       state.vettoreSync = merged.vettore;
       state.minSeqPerOrigine = merged.minSeqPerOrigine;

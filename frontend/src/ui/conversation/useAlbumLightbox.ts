@@ -10,6 +10,8 @@ type PhotoSelection = Readonly<{ albumId: string; index: number }>;
 type AlbumAwareMessage = Readonly<{ album?: { id: string; count: number } }>;
 
 const PREFETCH_NEIGHBOR_ALBUMS = 2;
+const EMPTY_ALBUM_IDS: readonly string[] = [];
+const EMPTY_PHOTOS: readonly AlbumPhoto[] = [];
 
 const collectLoadedAlbumPhotos = (
   messages: readonly AlbumAwareMessage[],
@@ -102,22 +104,19 @@ export const useAlbumLightbox = (
     Readonly<Record<string, true>>
   >({});
   const [selectedPhoto, setSelectedPhoto] = useState<PhotoSelection>();
-  const [trackedVisibleMessages, setTrackedVisibleMessages] =
-    useState(visibleMessages);
   const inFlightRef = useRef<Set<string>>(new Set());
+  const isLightboxOpen = selectedPhoto !== undefined;
 
-  // Release decoded album images as soon as they leave the active message window (when lightbox is closed).
-  if (trackedVisibleMessages !== visibleMessages) {
-    setTrackedVisibleMessages(visibleMessages);
-    if (selectedPhoto === undefined) {
-      const pruned = pruneOffWindowAlbums(albums, visibleMessages);
-      if (pruned !== albums) {
-        setAlbums(pruned);
-      }
-    }
+  // Release decoded album images only when cached entries actually leave the active window (zero double-render otherwise).
+  const activeAlbums = isLightboxOpen
+    ? albums
+    : pruneOffWindowAlbums(albums, visibleMessages);
+  if (activeAlbums !== albums) {
+    setAlbums(activeAlbums);
   }
 
   const albumIds = useMemo(() => {
+    if (!isLightboxOpen) return EMPTY_ALBUM_IDS;
     const ids: string[] = [];
     for (const message of allMessages) {
       if (message.album) {
@@ -125,22 +124,21 @@ export const useAlbumLightbox = (
       }
     }
     return ids;
-  }, [allMessages]);
+  }, [allMessages, isLightboxOpen]);
 
-  const photos = useMemo(
-    () =>
-      selectedPhoto !== undefined && scopeId !== undefined
-        ? collectFullChatPhotoSlots(allMessages, albums, unavailableAlbums)
-        : collectLoadedAlbumPhotos(visibleMessages, albums),
-    [
-      allMessages,
-      albums,
-      scopeId,
-      selectedPhoto,
-      unavailableAlbums,
-      visibleMessages,
-    ],
-  );
+  const photos = useMemo(() => {
+    if (!isLightboxOpen) return EMPTY_PHOTOS;
+    return scopeId !== undefined
+      ? collectFullChatPhotoSlots(allMessages, albums, unavailableAlbums)
+      : collectLoadedAlbumPhotos(visibleMessages, albums);
+  }, [
+    allMessages,
+    albums,
+    isLightboxOpen,
+    scopeId,
+    unavailableAlbums,
+    visibleMessages,
+  ]);
 
   const selectedIndex = selectedPhoto
     ? photos.findIndex(

@@ -39,7 +39,7 @@ const buildQrSvgPath = (matrix: boolean[][]): string => {
   return segments.join('');
 };
 
-const ShareIdentityDialog = ({
+const ShareIdentityDialogBody = ({
   nickname,
   onClose,
   onCloseAutoFocus,
@@ -147,6 +147,27 @@ const ShareIdentityDialog = ({
       </div>
     </Modal>
   );
+};
+
+const ShareIdentityDialog = (props: ShareIdentityDialogProps) => {
+  const handleClosedOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) props.onClose();
+  };
+
+  if (!props.open) {
+    if (!props.trigger) return null;
+    return (
+      <Modal
+        open={false}
+        onOpenChange={handleClosedOpenChange}
+        onCloseAutoFocus={props.onCloseAutoFocus}
+        trigger={props.trigger}
+        title="Il tuo contatto Tacitus">
+        {null}
+      </Modal>
+    );
+  }
+  return <ShareIdentityDialogBody {...props} />;
 };
 
 export default ShareIdentityDialog;

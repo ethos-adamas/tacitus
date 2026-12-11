@@ -73,7 +73,7 @@ export const useMessageJump = (
     if (!target) return;
     pendingScrollRef.current = undefined;
     target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-  });
+  }, [highlightState, messagesRef, scopeKey]);
 
   const jumpToMessage = useCallback(
     (messageId: string): boolean => {

@@ -787,4 +787,33 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       /@container\s*\(max-width:\s*268px\)\s*\{\s*:root\[data-theme='evangelion'\]\s+\.app-header\s+\.brand::after\s*\{\s*display:\s*none\s*;\s*\}\s*\}/,
     );
   });
+
+  it('evita backdrop-filter sprecati su .app-header/.local-identity statici e limita will-change mobile a [data-swiping="true"]', async () => {
+    // Given: il foglio di stile completo index.css
+    const css = await loadIndexCss();
+
+    // When: si estraggono le regole statiche di .app-header, .local-identity e la sezione mobile @media (max-width: 720px)
+    const lightDarkAppHeader = extractRuleBody(
+      css,
+      /:root\[data-theme='light'\]\s+\.app-header,\s*:root\[data-theme='dark'\]\s+\.app-header\s*\{([^}]+)\}/,
+    );
+    const lightDarkLocalIdentity = extractRuleBody(
+      css,
+      /:root\[data-theme='light'\]\s+\.local-identity,\s*:root\[data-theme='dark'\]\s+\.local-identity\s*\{([^}]+)\}/,
+    );
+    const mobileConversation = extractRuleBody(
+      css,
+      /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\n\s*\.conversation\s*\{([^}]+)\}/,
+    );
+
+    // Then: .app-header e .local-identity non applicano GPU backdrop-filter (nulla scorre dietro di loro)
+    expect(lightDarkAppHeader).not.toMatch(/backdrop-filter/);
+    expect(lightDarkLocalIdentity).not.toMatch(/backdrop-filter/);
+
+    // Then: .conversation su mobile non promuove un layer GPU permanente con will-change; lo abilita solo con data-swiping='true'
+    expect(mobileConversation).not.toMatch(/will-change:\s*transform/);
+    expect(css).toMatch(
+      /\[data-swiping='true'\]\s+\.conversation\s*\{[^}]*will-change:\s*transform\s*;/,
+    );
+  });
 });

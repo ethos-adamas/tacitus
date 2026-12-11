@@ -57,14 +57,15 @@ const renderInlineMarkdown = (text: string, keyPrefix: string): ReactNode[] => {
   return nodes;
 };
 
-export const ChangelogDialog = ({
+const ChangelogDialogBody = ({
   open,
   onClose,
   onCloseAutoFocus,
   hadUnreadOnOpen,
   lastReadBeforeOpen,
 }: ChangelogDialogProps) => {
-  const { versioni, versioneCorrente, nonLetto } = useChangelog();
+  const { caricamentoVersioni, versioni, versioneCorrente, nonLetto } =
+    useChangelog({ caricaVersioni: true });
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
@@ -112,65 +113,78 @@ export const ChangelogDialog = ({
         </span>
       </div>
       <div className="changelog-list">
-        {versioni.map(release => {
-          const isNewRelease =
-            hadUnreadOnOpen &&
-            isVersioneNuova(
-              release.versione,
-              versioneCorrente,
-              lastReadBeforeOpen,
-            );
-          return (
-            <article className="changelog-release" key={release.versione}>
-              <header className="changelog-release-header">
-                <h3 className="changelog-release-version">
-                  v{release.versione}
-                </h3>
-                {release.data && (
-                  <span className="changelog-release-date">{release.data}</span>
-                )}
-                {isNewRelease && (
-                  <span className="changelog-release-new">Nuova</span>
-                )}
-              </header>
-              {release.riepilogo &&
-                release.riepilogo.split('\n\n').map((paragraph, index) => (
-                  <p
-                    key={`${release.versione}-summary-${index}`}
-                    className="changelog-release-summary">
-                    {renderInlineMarkdown(
-                      paragraph,
-                      `${release.versione}-summary-${index}`,
-                    )}
-                  </p>
-                ))}
-              {release.voci.length > 0 && (
-                <ul className="changelog-release-items">
-                  {release.voci.map((voce, index) => (
-                    <li key={`${release.versione}-item-${index}`}>
-                      {voce.titolo && (
-                        <strong>
-                          {renderInlineMarkdown(
-                            voce.titolo,
-                            `${release.versione}-title-${index}`,
-                          )}
-                          :{' '}
-                        </strong>
-                      )}
+        {caricamentoVersioni ? (
+          <p className="contact-settings-description" role="status">
+            Caricamento cronologia…
+          </p>
+        ) : (
+          versioni.map(release => {
+            const isNewRelease =
+              hadUnreadOnOpen &&
+              isVersioneNuova(
+                release.versione,
+                versioneCorrente,
+                lastReadBeforeOpen,
+              );
+            return (
+              <article className="changelog-release" key={release.versione}>
+                <header className="changelog-release-header">
+                  <h3 className="changelog-release-version">
+                    v{release.versione}
+                  </h3>
+                  {release.data && (
+                    <span className="changelog-release-date">
+                      {release.data}
+                    </span>
+                  )}
+                  {isNewRelease && (
+                    <span className="changelog-release-new">Nuova</span>
+                  )}
+                </header>
+                {release.riepilogo &&
+                  release.riepilogo.split('\n\n').map((paragraph, index) => (
+                    <p
+                      key={`${release.versione}-summary-${index}`}
+                      className="changelog-release-summary">
                       {renderInlineMarkdown(
-                        voce.testo,
-                        `${release.versione}-text-${index}`,
+                        paragraph,
+                        `${release.versione}-summary-${index}`,
                       )}
-                    </li>
+                    </p>
                   ))}
-                </ul>
-              )}
-            </article>
-          );
-        })}
+                {release.voci.length > 0 && (
+                  <ul className="changelog-release-items">
+                    {release.voci.map((voce, index) => (
+                      <li key={`${release.versione}-item-${index}`}>
+                        {voce.titolo && (
+                          <strong>
+                            {renderInlineMarkdown(
+                              voce.titolo,
+                              `${release.versione}-title-${index}`,
+                            )}
+                            :{' '}
+                          </strong>
+                        )}
+                        {renderInlineMarkdown(
+                          voce.testo,
+                          `${release.versione}-text-${index}`,
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </article>
+            );
+          })
+        )}
       </div>
     </Modal>
   );
+};
+
+export const ChangelogDialog = (props: ChangelogDialogProps) => {
+  if (!props.open) return null;
+  return <ChangelogDialogBody {...props} />;
 };
 
 export default ChangelogDialog;

@@ -48,4 +48,29 @@ describe('HighlightedText linkification & search highlights', () => {
       'tacitus',
     );
   });
+
+  it('accetta un ReadonlySet pre-normalizzato di nickname per le menzioni evitando allocazioni per bolla', () => {
+    // Given: un set pre-normalizzato in minuscolo di membri del gruppo
+    const mentionSet: ReadonlySet<string> = new Set(['alice', 'bob']);
+
+    // When
+    const { container } = render(
+      <HighlightedText
+        text="Ciao @Alice, @bob e @sconosciuto e @all!"
+        mentionNicknames={mentionSet}
+        selfNickname="alice"
+      />,
+    );
+
+    // Then: evidenzia @Alice (self), @bob e @all ma non @sconosciuto
+    const mentions = Array.from(container.querySelectorAll('.mention-token'));
+    expect(mentions.map(el => el.textContent)).toEqual([
+      '@Alice',
+      '@bob',
+      '@all',
+    ]);
+    expect(mentions[0].classList.contains('mention-token-self')).toBe(true);
+    expect(mentions[1].classList.contains('mention-token-self')).toBe(false);
+    expect(mentions[2].classList.contains('mention-token-self')).toBe(true);
+  });
 });

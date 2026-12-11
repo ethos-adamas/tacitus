@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   BellOff,
   PanelLeftClose,
@@ -43,10 +52,11 @@ import {
 } from '../../infrastructure/contacts/contactLink';
 import type { SearchChatKind } from '../../infrastructure/search/messageSearchIndex';
 import GlobalSearchPanel from '../conversation/GlobalSearchPanel';
-import CreateGroupDialog from '../groups/CreateGroupDialog';
 import { Button } from '../kit/Button';
-import AddContactDialog from './AddContactDialog';
 import { contactField } from './contactField';
+
+const CreateGroupDialog = lazy(() => import('../groups/CreateGroupDialog'));
+const AddContactDialog = lazy(() => import('./AddContactDialog'));
 
 const statusLabel: Record<StatoContatto, string> = {
   'in-attesa': 'In attesa del contatto',
@@ -60,7 +70,7 @@ type IntentRowProps = {
   tacitusId: TacitusId;
 };
 
-const IntentRow = ({ tacitusId }: IntentRowProps) => {
+const IntentRow = memo(({ tacitusId }: IntentRowProps) => {
   const { annullaIntento } = useRelazioni();
   const cancel = () => annullaIntento(tacitusId);
   return (
@@ -84,7 +94,7 @@ const IntentRow = ({ tacitusId }: IntentRowProps) => {
       </Button>
     </div>
   );
-};
+});
 
 type ConversationRowProps = Extract<
   VoceElencoConversazioni,
@@ -93,54 +103,58 @@ type ConversationRowProps = Extract<
   onSelect: (tacitusId: TacitusId) => void;
 };
 
-const ConversationRow = ({
-  attiva,
-  nickname,
-  nicknameOriginale,
-  nonLetti,
-  onSelect,
-  rinominato,
-  stato,
-  tacitusId,
-}: ConversationRowProps) => {
-  const fotoInAttesa = useSelector(state => !!state.album.offerte[tacitusId]);
-  const select = () => onSelect(tacitusId);
-  const accessibleName = rinominato
-    ? `${nickname} (originale: ${nicknameOriginale})`
-    : nickname;
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      className={`!grid contact ${stato} ${attiva ? 'selected' : ''}`}
-      aria-current={attiva ? 'true' : undefined}
-      aria-label={`${accessibleName}, ${statusLabel[stato]}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-      title={`${accessibleName} · ${statusLabel[stato]}`}
-      onClick={select}>
-      <span
-        className="avatar"
-        data-field={contactField(tacitusId)}
-        aria-hidden="true">
-        {Array.from(nickname)[0]?.toUpperCase() ?? '?'}
-      </span>
-      <span>
-        <span className="contact-name-row">
-          <strong className="contact-name-title">{nickname}</strong>
-          {rinominato && (
-            <PenLine
-              size={13}
-              className="contact-renamed-icon"
-              aria-hidden="true"
-            />
-          )}
+const ConversationRow = memo(
+  ({
+    attiva,
+    nickname,
+    nicknameOriginale,
+    nonLetti,
+    onSelect,
+    rinominato,
+    stato,
+    tacitusId,
+  }: ConversationRowProps) => {
+    const fotoInAttesa = useSelector(state => !!state.album.offerte[tacitusId]);
+    const select = () => onSelect(tacitusId);
+    const accessibleName = rinominato
+      ? `${nickname} (originale: ${nicknameOriginale})`
+      : nickname;
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        className={`!grid contact ${stato} ${attiva ? 'selected' : ''}`}
+        aria-current={attiva ? 'true' : undefined}
+        aria-label={`${accessibleName}, ${statusLabel[stato]}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+        title={`${accessibleName} · ${statusLabel[stato]}`}
+        onClick={select}>
+        <span
+          className="avatar"
+          data-field={contactField(tacitusId)}
+          aria-hidden="true">
+          {Array.from(nickname)[0]?.toUpperCase() ?? '?'}
         </span>
-        <small className={`contact-state ${stato}`}>{statusLabel[stato]}</small>
-        {fotoInAttesa && <small>Foto da accettare</small>}
-      </span>
-      {nonLetti > 0 && <b className="unread">{nonLetti}</b>}
-    </Button>
-  );
-};
+        <span>
+          <span className="contact-name-row">
+            <strong className="contact-name-title">{nickname}</strong>
+            {rinominato && (
+              <PenLine
+                size={13}
+                className="contact-renamed-icon"
+                aria-hidden="true"
+              />
+            )}
+          </span>
+          <small className={`contact-state ${stato}`}>
+            {statusLabel[stato]}
+          </small>
+          {fotoInAttesa && <small>Foto da accettare</small>}
+        </span>
+        {nonLetti > 0 && <b className="unread">{nonLetti}</b>}
+      </Button>
+    );
+  },
+);
 
 type GroupInviteRowProps = {
   collapsed: boolean;
@@ -150,68 +164,70 @@ type GroupInviteRowProps = {
   onExpand: () => void;
 };
 
-const GroupInviteRow = ({
-  collapsed,
-  invito,
-  onAccept,
-  onDecline,
-  onExpand,
-}: GroupInviteRowProps) => {
-  const creatorContact = useSelector(
-    state => state.relazioni.contatti[invito.creatoreId],
-  );
-  const creatorName = creatorContact
-    ? nomeVisualizzatoContatto(creatorContact)
-    : invito.creatoreNickname;
-  const accept = () => onAccept(invito.groupId);
-  const decline = () => onDecline(invito.groupId);
-  const content = (
-    <>
-      <span
-        className="avatar"
-        data-field={contactField(invito.groupId)}
-        aria-hidden="true">
-        <Users size={22} />
-      </span>
-      <span className="group-invite-info">
-        <strong>{invito.nome}</strong>
-        <small>Invito da {creatorName}</small>
-      </span>
-    </>
-  );
-  if (collapsed) {
-    const expandLabel = `Invito al gruppo ${invito.nome} da ${creatorName}, espandi per rispondere`;
-    return (
-      <Button
-        type="button"
-        variant="ghost"
-        className="!grid contact group-invite"
-        aria-label={expandLabel}
-        title={expandLabel}
-        onClick={onExpand}>
-        {content}
-        <b className="unread invite-badge" aria-hidden="true">
-          !
-        </b>
-      </Button>
+const GroupInviteRow = memo(
+  ({
+    collapsed,
+    invito,
+    onAccept,
+    onDecline,
+    onExpand,
+  }: GroupInviteRowProps) => {
+    const creatorContact = useSelector(
+      state => state.relazioni.contatti[invito.creatoreId],
     );
-  }
-  return (
-    <div
-      className="contact group-invite"
-      title={`Invito a ${invito.nome} da ${creatorName}`}>
-      {content}
-      <div className="group-invite-actions">
-        <Button type="button" variant="primary" onClick={accept}>
-          Accetta
+    const creatorName = creatorContact
+      ? nomeVisualizzatoContatto(creatorContact)
+      : invito.creatoreNickname;
+    const accept = () => onAccept(invito.groupId);
+    const decline = () => onDecline(invito.groupId);
+    const content = (
+      <>
+        <span
+          className="avatar"
+          data-field={contactField(invito.groupId)}
+          aria-hidden="true">
+          <Users size={22} />
+        </span>
+        <span className="group-invite-info">
+          <strong>{invito.nome}</strong>
+          <small>Invito da {creatorName}</small>
+        </span>
+      </>
+    );
+    if (collapsed) {
+      const expandLabel = `Invito al gruppo ${invito.nome} da ${creatorName}, espandi per rispondere`;
+      return (
+        <Button
+          type="button"
+          variant="ghost"
+          className="!grid contact group-invite"
+          aria-label={expandLabel}
+          title={expandLabel}
+          onClick={onExpand}>
+          {content}
+          <b className="unread invite-badge" aria-hidden="true">
+            !
+          </b>
         </Button>
-        <Button type="button" onClick={decline}>
-          Rifiuta
-        </Button>
+      );
+    }
+    return (
+      <div
+        className="contact group-invite"
+        title={`Invito a ${invito.nome} da ${creatorName}`}>
+        {content}
+        <div className="group-invite-actions">
+          <Button type="button" variant="primary" onClick={accept}>
+            Accetta
+          </Button>
+          <Button type="button" onClick={decline}>
+            Rifiuta
+          </Button>
+        </div>
       </div>
-    </div>
-  );
-};
+    );
+  },
+);
 
 const groupRowStatus = (
   stato: VoceElencoGruppo['stato'],
@@ -239,57 +255,63 @@ type GroupRowProps = VoceElencoGruppo & {
   onSelect: (groupId: GroupId) => void;
 };
 
-const GroupRow = ({
-  attiva,
-  connection,
-  groupId,
-  nome,
-  nonLetti,
-  onSelect,
-  onlineCount,
-  silenziato,
-  stato,
-}: GroupRowProps) => {
-  const { label, stateClass } = groupRowStatus(stato, onlineCount, connection);
-  const select = () => onSelect(groupId);
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      className={`!grid contact ${stateClass} ${attiva ? 'selected' : ''}`}
-      aria-current={attiva ? 'true' : undefined}
-      aria-label={`${nome}, ${label}${silenziato ? ', silenziato' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-      title={`${nome} · ${label}${silenziato ? ' · silenziato' : ''}`}
-      onClick={select}>
-      <span
-        className="avatar"
-        data-field={contactField(groupId)}
-        aria-hidden="true">
-        <Users size={20} />
-      </span>
-      <span>
-        <strong className="group-row-name">
-          <span className="group-row-title">{nome}</span>
-          {silenziato && (
-            <BellOff
-              size={13}
-              className="group-muted-icon"
-              aria-hidden="true"
-            />
-          )}
-        </strong>
-        <small className={`contact-state ${stateClass}`}>{label}</small>
-      </span>
-      {nonLetti > 0 && (
-        <b className={`unread${silenziato ? ' muted' : ''}`}>{nonLetti}</b>
-      )}
-    </Button>
-  );
-};
+const GroupRow = memo(
+  ({
+    attiva,
+    connection,
+    groupId,
+    nome,
+    nonLetti,
+    onSelect,
+    onlineCount,
+    silenziato,
+    stato,
+  }: GroupRowProps) => {
+    const { label, stateClass } = groupRowStatus(
+      stato,
+      onlineCount,
+      connection,
+    );
+    const select = () => onSelect(groupId);
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        className={`!grid contact ${stateClass} ${attiva ? 'selected' : ''}`}
+        aria-current={attiva ? 'true' : undefined}
+        aria-label={`${nome}, ${label}${silenziato ? ', silenziato' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+        title={`${nome} · ${label}${silenziato ? ' · silenziato' : ''}`}
+        onClick={select}>
+        <span
+          className="avatar"
+          data-field={contactField(groupId)}
+          aria-hidden="true">
+          <Users size={20} />
+        </span>
+        <span>
+          <strong className="group-row-name">
+            <span className="group-row-title">{nome}</span>
+            {silenziato && (
+              <BellOff
+                size={13}
+                className="group-muted-icon"
+                aria-hidden="true"
+              />
+            )}
+          </strong>
+          <small className={`contact-state ${stateClass}`}>{label}</small>
+        </span>
+        {nonLetti > 0 && (
+          <b className={`unread${silenziato ? ' muted' : ''}`}>{nonLetti}</b>
+        )}
+      </Button>
+    );
+  },
+);
 
 type BlockedRowProps = { tacitusId: TacitusId };
 
-const BlockedRow = ({ tacitusId }: BlockedRowProps) => {
+const BlockedRow = memo(({ tacitusId }: BlockedRowProps) => {
   const { sbloccaContatto } = useRelazioni();
   const unblock = () => sbloccaContatto(tacitusId);
   return (
@@ -313,7 +335,7 @@ const BlockedRow = ({ tacitusId }: BlockedRowProps) => {
       </div>
     </div>
   );
-};
+});
 
 type ContactRequestRowProps = {
   collapsed: boolean;
@@ -324,71 +346,73 @@ type ContactRequestRowProps = {
   onExpand: () => void;
 };
 
-const ContactRequestRow = ({
-  collapsed,
-  onAccept,
-  onBlock,
-  onDecline,
-  onExpand,
-  richiesta,
-}: ContactRequestRowProps) => {
-  const accept = () => onAccept(richiesta.tacitusId);
-  const decline = () => onDecline(richiesta.tacitusId);
-  const block = () => onBlock(richiesta.tacitusId);
-  const initial = richiesta.nickname[0]?.toUpperCase() ?? '?';
-  const content = (
-    <>
-      <span
-        className="avatar"
-        data-field={contactField(richiesta.tacitusId)}
-        aria-hidden="true">
-        {initial}
-      </span>
-      <span className="contact-request-info">
-        <strong>{richiesta.nickname}</strong>
-        <small>Richiesta di contatto</small>
-        <code className="contact-request-code" title={richiesta.tacitusId}>
-          {richiesta.tacitusId}
-        </code>
-      </span>
-    </>
-  );
-  if (collapsed) {
-    const expandLabel = `Richiesta di contatto da ${richiesta.nickname}, espandi per rispondere`;
-    return (
-      <Button
-        type="button"
-        variant="ghost"
-        className="!grid contact contact-request"
-        aria-label={expandLabel}
-        title={expandLabel}
-        onClick={onExpand}>
-        {content}
-        <b className="unread invite-badge" aria-hidden="true">
-          !
-        </b>
-      </Button>
+const ContactRequestRow = memo(
+  ({
+    collapsed,
+    onAccept,
+    onBlock,
+    onDecline,
+    onExpand,
+    richiesta,
+  }: ContactRequestRowProps) => {
+    const accept = () => onAccept(richiesta.tacitusId);
+    const decline = () => onDecline(richiesta.tacitusId);
+    const block = () => onBlock(richiesta.tacitusId);
+    const initial = richiesta.nickname[0]?.toUpperCase() ?? '?';
+    const content = (
+      <>
+        <span
+          className="avatar"
+          data-field={contactField(richiesta.tacitusId)}
+          aria-hidden="true">
+          {initial}
+        </span>
+        <span className="contact-request-info">
+          <strong>{richiesta.nickname}</strong>
+          <small>Richiesta di contatto</small>
+          <code className="contact-request-code" title={richiesta.tacitusId}>
+            {richiesta.tacitusId}
+          </code>
+        </span>
+      </>
     );
-  }
-  return (
-    <div
-      className="contact contact-request"
-      title={`Richiesta di contatto da ${richiesta.nickname}`}>
-      {content}
-      <div className="contact-request-actions">
-        <Button type="button" variant="primary" onClick={accept}>
-          Accetta
+    if (collapsed) {
+      const expandLabel = `Richiesta di contatto da ${richiesta.nickname}, espandi per rispondere`;
+      return (
+        <Button
+          type="button"
+          variant="ghost"
+          className="!grid contact contact-request"
+          aria-label={expandLabel}
+          title={expandLabel}
+          onClick={onExpand}>
+          {content}
+          <b className="unread invite-badge" aria-hidden="true">
+            !
+          </b>
         </Button>
-        <Button type="button" onClick={decline}>
-          Rifiuta
-        </Button>
-        <Button type="button" variant="danger" onClick={block}>
-          Blocca
-        </Button>
+      );
+    }
+    return (
+      <div
+        className="contact contact-request"
+        title={`Richiesta di contatto da ${richiesta.nickname}`}>
+        {content}
+        <div className="contact-request-actions">
+          <Button type="button" variant="primary" onClick={accept}>
+            Accetta
+          </Button>
+          <Button type="button" onClick={decline}>
+            Rifiuta
+          </Button>
+          <Button type="button" variant="danger" onClick={block}>
+            Blocca
+          </Button>
+        </div>
       </div>
-    </div>
-  );
-};
+    );
+  },
+);
 
 const ConversationList = () => {
   const dispatch = useDispatch();
@@ -412,8 +436,14 @@ const ConversationList = () => {
   const richiesteRicevute = useSelector(selectRichiesteContattoRicevute);
   const blocchi = useSelector(selectIdentitaBloccate);
 
-  const intenti = voci.filter(voce => voce.tipo === 'intento');
-  const conversazioni = voci.filter(voce => voce.tipo === 'conversazione');
+  const intenti = useMemo(
+    () => voci.filter(voce => voce.tipo === 'intento'),
+    [voci],
+  );
+  const conversazioni = useMemo(
+    () => voci.filter(voce => voce.tipo === 'conversazione'),
+    [voci],
+  );
 
   const [initialLinkId] = useState<TacitusId | undefined>(
     () => capturePendingContactLink() ?? readPendingContactLink(),
@@ -500,6 +530,11 @@ const ConversationList = () => {
     }
   }, [dispatch, initialLinkId, initialLinkIsContact, mioTacitusId, seleziona]);
 
+  const conversazioniRef = useRef(conversazioni);
+  useEffect(() => {
+    conversazioniRef.current = conversazioni;
+  }, [conversazioni]);
+
   useEffect(() => {
     const handleHashChange = () => {
       const targetId = capturePendingContactLink();
@@ -509,7 +544,7 @@ const ConversationList = () => {
         dispatch(erroreMostrato('Questo è il tuo link di contatto.'));
         return;
       }
-      if (conversazioni.some(voce => voce.tacitusId === targetId)) {
+      if (conversazioniRef.current.some(voce => voce.tacitusId === targetId)) {
         seleziona(targetId);
         return;
       }
@@ -518,19 +553,22 @@ const ConversationList = () => {
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, [conversazioni, dispatch, mioTacitusId, seleziona]);
+  }, [dispatch, mioTacitusId, seleziona]);
 
-  const openDialog = () => {
+  const openDialog = useCallback(() => {
     setPrefilledTacitusId(undefined);
     setDialogOpen(true);
-  };
-  const closeDialog = () => {
+  }, []);
+  const closeDialog = useCallback(() => {
     setDialogOpen(false);
     setPrefilledTacitusId(undefined);
-  };
-  const openGroupDialog = () => setGroupDialogOpen(true);
-  const closeGroupDialog = () => setGroupDialogOpen(false);
-  const toggleContacts = () => dispatch(pannelloContattiAlternato());
+  }, []);
+  const openGroupDialog = useCallback(() => setGroupDialogOpen(true), []);
+  const closeGroupDialog = useCallback(() => setGroupDialogOpen(false), []);
+  const toggleContacts = useCallback(
+    () => dispatch(pannelloContattiAlternato()),
+    [dispatch],
+  );
 
   const isEmpty =
     richiesteRicevute.length === 0 &&
@@ -563,38 +601,42 @@ const ConversationList = () => {
           title="Cerca in tutte le chat (Ctrl+K)">
           <Search size={20} aria-hidden="true" />
         </Button>
-        <CreateGroupDialog
-          open={groupDialogOpen}
-          onClose={closeGroupDialog}
-          trigger={
-            <Button
-              className="create-group icon-button"
-              variant="ghost"
-              onClick={openGroupDialog}
-              aria-label="Crea gruppo"
-              title="Crea gruppo">
-              <Users size={22} aria-hidden="true" />
-            </Button>
-          }
-        />
-        <AddContactDialog
-          key={prefilledTacitusId ?? 'manual'}
-          initialTacitusId={prefilledTacitusId}
-          open={dialogOpen}
-          onClose={closeDialog}
-          trigger={
-            <Button
-              className="add icon-button"
-              variant="ghost"
-              onClick={openDialog}
-              aria-label="Aggiungi contatto"
-              title="Aggiungi contatto">
-              <Plus size={24} aria-hidden="true" />
-            </Button>
-          }
-        />
+        <Button
+          className="create-group icon-button"
+          variant="ghost"
+          onClick={openGroupDialog}
+          aria-label="Crea gruppo"
+          title="Crea gruppo">
+          <Users size={22} aria-hidden="true" />
+        </Button>
+        <Button
+          className="add icon-button"
+          variant="ghost"
+          onClick={openDialog}
+          aria-label="Aggiungi contatto"
+          title="Aggiungi contatto">
+          <Plus size={24} aria-hidden="true" />
+        </Button>
       </div>
-      {!collapsed && (
+      {groupDialogOpen && (
+        <Suspense fallback={null}>
+          <CreateGroupDialog
+            open={groupDialogOpen}
+            onClose={closeGroupDialog}
+          />
+        </Suspense>
+      )}
+      {dialogOpen && (
+        <Suspense fallback={null}>
+          <AddContactDialog
+            key={prefilledTacitusId ?? 'manual'}
+            initialTacitusId={prefilledTacitusId}
+            open={dialogOpen}
+            onClose={closeDialog}
+          />
+        </Suspense>
+      )}
+      {!collapsed && globalSearchOpen && (
         <GlobalSearchPanel
           open={globalSearchOpen}
           focusTrigger={globalSearchFocusTrigger}

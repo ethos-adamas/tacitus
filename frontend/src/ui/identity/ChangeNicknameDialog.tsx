@@ -24,7 +24,7 @@ type ChangeNicknameDialogProps = {
   onCloseAutoFocus?: (event: Event) => void;
 };
 
-const ChangeNicknameDialog = ({
+const ChangeNicknameDialogBody = ({
   onClose,
   onCloseAutoFocus,
   open,
@@ -164,6 +164,11 @@ const ChangeNicknameDialog = ({
       </form>
     </Modal>
   );
+};
+
+const ChangeNicknameDialog = (props: ChangeNicknameDialogProps) => {
+  if (!props.open) return null;
+  return <ChangeNicknameDialogBody {...props} />;
 };
 
 export default ChangeNicknameDialog;

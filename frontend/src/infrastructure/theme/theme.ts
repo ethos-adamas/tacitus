@@ -1,4 +1,5 @@
 import type { SceltaTema, Tema } from '../../domain/preferenze';
+import { ensureThemeFonts } from './themeFonts';
 
 const THEME_KEY = 'tacitus.v3.theme';
 
@@ -51,6 +52,9 @@ const replaceHeadMeta = (name: string, content: string): void => {
 };
 
 export const applyTheme = (theme: Tema): void => {
+  if (theme === 'retro' || theme === 'evangelion') {
+    ensureThemeFonts(theme);
+  }
   const root = document.documentElement;
   const color = THEME_COLOR_BY_THEME[theme];
   const colorScheme = theme === 'light' ? 'light' : 'dark';

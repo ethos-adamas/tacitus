@@ -1,8 +1,9 @@
 import Brand from '../shell/Brand';
-import ChangelogDialog from '../shell/ChangelogDialog';
 import { GitHubLink } from '../shell/GitHubLink';
 import { Copy, ScrollText, Settings } from 'lucide-react';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -37,6 +38,8 @@ import { Button } from '../kit/Button';
 import { SettingsPopover } from '../kit/SettingsPopover';
 import ThemeSelector from '../shell/ThemeSelector';
 import { TextInput } from '../kit/Fields';
+
+const ChangelogDialog = lazy(() => import('../shell/ChangelogDialog'));
 
 type SetupTab = 'create' | 'link';
 
@@ -289,31 +292,33 @@ const IdentitySetup = () => {
               <Settings size={22} aria-hidden="true" />
             </Button>
           }>
-          <div className="settings-content">
-            <ThemeSelector />
-            <div className="settings-footer">
-              <Button
-                type="button"
-                variant="ghost"
-                className="settings-changelog-button"
-                onClick={openChangelogFromSettings}
-                data-unread={nonLetto ? 'true' : 'false'}>
-                <span>Tacitus v{versioneCorrente}</span>
-                <span
-                  className={
-                    nonLetto
-                      ? 'changelog-status-badge unread'
-                      : 'changelog-status-badge read'
-                  }
-                  data-status={nonLetto ? 'unread' : 'read'}>
-                  {nonLetto ? 'Novità' : 'Letto'}
-                </span>
-              </Button>
-              <div className="settings-footer-actions">
-                <GitHubLink />
+          {settingsOpen && (
+            <div className="settings-content">
+              <ThemeSelector />
+              <div className="settings-footer">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="settings-changelog-button"
+                  onClick={openChangelogFromSettings}
+                  data-unread={nonLetto ? 'true' : 'false'}>
+                  <span>Tacitus v{versioneCorrente}</span>
+                  <span
+                    className={
+                      nonLetto
+                        ? 'changelog-status-badge unread'
+                        : 'changelog-status-badge read'
+                    }
+                    data-status={nonLetto ? 'unread' : 'read'}>
+                    {nonLetto ? 'Novità' : 'Letto'}
+                  </span>
+                </Button>
+                <div className="settings-footer-actions">
+                  <GitHubLink />
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </SettingsPopover>
       </div>
       <main className="landing">
@@ -467,13 +472,17 @@ const IdentitySetup = () => {
           )}
         </section>
       </main>
-      <ChangelogDialog
-        open={changelogOpen}
-        onClose={closeChangelog}
-        onCloseAutoFocus={restoreChangelogFocus}
-        hadUnreadOnOpen={hadUnreadOnOpen}
-        lastReadBeforeOpen={lastReadBeforeOpen}
-      />
+      {changelogOpen && (
+        <Suspense fallback={null}>
+          <ChangelogDialog
+            open={changelogOpen}
+            onClose={closeChangelog}
+            onCloseAutoFocus={restoreChangelogFocus}
+            hadUnreadOnOpen={hadUnreadOnOpen}
+            lastReadBeforeOpen={lastReadBeforeOpen}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

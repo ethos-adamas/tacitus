@@ -99,10 +99,9 @@ const GroupReactionPill = ({
 }: GroupReactionPillProps) => {
   const [open, setOpen] = useState(false);
 
-  const orderedGroups = [
-    reaction,
-    ...allGroups.filter(item => item.emoji !== reaction.emoji),
-  ];
+  const orderedGroups = open
+    ? [reaction, ...allGroups.filter(item => item.emoji !== reaction.emoji)]
+    : undefined;
 
   const handleToggleOwnReaction = () => {
     onToggle(messageId, reaction.emoji);
@@ -124,43 +123,49 @@ const GroupReactionPill = ({
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverPortal>
-        <PopoverContent
-          sideOffset={6}
-          collisionPadding={12}
-          className="reaction-details-popover">
-          <PopoverHeader className="reaction-details-heading">
-            Reazioni
-          </PopoverHeader>
-          <div className="reaction-details-list">
-            {orderedGroups.map(group => (
-              <div
-                key={group.emoji}
-                className={`reaction-details-group${group.emoji === reaction.emoji ? ' active' : ''}`}>
-                <div className="reaction-details-emoji-row">
-                  <span className="reaction-details-emoji">{group.emoji}</span>
-                  <span className="reaction-details-count">{group.count}</span>
+      {open && orderedGroups && (
+        <PopoverPortal>
+          <PopoverContent
+            sideOffset={6}
+            collisionPadding={12}
+            className="reaction-details-popover">
+            <PopoverHeader className="reaction-details-heading">
+              Reazioni
+            </PopoverHeader>
+            <div className="reaction-details-list">
+              {orderedGroups.map(group => (
+                <div
+                  key={group.emoji}
+                  className={`reaction-details-group${group.emoji === reaction.emoji ? ' active' : ''}`}>
+                  <div className="reaction-details-emoji-row">
+                    <span className="reaction-details-emoji">
+                      {group.emoji}
+                    </span>
+                    <span className="reaction-details-count">
+                      {group.count}
+                    </span>
+                  </div>
+                  <ul className="reaction-details-authors">
+                    {group.reactorIds.map(id => (
+                      <li key={id}>{resolveAuthorName(id)}</li>
+                    ))}
+                  </ul>
                 </div>
-                <ul className="reaction-details-authors">
-                  {group.reactorIds.map(id => (
-                    <li key={id}>{resolveAuthorName(id)}</li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-          <Button
-            type="button"
-            variant={reaction.isOwn ? 'secondary' : 'primary'}
-            className="reaction-details-toggle"
-            disabled={disabled}
-            onClick={handleToggleOwnReaction}>
-            {reaction.isOwn
-              ? 'Rimuovi la tua reazione'
-              : `Reagisci con ${reaction.emoji}`}
-          </Button>
-        </PopoverContent>
-      </PopoverPortal>
+              ))}
+            </div>
+            <Button
+              type="button"
+              variant={reaction.isOwn ? 'secondary' : 'primary'}
+              className="reaction-details-toggle"
+              disabled={disabled}
+              onClick={handleToggleOwnReaction}>
+              {reaction.isOwn
+                ? 'Rimuovi la tua reazione'
+                : `Reagisci con ${reaction.emoji}`}
+            </Button>
+          </PopoverContent>
+        </PopoverPortal>
+      )}
     </Popover>
   );
 };

@@ -438,3 +438,65 @@ it('abilita il pulsante Invia e spedisce l immagine pronta premendo Invio anche 
   // Then: invia l album pronto
   expect(album.onSend).toHaveBeenCalledTimes(2);
 });
+
+it('non stacca e riattacca il listener globale keydown ad ogni tasto digitato mentre l anteprima album è aperta', () => {
+  // Given: anteprima album pronta e spy sui listener window keydown
+  const onSendText = vi.fn();
+  const onChange = vi.fn();
+  const store = createTestStore();
+  const addSpy = vi.spyOn(window, 'addEventListener');
+  const removeSpy = vi.spyOn(window, 'removeEventListener');
+
+  const { rerender } = render(
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={onChange}
+        onSend={onSendText}
+      />
+    </Provider>,
+  );
+
+  const initialKeydownAdds = addSpy.mock.calls.filter(
+    call => call[0] === 'keydown',
+  ).length;
+  expect(initialKeydownAdds).toBe(1);
+  addSpy.mockClear();
+  removeSpy.mockClear();
+
+  // When: l'utente digita una didascalia carattere per carattere
+  for (const nextValue of ['c', 'ci', 'cia', 'ciao']) {
+    rerender(
+      <Provider store={store}>
+        <MessageComposer
+          tacitusId={tacitusId}
+          value={nextValue}
+          theme="light"
+          disabled={false}
+          placeholder="Scrivi"
+          maxLength={100}
+          onChange={onChange}
+          onSend={onSendText}
+        />
+      </Provider>,
+    );
+  }
+
+  // Then: il listener keydown non è mai stato rimosso o ri-aggiunto durante la digitazione
+  expect(addSpy.mock.calls.filter(call => call[0] === 'keydown')).toHaveLength(
+    0,
+  );
+  expect(
+    removeSpy.mock.calls.filter(call => call[0] === 'keydown'),
+  ).toHaveLength(0);
+
+  // And: premendo Invio fuori dalla textarea legge il testo aggiornato via ref e invia sia album sia testo
+  fireEvent.keyDown(document.body, { key: 'Enter' });
+  expect(album.onSend).toHaveBeenCalledTimes(1);
+  expect(onSendText).toHaveBeenCalledTimes(1);
+});

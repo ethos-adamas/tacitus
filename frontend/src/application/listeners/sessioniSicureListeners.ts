@@ -320,10 +320,13 @@ export const registerSessioniSicureListeners = (
       phase = 'pre-drain';
       pendingHandshakes.length = 0;
       const state = getState() as RootState;
+      const sessionKeys = sessioni.elencaChiavi
+        ? sessioni.elencaChiavi()
+        : Object.keys(sessioni.esportaStati());
       const ids = new Set<TacitusId>([
         ...(Object.keys(state.relazioni?.contatti ?? {}) as TacitusId[]),
         ...(Object.keys(state.sessioniSicure ?? {}) as TacitusId[]),
-        ...Object.keys(sessioni.esportaStati()).map(peerIdFromCompositeKey),
+        ...sessionKeys.map(peerIdFromCompositeKey),
       ]);
       ids.forEach(tacitusId => {
         const offlineCapable =

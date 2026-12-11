@@ -650,7 +650,7 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
     expect(quotes).toEqual(['bob', 'Contatto', 'Tu']);
   });
 
-  it('apre Impostazioni del contatto cliccando sia il nome del contatto nell’intestazione sia il pulsante 3 puntini', () => {
+  it('apre Impostazioni del contatto cliccando sia il nome del contatto nell’intestazione sia il pulsante 3 puntini', async () => {
     // Given
     const { container } = renderConversation({
       relayOnline: true,
@@ -664,7 +664,7 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bob' }));
 
     // Then
-    expect(screen.getByRole('dialog')).toBeDefined();
+    expect(await screen.findByRole('dialog')).toBeDefined();
     expect(screen.getByText('Impostazioni del contatto')).toBeDefined();
 
     // When: chiude e clicca i 3 puntini
@@ -676,7 +676,7 @@ describe('Conversation risposte, reazioni, salto e menu contestuale', () => {
     );
 
     // Then
-    expect(screen.getByRole('dialog')).toBeDefined();
+    expect(await screen.findByRole('dialog')).toBeDefined();
     expect(screen.getByText('Impostazioni del contatto')).toBeDefined();
   });
 

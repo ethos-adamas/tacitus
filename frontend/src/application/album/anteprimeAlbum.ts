@@ -28,9 +28,15 @@ import { inviaAlbumGruppo } from './trasferimentiAlbumGruppo';
 
 type AlbumScope = 'contatto' | 'gruppo';
 type AlbumScopeId = TacitusId | GroupId;
-type FotoAnteprima = { id: string; bytes: Uint8Array; src: string };
+type FotoAnteprima = {
+  id: string;
+  bytes: Uint8Array;
+  src: string;
+  isObjectUrl: boolean;
+};
 type RecordAnteprima = {
   foto: FotoAnteprima[];
+  view: readonly { id: string; src: string }[];
   preparazione?: symbol;
   invio?: symbol;
 };
@@ -38,6 +44,31 @@ type RecordAnteprima = {
 const anteprime = new Map<AlbumScopeId, RecordAnteprima>();
 const fotoVuote: readonly { id: string; src: string }[] = [];
 let appStore: Pick<AppStore, 'dispatch' | 'getState'> | undefined;
+
+const revokePhoto = (foto: FotoAnteprima): void => {
+  if (
+    foto.isObjectUrl &&
+    typeof URL !== 'undefined' &&
+    typeof URL.revokeObjectURL === 'function'
+  ) {
+    URL.revokeObjectURL(foto.src);
+  }
+};
+
+const revokePhotos = (fotos: readonly FotoAnteprima[]): void => {
+  for (const foto of fotos) {
+    revokePhoto(foto);
+  }
+};
+
+const setRecordPhotos = (
+  record: RecordAnteprima,
+  fotos: FotoAnteprima[],
+): void => {
+  record.foto = fotos;
+  record.view =
+    fotos.length === 0 ? fotoVuote : fotos.map(({ id, src }) => ({ id, src }));
+};
 
 // ponytail: memoria proporzionale alle anteprime per Contatto o Gruppo, senza espulsione automatica; un budget globale richiede una decisione di prodotto.
 
@@ -136,15 +167,37 @@ const preflight = (
     }
     throw new Error(`L’album può contenere al massimo ${MAX_IMAGES} foto.`);
   }
-  return record ?? { foto: [] };
+  return record ?? { foto: [], view: fotoVuote };
 };
 
 const addPhotoRecord = (bytes: Uint8Array): FotoAnteprima => {
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    try {
+      const blobBytes =
+        bytes.buffer instanceof ArrayBuffer
+          ? (bytes as Uint8Array<ArrayBuffer>)
+          : new Uint8Array(bytes);
+      const objectUrl = URL.createObjectURL(
+        new Blob([blobBytes], { type: 'image/webp' }),
+      );
+      if (typeof objectUrl === 'string' && objectUrl.length > 0) {
+        return {
+          id: crypto.randomUUID(),
+          bytes,
+          src: objectUrl,
+          isObjectUrl: true,
+        };
+      }
+    } catch {
+      // Fallback to data URL in environments where Blob/createObjectURL mismatch (e.g. jsdom).
+    }
+  }
   const encoded = toBase64Url(bytes).replace(/-/g, '+').replace(/_/g, '/');
   return {
     id: crypto.randomUUID(),
     bytes,
     src: `data:image/webp;base64,${encoded}`,
+    isObjectUrl: false,
   };
 };
 
@@ -175,7 +228,10 @@ export const aggiungiFoto = async (
     ) {
       return;
     }
-    nextRecord.foto = [...nextRecord.foto, ...prepared.map(addPhotoRecord)];
+    setRecordPhotos(nextRecord, [
+      ...nextRecord.foto,
+      ...prepared.map(addPhotoRecord),
+    ]);
   } catch (reason) {
     if (
       anteprime.get(scopeId) === nextRecord &&
@@ -197,15 +253,20 @@ export const aggiungiFoto = async (
 export const rimuoviFoto = (scopeId: AlbumScopeId, fotoId: string): void => {
   const record = currentRecord(scopeId);
   if (!record || record.preparazione || record.invio) return;
-  const foto = record.foto.filter(item => item.id !== fotoId);
-  if (foto.length === record.foto.length) return;
-  record.foto = foto;
+  const removed = record.foto.find(item => item.id === fotoId);
+  if (!removed) return;
+  revokePhoto(removed);
+  setRecordPhotos(
+    record,
+    record.foto.filter(item => item.id !== fotoId),
+  );
   publish(scopeId, record);
 };
 
 export const annullaAnteprima = (scopeId: AlbumScopeId): void => {
   const record = currentRecord(scopeId);
   if (!record || record.invio) return;
+  revokePhotos(record.foto);
   anteprime.delete(scopeId);
   requireStore().dispatch(anteprimaAlbumEliminata(scopeId));
 };
@@ -244,6 +305,7 @@ export const inviaAnteprima = async (
       record.invio === token &&
       completed
     ) {
+      revokePhotos(record.foto);
       anteprime.delete(scopeId);
       store.dispatch(anteprimaAlbumEliminata(scopeId));
       return;
@@ -259,6 +321,9 @@ export const inviaAnteprima = async (
 };
 
 export const svuotaAnteprime = (): void => {
+  for (const record of anteprime.values()) {
+    revokePhotos(record.foto);
+  }
   anteprime.clear();
   appStore?.dispatch(anteprimeAlbumSvuotate());
 };
@@ -276,11 +341,14 @@ export const leggiFotoAnteprima = (
   ) {
     throw new Error('Metadati anteprima album incoerenti.');
   }
-  return record.foto.map(({ id, src }) => ({ id, src }));
+  return record.view;
 };
 
 const cleanupScope = (scopeId: AlbumScopeId) => {
-  if (!anteprime.delete(scopeId)) return;
+  const record = anteprime.get(scopeId);
+  if (!record) return;
+  revokePhotos(record.foto);
+  anteprime.delete(scopeId);
   appStore?.dispatch(anteprimaAlbumEliminata(scopeId));
 };
 

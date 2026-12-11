@@ -47,6 +47,41 @@ export default defineConfig(({ command }) => {
     define: {
       __APP_BUILD_ID__: JSON.stringify(buildId),
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /[\\/]node_modules[\\/](react|react-dom|scheduler|@reduxjs[\\/]toolkit|react-redux|redux|immer|reselect)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-radix',
+                test: /[\\/]node_modules[\\/](radix-ui|@radix-ui)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'vendor-icons',
+                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'vendor-zoom',
+                test: /[\\/]node_modules[\\/]react-zoom-pan-pinch[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'vendor-qr',
+                test: /[\\/]node_modules[\\/]uqr[\\/]/,
+                priority: 20,
+              },
+            ],
+          },
+        },
+      },
+    },
     resolve: {
       alias: [
         {

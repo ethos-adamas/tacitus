@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -9,6 +10,7 @@ import {
 } from '../album/anteprimeAlbum';
 import { erroreMostrato } from '../store/feedbackSlice';
 import { useDispatch, useSelector } from '../store/hooks';
+import { selectSendingAlbumScopeId } from '../store/selectors';
 
 export const useAnteprimaAlbum = (
   scopeId: TacitusId | GroupId,
@@ -18,34 +20,41 @@ export const useAnteprimaAlbum = (
   const dispatch = useDispatch();
   const meta = useSelector(state => state.album.anteprime[scopeId]);
   const progress = useSelector(state => state.album.progresso[scopeId]);
-  const anotherSending = useSelector(state =>
-    Object.entries(state.album.anteprime).some(
-      ([peer, anteprima]) => peer !== scopeId && anteprima.invio,
-    ),
-  );
+  const sendingScopeId = useSelector(selectSendingAlbumScopeId);
+  const anotherSending =
+    sendingScopeId !== undefined && sendingScopeId !== scopeId;
   const foto = leggiFotoAnteprima(scopeId);
   const preparing = meta?.preparazione ?? false;
   const sending = meta?.invio ?? false;
   const photosDisabled = disabled || preparing || sending || !!progress;
   const sendDisabled = photosDisabled || !foto.length || anotherSending;
 
-  const onFiles = (files: File[]) => {
-    void aggiungiFoto(scopeId, files, scope);
-  };
-  const onFilesError = (reason: unknown) => {
-    dispatch(
-      erroreMostrato(
-        reason instanceof Error && reason.message
-          ? reason.message
-          : 'Acquisizione foto non riuscita.',
-      ),
-    );
-  };
-  const onRemove = (fotoId: string) => rimuoviFoto(scopeId, fotoId);
-  const onCancel = () => annullaAnteprima(scopeId);
-  const onSend = () => {
+  const onFiles = useCallback(
+    (files: File[]) => {
+      void aggiungiFoto(scopeId, files, scope);
+    },
+    [scope, scopeId],
+  );
+  const onFilesError = useCallback(
+    (reason: unknown) => {
+      dispatch(
+        erroreMostrato(
+          reason instanceof Error && reason.message
+            ? reason.message
+            : 'Acquisizione foto non riuscita.',
+        ),
+      );
+    },
+    [dispatch],
+  );
+  const onRemove = useCallback(
+    (fotoId: string) => rimuoviFoto(scopeId, fotoId),
+    [scopeId],
+  );
+  const onCancel = useCallback(() => annullaAnteprima(scopeId), [scopeId]);
+  const onSend = useCallback(() => {
     void inviaAnteprima(scopeId, scope);
-  };
+  }, [scope, scopeId]);
 
   return {
     foto,

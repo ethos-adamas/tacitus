@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -12,7 +14,9 @@ import type { TacitusId } from '../../domain/tacitusId';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { loadAlbum } from '../../infrastructure/persistence/localPersistence';
 import { Button } from '../kit/Button';
-import PhotoViewer, { type Photo } from '../kit/PhotoViewer';
+import type { Photo } from '../kit/PhotoViewer';
+
+const PhotoViewer = lazy(() => import('../kit/PhotoViewer'));
 
 const ALBUM_BATCH_SIZE = 12;
 const SCROLL_LOAD_THRESHOLD_PX = 120;
@@ -94,31 +98,19 @@ const MediaTile = ({ index, item, onJump, onOpen }: MediaTileProps) => {
   );
 };
 
-const ChatMediaSection = ({
+const ChatMediaSectionBody = ({
   contactName,
   messages,
   onJumpToMessage,
-  open,
   scopeId,
-}: ChatMediaSectionProps) => {
+}: Omit<ChatMediaSectionProps, 'open'>) => {
   const [loadedAlbums, setLoadedAlbums] = useState<
     Readonly<Record<string, readonly string[]>>
   >({});
   const [visibleAlbumLimit, setVisibleAlbumLimit] = useState(ALBUM_BATCH_SIZE);
   const [loading, setLoading] = useState(false);
   const [viewerIndex, setViewerIndex] = useState<number>();
-  const [trackedOpenState, setTrackedOpenState] = useState({ open, scopeId });
   const fetchedIdsRef = useRef<Set<string>>(new Set());
-
-  if (trackedOpenState.open !== open || trackedOpenState.scopeId !== scopeId) {
-    setTrackedOpenState({ open, scopeId });
-    if (!open || trackedOpenState.scopeId !== scopeId) {
-      setLoadedAlbums({});
-      setVisibleAlbumLimit(ALBUM_BATCH_SIZE);
-      setViewerIndex(undefined);
-      setLoading(false);
-    }
-  }
 
   const albumMessages = useMemo(
     () =>
@@ -148,13 +140,7 @@ const ChatMediaSection = ({
   );
 
   useEffect(() => {
-    if (!open) {
-      fetchedIdsRef.current.clear();
-    }
-  }, [open, scopeId]);
-
-  useEffect(() => {
-    if (!open || visibleAlbumMessages.length === 0) return undefined;
+    if (visibleAlbumMessages.length === 0) return undefined;
     const missingAlbums = visibleAlbumMessages.filter(
       message => !fetchedIdsRef.current.has(message.album.id),
     );
@@ -198,7 +184,7 @@ const ChatMediaSection = ({
     return () => {
       active = false;
     };
-  }, [open, scopeId, visibleAlbumMessages]);
+  }, [scopeId, visibleAlbumMessages]);
 
   const items = useMemo<MediaTileItem[]>(() => {
     const result: MediaTileItem[] = [];
@@ -298,13 +284,36 @@ const ChatMediaSection = ({
           )}
         </div>
       )}
-      <PhotoViewer
-        photos={items}
-        index={viewerIndex}
-        onIndexChange={openViewer}
-        onClose={closeViewer}
-      />
+      {viewerIndex !== undefined && (
+        <Suspense fallback={null}>
+          <PhotoViewer
+            photos={items}
+            index={viewerIndex}
+            onIndexChange={openViewer}
+            onClose={closeViewer}
+          />
+        </Suspense>
+      )}
     </section>
+  );
+};
+
+const ChatMediaSection = ({
+  contactName,
+  messages,
+  onJumpToMessage,
+  open,
+  scopeId,
+}: ChatMediaSectionProps) => {
+  if (!open) return null;
+  return (
+    <ChatMediaSectionBody
+      key={scopeId}
+      scopeId={scopeId}
+      messages={messages}
+      contactName={contactName}
+      onJumpToMessage={onJumpToMessage}
+    />
   );
 };
 

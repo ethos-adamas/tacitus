@@ -1,5 +1,5 @@
 import { encodeWebP } from '../../generated/tacitus_protocol';
-import { fromBase64Url } from '../encoding/base64Url';
+import { base64UrlDecodedByteLength } from '../encoding/base64Url';
 
 export const MAX_IMAGES = 10;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -70,10 +70,18 @@ export const parseAlbumFrame = (content: string): AlbumFrame => {
     if (
       'data' in item &&
       typeof item.data === 'string' &&
-      /^[A-Za-z0-9_-]{2,24000}$/.test(item.data) &&
-      fromBase64Url(item.data).length <= CHUNK_BYTES
-    )
-      return { type, ...base, data: item.data };
+      item.data.length >= 2 &&
+      item.data.length <= 24_000
+    ) {
+      const decodedLength = base64UrlDecodedByteLength(item.data);
+      if (
+        decodedLength !== undefined &&
+        decodedLength >= 1 &&
+        decodedLength <= CHUNK_BYTES
+      ) {
+        return { type, ...base, data: item.data };
+      }
+    }
   }
   return invalid();
 };

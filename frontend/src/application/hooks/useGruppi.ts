@@ -50,12 +50,17 @@ import {
 const errorMessage = (reason: unknown, fallback: string): string =>
   reason instanceof Error ? reason.message : fallback;
 
-export const useGruppi = () => {
-  const dispatch = useDispatch();
-  const store = useStore();
+export const useElencoGruppi = () => {
   const gruppi = useSelector(selectElencoGruppi);
   const invitiRicevuti = useSelector(selectInvitiGruppoRicevuti);
-  const gruppoAttivo = useSelector(selectGruppoAttivo);
+  return { gruppi, invitiRicevuti };
+};
+
+export const useGruppoAttivo = () => useSelector(selectGruppoAttivo);
+
+export const useAzioniGruppi = () => {
+  const dispatch = useDispatch();
+  const store = useStore();
 
   const creaGruppo = useCallback(
     async (
@@ -542,16 +547,26 @@ export const useGruppi = () => {
     eliminaCronologiaLocale,
     eliminaGruppo,
     esciDalGruppo,
-    gruppi,
-    gruppoAttivo,
     impostaRispostaGruppo,
     inviaMessaggioGruppo,
     invitaContatto,
-    invitiRicevuti,
     reagisciGruppo,
     rifiutaInvito,
     rimuoviMembro,
     selezionaGruppo,
     visitaReazioneGruppo,
+  };
+};
+
+export const useGruppi = () => {
+  const { gruppi, invitiRicevuti } = useElencoGruppi();
+  const gruppoAttivo = useGruppoAttivo();
+  const azioni = useAzioniGruppi();
+
+  return {
+    ...azioni,
+    gruppi,
+    gruppoAttivo,
+    invitiRicevuti,
   };
 };

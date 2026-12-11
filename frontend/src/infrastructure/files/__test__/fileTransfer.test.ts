@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   formatFileSize,
   MAX_FILE_BYTES,
@@ -6,11 +6,16 @@ import {
   sanitizeFileMimeType,
   sanitizeFileName,
 } from '../../../domain/messaggi';
+import { toBase64Url } from '../../encoding/base64Url';
 import {
   parseContenutoMessaggio,
   serializeContenutoMessaggio,
 } from '../../messaging/contenutiMessaggio';
-import { parseDirectFileFrame, prepareLocalFile } from '../fileTransfer';
+import {
+  FILE_CHUNK_BYTES,
+  parseDirectFileFrame,
+  prepareLocalFile,
+} from '../fileTransfer';
 
 const VALID_ID = '550e8400-e29b-41d4-a716-446655440000';
 
@@ -119,5 +124,55 @@ describe('fileTransfer adapter & group file frames', () => {
       'application/octet-stream',
     );
     expect(formatFileSize(1536)).toBe('1.5 KB');
+  });
+
+  it('valida i chunk file diretti senza decodificare base64 con atob', () => {
+    // Given
+    const validData = toBase64Url(new Uint8Array(FILE_CHUNK_BYTES));
+    const oversizedData = toBase64Url(new Uint8Array(FILE_CHUNK_BYTES + 1));
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+
+    try {
+      // When
+      const parsed = parseDirectFileFrame(
+        JSON.stringify({
+          type: 'file.chunk',
+          id: VALID_ID,
+          offset: 0,
+          data: validData,
+        }),
+      );
+
+      // Then
+      expect(parsed).toEqual({
+        type: 'file.chunk',
+        id: VALID_ID,
+        offset: 0,
+        data: validData,
+      });
+      expect(() =>
+        parseDirectFileFrame(
+          JSON.stringify({
+            type: 'file.chunk',
+            id: VALID_ID,
+            offset: 0,
+            data: oversizedData,
+          }),
+        ),
+      ).toThrow();
+      expect(() =>
+        parseDirectFileFrame(
+          JSON.stringify({
+            type: 'file.chunk',
+            id: VALID_ID,
+            offset: 0,
+            data: 'AAAAA',
+          }),
+        ),
+      ).toThrow();
+      expect(atobSpy).not.toHaveBeenCalled();
+    } finally {
+      atobSpy.mockRestore();
+    }
   });
 });

@@ -137,4 +137,31 @@ describe('MessageReactions', () => {
     }) as HTMLButtonElement;
     expect(toggleButton.disabled).toBe(true);
   });
+
+  it('non invoca resolveAuthorName finché il popover dei dettagli reazioni resta chiuso', () => {
+    // Given: una reazione di gruppo con spy su resolveAuthorName
+    const resolveSpy = vi.fn(resolveAuthorName);
+
+    // When: monta le pillole di reazione senza aprire il popover
+    render(
+      <MessageReactions
+        messageId="gm-closed"
+        reactions={{ [marcoId]: '👍', [ownId]: '👍', [saraId]: '❤️' }}
+        ownId={ownId}
+        resolveAuthorName={resolveSpy}
+        onToggle={vi.fn()}
+      />,
+    );
+
+    // Then: nessuna risoluzione autore eseguita a popover chiuso
+    expect(resolveSpy).not.toHaveBeenCalled();
+
+    // When: apre il popover della pillola 👍 2
+    fireEvent.click(screen.getByRole('button', { name: '👍 2' }));
+
+    // Then: gli autori vengono risolti solo ora
+    expect(resolveSpy).toHaveBeenCalled();
+    expect(screen.getByText('Marco')).toBeDefined();
+    expect(screen.getByText('Sara')).toBeDefined();
+  });
 });

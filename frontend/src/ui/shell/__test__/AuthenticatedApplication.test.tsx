@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import {
   act,
   cleanup,
@@ -632,5 +633,107 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       rafSpy.mockRestore();
       unmount();
     }
+  });
+
+  it('aggiorna --sidebar-width e --swipe-offset-x/data-swiping direttamente sul DOM senza ri-render React ad ogni frame', () => {
+    // Given: shell desktop montata dentro React Profiler per contare i ri-render
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 1440,
+    });
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+    const onRender = vi.fn();
+    const { container } = render(
+      <Profiler id="auth-shell" onRender={onRender}>
+        <Provider store={store}>
+          <AuthenticatedApplication />
+        </Provider>
+      </Profiler>,
+    );
+    const shell = container.querySelector('.app-shell') as HTMLElement;
+    const separator = screen.getByRole('separator', {
+      name: 'Ridimensiona elenco conversazioni',
+    });
+
+    // When: drag della sidebar su più pointerMove
+    fireEvent.pointerDown(separator, { pointerId: 1, clientX: 340, button: 0 });
+    onRender.mockClear();
+    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 380 });
+    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 420 });
+    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 460 });
+
+    // Then: ZERO ri-render React durante i pointerMove, ma DOM aggiornato subito
+    expect(onRender).not.toHaveBeenCalled();
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('460px');
+    expect(separator.getAttribute('aria-valuenow')).toBe('460');
+    expect(localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBeNull();
+
+    // When: rilascia il puntatore -> committa lo stato e salva in localStorage
+    fireEvent.pointerUp(separator, { pointerId: 1 });
+    expect(localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe('460');
+
+    // Given: passaggio a viewport mobile con un gruppo aperto per verificare data-swiping="true" e --swipe-offset-x
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 390,
+    });
+    const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    act(() => {
+      store.dispatch(
+        gruppoCreato({
+          groupId,
+          nome: 'Olivetti',
+          creatoreId: aliceId,
+          stato: 'attivo',
+          epocaCorrente: 1,
+          certificatoMembro: {
+            creatoreNickname: 'alice',
+            creatorePublicKey: 'pk-alice',
+            epoca: 1,
+            firma: 'sig-self',
+          },
+          membri: {
+            [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          },
+          invitatiInAttesa: {},
+          revoche: {},
+          messaggi: [],
+          bozza: '',
+          nonLetti: 0,
+        }),
+      );
+      store.dispatch(gruppoSelezionato(groupId));
+    });
+
+    // When: swipe orizzontale parziale verso destra su più touchMove (sotto soglia di commit 45px)
+    expect(shell.dataset.swiping).toBeUndefined();
+    onRender.mockClear();
+    fireEvent.touchStart(shell, {
+      touches: [{ clientX: 40, clientY: 200 }],
+    });
+    fireEvent.touchMove(shell, {
+      touches: [{ clientX: 60, clientY: 201 }],
+    });
+    fireEvent.touchMove(shell, {
+      touches: [{ clientX: 70, clientY: 202 }],
+    });
+
+    // Then: ZERO ri-render React durante touchMove, ma data-swiping="true" e --swipe-offset-x aggiornati sul DOM
+    expect(onRender).not.toHaveBeenCalled();
+    expect(shell.dataset.swiping).toBe('true');
+    expect(shell.style.getPropertyValue('--swipe-offset-x')).toBe('15px');
+
+    // When: rilascia lo swipe senza superare la soglia di chiusura
+    fireEvent.touchEnd(shell, {
+      changedTouches: [{ clientX: 70, clientY: 202 }],
+    });
+
+    // Then: ripulisce data-swiping e --swipe-offset-x senza ri-render inutili
+    expect(onRender).not.toHaveBeenCalled();
+    expect(shell.dataset.swiping).toBeUndefined();
+    expect(shell.style.getPropertyValue('--swipe-offset-x')).toBe('');
   });
 });

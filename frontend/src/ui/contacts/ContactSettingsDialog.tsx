@@ -1,9 +1,12 @@
 import {
+  forwardRef,
   useId,
   useRef,
   useState,
   type ChangeEvent,
+  type ComponentPropsWithoutRef,
   type FormEvent,
+  type ReactElement,
 } from 'react';
 import { Ellipsis, PenLine } from 'lucide-react';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
@@ -32,16 +35,45 @@ type ContactSettingsDialogProps = {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onJumpToMessage?: (messageId: string) => void;
+  trigger?: ReactElement | null;
 };
 
-const ContactSettingsDialog = ({
+const ContactSettingsDefaultTrigger = forwardRef<
+  HTMLButtonElement,
+  ComponentPropsWithoutRef<typeof Button> & {
+    nickname: string;
+    tacitusId: TacitusId;
+  }
+>(({ nickname, tacitusId, ...buttonProps }, ref) => {
+  const displayName = useSelector(state => {
+    const contatto = state.relazioni.contatti[tacitusId];
+    return contatto ? nomeVisualizzatoContatto(contatto) : nickname;
+  });
+  return (
+    <Button
+      ref={ref}
+      type="button"
+      variant="ghost"
+      className="contact-settings-trigger icon-button"
+      aria-label="Impostazioni del contatto"
+      title={`Opzioni di ${displayName}`}
+      {...buttonProps}>
+      <Ellipsis size={22} aria-hidden="true" />
+    </Button>
+  );
+});
+
+type ContactSettingsDialogBodyProps = {
+  tacitusId: TacitusId;
+  nickname: string;
+  onJumpToMessage?: (messageId: string) => void;
+};
+
+const ContactSettingsDialogBody = ({
   nickname,
   onJumpToMessage,
-  onOpenChange,
-  open,
   tacitusId,
-}: ContactSettingsDialogProps) => {
-  const [internalOpen, setInternalOpen] = useState(false);
+}: ContactSettingsDialogBodyProps) => {
   const [editingLocalNickname, setEditingLocalNickname] = useState(false);
   const [draftLocalNickname, setDraftLocalNickname] = useState('');
   const [localNicknameError, setLocalNicknameError] = useState<string>();
@@ -49,8 +81,6 @@ const ContactSettingsDialog = ({
   const inputId = useId();
   const helpId = useId();
   const errorId = useId();
-  const isControlled = open !== undefined;
-  const dialogOpen = isControlled ? open : internalOpen;
   const { bloccaContatto, impostaNicknameLocale, rimuoviContatto } =
     useRelazioni();
   const contatto = useSelector(state => state.relazioni.contatti[tacitusId]);
@@ -80,16 +110,6 @@ const ContactSettingsDialog = ({
     setEditingLocalNickname(false);
     setDraftLocalNickname('');
     setLocalNicknameError(undefined);
-  };
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      resetLocalNicknameEditor();
-    }
-    if (!isControlled) {
-      setInternalOpen(nextOpen);
-    }
-    onOpenChange?.(nextOpen);
   };
 
   const openLocalNicknameEditor = () => {
@@ -131,20 +151,7 @@ const ContactSettingsDialog = ({
   const blockContact = () => bloccaContatto(tacitusId);
 
   return (
-    <Modal
-      open={dialogOpen}
-      onOpenChange={handleOpenChange}
-      trigger={
-        <Button
-          type="button"
-          variant="ghost"
-          className="contact-settings-trigger icon-button"
-          aria-label="Impostazioni del contatto"
-          title={`Opzioni di ${displayName}`}>
-          <Ellipsis size={22} aria-hidden="true" />
-        </Button>
-      }
-      title="Impostazioni del contatto">
+    <>
       <div className="contact-identity">
         <div className="contact-identity-header">
           <strong className="contact-identity-name">{displayName}</strong>
@@ -228,7 +235,7 @@ const ContactSettingsDialog = ({
         scopeId={tacitusId}
         messages={messages}
         contactName={displayName}
-        open={dialogOpen}
+        open={true}
         onJumpToMessage={onJumpToMessage}
       />
       {error && <p role="alert">{error}</p>}
@@ -249,6 +256,56 @@ const ContactSettingsDialog = ({
           onConfirm={blockContact}
         />
       </section>
+    </>
+  );
+};
+
+const ContactSettingsDialog = ({
+  nickname,
+  onJumpToMessage,
+  onOpenChange,
+  open,
+  tacitusId,
+  trigger,
+}: ContactSettingsDialogProps) => {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const isControlled = open !== undefined;
+  const dialogOpen = isControlled ? open : internalOpen;
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!isControlled) {
+      setInternalOpen(nextOpen);
+    }
+    onOpenChange?.(nextOpen);
+  };
+
+  const resolvedTrigger =
+    trigger === null
+      ? undefined
+      : (trigger ?? (
+          <ContactSettingsDefaultTrigger
+            tacitusId={tacitusId}
+            nickname={nickname}
+          />
+        ));
+
+  if (!dialogOpen && !resolvedTrigger) {
+    return null;
+  }
+
+  return (
+    <Modal
+      open={dialogOpen}
+      onOpenChange={handleOpenChange}
+      trigger={resolvedTrigger}
+      title="Impostazioni del contatto">
+      {dialogOpen && (
+        <ContactSettingsDialogBody
+          tacitusId={tacitusId}
+          nickname={nickname}
+          onJumpToMessage={onJumpToMessage}
+        />
+      )}
     </Modal>
   );
 };

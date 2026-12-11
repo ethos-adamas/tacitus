@@ -16,11 +16,10 @@ import {
   MAX_IMAGES,
   validAlbumId,
 } from '../album/album';
-import { fromBase64Url } from '../encoding/base64Url';
+import { base64UrlDecodedByteLength } from '../encoding/base64Url';
 
 export const MAX_GROUP_ALBUM_CHUNKS = 160;
 const MAX_CONTENT_JSON_LENGTH = 32_000;
-const BASE64URL_CHUNK = /^[A-Za-z0-9_-]{2,24000}$/;
 
 export type ContenutoMessaggio =
   | {
@@ -205,14 +204,10 @@ const parseKnownContenuto = (
       const index = integerInRange(item.index, 0, MAX_IMAGES - 1);
       const offset = integerInRange(item.offset, 0, MAX_IMAGE_BYTES - 1);
       const data = stringOf(item.data);
-      if (!BASE64URL_CHUNK.test(data)) return invalidContent();
-      let decodedLength: number;
-      try {
-        decodedLength = fromBase64Url(data).length;
-      } catch {
-        return invalidContent();
-      }
+      if (data.length < 2 || data.length > 24_000) return invalidContent();
+      const decodedLength = base64UrlDecodedByteLength(data);
       if (
+        decodedLength === undefined ||
         decodedLength < 1 ||
         decodedLength > CHUNK_BYTES ||
         offset + decodedLength > MAX_IMAGE_BYTES
@@ -256,14 +251,10 @@ const parseKnownContenuto = (
       if (!validAlbumId(item.id)) return invalidContent();
       const offset = integerInRange(item.offset, 0, MAX_GROUP_FILE_BYTES - 1);
       const data = stringOf(item.data);
-      if (!BASE64URL_CHUNK.test(data)) return invalidContent();
-      let decodedLength: number;
-      try {
-        decodedLength = fromBase64Url(data).length;
-      } catch {
-        return invalidContent();
-      }
+      if (data.length < 2 || data.length > 24_000) return invalidContent();
+      const decodedLength = base64UrlDecodedByteLength(data);
       if (
+        decodedLength === undefined ||
         decodedLength < 1 ||
         decodedLength > CHUNK_BYTES ||
         offset + decodedLength > MAX_GROUP_FILE_BYTES
@@ -307,6 +298,14 @@ export const parseContenutoMessaggio = (
 export const serializeContenutoMessaggio = (
   contenuto: ContenutoMessaggio,
 ): string => {
+  if (
+    contenuto.type === 'group.album.chunk' ||
+    contenuto.type === 'group.file.chunk'
+  ) {
+    const encoded = JSON.stringify(contenuto);
+    if (encoded.length > MAX_CONTENT_JSON_LENGTH) return invalidContent();
+    return encoded;
+  }
   const validated = parseKnownContenuto(
     contenuto as unknown as Record<string, unknown>,
   );

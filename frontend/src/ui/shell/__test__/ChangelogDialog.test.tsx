@@ -29,7 +29,7 @@ describe('ChangelogDialog', () => {
     vi.restoreAllMocks();
   });
 
-  it('mostra le versioni reali dal CHANGELOG.md inclusa v3.4.0 formattando grassetto, corsivo e codice senza marcatori grezzi', () => {
+  it('mostra le versioni reali dal CHANGELOG.md inclusa v3.4.0 formattando grassetto, corsivo e codice senza marcatori grezzi', async () => {
     // Given
     const store = createTestStore();
     store.dispatch(changelogSegnatoComeLetto(version));
@@ -48,7 +48,9 @@ describe('ChangelogDialog', () => {
     expect(
       screen.getByText('Cosa è cambiato in Tacitus versione dopo versione.'),
     ).toBeDefined();
-    expect(screen.getByRole('heading', { name: 'v3.4.0' })).toBeDefined();
+    expect(
+      await screen.findByRole('heading', { name: 'v3.4.0' }),
+    ).toBeDefined();
     expect(screen.getByRole('heading', { name: 'v3.3.0' })).toBeDefined();
     expect(screen.getByRole('heading', { name: 'v0.1.0' })).toBeDefined();
     expect(screen.getByText('19 agosto 2026')).toBeDefined();
@@ -74,7 +76,7 @@ describe('ChangelogDialog', () => {
     expect(codeElements.some(el => el.textContent === 'Ctrl+K')).toBe(true);
   });
 
-  it('mostra il badge Nuova e "novità lette ora" quando aperto con novità non lette, e "già letta" / "Letto" altrimenti', () => {
+  it('mostra il badge Nuova e "novità lette ora" quando aperto con novità non lette, e "già letta" / "Letto" altrimenti', async () => {
     // Given: aperto da stato non letto con ultima versione letta precedente
     const unreadStore = createTestStore();
     unreadStore.dispatch(changelogSegnatoComeLetto(version));
@@ -100,7 +102,7 @@ describe('ChangelogDialog', () => {
     expect(statusBadge?.textContent).toBe('Nuova');
     expect(statusBadge?.getAttribute('data-status')).toBe('unread');
 
-    const currentHeading = screen.getByRole('heading', {
+    const currentHeading = await screen.findByRole('heading', {
       name: `v${version}`,
     });
     const currentArticle = currentHeading.closest('article.changelog-release');
@@ -198,5 +200,25 @@ describe('ChangelogDialog', () => {
 
     // Then
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('quando è chiuso (open=false) non monta il contenuto né il dialog nel DOM', () => {
+    // Given
+    const store = createTestStore();
+
+    // When
+    render(
+      <Provider store={store}>
+        <ChangelogDialog
+          open={false}
+          onClose={vi.fn()}
+          hadUnreadOnOpen={false}
+        />
+      </Provider>,
+    );
+
+    // Then
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.querySelector('.changelog-list')).toBeNull();
   });
 });

@@ -364,7 +364,7 @@ describe('trasferimentiAlbumGruppo', () => {
     const relay = createMockRelay();
     let seq = 0;
     const emittedFrames: ContenutoMessaggio[] = [];
-    const { store } = await setupAlbumStore(alice, relay);
+    const { store, getCryptoUpdates } = await setupAlbumStore(alice, relay);
     vi.mocked(relay.inviaMessaggioGruppo).mockImplementation((_gid, body) => {
       seq += 1;
       const reqId = `req-${seq}`;
@@ -448,6 +448,7 @@ describe('trasferimentiAlbumGruppo', () => {
       excerpt: 'ciao',
     });
     expect(store.getState().album.progresso[groupId]).toBeUndefined();
+    expect(getCryptoUpdates()).toBe(1);
     const savedImages = await loadAlbum(alice, groupId, albumId);
     expect(savedImages).toHaveLength(2);
   });

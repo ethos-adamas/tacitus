@@ -57,10 +57,10 @@ const ContactCheckboxRow = ({
 type CreateGroupDialogProps = {
   open: boolean;
   onClose: () => void;
-  trigger: ReactElement;
+  trigger?: ReactElement;
 };
 
-const CreateGroupDialog = ({
+const CreateGroupDialogBody = ({
   open,
   onClose,
   trigger,
@@ -197,6 +197,26 @@ const CreateGroupDialog = ({
       </form>
     </Modal>
   );
+};
+
+const CreateGroupDialog = (props: CreateGroupDialogProps) => {
+  const handleClosedOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) props.onClose();
+  };
+
+  if (!props.open) {
+    if (!props.trigger) return null;
+    return (
+      <Modal
+        open={false}
+        onOpenChange={handleClosedOpenChange}
+        trigger={props.trigger}
+        title="Crea gruppo">
+        {null}
+      </Modal>
+    );
+  }
+  return <CreateGroupDialogBody {...props} />;
 };
 
 export default CreateGroupDialog;

@@ -63,13 +63,14 @@ export const selectRichiesteContattoRicevute = createSelector(
 );
 
 const statoContatto = (
-  relazioni: RootState['relazioni'],
+  intenti: RootState['relazioni']['intenti'],
+  relazioni: RootState['relazioni']['relazioni'],
   presenzeContatti: RootState['presenzeContatti'],
   sessioniSicure: RootState['sessioniSicure'],
   tacitusId: TacitusId,
 ): StatoContatto => {
-  if (relazioni.intenti[tacitusId]) return 'in-attesa';
-  if (relazioni.relazioni[tacitusId]?.stato !== 'attiva') {
+  if (intenti[tacitusId]) return 'in-attesa';
+  if (relazioni[tacitusId]?.stato !== 'attiva') {
     return 'riattivazione-necessaria';
   }
   if (presenzeContatti[tacitusId] === 'offline') return 'offline';
@@ -83,11 +84,89 @@ export const selectStatoContatto = (
   tacitusId: TacitusId,
 ): StatoContatto =>
   statoContatto(
-    state.relazioni,
+    state.relazioni.intenti,
+    state.relazioni.relazioni,
     state.presenzeContatti,
     state.sessioniSicure,
     tacitusId,
   );
+
+const selectNonLettiPerContatto = createSelector(
+  [(state: RootState) => state.conversazioni.perContatto],
+  (perContatto): Record<string, number> => {
+    const map: Record<string, number> = {};
+    for (const id of Object.keys(perContatto)) {
+      const count = perContatto[id as TacitusId].nonLetti;
+      if (count > 0) map[id] = count;
+    }
+    return map;
+  },
+  {
+    memoizeOptions: {
+      resultEqualityCheck: sameShallowRecord,
+    },
+  },
+);
+
+const selectNonLettiPerGruppo = createSelector(
+  [(state: RootState) => state.gruppi.perGruppo],
+  (perGruppo): Record<string, number> => {
+    const map: Record<string, number> = {};
+    for (const id of Object.keys(perGruppo)) {
+      const count = perGruppo[id as GroupId].nonLetti;
+      if (count > 0) map[id] = count;
+    }
+    return map;
+  },
+  {
+    memoizeOptions: {
+      resultEqualityCheck: sameShallowRecord,
+    },
+  },
+);
+
+export const selectTotalUnread = createSelector(
+  [selectNonLettiPerContatto, selectNonLettiPerGruppo],
+  (nonLettiContatti, nonLettiGruppi): number => {
+    let count = 0;
+    for (const value of Object.values(nonLettiContatti)) {
+      count += value;
+    }
+    for (const value of Object.values(nonLettiGruppi)) {
+      count += value;
+    }
+    return count;
+  },
+);
+
+export const selectSendingAlbumScopeId = createSelector(
+  [(state: RootState) => state.album.anteprime],
+  (anteprime): string | undefined => {
+    for (const scopeId of Object.keys(anteprime)) {
+      if (anteprime[scopeId as TacitusId | GroupId]?.invio) {
+        return scopeId;
+      }
+    }
+    return undefined;
+  },
+);
+
+export const selectDispositiviView = createSelector(
+  [
+    (state: RootState) => state.dispositivi.dispositivi,
+    (state: RootState) => state.dispositivi.deviceIdLocale,
+    (state: RootState) => state.dispositivi.passkey,
+    (state: RootState) => state.dispositivi.revoche,
+    (state: RootState) => state.dispositivi.ultimoSyncIl,
+  ],
+  (dispositivi, deviceIdLocale, passkey, revoche, ultimoSyncIl) => ({
+    dispositivi,
+    deviceIdLocale,
+    passkey,
+    revoche,
+    ultimoSyncIl,
+  }),
+);
 
 export type VoceElencoConversazioni =
   | {
@@ -108,25 +187,31 @@ export type VoceElencoConversazioni =
 
 export const selectElencoConversazioni = createSelector(
   [
-    (state: RootState) => state.relazioni,
-    (state: RootState) => state.conversazioni,
+    (state: RootState) => state.relazioni.intenti,
+    (state: RootState) => state.relazioni.contatti,
+    (state: RootState) => state.relazioni.relazioni,
+    (state: RootState) => state.conversazioni.idConversazioneAttiva,
+    selectNonLettiPerContatto,
     (state: RootState) => state.presenzeContatti,
     (state: RootState) => state.sessioniSicure,
   ],
   (
+    intenti,
+    contatti,
     relazioni,
-    conversazioni,
+    idConversazioneAttiva,
+    nonLettiPerContatto,
     presenzeContatti,
     sessioniSicure,
   ): VoceElencoConversazioni[] => [
-    ...Object.values(relazioni.intenti)
-      .filter(({ tacitusId }) => !relazioni.contatti[tacitusId])
+    ...Object.values(intenti)
+      .filter(({ tacitusId }) => !contatti[tacitusId])
       .map(({ tacitusId }) => ({
         tipo: 'intento' as const,
         tacitusId,
         stato: 'in-attesa' as const,
       })),
-    ...Object.values(relazioni.contatti).map(contatto => {
+    ...Object.values(contatti).map(contatto => {
       const tacitusId = contatto.tacitusId;
       return {
         tipo: 'conversazione' as const,
@@ -134,9 +219,10 @@ export const selectElencoConversazioni = createSelector(
         nickname: nomeVisualizzatoContatto(contatto),
         nicknameOriginale: contatto.nickname,
         rinominato: haNicknameLocale(contatto),
-        nonLetti: conversazioni.perContatto[tacitusId]?.nonLetti ?? 0,
-        attiva: conversazioni.idConversazioneAttiva === tacitusId,
+        nonLetti: nonLettiPerContatto[tacitusId] ?? 0,
+        attiva: idConversazioneAttiva === tacitusId,
         stato: statoContatto(
+          intenti,
           relazioni,
           presenzeContatti,
           sessioniSicure,
@@ -255,20 +341,48 @@ export const selectInvitiGruppoRicevuti = createSelector(
   inviti => Object.values(inviti),
 );
 
-export const selectElencoGruppi = createSelector(
-  [(state: RootState) => state.gruppi],
-  (gruppi): VoceElencoGruppo[] =>
-    Object.values(gruppi.perGruppo).map(gruppo => ({
+const selectGruppiSommarioBase = createSelector(
+  [(state: RootState) => state.gruppi.perGruppo],
+  perGruppo =>
+    Object.values(perGruppo).map(gruppo => ({
       groupId: gruppo.groupId,
       nome: gruppo.nome,
       creatoreId: gruppo.creatoreId,
       stato: gruppo.stato,
       nonLetti: gruppo.nonLetti,
-      attiva: gruppi.idGruppoAttivo === gruppo.groupId,
+      silenziatoFinoA: gruppo.silenziatoFinoA,
+    })),
+  {
+    memoizeOptions: {
+      resultEqualityCheck: sameShallowList,
+    },
+  },
+);
+
+export const selectElencoGruppi = createSelector(
+  [
+    selectGruppiSommarioBase,
+    (state: RootState) => state.gruppi.idGruppoAttivo,
+    (state: RootState) => state.gruppi.presenzePerGruppo,
+    (state: RootState) => state.gruppi.prontiPerGruppo,
+  ],
+  (
+    gruppiBase,
+    idGruppoAttivo,
+    presenzePerGruppo,
+    prontiPerGruppo,
+  ): VoceElencoGruppo[] =>
+    gruppiBase.map(gruppo => ({
+      groupId: gruppo.groupId,
+      nome: gruppo.nome,
+      creatoreId: gruppo.creatoreId,
+      stato: gruppo.stato,
+      nonLetti: gruppo.nonLetti,
+      attiva: idGruppoAttivo === gruppo.groupId,
       onlineCount: Object.values(
-        gruppi.presenzePerGruppo[gruppo.groupId] ?? {},
+        presenzePerGruppo[gruppo.groupId] ?? EMPTY_PRESENCES,
       ).filter(Boolean).length,
-      pronto: gruppi.prontiPerGruppo[gruppo.groupId] === true,
+      pronto: prontiPerGruppo[gruppo.groupId] === true,
       silenziato: isGruppoSilenziato(gruppo),
     })),
   {

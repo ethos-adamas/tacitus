@@ -95,7 +95,7 @@ const DeviceRow = ({ busy, device, isCurrent, onRevoke }: DeviceRowProps) => {
   );
 };
 
-const LinkedDevicesDialog = ({
+const LinkedDevicesDialogBody = ({
   onClose,
   onCloseAutoFocus,
   open,
@@ -586,6 +586,11 @@ const LinkedDevicesDialog = ({
       )}
     </Modal>
   );
+};
+
+const LinkedDevicesDialog = (props: LinkedDevicesDialogProps) => {
+  if (!props.open) return null;
+  return <LinkedDevicesDialogBody {...props} />;
 };
 
 export default LinkedDevicesDialog;

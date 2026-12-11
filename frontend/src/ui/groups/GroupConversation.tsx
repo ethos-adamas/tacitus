@@ -1,5 +1,7 @@
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -60,8 +62,9 @@ import { useScrollToBottomOnKeyboard } from '../conversation/useScrollToBottomOn
 import { useSmartConversationScroll } from '../conversation/useSmartConversationScroll';
 import { useWindowedMessages } from '../conversation/useWindowedMessages';
 import { Button } from '../kit/Button';
-import PhotoViewer from '../kit/PhotoViewer';
-import GroupSettingsDialog from './GroupSettingsDialog';
+
+const PhotoViewer = lazy(() => import('../kit/PhotoViewer'));
+const GroupSettingsDialog = lazy(() => import('./GroupSettingsDialog'));
 
 type GroupMessageLookup = Readonly<{
   byId: ReadonlyMap<string, MessaggioGruppo>;
@@ -195,7 +198,7 @@ type GroupMessageProps = {
   showTimestamp: boolean;
   highlighted: boolean;
   highlightRanges?: readonly SearchMatchRange[];
-  mentionNicknames: readonly string[];
+  mentionNicknames: ReadonlySet<string>;
   selfNickname?: string;
   reactionsDisabled: boolean;
   resolveReactionAuthorName: (tacitusId: TacitusId) => string;
@@ -323,7 +326,7 @@ type GroupMessageHistoryProps = {
   members: Readonly<Record<TacitusId, MembroGruppo>>;
   contatti: Readonly<Record<TacitusId, Contatto>>;
   ownId?: TacitusId;
-  mentionNicknames: readonly string[];
+  mentionNicknames: ReadonlySet<string>;
   selfNickname?: string;
   highlightedMessageId?: string;
   rangesByMessageId?: ReadonlyMap<string, readonly SearchMatchRange[]>;
@@ -602,8 +605,13 @@ const GroupConversationContent = ({
         ),
     [contatti, effectiveOwnId, group.membri],
   );
-  const mentionNicknames = useMemo<string[]>(
-    () => Object.values(group.membri).map(member => member.nickname),
+  const mentionNicknames = useMemo<ReadonlySet<string>>(
+    () =>
+      new Set(
+        Object.values(group.membri).map(member =>
+          member.nickname.toLowerCase(),
+        ),
+      ),
     [group.membri],
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -923,25 +931,28 @@ const GroupConversationContent = ({
           title="Cerca nella conversazione (Ctrl+F)">
           <Search size={20} aria-hidden="true" />
         </Button>
-        <GroupSettingsDialog
-          key={group.groupId}
-          group={group}
-          presences={presences}
-          isCreator={isCreator}
-          open={settingsOpen}
-          onOpenChange={setSettingsOpen}
-          onJumpToMessage={handleJumpFromSettings}
-          trigger={
-            <Button
-              type="button"
-              variant="ghost"
-              className="contact-settings-trigger icon-button"
-              aria-label="Impostazioni del gruppo"
-              title={`Opzioni di ${group.nome}`}>
-              <Ellipsis size={22} aria-hidden="true" />
-            </Button>
-          }
-        />
+        <Button
+          type="button"
+          variant="ghost"
+          className="contact-settings-trigger icon-button"
+          onClick={openSettings}
+          aria-label="Impostazioni del gruppo"
+          title={`Opzioni di ${group.nome}`}>
+          <Ellipsis size={22} aria-hidden="true" />
+        </Button>
+        {settingsOpen && (
+          <Suspense fallback={null}>
+            <GroupSettingsDialog
+              key={group.groupId}
+              group={group}
+              presences={presences}
+              isCreator={isCreator}
+              open={settingsOpen}
+              onOpenChange={setSettingsOpen}
+              onJumpToMessage={handleJumpFromSettings}
+            />
+          </Suspense>
+        )}
       </div>
 
       <div className="messages-area">
@@ -1030,12 +1041,16 @@ const GroupConversationContent = ({
         onBackdropDismiss={handleBackdropClick}
       />
 
-      <PhotoViewer
-        photos={photos}
-        index={selectedIndex === -1 ? undefined : selectedIndex}
-        onIndexChange={showPhoto}
-        onClose={closePhoto}
-      />
+      {selectedIndex !== -1 && (
+        <Suspense fallback={null}>
+          <PhotoViewer
+            photos={photos}
+            index={selectedIndex}
+            onIndexChange={showPhoto}
+            onClose={closePhoto}
+          />
+        </Suspense>
+      )}
 
       <div className="conversation-composer">
         {group.stato === 'rimosso' && (

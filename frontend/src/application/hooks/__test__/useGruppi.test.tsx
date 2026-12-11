@@ -39,10 +39,18 @@ import {
   reazioneGruppoRichiesta,
   statoGruppoApplicato,
 } from '../../store/eventi';
-import { invitoGruppoAccettazioneInviata } from '../../store/gruppiSlice';
+import {
+  bozzaGruppoAggiornata,
+  invitoGruppoAccettazioneInviata,
+} from '../../store/gruppiSlice';
 import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
 import { createTestStore } from '../../store/store';
-import { useGruppi } from '../useGruppi';
+import {
+  useAzioniGruppi,
+  useElencoGruppi,
+  useGruppi,
+  useGruppoAttivo,
+} from '../useGruppi';
 
 const loadWasmBytes = (): Uint8Array => {
   const proc = (
@@ -413,5 +421,96 @@ describe('useGruppi hook', () => {
     expect(
       store.getState().gruppi.perGruppo[groupId].reazioniNonLette,
     ).toBeUndefined();
+  });
+
+  it('esporta hook mirati useAzioniGruppi (zero subscription), useElencoGruppi e useGruppoAttivo', () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: alice.nickname,
+        tacitusId: alice.tacitusId,
+      }),
+    );
+    const groupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC' as ReturnType<
+      typeof useGruppi
+    >['gruppi'][number]['groupId'];
+    store.dispatch(
+      invitoGruppoRicevuto({
+        groupId,
+        nome: 'Mirato',
+        creatoreId: alice.tacitusId,
+        creatoreNickname: alice.nickname,
+        creatorePublicKey: 'pk',
+        epoca: 1,
+        firma: 'sig1',
+      }),
+    );
+    store.dispatch(invitoGruppoAccettazioneInviata(groupId));
+    store.dispatch(
+      statoGruppoApplicato({
+        groupId,
+        nome: 'Mirato',
+        creatoreId: alice.tacitusId,
+        membri: [
+          { tacitusId: alice.tacitusId, nickname: alice.nickname, epoca: 1 },
+        ],
+        revoche: [],
+      }),
+    );
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    let actionsRenders = 0;
+    let listRenders = 0;
+
+    const actionsHook = renderHook(
+      () => {
+        actionsRenders += 1;
+        return useAzioniGruppi();
+      },
+      { wrapper },
+    );
+    const listHook = renderHook(
+      () => {
+        listRenders += 1;
+        return useElencoGruppi();
+      },
+      { wrapper },
+    );
+    const activeHook = renderHook(() => useGruppoAttivo(), { wrapper });
+
+    const initialActionsRenders = actionsRenders;
+    const initialListRenders = listRenders;
+
+    // When: aggiorna bozza e riceve messaggi nel gruppo
+    act(() => {
+      actionsHook.result.current.selezionaGruppo(groupId);
+    });
+    const rendersAfterSelect = listRenders;
+    act(() => {
+      store.dispatch(bozzaGruppoAggiornata({ groupId, bozza: 'digitazione' }));
+      store.dispatch(
+        messaggioGruppoRicevuto({
+          groupId,
+          messaggio: {
+            id: 'gm-2',
+            mittenteId: bob.tacitusId,
+            mittenteNickname: bob.nickname,
+            direzione: 'ricevuto',
+            testo: 'ciao',
+            creatoIl: 2_000,
+          },
+        }),
+      );
+    });
+
+    // Then: useAzioniGruppi non si ri-renderizza MAI, useElencoGruppi non si ri-renderizza su bozza/messaggio del gruppo attivo (nonLetti invariati)
+    expect(actionsRenders).toBe(initialActionsRenders);
+    expect(rendersAfterSelect).toBeGreaterThanOrEqual(initialListRenders);
+    expect(listRenders).toBe(rendersAfterSelect);
+    expect(listHook.result.current.gruppi).toHaveLength(1);
+    expect(activeHook.result.current?.gruppo.messaggi).toHaveLength(1);
   });
 });

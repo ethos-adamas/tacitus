@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type {
   GroupId,
   Gruppo,
@@ -14,8 +14,7 @@ import {
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   createMessageSearchIndex,
-  normalizeSearchText,
-  type MessageSearchIndex,
+  normalizeSearchString,
   type SearchableChat,
   type SearchableMessage,
   type SearchChatKind,
@@ -32,47 +31,132 @@ export type GlobalChatMatch = Readonly<{
   renamed?: boolean;
 }>;
 
-type GlobalSearchCache = {
-  index: MessageSearchIndex;
-  direct: Map<
-    TacitusId,
-    {
-      source: readonly Messaggio[];
-      nickname: string;
-      mapped: SearchableMessage[];
-    }
+type DirectCacheEntry = {
+  source: readonly Messaggio[];
+  nickname: string;
+  senderMetaVersion: number;
+  mapped: SearchableMessage[];
+};
+
+type GroupCacheEntry = {
+  source: readonly MessaggioGruppo[];
+  membri: Readonly<Record<TacitusId, MembroGruppo>>;
+  contatti?: Readonly<Record<TacitusId, Contatto>>;
+  ownId?: TacitusId;
+  ownNickname?: string;
+  senderMetaVersion: number;
+  mapped: SearchableMessage[];
+};
+
+type SavedCacheEntry = {
+  source: readonly Messaggio[];
+  senderMetaVersion: number;
+  mapped: SearchableMessage[];
+};
+
+type GlobalSyncSnapshot = {
+  chats: readonly SearchableChat[];
+  originalByScopeId: ReadonlyMap<string, string>;
+  version: number;
+};
+
+type GlobalSearchSyncInput = {
+  contatti?: Readonly<Record<TacitusId, Contatto>>;
+  conversazioni?: Readonly<
+    Record<TacitusId, { messaggi: readonly Messaggio[] }>
   >;
-  groups: Map<
-    GroupId,
-    {
-      source: readonly MessaggioGruppo[];
-      membri: Readonly<Record<TacitusId, MembroGruppo>>;
-      contatti?: Readonly<Record<TacitusId, Contatto>>;
-      ownId?: TacitusId;
-      ownNickname?: string;
-      mapped: SearchableMessage[];
-    }
-  >;
-  saved: Map<
-    string,
-    { source: readonly Messaggio[]; mapped: SearchableMessage[] }
-  >;
+  perGruppo?: Readonly<Record<GroupId, Gruppo>>;
+  messaggiSalvati?: readonly Messaggio[];
+  identita?: { tacitusId: TacitusId; nickname: string };
+};
+
+type GlobalSearchStore = {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => GlobalSyncSnapshot;
+  clear: () => void;
+  sync: (input: GlobalSearchSyncInput) => void;
+  search: (query: string, limit: number) => SearchHit[];
+};
+
+type InChatSyncSnapshot = {
+  scopeId: string;
+  version: number;
+};
+
+type InChatSearchStore = {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => InChatSyncSnapshot;
+  clear: () => void;
+  sync: (
+    scopeId: string,
+    kind: SearchChatKind,
+    title: string,
+    messages: readonly Messaggio[] | readonly MessaggioGruppo[],
+  ) => void;
+  search: (query: string, scopeId: string) => SearchHit[];
 };
 
 const MAX_GLOBAL_MESSAGE_HITS = 50;
+const EMPTY_CHAT_MATCHES: readonly GlobalChatMatch[] = [];
 const EMPTY_HITS: readonly SearchHit[] = [];
+const EMPTY_CHATS: readonly SearchableChat[] = [];
+const EMPTY_ORIGINAL_MAP: ReadonlyMap<string, string> = new Map();
+const INITIAL_GLOBAL_SNAPSHOT: GlobalSyncSnapshot = {
+  chats: EMPTY_CHATS,
+  originalByScopeId: EMPTY_ORIGINAL_MAP,
+  version: 0,
+};
+const INITIAL_IN_CHAT_SNAPSHOT: InChatSyncSnapshot = {
+  scopeId: '',
+  version: 0,
+};
+
+const isTailAppend = <T extends { id: string }>(
+  prev: readonly T[],
+  next: readonly T[],
+): boolean =>
+  prev.length > 0 &&
+  next.length >= prev.length &&
+  next[0]?.id === prev[0]?.id &&
+  next[prev.length - 1]?.id === prev[prev.length - 1]?.id;
+
+const mapDirectMessage = (
+  item: Messaggio,
+  contactNickname: string,
+): SearchableMessage => ({
+  id: item.id,
+  text: item.testo,
+  createdAt: item.creatoIl,
+  direction: item.direzione,
+  senderName: item.direzione === 'inviato' ? 'Tu' : contactNickname,
+});
 
 const toSearchableDirectMessages = (
   messages: readonly Messaggio[],
   contactNickname: string,
 ): SearchableMessage[] =>
-  messages.map(item => ({
-    id: item.id,
-    text: item.testo,
-    createdAt: item.creatoIl,
-    direction: item.direzione,
-    senderName: item.direzione === 'inviato' ? 'Tu' : contactNickname,
-  }));
+  messages.map(item => mapDirectMessage(item, contactNickname));
+
+const mapGroupMessage = (
+  item: MessaggioGruppo,
+  membri?: Readonly<Record<TacitusId, MembroGruppo>>,
+  ownId?: TacitusId,
+  ownNickname?: string,
+  contatti?: Readonly<Record<TacitusId, Contatto>>,
+): SearchableMessage => ({
+  id: item.id,
+  text: item.testo,
+  createdAt: item.creatoIl,
+  direction: item.direzione,
+  senderName:
+    item.direzione === 'inviato'
+      ? 'Tu'
+      : ownId && item.mittenteId === ownId && ownNickname
+        ? ownNickname
+        : contatti?.[item.mittenteId]
+          ? nomeVisualizzatoContatto(contatti[item.mittenteId])
+          : (membri?.[item.mittenteId]?.nickname ?? item.mittenteNickname),
+});
 
 const toSearchableGroupMessages = (
   messages: readonly MessaggioGruppo[],
@@ -81,27 +165,332 @@ const toSearchableGroupMessages = (
   ownNickname?: string,
   contatti?: Readonly<Record<TacitusId, Contatto>>,
 ): SearchableMessage[] =>
-  messages.map(item => ({
-    id: item.id,
-    text: item.testo,
-    createdAt: item.creatoIl,
-    direction: item.direzione,
-    senderName:
-      item.direzione === 'inviato'
-        ? 'Tu'
-        : ownId && item.mittenteId === ownId && ownNickname
-          ? ownNickname
-          : contatti?.[item.mittenteId]
-            ? nomeVisualizzatoContatto(contatti[item.mittenteId])
-            : (membri?.[item.mittenteId]?.nickname ?? item.mittenteNickname),
-  }));
+  messages.map(item =>
+    mapGroupMessage(item, membri, ownId, ownNickname, contatti),
+  );
+
+const createGlobalSearchStore = (): GlobalSearchStore => {
+  const index = createMessageSearchIndex();
+  const direct = new Map<TacitusId, DirectCacheEntry>();
+  const groups = new Map<GroupId, GroupCacheEntry>();
+  const saved = new Map<string, SavedCacheEntry>();
+  const listeners = new Set<() => void>();
+  let snapshot: GlobalSyncSnapshot = INITIAL_GLOBAL_SNAPSHOT;
+
+  const publish = (next: GlobalSyncSnapshot): void => {
+    snapshot = next;
+    listeners.forEach(listener => listener());
+  };
+
+  return {
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => snapshot,
+    clear: () => {
+      index.clear();
+      direct.clear();
+      groups.clear();
+      saved.clear();
+      if (snapshot.version !== 0) {
+        publish(INITIAL_GLOBAL_SNAPSHOT);
+      }
+    },
+    sync: ({
+      contatti,
+      conversazioni,
+      perGruppo,
+      messaggiSalvati,
+      identita,
+    }) => {
+      const chats: SearchableChat[] = [];
+      const originalByScopeId = new Map<string, string>();
+      const seenDirect = new Set<TacitusId>();
+
+      for (const contatto of Object.values(contatti ?? {})) {
+        const conv = conversazioni?.[contatto.tacitusId];
+        if (!conv) continue;
+        seenDirect.add(contatto.tacitusId);
+        const displayName = nomeVisualizzatoContatto(contatto);
+        if (haNicknameLocale(contatto)) {
+          originalByScopeId.set(contatto.tacitusId, contatto.nickname);
+        }
+        const cached = direct.get(contatto.tacitusId);
+        let mapped: SearchableMessage[];
+        let senderMetaVersion: number;
+        if (
+          cached &&
+          cached.source === conv.messaggi &&
+          cached.nickname === displayName
+        ) {
+          mapped = cached.mapped;
+          senderMetaVersion = cached.senderMetaVersion;
+        } else if (
+          cached &&
+          cached.nickname === displayName &&
+          isTailAppend(cached.source, conv.messaggi)
+        ) {
+          const added = conv.messaggi
+            .slice(cached.source.length)
+            .map(item => mapDirectMessage(item, displayName));
+          mapped =
+            added.length > 0 ? [...cached.mapped, ...added] : cached.mapped;
+          senderMetaVersion = cached.senderMetaVersion;
+          direct.set(contatto.tacitusId, {
+            source: conv.messaggi,
+            nickname: displayName,
+            senderMetaVersion,
+            mapped,
+          });
+        } else {
+          mapped = toSearchableDirectMessages(conv.messaggi, displayName);
+          senderMetaVersion = (cached?.senderMetaVersion ?? 0) + 1;
+          direct.set(contatto.tacitusId, {
+            source: conv.messaggi,
+            nickname: displayName,
+            senderMetaVersion,
+            mapped,
+          });
+        }
+        chats.push({
+          scopeId: contatto.tacitusId,
+          kind: 'contatto',
+          title: displayName,
+          messages: mapped,
+          senderMetaVersion,
+        });
+      }
+      for (const id of Array.from(direct.keys())) {
+        if (!seenDirect.has(id)) direct.delete(id);
+      }
+
+      const seenGroups = new Set<GroupId>();
+      for (const gruppo of Object.values(perGruppo ?? {}) as Gruppo[]) {
+        seenGroups.add(gruppo.groupId);
+        const cached = groups.get(gruppo.groupId);
+        const sameSenderMeta =
+          cached !== undefined &&
+          cached.membri === gruppo.membri &&
+          cached.contatti === contatti &&
+          cached.ownId === identita?.tacitusId &&
+          cached.ownNickname === identita?.nickname;
+        let mapped: SearchableMessage[];
+        let senderMetaVersion: number;
+        if (sameSenderMeta && cached.source === gruppo.messaggi) {
+          mapped = cached.mapped;
+          senderMetaVersion = cached.senderMetaVersion;
+        } else if (
+          sameSenderMeta &&
+          isTailAppend(cached.source, gruppo.messaggi)
+        ) {
+          const added = gruppo.messaggi
+            .slice(cached.source.length)
+            .map(item =>
+              mapGroupMessage(
+                item,
+                gruppo.membri,
+                identita?.tacitusId,
+                identita?.nickname,
+                contatti,
+              ),
+            );
+          mapped =
+            added.length > 0 ? [...cached.mapped, ...added] : cached.mapped;
+          senderMetaVersion = cached.senderMetaVersion;
+          groups.set(gruppo.groupId, {
+            source: gruppo.messaggi,
+            membri: gruppo.membri,
+            contatti,
+            ownId: identita?.tacitusId,
+            ownNickname: identita?.nickname,
+            senderMetaVersion,
+            mapped,
+          });
+        } else {
+          mapped = toSearchableGroupMessages(
+            gruppo.messaggi,
+            gruppo.membri,
+            identita?.tacitusId,
+            identita?.nickname,
+            contatti,
+          );
+          senderMetaVersion = (cached?.senderMetaVersion ?? 0) + 1;
+          groups.set(gruppo.groupId, {
+            source: gruppo.messaggi,
+            membri: gruppo.membri,
+            contatti,
+            ownId: identita?.tacitusId,
+            ownNickname: identita?.nickname,
+            senderMetaVersion,
+            mapped,
+          });
+        }
+        chats.push({
+          scopeId: gruppo.groupId,
+          kind: 'gruppo',
+          title: gruppo.nome,
+          messages: mapped,
+          senderMetaVersion,
+        });
+      }
+      for (const id of Array.from(groups.keys())) {
+        if (!seenGroups.has(id)) groups.delete(id);
+      }
+
+      if (identita && messaggiSalvati) {
+        const savedScopeId = identita.tacitusId;
+        const cachedSaved = saved.get(savedScopeId);
+        let mappedSaved: SearchableMessage[];
+        let senderMetaVersion: number;
+        if (cachedSaved && cachedSaved.source === messaggiSalvati) {
+          mappedSaved = cachedSaved.mapped;
+          senderMetaVersion = cachedSaved.senderMetaVersion;
+        } else if (
+          cachedSaved &&
+          isTailAppend(cachedSaved.source, messaggiSalvati)
+        ) {
+          const added = messaggiSalvati
+            .slice(cachedSaved.source.length)
+            .map(item => mapDirectMessage(item, 'Tu'));
+          mappedSaved =
+            added.length > 0
+              ? [...cachedSaved.mapped, ...added]
+              : cachedSaved.mapped;
+          senderMetaVersion = cachedSaved.senderMetaVersion;
+          saved.set(savedScopeId, {
+            source: messaggiSalvati,
+            senderMetaVersion,
+            mapped: mappedSaved,
+          });
+        } else {
+          mappedSaved = toSearchableDirectMessages(messaggiSalvati, 'Tu');
+          senderMetaVersion = (cachedSaved?.senderMetaVersion ?? 0) + 1;
+          saved.set(savedScopeId, {
+            source: messaggiSalvati,
+            senderMetaVersion,
+            mapped: mappedSaved,
+          });
+        }
+        chats.push({
+          scopeId: savedScopeId,
+          kind: 'salvati',
+          title: 'Messaggi salvati',
+          messages: mappedSaved,
+          senderMetaVersion,
+        });
+      }
+
+      index.syncChats(chats);
+      publish({
+        chats,
+        originalByScopeId,
+        version: snapshot.version + 1,
+      });
+    },
+    search: (query, limit) => index.search(query, { limit }),
+  };
+};
+
+const createInChatSearchStore = (): InChatSearchStore => {
+  const index = createMessageSearchIndex();
+  const listeners = new Set<() => void>();
+  let snapshot: InChatSyncSnapshot = INITIAL_IN_CHAT_SNAPSHOT;
+  let lastScopeId: string | undefined;
+  let lastKind: SearchChatKind | undefined;
+  let lastTitle: string | undefined;
+  let lastSource: readonly Messaggio[] | readonly MessaggioGruppo[] | undefined;
+  let senderMetaVersion = 0;
+  let mapped: SearchableMessage[] = [];
+
+  const publish = (next: InChatSyncSnapshot): void => {
+    snapshot = next;
+    listeners.forEach(listener => listener());
+  };
+
+  return {
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => snapshot,
+    clear: () => {
+      index.clear();
+      lastScopeId = undefined;
+      lastKind = undefined;
+      lastTitle = undefined;
+      lastSource = undefined;
+      mapped = [];
+      if (snapshot.version !== 0) {
+        publish(INITIAL_IN_CHAT_SNAPSHOT);
+      }
+    },
+    sync: (scopeId, kind, title, messages) => {
+      const sameScopeAndMeta =
+        lastScopeId === scopeId && lastKind === kind && lastTitle === title;
+      if (sameScopeAndMeta && lastSource === messages) {
+        // Unchanged reference: keep existing mapped messages.
+      } else if (
+        sameScopeAndMeta &&
+        lastSource &&
+        isTailAppend(lastSource, messages)
+      ) {
+        const added =
+          kind === 'gruppo'
+            ? toSearchableGroupMessages(
+                (messages as readonly MessaggioGruppo[]).slice(
+                  lastSource.length,
+                ),
+              )
+            : toSearchableDirectMessages(
+                (messages as readonly Messaggio[]).slice(lastSource.length),
+                title,
+              );
+        mapped = added.length > 0 ? [...mapped, ...added] : mapped;
+        lastSource = messages;
+      } else {
+        mapped =
+          kind === 'gruppo'
+            ? toSearchableGroupMessages(messages as readonly MessaggioGruppo[])
+            : toSearchableDirectMessages(
+                messages as readonly Messaggio[],
+                title,
+              );
+        senderMetaVersion += 1;
+        lastScopeId = scopeId;
+        lastKind = kind;
+        lastTitle = title;
+        lastSource = messages;
+      }
+
+      index.syncChats([
+        {
+          scopeId,
+          kind,
+          title,
+          messages: mapped,
+          senderMetaVersion,
+        },
+      ]);
+      publish({
+        scopeId,
+        version: snapshot.version + 1,
+      });
+    },
+    search: (query, scopeId) => index.search(query, { scopeId }),
+  };
+};
 
 const matchChatsByTitle = (
   chats: readonly SearchableChat[],
   query: string,
   originalByScopeId: ReadonlyMap<string, string>,
 ): GlobalChatMatch[] => {
-  const { normalized } = normalizeSearchText(query.trim());
+  const normalized = normalizeSearchString(query.trim());
   if (!normalized) return [];
   const matches: GlobalChatMatch[] = [];
   for (const chat of chats) {
@@ -109,12 +498,10 @@ const matchChatsByTitle = (
       chat.kind === 'contatto'
         ? originalByScopeId.get(chat.scopeId)
         : undefined;
-    const titleMatches = normalizeSearchText(chat.title).normalized.includes(
-      normalized,
-    );
+    const titleMatches = normalizeSearchString(chat.title).includes(normalized);
     const originalMatches =
       originalNickname !== undefined &&
-      normalizeSearchText(originalNickname).normalized.includes(normalized);
+      normalizeSearchString(originalNickname).includes(normalized);
     if (titleMatches || originalMatches) {
       matches.push({
         scopeId: chat.scopeId,
@@ -147,144 +534,48 @@ export const useRicercaGlobale = (
       ? state.identitaLocale.identita
       : undefined,
   );
-  const [cache] = useState<GlobalSearchCache>(() => ({
-    index: createMessageSearchIndex(),
-    direct: new Map(),
-    groups: new Map(),
-    saved: new Map(),
-  }));
+  const [searchStore] = useState<GlobalSearchStore>(createGlobalSearchStore);
+  const syncSnapshot = useSyncExternalStore(
+    searchStore.subscribe,
+    searchStore.getSnapshot,
+    searchStore.getSnapshot,
+  );
 
   useEffect(() => {
     if (!active) {
-      cache.index.clear();
-      cache.direct.clear();
-      cache.groups.clear();
-      cache.saved.clear();
+      searchStore.clear();
+      return;
     }
-  }, [active, cache]);
-
-  return useMemo(() => {
-    const trimmed = query.trim();
-    if (!active || !trimmed) {
-      return { chatMatches: [], messageHits: [] };
-    }
-    const chats: SearchableChat[] = [];
-    const originalByScopeId = new Map<string, string>();
-    const seenDirect = new Set<TacitusId>();
-    for (const contatto of Object.values(contatti ?? {})) {
-      const conv = conversazioni?.[contatto.tacitusId];
-      if (!conv) continue;
-      seenDirect.add(contatto.tacitusId);
-      const displayName = nomeVisualizzatoContatto(contatto);
-      if (haNicknameLocale(contatto)) {
-        originalByScopeId.set(contatto.tacitusId, contatto.nickname);
-      }
-      const cached = cache.direct.get(contatto.tacitusId);
-      let mapped: SearchableMessage[];
-      if (
-        cached &&
-        cached.source === conv.messaggi &&
-        cached.nickname === displayName
-      ) {
-        mapped = cached.mapped;
-      } else {
-        mapped = toSearchableDirectMessages(conv.messaggi, displayName);
-        cache.direct.set(contatto.tacitusId, {
-          source: conv.messaggi,
-          nickname: displayName,
-          mapped,
-        });
-      }
-      chats.push({
-        scopeId: contatto.tacitusId,
-        kind: 'contatto',
-        title: displayName,
-        messages: mapped,
-      });
-    }
-    for (const id of Array.from(cache.direct.keys())) {
-      if (!seenDirect.has(id)) cache.direct.delete(id);
-    }
-
-    const seenGroups = new Set<GroupId>();
-    for (const gruppo of Object.values(perGruppo ?? {}) as Gruppo[]) {
-      seenGroups.add(gruppo.groupId);
-      const cached = cache.groups.get(gruppo.groupId);
-      let mapped: SearchableMessage[];
-      if (
-        cached &&
-        cached.source === gruppo.messaggi &&
-        cached.membri === gruppo.membri &&
-        cached.contatti === contatti &&
-        cached.ownId === identita?.tacitusId &&
-        cached.ownNickname === identita?.nickname
-      ) {
-        mapped = cached.mapped;
-      } else {
-        mapped = toSearchableGroupMessages(
-          gruppo.messaggi,
-          gruppo.membri,
-          identita?.tacitusId,
-          identita?.nickname,
-          contatti,
-        );
-        cache.groups.set(gruppo.groupId, {
-          source: gruppo.messaggi,
-          membri: gruppo.membri,
-          contatti,
-          ownId: identita?.tacitusId,
-          ownNickname: identita?.nickname,
-          mapped,
-        });
-      }
-      chats.push({
-        scopeId: gruppo.groupId,
-        kind: 'gruppo',
-        title: gruppo.nome,
-        messages: mapped,
-      });
-    }
-    for (const id of Array.from(cache.groups.keys())) {
-      if (!seenGroups.has(id)) cache.groups.delete(id);
-    }
-
-    if (identita && messaggiSalvati) {
-      const savedScopeId = identita.tacitusId;
-      const cachedSaved = cache.saved.get(savedScopeId);
-      let mappedSaved: SearchableMessage[];
-      if (cachedSaved && cachedSaved.source === messaggiSalvati) {
-        mappedSaved = cachedSaved.mapped;
-      } else {
-        mappedSaved = toSearchableDirectMessages(messaggiSalvati, 'Tu');
-        cache.saved.set(savedScopeId, {
-          source: messaggiSalvati,
-          mapped: mappedSaved,
-        });
-      }
-      chats.push({
-        scopeId: savedScopeId,
-        kind: 'salvati',
-        title: 'Messaggi salvati',
-        messages: mappedSaved,
-      });
-    }
-
-    cache.index.syncChats(chats);
-    const chatMatches = matchChatsByTitle(chats, trimmed, originalByScopeId);
-    const messageHits = cache.index.search(trimmed, {
-      limit: MAX_GLOBAL_MESSAGE_HITS,
+    searchStore.sync({
+      contatti,
+      conversazioni,
+      perGruppo,
+      messaggiSalvati,
+      identita,
     });
-    return { chatMatches, messageHits };
   }, [
     active,
-    cache,
     contatti,
     conversazioni,
     identita,
     messaggiSalvati,
     perGruppo,
-    query,
+    searchStore,
   ]);
+
+  return useMemo(() => {
+    const trimmed = query.trim();
+    if (!active || !trimmed || syncSnapshot.version === 0) {
+      return { chatMatches: EMPTY_CHAT_MATCHES, messageHits: EMPTY_HITS };
+    }
+    const chatMatches = matchChatsByTitle(
+      syncSnapshot.chats,
+      trimmed,
+      syncSnapshot.originalByScopeId,
+    );
+    const messageHits = searchStore.search(trimmed, MAX_GLOBAL_MESSAGE_HITS);
+    return { chatMatches, messageHits };
+  }, [active, query, searchStore, syncSnapshot]);
 };
 
 export const useRicercaInChat = (
@@ -299,38 +590,32 @@ export const useRicercaInChat = (
   rangesByMessageId:
     ReadonlyMap<string, readonly SearchMatchRange[]> | undefined;
 } => {
-  const [index] = useState<MessageSearchIndex>(() =>
-    createMessageSearchIndex(),
+  const [searchStore] = useState<InChatSearchStore>(createInChatSearchStore);
+  const syncState = useSyncExternalStore(
+    searchStore.subscribe,
+    searchStore.getSnapshot,
+    searchStore.getSnapshot,
   );
 
   useEffect(() => {
     if (!active) {
-      index.clear();
+      searchStore.clear();
+      return;
     }
-  }, [active, index, scopeId]);
-
-  const searchableMessages = useMemo(() => {
-    if (!active) return undefined;
-    if (kind === 'gruppo') {
-      return toSearchableGroupMessages(messages as readonly MessaggioGruppo[]);
-    }
-    return toSearchableDirectMessages(messages as readonly Messaggio[], title);
-  }, [active, kind, messages, title]);
+    searchStore.sync(scopeId, kind, title, messages);
+  }, [active, kind, messages, scopeId, searchStore, title]);
 
   return useMemo(() => {
     const trimmed = query.trim();
-    if (!active || !searchableMessages || !trimmed) {
+    if (
+      !active ||
+      !trimmed ||
+      syncState.version === 0 ||
+      syncState.scopeId !== scopeId
+    ) {
       return { hits: EMPTY_HITS, rangesByMessageId: undefined };
     }
-    index.syncChats([
-      {
-        scopeId,
-        kind,
-        title,
-        messages: searchableMessages,
-      },
-    ]);
-    const hits = index.search(trimmed, { scopeId });
+    const hits = searchStore.search(trimmed, scopeId);
     if (hits.length === 0) {
       return { hits: EMPTY_HITS, rangesByMessageId: undefined };
     }
@@ -341,5 +626,5 @@ export const useRicercaInChat = (
       }
     }
     return { hits, rangesByMessageId };
-  }, [active, index, kind, query, scopeId, searchableMessages, title]);
+  }, [active, query, scopeId, searchStore, syncState]);
 };

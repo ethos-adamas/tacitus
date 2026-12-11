@@ -526,7 +526,7 @@ it('mostra lo stato e il messaggio di errore push nelle impostazioni quando push
   ).toBeDefined();
 });
 
-it('chiude il pannello impostazioni quando apre una sotto-modale come Blocco con Passcode', () => {
+it('chiude il pannello impostazioni quando apre una sotto-modale come Blocco con Passcode', async () => {
   // Given
   renderHeader();
   expect(screen.getByText('Impostazioni Tacitus')).toBeDefined();
@@ -536,7 +536,7 @@ it('chiude il pannello impostazioni quando apre una sotto-modale come Blocco con
 
   // Then: la modale Blocco con passcode si apre e il pannello impostazioni sottostante si chiude
   expect(
-    screen.getByRole('heading', { name: /Blocco con passcode/i }),
+    await screen.findByRole('heading', { name: /Blocco con passcode/i }),
   ).toBeDefined();
   expect(screen.queryByText('Impostazioni Tacitus')).toBeNull();
 });
@@ -592,7 +592,7 @@ it('apre Cambia nickname chiudendo il pannello impostazioni e mostra .connection
   // Then: il pannello impostazioni si chiude e si apre la modale Cambia nickname
   expect(screen.queryByText('Impostazioni Tacitus')).toBeNull();
   expect(
-    screen.getByRole('heading', { name: 'Cambia nickname' }),
+    await screen.findByRole('heading', { name: 'Cambia nickname' }),
   ).toBeDefined();
 
   // When: chiude la modale Cambia nickname
@@ -618,7 +618,7 @@ it('ripristina il focus su Impostazioni alla chiusura di ShareIdentityDialog, Ap
   fireEvent.click(settingsButton);
   fireEvent.click(screen.getByRole('button', { name: 'Mostra QR e link' }));
   expect(
-    screen.getByRole('heading', { name: 'Il tuo contatto Tacitus' }),
+    await screen.findByRole('heading', { name: 'Il tuo contatto Tacitus' }),
   ).toBeDefined();
   fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
 
@@ -629,7 +629,7 @@ it('ripristina il focus su Impostazioni alla chiusura di ShareIdentityDialog, Ap
   fireEvent.click(settingsButton);
   fireEvent.click(screen.getByRole('button', { name: /Blocco con passcode/i }));
   expect(
-    screen.getByRole('heading', { name: /Blocco con passcode/i }),
+    await screen.findByRole('heading', { name: /Blocco con passcode/i }),
   ).toBeDefined();
   fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
 
@@ -639,7 +639,9 @@ it('ripristina il focus su Impostazioni alla chiusura di ShareIdentityDialog, Ap
   // When: apre e chiude "Dispositivi"
   fireEvent.click(settingsButton);
   fireEvent.click(screen.getByRole('button', { name: 'Dispositivi' }));
-  expect(screen.getByRole('heading', { name: 'Dispositivi' })).toBeDefined();
+  expect(
+    await screen.findByRole('heading', { name: 'Dispositivi' }),
+  ).toBeDefined();
   fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
 
   // Then: focus sul pulsante Impostazioni
@@ -697,9 +699,9 @@ it('mostra il badge non letto sul pulsante Novità e il link GitHub, apre la cro
 
   // Then: si apre ChangelogDialog con v3.4.0 dal CHANGELOG reale, versione corrente marcata Nuova e lettura salvata
   expect(
-    screen.getByRole('heading', { name: 'Novità e versioni' }),
+    await screen.findByRole('heading', { name: 'Novità e versioni' }),
   ).toBeDefined();
-  expect(screen.getByRole('heading', { name: 'v3.4.0' })).toBeDefined();
+  expect(await screen.findByRole('heading', { name: 'v3.4.0' })).toBeDefined();
   const currentReleaseArticle = screen
     .getByRole('heading', { name: `v${version}` })
     .closest('article.changelog-release');
@@ -767,7 +769,7 @@ it('mostra "Novità" nel footer delle Impostazioni prima della lettura, "Letto" 
   // Then: Impostazioni si chiude, ChangelogDialog si apre e persiste la versione corrente
   expect(document.querySelector('.settings-panel')).toBeNull();
   expect(
-    screen.getByRole('heading', { name: 'Novità e versioni' }),
+    await screen.findByRole('heading', { name: 'Novità e versioni' }),
   ).toBeDefined();
   expect(storage.get(CHANGELOG_LAST_READ_VERSION_KEY)).toBe(version);
 

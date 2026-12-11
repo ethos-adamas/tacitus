@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseGroupId } from '../gruppi';
 import { parseTacitusId } from '../tacitusId';
 import {
@@ -8,6 +8,7 @@ import {
   confrontaHlc,
   creaCodiceAccoppiamento,
   fondiHlc,
+  MAX_SYNC_LOG_ENTRIES,
   parseCodiceAccoppiamento,
   type EventoLogSync,
 } from '../sincronizzazioneDispositivi';
@@ -214,5 +215,63 @@ describe('Eventual Consistency & Multi-Device Sync (CRDT / HLC)', () => {
     expect(calcolaDeltaMancante(first.log, { dev_beta02: 2 })).toEqual([
       deltaRemoto[2],
     ]);
+  });
+
+  it('usa il fast-path O(1) tail-append in applicaDeltaIdempotente senza sort per un singolo evento strettamente successivo', () => {
+    // Given: un log pieno a MAX_SYNC_LOG_ENTRIES voci ordinate per HLC
+    const log: EventoLogSync[] = [];
+    for (let i = 1; i <= MAX_SYNC_LOG_ENTRIES; i += 1) {
+      log.push({
+        originDeviceId: 'dev_a',
+        seq: i,
+        hlc: { wallMs: 1_000 + i, counter: 0, deviceId: 'dev_a' },
+        op: {
+          kind: 'messaggio.salvato',
+          messaggio: {
+            id: `m-${i}`,
+            direzione: 'inviato',
+            testo: `msg ${i}`,
+            creatoIl: 1_000 + i,
+          },
+        },
+      });
+    }
+    const vettore = { dev_a: MAX_SYNC_LOG_ENTRIES };
+    const minSeq = { dev_a: 1 };
+    const nextEntry: EventoLogSync = {
+      originDeviceId: 'dev_a',
+      seq: MAX_SYNC_LOG_ENTRIES + 1,
+      hlc: {
+        wallMs: 1_000 + MAX_SYNC_LOG_ENTRIES + 1,
+        counter: 0,
+        deviceId: 'dev_a',
+      },
+      op: {
+        kind: 'messaggio.salvato',
+        messaggio: {
+          id: 'm-next',
+          direzione: 'inviato',
+          testo: 'nuovo',
+          creatoIl: 1_000 + MAX_SYNC_LOG_ENTRIES + 1,
+        },
+      },
+    };
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+
+    try {
+      // When
+      const result = applicaDeltaIdempotente(log, vettore, [nextEntry], minSeq);
+
+      // Then: nessun sort, finestra troncata a MAX_SYNC_LOG_ENTRIES, minSeq aggiornato a 2
+      expect(sortSpy).not.toHaveBeenCalled();
+      expect(result.log).toHaveLength(MAX_SYNC_LOG_ENTRIES);
+      expect(result.log[0].seq).toBe(2);
+      expect(result.log[result.log.length - 1]).toBe(nextEntry);
+      expect(result.nuoviEventi).toEqual([nextEntry]);
+      expect(result.vettore).toEqual({ dev_a: MAX_SYNC_LOG_ENTRIES + 1 });
+      expect(result.minSeqPerOrigine).toEqual({ dev_a: 2 });
+    } finally {
+      sortSpy.mockRestore();
+    }
   });
 });

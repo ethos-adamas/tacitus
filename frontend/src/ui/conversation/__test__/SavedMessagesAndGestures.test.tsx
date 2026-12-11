@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -116,7 +122,9 @@ describe('Messaggi salvati e gesture swipe PWA su mobile', () => {
       value: 390,
     });
     const { container, store } = setupAuthenticatedApp();
-    store.dispatch(conversazioneSelezionata(bobId));
+    act(() => {
+      store.dispatch(conversazioneSelezionata(bobId));
+    });
     expect(store.getState().conversazioni.idConversazioneAttiva).toBe(bobId);
 
     const shell = container.querySelector('main.app-shell')!;

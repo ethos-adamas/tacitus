@@ -190,9 +190,7 @@ const sendFrame = (groupId: GroupId, frame: GroupAlbumFrame): string | void => {
     Date.now(),
     generaMessaggioId(),
   );
-  const richiesta = relayAttivo().inviaMessaggioGruppo(groupId, body);
-  store.dispatch(statoCrittograficoAggiornato());
-  return richiesta;
+  return relayAttivo().inviaMessaggioGruppo(groupId, body);
 };
 
 const sendAndConfirm = (
@@ -293,12 +291,14 @@ export const inviaAlbumGruppo = async (
   const identity = leggiIdentitaLocale();
   const creatoIl = Date.now();
   let completed = false;
+  let sentAnyFrame = false;
   try {
     progress(groupId, 'Preparazione album…');
     await saveAlbum(identity, groupId, transfer.id, images);
     if (outgoing !== transfer) {
       throw new Error('Trasferimento album interrotto.');
     }
+    sentAnyFrame = true;
     await sendAndConfirm(transfer, groupId, {
       type: 'group.album.start',
       id: transfer.id,
@@ -361,6 +361,9 @@ export const inviaAlbumGruppo = async (
     }
     report(reason);
   } finally {
+    if (sentAnyFrame) {
+      store.dispatch(statoCrittograficoAggiornato());
+    }
     if (outgoing === transfer) {
       outgoing = undefined;
       clearProgressIfIdle(groupId);

@@ -62,6 +62,23 @@ export const unisciMessaggiCronologici = <
   esistenti: readonly T[],
   inArrivo: readonly T[],
 ): { uniti: T[]; aggiunti: number } => {
+  if (inArrivo.length === 0) {
+    return { uniti: [...esistenti], aggiunti: 0 };
+  }
+  if (inArrivo.length === 1) {
+    const incoming = inArrivo[0];
+    if (esistenti.length === 0) {
+      return { uniti: [incoming], aggiunti: 1 };
+    }
+    const last = esistenti[esistenti.length - 1];
+    if (
+      incoming.creatoIl > last.creatoIl ||
+      (incoming.creatoIl === last.creatoIl &&
+        incoming.id.localeCompare(last.id) > 0)
+    ) {
+      return { uniti: [...esistenti, incoming], aggiunti: 1 };
+    }
+  }
   const byId = new Map<string, T>();
   for (const item of esistenti) {
     byId.set(item.id, item);

@@ -8,7 +8,10 @@ import { annullaAlbum } from '../album/trasferimentiAlbum';
 import { annullaAlbumGruppo } from '../album/trasferimentiAlbumGruppo';
 import { svuotaAnteprime } from '../album/anteprimeAlbum';
 import { annullaFile } from '../files/trasferimentiFile';
-import { buildPersistedState } from '../listeners/persistenzaListeners';
+import {
+  buildPersistedState,
+  flushPendingPersistence,
+} from '../listeners/persistenzaListeners';
 import { preferenzeAlbumCaricate } from '../store/albumSlice';
 import { conversazioniCaricate } from '../store/conversazioniSlice';
 import {
@@ -393,6 +396,7 @@ export const useGestioneIdentitaLocale = () => {
   const blocca = () => {
     const state = store.getState().identitaLocale;
     if (state.stato !== 'pronta' || !state.appLockAttivo) return;
+    flushPendingPersistence();
     annullaAlbum();
     annullaAlbumGruppo();
     annullaFile();

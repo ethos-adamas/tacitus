@@ -100,7 +100,6 @@ const send = (peer: TacitusId, frame: AlbumFrame) => {
       }
     }
   }
-  store.dispatch(statoCrittograficoAggiornato());
 };
 const report = (reason: unknown) => {
   store.dispatch(
@@ -131,6 +130,7 @@ const touch = (transfer: Incoming, timeout = 30_000) => {
     } catch {
       /* disconnected */
     }
+    store.dispatch(statoCrittograficoAggiornato());
     report(new Error('Trasferimento album scaduto. Puoi riprovare.'));
   }, timeout);
 };
@@ -163,8 +163,12 @@ export const rispondiAlbum = (peer: TacitusId, accepted: boolean): void => {
   } else removeIncoming(transfer);
   try {
     send(peer, { type: 'album.answer', id: transfer.id, accepted });
+    if (!accepted) {
+      store.dispatch(statoCrittograficoAggiornato());
+    }
   } catch (reason) {
     removeIncoming(transfer);
+    store.dispatch(statoCrittograficoAggiornato());
     report(reason);
   }
 };
@@ -227,12 +231,14 @@ export const inviaAlbum = async (
   const identity = leggiIdentitaLocale();
   const creatoIl = Date.now();
   let completed = false;
+  let sentAnyFrame = false;
   try {
     progress(peer, 'Preparazione album…');
     await saveAlbum(identity, peer, transfer.id, images);
     if (outgoing !== transfer)
       throw new Error('Trasferimento album interrotto.');
     progress(peer, 'In attesa del consenso…');
+    sentAnyFrame = true;
     await waitFor(
       transfer,
       {
@@ -294,6 +300,9 @@ export const inviaAlbum = async (
     }
     report(reason);
   } finally {
+    if (sentAnyFrame) {
+      store.dispatch(statoCrittograficoAggiornato());
+    }
     if (outgoing === transfer) {
       outgoing = undefined;
       progress(peer);
@@ -316,6 +325,7 @@ export const riceviAlbum = async (
       [...incoming.values()].some(item => item.accepted)
     ) {
       send(peer, { type: 'album.answer', id: frame.id, accepted: false });
+      store.dispatch(statoCrittograficoAggiornato());
       return;
     }
     const transfer: Incoming = {
@@ -349,6 +359,7 @@ export const riceviAlbum = async (
   if (!transfer || transfer.id !== frame.id) return;
   if (frame.type === 'album.cancel') {
     removeIncoming(transfer);
+    store.dispatch(statoCrittograficoAggiornato());
     return;
   }
   if (frame.type !== 'album.chunk') return;
@@ -385,7 +396,8 @@ export const riceviAlbum = async (
       peer,
       `Ricezione foto ${Math.min(transfer.index + 1, transfer.sizes.length)}/${transfer.sizes.length}`,
     );
-    if (transfer.index === transfer.sizes.length) {
+    const completedTransfer = transfer.index === transfer.sizes.length;
+    if (completedTransfer) {
       await saveAlbum(
         leggiIdentitaLocale(),
         peer,
@@ -417,6 +429,9 @@ export const riceviAlbum = async (
       index: frame.index,
       offset: frame.offset + chunk.length,
     });
+    if (completedTransfer) {
+      store.dispatch(statoCrittograficoAggiornato());
+    }
   } catch (reason) {
     removeIncoming(transfer);
     try {
@@ -424,13 +439,16 @@ export const riceviAlbum = async (
     } catch {
       /* disconnected */
     }
+    store.dispatch(statoCrittograficoAggiornato());
     report(reason);
   }
 };
 
 export const annullaAlbum = (peer?: TacitusId): void => {
+  let cancelledIncoming = false;
   incoming.forEach(transfer => {
     if (!peer || transfer.peer === peer) {
+      cancelledIncoming = true;
       removeIncoming(transfer);
       try {
         send(transfer.peer, { type: 'album.cancel', id: transfer.id });
@@ -439,6 +457,9 @@ export const annullaAlbum = (peer?: TacitusId): void => {
       }
     }
   });
+  if (cancelledIncoming) {
+    store.dispatch(statoCrittograficoAggiornato());
+  }
   if (outgoing && (!peer || outgoing.peer === peer)) {
     const transfer = outgoing;
     outgoing = undefined;
@@ -487,6 +508,7 @@ export const registerAlbumListeners = (
           } catch {
             /* disconnected */
           }
+          store.dispatch(statoCrittograficoAggiornato());
         }
       }
     },
@@ -494,8 +516,10 @@ export const registerAlbumListeners = (
   startListening({
     actionCreator: ricezioneFotoCambiata,
     effect: ({ payload }) => {
-      if (!payload)
+      if (!payload) {
+        let cancelled = false;
         incoming.forEach(transfer => {
+          cancelled = true;
           removeIncoming(transfer);
           try {
             send(transfer.peer, { type: 'album.cancel', id: transfer.id });
@@ -503,6 +527,10 @@ export const registerAlbumListeners = (
             /* disconnected */
           }
         });
+        if (cancelled) {
+          store.dispatch(statoCrittograficoAggiornato());
+        }
+      }
     },
   });
 };

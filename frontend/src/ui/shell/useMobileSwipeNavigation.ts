@@ -2,7 +2,7 @@ import {
   useCallback,
   useEffect,
   useRef,
-  useState,
+  type RefObject,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
 import type { GroupId } from '../../domain/gruppi';
@@ -39,6 +39,7 @@ const isIgnoredTarget = (target: EventTarget | null): boolean => {
 
 type UseMobileSwipeNavigationParams = {
   activeScope?: MobileChatScope;
+  targetRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   onReopen: (scope: MobileChatScope) => void;
 };
@@ -47,16 +48,37 @@ export const useMobileSwipeNavigation = ({
   activeScope,
   onClose,
   onReopen,
+  targetRef,
 }: UseMobileSwipeNavigationParams) => {
-  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
   const lastOpenedRef = useRef<MobileChatScope | undefined>(activeScope);
   const trackRef = useRef<TouchTrack | undefined>(undefined);
+
+  const setSwipeVisualOffset = useCallback(
+    (offsetX: number) => {
+      const element = targetRef.current;
+      if (!element) return;
+      if (offsetX > 0) {
+        element.style.setProperty('--swipe-offset-x', `${offsetX}px`);
+        element.dataset.swiping = 'true';
+      } else {
+        element.style.removeProperty('--swipe-offset-x');
+        delete element.dataset.swiping;
+      }
+    },
+    [targetRef],
+  );
 
   useEffect(() => {
     if (activeScope) {
       lastOpenedRef.current = activeScope;
     }
   }, [activeScope]);
+
+  useEffect(() => {
+    return () => {
+      setSwipeVisualOffset(0);
+    };
+  }, [setSwipeVisualOffset]);
 
   const handleTouchStart = useCallback(
     (event: ReactTouchEvent<HTMLElement>) => {
@@ -80,38 +102,46 @@ export const useMobileSwipeNavigation = ({
     [activeScope],
   );
 
-  const handleTouchMove = useCallback((event: ReactTouchEvent<HTMLElement>) => {
-    const track = trackRef.current;
-    if (!track || event.touches.length !== 1) return;
-    const touch = event.touches[0];
-    const dx = touch.clientX - track.startX;
-    const dy = touch.clientY - track.startY;
-    if (!track.direction) {
-      if (Math.abs(dx) < LOCK_DISTANCE_PX && Math.abs(dy) < LOCK_DISTANCE_PX) {
-        return;
+  const handleTouchMove = useCallback(
+    (event: ReactTouchEvent<HTMLElement>) => {
+      const track = trackRef.current;
+      if (!track || event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      const dx = touch.clientX - track.startX;
+      const dy = touch.clientY - track.startY;
+      if (!track.direction) {
+        if (
+          Math.abs(dx) < LOCK_DISTANCE_PX &&
+          Math.abs(dy) < LOCK_DISTANCE_PX
+        ) {
+          return;
+        }
+        if (Math.abs(dx) > Math.abs(dy) * HORIZONTAL_RATIO) {
+          track.direction = 'horizontal';
+        } else {
+          track.direction = 'vertical';
+          trackRef.current = undefined;
+          setSwipeVisualOffset(0);
+          return;
+        }
       }
-      if (Math.abs(dx) > Math.abs(dy) * HORIZONTAL_RATIO) {
-        track.direction = 'horizontal';
+      if (track.direction !== 'horizontal') return;
+      if (track.mode === 'close' && dx > 0) {
+        setSwipeVisualOffset(
+          Math.min(MAX_VISUAL_OFFSET_PX, Math.round(dx * 0.5)),
+        );
       } else {
-        track.direction = 'vertical';
-        trackRef.current = undefined;
-        setSwipeOffsetX(0);
-        return;
+        setSwipeVisualOffset(0);
       }
-    }
-    if (track.direction !== 'horizontal') return;
-    if (track.mode === 'close' && dx > 0) {
-      setSwipeOffsetX(Math.min(MAX_VISUAL_OFFSET_PX, Math.round(dx * 0.5)));
-    } else {
-      setSwipeOffsetX(0);
-    }
-  }, []);
+    },
+    [setSwipeVisualOffset],
+  );
 
   const handleTouchEnd = useCallback(
     (event: ReactTouchEvent<HTMLElement>) => {
       const track = trackRef.current;
       trackRef.current = undefined;
-      setSwipeOffsetX(0);
+      setSwipeVisualOffset(0);
       if (!track) return;
       const touch = event.changedTouches[0];
       if (!touch) return;
@@ -137,16 +167,15 @@ export const useMobileSwipeNavigation = ({
         onReopen(lastOpenedRef.current);
       }
     },
-    [onClose, onReopen],
+    [onClose, onReopen, setSwipeVisualOffset],
   );
 
   const handleTouchCancel = useCallback(() => {
     trackRef.current = undefined;
-    setSwipeOffsetX(0);
-  }, []);
+    setSwipeVisualOffset(0);
+  }, [setSwipeVisualOffset]);
 
   return {
-    swipeOffsetX,
     handleTouchStart,
     handleTouchMove,
     handleTouchEnd,

@@ -295,6 +295,10 @@ describe('persistenza stati e recupero SIGMA-I', () => {
     );
 
     const exported = sessions.esportaStati();
+    expect(sessions.elencaChiavi?.().sort()).toEqual([
+      `${bobId}::dev_b1`,
+      `${bobId}::dev_b2`,
+    ]);
     expect(Object.keys(exported).sort()).toEqual([
       `${bobId}::dev_b1`,
       `${bobId}::dev_b2`,

@@ -26,7 +26,7 @@ const AUTO_LOCK_LABELS: Record<AutoLockMinutes, string> = {
   30: 'Dopo 30 minuti di inattività',
 };
 
-const AppLockSettingsDialog = ({
+const AppLockSettingsDialogBody = ({
   onClose,
   onCloseAutoFocus,
   open,
@@ -319,6 +319,11 @@ const AppLockSettingsDialog = ({
       )}
     </Modal>
   );
+};
+
+const AppLockSettingsDialog = (props: AppLockSettingsDialogProps) => {
+  if (!props.open) return null;
+  return <AppLockSettingsDialogBody {...props} />;
 };
 
 export default AppLockSettingsDialog;

@@ -56,7 +56,11 @@ import {
 } from '../../domain/mergeIdentita';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { REACTION_FREQUENCY_KEY } from '../emoji/reactionFrequency';
-import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
+import {
+  base64UrlDecodedByteLength,
+  fromBase64Url,
+  toBase64Url,
+} from '../encoding/base64Url';
 import type { LocalIdentity } from '../identity/identityProvider';
 import { SIDEBAR_WIDTH_KEY } from '../layout/sidebarWidth';
 import {
@@ -82,6 +86,7 @@ const VERSION = 2;
 const ASSET_STORE = 'assets';
 const IDENTITY_STORE = 'identity';
 const SNAPSHOT_STORE = 'snapshot';
+const ASSET_SCOPE_INDEX_KEY = 'asset-scope-index';
 const STORAGE_VERSION_KEY = 'tacitus.storage.version';
 const SNAPSHOT_AAD = new TextEncoder().encode('tacitus/local-snapshot/v3');
 
@@ -116,8 +121,38 @@ export type EncryptedSnapshot = {
 
 type StoredSnapshot = EncryptedSnapshot | LockWrappedSnapshot;
 
-let pendingSave = Promise.resolve();
+type AssetScopeIndex = Record<string, string[]>;
+
+type QueuedSnapshot = {
+  identity: LocalIdentity;
+  state: PersistedState;
+  waiters: Array<{
+    resolve: () => void;
+    reject: (reason: unknown) => void;
+  }>;
+};
+
+let activeSavePromise: Promise<void> | undefined;
+let nextSnapshot: QueuedSnapshot | undefined;
+let pendingAssetOps = Promise.resolve();
 let clearing = false;
+let cachedDb: IDBDatabase | undefined;
+let cachedDbPromise: Promise<IDBDatabase> | undefined;
+let cachedIndexedDbFactory: IDBFactory | undefined;
+
+export const resetDatabaseConnection = (): void => {
+  const db = cachedDb;
+  cachedDb = undefined;
+  cachedDbPromise = undefined;
+  cachedIndexedDbFactory = undefined;
+  if (db) {
+    try {
+      db.close();
+    } catch {
+      // Ignore close errors on already-closed handles.
+    }
+  }
+};
 
 const bytes = (value: Uint8Array): Uint8Array<ArrayBuffer> =>
   new Uint8Array(value);
@@ -350,19 +385,14 @@ const parseAlbumPreferences = (value: unknown): PreferenzeAlbum => {
   return { abilitate: item.abilitate, contatti };
 };
 
-const BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
-
 const parseBase64UrlLengths = (
   value: unknown,
   expectedLengths: readonly number[],
 ): string => {
   const encoded = string(value);
-  if (!BASE64URL.test(encoded)) return invalidData();
-  try {
-    if (!expectedLengths.includes(fromBase64Url(encoded).length)) {
-      return invalidData();
-    }
-  } catch {
+  if (encoded.length < 1 || encoded.length > 128) return invalidData();
+  const decodedLength = base64UrlDecodedByteLength(encoded);
+  if (decodedLength === undefined || !expectedLengths.includes(decodedLength)) {
     return invalidData();
   }
   return encoded;
@@ -1211,32 +1241,61 @@ const parseEncryptedSnapshot = (value: unknown): EncryptedSnapshot => {
   };
 };
 
-const openDatabase = (): Promise<IDBDatabase> =>
-  new Promise((resolve, reject) => {
-    if (clearing) {
-      reject(new Error('Cancellazione dati in corso.'));
-      return;
-    }
-    const request = indexedDB.open(DATABASE, VERSION);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(ASSET_STORE))
-        request.result.createObjectStore(ASSET_STORE);
-      if (!request.result.objectStoreNames.contains(IDENTITY_STORE)) {
-        request.result.createObjectStore(IDENTITY_STORE);
-        request.result.createObjectStore(SNAPSHOT_STORE);
+const openDatabase = (): Promise<IDBDatabase> => {
+  if (clearing) {
+    return Promise.reject(new Error('Cancellazione dati in corso.'));
+  }
+  const currentFactory = globalThis.indexedDB;
+  if (cachedDbPromise && cachedIndexedDbFactory === currentFactory) {
+    return cachedDbPromise;
+  }
+  if (cachedIndexedDbFactory !== currentFactory) {
+    resetDatabaseConnection();
+  }
+  cachedIndexedDbFactory = currentFactory;
+  const promise = new Promise<IDBDatabase>((resolve, reject) => {
+    const openReq = currentFactory.open(DATABASE, VERSION);
+    openReq.onupgradeneeded = () => {
+      if (!openReq.result.objectStoreNames.contains(ASSET_STORE))
+        openReq.result.createObjectStore(ASSET_STORE);
+      if (!openReq.result.objectStoreNames.contains(IDENTITY_STORE)) {
+        openReq.result.createObjectStore(IDENTITY_STORE);
+        openReq.result.createObjectStore(SNAPSHOT_STORE);
       }
     };
-    request.onsuccess = () => {
-      if (clearing) {
-        request.result.close();
+    openReq.onsuccess = () => {
+      const db = openReq.result;
+      if (clearing || cachedIndexedDbFactory !== currentFactory) {
+        db.close();
+        if (cachedDbPromise === promise) {
+          cachedDbPromise = undefined;
+        }
         reject(new Error('Cancellazione dati in corso.'));
         return;
       }
-      request.result.onversionchange = () => request.result.close();
-      resolve(request.result);
+      const invalidate = () => {
+        if (cachedDb === db) cachedDb = undefined;
+        if (cachedDbPromise === promise) cachedDbPromise = undefined;
+      };
+      db.onclose = invalidate;
+      db.onerror = invalidate;
+      db.onversionchange = () => {
+        invalidate();
+        db.close();
+      };
+      cachedDb = db;
+      resolve(db);
     };
-    request.onerror = () => reject(request.error);
+    openReq.onerror = () => {
+      if (cachedDbPromise === promise) {
+        cachedDbPromise = undefined;
+      }
+      reject(openReq.error);
+    };
   });
+  cachedDbPromise = promise;
+  return promise;
+};
 
 const request = <T>(operation: IDBRequest<T>): Promise<T> =>
   new Promise((resolve, reject) => {
@@ -1281,92 +1340,67 @@ export const resetLegacyData = async (): Promise<void> => {
 
 export const loadIdentity = async (): Promise<LocalIdentity | undefined> => {
   const database = await openDatabase();
-  try {
-    const value = await request(
-      database
-        .transaction(IDENTITY_STORE)
-        .objectStore(IDENTITY_STORE)
-        .get('current'),
-    );
-    if (!value) return undefined;
-    return parseLocalIdentity(value);
-  } finally {
-    database.close();
-  }
+  const value = await request(
+    database
+      .transaction(IDENTITY_STORE)
+      .objectStore(IDENTITY_STORE)
+      .get('current'),
+  );
+  if (!value) return undefined;
+  return parseLocalIdentity(value);
 };
 
 export const saveIdentity = async (identity: LocalIdentity): Promise<void> => {
   const database = await openDatabase();
-  try {
-    await write(database, IDENTITY_STORE, identity);
-  } finally {
-    database.close();
-  }
+  await write(database, IDENTITY_STORE, identity);
 };
 
 export const loadAppLockRecord = async (): Promise<
   AppLockRecord | undefined
 > => {
   const database = await openDatabase();
-  try {
-    const value = await request(
-      database
-        .transaction(IDENTITY_STORE)
-        .objectStore(IDENTITY_STORE)
-        .get('app-lock'),
-    );
-    if (!value) return undefined;
-    return parseAppLockRecord(value);
-  } finally {
-    database.close();
-  }
+  const value = await request(
+    database
+      .transaction(IDENTITY_STORE)
+      .objectStore(IDENTITY_STORE)
+      .get('app-lock'),
+  );
+  if (!value) return undefined;
+  return parseAppLockRecord(value);
 };
 
 export const saveAppLockRecord = async (
   appLockRecord: AppLockRecord,
 ): Promise<void> => {
   const database = await openDatabase();
-  try {
-    await write(database, IDENTITY_STORE, appLockRecord, 'app-lock');
-  } finally {
-    database.close();
-  }
+  await write(database, IDENTITY_STORE, appLockRecord, 'app-lock');
 };
 
 export const deleteAppLockRecord = async (): Promise<void> => {
   const database = await openDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = database.transaction(IDENTITY_STORE, 'readwrite');
-      tx.oncomplete = () => resolve();
-      tx.onabort = () =>
-        reject(
-          tx.error ??
-            new Error('Rimozione configurazione blocco non riuscita.'),
-        );
-      tx.objectStore(IDENTITY_STORE).delete('app-lock');
-    });
-  } finally {
-    database.close();
-  }
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction(IDENTITY_STORE, 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onabort = () =>
+      reject(
+        tx.error ?? new Error('Rimozione configurazione blocco non riuscita.'),
+      );
+    tx.objectStore(IDENTITY_STORE).delete('app-lock');
+  });
 };
 
 export const loadState = async (
   identity: LocalIdentity,
 ): Promise<PersistedState | undefined> => {
   const database = await openDatabase();
-  try {
-    const encrypted = await request(
-      database
-        .transaction(SNAPSHOT_STORE)
-        .objectStore(SNAPSHOT_STORE)
-        .get('current'),
-    );
-    if (!encrypted) return undefined;
-    return parsePersistedState(await openValue(identity, encrypted));
-  } finally {
-    database.close();
-  }
+  const encrypted = await request(
+    database
+      .transaction(SNAPSHOT_STORE)
+      .objectStore(SNAPSHOT_STORE)
+      .get('current'),
+  );
+  if (!encrypted) return undefined;
+  return parsePersistedState(await openValue(identity, encrypted));
 };
 
 const openValue = async (
@@ -1402,11 +1436,7 @@ export const saveState = async (
 ): Promise<void> => {
   const encrypted = await sealValue(identity, state);
   const database = await openDatabase();
-  try {
-    await write(database, SNAPSHOT_STORE, encrypted);
-  } finally {
-    database.close();
-  }
+  await write(database, SNAPSHOT_STORE, encrypted);
 };
 
 export const savePendingMigration = async (
@@ -1415,46 +1445,59 @@ export const savePendingMigration = async (
 ): Promise<void> => {
   const encrypted = await sealValue(identity, bundle);
   const database = await openDatabase();
-  try {
-    await write(database, SNAPSHOT_STORE, encrypted, 'pending-migration');
-  } finally {
-    database.close();
-  }
+  await write(database, SNAPSHOT_STORE, encrypted, 'pending-migration');
 };
 
 export const loadPendingMigration = async (
   identity: LocalIdentity,
 ): Promise<BundleMigrazione | undefined> => {
   const database = await openDatabase();
-  try {
-    const encrypted = await request(
-      database
-        .transaction(SNAPSHOT_STORE)
-        .objectStore(SNAPSHOT_STORE)
-        .get('pending-migration'),
-    );
-    if (!encrypted) return undefined;
-    return parseBundleMigrazione(await openValue(identity, encrypted));
-  } finally {
-    database.close();
-  }
+  const encrypted = await request(
+    database
+      .transaction(SNAPSHOT_STORE)
+      .objectStore(SNAPSHOT_STORE)
+      .get('pending-migration'),
+  );
+  if (!encrypted) return undefined;
+  return parseBundleMigrazione(await openValue(identity, encrypted));
 };
 
 export const deletePendingMigration = async (): Promise<void> => {
   const database = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction(SNAPSHOT_STORE, 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onabort = () =>
+      reject(
+        tx.error ??
+          new Error('Rimozione pacchetto di migrazione non riuscita.'),
+      );
+    tx.objectStore(SNAPSHOT_STORE).delete('pending-migration');
+  });
+};
+
+const pumpStateSave = async (): Promise<void> => {
   try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = database.transaction(SNAPSHOT_STORE, 'readwrite');
-      tx.oncomplete = () => resolve();
-      tx.onabort = () =>
-        reject(
-          tx.error ??
-            new Error('Rimozione pacchetto di migrazione non riuscita.'),
-        );
-      tx.objectStore(SNAPSHOT_STORE).delete('pending-migration');
-    });
+    while (nextSnapshot) {
+      const batch = nextSnapshot;
+      nextSnapshot = undefined;
+      if (clearing) {
+        const err = new Error('Cancellazione dati in corso.');
+        batch.waiters.forEach(waiter => waiter.reject(err));
+        return;
+      }
+      try {
+        await saveState(batch.identity, batch.state);
+        batch.waiters.forEach(waiter => waiter.resolve());
+      } catch (reason) {
+        batch.waiters.forEach(waiter => waiter.reject(reason));
+      }
+    }
   } finally {
-    database.close();
+    activeSavePromise = undefined;
+    if (nextSnapshot && !clearing) {
+      activeSavePromise = Promise.resolve().then(pumpStateSave);
+    }
   }
 };
 
@@ -1462,13 +1505,133 @@ export const enqueueStateSave = (
   identity: LocalIdentity,
   state: PersistedState,
 ): Promise<void> => {
-  if (clearing)
+  if (clearing) {
     return Promise.reject(new Error('Cancellazione dati in corso.'));
-  pendingSave = pendingSave
-    .catch(() => undefined)
-    .then(() => saveState(identity, state));
-  return pendingSave;
+  }
+  return new Promise<void>((resolve, reject) => {
+    if (nextSnapshot) {
+      nextSnapshot.identity = identity;
+      nextSnapshot.state = state;
+      nextSnapshot.waiters.push({ resolve, reject });
+    } else {
+      nextSnapshot = {
+        identity,
+        state,
+        waiters: [{ resolve, reject }],
+      };
+    }
+    if (!activeSavePromise) {
+      activeSavePromise = Promise.resolve().then(pumpStateSave);
+    }
+  });
 };
+
+const parseAssetScopeIndex = (value: unknown): AssetScopeIndex | undefined => {
+  if (!isRecord(value)) return undefined;
+  const result: AssetScopeIndex = {};
+  for (const [scopeId, ids] of Object.entries(value)) {
+    if (!Array.isArray(ids)) return undefined;
+    const validIds: string[] = [];
+    for (const entry of ids) {
+      if (typeof entry !== 'string') return undefined;
+      validIds.push(entry);
+    }
+    if (validIds.length > 0) {
+      result[scopeId] = validIds;
+    }
+  }
+  return result;
+};
+
+const readAssetScopeIndex = async (
+  database: IDBDatabase,
+  identity: LocalIdentity,
+): Promise<AssetScopeIndex | undefined> => {
+  const encrypted = await request(
+    database
+      .transaction(SNAPSHOT_STORE)
+      .objectStore(SNAPSHOT_STORE)
+      .get(ASSET_SCOPE_INDEX_KEY),
+  );
+  if (!encrypted) return undefined;
+  try {
+    return parseAssetScopeIndex(await openValue(identity, encrypted));
+  } catch {
+    return undefined;
+  }
+};
+
+const writeAssetScopeIndex = async (
+  database: IDBDatabase,
+  identity: LocalIdentity,
+  index: AssetScopeIndex,
+): Promise<void> => {
+  const encrypted = await sealValue(identity, index);
+  await write(database, SNAPSHOT_STORE, encrypted, ASSET_SCOPE_INDEX_KEY);
+};
+
+const rebuildAssetScopeIndexFromStore = async (
+  database: IDBDatabase,
+  identity: LocalIdentity,
+  excludeKey?: string,
+): Promise<AssetScopeIndex> => {
+  const allKeys = await request(
+    database.transaction(ASSET_STORE).objectStore(ASSET_STORE).getAllKeys(),
+  );
+  const index: AssetScopeIndex = {};
+  for (const key of allKeys) {
+    if (typeof key !== 'string' || key === excludeKey) continue;
+    const encrypted = await request(
+      database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(key),
+    );
+    if (!encrypted) continue;
+    try {
+      const stored = record(await openValue(identity, encrypted));
+      const storedScope = stored.scopeId ?? stored.tacitusId;
+      if (typeof storedScope === 'string') {
+        (index[storedScope] ??= []).push(key);
+      }
+    } catch {
+      // Skip unreadable legacy entry
+    }
+  }
+  return index;
+};
+
+const recordAssetInScopeIndex = async (
+  database: IDBDatabase,
+  identity: LocalIdentity,
+  scopeId: string,
+  assetId: string,
+): Promise<void> => {
+  let index = await readAssetScopeIndex(database, identity);
+  if (!index) {
+    const allKeys = await request(
+      database.transaction(ASSET_STORE).objectStore(ASSET_STORE).getAllKeys(),
+    );
+    const hasPreExisting = allKeys.some(key => key !== assetId);
+    index = hasPreExisting
+      ? await rebuildAssetScopeIndexFromStore(database, identity, assetId)
+      : {};
+  }
+  const existing = index[scopeId] ?? [];
+  if (!existing.includes(assetId)) {
+    index[scopeId] = [...existing, assetId];
+  }
+  await writeAssetScopeIndex(database, identity, index);
+};
+
+const deleteAssetKey = (
+  database: IDBDatabase,
+  key: IDBValidKey,
+): Promise<void> =>
+  new Promise<void>((resolve, reject) => {
+    const tx = database.transaction(ASSET_STORE, 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onabort = () =>
+      reject(tx.error ?? new Error('Cancellazione foto non riuscita.'));
+    tx.objectStore(ASSET_STORE).delete(key);
+  });
 
 export const saveAlbum = (
   identity: LocalIdentity,
@@ -1478,7 +1641,7 @@ export const saveAlbum = (
 ): Promise<void> => {
   if (clearing)
     return Promise.reject(new Error('Cancellazione dati in corso.'));
-  pendingSave = pendingSave
+  const op = pendingAssetOps
     .catch(() => undefined)
     .then(async () => {
       const normalizedScopeId = parseScopeIdStrict(scopeId);
@@ -1491,13 +1654,11 @@ export const saveAlbum = (
         images: images.map(toBase64Url),
       });
       const database = await openDatabase();
-      try {
-        await write(database, ASSET_STORE, encrypted, id);
-      } finally {
-        database.close();
-      }
+      await write(database, ASSET_STORE, encrypted, id);
+      await recordAssetInScopeIndex(database, identity, normalizedScopeId, id);
     });
-  return pendingSave;
+  pendingAssetOps = op;
+  return op;
 };
 
 export const loadAlbum = async (
@@ -1507,33 +1668,28 @@ export const loadAlbum = async (
 ): Promise<string[]> => {
   const normalizedScopeId = parseScopeIdStrict(scopeId);
   const database = await openDatabase();
-  try {
-    const encrypted = await request(
-      database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(id),
+  const encrypted = await request(
+    database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(id),
+  );
+  if (!encrypted)
+    throw new Error('Foto non disponibili su questo dispositivo.');
+  const data = record(await openValue(identity, encrypted));
+  const storedScope = data.scopeId ?? data.tacitusId;
+  if (
+    data.id !== id ||
+    storedScope !== normalizedScopeId ||
+    !Array.isArray(data.images) ||
+    !data.images.length ||
+    data.images.length > 10
+  )
+    return invalidData();
+  return data.images.map(value => {
+    const encoded = string(value);
+    validateWebP(fromBase64Url(encoded));
+    return (
+      'data:image/webp;base64,' + encoded.replace(/-/g, '+').replace(/_/g, '/')
     );
-    if (!encrypted)
-      throw new Error('Foto non disponibili su questo dispositivo.');
-    const data = record(await openValue(identity, encrypted));
-    const storedScope = data.scopeId ?? data.tacitusId;
-    if (
-      data.id !== id ||
-      storedScope !== normalizedScopeId ||
-      !Array.isArray(data.images) ||
-      !data.images.length ||
-      data.images.length > 10
-    )
-      return invalidData();
-    return data.images.map(value => {
-      const encoded = string(value);
-      validateWebP(fromBase64Url(encoded));
-      return (
-        'data:image/webp;base64,' +
-        encoded.replace(/-/g, '+').replace(/_/g, '/')
-      );
-    });
-  } finally {
-    database.close();
-  }
+  });
 };
 
 export const saveFile = (
@@ -1544,7 +1700,7 @@ export const saveFile = (
 ): Promise<void> => {
   if (clearing)
     return Promise.reject(new Error('Cancellazione dati in corso.'));
-  pendingSave = pendingSave
+  const op = pendingAssetOps
     .catch(() => undefined)
     .then(async () => {
       const normalizedScopeId = parseScopeIdStrict(scopeId);
@@ -1568,13 +1724,16 @@ export const saveFile = (
         data: toBase64Url(fileBytes),
       });
       const database = await openDatabase();
-      try {
-        await write(database, ASSET_STORE, encrypted, file.id);
-      } finally {
-        database.close();
-      }
+      await write(database, ASSET_STORE, encrypted, file.id);
+      await recordAssetInScopeIndex(
+        database,
+        identity,
+        normalizedScopeId,
+        file.id,
+      );
     });
-  return pendingSave;
+  pendingAssetOps = op;
+  return op;
 };
 
 export const loadFile = async (
@@ -1584,34 +1743,30 @@ export const loadFile = async (
 ): Promise<{ name: string; mimeType: string; bytes: Uint8Array }> => {
   const normalizedScopeId = parseScopeIdStrict(scopeId);
   const database = await openDatabase();
-  try {
-    const encrypted = await request(
-      database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(id),
-    );
-    if (!encrypted)
-      throw new Error('File non disponibile su questo dispositivo.');
-    const data = record(await openValue(identity, encrypted));
-    const storedScope = data.scopeId ?? data.tacitusId;
-    const name = string(data.name);
-    const mimeType = string(data.mimeType);
-    const encoded = string(data.data);
-    if (
-      data.kind !== 'file' ||
-      data.id !== id ||
-      storedScope !== normalizedScopeId ||
-      !isValidFileName(name) ||
-      !isValidFileMimeType(mimeType)
-    ) {
-      return invalidData();
-    }
-    const decoded = fromBase64Url(encoded);
-    if (decoded.length < 1 || decoded.length > MAX_FILE_BYTES) {
-      return invalidData();
-    }
-    return { name, mimeType, bytes: decoded };
-  } finally {
-    database.close();
+  const encrypted = await request(
+    database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(id),
+  );
+  if (!encrypted)
+    throw new Error('File non disponibile su questo dispositivo.');
+  const data = record(await openValue(identity, encrypted));
+  const storedScope = data.scopeId ?? data.tacitusId;
+  const name = string(data.name);
+  const mimeType = string(data.mimeType);
+  const encoded = string(data.data);
+  if (
+    data.kind !== 'file' ||
+    data.id !== id ||
+    storedScope !== normalizedScopeId ||
+    !isValidFileName(name) ||
+    !isValidFileMimeType(mimeType)
+  ) {
+    return invalidData();
   }
+  const decoded = fromBase64Url(encoded);
+  if (decoded.length < 1 || decoded.length > MAX_FILE_BYTES) {
+    return invalidData();
+  }
+  return { name, mimeType, bytes: decoded };
 };
 
 export const deleteContactAlbums = (
@@ -1619,51 +1774,90 @@ export const deleteContactAlbums = (
   id?: string,
 ): Promise<void> => {
   if (clearing) return Promise.resolve();
-  pendingSave = pendingSave
+  const op = pendingAssetOps
     .catch(() => undefined)
     .then(async () => {
       const normalizedScopeId = parseScopeIdStrict(scopeId);
       const identity = await loadIdentity();
       if (!identity) return;
       const database = await openDatabase();
-      try {
-        // ponytail: sequential scan keeps scope IDs encrypted; add an encrypted index if deletion becomes slow.
-        const keys = id
-          ? [id]
-          : await request(
-              database
-                .transaction(ASSET_STORE)
-                .objectStore(ASSET_STORE)
-                .getAllKeys(),
-            );
-        for (const key of keys) {
-          const encrypted = await request(
-            database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(key),
-          );
-          if (!encrypted) continue;
+      if (id) {
+        const encrypted = await request(
+          database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(id),
+        );
+        if (encrypted) {
           const stored = record(await openValue(identity, encrypted));
           const storedScope = stored.scopeId ?? stored.tacitusId;
-          if (storedScope !== normalizedScopeId) continue;
-          await new Promise<void>((resolve, reject) => {
-            const tx = database.transaction(ASSET_STORE, 'readwrite');
-            tx.oncomplete = () => resolve();
-            tx.onabort = () =>
-              reject(tx.error ?? new Error('Cancellazione foto non riuscita.'));
-            tx.objectStore(ASSET_STORE).delete(key);
-          });
+          if (storedScope === normalizedScopeId) {
+            await deleteAssetKey(database, id);
+          }
         }
-      } finally {
-        database.close();
+        const index = await readAssetScopeIndex(database, identity);
+        if (index && index[normalizedScopeId]) {
+          const remaining = index[normalizedScopeId].filter(
+            assetId => assetId !== id,
+          );
+          if (remaining.length !== index[normalizedScopeId].length) {
+            if (remaining.length === 0) {
+              delete index[normalizedScopeId];
+            } else {
+              index[normalizedScopeId] = remaining;
+            }
+            await writeAssetScopeIndex(database, identity, index);
+          }
+        }
+        return;
       }
+
+      const index = await readAssetScopeIndex(database, identity);
+      if (index) {
+        const assetIds = index[normalizedScopeId];
+        if (!assetIds?.length) return;
+        for (const assetId of assetIds) {
+          await deleteAssetKey(database, assetId);
+        }
+        delete index[normalizedScopeId];
+        await writeAssetScopeIndex(database, identity, index);
+        return;
+      }
+
+      // Fallback scan for legacy databases that predate the encrypted scope index.
+      const keys = await request(
+        database.transaction(ASSET_STORE).objectStore(ASSET_STORE).getAllKeys(),
+      );
+      const rebuiltIndex: AssetScopeIndex = {};
+      for (const key of keys) {
+        const encrypted = await request(
+          database.transaction(ASSET_STORE).objectStore(ASSET_STORE).get(key),
+        );
+        if (!encrypted) continue;
+        const stored = record(await openValue(identity, encrypted));
+        const storedScope = stored.scopeId ?? stored.tacitusId;
+        if (storedScope === normalizedScopeId) {
+          await deleteAssetKey(database, key);
+        } else if (typeof storedScope === 'string' && typeof key === 'string') {
+          (rebuiltIndex[storedScope] ??= []).push(key);
+        }
+      }
+      await writeAssetScopeIndex(database, identity, rebuiltIndex);
     });
-  return pendingSave;
+  pendingAssetOps = op;
+  return op;
 };
 
 export const clearLocalData = async (): Promise<void> => {
   clearing = true;
   clearActiveLockKey();
+  if (nextSnapshot) {
+    const queued = nextSnapshot;
+    nextSnapshot = undefined;
+    const err = new Error('Cancellazione dati in corso.');
+    queued.waiters.forEach(waiter => waiter.reject(err));
+  }
   try {
-    await pendingSave.catch(() => undefined);
+    await activeSavePromise?.catch(() => undefined);
+    await pendingAssetOps.catch(() => undefined);
+    resetDatabaseConnection();
     await deleteDatabase(DATABASE);
     localStorage.removeItem(NOTIFICATION_SOUND_KEY);
     localStorage.removeItem(SIDEBAR_WIDTH_KEY);

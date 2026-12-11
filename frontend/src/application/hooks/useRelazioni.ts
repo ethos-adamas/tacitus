@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { solveContactRequestPow } from '../../generated/tacitus_protocol';
 import { haNicknameLocale, parseNicknameLocale } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -11,108 +12,133 @@ import {
   richiestaContattoRimossa,
 } from '../store/eventi';
 import { avvisoMostrato } from '../store/feedbackSlice';
-import { useDispatch, useSelector } from '../store/hooks';
+import { useDispatch, useStore } from '../store/hooks';
 import { contattoNicknameLocaleImpostato } from '../store/relazioniSlice';
 
 export const useRelazioni = () => {
   const dispatch = useDispatch();
-  const identita = useSelector(state => state.identitaLocale);
-  const contatti = useSelector(state => state.relazioni?.contatti);
+  const store = useStore();
 
-  const creaIntento = (tacitusIdInserito: string) => {
-    const tacitusId = extractTacitusIdInput(tacitusIdInserito);
-    if (identita.stato !== 'pronta') {
-      throw new Error('Identità non pronta.');
-    }
-    if (tacitusId === identita.identita.tacitusId) {
-      throw new Error('Non puoi aggiungere te stesso tra i contatti.');
-    }
-    const powNonce = solveContactRequestPow(
-      identita.identita.tacitusId,
-      tacitusId,
-    );
-    leggiRelay().inviaRichiestaContatto(tacitusId, powNonce);
-  };
-
-  const riattiva = (tacitusId: TacitusId) => {
-    if (identita.stato === 'pronta') {
+  const creaIntento = useCallback(
+    (tacitusIdInserito: string) => {
+      const tacitusId = extractTacitusIdInput(tacitusIdInserito);
+      const identita = store.getState().identitaLocale;
+      if (identita.stato !== 'pronta') {
+        throw new Error('Identità non pronta.');
+      }
+      if (tacitusId === identita.identita.tacitusId) {
+        throw new Error('Non puoi aggiungere te stesso tra i contatti.');
+      }
       const powNonce = solveContactRequestPow(
         identita.identita.tacitusId,
         tacitusId,
       );
       leggiRelay().inviaRichiestaContatto(tacitusId, powNonce);
-      return;
-    }
-    leggiRelay().aggiungiContatto(tacitusId);
-  };
+    },
+    [store],
+  );
 
-  const annullaIntento = (tacitusId: TacitusId) => {
-    leggiRelay().annullaRichiestaContatto(tacitusId);
-    dispatch(intentoDiContattoAnnullato(tacitusId));
-  };
+  const riattiva = useCallback(
+    (tacitusId: TacitusId) => {
+      const identita = store.getState().identitaLocale;
+      if (identita.stato === 'pronta') {
+        const powNonce = solveContactRequestPow(
+          identita.identita.tacitusId,
+          tacitusId,
+        );
+        leggiRelay().inviaRichiestaContatto(tacitusId, powNonce);
+        return;
+      }
+      leggiRelay().aggiungiContatto(tacitusId);
+    },
+    [store],
+  );
 
-  const accettaRichiesta = (tacitusId: TacitusId) => {
+  const annullaIntento = useCallback(
+    (tacitusId: TacitusId) => {
+      leggiRelay().annullaRichiestaContatto(tacitusId);
+      dispatch(intentoDiContattoAnnullato(tacitusId));
+    },
+    [dispatch],
+  );
+
+  const accettaRichiesta = useCallback((tacitusId: TacitusId) => {
     leggiRelay().rispondiRichiestaContatto(tacitusId, 'accept');
-  };
+  }, []);
 
-  const rifiutaRichiesta = (tacitusId: TacitusId) => {
-    leggiRelay().rispondiRichiestaContatto(tacitusId, 'decline');
-    dispatch(richiestaContattoRimossa(tacitusId));
-  };
+  const rifiutaRichiesta = useCallback(
+    (tacitusId: TacitusId) => {
+      leggiRelay().rispondiRichiestaContatto(tacitusId, 'decline');
+      dispatch(richiestaContattoRimossa(tacitusId));
+    },
+    [dispatch],
+  );
 
-  const bloccaRichiesta = (tacitusId: TacitusId) => {
-    dispatch(contattoBloccato(tacitusId));
-    try {
-      leggiRelay().rispondiRichiestaContatto(tacitusId, 'block');
-    } catch {
-      return;
-    }
-  };
+  const bloccaRichiesta = useCallback(
+    (tacitusId: TacitusId) => {
+      dispatch(contattoBloccato(tacitusId));
+      try {
+        leggiRelay().rispondiRichiestaContatto(tacitusId, 'block');
+      } catch {
+        return;
+      }
+    },
+    [dispatch],
+  );
 
-  const rimuoviContatto = (tacitusId: TacitusId) => {
-    leggiRelay().rimuoviContatto(tacitusId);
-    dispatch(contattoRimosso(tacitusId));
-  };
+  const rimuoviContatto = useCallback(
+    (tacitusId: TacitusId) => {
+      leggiRelay().rimuoviContatto(tacitusId);
+      dispatch(contattoRimosso(tacitusId));
+    },
+    [dispatch],
+  );
 
-  const bloccaContatto = (tacitusId: TacitusId) => {
-    dispatch(contattoBloccato(tacitusId));
-    try {
-      leggiRelay().bloccaContatto(tacitusId);
-    } catch {
-      return;
-    }
-  };
+  const bloccaContatto = useCallback(
+    (tacitusId: TacitusId) => {
+      dispatch(contattoBloccato(tacitusId));
+      try {
+        leggiRelay().bloccaContatto(tacitusId);
+      } catch {
+        return;
+      }
+    },
+    [dispatch],
+  );
 
-  const sbloccaContatto = (tacitusId: TacitusId) => {
-    dispatch(contattoSbloccato(tacitusId));
-    try {
-      leggiRelay().sbloccaContatto(tacitusId);
-    } catch {
-      return;
-    }
-  };
+  const sbloccaContatto = useCallback(
+    (tacitusId: TacitusId) => {
+      dispatch(contattoSbloccato(tacitusId));
+      try {
+        leggiRelay().sbloccaContatto(tacitusId);
+      } catch {
+        return;
+      }
+    },
+    [dispatch],
+  );
 
-  const impostaNicknameLocale = (
-    tacitusId: TacitusId,
-    nicknameLocale: string,
-  ): void => {
-    const parsed = parseNicknameLocale(nicknameLocale);
-    const contatto = contatti?.[tacitusId];
-    if (!contatto) return;
-    const nextEffective =
-      parsed && parsed !== contatto.nickname ? parsed : undefined;
-    dispatch(
-      contattoNicknameLocaleImpostato({
-        tacitusId,
-        nicknameLocale: nextEffective,
-      }),
-    );
-    if (nextEffective) {
-      dispatch(avvisoMostrato('Nome locale salvato.'));
-    } else if (haNicknameLocale(contatto)) {
-      dispatch(avvisoMostrato('Nickname originale ripristinato.'));
-    }
-  };
+  const impostaNicknameLocale = useCallback(
+    (tacitusId: TacitusId, nicknameLocale: string): void => {
+      const parsed = parseNicknameLocale(nicknameLocale);
+      const contatto = store.getState().relazioni?.contatti?.[tacitusId];
+      if (!contatto) return;
+      const nextEffective =
+        parsed && parsed !== contatto.nickname ? parsed : undefined;
+      dispatch(
+        contattoNicknameLocaleImpostato({
+          tacitusId,
+          nicknameLocale: nextEffective,
+        }),
+      );
+      if (nextEffective) {
+        dispatch(avvisoMostrato('Nome locale salvato.'));
+      } else if (haNicknameLocale(contatto)) {
+        dispatch(avvisoMostrato('Nickname originale ripristinato.'));
+      }
+    },
+    [dispatch, store],
+  );
 
   return {
     accettaRichiesta,

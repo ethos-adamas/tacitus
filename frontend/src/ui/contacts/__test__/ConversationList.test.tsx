@@ -370,7 +370,7 @@ describe('elenco delle Conversazioni', () => {
     }
   });
 
-  it('mostra badge ! per richiesta di contatto con sidebar ridotta e apre il dialog da #add=', () => {
+  it('mostra badge ! per richiesta di contatto con sidebar ridotta e apre il dialog da #add=', async () => {
     // Given
     const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
     window.history.replaceState(null, '', `/#add=${bobId}`);
@@ -393,7 +393,9 @@ describe('elenco delle Conversazioni', () => {
       );
 
       // Then: il dialog Aggiungi contatto si apre precompilato col deep link
-      const input = screen.getByLabelText('Tacitus ID') as HTMLInputElement;
+      const input = (await screen.findByLabelText(
+        'Tacitus ID',
+      )) as HTMLInputElement;
       expect(input.value).toBe(bobId);
       fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
 

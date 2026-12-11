@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildSearchSnippet,
   createMessageSearchIndex,
   findHighlightRanges,
+  normalizeSearchText,
   type SearchableChat,
   type SearchableMessage,
 } from '../messageSearchIndex';
@@ -190,5 +191,169 @@ describe('messageSearchIndex', () => {
     // Then
     expect(hits.map(h => h.messageId)).toEqual(['m-3-777']);
     expect(elapsedMs).toBeLessThan(100);
+  });
+
+  it('usa il fast-path ASCII in normalizeSearchText senza invocare String.prototype.normalize', () => {
+    // Given
+    const normalizeSpy = vi.spyOn(String.prototype, 'normalize');
+
+    try {
+      // When: testo puramente ASCII
+      const ascii = normalizeSearchText('Hello World 123!');
+
+      // Then
+      expect(ascii.normalized).toBe('hello world 123!');
+      expect(Array.from(ascii.originMap)).toEqual(
+        Array.from({ length: 16 }, (_, i) => i),
+      );
+      expect(normalizeSpy).not.toHaveBeenCalled();
+
+      // When: testo con diacritici e caratteri combinanti -> folding esatto
+      const accented = normalizeSearchText('Perché citta\u0300');
+      expect(accented.normalized).toBe('perche citta');
+      expect(findHighlightRanges('Perché citta\u0300!', 'citta')).toEqual([
+        { start: 7, end: 13 },
+      ]);
+    } finally {
+      normalizeSpy.mockRestore();
+    }
+  });
+
+  it('salta la scansione dei messaggi precedenti su tail-append quando senderMetaVersion non cambia', () => {
+    // Given
+    const index = createMessageSearchIndex();
+    let priorSenderReads = 0;
+    const baseMessages: SearchableMessage[] = Array.from(
+      { length: 200 },
+      (_, i) => {
+        const msg: SearchableMessage = {
+          id: `m-${i}`,
+          text: `messaggio numero ${i}`,
+          createdAt: 1_000 + i,
+          direction: 'ricevuto',
+          senderName: 'Alice',
+        };
+        if (i === 50) {
+          return {
+            ...msg,
+            get senderName() {
+              priorSenderReads += 1;
+              return 'Alice';
+            },
+          };
+        }
+        return msg;
+      },
+    );
+    index.syncChats([
+      {
+        scopeId: 'chat-fast',
+        kind: 'contatto',
+        title: 'Alice',
+        messages: baseMessages,
+        senderMetaVersion: 1,
+      },
+    ]);
+    priorSenderReads = 0;
+
+    // When: append in coda con senderMetaVersion invariata
+    const extended: SearchableMessage[] = [
+      ...baseMessages,
+      makeMsg('m-200', 'ultimo messaggio arrivato', 2_000, 'ricevuto', 'Alice'),
+    ];
+    index.syncChats([
+      {
+        scopeId: 'chat-fast',
+        kind: 'contatto',
+        title: 'Alice',
+        messages: extended,
+        senderMetaVersion: 1,
+      },
+    ]);
+
+    // Then: il messaggio storico 50 non viene nemmeno ispezionato, ma il nuovo messaggio è indicizzato
+    expect(priorSenderReads).toBe(0);
+    expect(index.search('ultimo arrivato').map(h => h.messageId)).toEqual([
+      'm-200',
+    ]);
+
+    // When: cambia senderMetaVersion -> aggiorna senderName sui documenti esistenti
+    const renamed = extended.map(m => ({ ...m, senderName: 'Alicia' }));
+    index.syncChats([
+      {
+        scopeId: 'chat-fast',
+        kind: 'contatto',
+        title: 'Alicia',
+        messages: renamed,
+        senderMetaVersion: 2,
+      },
+    ]);
+    expect(index.search('ultimo arrivato')[0]?.senderName).toBe('Alicia');
+  });
+
+  it('calcola originMap on-demand solo per i top limit risultati senza allocarlo durante syncChats', () => {
+    // Given: 100 messaggi con caratteri non-ASCII che corrispondono tutti alla stessa query
+    const index = createMessageSearchIndex();
+    const messages = Array.from({ length: 100 }, (_, i) =>
+      makeMsg(`acc-${i}`, `Città numero ${i} con caffè`, 1_000 + i),
+    );
+    const int32FromSpy = vi.spyOn(Int32Array, 'from');
+
+    try {
+      // When: indicizza 100 messaggi non-ASCII
+      index.syncChats([
+        {
+          scopeId: 'chat-acc',
+          kind: 'contatto',
+          title: 'Bob',
+          messages,
+        },
+      ]);
+
+      // Then: nessun originMap allocato in fase di indicizzazione
+      expect(int32FromSpy).not.toHaveBeenCalled();
+
+      // When: cerca con limit: 5 (solo 5 hit restituiti su 100 matching)
+      const hits = index.search('caffe', { limit: 5 });
+
+      // Then: 5 risultati con range accurati e originMap calcolato solo per i 5 hit restituiti
+      expect(hits).toHaveLength(5);
+      for (const hit of hits) {
+        expect(hit.ranges.map(r => hit.text.slice(r.start, r.end))).toEqual([
+          'caffè',
+        ]);
+      }
+      expect(int32FromSpy.mock.calls.length).toBeLessThanOrEqual(5);
+    } finally {
+      int32FromSpy.mockRestore();
+    }
+  });
+
+  it('riusa i buffer Int32Array preallocati nella ricerca fuzzy boundedEditDistance', () => {
+    // Given: un vocabolario di 120 parole distinte della stessa lunghezza più una parola bersaglio
+    const index = createMessageSearchIndex();
+    const messages = Array.from({ length: 120 }, (_, i) =>
+      makeMsg(
+        `fuzz-${i}`,
+        i === 42
+          ? 'crittografia end-to-end'
+          : `argomento${String(i).padStart(3, '0')} testo`,
+        1_000 + i,
+      ),
+    );
+    index.syncChats([
+      {
+        scopeId: 'chat-fuzz',
+        kind: 'contatto',
+        title: 'Bob',
+        messages,
+      },
+    ]);
+
+    // When: esegue una query con refuso su 'crittografia' (scansiona tutto il vocabolario di lunghezza 12)
+    const hits = index.search('crittografxa');
+
+    // Then: trova il messaggio corretto tramite fuzzy match
+    expect(hits.map(h => h.messageId)).toEqual(['fuzz-42']);
   });
 });

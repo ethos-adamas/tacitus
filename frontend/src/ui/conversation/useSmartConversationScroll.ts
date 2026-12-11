@@ -226,6 +226,9 @@ export const useSmartConversationScroll = ({
   const lastLivePositionRef = useRef<ChatScrollPosition | undefined>(undefined);
   const pendingRestoreRef = useRef<PendingRestore | undefined>(undefined);
   const programmaticScrollTopRef = useRef<number | undefined>(undefined);
+  const disconnectRestoreObserversRef = useRef<(() => void) | undefined>(
+    undefined,
+  );
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -278,6 +281,7 @@ export const useSmartConversationScroll = ({
   const cancelPendingRestore = useCallback(() => {
     pendingRestoreRef.current = undefined;
     programmaticScrollTopRef.current = undefined;
+    disconnectRestoreObserversRef.current?.();
   }, []);
 
   const flushSavedPosition = useCallback(
@@ -336,23 +340,58 @@ export const useSmartConversationScroll = ({
     const container = messagesRef.current;
     if (!container) return undefined;
 
-    const schedulePersist = (position: ChatScrollPosition) => {
+    const schedulePersist = (
+      position: ChatScrollPosition,
+      captureAnchorOnCommit = false,
+    ) => {
       lastLivePositionRef.current = position;
       if (saveTimerRef.current !== undefined) {
         clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = undefined;
-        saveChatScrollPosition(scopeKey, position);
+        const resolved: ChatScrollPosition =
+          captureAnchorOnCommit &&
+          container.isConnected &&
+          container.clientHeight > 0
+            ? {
+                ...position,
+                scrollTop: container.scrollTop,
+                ...(captureAnchor(container) ?? {}),
+              }
+            : position;
+        lastLivePositionRef.current = resolved;
+        saveChatScrollPosition(scopeKey, resolved);
       }, SAVE_DEBOUNCE_MS);
     };
 
+    let observersConnected = false;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    let mutationObserver: MutationObserver | undefined;
+    let resizeObserver: ResizeObserver | undefined;
+
+    const disconnectObservers = () => {
+      if (settleTimer !== undefined) {
+        clearTimeout(settleTimer);
+        settleTimer = undefined;
+      }
+      if (!observersConnected) return;
+      observersConnected = false;
+      mutationObserver?.disconnect();
+      resizeObserver?.disconnect();
+    };
+    disconnectRestoreObserversRef.current = disconnectObservers;
+
     const reapplyPendingRestore = () => {
       const pending = pendingRestoreRef.current;
-      if (!pending || pending.scopeKey !== scopeKey) return;
+      if (!pending || pending.scopeKey !== scopeKey) {
+        disconnectObservers();
+        return;
+      }
       if (Date.now() > pending.settleUntil) {
         pendingRestoreRef.current = undefined;
         programmaticScrollTopRef.current = undefined;
+        disconnectObservers();
         return;
       }
       if (!container.isConnected || container.clientHeight <= 0) return;
@@ -450,13 +489,14 @@ export const useSmartConversationScroll = ({
       jumpingToBottomRef.current = false;
       wasNearBottomRef.current = false;
       setScrolledUp(true);
-      const anchor = captureAnchor(container);
-      schedulePersist({
-        atBottom: false,
-        scrollTop: container.scrollTop,
-        lastSeenMessageId: lastSeenMessageIdRef.current,
-        ...(anchor ?? {}),
-      });
+      schedulePersist(
+        {
+          atBottom: false,
+          scrollTop: container.scrollTop,
+          lastSeenMessageId: lastSeenMessageIdRef.current,
+        },
+        true,
+      );
     };
 
     const handlePageHide = () => {
@@ -475,21 +515,41 @@ export const useSmartConversationScroll = ({
     };
     void document.fonts?.ready.then(handleFontsReady);
 
-    const mutationObserver =
-      typeof MutationObserver === 'undefined'
-        ? undefined
-        : new MutationObserver(() => {
-            reapplyPendingRestore();
-          });
-    mutationObserver?.observe(container, { childList: true, subtree: true });
-
-    const resizeObserver =
-      typeof ResizeObserver === 'undefined'
-        ? undefined
-        : new ResizeObserver(() => {
-            reapplyPendingRestore();
-          });
-    resizeObserver?.observe(container);
+    const initialPending = pendingRestoreRef.current;
+    if (initialPending && initialPending.scopeKey === scopeKey) {
+      const remainingMs = Math.max(0, initialPending.settleUntil - Date.now());
+      if (remainingMs > 0) {
+        mutationObserver =
+          typeof MutationObserver === 'undefined'
+            ? undefined
+            : new MutationObserver(() => {
+                reapplyPendingRestore();
+              });
+        resizeObserver =
+          typeof ResizeObserver === 'undefined'
+            ? undefined
+            : new ResizeObserver(() => {
+                reapplyPendingRestore();
+              });
+        observersConnected = true;
+        mutationObserver?.observe(container, {
+          childList: true,
+          subtree: true,
+        });
+        resizeObserver?.observe(container);
+        settleTimer = setTimeout(() => {
+          settleTimer = undefined;
+          if (pendingRestoreRef.current?.scopeKey === scopeKey) {
+            pendingRestoreRef.current = undefined;
+            programmaticScrollTopRef.current = undefined;
+          }
+          disconnectObservers();
+        }, remainingMs);
+      } else {
+        pendingRestoreRef.current = undefined;
+        programmaticScrollTopRef.current = undefined;
+      }
+    }
 
     container.addEventListener('scroll', handleScroll, { passive: true });
     container.addEventListener('load', reapplyPendingRestore, true);
@@ -506,8 +566,10 @@ export const useSmartConversationScroll = ({
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       active = false;
-      mutationObserver?.disconnect();
-      resizeObserver?.disconnect();
+      disconnectObservers();
+      if (disconnectRestoreObserversRef.current === disconnectObservers) {
+        disconnectRestoreObserversRef.current = undefined;
+      }
       container.removeEventListener('scroll', handleScroll);
       container.removeEventListener('load', reapplyPendingRestore, true);
       container.removeEventListener('wheel', handleUserInteraction);

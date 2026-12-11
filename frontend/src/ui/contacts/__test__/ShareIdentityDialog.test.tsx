@@ -11,11 +11,25 @@ import { createTestStore } from '../../../application/store/store';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import ShareIdentityDialog from '../ShareIdentityDialog';
 
+const { encodeSpy } = vi.hoisted(() => ({ encodeSpy: vi.fn() }));
+
+vi.mock('uqr', async () => {
+  const actual = await vi.importActual<typeof import('uqr')>('uqr');
+  return {
+    ...actual,
+    encode: (...args: Parameters<typeof actual.encode>) => {
+      encodeSpy(...args);
+      return actual.encode(...args);
+    },
+  };
+});
+
 const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 
 describe('ShareIdentityDialog', () => {
   afterEach(() => {
     cleanup();
+    encodeSpy.mockClear();
     vi.restoreAllMocks();
   });
 
@@ -114,5 +128,26 @@ describe('ShareIdentityDialog', () => {
     expect(store.getState().feedback.avviso).toBe(
       'Link di contatto condiviso.',
     );
+  });
+
+  it('quando è chiuso (open=false) non calcola il codice QR con uqr.encode', () => {
+    // Given
+    const store = createTestStore();
+
+    // When
+    render(
+      <Provider store={store}>
+        <ShareIdentityDialog
+          open={false}
+          onClose={vi.fn()}
+          nickname="alice"
+          tacitusId={ALICE_ID}
+        />
+      </Provider>,
+    );
+
+    // Then
+    expect(encodeSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

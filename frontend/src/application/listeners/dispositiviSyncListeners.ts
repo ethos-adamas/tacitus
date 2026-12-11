@@ -1125,26 +1125,28 @@ const sendChunkedItems = async <T>(
   buildEnvelope: (chunk: T[]) => DeviceSyncEnvelope,
 ): Promise<void> => {
   if (items.length === 0) return;
+  const baseBytes = utf8ByteLength(JSON.stringify(buildEnvelope([])));
   let batch: T[] = [];
+  let batchBytes = baseBytes;
   for (const item of items) {
-    const candidate = [...batch, item];
-    const fitsCount = candidate.length <= MAX_CHUNK_ITEMS;
-    const fitsSize =
-      utf8ByteLength(JSON.stringify(buildEnvelope(candidate))) <=
-      MAX_PLAINTEXT_BYTES;
-    if (fitsCount && fitsSize) {
-      batch = candidate;
+    const itemBytes = utf8ByteLength(JSON.stringify(item));
+    const addedBytes = batch.length === 0 ? itemBytes : 1 + itemBytes;
+    if (
+      batch.length + 1 <= MAX_CHUNK_ITEMS &&
+      batchBytes + addedBytes <= MAX_PLAINTEXT_BYTES
+    ) {
+      batch.push(item);
+      batchBytes += addedBytes;
     } else {
       if (batch.length > 0) {
         await sendEncryptedEnvelope(targetDeviceId, buildEnvelope(batch));
       }
-      if (
-        utf8ByteLength(JSON.stringify(buildEnvelope([item]))) <=
-        MAX_PLAINTEXT_BYTES
-      ) {
+      if (baseBytes + itemBytes <= MAX_PLAINTEXT_BYTES) {
         batch = [item];
+        batchBytes = baseBytes + itemBytes;
       } else {
         batch = [];
+        batchBytes = baseBytes;
       }
     }
   }
@@ -1390,6 +1392,7 @@ export const registerDispositiviSyncListeners = (
   const migrationSendingToPeer = new Set<string>();
   const snapshotRequestedFromPeer = new Set<string>();
   const peerQueues = new Map<string, Promise<void>>();
+  const lastReadCursorByScope = new Map<string, number>();
   let applyingRemoteSync = false;
 
   const applyRemoteNicknameUpdate = (
@@ -1457,6 +1460,7 @@ export const registerDispositiviSyncListeners = (
     if (preserveReplayHistory) {
       resetDeviceSyncSession();
     } else {
+      lastReadCursorByScope.clear();
       resetDeviceSyncCrypto();
     }
   };
@@ -1721,7 +1725,7 @@ export const registerDispositiviSyncListeners = (
 
   startListening({
     matcher: isSyncableLocalEvent,
-    effect: async (action, { dispatch, getState }) => {
+    effect: async (action, { dispatch, getOriginalState, getState }) => {
       if (applyingRemoteSync) return;
       const state = getState() as RootState;
       if (state.identitaLocale.stato !== 'pronta') return;
@@ -1785,12 +1789,25 @@ export const registerDispositiviSyncListeners = (
         };
       } else if (conversazioneSelezionata.match(action)) {
         if (!action.payload) return;
+        const prevConv = (getOriginalState() as RootState).conversazioni
+          .perContatto[action.payload];
         const conv = state.conversazioni.perContatto[action.payload];
-        const maxCreatedAt = conv?.messaggi.reduce(
-          (max, m) => Math.max(max, m.creatoIl),
-          0,
-        );
+        if (!conv || conv.messaggi.length === 0) return;
+        let maxCreatedAt = 0;
+        for (let i = 0; i < conv.messaggi.length; i += 1) {
+          const ts = conv.messaggi[i].creatoIl;
+          if (ts > maxCreatedAt) maxCreatedAt = ts;
+        }
         if (!maxCreatedAt) return;
+        const scopeKey = `contatto:${action.payload}`;
+        const prevCursor = lastReadCursorByScope.get(scopeKey) ?? 0;
+        const hadUnread = (prevConv?.nonLetti ?? 0) > 0;
+        if (!hadUnread && maxCreatedAt <= prevCursor) return;
+        if (!hadUnread && prevCursor === 0) {
+          lastReadCursorByScope.set(scopeKey, maxCreatedAt);
+          return;
+        }
+        lastReadCursorByScope.set(scopeKey, Math.max(prevCursor, maxCreatedAt));
         op = {
           kind: 'lettura.avanza',
           scopeKind: 'contatto',
@@ -1799,12 +1816,26 @@ export const registerDispositiviSyncListeners = (
         };
       } else if (gruppoSelezionato.match(action)) {
         if (!action.payload) return;
+        const prevGruppo = (getOriginalState() as RootState).gruppi.perGruppo[
+          action.payload
+        ];
         const gruppo = state.gruppi.perGruppo[action.payload];
-        const maxCreatedAt = gruppo?.messaggi.reduce(
-          (max, m) => Math.max(max, m.creatoIl),
-          0,
-        );
+        if (!gruppo || gruppo.messaggi.length === 0) return;
+        let maxCreatedAt = 0;
+        for (let i = 0; i < gruppo.messaggi.length; i += 1) {
+          const ts = gruppo.messaggi[i].creatoIl;
+          if (ts > maxCreatedAt) maxCreatedAt = ts;
+        }
         if (!maxCreatedAt) return;
+        const scopeKey = `gruppo:${action.payload}`;
+        const prevCursor = lastReadCursorByScope.get(scopeKey) ?? 0;
+        const hadUnread = (prevGruppo?.nonLetti ?? 0) > 0;
+        if (!hadUnread && maxCreatedAt <= prevCursor) return;
+        if (!hadUnread && prevCursor === 0) {
+          lastReadCursorByScope.set(scopeKey, maxCreatedAt);
+          return;
+        }
+        lastReadCursorByScope.set(scopeKey, Math.max(prevCursor, maxCreatedAt));
         op = {
           kind: 'lettura.avanza',
           scopeKind: 'gruppo',
@@ -2202,17 +2233,20 @@ export const registerDispositiviSyncListeners = (
             return;
           }
           case 'sync.delta': {
-            const { nuoviEventi } = applicaDeltaIdempotente(
+            const merged = applicaDeltaIdempotente(
               state.dispositivi.logSync,
               state.dispositivi.vettoreSync,
               envelope.entries,
+              state.dispositivi.minSeqPerOrigine,
             );
+            const { nuoviEventi } = merged;
             if (nuoviEventi.length === 0) return;
 
             dispatch(
               deltaSyncRemotoApplicato({
                 delta: nuoviEventi,
                 nowMs: Date.now(),
+                precomputed: merged,
               }),
             );
 
@@ -2283,6 +2317,11 @@ export const registerDispositiviSyncListeners = (
                     );
                   }
                 } else if (op.kind === 'lettura.avanza') {
+                  const scopeKey = `${op.scopeKind}:${op.scopeId}`;
+                  const prevCursor = lastReadCursorByScope.get(scopeKey) ?? 0;
+                  if (op.lettoFinoA > prevCursor) {
+                    lastReadCursorByScope.set(scopeKey, op.lettoFinoA);
+                  }
                   if (op.scopeKind === 'contatto') {
                     dispatch(
                       letturaConversazioneSincronizzata({

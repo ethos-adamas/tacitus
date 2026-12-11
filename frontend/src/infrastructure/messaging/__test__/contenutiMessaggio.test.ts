@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_MESSAGE_LENGTH,
   MAX_REACTION_EMOJI_LENGTH,
@@ -271,5 +271,51 @@ describe('parser e serializer contenuti E2EE', () => {
     expect(() => parseContenutoMessaggio('{not-json')).toThrow();
     expect(() => parseContenutoMessaggio('[]')).toThrow();
     expect(() => parseContenutoMessaggio('{}')).toThrow();
+  });
+
+  it('valida e serializza chunk di gruppo (album e file) senza decodificare base64 con atob', () => {
+    // Given
+    const albumId = crypto.randomUUID();
+    const validData = toBase64Url(new Uint8Array(CHUNK_BYTES));
+    const oversizedData = toBase64Url(new Uint8Array(CHUNK_BYTES + 1));
+    const albumChunk = {
+      type: 'group.album.chunk' as const,
+      id: albumId,
+      index: 0,
+      offset: 0,
+      data: validData,
+    };
+    const fileChunk = {
+      type: 'group.file.chunk' as const,
+      id: albumId,
+      offset: 0,
+      data: validData,
+    };
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+
+    try {
+      // When
+      const serializedAlbum = serializeContenutoMessaggio(albumChunk);
+      const parsedAlbum = parseContenutoMessaggio(serializedAlbum);
+      const serializedFile = serializeContenutoMessaggio(fileChunk);
+      const parsedFile = parseContenutoMessaggio(serializedFile);
+
+      // Then
+      expect(parsedAlbum).toEqual(albumChunk);
+      expect(parsedFile).toEqual(fileChunk);
+      expect(() =>
+        parseContenutoMessaggio(
+          JSON.stringify({ ...albumChunk, data: oversizedData }),
+        ),
+      ).toThrow();
+      expect(() =>
+        parseContenutoMessaggio(
+          JSON.stringify({ ...fileChunk, data: 'AAAAA' }),
+        ),
+      ).toThrow();
+      expect(atobSpy).not.toHaveBeenCalled();
+    } finally {
+      atobSpy.mockRestore();
+    }
   });
 });

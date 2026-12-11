@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseGroupId } from '../gruppi';
 import {
   calcolaContattiDaRichiedere,
@@ -242,5 +242,32 @@ describe('mergeIdentita', () => {
         ],
       }),
     ).toBeUndefined();
+  });
+
+  it('usa il fast-path O(1) tail-append in unisciMessaggiCronologici senza sort per un singolo messaggio più recente', () => {
+    // Given
+    const esistenti: Messaggio[] = [
+      { id: 'm1', direzione: 'inviato', testo: 'uno', creatoIl: 1_000 },
+      { id: 'm2', direzione: 'ricevuto', testo: 'due', creatoIl: 2_000 },
+    ];
+    const nuovo: Messaggio = {
+      id: 'm3',
+      direzione: 'inviato',
+      testo: 'tre',
+      creatoIl: 3_000,
+    };
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+
+    try {
+      // When
+      const result = unisciMessaggiCronologici(esistenti, [nuovo]);
+
+      // Then
+      expect(sortSpy).not.toHaveBeenCalled();
+      expect(result.aggiunti).toBe(1);
+      expect(result.uniti).toEqual([...esistenti, nuovo]);
+    } finally {
+      sortSpy.mockRestore();
+    }
   });
 });

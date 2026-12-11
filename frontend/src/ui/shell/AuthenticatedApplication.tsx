@@ -53,12 +53,14 @@ const AuthenticatedApplication = () => {
   const dispatch = useDispatch();
   const store = useStore();
   const { blocca } = useGestioneIdentitaLocale();
-  const identitaState = useSelector(state => state.identitaLocale);
-  const autoLockMinutes =
-    identitaState.stato === 'pronta' && identitaState.appLockAttivo
-      ? identitaState.autoLockMinutes
-      : 0;
+  const autoLockMinutes = useSelector(state =>
+    state.identitaLocale.stato === 'pronta' &&
+    state.identitaLocale.appLockAttivo
+      ? state.identitaLocale.autoLockMinutes
+      : 0,
+  );
   const lastActivityRef = useRef(0);
+  const shellRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (autoLockMinutes <= 0) return;
@@ -157,9 +159,9 @@ const AuthenticatedApplication = () => {
     handleTouchEnd,
     handleTouchMove,
     handleTouchStart,
-    swipeOffsetX,
   } = useMobileSwipeNavigation({
     activeScope,
+    targetRef: shellRef,
     onClose: handleCloseActiveChat,
     onReopen: handleReopenChat,
   });
@@ -386,11 +388,13 @@ const AuthenticatedApplication = () => {
   ) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const nextWidth = applySidebarWidth(
+    const nextWidth = clampSidebarWidth(
       drag.startWidth + (event.clientX - drag.startX),
-      false,
+      window.innerWidth,
     );
     drag.currentWidth = nextWidth;
+    shellRef.current?.style.setProperty('--sidebar-width', `${nextWidth}px`);
+    event.currentTarget.setAttribute('aria-valuenow', String(nextWidth));
   };
 
   const finishDrag = (
@@ -405,6 +409,14 @@ const AuthenticatedApplication = () => {
     if (commit) {
       applySidebarWidth(drag.currentWidth, true);
     } else {
+      shellRef.current?.style.setProperty(
+        '--sidebar-width',
+        `${drag.startWidth}px`,
+      );
+      event.currentTarget.setAttribute(
+        'aria-valuenow',
+        String(drag.startWidth),
+      );
       setSidebarWidth(drag.startWidth);
     }
     dragRef.current = null;
@@ -437,11 +449,11 @@ const AuthenticatedApplication = () => {
 
   const shellStyle = {
     '--sidebar-width': `${effectiveSidebarWidth}px`,
-    '--swipe-offset-x': `${swipeOffsetX}px`,
   } as CSSProperties;
 
   return (
     <main
+      ref={shellRef}
       className={`app-shell ${conversationOpen ? 'conversation-open' : ''} ${contactsCollapsed ? 'sidebar-collapsed' : ''} ${isDragging ? 'resizing-sidebar' : ''}`}
       style={shellStyle}
       onTouchStart={handleTouchStart}

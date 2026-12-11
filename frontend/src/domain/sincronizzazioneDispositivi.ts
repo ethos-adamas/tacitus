@@ -248,6 +248,63 @@ export const applicaDeltaIdempotente = (
   nuoviEventi: EventoLogSync[];
   minSeqPerOrigine: VettoreStatoSync;
 } => {
+  if (deltaRemoto.length === 0) {
+    return {
+      log: [...logLocale],
+      vettore: { ...vettoreLocale },
+      nuoviEventi: [],
+      minSeqPerOrigine: calcolaMinSeqPerOrigine(
+        logLocale,
+        vettoreLocale,
+        minSeqPrecedente,
+      ),
+    };
+  }
+
+  // O(1) tail-append fast-path for a single strictly newer event.
+  if (deltaRemoto.length === 1) {
+    const entry = deltaRemoto[0];
+    const prevSeq = vettoreLocale[entry.originDeviceId] ?? 0;
+    const last =
+      logLocale.length > 0 ? logLocale[logLocale.length - 1] : undefined;
+    if (
+      entry.seq > prevSeq &&
+      (!last || confrontaHlc(last.hlc, entry.hlc) < 0)
+    ) {
+      const nextVettore: VettoreStatoSync = {
+        ...vettoreLocale,
+        [entry.originDeviceId]: entry.seq,
+      };
+      const willEvict = logLocale.length >= MAX_SYNC_LOG_ENTRIES;
+      const nextLog = willEvict
+        ? [
+            ...logLocale.slice(logLocale.length - MAX_SYNC_LOG_ENTRIES + 1),
+            entry,
+          ]
+        : [...logLocale, entry];
+      let nextMinSeq: VettoreStatoSync;
+      if (!willEvict && minSeqPrecedente !== undefined) {
+        nextMinSeq = { ...minSeqPrecedente };
+        const prevMin = minSeqPrecedente[entry.originDeviceId];
+        if (prevMin === undefined || prevMin > prevSeq) {
+          nextMinSeq[entry.originDeviceId] = Math.max(entry.seq, prevMin ?? 1);
+        }
+      } else {
+        nextMinSeq = calcolaMinSeqPerOrigine(
+          nextLog,
+          nextVettore,
+          minSeqPrecedente,
+        );
+      }
+      return {
+        log: nextLog,
+        vettore: nextVettore,
+        nuoviEventi: [entry],
+        minSeqPerOrigine: nextMinSeq,
+      };
+    }
+  }
+
   const seen = new Set(
     logLocale.map(entry => `${entry.originDeviceId}:${entry.seq}`),
   );

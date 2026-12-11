@@ -1259,4 +1259,110 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     expect(state.feedback.errore).toBeUndefined();
     expect(sentSyncFrames).toHaveLength(0);
   });
+
+  it('salta lettura.avanza ridondante quando la chat o il gruppo ha già nonLetti === 0 e il cursore non è avanzato', async () => {
+    // Given: conversazione già aperta e letta (nonLetti === 0)
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bobId,
+        nickname: 'bob',
+        online: false,
+      }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: 'm1',
+          direzione: 'ricevuto',
+          testo: 'uno',
+          creatoIl: 1000,
+        },
+      }),
+    );
+    await setupOnlineTwoSymmetricDevices(store);
+    store.dispatch(conversazioneSelezionata(bobId));
+    await flushMicrotasks();
+    expect(store.getState().conversazioni.perContatto[bobId].nonLetti).toBe(0);
+    const logLenAfterFirstRead = store.getState().dispositivi.logSync.length;
+
+    // When: ri-seleziona la stessa chat già letta (nonLetti === 0, nessun nuovo messaggio)
+    sentSyncFrames = [];
+    store.dispatch(conversazioneSelezionata(undefined));
+    store.dispatch(conversazioneSelezionata(bobId));
+    await flushMicrotasks();
+
+    // Then: nessuna operazione lettura.avanza ridondante accodata né inviata
+    expect(store.getState().dispositivi.logSync.length).toBe(
+      logLenAfterFirstRead,
+    );
+    expect(sentSyncFrames).toHaveLength(0);
+  });
+
+  it('esegue chunking lineare in sendChunkedItems senza ri-serializzazione quadratica O(B^2)', async () => {
+    // Given: 40 voci nel logSync locale da inviare a Beta al sync.vector
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    const entries: EventoLogSync[] = Array.from({ length: 40 }, (_, i) => ({
+      originDeviceId: ALPHA_DEVICE_ID,
+      seq: i + 1,
+      hlc: { wallMs: 5_000 + i, counter: 0, deviceId: ALPHA_DEVICE_ID },
+      op: {
+        kind: 'messaggio.salvato',
+        messaggio: {
+          id: `bulk-${i}`,
+          direzione: 'inviato',
+          testo: `nota di sincronizzazione numero ${i} con contenuto`,
+          creatoIl: 5_000 + i,
+        },
+      },
+    }));
+    store.dispatch(
+      statoSyncDispositiviCaricato({
+        vettoreSync: { [ALPHA_DEVICE_ID]: 40 },
+        logSync: entries,
+        hlc: { wallMs: 5_040, counter: 0, deviceId: ALPHA_DEVICE_ID },
+        ultimoSyncIl: 5_040,
+      }),
+    );
+
+    // When: Beta annuncia vettore vuoto -> Alpha invia tutte le 40 voci chunkate
+    sentSyncFrames = [];
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const betaVector = await encryptSyncPayload(syncKey, {
+        kind: 'sync.vector',
+        vector: {},
+      });
+      stringifySpy.mockClear();
+      store.dispatch(
+        syncDispositivoRicevuto({
+          fromDeviceId: BETA_DEVICE_ID,
+          syncKind: 'delta',
+          body: betaVector,
+        }),
+      );
+      await flushMicrotasks(20);
+
+      // Then: tutte le 40 voci vengono consegnate e JSON.stringify è lineare (<< 40*40/2)
+      expect(stringifySpy.mock.calls.length).toBeLessThan(100);
+      const envelopes = await Promise.all(
+        sentSyncFrames
+          .filter(f => f.syncKind === 'delta')
+          .map(f => decryptSyncPayload(syncKey, f.body)),
+      );
+      const delivered = envelopes.flatMap(env => {
+        const typed = env as { kind: string; entries?: EventoLogSync[] };
+        return typed.kind === 'sync.delta' && typed.entries
+          ? typed.entries
+          : [];
+      });
+      expect(delivered).toHaveLength(40);
+      expect(delivered[0].seq).toBe(1);
+      expect(delivered[39].seq).toBe(40);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
 });

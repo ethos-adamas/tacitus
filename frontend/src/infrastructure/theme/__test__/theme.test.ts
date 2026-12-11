@@ -6,6 +6,48 @@ import {
   saveThemeChoice,
 } from '../theme';
 
+const { ensureThemeFontsSpy } = vi.hoisted(() => ({
+  ensureThemeFontsSpy: vi.fn(),
+}));
+
+vi.mock('../themeFonts', async () => {
+  const actual =
+    await vi.importActual<typeof import('../themeFonts')>('../themeFonts');
+  return {
+    ...actual,
+    ensureThemeFonts: (
+      theme: Parameters<typeof actual.ensureThemeFonts>[0],
+    ) => {
+      ensureThemeFontsSpy(theme);
+      return actual.ensureThemeFonts(theme);
+    },
+  };
+});
+
+const readProjectFile = async (relativePath: string): Promise<string> => {
+  const fsSpecifier = 'node:fs';
+  const pathSpecifier = 'node:path';
+  const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+    existsSync: (filePath: string) => boolean;
+    readFileSync: (filePath: string, encoding: 'utf8') => string;
+  };
+  const path = (await import(/* @vite-ignore */ pathSpecifier)) as {
+    resolve: (...segments: string[]) => string;
+  };
+  const cwd = (
+    globalThis as unknown as { process: { cwd: () => string } }
+  ).process.cwd();
+  const candidates = [
+    path.resolve(cwd, relativePath),
+    path.resolve(cwd, 'frontend', relativePath),
+  ];
+  const filePath = candidates.find(candidate => fs.existsSync(candidate));
+  if (!filePath) {
+    throw new Error(`Could not locate ${relativePath} from ${cwd}`);
+  }
+  return fs.readFileSync(filePath, 'utf8');
+};
+
 describe('tema', () => {
   beforeEach(() => {
     const values = new Map<string, string>();
@@ -18,7 +60,10 @@ describe('tema', () => {
     document.documentElement.style.colorScheme = '';
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    ensureThemeFontsSpy.mockClear();
+  });
 
   it('valida le scelte salvate e segue il sistema quando richiesto', () => {
     // Given
@@ -237,5 +282,50 @@ describe('tema', () => {
     document
       .querySelectorAll('meta[name="theme-color"], meta[name="color-scheme"]')
       .forEach(node => node.remove());
+  });
+
+  it('carica i font lazy solo per retro ed evangelion senza importare font dei temi speciali o .woff obsoleti in main.tsx', async () => {
+    // Given
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    ensureThemeFontsSpy.mockClear();
+
+    // When: si applicano light e dark
+    applyTheme('light');
+    applyTheme('dark');
+
+    // Then: ensureThemeFonts non avvia loader per retro/evangelion su light/dark
+    expect(ensureThemeFontsSpy).not.toHaveBeenCalledWith('retro');
+    expect(ensureThemeFontsSpy).not.toHaveBeenCalledWith('evangelion');
+
+    // When: si applicano retro ed evangelion
+    applyTheme('retro');
+    applyTheme('evangelion');
+
+    // Then: attiva il caricamento lazy dei font per retro ed evangelion
+    expect(ensureThemeFontsSpy).toHaveBeenCalledWith('retro');
+    expect(ensureThemeFontsSpy).toHaveBeenCalledWith('evangelion');
+
+    // And: main.tsx importa solo i font base (nessun font retro/evangelion statico) e i CSS dei font usano solo .woff2
+    const mainSource = await readProjectFile('src/main.tsx');
+    expect(mainSource).not.toContain('@fontsource/vt323');
+    expect(mainSource).not.toContain('@fontsource-variable/jetbrains-mono');
+    expect(mainSource).not.toContain('@fontsource/barlow-condensed');
+    expect(mainSource).not.toContain('@fontsource/share-tech-mono');
+    expect(mainSource).not.toContain('evangelionKanjiFont.css');
+
+    const baseFontsCss = await readProjectFile(
+      'src/infrastructure/theme/baseFonts.css',
+    );
+    const retroFontsCss = await readProjectFile(
+      'src/infrastructure/theme/retroFonts.css',
+    );
+    const evangelionFontsCss = await readProjectFile(
+      'src/infrastructure/theme/evangelionFonts.css',
+    );
+    for (const css of [baseFontsCss, retroFontsCss, evangelionFontsCss]) {
+      expect(css).toContain('.woff2');
+      expect(css).not.toMatch(/\.woff(?:['")\s]|$)/);
+    }
   });
 });

@@ -711,7 +711,8 @@ select { font-size: 16px; }
   .contact strong { font-size: calc(16px * var(--ui)); }
   .local-identity { height: auto; min-height: 60px; padding: 6px 8px calc(env(safe-area-inset-bottom, 0px) + 6px) 12px; border-radius: 0; }
   .identity-summary strong { font-size: calc(15px * var(--ui)); }
-  .conversation { display: none; grid-column: 1; grid-row: 1 / 4; border-radius: 0; transform: translateX(var(--swipe-offset-x, 0px)); will-change: transform; }
+  .conversation { display: none; grid-column: 1; grid-row: 1 / 4; border-radius: 0; }
+  .app-shell[data-swiping='true'] .conversation { transform: translateX(var(--swipe-offset-x, 0px)); will-change: transform; }
   .conversation-open .app-header, .conversation-open .conversation-list, .conversation-open .local-identity { display: none; }
   .conversation-open .conversation { display: grid; }
   .conversation-title { height: auto; min-height: 56px; gap: 8px; padding: calc(env(safe-area-inset-top, 0px) + 8px) 8px 8px; }
@@ -1907,19 +1908,15 @@ select { font-size: 16px; }
   box-shadow: inset 0 1px 0 var(--glass-specular), 0 8px 22px var(--glass-shadow-subtle);
 }
 
-/* Sidebar frosted glass surfaces (Light & Dark only; #conversation-list stays in grid-row: 2) */
+/* Sidebar surfaces (Light & Dark only; #conversation-list stays in grid-row: 2, nothing scrolls behind header/footer) */
 :root[data-theme='light'] .app-header,
 :root[data-theme='dark'] .app-header {
   background: var(--glass-rail);
-  -webkit-backdrop-filter: blur(20px) saturate(185%);
-  backdrop-filter: blur(20px) saturate(185%);
   box-shadow: inset 0 1px 0 var(--glass-specular), inset 0 -1px 0 var(--glass-border);
 }
 :root[data-theme='light'] .local-identity,
 :root[data-theme='dark'] .local-identity {
   background: var(--glass-rail);
-  -webkit-backdrop-filter: blur(20px) saturate(185%);
-  backdrop-filter: blur(20px) saturate(185%);
   border-top-color: var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-specular);
 }

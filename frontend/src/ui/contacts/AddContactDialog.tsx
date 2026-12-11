@@ -14,11 +14,11 @@ import { Modal } from '../kit/Modal';
 type AddContactDialogProps = {
   open: boolean;
   onClose: () => void;
-  trigger: ReactElement;
+  trigger?: ReactElement;
   initialTacitusId?: string;
 };
 
-const AddContactDialog = ({
+const AddContactDialogBody = ({
   initialTacitusId,
   onClose,
   open,
@@ -90,6 +90,26 @@ const AddContactDialog = ({
       </form>
     </Modal>
   );
+};
+
+const AddContactDialog = (props: AddContactDialogProps) => {
+  const handleClosedOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) props.onClose();
+  };
+
+  if (!props.open) {
+    if (!props.trigger) return null;
+    return (
+      <Modal
+        open={false}
+        onOpenChange={handleClosedOpenChange}
+        trigger={props.trigger}
+        title="Aggiungi contatto">
+        {null}
+      </Modal>
+    );
+  }
+  return <AddContactDialogBody {...props} />;
 };
 
 export default AddContactDialog;

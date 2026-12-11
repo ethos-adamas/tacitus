@@ -163,7 +163,6 @@ const sendDirectFrame = (peer: TacitusId, frame: DirectFileFrame): void => {
       }
     }
   }
-  store?.dispatch(statoCrittograficoAggiornato());
 };
 
 const reportError = (reason: unknown): void => {
@@ -215,6 +214,7 @@ const touchIncomingDirect = (
     } catch {
       /* disconnected */
     }
+    store?.dispatch(statoCrittograficoAggiornato());
     reportError(new Error('Trasferimento file scaduto. Puoi riprovare.'));
   }, timeout);
 };
@@ -292,8 +292,12 @@ export const rispondiFileContatto = (
       id: transfer.meta.id,
       accepted: shouldAccept,
     });
+    if (!shouldAccept) {
+      store?.dispatch(statoCrittograficoAggiornato());
+    }
   } catch (reason) {
     removeIncomingDirect(transfer);
+    store?.dispatch(statoCrittograficoAggiornato());
     reportError(reason);
   }
 };
@@ -327,6 +331,7 @@ export const inviaFileContatto = async (
   const identity = leggiIdentitaLocale();
   const creatoIl = Date.now();
   let completed = false;
+  let sentAnyFrame = false;
   try {
     setProgress(peer, `Preparazione ${meta.name}…`);
     await saveFile(identity, peer, meta, prepared.bytes);
@@ -334,6 +339,7 @@ export const inviaFileContatto = async (
       throw new Error('Trasferimento file interrotto.');
     }
     setProgress(peer, 'In attesa del consenso…');
+    sentAnyFrame = true;
     await waitForDirectReply(
       transfer,
       {
@@ -404,6 +410,9 @@ export const inviaFileContatto = async (
     reportError(reason);
     return false;
   } finally {
+    if (sentAnyFrame) {
+      store.dispatch(statoCrittograficoAggiornato());
+    }
     if (!completed) {
       void deleteContactAlbums(peer, meta.id).catch(() => undefined);
     }
@@ -444,6 +453,7 @@ export const riceviFrameFileContatto = async (
     const transfer = incomingDirect.get(peer);
     if (transfer?.meta.id === frame.id) {
       removeIncomingDirect(transfer);
+      store?.dispatch(statoCrittograficoAggiornato());
     }
     return true;
   }
@@ -463,6 +473,7 @@ export const riceviFrameFileContatto = async (
       } catch {
         /* disconnected */
       }
+      store?.dispatch(statoCrittograficoAggiornato());
       return true;
     }
     const transfer: IncomingDirectFile = {
@@ -513,6 +524,7 @@ export const riceviFrameFileContatto = async (
     } catch {
       /* disconnected */
     }
+    store?.dispatch(statoCrittograficoAggiornato());
     reportError(new Error('File ricevuto non valido.'));
     return true;
   }
@@ -530,12 +542,14 @@ export const riceviFrameFileContatto = async (
     });
   } catch (reason) {
     removeIncomingDirect(transfer);
+    store?.dispatch(statoCrittograficoAggiornato());
     reportError(reason);
     return true;
   }
 
   if (transfer.offset === transfer.meta.size) {
     removeIncomingDirect(transfer);
+    store?.dispatch(statoCrittograficoAggiornato());
     try {
       await saveFile(
         leggiIdentitaLocale(),
@@ -588,7 +602,6 @@ const sendGroupFileFrame = (
       Date.now(),
       generaMessaggioId(),
     );
-    store?.dispatch(statoCrittograficoAggiornato());
     const requestId = leggiRelay().inviaMessaggioGruppo(groupId, body);
     if (!requestId) {
       resolve();
@@ -650,12 +663,14 @@ export const inviaFileGruppo = async (
   const identity = leggiIdentitaLocale();
   const creatoIl = Date.now();
   let completed = false;
+  let sentAnyFrame = false;
   try {
     setProgress(groupId, `Preparazione ${meta.name}…`);
     await saveFile(identity, groupId, meta, prepared.bytes);
     if (outgoingGroup !== transfer) {
       throw new Error('Trasferimento file interrotto.');
     }
+    sentAnyFrame = true;
     await sendGroupFileFrame(
       groupId,
       {
@@ -735,6 +750,9 @@ export const inviaFileGruppo = async (
     reportError(reason);
     return false;
   } finally {
+    if (sentAnyFrame) {
+      store.dispatch(statoCrittograficoAggiornato());
+    }
     if (!completed) {
       void deleteContactAlbums(groupId, meta.id).catch(() => undefined);
     }
@@ -883,6 +901,7 @@ export const annullaFile = (scopeId?: TacitusId | GroupId): void => {
     } catch {
       /* disconnected */
     }
+    store?.dispatch(statoCrittograficoAggiornato());
   }
   if (outgoingGroup?.groupId === scopeId) {
     const active = outgoingGroup;

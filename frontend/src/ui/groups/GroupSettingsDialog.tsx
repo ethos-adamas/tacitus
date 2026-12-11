@@ -266,18 +266,22 @@ type GroupSettingsDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onJumpToMessage?: (messageId: string) => void;
-  trigger: ReactElement;
+  trigger?: ReactElement;
 };
 
-const GroupSettingsDialog = ({
+type GroupSettingsDialogBodyProps = {
+  group: Omit<Gruppo, 'bozza'>;
+  presences: Record<TacitusId, boolean>;
+  isCreator: boolean;
+  onJumpToMessage?: (messageId: string) => void;
+};
+
+const GroupSettingsDialogBody = ({
   group,
   isCreator,
   onJumpToMessage,
-  onOpenChange,
-  open,
   presences,
-  trigger,
-}: GroupSettingsDialogProps) => {
+}: GroupSettingsDialogBodyProps) => {
   const [activeTab, setActiveTab] = useState<CreatorTab>('added');
   const [invitingId, setInvitingId] = useState<TacitusId>();
   const addedTabRef = useRef<HTMLButtonElement>(null);
@@ -327,14 +331,6 @@ const GroupSettingsDialog = ({
 
   const currentTab: CreatorTab =
     otherMembers.length === 0 ? 'pending' : activeTab;
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      setActiveTab('added');
-      setInvitingId(undefined);
-    }
-    onOpenChange(nextOpen);
-  };
 
   const selectAddedTab = () => setActiveTab('added');
   const selectPendingTab = () => setActiveTab('pending');
@@ -402,11 +398,7 @@ const GroupSettingsDialog = ({
   const inviteLimitReached = pendingInvites.length >= MAX_GROUP_PENDING_INVITES;
 
   return (
-    <Modal
-      open={open}
-      onOpenChange={handleOpenChange}
-      trigger={trigger}
-      title="Impostazioni del gruppo">
+    <>
       <div className="contact-identity">
         <strong>{group.nome}</strong>
         <code>{group.groupId}</code>
@@ -531,7 +523,7 @@ const GroupSettingsDialog = ({
       <ChatMediaSection
         scopeId={group.groupId}
         messages={group.messaggi}
-        open={open}
+        open={true}
         onJumpToMessage={onJumpToMessage}
       />
 
@@ -600,6 +592,36 @@ const GroupSettingsDialog = ({
           />
         )}
       </section>
+    </>
+  );
+};
+
+const GroupSettingsDialog = ({
+  group,
+  isCreator,
+  onJumpToMessage,
+  onOpenChange,
+  open,
+  presences,
+  trigger,
+}: GroupSettingsDialogProps) => {
+  if (!open && !trigger) {
+    return null;
+  }
+  return (
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      trigger={trigger}
+      title="Impostazioni del gruppo">
+      {open && (
+        <GroupSettingsDialogBody
+          group={group}
+          presences={presences}
+          isCreator={isCreator}
+          onJumpToMessage={onJumpToMessage}
+        />
+      )}
     </Modal>
   );
 };

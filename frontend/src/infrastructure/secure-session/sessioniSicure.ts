@@ -72,6 +72,7 @@ export type GestoreSessioniSicure = {
     deviceId?: string,
   ) => MessaggioDecifrato;
   dispositiviPronti: (tacitusId: TacitusId) => string[];
+  elencaChiavi?: () => string[];
   elimina: (tacitusId: TacitusId, deviceId?: string) => void;
   eliminaTutte: () => void;
   esportaStati: () => Record<string, string>;
@@ -294,6 +295,8 @@ export const createSessioniSicure = (
     return readyDevices;
   };
 
+  const elencaChiavi = (): string[] => Array.from(sessioni.keys());
+
   const esportaStati = (): Record<string, string> => {
     const result: Record<string, string> = {};
     sessioni.forEach((sessione, compositeKey) => {
@@ -416,6 +419,7 @@ export const createSessioniSicure = (
     cifraContenuto,
     decifra,
     dispositiviPronti,
+    elencaChiavi,
     elimina,
     eliminaTutte,
     esportaStati,

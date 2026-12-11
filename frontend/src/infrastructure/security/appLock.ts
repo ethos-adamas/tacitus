@@ -1,4 +1,4 @@
-import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
+import { fromBase64Url } from '../encoding/base64Url';
 
 export const AUTO_LOCK_OPTIONS = [0, 1, 5, 15, 30] as const;
 export type AutoLockMinutes = (typeof AUTO_LOCK_OPTIONS)[number];
@@ -13,17 +13,26 @@ export type AppLockRecord = {
   autoLockMinutes: AutoLockMinutes;
 };
 
-export type LockWrappedSnapshot = {
+export type LegacyLockWrappedSnapshot = {
   lockV1: {
     nonce: Uint8Array;
     ciphertext: Uint8Array;
   };
 };
 
+export type LockWrappedSnapshot = Uint8Array | LegacyLockWrappedSnapshot;
+
 const PBKDF2_ITERATIONS = 210_000;
 const VERIFIER_TEXT = 'tacitus/app-lock/v1';
 const VERIFIER_AAD = new TextEncoder().encode('tacitus/app-lock-verifier/v1');
 const ENVELOPE_AAD = new TextEncoder().encode('tacitus/app-lock-envelope/v1');
+const ENVELOPE_V2_AAD = new TextEncoder().encode(
+  'tacitus/app-lock-envelope/v2',
+);
+const ENVELOPE_V2_MAGIC = 0x54;
+const ENVELOPE_V2_VERSION = 0x02;
+const ENVELOPE_V2_HEADER_LEN = 2 + 12;
+const ENVELOPE_V2_MIN_LEN = ENVELOPE_V2_HEADER_LEN + 16;
 const MIN_PASSCODE_LENGTH = 4;
 const MAX_PASSCODE_LENGTH = 64;
 
@@ -246,6 +255,13 @@ export const changeAppLockPasscode = async (
 export const isLockWrappedSnapshot = (
   value: unknown,
 ): value is LockWrappedSnapshot => {
+  if (value instanceof Uint8Array) {
+    return (
+      value.length >= ENVELOPE_V2_MIN_LEN &&
+      value[0] === ENVELOPE_V2_MAGIC &&
+      value[1] === ENVELOPE_V2_VERSION
+    );
+  }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }
@@ -296,31 +312,74 @@ type SerializableSnapshot = { kind: 'aes'; nonce: string; ciphertext: string };
 export const sealWithLockKey = async (
   lockKey: CryptoKey,
   inner: { nonce: Uint8Array; ciphertext: Uint8Array },
-): Promise<LockWrappedSnapshot> => {
-  const payload: SerializableSnapshot = {
-    kind: 'aes',
-    nonce: toBase64Url(inner.nonce),
-    ciphertext: toBase64Url(inner.ciphertext),
-  };
-  const nonce = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = new Uint8Array(
+): Promise<Uint8Array> => {
+  if (inner.nonce.length === 0 || inner.nonce.length > 255) {
+    throw new Error('Dati protetti dal codice di sblocco non validi.');
+  }
+  const payload = new Uint8Array(
+    1 + inner.nonce.length + inner.ciphertext.length,
+  );
+  payload[0] = inner.nonce.length;
+  payload.set(inner.nonce, 1);
+  payload.set(inner.ciphertext, 1 + inner.nonce.length);
+
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = new Uint8Array(
     await crypto.subtle.encrypt(
       {
         name: 'AES-GCM',
-        iv: toBuffer(nonce),
-        additionalData: ENVELOPE_AAD,
+        iv,
+        additionalData: ENVELOPE_V2_AAD,
       },
       lockKey,
-      new TextEncoder().encode(JSON.stringify(payload)),
+      payload,
     ),
   );
-  return { lockV1: { nonce, ciphertext } };
+  const envelope = new Uint8Array(ENVELOPE_V2_HEADER_LEN + encrypted.length);
+  envelope[0] = ENVELOPE_V2_MAGIC;
+  envelope[1] = ENVELOPE_V2_VERSION;
+  envelope.set(iv, 2);
+  envelope.set(encrypted, ENVELOPE_V2_HEADER_LEN);
+  return envelope;
 };
 
 export const openWithLockKey = async (
   lockKey: CryptoKey,
   outer: LockWrappedSnapshot,
 ): Promise<{ nonce: Uint8Array; ciphertext: Uint8Array }> => {
+  if (outer instanceof Uint8Array) {
+    if (
+      outer.length < ENVELOPE_V2_MIN_LEN ||
+      outer[0] !== ENVELOPE_V2_MAGIC ||
+      outer[1] !== ENVELOPE_V2_VERSION
+    ) {
+      throw new Error('Dati protetti dal codice di sblocco non validi.');
+    }
+    const iv = outer.subarray(2, ENVELOPE_V2_HEADER_LEN);
+    const ciphertext = outer.subarray(ENVELOPE_V2_HEADER_LEN);
+    const plain = new Uint8Array(
+      await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: toBuffer(iv),
+          additionalData: ENVELOPE_V2_AAD,
+        },
+        lockKey,
+        toBuffer(ciphertext),
+      ),
+    );
+    if (plain.length < 2) {
+      throw new Error('Dati protetti dal codice di sblocco non validi.');
+    }
+    const nonceLen = plain[0];
+    if (nonceLen === 0 || 1 + nonceLen > plain.length) {
+      throw new Error('Dati protetti dal codice di sblocco non validi.');
+    }
+    return {
+      nonce: plain.slice(1, 1 + nonceLen),
+      ciphertext: plain.slice(1 + nonceLen),
+    };
+  }
   const plain = await crypto.subtle.decrypt(
     {
       name: 'AES-GCM',

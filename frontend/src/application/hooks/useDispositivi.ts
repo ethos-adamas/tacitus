@@ -23,11 +23,12 @@ import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import { avvisoMostrato, erroreMostrato } from '../store/feedbackSlice';
 import { sincronizzazioneManualeRichiesta } from '../store/eventi';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
+import { selectDispositiviView } from '../store/selectors';
 
 export const useDispositivi = () => {
   const dispatch = useDispatch();
   const store = useStore();
-  const dispositiviState = useSelector(state => state.dispositivi);
+  const dispositiviState = useSelector(selectDispositiviView);
 
   const aggiornaDispositivi = useCallback(() => {
     try {

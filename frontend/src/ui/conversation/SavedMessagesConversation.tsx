@@ -1,5 +1,7 @@
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -45,7 +47,6 @@ import EmojiComposer from '../emoji/EmojiComposer';
 import { Button } from '../kit/Button';
 import { Modal } from '../kit/Modal';
 import PhotoDropzone from '../kit/PhotoDropzone';
-import PhotoViewer from '../kit/PhotoViewer';
 import { AlbumGallery, PhotoPicker } from './Album';
 import ChatMediaSection from './ChatMediaSection';
 import ChatSearchBar from './ChatSearchBar';
@@ -62,6 +63,8 @@ import { useMessageJump } from './useMessageJump';
 import { useScrollToBottomOnKeyboard } from './useScrollToBottomOnKeyboard';
 import { useSmartConversationScroll } from './useSmartConversationScroll';
 import { useWindowedMessages } from './useWindowedMessages';
+
+const PhotoViewer = lazy(() => import('../kit/PhotoViewer'));
 
 type SavedMessageProps = {
   message: Messaggio;
@@ -311,10 +314,6 @@ const SavedMessagesConversation = () => {
   );
 
   const messagesRef = useRef<HTMLDivElement>(null);
-  const messagesListRef = useRef(messages);
-  useEffect(() => {
-    messagesListRef.current = messages;
-  }, [messages]);
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
@@ -342,6 +341,10 @@ const SavedMessagesConversation = () => {
     }
     return map;
   }, [messages]);
+  const messagesByIdRef = useRef(messagesById);
+  useEffect(() => {
+    messagesByIdRef.current = messagesById;
+  }, [messagesById]);
 
   const {
     hasNewer,
@@ -524,9 +527,7 @@ const SavedMessagesConversation = () => {
   const handleToggleReactionPill = useCallback(
     (messageId: string, emoji: string) => {
       if (!ownId) return;
-      const target = messagesListRef.current.find(
-        item => item.id === messageId,
-      );
+      const target = messagesByIdRef.current.get(messageId);
       const currentOwnEmoji = target?.reazioni?.[ownId];
       if (currentOwnEmoji === emoji) {
         dispatch(
@@ -691,16 +692,20 @@ const SavedMessagesConversation = () => {
             </Button>
           }
           title="Messaggi salvati">
-          <p className="contact-settings-description">
-            Spazio personale per appunti, link, foto e file.
-          </p>
-          <ChatMediaSection
-            scopeId={ownId}
-            messages={messages}
-            contactName="Tu"
-            open={detailsOpen}
-            onJumpToMessage={handleJumpFromDetails}
-          />
+          {detailsOpen && (
+            <>
+              <p className="contact-settings-description">
+                Spazio personale per appunti, link, foto e file.
+              </p>
+              <ChatMediaSection
+                scopeId={ownId}
+                messages={messages}
+                contactName="Tu"
+                open={detailsOpen}
+                onJumpToMessage={handleJumpFromDetails}
+              />
+            </>
+          )}
         </Modal>
       </div>
 
@@ -776,12 +781,16 @@ const SavedMessagesConversation = () => {
         onBackdropDismiss={handleBackdropClick}
       />
 
-      <PhotoViewer
-        photos={photos}
-        index={selectedIndex === -1 ? undefined : selectedIndex}
-        onIndexChange={showPhoto}
-        onClose={closePhoto}
-      />
+      {selectedIndex !== -1 && (
+        <Suspense fallback={null}>
+          <PhotoViewer
+            photos={photos}
+            index={selectedIndex}
+            onIndexChange={showPhoto}
+            onClose={closePhoto}
+          />
+        </Suspense>
+      )}
 
       <div className="conversation-composer">
         <SavedComposer

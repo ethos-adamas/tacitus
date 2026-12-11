@@ -734,4 +734,156 @@ describe('useSmartConversationScroll', () => {
       vi.useRealTimers();
     }
   });
+
+  it('differisce captureAnchor (getBoundingClientRect) fuori da handleScroll durante scroll rapidi e lo esegue al debounce', () => {
+    // Given: chat con 3 messaggi e timer controllati
+    vi.useFakeTimers();
+    try {
+      render(
+        <SmartScrollHarness
+          initialScopeKey="chat-scroll-debounce-anchor"
+          initialMessages={[
+            { id: 'm1', direzione: 'ricevuto' },
+            { id: 'm2', direzione: 'inviato' },
+            { id: 'm3', direzione: 'ricevuto' },
+          ]}
+          initialClientHeight={500}
+          initialScrollHeight={1400}
+        />,
+      );
+      const messagesBox = screen.getByTestId('messages-box') as HTMLDivElement;
+      const rectSpy = vi.fn(
+        () =>
+          ({
+            top: 0,
+            bottom: 500,
+            left: 0,
+            right: 400,
+            width: 400,
+            height: 500,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          }) as DOMRect,
+      );
+      messagesBox.getBoundingClientRect = rectSpy;
+      const m2 = messagesBox.querySelector(
+        '[data-message-id="m2"]',
+      ) as HTMLElement;
+      m2.getBoundingClientRect = () =>
+        ({
+          top: 25,
+          bottom: 105,
+          left: 0,
+          right: 400,
+          width: 400,
+          height: 80,
+          x: 0,
+          y: 25,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      rectSpy.mockClear();
+
+      // When: l'utente genera 10 eventi scroll rapidi lontano dal fondo prima dei 120ms
+      for (let step = 1; step <= 10; step += 1) {
+        messagesBox.scrollTop = 100 + step * 10;
+        fireEvent.scroll(messagesBox);
+      }
+
+      // Then: ZERO chiamate sincrone a getBoundingClientRect durante gli eventi scroll
+      expect(rectSpy).not.toHaveBeenCalled();
+
+      // When: scade il debounce di 120ms
+      act(() => {
+        vi.advanceTimersByTime(120);
+      });
+
+      // Then: captureAnchor viene eseguito una sola volta e salva anchorMessageId/anchorOffset
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+      expect(
+        loadChatScrollPosition('chat-scroll-debounce-anchor'),
+      ).toMatchObject({
+        atBottom: false,
+        scrollTop: 200,
+        anchorMessageId: 'm2',
+        anchorOffset: 25,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('disconnette MutationObserver e ResizeObserver subito alla cancellazione del ripristino o allo scadere della finestra di 2.5s', () => {
+    // Given: stub di MutationObserver e ResizeObserver per osservare le disconnessioni
+    vi.useFakeTimers();
+    const mutationDisconnects: ReturnType<typeof vi.fn>[] = [];
+    const resizeDisconnects: ReturnType<typeof vi.fn>[] = [];
+    const OriginalMutationObserver = globalThis.MutationObserver;
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+
+    class SpyMutationObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+      takeRecords = vi.fn(() => []);
+      constructor() {
+        mutationDisconnects.push(this.disconnect);
+      }
+    }
+    class SpyResizeObserver {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        resizeDisconnects.push(this.disconnect);
+      }
+    }
+
+    vi.stubGlobal('MutationObserver', SpyMutationObserver);
+    vi.stubGlobal('ResizeObserver', SpyResizeObserver);
+
+    try {
+      // Scenario 1: interazione utente prima dei 2.5s disconnette subito entrambi gli observer
+      const first = render(
+        <SmartScrollHarness
+          initialScopeKey="chat-observers-cancel"
+          initialMessages={[{ id: 'm1', direzione: 'ricevuto' }]}
+          initialClientHeight={500}
+          initialScrollHeight={1200}
+        />,
+      );
+      expect(mutationDisconnects).toHaveLength(1);
+      expect(resizeDisconnects).toHaveLength(1);
+      expect(mutationDisconnects[0]).not.toHaveBeenCalled();
+      expect(resizeDisconnects[0]).not.toHaveBeenCalled();
+
+      fireEvent.wheel(screen.getByTestId('messages-box'));
+      expect(mutationDisconnects[0]).toHaveBeenCalledTimes(1);
+      expect(resizeDisconnects[0]).toHaveBeenCalledTimes(1);
+      first.unmount();
+
+      // Scenario 2: nessuna interazione -> allo scadere dei 2500ms entrambi gli observer si disconnettono automaticamente
+      render(
+        <SmartScrollHarness
+          initialScopeKey="chat-observers-timeout"
+          initialMessages={[{ id: 'm1', direzione: 'ricevuto' }]}
+          initialClientHeight={500}
+          initialScrollHeight={1200}
+        />,
+      );
+      const secondMutationDisconnect = mutationDisconnects[1];
+      const secondResizeDisconnect = resizeDisconnects[1];
+      expect(secondMutationDisconnect).not.toHaveBeenCalled();
+      expect(secondResizeDisconnect).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(secondMutationDisconnect).toHaveBeenCalledTimes(1);
+      expect(secondResizeDisconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubGlobal('MutationObserver', OriginalMutationObserver);
+      vi.stubGlobal('ResizeObserver', OriginalResizeObserver);
+      vi.useRealTimers();
+    }
+  });
 });

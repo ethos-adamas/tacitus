@@ -3,6 +3,7 @@ import { conversazioneSelezionata } from '../store/conversazioniSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
 import { gruppoSelezionato } from '../store/gruppiSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
+import { selectTotalUnread } from '../store/selectors';
 import {
   notificheConfigurate,
   notificheDisabilitate,
@@ -118,21 +119,11 @@ export const useNotifications = (): void => {
   const dispatch = useDispatch();
   const store = useStore();
   const connessioneRelay = useSelector(state => state.connessioneRelay);
-  const { abilitate, permesso, pushStato, vapidPublicKey } = useSelector(
-    state => state.notifiche,
-  );
-  const totalUnread = useSelector(state => {
-    let count = 0;
-    for (const conversazione of Object.values(
-      state.conversazioni.perContatto,
-    )) {
-      count += conversazione.nonLetti;
-    }
-    for (const gruppo of Object.values(state.gruppi.perGruppo)) {
-      count += gruppo.nonLetti;
-    }
-    return count;
-  });
+  const abilitate = useSelector(state => state.notifiche.abilitate);
+  const permesso = useSelector(state => state.notifiche.permesso);
+  const pushStato = useSelector(state => state.notifiche.pushStato);
+  const vapidPublicKey = useSelector(state => state.notifiche.vapidPublicKey);
+  const totalUnread = useSelector(selectTotalUnread);
   const syncTokenRef = useRef(0);
   const pendingOpenUnreadUntilRef = useRef<number>(0);
 

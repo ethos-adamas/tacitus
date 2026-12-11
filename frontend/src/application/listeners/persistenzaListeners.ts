@@ -68,7 +68,11 @@ import {
   reazioneGruppoNonLettaVisitata,
   reazioneGruppoSincronizzataApplicata,
 } from '../store/gruppiSlice';
-import { nicknameLocaleAggiornato } from '../store/identitaLocaleSlice';
+import {
+  identitaLocaleAssente,
+  identitaLocaleBloccata,
+  nicknameLocaleAggiornato,
+} from '../store/identitaLocaleSlice';
 import {
   bozzaSalvatiAggiornata,
   messaggiSalvatiCaricati,
@@ -108,6 +112,37 @@ import type { GestoreSessioniSicure } from '../../infrastructure/secure-session/
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 
 const DRAFT_SAVE_DELAY_MS = 500;
+const FREQUENT_SAVE_DELAY_MS = 120;
+
+let activeFlushPending: (() => void) | undefined;
+let lifecycleListenersAttached = false;
+
+const ensureLifecycleListeners = (): void => {
+  if (lifecycleListenersAttached) return;
+  lifecycleListenersAttached = true;
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+  ) {
+    window.addEventListener('pagehide', () => {
+      activeFlushPending?.();
+    });
+  }
+  if (
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function'
+  ) {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        activeFlushPending?.();
+      }
+    });
+  }
+};
+
+export const flushPendingPersistence = (): void => {
+  activeFlushPending?.();
+};
 
 const sanitizeChatEntries = <
   K extends string,
@@ -226,6 +261,48 @@ export const buildPersistedState = (
   };
 };
 
+const isDraftAction = isAnyOf(
+  bozzaAggiornata,
+  bozzaGruppoAggiornata,
+  bozzaSalvatiAggiornata,
+);
+
+const isFrequentSaveAction = isAnyOf(
+  conversazioneSelezionata,
+  deltaSyncRemotoApplicato,
+  gruppoSelezionato,
+  letturaConversazioneSincronizzata,
+  letturaGruppoSincronizzata,
+  membroGruppoOnlineRicevuto,
+  messaggiConversazioneUniti,
+  messaggioGruppoInviato,
+  messaggioGruppoNonInviato,
+  messaggioGruppoRicevuto,
+  messaggioInviato,
+  messaggioNonInviato,
+  messaggioRicevuto,
+  messaggiSalvatiUniti,
+  messaggioSalvatoAggiunto,
+  operazioneSyncLocaleAccodata,
+  outboxAccodata,
+  outboxContattoPulita,
+  outboxGruppoPulita,
+  outboxRimossa,
+  outboxSvuotata,
+  reazioneApplicata,
+  reazioneGruppoApplicata,
+  reazioneGruppoNonLettaVisitata,
+  reazioneGruppoSincronizzataApplicata,
+  reazioneNonLettaVisitata,
+  reazioneSalvataApplicata,
+  reazioneSalvataSincronizzataApplicata,
+  reazioneSincronizzataApplicata,
+  relayConnesso,
+  sessioneSicuraAzzerata,
+  sessioneSicuraStabilita,
+  statoCrittograficoAggiornato,
+);
+
 export const registerPersistenzaListeners = (
   startListening: StartListening,
   sessioniSicure: Pick<
@@ -237,6 +314,61 @@ export const registerPersistenzaListeners = (
     'esportaStati'
   > = sessioniGruppoAttive,
 ): void => {
+  ensureLifecycleListeners();
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingKind: 'frequent' | 'draft' | undefined;
+  let latestContext:
+    | {
+        getState: () => RootState;
+        dispatch: (action: ReturnType<typeof erroreMostrato>) => unknown;
+      }
+    | undefined;
+
+  const clearScheduledSave = (): void => {
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer);
+      pendingTimer = undefined;
+    }
+    pendingKind = undefined;
+  };
+
+  const commitSave = (
+    getState: () => RootState,
+    dispatch: (action: ReturnType<typeof erroreMostrato>) => unknown,
+  ): void => {
+    const state = getState();
+    if (state.identitaLocale.stato !== 'pronta') return;
+    const persisted = buildPersistedState(
+      state,
+      sessioniSicure,
+      sessioniGruppo,
+    );
+    void enqueueStateSave(leggiIdentitaLocale(), persisted).catch(reason => {
+      const message =
+        reason instanceof DOMException && reason.name === 'QuotaExceededError'
+          ? 'Spazio sul dispositivo esaurito. I nuovi dati non sono stati salvati.'
+          : 'Salvataggio non riuscito. I nuovi dati non sono stati salvati.';
+      dispatch(erroreMostrato(message));
+    });
+  };
+
+  const flushNow = (): void => {
+    if (pendingTimer === undefined) return;
+    clearScheduledSave();
+    if (latestContext) {
+      commitSave(latestContext.getState, latestContext.dispatch);
+    }
+  };
+
+  activeFlushPending = flushNow;
+
+  startListening({
+    matcher: isAnyOf(identitaLocaleAssente, identitaLocaleBloccata),
+    effect: () => {
+      clearScheduledSave();
+    },
+  });
+
   startListening({
     matcher: isAnyOf(
       consensoFotoCambiato,
@@ -314,33 +446,37 @@ export const registerPersistenzaListeners = (
       statoCrittograficoAggiornato,
       statoGruppoApplicato,
     ),
-    effect: async (
-      action,
-      { cancelActiveListeners, delay, dispatch, getState },
-    ) => {
-      // Every keystroke updates the draft; saving the whole encrypted history each time lags typing.
-      if (
-        bozzaAggiornata.match(action) ||
-        bozzaGruppoAggiornata.match(action) ||
-        bozzaSalvatiAggiornata.match(action)
-      ) {
-        cancelActiveListeners();
-        await delay(DRAFT_SAVE_DELAY_MS);
+    effect: (action, { dispatch, getState }) => {
+      const readState = () => getState() as RootState;
+      latestContext = { getState: readState, dispatch };
+      if (readState().identitaLocale.stato !== 'pronta') return;
+
+      if (isDraftAction(action)) {
+        // Don't delay a shorter pending message/sync save behind a 500ms draft debounce.
+        if (pendingKind === 'frequent' && pendingTimer !== undefined) {
+          return;
+        }
+        clearScheduledSave();
+        pendingKind = 'draft';
+        pendingTimer = setTimeout(() => {
+          clearScheduledSave();
+          commitSave(readState, dispatch);
+        }, DRAFT_SAVE_DELAY_MS);
+        return;
       }
-      const state = getState() as RootState;
-      if (state.identitaLocale.stato !== 'pronta') return;
-      const persisted = buildPersistedState(
-        state,
-        sessioniSicure,
-        sessioniGruppo,
-      );
-      void enqueueStateSave(leggiIdentitaLocale(), persisted).catch(reason => {
-        const message =
-          reason instanceof DOMException && reason.name === 'QuotaExceededError'
-            ? 'Spazio sul dispositivo esaurito. I nuovi dati non sono stati salvati.'
-            : 'Salvataggio non riuscito. I nuovi dati non sono stati salvati.';
-        dispatch(erroreMostrato(message));
-      });
+
+      if (isFrequentSaveAction(action)) {
+        clearScheduledSave();
+        pendingKind = 'frequent';
+        pendingTimer = setTimeout(() => {
+          clearScheduledSave();
+          commitSave(readState, dispatch);
+        }, FREQUENT_SAVE_DELAY_MS);
+        return;
+      }
+
+      clearScheduledSave();
+      commitSave(readState, dispatch);
     },
   });
 };

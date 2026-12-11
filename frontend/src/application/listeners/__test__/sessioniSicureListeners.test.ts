@@ -331,4 +331,36 @@ describe('sessioniSicureListeners', () => {
     });
     expect(store.getState().sessioniSicure[CAROL_ID]).toBe('pronta');
   });
+
+  it('usa elencaChiavi su relayDisconnesso senza serializzare le sessioni tramite esportaStati', () => {
+    // Given
+    const elencaChiavi = vi.fn(() => [
+      `${BOB_ID}::dev_b1`,
+      `${CAROL_ID}::legacy`,
+    ]);
+    const esportaStati = vi.fn(() => ({}));
+    const sessioni = createMockSessioni({
+      elencaChiavi,
+      esportaStati,
+      pronta: vi.fn(id => id === BOB_ID),
+    });
+    const store = setupStore(sessioni);
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: BOB_ID,
+        nickname: 'bob',
+        online: true,
+        peerFeatures: ['offline_delivery'],
+      }),
+    );
+
+    // When
+    store.dispatch(relayDisconnesso());
+
+    // Then: usa elencaChiavi e non invoca mai esportaStati
+    expect(elencaChiavi).toHaveBeenCalledTimes(1);
+    expect(esportaStati).not.toHaveBeenCalled();
+    expect(sessioni.elimina).toHaveBeenCalledWith(CAROL_ID);
+    expect(sessioni.elimina).not.toHaveBeenCalledWith(BOB_ID);
+  });
 });

@@ -5,7 +5,7 @@ type HighlightedTextProps = {
   text: string;
   ranges?: readonly SearchMatchRange[];
   linkify?: boolean;
-  mentionNicknames?: readonly string[];
+  mentionNicknames?: readonly string[] | ReadonlySet<string>;
   selfNickname?: string;
 };
 
@@ -75,14 +75,21 @@ const extractLinkRanges = (text: string): InlineToken[] => {
 
 const MENTION_RENDER_PATTERN = /(^|[\s([{"'`])(@([a-zA-Z0-9._-]{1,24}))\b/g;
 
+const isReadonlySet = (
+  value: readonly string[] | ReadonlySet<string>,
+): value is ReadonlySet<string> => value instanceof Set;
+
 const extractMentionTokens = (
   text: string,
-  mentionNicknames: readonly string[] | undefined,
+  mentionNicknames: readonly string[] | ReadonlySet<string> | undefined,
   selfNickname: string | undefined,
   links: readonly InlineToken[],
 ): InlineToken[] => {
-  if (!mentionNicknames?.length || !text.includes('@')) return [];
-  const allowed = new Set(mentionNicknames.map(name => name.toLowerCase()));
+  if (!mentionNicknames || !text.includes('@')) return [];
+  const allowed = isReadonlySet(mentionNicknames)
+    ? mentionNicknames
+    : new Set(mentionNicknames.map(name => name.toLowerCase()));
+  if (allowed.size === 0) return [];
   const selfLower = selfNickname?.toLowerCase();
   const tokens: InlineToken[] = [];
   MENTION_RENDER_PATTERN.lastIndex = 0;

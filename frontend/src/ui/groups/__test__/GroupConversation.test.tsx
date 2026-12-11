@@ -244,7 +244,7 @@ describe('GroupConversation', () => {
     expect(screen.queryByText('bob')).toBeNull();
   });
 
-  it('apre GroupSettingsDialog cliccando sia il nome del Gruppo sia il pulsante 3 puntini e gestisce Indietro', () => {
+  it('apre GroupSettingsDialog cliccando sia il nome del Gruppo sia il pulsante 3 puntini e gestisce Indietro', async () => {
     // Given
     const { container } = renderGroupConversation({
       gruppo: makeGroup(),
@@ -259,7 +259,7 @@ describe('GroupConversation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Olivetti' }));
 
     // Then
-    expect(screen.getByRole('dialog')).toBeDefined();
+    expect(await screen.findByRole('dialog')).toBeDefined();
     expect(screen.getByText('Impostazioni del gruppo')).toBeDefined();
 
     // When: chiude e clicca i 3 puntini
@@ -271,7 +271,7 @@ describe('GroupConversation', () => {
     );
 
     // Then
-    expect(screen.getByRole('dialog')).toBeDefined();
+    expect(await screen.findByRole('dialog')).toBeDefined();
 
     // When: chiude e preme Indietro
     fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
@@ -440,7 +440,7 @@ describe('GroupConversation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Apri foto 1' }));
 
     // Then: si apre PhotoViewer lightbox
-    expect(screen.getByRole('dialog', { name: 'Foto 1' })).toBeDefined();
+    expect(await screen.findByRole('dialog', { name: 'Foto 1' })).toBeDefined();
   });
 
   it('supporta menu contestuale, ReplyBanner, ReplyQuote, reazioni, UnreadReactionButton, sola lettura e scroll focus nei gruppi', () => {

@@ -137,6 +137,11 @@ const PhotoMessageComposer = ({
     scope,
   );
   const hasReadyAlbum = foto.length > 0 && !sendDisabled;
+  const valueRef = useRef(value);
+  useEffect(() => {
+    valueRef.current = value;
+  }, [value]);
+
   const handleComposerSend = () => {
     const hasText = value.trim().length > 0;
     if (hasReadyAlbum) {
@@ -168,13 +173,13 @@ const PhotoMessageComposer = ({
       }
       event.preventDefault();
       sendAlbum();
-      if (value.trim().length > 0) {
+      if (valueRef.current.trim().length > 0) {
         onSend();
       }
     };
     window.addEventListener('keydown', handleWindowEnter);
     return () => window.removeEventListener('keydown', handleWindowEnter);
-  }, [hasReadyAlbum, onSend, sendAlbum, value]);
+  }, [hasReadyAlbum, onSend, sendAlbum]);
 
   const handleSendFile = (file: File) => {
     if (scope === 'gruppo') {

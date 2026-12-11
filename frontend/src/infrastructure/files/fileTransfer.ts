@@ -6,7 +6,7 @@ import {
   sanitizeFileMimeType,
   sanitizeFileName,
 } from '../../domain/messaggi';
-import { fromBase64Url } from '../encoding/base64Url';
+import { base64UrlDecodedByteLength } from '../encoding/base64Url';
 
 export const FILE_CHUNK_BYTES = 18_000;
 
@@ -28,8 +28,6 @@ export type DirectFileFrame =
   | { type: 'file.chunk'; id: string; offset: number; data: string }
   | { type: 'file.ack'; id: string; offset: number }
   | { type: 'file.cancel'; id: string };
-
-const BASE64URL_CHUNK = /^[A-Za-z0-9_-]{2,24000}$/;
 
 const invalid = (): never => {
   throw new Error('File ricevuto non valido.');
@@ -102,10 +100,17 @@ export const parseDirectFileFrame = (
     if (
       'data' in item &&
       typeof item.data === 'string' &&
-      BASE64URL_CHUNK.test(item.data) &&
-      fromBase64Url(item.data).length <= FILE_CHUNK_BYTES
+      item.data.length >= 2 &&
+      item.data.length <= 24_000
     ) {
-      return { type, id, offset: item.offset, data: item.data };
+      const decodedLength = base64UrlDecodedByteLength(item.data);
+      if (
+        decodedLength !== undefined &&
+        decodedLength >= 1 &&
+        decodedLength <= FILE_CHUNK_BYTES
+      ) {
+        return { type, id, offset: item.offset, data: item.data };
+      }
     }
   }
   return invalid();

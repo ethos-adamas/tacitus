@@ -1,5 +1,7 @@
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -8,7 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowLeft, PenLine, Search } from 'lucide-react';
+import { ArrowLeft, Ellipsis, PenLine, Search } from 'lucide-react';
 import { useConversazioneAttiva } from '../../application/hooks/useConversazioneAttiva';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useRicercaInChat } from '../../application/hooks/useRicercaMessaggi';
@@ -39,10 +41,8 @@ import {
 import type { TacitusId } from '../../domain/tacitusId';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
-import ContactSettingsDialog from '../contacts/ContactSettingsDialog';
 import { contactField } from '../contacts/contactField';
 import { Button } from '../kit/Button';
-import PhotoViewer from '../kit/PhotoViewer';
 import { AlbumGallery } from './Album';
 import ChatSearchBar from './ChatSearchBar';
 import { FileAttachmentCard } from './FileAttachment';
@@ -60,6 +60,11 @@ import { useMessageJump } from './useMessageJump';
 import { useScrollToBottomOnKeyboard } from './useScrollToBottomOnKeyboard';
 import { useSmartConversationScroll } from './useSmartConversationScroll';
 import { useWindowedMessages } from './useWindowedMessages';
+
+const ContactSettingsDialog = lazy(
+  () => import('../contacts/ContactSettingsDialog'),
+);
+const PhotoViewer = lazy(() => import('../kit/PhotoViewer'));
 
 const resolveReplyQuoteAuthor = (
   replyTo: RiferimentoRisposta,
@@ -385,10 +390,6 @@ const ConversationContent = ({
   const { aggiornaBozza, impostaRisposta, invia, reagisci, visitaReazione } =
     useScambioMessaggi(contact.tacitusId);
   const messagesRef = useRef<HTMLDivElement>(null);
-  const messagesListRef = useRef(conversation.messaggi);
-  useEffect(() => {
-    messagesListRef.current = conversation.messaggi;
-  }, [conversation.messaggi]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -414,6 +415,10 @@ const ConversationContent = ({
     }
     return map;
   }, [conversation.messaggi]);
+  const messagesByIdRef = useRef(messagesById);
+  useEffect(() => {
+    messagesByIdRef.current = messagesById;
+  }, [messagesById]);
   const {
     hasNewer,
     hasOlder,
@@ -493,9 +498,7 @@ const ConversationContent = ({
 
   const handleToggleReactionPill = useCallback(
     (messageId: string, emoji: string) => {
-      const target = messagesListRef.current.find(
-        item => item.id === messageId,
-      );
+      const target = messagesByIdRef.current.get(messageId);
       const currentOwnEmoji = ownId ? target?.reazioni?.[ownId] : undefined;
       if (currentOwnEmoji === emoji) {
         reagisci(messageId, null);
@@ -700,14 +703,28 @@ const ConversationContent = ({
           title="Cerca nella conversazione (Ctrl+F)">
           <Search size={20} aria-hidden="true" />
         </Button>
-        <ContactSettingsDialog
-          key={contact.tacitusId}
-          tacitusId={contact.tacitusId}
-          nickname={contact.nickname}
-          open={settingsOpen}
-          onOpenChange={setSettingsOpen}
-          onJumpToMessage={handleJumpFromSettings}
-        />
+        <Button
+          type="button"
+          variant="ghost"
+          className="contact-settings-trigger icon-button"
+          onClick={openSettings}
+          aria-label="Impostazioni del contatto"
+          title={`Opzioni di ${displayName}`}>
+          <Ellipsis size={22} aria-hidden="true" />
+        </Button>
+        {settingsOpen && (
+          <Suspense fallback={null}>
+            <ContactSettingsDialog
+              key={contact.tacitusId}
+              tacitusId={contact.tacitusId}
+              nickname={contact.nickname}
+              open={settingsOpen}
+              onOpenChange={setSettingsOpen}
+              onJumpToMessage={handleJumpFromSettings}
+              trigger={null}
+            />
+          </Suspense>
+        )}
       </div>
       <div className="messages-area">
         {searchOpen && (
@@ -786,12 +803,16 @@ const ConversationContent = ({
         onClose={closeMenu}
         onBackdropDismiss={handleBackdropClick}
       />
-      <PhotoViewer
-        photos={photos}
-        index={selectedIndex === -1 ? undefined : selectedIndex}
-        onIndexChange={showPhoto}
-        onClose={closePhoto}
-      />
+      {selectedIndex !== -1 && (
+        <Suspense fallback={null}>
+          <PhotoViewer
+            photos={photos}
+            index={selectedIndex}
+            onIndexChange={showPhoto}
+            onClose={closePhoto}
+          />
+        </Suspense>
+      )}
       <div className="conversation-composer">
         <ConversationComposer
           key={contact.tacitusId}

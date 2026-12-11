@@ -19,6 +19,7 @@ import {
   inviaAnteprima,
   leggiFotoAnteprima,
   registerAnteprimeAlbum,
+  rimuoviFoto,
   svuotaAnteprime,
 } from '../anteprimeAlbum';
 import { parseGroupId } from '../../../domain/gruppi';
@@ -242,5 +243,82 @@ describe('anteprime Album per Contatto', () => {
       }
     }
     expect(leggiFotoAnteprima(groupId)).toEqual([]);
+  });
+
+  it('usa URL.createObjectURL per le anteprime e chiama URL.revokeObjectURL su rimozione, annullamento, invio completato e svuotamento', async () => {
+    // Given
+    setup();
+    let urlCounter = 0;
+    const createObjectURL = vi.fn(() => {
+      urlCounter += 1;
+      return `blob:tacitus-preview-${urlCounter}`;
+    });
+    const revokeObjectURL = vi.fn();
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectURL,
+    });
+
+    try {
+      prepareImages
+        .mockResolvedValueOnce([new Uint8Array([1, 2]), new Uint8Array([3, 4])])
+        .mockResolvedValueOnce([new Uint8Array([5, 6])])
+        .mockResolvedValueOnce([new Uint8Array([7, 8])]);
+
+      // When: aggiungi 2 foto per alice e 1 per bob
+      await aggiungiFoto(alice, [file('a1.png'), file('a2.png')]);
+      await aggiungiFoto(bob, [file('b1.png')]);
+
+      // Then: tutte usano blob URL, non data URL base64
+      const alicePhotos = leggiFotoAnteprima(alice);
+      const bobPhotos = leggiFotoAnteprima(bob);
+      expect(alicePhotos.map(p => p.src)).toEqual([
+        'blob:tacitus-preview-1',
+        'blob:tacitus-preview-2',
+      ]);
+      expect(bobPhotos.map(p => p.src)).toEqual(['blob:tacitus-preview-3']);
+      expect(createObjectURL).toHaveBeenCalledTimes(3);
+
+      // When: rimuovi una singola foto
+      rimuoviFoto(alice, alicePhotos[0].id);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:tacitus-preview-1');
+      expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+
+      // When: annulla anteprima alice -> revoca la seconda foto
+      annullaAnteprima(alice);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:tacitus-preview-2');
+      expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+
+      // When: invia anteprima bob completata -> revoca la foto inviata
+      await inviaAnteprima(bob);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:tacitus-preview-3');
+      expect(revokeObjectURL).toHaveBeenCalledTimes(3);
+
+      // When: aggiungi e svuota tutto -> revoca tutte le foto residue
+      await aggiungiFoto(alice, [file('a3.png')]);
+      expect(leggiFotoAnteprima(alice)[0].src).toBe('blob:tacitus-preview-4');
+      svuotaAnteprime();
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:tacitus-preview-4');
+      expect(revokeObjectURL).toHaveBeenCalledTimes(4);
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: originalCreate,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: originalRevoke,
+      });
+    }
   });
 });
