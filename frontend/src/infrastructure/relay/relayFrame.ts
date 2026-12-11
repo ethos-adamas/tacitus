@@ -6,9 +6,66 @@ import {
   type MembroStatoGruppo,
   type RevocaGruppo,
 } from '../../domain/gruppi';
+import {
+  OFFLINE_DELIVERY_FEATURE,
+  RECONNECT_RECEIPT_FEATURE,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { parseTacitusId } from '../../domain/tacitusId';
 import { fromBase64Url } from '../encoding/base64Url';
+
+export const RELAY_CLIENT_FEATURES = [
+  RECONNECT_RECEIPT_FEATURE,
+  'groups',
+  OFFLINE_DELIVERY_FEATURE,
+] as const;
+
+export const RELAY_ERROR_LABELS: Record<string, string> = {
+  authentication_failed: 'Autenticazione fallita.',
+  contact_unavailable: 'Il contatto non è disponibile.',
+  device_revoked: 'Questo dispositivo è stato rimosso.',
+  group_dissolved: 'Questo gruppo è stato eliminato dal creatore.',
+  group_member_revoked: 'Sei stato rimosso da questo gruppo.',
+  group_unavailable: 'Il gruppo non è disponibile.',
+  identity_collision:
+    'Questo Tacitus ID risulta già in uso: crea una nuova identità.',
+  invalid_request: 'Richiesta non valida.',
+  offline_queue_full:
+    'Troppi messaggi in attesa per questo contatto. Riprova quando torna online.',
+  payload_too_large: 'Dati inviati troppo grandi.',
+  rate_limited:
+    'Hai inviato troppe richieste di contatto. Attendi qualche minuto e riprova.',
+  server_busy: 'Servizio temporaneamente occupato.',
+  server_unavailable: 'Servizio temporaneamente non disponibile.',
+  too_many_contacts:
+    'Puoi avere al massimo 5 richieste di contatto in attesa. Annullane una prima di aggiungerne un’altra.',
+  too_many_groups: 'Hai raggiunto il limite massimo di gruppi o inviti.',
+};
+
+export const resolveRelaySocketUrl = (): string =>
+  import.meta.env.VITE_RELAY_URL ??
+  `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+
+export type PasskeyWireRecord = {
+  credentialId: string;
+  publicKey: string;
+  rpId: string;
+};
+
+export type LinkedDeviceWireRecord = {
+  deviceId: string;
+  label: string;
+  devicePublicKey: string;
+  epoch: number;
+  online: boolean;
+};
+
+export type DeviceRevocationWireRecord = {
+  targetDeviceId: string;
+  epoch: number;
+  authKind: string;
+  signature: string;
+};
 
 export type RelayFrame =
   | { tipo: 'autenticazione-richiesta'; nonce: string }
@@ -162,46 +219,24 @@ export type RelayFrame =
   | {
       tipo: 'passkey-registrata';
       richiesta?: string;
-      passkey: { credentialId: string; publicKey: string; rpId: string };
+      passkey: PasskeyWireRecord;
     }
   | {
       tipo: 'dispositivo-autorizzato';
       richiesta?: string;
-      dispositivo: {
-        deviceId: string;
-        label: string;
-        devicePublicKey: string;
-        epoch: number;
-        online: boolean;
-      };
+      dispositivo: LinkedDeviceWireRecord;
     }
   | {
       tipo: 'dispositivo-revocato';
       richiesta?: string;
-      revoca: {
-        targetDeviceId: string;
-        epoch: number;
-        authKind: string;
-        signature: string;
-      };
+      revoca: DeviceRevocationWireRecord;
     }
   | {
       tipo: 'dispositivi-stato';
       richiesta: string;
-      dispositivi: Array<{
-        deviceId: string;
-        label: string;
-        devicePublicKey: string;
-        epoch: number;
-        online: boolean;
-      }>;
-      passkey?: { credentialId: string; publicKey: string; rpId: string };
-      revoche: Array<{
-        targetDeviceId: string;
-        epoch: number;
-        authKind: string;
-        signature: string;
-      }>;
+      dispositivi: LinkedDeviceWireRecord[];
+      passkey?: PasskeyWireRecord;
+      revoche: DeviceRevocationWireRecord[];
     }
   | {
       tipo: 'presenza-dispositivo';
@@ -236,7 +271,17 @@ export type RelayFrame =
       aggiornatoIl: number;
     };
 
+type FrameParser = (record: Record<string, unknown>) => RelayFrame;
+
 const BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
+
+const VALID_SYNC_KINDS = new Set([
+  'handshake',
+  'delta',
+  'webrtc.offer',
+  'webrtc.answer',
+  'webrtc.ice',
+]);
 
 const invalidFrame = () => new Error('Frame ricevuto non valido.');
 
@@ -299,11 +344,6 @@ const optionalBooleanOf = (
   if (typeof value !== 'boolean') throw invalidFrame();
   return value;
 };
-
-const optionalBooleanDefaultTrueOf = (
-  record: Record<string, unknown>,
-  field: string,
-): boolean => optionalBooleanOf(record, field) ?? true;
 
 const optionalNonNegativeIntOf = (
   record: Record<string, unknown>,
@@ -397,7 +437,37 @@ const pairwiseKindOf = (
   return value;
 };
 
-const groupMembersOf = (
+const decodePasskey = (value: unknown): PasskeyWireRecord => {
+  const pk = recordOf(value);
+  return {
+    credentialId: nonEmptyStringOf(pk, 'credential_id'),
+    publicKey: nonEmptyStringOf(pk, 'public_key'),
+    rpId: nonEmptyStringOf(pk, 'rp_id'),
+  };
+};
+
+const decodeLinkedDevice = (value: unknown): LinkedDeviceWireRecord => {
+  const dev = recordOf(value);
+  return {
+    deviceId: nonEmptyStringOf(dev, 'device_id'),
+    label: nonEmptyStringOf(dev, 'label'),
+    devicePublicKey: nonEmptyStringOf(dev, 'device_public_key'),
+    epoch: positiveEpochOf(dev, 'epoch'),
+    online: booleanOf(dev, 'online'),
+  };
+};
+
+const decodeDeviceRevocation = (value: unknown): DeviceRevocationWireRecord => {
+  const rev = recordOf(value);
+  return {
+    targetDeviceId: nonEmptyStringOf(rev, 'target_device_id'),
+    epoch: positiveEpochOf(rev, 'epoch'),
+    authKind: nonEmptyStringOf(rev, 'auth_kind'),
+    signature: nonEmptyStringOf(rev, 'signature'),
+  };
+};
+
+const decodeGroupMembers = (
   record: Record<string, unknown>,
   field: string,
 ): { membri: MembroStatoGruppo[]; membriAutoritativi: boolean } => {
@@ -411,7 +481,7 @@ const groupMembersOf = (
       tacitusId: tacitusIdOf(entry, 'tacitus_id'),
       nickname: nonEmptyStringOf(entry, 'nickname'),
       epoca: positiveEpochOf(entry, 'member_epoch'),
-      online: optionalBooleanDefaultTrueOf(entry, 'online'),
+      online: optionalBooleanOf(entry, 'online') ?? true,
       ...(entry.device_ids !== undefined
         ? { deviceIds: optionalStringArrayOf(entry, 'device_ids') }
         : {}),
@@ -420,7 +490,7 @@ const groupMembersOf = (
   return { membri, membriAutoritativi };
 };
 
-const groupRevocationsOf = (
+const decodeGroupRevocations = (
   record: Record<string, unknown>,
   field: string,
 ): RevocaGruppo[] => {
@@ -436,451 +506,388 @@ const groupRevocationsOf = (
   });
 };
 
+const decodeDirectPeerPayload =
+  <T extends 'handshake-ricevuto' | 'messaggio-ricevuto'>(
+    tipo: T,
+  ): FrameParser =>
+  record => {
+    const fromDeviceId = optionalStringOf(record, 'from_device_id');
+    return {
+      tipo,
+      tacitusId: tacitusIdOf(record, 'from_id'),
+      ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+      body: stringOf(record, 'body'),
+    };
+  };
+
+const decodeSimpleConfirm: FrameParser = record => ({
+  tipo: 'conferma',
+  richiesta: stringOf(record, 'request_id'),
+});
+
+const decodeGroupConfirm: FrameParser = record => {
+  const richiesta = stringOf(record, 'request_id');
+  groupIdOf(record, 'group_id');
+  return { tipo: 'conferma', richiesta };
+};
+
+const FRAME_PARSERS: Record<string, FrameParser> = {
+  'auth.challenge': record => ({
+    tipo: 'autenticazione-richiesta',
+    nonce: stringOf(record, 'nonce'),
+  }),
+  'auth.ready': record => {
+    const vapidPublicKey = optionalVapidKeyOf(record, 'vapid_public_key');
+    const identityNickname = optionalStringOf(record, 'identity_nickname');
+    const nicknameUpdatedAt = optionalPositiveSafeIntOf(
+      record,
+      'nickname_updated_at',
+    );
+    const deviceId = optionalStringOf(record, 'device_id');
+    const keyBundle = optionalStringOf(record, 'key_bundle');
+    const blockedIds = optionalTacitusIdArrayOf(record, 'blocked_ids');
+    return {
+      tipo: 'autenticazione-completata',
+      nickname: stringOf(record, 'nickname'),
+      ...(identityNickname !== undefined ? { identityNickname } : {}),
+      ...(nicknameUpdatedAt !== undefined ? { nicknameUpdatedAt } : {}),
+      tacitusId: tacitusIdOf(record, 'tacitus_id'),
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      ...(keyBundle !== undefined ? { keyBundle } : {}),
+      ...(vapidPublicKey !== undefined ? { vapidPublicKey } : {}),
+      ...(blockedIds !== undefined ? { blockedIds } : {}),
+    };
+  },
+  'queue.drained': () => ({ tipo: 'coda-drenata' }),
+  error: record => ({
+    tipo: 'errore',
+    codice: stringOf(record, 'code'),
+    richiesta: optionalStringOf(record, 'request_id'),
+  }),
+  'message.sent': record => {
+    const richiesta = stringOf(record, 'request_id');
+    const queued = optionalBooleanOf(record, 'queued');
+    return {
+      tipo: 'conferma',
+      richiesta,
+      ...(queued !== undefined ? { queued } : {}),
+    };
+  },
+  'handshake.sent': decodeSimpleConfirm,
+  'contact.reconnect.synced': decodeSimpleConfirm,
+  'contact.blocked': record => {
+    const richiesta = stringOf(record, 'request_id');
+    tacitusIdOf(record, 'tacitus_id');
+    return { tipo: 'conferma', richiesta };
+  },
+  'contact.unblocked': record => {
+    const richiesta = optionalStringOf(record, 'request_id');
+    return {
+      tipo: 'contatto-sbloccato',
+      ...(richiesta !== undefined ? { richiesta } : {}),
+      tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    };
+  },
+  'contact.pending': record => {
+    optionalStringOf(record, 'request_id');
+    return {
+      tipo: 'intento-confermato',
+      tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    };
+  },
+  'contact.request.sent': record => {
+    optionalStringOf(record, 'request_id');
+    return {
+      tipo: 'richiesta-contatto-inviata',
+      tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    };
+  },
+  'contact.request.received': record => ({
+    tipo: 'richiesta-contatto-ricevuta',
+    tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    nickname: nonEmptyStringOf(record, 'nickname'),
+    creatoIl: optionalNonNegativeIntOf(record, 'created_at') ?? 0,
+  }),
+  'contact.request.removed': record => {
+    optionalStringOf(record, 'request_id');
+    return {
+      tipo: 'richiesta-contatto-rimossa',
+      tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    };
+  },
+  'contact.matched': record => ({
+    tipo: 'contatto-associato',
+    tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    nickname: stringOf(record, 'nickname'),
+    online: booleanOf(record, 'online'),
+    peerFeatures: optionalStringArrayOf(record, 'peer_features'),
+    devices: optionalStringArrayOf(record, 'devices'),
+  }),
+  'contact.state': record => ({
+    tipo: 'relazione-cambiata',
+    tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    attiva: booleanOf(record, 'active'),
+  }),
+  'contact.removed': record => {
+    stringOf(record, 'request_id');
+    return {
+      tipo: 'contatto-rimosso',
+      tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    };
+  },
+  'presence.changed': record => ({
+    tipo: 'presenza-cambiata',
+    tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    online: booleanOf(record, 'online'),
+    devices: optionalStringArrayOf(record, 'devices'),
+  }),
+  'handshake.received': decodeDirectPeerPayload('handshake-ricevuto'),
+  'message.received': decodeDirectPeerPayload('messaggio-ricevuto'),
+  'group.state': record => {
+    const { membri, membriAutoritativi } = decodeGroupMembers(
+      record,
+      'members',
+    );
+    return {
+      tipo: 'gruppo-stato',
+      richiesta: stringOf(record, 'request_id'),
+      groupId: groupIdOf(record, 'group_id'),
+      nome: groupNameOf(record, 'group_name'),
+      creatoreId: tacitusIdOf(record, 'creator_id'),
+      membri,
+      membriAutoritativi,
+      revoche: decodeGroupRevocations(record, 'revocations'),
+    };
+  },
+  'group.member.online': record => {
+    const deviceId = optionalStringOf(record, 'device_id');
+    return {
+      tipo: 'membro-gruppo-online',
+      groupId: groupIdOf(record, 'group_id'),
+      membro: {
+        tacitusId: tacitusIdOf(record, 'tacitus_id'),
+        nickname: nonEmptyStringOf(record, 'nickname'),
+        epoca: positiveEpochOf(record, 'member_epoch'),
+      },
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      ...(record.device_ids !== undefined
+        ? { deviceIds: optionalStringArrayOf(record, 'device_ids') }
+        : {}),
+    };
+  },
+  'group.member.offline': record => {
+    const deviceId = optionalStringOf(record, 'device_id');
+    const online = optionalBooleanOf(record, 'online');
+    return {
+      tipo: 'membro-gruppo-offline',
+      groupId: groupIdOf(record, 'group_id'),
+      tacitusId: tacitusIdOf(record, 'tacitus_id'),
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      ...(online !== undefined ? { online } : {}),
+      ...(record.device_ids !== undefined
+        ? { deviceIds: optionalStringArrayOf(record, 'device_ids') }
+        : {}),
+    };
+  },
+  'group.member.left': record => ({
+    tipo: 'membro-gruppo-uscito',
+    groupId: groupIdOf(record, 'group_id'),
+    tacitusId: tacitusIdOf(record, 'tacitus_id'),
+  }),
+  'group.member.removed': record => ({
+    tipo: 'membro-gruppo-rimosso',
+    richiesta: optionalStringOf(record, 'request_id'),
+    groupId: groupIdOf(record, 'group_id'),
+    targetId: tacitusIdOf(record, 'target_id'),
+    epoca: positiveEpochOf(record, 'epoch'),
+    firma: base64UrlOf(record, 'revocation_signature', [64]),
+  }),
+  'group.dissolved': record => ({
+    tipo: 'gruppo-sciolto',
+    groupId: groupIdOf(record, 'group_id'),
+    firma: base64UrlOf(record, 'dissolution_signature', [64]),
+  }),
+  'group.invite.received': record => {
+    const creatoreIdentityNickname = optionalStringOf(
+      record,
+      'creator_identity_nickname',
+    );
+    return {
+      tipo: 'invito-gruppo-ricevuto',
+      groupId: groupIdOf(record, 'group_id'),
+      nome: groupNameOf(record, 'group_name'),
+      creatoreId: tacitusIdOf(record, 'creator_id'),
+      creatoreNickname: nonEmptyStringOf(record, 'creator_nickname'),
+      ...(creatoreIdentityNickname !== undefined
+        ? { creatoreIdentityNickname }
+        : {}),
+      creatorePublicKey: base64UrlOf(record, 'creator_public_key', [33, 65]),
+      epoca: positiveEpochOf(record, 'member_epoch'),
+      firma: base64UrlOf(record, 'member_signature', [64]),
+    };
+  },
+  'group.invite.sent': record => {
+    const richiesta = stringOf(record, 'request_id');
+    groupIdOf(record, 'group_id');
+    tacitusIdOf(record, 'target_id');
+    return { tipo: 'conferma', richiesta };
+  },
+  'group.invite.cancelled': record => ({
+    tipo: 'invito-gruppo-annullato',
+    richiesta: optionalStringOf(record, 'request_id'),
+    groupId: groupIdOf(record, 'group_id'),
+    targetId: tacitusIdOf(record, 'target_id'),
+  }),
+  'group.invite.accepted': record => ({
+    tipo: 'invito-gruppo-accettato',
+    groupId: groupIdOf(record, 'group_id'),
+    targetId: tacitusIdOf(record, 'target_id'),
+    epoca: positiveEpochOf(record, 'member_epoch'),
+  }),
+  'group.invite.declined': record => ({
+    tipo: 'invito-gruppo-rifiutato',
+    richiesta: optionalStringOf(record, 'request_id'),
+    groupId: groupIdOf(record, 'group_id'),
+    targetId: tacitusIdOf(record, 'target_id'),
+  }),
+  'group.pairwise.sent': record => {
+    const richiesta = stringOf(record, 'request_id');
+    groupIdOf(record, 'group_id');
+    tacitusIdOf(record, 'to_id');
+    pairwiseKindOf(record, 'kind');
+    return { tipo: 'conferma', richiesta };
+  },
+  'group.pairwise.received': record => {
+    const fromDeviceId = optionalStringOf(record, 'from_device_id');
+    return {
+      tipo: 'pairwise-gruppo-ricevuto',
+      groupId: groupIdOf(record, 'group_id'),
+      fromId: tacitusIdOf(record, 'from_id'),
+      ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+      kind: pairwiseKindOf(record, 'kind'),
+      body: stringOf(record, 'body'),
+    };
+  },
+  'group.message.sent': record => {
+    const richiesta = stringOf(record, 'request_id');
+    groupIdOf(record, 'group_id');
+    const queuedCount = optionalNonNegativeIntOf(record, 'queued_count');
+    return {
+      tipo: 'conferma',
+      richiesta,
+      ...(queuedCount !== undefined ? { queuedCount } : {}),
+    };
+  },
+  'group.message.received': record => {
+    const fromDeviceId = optionalStringOf(record, 'from_device_id');
+    return {
+      tipo: 'messaggio-gruppo-ricevuto',
+      groupId: groupIdOf(record, 'group_id'),
+      fromId: tacitusIdOf(record, 'from_id'),
+      ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+      body: stringOf(record, 'body'),
+    };
+  },
+  'group.left': decodeGroupConfirm,
+  'group.deleted': decodeGroupConfirm,
+  'push.subscribed': record => ({
+    tipo: 'push-iscritto',
+    richiesta: nonEmptyStringOf(record, 'request_id'),
+  }),
+  'push.unsubscribed': record => ({
+    tipo: 'push-disiscritto',
+    richiesta: nonEmptyStringOf(record, 'request_id'),
+  }),
+  'device.passkey.registered': record => ({
+    tipo: 'passkey-registrata',
+    richiesta: optionalStringOf(record, 'request_id'),
+    passkey: decodePasskey(record.passkey),
+  }),
+  'device.authorized': record => ({
+    tipo: 'dispositivo-autorizzato',
+    richiesta: optionalStringOf(record, 'request_id'),
+    dispositivo: decodeLinkedDevice(record.device),
+  }),
+  'device.revoked': record => ({
+    tipo: 'dispositivo-revocato',
+    richiesta: optionalStringOf(record, 'request_id'),
+    revoca: decodeDeviceRevocation(record.revocation),
+  }),
+  'device.list.state': record => {
+    if (!Array.isArray(record.devices) || !Array.isArray(record.revocations)) {
+      throw invalidFrame();
+    }
+    const passkey =
+      record.passkey !== undefined && record.passkey !== null
+        ? decodePasskey(record.passkey)
+        : undefined;
+    return {
+      tipo: 'dispositivi-stato',
+      richiesta: nonEmptyStringOf(record, 'request_id'),
+      dispositivi: record.devices.map(decodeLinkedDevice),
+      ...(passkey ? { passkey } : {}),
+      revoche: record.revocations.map(decodeDeviceRevocation),
+    };
+  },
+  'device.presence': record => ({
+    tipo: 'presenza-dispositivo',
+    deviceId: nonEmptyStringOf(record, 'device_id'),
+    label: nonEmptyStringOf(record, 'label'),
+    online: booleanOf(record, 'online'),
+  }),
+  'device.sync.sent': record => {
+    const delivered = optionalNonNegativeIntOf(record, 'delivered');
+    return {
+      tipo: 'conferma',
+      richiesta: nonEmptyStringOf(record, 'request_id'),
+      ...(delivered !== undefined ? { delivered } : {}),
+    };
+  },
+  'device.sync.received': record => {
+    const syncKind = stringOf(record, 'sync_kind');
+    if (!VALID_SYNC_KINDS.has(syncKind)) {
+      throw invalidFrame();
+    }
+    return {
+      tipo: 'sync-dispositivo-ricevuto',
+      fromDeviceId: nonEmptyStringOf(record, 'from_device_id'),
+      syncKind: syncKind as
+        'handshake' | 'delta' | 'webrtc.offer' | 'webrtc.answer' | 'webrtc.ice',
+      body: stringOf(record, 'body'),
+    };
+  },
+  'identity.nickname.updated': record => {
+    const richiesta = optionalStringOf(record, 'request_id');
+    return {
+      tipo: 'nickname-identita-aggiornato',
+      ...(richiesta !== undefined ? { richiesta } : {}),
+      nickname: nonEmptyStringOf(record, 'nickname'),
+      aggiornatoIl: positiveEpochOf(record, 'updated_at'),
+    };
+  },
+  'contact.nickname.updated': record => ({
+    tipo: 'nickname-contatto-aggiornato',
+    tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    nickname: nonEmptyStringOf(record, 'nickname'),
+    aggiornatoIl: positiveEpochOf(record, 'updated_at'),
+  }),
+  'group.member.nickname.updated': record => ({
+    tipo: 'nickname-membro-gruppo-aggiornato',
+    groupId: groupIdOf(record, 'group_id'),
+    tacitusId: tacitusIdOf(record, 'tacitus_id'),
+    nickname: nonEmptyStringOf(record, 'nickname'),
+    aggiornatoIl: positiveEpochOf(record, 'updated_at'),
+  }),
+};
+
 const parseRecord = (record: Record<string, unknown>): RelayFrame => {
   if (record.v !== 3) throw invalidFrame();
-  switch (stringOf(record, 'type')) {
-    case 'auth.challenge':
-      return {
-        tipo: 'autenticazione-richiesta',
-        nonce: stringOf(record, 'nonce'),
-      };
-    case 'auth.ready': {
-      const vapidPublicKey = optionalVapidKeyOf(record, 'vapid_public_key');
-      const identityNickname = optionalStringOf(record, 'identity_nickname');
-      const nicknameUpdatedAt = optionalPositiveSafeIntOf(
-        record,
-        'nickname_updated_at',
-      );
-      const deviceId = optionalStringOf(record, 'device_id');
-      const keyBundle = optionalStringOf(record, 'key_bundle');
-      const blockedIds = optionalTacitusIdArrayOf(record, 'blocked_ids');
-      return {
-        tipo: 'autenticazione-completata',
-        nickname: stringOf(record, 'nickname'),
-        ...(identityNickname !== undefined ? { identityNickname } : {}),
-        ...(nicknameUpdatedAt !== undefined ? { nicknameUpdatedAt } : {}),
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-        ...(deviceId !== undefined ? { deviceId } : {}),
-        ...(keyBundle !== undefined ? { keyBundle } : {}),
-        ...(vapidPublicKey !== undefined ? { vapidPublicKey } : {}),
-        ...(blockedIds !== undefined ? { blockedIds } : {}),
-      };
-    }
-    case 'queue.drained':
-      return { tipo: 'coda-drenata' };
-    case 'error': {
-      return {
-        tipo: 'errore',
-        codice: stringOf(record, 'code'),
-        richiesta: optionalStringOf(record, 'request_id'),
-      };
-    }
-    case 'message.sent': {
-      const richiesta = stringOf(record, 'request_id');
-      const queued = optionalBooleanOf(record, 'queued');
-      return {
-        tipo: 'conferma',
-        richiesta,
-        ...(queued !== undefined ? { queued } : {}),
-      };
-    }
-    case 'handshake.sent':
-    case 'contact.blocked':
-    case 'contact.reconnect.synced': {
-      const richiesta = stringOf(record, 'request_id');
-      if (record.type === 'contact.blocked') {
-        tacitusIdOf(record, 'tacitus_id');
-      }
-      return { tipo: 'conferma', richiesta };
-    }
-    case 'contact.unblocked': {
-      const richiesta = optionalStringOf(record, 'request_id');
-      return {
-        tipo: 'contatto-sbloccato',
-        ...(richiesta !== undefined ? { richiesta } : {}),
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-      };
-    }
-    case 'contact.pending':
-      optionalStringOf(record, 'request_id');
-      return {
-        tipo: 'intento-confermato',
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-      };
-    case 'contact.request.sent':
-      optionalStringOf(record, 'request_id');
-      return {
-        tipo: 'richiesta-contatto-inviata',
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-      };
-    case 'contact.request.received': {
-      const createdAt = optionalNonNegativeIntOf(record, 'created_at') ?? 0;
-      return {
-        tipo: 'richiesta-contatto-ricevuta',
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-        nickname: nonEmptyStringOf(record, 'nickname'),
-        creatoIl: createdAt,
-      };
-    }
-    case 'contact.request.removed':
-      optionalStringOf(record, 'request_id');
-      return {
-        tipo: 'richiesta-contatto-rimossa',
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-      };
-    case 'contact.matched':
-      return {
-        tipo: 'contatto-associato',
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-        nickname: stringOf(record, 'nickname'),
-        online: booleanOf(record, 'online'),
-        peerFeatures: optionalStringArrayOf(record, 'peer_features'),
-        devices: optionalStringArrayOf(record, 'devices'),
-      };
-    case 'contact.state':
-      return {
-        tipo: 'relazione-cambiata',
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-        attiva: booleanOf(record, 'active'),
-      };
-    case 'contact.removed':
-      stringOf(record, 'request_id');
-      return {
-        tipo: 'contatto-rimosso',
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-      };
-    case 'presence.changed':
-      return {
-        tipo: 'presenza-cambiata',
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-        online: booleanOf(record, 'online'),
-        devices: optionalStringArrayOf(record, 'devices'),
-      };
-    case 'handshake.received': {
-      const fromDeviceId = optionalStringOf(record, 'from_device_id');
-      return {
-        tipo: 'handshake-ricevuto',
-        tacitusId: tacitusIdOf(record, 'from_id'),
-        ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
-        body: stringOf(record, 'body'),
-      };
-    }
-    case 'message.received': {
-      const fromDeviceId = optionalStringOf(record, 'from_device_id');
-      return {
-        tipo: 'messaggio-ricevuto',
-        tacitusId: tacitusIdOf(record, 'from_id'),
-        ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
-        body: stringOf(record, 'body'),
-      };
-    }
-    case 'group.state': {
-      const { membri, membriAutoritativi } = groupMembersOf(record, 'members');
-      return {
-        tipo: 'gruppo-stato',
-        richiesta: stringOf(record, 'request_id'),
-        groupId: groupIdOf(record, 'group_id'),
-        nome: groupNameOf(record, 'group_name'),
-        creatoreId: tacitusIdOf(record, 'creator_id'),
-        membri,
-        membriAutoritativi,
-        revoche: groupRevocationsOf(record, 'revocations'),
-      };
-    }
-    case 'group.member.online': {
-      const deviceId = optionalStringOf(record, 'device_id');
-      return {
-        tipo: 'membro-gruppo-online',
-        groupId: groupIdOf(record, 'group_id'),
-        membro: {
-          tacitusId: tacitusIdOf(record, 'tacitus_id'),
-          nickname: nonEmptyStringOf(record, 'nickname'),
-          epoca: positiveEpochOf(record, 'member_epoch'),
-        },
-        ...(deviceId !== undefined ? { deviceId } : {}),
-        ...(record.device_ids !== undefined
-          ? { deviceIds: optionalStringArrayOf(record, 'device_ids') }
-          : {}),
-      };
-    }
-    case 'group.member.offline': {
-      const deviceId = optionalStringOf(record, 'device_id');
-      const online = optionalBooleanOf(record, 'online');
-      return {
-        tipo: 'membro-gruppo-offline',
-        groupId: groupIdOf(record, 'group_id'),
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-        ...(deviceId !== undefined ? { deviceId } : {}),
-        ...(online !== undefined ? { online } : {}),
-        ...(record.device_ids !== undefined
-          ? { deviceIds: optionalStringArrayOf(record, 'device_ids') }
-          : {}),
-      };
-    }
-    case 'group.member.left':
-      return {
-        tipo: 'membro-gruppo-uscito',
-        groupId: groupIdOf(record, 'group_id'),
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-      };
-    case 'group.member.removed':
-      return {
-        tipo: 'membro-gruppo-rimosso',
-        richiesta: optionalStringOf(record, 'request_id'),
-        groupId: groupIdOf(record, 'group_id'),
-        targetId: tacitusIdOf(record, 'target_id'),
-        epoca: positiveEpochOf(record, 'epoch'),
-        firma: base64UrlOf(record, 'revocation_signature', [64]),
-      };
-    case 'group.dissolved':
-      return {
-        tipo: 'gruppo-sciolto',
-        groupId: groupIdOf(record, 'group_id'),
-        firma: base64UrlOf(record, 'dissolution_signature', [64]),
-      };
-    case 'group.invite.received': {
-      const creatoreIdentityNickname = optionalStringOf(
-        record,
-        'creator_identity_nickname',
-      );
-      return {
-        tipo: 'invito-gruppo-ricevuto',
-        groupId: groupIdOf(record, 'group_id'),
-        nome: groupNameOf(record, 'group_name'),
-        creatoreId: tacitusIdOf(record, 'creator_id'),
-        creatoreNickname: nonEmptyStringOf(record, 'creator_nickname'),
-        ...(creatoreIdentityNickname !== undefined
-          ? { creatoreIdentityNickname }
-          : {}),
-        creatorePublicKey: base64UrlOf(record, 'creator_public_key', [33, 65]),
-        epoca: positiveEpochOf(record, 'member_epoch'),
-        firma: base64UrlOf(record, 'member_signature', [64]),
-      };
-    }
-    case 'group.invite.sent': {
-      const richiesta = stringOf(record, 'request_id');
-      groupIdOf(record, 'group_id');
-      tacitusIdOf(record, 'target_id');
-      return { tipo: 'conferma', richiesta };
-    }
-    case 'group.invite.cancelled':
-      return {
-        tipo: 'invito-gruppo-annullato',
-        richiesta: optionalStringOf(record, 'request_id'),
-        groupId: groupIdOf(record, 'group_id'),
-        targetId: tacitusIdOf(record, 'target_id'),
-      };
-    case 'group.invite.accepted':
-      return {
-        tipo: 'invito-gruppo-accettato',
-        groupId: groupIdOf(record, 'group_id'),
-        targetId: tacitusIdOf(record, 'target_id'),
-        epoca: positiveEpochOf(record, 'member_epoch'),
-      };
-    case 'group.invite.declined':
-      return {
-        tipo: 'invito-gruppo-rifiutato',
-        richiesta: optionalStringOf(record, 'request_id'),
-        groupId: groupIdOf(record, 'group_id'),
-        targetId: tacitusIdOf(record, 'target_id'),
-      };
-    case 'group.pairwise.sent': {
-      const richiesta = stringOf(record, 'request_id');
-      groupIdOf(record, 'group_id');
-      tacitusIdOf(record, 'to_id');
-      pairwiseKindOf(record, 'kind');
-      return { tipo: 'conferma', richiesta };
-    }
-    case 'group.pairwise.received': {
-      const fromDeviceId = optionalStringOf(record, 'from_device_id');
-      return {
-        tipo: 'pairwise-gruppo-ricevuto',
-        groupId: groupIdOf(record, 'group_id'),
-        fromId: tacitusIdOf(record, 'from_id'),
-        ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
-        kind: pairwiseKindOf(record, 'kind'),
-        body: stringOf(record, 'body'),
-      };
-    }
-    case 'group.message.sent': {
-      const richiesta = stringOf(record, 'request_id');
-      groupIdOf(record, 'group_id');
-      const queuedCount = optionalNonNegativeIntOf(record, 'queued_count');
-      return {
-        tipo: 'conferma',
-        richiesta,
-        ...(queuedCount !== undefined ? { queuedCount } : {}),
-      };
-    }
-    case 'group.message.received': {
-      const fromDeviceId = optionalStringOf(record, 'from_device_id');
-      return {
-        tipo: 'messaggio-gruppo-ricevuto',
-        groupId: groupIdOf(record, 'group_id'),
-        fromId: tacitusIdOf(record, 'from_id'),
-        ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
-        body: stringOf(record, 'body'),
-      };
-    }
-    case 'group.left':
-    case 'group.deleted': {
-      const richiesta = stringOf(record, 'request_id');
-      groupIdOf(record, 'group_id');
-      return { tipo: 'conferma', richiesta };
-    }
-    case 'push.subscribed':
-      return {
-        tipo: 'push-iscritto',
-        richiesta: nonEmptyStringOf(record, 'request_id'),
-      };
-    case 'push.unsubscribed':
-      return {
-        tipo: 'push-disiscritto',
-        richiesta: nonEmptyStringOf(record, 'request_id'),
-      };
-    case 'device.passkey.registered': {
-      const pk = recordOf(record.passkey);
-      return {
-        tipo: 'passkey-registrata',
-        richiesta: optionalStringOf(record, 'request_id'),
-        passkey: {
-          credentialId: nonEmptyStringOf(pk, 'credential_id'),
-          publicKey: nonEmptyStringOf(pk, 'public_key'),
-          rpId: nonEmptyStringOf(pk, 'rp_id'),
-        },
-      };
-    }
-    case 'device.authorized': {
-      const dev = recordOf(record.device);
-      return {
-        tipo: 'dispositivo-autorizzato',
-        richiesta: optionalStringOf(record, 'request_id'),
-        dispositivo: {
-          deviceId: nonEmptyStringOf(dev, 'device_id'),
-          label: nonEmptyStringOf(dev, 'label'),
-          devicePublicKey: nonEmptyStringOf(dev, 'device_public_key'),
-          epoch: positiveEpochOf(dev, 'epoch'),
-          online: booleanOf(dev, 'online'),
-        },
-      };
-    }
-    case 'device.revoked': {
-      const rev = recordOf(record.revocation);
-      return {
-        tipo: 'dispositivo-revocato',
-        richiesta: optionalStringOf(record, 'request_id'),
-        revoca: {
-          targetDeviceId: nonEmptyStringOf(rev, 'target_device_id'),
-          epoch: positiveEpochOf(rev, 'epoch'),
-          authKind: nonEmptyStringOf(rev, 'auth_kind'),
-          signature: nonEmptyStringOf(rev, 'signature'),
-        },
-      };
-    }
-    case 'device.list.state': {
-      const devicesRaw = record.devices;
-      const revocationsRaw = record.revocations;
-      if (!Array.isArray(devicesRaw) || !Array.isArray(revocationsRaw)) {
-        throw invalidFrame();
-      }
-      const dispositivi = devicesRaw.map(item => {
-        const dev = recordOf(item);
-        return {
-          deviceId: nonEmptyStringOf(dev, 'device_id'),
-          label: nonEmptyStringOf(dev, 'label'),
-          devicePublicKey: nonEmptyStringOf(dev, 'device_public_key'),
-          epoch: positiveEpochOf(dev, 'epoch'),
-          online: booleanOf(dev, 'online'),
-        };
-      });
-      const revoche = revocationsRaw.map(item => {
-        const rev = recordOf(item);
-        return {
-          targetDeviceId: nonEmptyStringOf(rev, 'target_device_id'),
-          epoch: positiveEpochOf(rev, 'epoch'),
-          authKind: nonEmptyStringOf(rev, 'auth_kind'),
-          signature: nonEmptyStringOf(rev, 'signature'),
-        };
-      });
-      const passkey =
-        record.passkey !== undefined && record.passkey !== null
-          ? (() => {
-              const pk = recordOf(record.passkey);
-              return {
-                credentialId: nonEmptyStringOf(pk, 'credential_id'),
-                publicKey: nonEmptyStringOf(pk, 'public_key'),
-                rpId: nonEmptyStringOf(pk, 'rp_id'),
-              };
-            })()
-          : undefined;
-      return {
-        tipo: 'dispositivi-stato',
-        richiesta: nonEmptyStringOf(record, 'request_id'),
-        dispositivi,
-        ...(passkey ? { passkey } : {}),
-        revoche,
-      };
-    }
-    case 'device.presence':
-      return {
-        tipo: 'presenza-dispositivo',
-        deviceId: nonEmptyStringOf(record, 'device_id'),
-        label: nonEmptyStringOf(record, 'label'),
-        online: booleanOf(record, 'online'),
-      };
-    case 'device.sync.sent': {
-      const delivered = optionalNonNegativeIntOf(record, 'delivered');
-      return {
-        tipo: 'conferma',
-        richiesta: nonEmptyStringOf(record, 'request_id'),
-        ...(delivered !== undefined ? { delivered } : {}),
-      };
-    }
-    case 'device.sync.received': {
-      const syncKind = stringOf(record, 'sync_kind');
-      if (
-        syncKind !== 'handshake' &&
-        syncKind !== 'delta' &&
-        syncKind !== 'webrtc.offer' &&
-        syncKind !== 'webrtc.answer' &&
-        syncKind !== 'webrtc.ice'
-      ) {
-        throw invalidFrame();
-      }
-      return {
-        tipo: 'sync-dispositivo-ricevuto',
-        fromDeviceId: nonEmptyStringOf(record, 'from_device_id'),
-        syncKind,
-        body: stringOf(record, 'body'),
-      };
-    }
-    case 'identity.nickname.updated': {
-      const richiesta = optionalStringOf(record, 'request_id');
-      return {
-        tipo: 'nickname-identita-aggiornato',
-        ...(richiesta !== undefined ? { richiesta } : {}),
-        nickname: nonEmptyStringOf(record, 'nickname'),
-        aggiornatoIl: positiveEpochOf(record, 'updated_at'),
-      };
-    }
-    case 'contact.nickname.updated':
-      return {
-        tipo: 'nickname-contatto-aggiornato',
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-        nickname: nonEmptyStringOf(record, 'nickname'),
-        aggiornatoIl: positiveEpochOf(record, 'updated_at'),
-      };
-    case 'group.member.nickname.updated':
-      return {
-        tipo: 'nickname-membro-gruppo-aggiornato',
-        groupId: groupIdOf(record, 'group_id'),
-        tacitusId: tacitusIdOf(record, 'tacitus_id'),
-        nickname: nonEmptyStringOf(record, 'nickname'),
-        aggiornatoIl: positiveEpochOf(record, 'updated_at'),
-      };
-    default:
-      throw invalidFrame();
-  }
+  const type = stringOf(record, 'type');
+  const parser = Object.hasOwn(FRAME_PARSERS, type)
+    ? FRAME_PARSERS[type]
+    : undefined;
+  if (!parser) throw invalidFrame();
+  return parser(record);
 };
 
 export const parseRelayFrame = (value: string): RelayFrame => {

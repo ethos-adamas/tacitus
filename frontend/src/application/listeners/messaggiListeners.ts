@@ -4,7 +4,11 @@ import {
 } from '../../infrastructure/protocol/protocolAdapter';
 import { riceviAlbum } from '../album/trasferimentiAlbum';
 import { riceviFrameFileContatto } from '../files/trasferimentiFile';
-import { isMessageVisibleInRealtime } from '../messaging/messageVisibility';
+import {
+  requireIdentity,
+  resolveApplicationPorts,
+  type ApplicationPorts,
+} from '../runtime/applicationPorts';
 import { sendEncryptedPeerFrame } from '../transfers/sendEncryptedPeerFrame';
 import {
   codaDrenata,
@@ -46,14 +50,12 @@ import {
   fromBase64Url,
   toBase64Url,
 } from '../../infrastructure/encoding/base64Url';
-import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { sign } from '../../infrastructure/identity/identityProvider';
 import {
   parseContenutoMessaggio,
   serializeContenutoMessaggio,
 } from '../../infrastructure/messaging/contenutiMessaggio';
 import type { RelayCommands } from '../../infrastructure/relay/relayConnection';
-import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import {
@@ -105,6 +107,7 @@ const verificaRicevutaRiconnessione = (
   signature: string,
   sessioni: GestoreSessioniSicure,
   state: RootState,
+  ports: Pick<ApplicationPorts, 'getIdentity'>,
 ): RicevutaRiconnessione | undefined => {
   const signatureBytes = fromBase64Url(signature);
   if (signatureBytes.length !== 64) {
@@ -115,7 +118,7 @@ const verificaRicevutaRiconnessione = (
   if (!contatto || !peerPublicKey) {
     throw new Error('Ricevuta di riconnessione non valida.');
   }
-  const ownId = ownIdFromState(state);
+  const ownId = ownIdFromState(state, ports);
   const signerNickname =
     sessioni.nicknamePeer?.(tacitusId, fromDeviceId) ??
     contatto.ricevutaRiconnessione?.nickname ??
@@ -173,6 +176,7 @@ const inviaRicevutaRiconnessione = async (
   dispatch: (
     action: ReturnType<typeof statoCrittograficoAggiornato>,
   ) => unknown,
+  ports: Pick<ApplicationPorts, 'getIdentity' | 'clock'>,
 ): Promise<void> => {
   const initialState = getState() as RootState;
   if (
@@ -182,7 +186,7 @@ const inviaRicevutaRiconnessione = async (
     return;
   }
   try {
-    const identita = leggiIdentitaLocale();
+    const identita = requireIdentity(ports);
     const payload = reconnectReceiptPayload(tacitusId, identita.tacitusId);
     const signature = await sign(identita, payload);
     const currentState = getState() as RootState;
@@ -197,7 +201,7 @@ const inviaRicevutaRiconnessione = async (
       type: RECONNECT_RECEIPT_TYPE,
       signature: toBase64Url(signature),
     });
-    const nowMs = Date.now();
+    const nowMs = ports.clock();
     inviaFrameSuDispositivi(
       currentState,
       tacitusId,
@@ -250,10 +254,13 @@ const sincronizzaRiconnessioniSalvate = (
   }
 };
 
-const ownIdFromState = (state: RootState): TacitusId =>
+const ownIdFromState = (
+  state: RootState,
+  ports: Pick<ApplicationPorts, 'getIdentity'>,
+): TacitusId =>
   state.identitaLocale?.stato === 'pronta'
     ? state.identitaLocale.identita.tacitusId
-    : leggiIdentitaLocale().tacitusId;
+    : requireIdentity(ports).tacitusId;
 
 const canDeliver1to1Now = (
   state: RootState,
@@ -275,9 +282,13 @@ const canDeliver1to1Now = (
 
 export const registerMessaggiListeners = (
   startListening: StartListening,
-  sessioni: GestoreSessioniSicure,
-  relayAttivo: () => RelayCommands = leggiRelay,
+  sessioni?: GestoreSessioniSicure,
+  relayAttivo?: () => RelayCommands,
+  ports?: Partial<ApplicationPorts>,
 ): void => {
+  const resolvedPorts = resolveApplicationPorts(ports);
+  const activeSessions = sessioni ?? resolvedPorts.secureSessions;
+  const activeRelay = relayAttivo ?? resolvedPorts.getRelay;
   type PendingMessageFanout = {
     tacitusId: TacitusId;
     messageId: string;
@@ -336,8 +347,8 @@ export const registerMessaggiListeners = (
     const requests = inviaFrameSuDispositivi(
       state,
       tacitusId,
-      sessioni,
-      relayAttivo,
+      activeSessions,
+      activeRelay,
       deviceId => {
         if (contattoCondiviso) {
           const content = serializeContenutoMessaggio({
@@ -346,14 +357,19 @@ export const registerMessaggiListeners = (
             nickname: contattoCondiviso.nickname,
           });
           return deviceId !== undefined
-            ? sessioni.cifraContenuto(
+            ? activeSessions.cifraContenuto(
                 tacitusId,
                 content,
                 creatoIl,
                 messageId,
                 deviceId,
               )
-            : sessioni.cifraContenuto(tacitusId, content, creatoIl, messageId);
+            : activeSessions.cifraContenuto(
+                tacitusId,
+                content,
+                creatoIl,
+                messageId,
+              );
         }
         if (rispostaA) {
           const content = serializeContenutoMessaggio({
@@ -362,18 +378,29 @@ export const registerMessaggiListeners = (
             replyTo: rispostaA,
           });
           return deviceId !== undefined
-            ? sessioni.cifraContenuto(
+            ? activeSessions.cifraContenuto(
                 tacitusId,
                 content,
                 creatoIl,
                 messageId,
                 deviceId,
               )
-            : sessioni.cifraContenuto(tacitusId, content, creatoIl, messageId);
+            : activeSessions.cifraContenuto(
+                tacitusId,
+                content,
+                creatoIl,
+                messageId,
+              );
         }
         return deviceId !== undefined
-          ? sessioni.cifra(tacitusId, testo, creatoIl, messageId, deviceId)
-          : sessioni.cifra(tacitusId, testo, creatoIl, messageId);
+          ? activeSessions.cifra(
+              tacitusId,
+              testo,
+              creatoIl,
+              messageId,
+              deviceId,
+            )
+          : activeSessions.cifra(tacitusId, testo, creatoIl, messageId);
       },
     );
     if (requests.length > 0) {
@@ -400,7 +427,7 @@ export const registerMessaggiListeners = (
     const state = getState() as RootState;
     const outboxItems = state.outbox?.items;
     if (!outboxItems?.length) return;
-    if (!canDeliver1to1Now(state, tacitusId, sessioni)) return;
+    if (!canDeliver1to1Now(state, tacitusId, activeSessions)) return;
     let sentAny = false;
     for (const item of outboxItems) {
       if (item.kind === 'contatto.messaggio' && item.contattoId === tacitusId) {
@@ -425,7 +452,7 @@ export const registerMessaggiListeners = (
       ) {
         try {
           const latestState = getState() as RootState;
-          const ownId = ownIdFromState(latestState);
+          const ownId = ownIdFromState(latestState, resolvedPorts);
           const conv = latestState.conversazioni.perContatto[tacitusId];
           const target = conv?.messaggi.find(m => m.id === item.messageId);
           if (!target) {
@@ -441,18 +468,18 @@ export const registerMessaggiListeners = (
           const requests = inviaFrameSuDispositivi(
             latestState,
             tacitusId,
-            sessioni,
-            relayAttivo,
+            activeSessions,
+            activeRelay,
             deviceId =>
               deviceId !== undefined
-                ? sessioni.cifraContenuto(
+                ? activeSessions.cifraContenuto(
                     tacitusId,
                     content,
                     item.creatoIl,
                     reqId,
                     deviceId,
                   )
-                : sessioni.cifraContenuto(
+                : activeSessions.cifraContenuto(
                     tacitusId,
                     content,
                     item.creatoIl,
@@ -503,10 +530,10 @@ export const registerMessaggiListeners = (
         ) {
           return;
         }
-        const creatoIl = Date.now();
+        const creatoIl = resolvedPorts.clock();
         const messageId = generaMessaggioId();
         const rispostaA = conversazione.rispostaInCorso;
-        const canSend = canDeliver1to1Now(state, tacitusId, sessioni);
+        const canSend = canDeliver1to1Now(state, tacitusId, activeSessions);
 
         dispatch(
           messaggioInviato({
@@ -617,10 +644,10 @@ export const registerMessaggiListeners = (
           messaggio => messaggio.id === targetMessageId,
         );
         if (!target) return;
-        const ownId = ownIdFromState(state);
+        const ownId = ownIdFromState(state, resolvedPorts);
         const previousEmoji = target.reazioni?.[ownId] ?? null;
-        const canSend = canDeliver1to1Now(state, tacitusId, sessioni);
-        const nowMs = Date.now();
+        const canSend = canDeliver1to1Now(state, tacitusId, activeSessions);
+        const nowMs = resolvedPorts.clock();
 
         dispatch(
           reazioneApplicata({
@@ -643,18 +670,18 @@ export const registerMessaggiListeners = (
             const requests = inviaFrameSuDispositivi(
               getState() as RootState,
               tacitusId,
-              sessioni,
-              relayAttivo,
+              activeSessions,
+              activeRelay,
               deviceId =>
                 deviceId !== undefined
-                  ? sessioni.cifraContenuto(
+                  ? activeSessions.cifraContenuto(
                       tacitusId,
                       content,
                       nowMs,
                       reqMsgId,
                       deviceId,
                     )
-                  : sessioni.cifraContenuto(
+                  : activeSessions.cifraContenuto(
                       tacitusId,
                       content,
                       nowMs,
@@ -890,7 +917,7 @@ export const registerMessaggiListeners = (
     actionCreator: messaggioCifratoRicevuto,
     effect: async ({ payload }, { dispatch, getState }) => {
       try {
-        const message = sessioni.decifra(
+        const message = activeSessions.decifra(
           payload.tacitusId,
           payload.body,
           payload.fromDeviceId,
@@ -902,8 +929,9 @@ export const registerMessaggiListeners = (
               payload.tacitusId,
               payload.fromDeviceId,
               receipt.signature,
-              sessioni,
+              activeSessions,
               getState() as RootState,
+              resolvedPorts,
             );
             if (ricevuta) {
               dispatch(
@@ -980,11 +1008,12 @@ export const registerMessaggiListeners = (
               dispatch(statoCrittograficoAggiornato());
               return;
             }
-            const vistaInTempoReale = isMessageVisibleInRealtime(
-              currentState.conversazioni?.idConversazioneAttiva ===
-                payload.tacitusId,
-              contenuto.targetMessageId,
-            );
+            const vistaInTempoReale =
+              resolvedPorts.messageVisibility.isMessageVisibleInViewport(
+                currentState.conversazioni?.idConversazioneAttiva ===
+                  payload.tacitusId,
+                contenuto.targetMessageId,
+              );
             dispatch(
               reazioneApplicata({
                 tacitusId: payload.tacitusId,
@@ -1053,9 +1082,13 @@ export const registerMessaggiListeners = (
         ) {
           return;
         }
-        const creatoIl = Date.now();
+        const creatoIl = resolvedPorts.clock();
         const messageId = generaMessaggioId();
-        const canSend = canDeliver1to1Now(state, payload.tacitusId, sessioni);
+        const canSend = canDeliver1to1Now(
+          state,
+          payload.tacitusId,
+          activeSessions,
+        );
 
         dispatch(
           messaggioInviato({
@@ -1149,10 +1182,11 @@ export const registerMessaggiListeners = (
       flushContactOutbox(tacitusId, getState, dispatch);
       await inviaRicevutaRiconnessione(
         tacitusId,
-        sessioni,
-        relayAttivo,
+        activeSessions,
+        activeRelay,
         getState,
         dispatch,
+        resolvedPorts,
       );
     },
   });
@@ -1166,7 +1200,7 @@ export const registerMessaggiListeners = (
         payload.online ||
         (relazione?.stato === 'attiva' &&
           (state.sessioniSicure?.[payload.tacitusId] === 'pronta' ||
-            sessioni.pronta(payload.tacitusId)))
+            activeSessions.pronta(payload.tacitusId)))
       ) {
         flushContactOutbox(payload.tacitusId, getState, dispatch);
       }
@@ -1187,7 +1221,7 @@ export const registerMessaggiListeners = (
     effect: (_action, { dispatch, getState }) => {
       drainingOfflineQueue = true;
       const state = getState() as RootState;
-      sincronizzaRiconnessioniSalvate(state, relayAttivo);
+      sincronizzaRiconnessioniSalvate(state, activeRelay);
       if (state.outbox?.items.length) {
         const contactIds = new Set<TacitusId>();
         for (const item of state.outbox.items) {

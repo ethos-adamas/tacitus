@@ -1,5 +1,5 @@
 import { lazy, Suspense, useRef, useState } from 'react';
-import { Copy, Laptop, Lock, QrCode, ScrollText, Settings } from 'lucide-react';
+import { Copy, Laptop, Lock, QrCode, Settings } from 'lucide-react';
 import { useChangelog } from '../../application/hooks/useChangelog';
 import { ricezioneFotoCambiata } from '../../application/store/albumSlice';
 import { messaggiSalvatiSelezionati } from '../../application/store/eventi';
@@ -19,6 +19,7 @@ import { CheckboxField } from '../kit/Fields';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { SettingsPopover } from '../kit/SettingsPopover';
 import ThemeSelector from './ThemeSelector';
+import { ChangelogTriggerButton, SettingsFooter } from './SettingsFooter';
 
 const ChangelogDialog = lazy(() => import('./ChangelogDialog'));
 const ShareIdentityDialog = lazy(
@@ -208,28 +209,11 @@ const AppHeader = () => {
         <Brand />
         <div className="app-header-actions">
           <GitHubLink />
-          <Button
+          <ChangelogTriggerButton
             ref={changelogTriggerRef}
-            type="button"
-            variant="ghost"
-            className="icon-button changelog-trigger"
+            unread={nonLetto}
             onClick={openChangelogFromHeader}
-            aria-label={
-              nonLetto
-                ? 'Novità della versione (nuove da leggere)'
-                : 'Novità e cronologia delle versioni'
-            }
-            title={
-              nonLetto
-                ? 'Nuova versione disponibile — clicca per leggere le novità'
-                : 'Novità e cronologia delle versioni'
-            }
-            data-unread={nonLetto ? 'true' : 'false'}>
-            <ScrollText size={20} aria-hidden="true" />
-            {nonLetto && (
-              <span className="changelog-unread-dot" aria-hidden="true" />
-            )}
-          </Button>
+          />
           <SettingsPopover
             open={settingsOpen}
             onOpenChange={setSettingsOpen}
@@ -317,28 +301,11 @@ const AppHeader = () => {
                   confirmLabel="Cancella definitivamente"
                   onConfirm={cancella}
                 />
-                <div className="settings-footer">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="settings-changelog-button"
-                    onClick={openChangelogFromSettings}
-                    data-unread={nonLetto ? 'true' : 'false'}>
-                    <span>Tacitus v{versioneCorrente}</span>
-                    <span
-                      className={
-                        nonLetto
-                          ? 'changelog-status-badge unread'
-                          : 'changelog-status-badge read'
-                      }
-                      data-status={nonLetto ? 'unread' : 'read'}>
-                      {nonLetto ? 'Novità' : 'Letto'}
-                    </span>
-                  </Button>
-                  <div className="settings-footer-actions">
-                    <GitHubLink />
-                  </div>
-                </div>
+                <SettingsFooter
+                  version={versioneCorrente}
+                  unread={nonLetto}
+                  onOpenChangelog={openChangelogFromSettings}
+                />
               </div>
             )}
           </SettingsPopover>

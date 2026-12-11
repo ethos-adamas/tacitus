@@ -49,7 +49,6 @@ import {
 import {
   nomeVisualizzatoContatto,
   type RichiestaContattoRicevuta,
-  type StatoContatto,
 } from '../../domain/relazioni';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import {
@@ -61,17 +60,10 @@ import type { SearchChatKind } from '../../infrastructure/search/messageSearchIn
 import GlobalSearchPanel from '../conversation/GlobalSearchPanel';
 import { Button } from '../kit/Button';
 import { contactField } from './contactField';
+import { contactStatusLabel, groupStatusPresentation } from './statusLabels';
 
 const CreateGroupDialog = lazy(() => import('../groups/CreateGroupDialog'));
 const AddContactDialog = lazy(() => import('./AddContactDialog'));
-
-const statusLabel: Record<StatoContatto, string> = {
-  'in-attesa': 'In attesa del contatto',
-  offline: 'Offline',
-  negoziazione: 'Connessione…',
-  'riattivazione-necessaria': 'Riattivazione necessaria',
-  'sessione-sicura': 'Online',
-};
 
 type IntentRowProps = {
   tacitusId: TacitusId;
@@ -126,14 +118,15 @@ const ConversationRow = memo(
     const accessibleName = rinominato
       ? `${nickname} (originale: ${nicknameOriginale})`
       : nickname;
+    const label = contactStatusLabel(stato);
     return (
       <Button
         type="button"
         variant="ghost"
         className={`contact ${stato} ${attiva ? 'selected' : ''}`}
         aria-current={attiva ? 'true' : undefined}
-        aria-label={`${accessibleName}, ${statusLabel[stato]}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-        title={`${accessibleName} · ${statusLabel[stato]}`}
+        aria-label={`${accessibleName}, ${label}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+        title={`${accessibleName} · ${label}`}
         onClick={select}>
         <span
           className="avatar"
@@ -152,9 +145,7 @@ const ConversationRow = memo(
               />
             )}
           </span>
-          <small className={`contact-state ${stato}`}>
-            {statusLabel[stato]}
-          </small>
+          <small className={`contact-state ${stato}`}>{label}</small>
           {fotoInAttesa && <small>Foto da accettare</small>}
         </span>
         {nonLetti > 0 && <b className="unread">{nonLetti}</b>}
@@ -236,27 +227,6 @@ const GroupInviteRow = memo(
   },
 );
 
-const groupRowStatus = (
-  stato: VoceElencoGruppo['stato'],
-  onlineCount: number,
-  connection: ConnessioneRelay,
-): { label: string; stateClass: string } => {
-  if (stato === 'rimosso') return { label: 'Rimosso', stateClass: 'offline' };
-  if (stato === 'eliminato') {
-    return { label: 'Eliminato', stateClass: 'offline' };
-  }
-  if (onlineCount === 0 && connection === 'offline') {
-    return { label: 'Offline', stateClass: 'offline' };
-  }
-  if (onlineCount === 0) {
-    return { label: 'Connessione…', stateClass: 'negoziazione' };
-  }
-  if (onlineCount === 1) {
-    return { label: 'Solo tu online', stateClass: 'solo' };
-  }
-  return { label: `${onlineCount} online`, stateClass: 'sessione-sicura' };
-};
-
 type GroupRowProps = VoceElencoGruppo & {
   connection: ConnessioneRelay;
   onSelect: (groupId: GroupId) => void;
@@ -274,10 +244,11 @@ const GroupRow = memo(
     silenziato,
     stato,
   }: GroupRowProps) => {
-    const { label, stateClass } = groupRowStatus(
+    const { label, stateClass } = groupStatusPresentation(
       stato,
       onlineCount,
       connection,
+      'list',
     );
     const select = () => onSelect(groupId);
     return (

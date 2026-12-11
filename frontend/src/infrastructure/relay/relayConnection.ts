@@ -2,29 +2,29 @@ import type { GroupId } from '../../domain/gruppi';
 import {
   MASSIMO_BLOCCHI_PER_IDENTITA,
   MAX_RECONNECT_RECEIPTS,
-  OFFLINE_DELIVERY_FEATURE,
-  RECONNECT_RECEIPT_FEATURE,
   type RicevutaRiconnessione,
   type RispostaRichiestaContatto,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   authenticationSignature,
-  createSymmetricIdentityFromKeyBundle,
-  pairingAuthSignature,
-  type BrowserIdentity,
   type LocalIdentity,
-  type PendingDevicePairing,
 } from '../identity/identityProvider';
 import { toBase64Url } from '../encoding/base64Url';
-import { decryptPairingKeyBundle } from '../security/deviceSyncCrypto';
-import { parseRelayFrame, type RelayFrame } from './relayFrame';
+import {
+  probeLinkedDeviceAuthorization,
+  type LinkedDeviceAuthProbe,
+} from './devicePairingProbe';
+import { createReconnectBackoffPolicy } from './reconnectPolicy';
+import {
+  parseRelayFrame,
+  RELAY_CLIENT_FEATURES,
+  RELAY_ERROR_LABELS,
+  resolveRelaySocketUrl,
+  type RelayFrame,
+} from './relayFrame';
 
-const CLIENT_FEATURES = [
-  RECONNECT_RECEIPT_FEATURE,
-  'groups',
-  OFFLINE_DELIVERY_FEATURE,
-] as const;
+export { probeLinkedDeviceAuthorization, type LinkedDeviceAuthProbe };
 
 type RelayState = 'connecting' | 'online';
 
@@ -206,170 +206,8 @@ export type RelayConnection = RelayCommands & {
   connect: (identity: LocalIdentity) => void;
 };
 
-const errorLabels: Record<string, string> = {
-  authentication_failed: 'Autenticazione fallita.',
-  contact_unavailable: 'Il contatto non è disponibile.',
-  device_revoked: 'Questo dispositivo è stato rimosso.',
-  group_dissolved: 'Questo gruppo è stato eliminato dal creatore.',
-  group_member_revoked: 'Sei stato rimosso da questo gruppo.',
-  group_unavailable: 'Il gruppo non è disponibile.',
-  identity_collision:
-    'Questo Tacitus ID risulta già in uso: crea una nuova identità.',
-  invalid_request: 'Richiesta non valida.',
-  offline_queue_full:
-    'Troppi messaggi in attesa per questo contatto. Riprova quando torna online.',
-  payload_too_large: 'Dati inviati troppo grandi.',
-  rate_limited:
-    'Hai inviato troppe richieste di contatto. Attendi qualche minuto e riprova.',
-  server_busy: 'Servizio temporaneamente occupato.',
-  server_unavailable: 'Servizio temporaneamente non disponibile.',
-  too_many_contacts:
-    'Puoi avere al massimo 5 richieste di contatto in attesa. Annullane una prima di aggiungerne un’altra.',
-  too_many_groups: 'Hai raggiunto il limite massimo di gruppi o inviti.',
-};
-
 const CONNECTION_ERROR_MESSAGE = 'Connessione non riuscita.';
-const CONSECUTIVE_CONNECTION_FAILURES_FOR_ERROR = 3;
 const NICKNAME_UPDATE_TIMEOUT_MS = 10_000;
-const RECONNECT_BASE_DELAY_MS = 1_000;
-const RECONNECT_BACKOFF_FACTOR = 2;
-const RECONNECT_MAX_DELAY_MS = 30_000;
-const RECONNECT_JITTER_RATIO = 0.25;
-
-const computeReconnectDelayMs = (
-  attempt: number,
-  random: () => number,
-): number => {
-  const base = Math.min(
-    RECONNECT_MAX_DELAY_MS,
-    RECONNECT_BASE_DELAY_MS * RECONNECT_BACKOFF_FACTOR ** Math.max(0, attempt),
-  );
-  const jittered = base * (1 + (random() * 2 - 1) * RECONNECT_JITTER_RATIO);
-  return Math.round(Math.min(RECONNECT_MAX_DELAY_MS, Math.max(0, jittered)));
-};
-
-const socketUrl = () =>
-  import.meta.env.VITE_RELAY_URL ??
-  `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
-
-export type LinkedDeviceAuthProbe =
-  | { authorized: true; identity: BrowserIdentity }
-  | { authorized: false; reason: string };
-
-export const probeLinkedDeviceAuthorization = (
-  pairing: PendingDevicePairing,
-): Promise<LinkedDeviceAuthProbe> =>
-  new Promise(resolve => {
-    let settled = false;
-    const probeSocket = new WebSocket(socketUrl());
-    const finish = (result: LinkedDeviceAuthProbe) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        probeSocket.close();
-      } catch {
-        // Ignore close errors.
-      }
-      resolve(result);
-    };
-    const timer = window.setTimeout(
-      () =>
-        finish({
-          authorized: false,
-          reason: 'Connessione non riuscita. Riprova tra qualche secondo.',
-        }),
-      8_000,
-    );
-    probeSocket.onmessage = ({ data }) => {
-      void (async () => {
-        try {
-          const frame = parseRelayFrame(String(data));
-          if (frame.tipo === 'autenticazione-richiesta') {
-            const signature = await pairingAuthSignature(pairing, frame.nonce);
-            if (settled || probeSocket.readyState !== WebSocket.OPEN) return;
-            probeSocket.send(
-              JSON.stringify({
-                v: 3,
-                type: 'auth.respond',
-                nickname: 'tacitus',
-                public_key: toBase64Url(pairing.devicePublicKey),
-                signature: toBase64Url(signature),
-                features: [...CLIENT_FEATURES],
-                device_id: pairing.deviceId,
-                label: pairing.label,
-                tacitus_id: pairing.tacitusId,
-              }),
-            );
-            probeSocket.send(
-              JSON.stringify({
-                v: 3,
-                type: 'contact.blocks.sync',
-                tacitus_ids: [],
-              }),
-            );
-            return;
-          }
-          if (frame.tipo === 'autenticazione-completata') {
-            if (!frame.keyBundle) {
-              finish({
-                authorized: false,
-                reason:
-                  'Questo dispositivo non ha ricevuto i dati di accesso. Usa un dispositivo aggiornato per approvare.',
-              });
-              return;
-            }
-            const bundle = await decryptPairingKeyBundle({
-              ephPrivateKey: pairing.ephPrivateKey,
-              tacitusId: pairing.tacitusId,
-              deviceId: pairing.deviceId,
-              keyBundleJson: frame.keyBundle,
-            });
-            const effectiveUpdatedAt =
-              bundle.nicknameUpdatedAt ?? frame.nicknameUpdatedAt;
-            const identity = await createSymmetricIdentityFromKeyBundle({
-              pkcs8: bundle.identityPkcs8,
-              tacitusId: bundle.tacitusId,
-              identityNickname: bundle.identityNickname,
-              nickname: bundle.nickname,
-              ...(effectiveUpdatedAt !== undefined
-                ? { nicknameUpdatedAt: effectiveUpdatedAt }
-                : {}),
-              deviceId: pairing.deviceId,
-              label: pairing.label,
-            });
-            finish({ authorized: true, identity });
-            return;
-          }
-          if (frame.tipo === 'errore') {
-            finish({
-              authorized: false,
-              reason:
-                frame.codice === 'authentication_failed'
-                  ? 'Dispositivo non ancora autorizzato. Approva il codice sull’altro dispositivo e riprova.'
-                  : (errorLabels[frame.codice] ??
-                    'Autorizzazione non completata.'),
-            });
-          }
-        } catch {
-          finish({
-            authorized: false,
-            reason: 'Risposta non valida.',
-          });
-        }
-      })();
-    };
-    probeSocket.onerror = () =>
-      finish({
-        authorized: false,
-        reason: 'Connessione non riuscita.',
-      });
-    probeSocket.onclose = () =>
-      finish({
-        authorized: false,
-        reason: 'In attesa di autorizzazione sull’altro dispositivo.',
-      });
-  });
 
 export const createRelayConnection = ({
   leggiBlocchi,
@@ -389,9 +227,7 @@ export const createRelayConnection = ({
 }: RelayConnectionOptions): RelayConnection => {
   let currentIdentity: LocalIdentity | undefined;
   let reconnectTimer: number | undefined;
-  let reconnectAttempt = 0;
-  let consecutiveFailures = 0;
-  let reportedConnectionError = false;
+  const reconnectPolicy = createReconnectBackoffPolicy({ random });
   let lifecycleListenersAttached = false;
   const richiesteModificaBlocchiPendenti = new Set<string>();
   const richiesteMessaggiPendenti = new Map<string, TacitusId>();
@@ -492,7 +328,7 @@ export const createRelayConnection = ({
             : {}),
           public_key: toBase64Url(identity.publicKey),
           signature: toBase64Url(signature),
-          features: [...CLIENT_FEATURES],
+          features: [...RELAY_CLIENT_FEATURES],
           ...(identity.deviceId ? { device_id: identity.deviceId } : {}),
           ...(identity.label ? { label: identity.label } : {}),
           tacitus_id: identity.tacitusId,
@@ -508,9 +344,7 @@ export const createRelayConnection = ({
       return;
     }
     if (frame.tipo === 'autenticazione-completata') {
-      reconnectAttempt = 0;
-      consecutiveFailures = 0;
-      reportedConnectionError = false;
+      reconnectPolicy.reset();
       onStateChanged('online', {
         vapidPublicKey: frame.vapidPublicKey ?? null,
         nickname: frame.nickname,
@@ -557,7 +391,8 @@ export const createRelayConnection = ({
       if (messaggioPendente && frame.richiesta) {
         onMessageRejected?.(frame.richiesta, frame.codice);
       }
-      const errorMessage = errorLabels[frame.codice] ?? 'Operazione rifiutata.';
+      const errorMessage =
+        RELAY_ERROR_LABELS[frame.codice] ?? 'Operazione rifiutata.';
       if (nicknamePendente) {
         clearTimeout(nicknamePendente.timer);
         nicknamePendente.reject(new Error(errorMessage));
@@ -633,9 +468,7 @@ export const createRelayConnection = ({
 
   const openSocket = (identity: LocalIdentity, isReconnect: boolean) => {
     if (!isReconnect) {
-      reconnectAttempt = 0;
-      consecutiveFailures = 0;
-      reportedConnectionError = false;
+      reconnectPolicy.reset();
     }
     currentIdentity = identity;
     clearPendingRequests();
@@ -645,20 +478,14 @@ export const createRelayConnection = ({
     onDisconnected();
     onStateChanged('connecting');
 
-    const nextSocket = new WebSocket(socketUrl());
+    const nextSocket = new WebSocket(resolveRelaySocketUrl());
     socket = nextSocket;
     let receiveQueue = Promise.resolve();
     let failureRecorded = false;
     const recordFailure = () => {
       if (failureRecorded) return;
       failureRecorded = true;
-      consecutiveFailures += 1;
-      if (
-        consecutiveFailures >= CONSECUTIVE_CONNECTION_FAILURES_FOR_ERROR &&
-        !reportedConnectionError &&
-        shouldReportConnectionError()
-      ) {
-        reportedConnectionError = true;
+      if (reconnectPolicy.recordFailure(shouldReportConnectionError())) {
         onError(CONNECTION_ERROR_MESSAGE);
       }
     };
@@ -702,8 +529,7 @@ export const createRelayConnection = ({
       if (currentIdentity === identity) {
         recordFailure();
         if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-          const delayMs = computeReconnectDelayMs(reconnectAttempt, random);
-          reconnectAttempt += 1;
+          const delayMs = reconnectPolicy.nextDelayMs();
           reconnectTimer = window.setTimeout(
             () => openSocket(identity, true),
             delayMs,
@@ -741,7 +567,7 @@ export const createRelayConnection = ({
   };
 
   const reconnectOnOnline = () => {
-    reconnectAttempt = 0;
+    reconnectPolicy.resetAttempts();
     reconnectIfResumed();
   };
 
@@ -776,9 +602,7 @@ export const createRelayConnection = ({
 
   const close = () => {
     currentIdentity = undefined;
-    reconnectAttempt = 0;
-    consecutiveFailures = 0;
-    reportedConnectionError = false;
+    reconnectPolicy.reset();
     detachLifecycleListeners();
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;

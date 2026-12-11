@@ -1,0 +1,109 @@
+import type { Conversazione } from './conversazioni';
+import type { GroupId, Gruppo } from './gruppi';
+import type { ContattoCondiviso, RiferimentoRisposta } from './messaggi';
+import type { MessaggiSalvati } from './messaggiSalvati';
+import type {
+  Blocco,
+  Contatto,
+  IntentoDiContatto,
+  Relazione,
+} from './relazioni';
+import type {
+  EventoLogSync,
+  HlcTimestamp,
+  VettoreStatoSync,
+} from './sincronizzazioneDispositivi';
+import type { TacitusId } from './tacitusId';
+
+export type ConsensoFoto = 'ask' | 'allow' | 'block';
+
+export type PreferenzeAlbum = {
+  abilitate: boolean;
+  contatti: Record<TacitusId, ConsensoFoto>;
+};
+
+export type OutboxItem =
+  | {
+      id: string;
+      kind: 'contatto.messaggio';
+      contattoId: TacitusId;
+      testo: string;
+      creatoIl: number;
+      rispostaA?: RiferimentoRisposta;
+      contattoCondiviso?: ContattoCondiviso;
+    }
+  | {
+      id: string;
+      kind: 'contatto.reazione';
+      contattoId: TacitusId;
+      messageId: string;
+      emoji: string | null;
+      creatoIl: number;
+    }
+  | {
+      id: string;
+      kind: 'gruppo.messaggio';
+      groupId: GroupId;
+      testo: string;
+      creatoIl: number;
+      rispostaA?: RiferimentoRisposta;
+      menzioni?: TacitusId[];
+      contattoCondiviso?: ContattoCondiviso;
+    }
+  | {
+      id: string;
+      kind: 'gruppo.reazione';
+      groupId: GroupId;
+      messageId: string;
+      emoji: string | null;
+      creatoIl: number;
+    };
+
+export type PersistedConversazioni = {
+  perContatto: Record<TacitusId, Conversazione>;
+};
+
+export type PersistedGruppi = {
+  perGruppo: Record<GroupId, Gruppo>;
+};
+
+export type PersistedMessaggiSalvati = Pick<
+  MessaggiSalvati,
+  'bozza' | 'messaggi'
+>;
+
+export type PersistedRelazioni = {
+  blocchi: Record<TacitusId, Blocco>;
+  intenti: Record<TacitusId, IntentoDiContatto>;
+  contatti: Record<TacitusId, Contatto>;
+  relazioni: Record<TacitusId, Relazione>;
+};
+
+export type PersistedGroupSession = {
+  pairwise: Record<string, string>;
+  senderKey?: string;
+  distributedKeyIds: Record<string, string>;
+  receiverKeys: Record<string, Record<string, string>>;
+  lastSyncedPeers: TacitusId[];
+};
+
+export type PersistedDeviceSyncState = {
+  vettoreSync: VettoreStatoSync;
+  minSeqPerOrigine?: VettoreStatoSync;
+  logSync: EventoLogSync[];
+  hlc?: HlcTimestamp;
+  ultimoSyncIl?: number;
+};
+
+export type PersistedState = {
+  album?: PreferenzeAlbum;
+  conversazioni: PersistedConversazioni;
+  gruppi?: PersistedGruppi;
+  messaggiSalvati?: PersistedMessaggiSalvati;
+  outbox?: OutboxItem[];
+  relazioni: PersistedRelazioni;
+  sessioniSicure?: Record<string, string>;
+  sessioniGruppo?: Record<GroupId, PersistedGroupSession>;
+  syncDispositivi?: PersistedDeviceSyncState;
+  nicknameUpdatedAt?: number;
+};

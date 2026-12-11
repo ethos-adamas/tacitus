@@ -1,3 +1,5 @@
+import { registerPreferenceKey } from '../persistence/browserPreferences';
+
 export const CHAT_SCROLL_POSITIONS_KEY = 'tacitus.chat-scroll-positions';
 
 const MAX_TRACKED_CHATS = 100;
@@ -153,3 +155,5 @@ export const clearChatScrollPositions = (): void => {
     }
   }
 };
+
+registerPreferenceKey(CHAT_SCROLL_POSITIONS_KEY, clearChatScrollPositions);

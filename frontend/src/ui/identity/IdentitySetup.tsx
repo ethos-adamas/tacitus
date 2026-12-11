@@ -1,6 +1,10 @@
 import Brand from '../shell/Brand';
 import { GitHubLink } from '../shell/GitHubLink';
-import { ScrollText, Settings } from 'lucide-react';
+import {
+  ChangelogTriggerButton,
+  SettingsFooter,
+} from '../shell/SettingsFooter';
+import { Settings } from 'lucide-react';
 import {
   lazy,
   Suspense,
@@ -137,28 +141,11 @@ const IdentitySetup = () => {
     <>
       <div className="landing-actions">
         <GitHubLink />
-        <Button
+        <ChangelogTriggerButton
           ref={changelogTriggerRef}
-          type="button"
-          variant="ghost"
-          className="icon-button changelog-trigger"
+          unread={nonLetto}
           onClick={openChangelogFromHeader}
-          aria-label={
-            nonLetto
-              ? 'Novità della versione (nuove da leggere)'
-              : 'Novità e cronologia delle versioni'
-          }
-          title={
-            nonLetto
-              ? 'Nuova versione disponibile — clicca per leggere le novità'
-              : 'Novità e cronologia delle versioni'
-          }
-          data-unread={nonLetto ? 'true' : 'false'}>
-          <ScrollText size={20} aria-hidden="true" />
-          {nonLetto && (
-            <span className="changelog-unread-dot" aria-hidden="true" />
-          )}
-        </Button>
+        />
         <SettingsPopover
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
@@ -175,28 +162,11 @@ const IdentitySetup = () => {
           {settingsOpen && (
             <div className="settings-content">
               <ThemeSelector />
-              <div className="settings-footer">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="settings-changelog-button"
-                  onClick={openChangelogFromSettings}
-                  data-unread={nonLetto ? 'true' : 'false'}>
-                  <span>Tacitus v{versioneCorrente}</span>
-                  <span
-                    className={
-                      nonLetto
-                        ? 'changelog-status-badge unread'
-                        : 'changelog-status-badge read'
-                    }
-                    data-status={nonLetto ? 'unread' : 'read'}>
-                    {nonLetto ? 'Novità' : 'Letto'}
-                  </span>
-                </Button>
-                <div className="settings-footer-actions">
-                  <GitHubLink />
-                </div>
-              </div>
+              <SettingsFooter
+                version={versioneCorrente}
+                unread={nonLetto}
+                onOpenChangelog={openChangelogFromSettings}
+              />
             </div>
           )}
         </SettingsPopover>

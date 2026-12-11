@@ -9,38 +9,25 @@ import {
 } from '../protocol/protocolAdapter';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url } from '../encoding/base64Url';
-import { loadIdentity, saveIdentity } from '../persistence/localPersistence';
+import * as localPersistence from '../persistence/localPersistence';
+import type {
+  BrowserIdentity,
+  LocalIdentity,
+  PendingDevicePairing,
+  SealedIdentityKey,
+} from './localIdentityTypes';
 
-export type SealedIdentityKey = {
-  iv: Uint8Array;
-  ciphertext: Uint8Array;
+export type {
+  BrowserIdentity,
+  LocalIdentity,
+  PendingDevicePairing,
+  SealedIdentityKey,
 };
 
-export type BrowserIdentity = {
-  provider: 'browser';
-  nickname: string;
-  identityNickname?: string;
-  nicknameUpdatedAt?: number;
-  tacitusId: ReturnType<typeof parseTacitusId>;
-  deviceId?: string;
-  label?: string;
-  publicKey: Uint8Array;
-  privateKey: CryptoKey;
-  storageKey: CryptoKey;
-  sealedIdentityKey?: SealedIdentityKey;
-};
-
-export type PendingDevicePairing = {
-  tacitusId: TacitusId;
-  deviceId: string;
-  label: string;
-  devicePublicKey: Uint8Array;
-  devicePrivateKey: CryptoKey;
-  ephPublicKey: Uint8Array;
-  ephPrivateKey: CryptoKey;
-};
-
-export type LocalIdentity = BrowserIdentity;
+export const updateStoredIdentityNickname = (
+  newNickname: string,
+): Promise<LocalIdentity | undefined> =>
+  localPersistence.updateStoredIdentityNickname(newNickname);
 
 const SEALED_IDENTITY_AAD = new TextEncoder().encode(
   'tacitus/sealed-identity-key/v1',
@@ -366,29 +353,4 @@ export const signNicknameUpdate = async (
     BigInt(updatedAt),
   );
   return sign(identity, payload);
-};
-
-let pendingNicknameUpdate: Promise<unknown> = Promise.resolve();
-
-export const updateStoredIdentityNickname = async (
-  newNickname: string,
-): Promise<LocalIdentity | undefined> => {
-  const normalized = normalizeNickname(newNickname);
-  const next = pendingNicknameUpdate
-    .catch(() => undefined)
-    .then(async () => {
-      const stored = await loadIdentity();
-      if (!stored) return undefined;
-      const updated: LocalIdentity = {
-        ...stored,
-        ...(stored.identityNickname
-          ? {}
-          : { identityNickname: stored.nickname }),
-        nickname: normalized,
-      };
-      await saveIdentity(updated);
-      return updated;
-    });
-  pendingNicknameUpdate = next;
-  return next;
 };

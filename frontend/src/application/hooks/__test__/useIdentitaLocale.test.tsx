@@ -87,6 +87,18 @@ vi.mock('../../../infrastructure/persistence/localPersistence', () => ({
   resetLegacyData: resetLegacyDataMock,
   saveIdentity: saveIdentityMock,
   savePendingMigration: savePendingMigrationMock,
+  updateStoredIdentityNickname: vi.fn(async (newNickname: string) => {
+    const stored = await loadIdentityMock();
+    if (!stored) return undefined;
+    const normalized = newNickname.trim().toLowerCase();
+    const updated = {
+      ...stored,
+      ...(stored.identityNickname ? {} : { identityNickname: stored.nickname }),
+      nickname: normalized,
+    };
+    await saveIdentityMock(updated);
+    return updated;
+  }),
 }));
 
 vi.mock('../../../infrastructure/notifications/webPush', () => ({

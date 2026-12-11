@@ -1,4 +1,8 @@
+import { registerPreferenceKey } from '../persistence/browserPreferences';
+
 export const SIDEBAR_WIDTH_KEY = 'tacitus.v3.sidebar.width';
+
+registerPreferenceKey(SIDEBAR_WIDTH_KEY);
 export const MIN_SIDEBAR_WIDTH = 240;
 export const MAX_SIDEBAR_WIDTH = 520;
 export const DEFAULT_SIDEBAR_WIDTH = 340;

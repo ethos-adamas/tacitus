@@ -169,6 +169,7 @@ describe('tema', () => {
     expect(retroMeta.getAttribute('media')).toBeNull();
     expect(retroMeta.getAttribute('content')).toBe('#0b130d');
     expect(document.documentElement.dataset.theme).toBe('retro');
+    expect(document.documentElement.dataset.surface).toBe('flat');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(document.documentElement.style.colorScheme).toBe('dark');
     expect(
@@ -262,6 +263,7 @@ describe('tema', () => {
 
     // Then
     expect(document.documentElement.dataset.theme).toBe('evangelion');
+    expect(document.documentElement.dataset.surface).toBe('flat');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(document.documentElement.style.colorScheme).toBe('dark');
     expect(
@@ -326,6 +328,67 @@ describe('tema', () => {
     for (const css of [baseFontsCss, retroFontsCss, evangelionFontsCss]) {
       expect(css).toContain('.woff2');
       expect(css).not.toMatch(/\.woff(?:['")\s]|$)/);
+    }
+  });
+
+  it('imposta data-surface glass per light/dark e flat per retro/evangelion', () => {
+    // Given
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+
+    // When / Then: light -> glass
+    applyTheme('light');
+    expect(document.documentElement.dataset.surface).toBe('glass');
+
+    // When / Then: dark -> glass
+    applyTheme('dark');
+    expect(document.documentElement.dataset.surface).toBe('glass');
+
+    // When / Then: retro -> flat
+    applyTheme('retro');
+    expect(document.documentElement.dataset.surface).toBe('flat');
+
+    // When / Then: evangelion -> flat
+    applyTheme('evangelion');
+    expect(document.documentElement.dataset.surface).toBe('flat');
+  });
+
+  it('carica dinamicamente evangelion.css solo per il tema evangelion escludendolo dal manifest iniziale index.css', async () => {
+    // Given: eventuali import dinamici dei test precedenti conclusi e modulo isolato con spy su evangelion.css
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const evangelionCssLoaded = vi.fn();
+    vi.resetModules();
+    vi.doMock('../../../styles/themes/evangelion.css', () => {
+      evangelionCssLoaded();
+      return {};
+    });
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+
+    try {
+      const { applyTheme: isolatedApplyTheme } = await import('../theme');
+
+      // When: si applicano light, dark e retro
+      isolatedApplyTheme('light');
+      isolatedApplyTheme('dark');
+      isolatedApplyTheme('retro');
+      await Promise.resolve();
+
+      // Then: evangelion.css non viene caricato per i temi non-evangelion
+      expect(evangelionCssLoaded).not.toHaveBeenCalled();
+
+      // When: si applica evangelion
+      isolatedApplyTheme('evangelion');
+      await vi.waitFor(() => {
+        expect(evangelionCssLoaded).toHaveBeenCalledTimes(1);
+      });
+
+      // Then: index.css non importa staticamente evangelion.css
+      const indexCss = await readProjectFile('src/index.css');
+      expect(indexCss).not.toContain('evangelion.css');
+    } finally {
+      vi.doUnmock('../../../styles/themes/evangelion.css');
+      vi.resetModules();
     }
   });
 });

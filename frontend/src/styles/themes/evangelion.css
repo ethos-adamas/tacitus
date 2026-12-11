@@ -1,0 +1,1037 @@
+/* Evangelion (1995 MAGI / NERV EVA-UI Original): loaded dynamically when theme === 'evangelion' with zero layout shift. */
+:root[data-theme='evangelion'] * {
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+/* Shell, Brand & Sidebar Console Framing */
+@media (min-width: 721px) {
+  :root[data-theme='evangelion'] .app-header {
+    box-shadow:
+      inset 1.5px 1.5px 0 var(--line-strong),
+      inset -1.5px 0 0 var(--line-strong);
+  }
+
+  :root[data-theme='evangelion'] .conversation-list {
+    box-shadow:
+      inset 1.5px 0 0 var(--line-strong),
+      inset -1.5px 0 0 var(--line-strong);
+  }
+
+  :root[data-theme='evangelion'] .local-identity {
+    box-shadow:
+      inset 1.5px 0 0 var(--line-strong),
+      inset -1.5px -1.5px 0 var(--line-strong);
+  }
+
+  :root[data-theme='evangelion'] .local-identity.selected {
+    box-shadow:
+      inset 3px 0 0 var(--action),
+      inset 1.5px 0 0 var(--line-strong),
+      inset -1.5px -1.5px 0 var(--line-strong);
+  }
+
+  :root[data-theme='evangelion'] .conversation {
+    box-shadow:
+      inset 0 0 0 1.5px var(--line-strong),
+      var(--eva-glow);
+  }
+
+  :root[data-theme='evangelion']
+    .sidebar-collapsed
+    .local-identity[data-connection='offline']
+    .local-identity-trigger::after {
+    background: var(--eva-alert);
+    box-shadow: var(--eva-alert-glow);
+  }
+
+  :root[data-theme='evangelion']
+    .sidebar-collapsed
+    .local-identity[data-connection='connecting']
+    .local-identity-trigger::after {
+    background: var(--action);
+  }
+
+  :root[data-theme='evangelion'] .sidebar-resizer:hover::after,
+  :root[data-theme='evangelion'] .sidebar-resizer:focus-visible::after,
+  :root[data-theme='evangelion'] .sidebar-resizer[data-dragging='true']::after {
+    background: var(--action);
+    box-shadow: var(--eva-glow);
+  }
+}
+
+@media (max-width: 720px) {
+  :root[data-theme='evangelion'] .app-header {
+    box-shadow: inset 0 -1px 0 var(--line-strong);
+  }
+
+  :root[data-theme='evangelion'] .conversation-list,
+  :root[data-theme='evangelion'] .local-identity,
+  :root[data-theme='evangelion'] .conversation {
+    box-shadow: none;
+  }
+
+  :root[data-theme='evangelion'] .local-identity.selected {
+    box-shadow: inset 3px 0 0 var(--action);
+  }
+}
+
+:root[data-theme='evangelion'] .app-header {
+  container-type: inline-size;
+}
+
+:root[data-theme='evangelion'] .brand {
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+:root[data-theme='evangelion'] .brand strong {
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--action);
+  text-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .brand::after {
+  content: '通信' / '';
+  flex: none;
+  font-family: var(--font-eva-jp);
+  font-weight: 800;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--action);
+  transform: scaleX(0.76);
+  transform-origin: left center;
+}
+
+@container (max-width: 268px) {
+  :root[data-theme='evangelion'] .app-header .brand::after {
+    display: none;
+  }
+}
+
+:root[data-theme='evangelion'] .panel-title {
+  background: transparent;
+  border-bottom: 1.5px solid var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .panel-title h1 {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--action);
+  line-height: 18px;
+}
+
+:root[data-theme='evangelion'] .blocked-identities h2,
+:root[data-theme='evangelion'] .reaction-details-heading,
+:root[data-theme='evangelion'] .contact-management h3,
+:root[data-theme='evangelion'] .group-section-first h3,
+:root[data-theme='evangelion'] .group-section h3,
+:root[data-theme='evangelion'] .global-search-heading,
+:root[data-theme='evangelion'] .chat-media-heading,
+:root[data-theme='evangelion'] .device-section h3,
+:root[data-theme='evangelion'] .field-legend {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--action);
+  line-height: 18px;
+}
+
+:root[data-theme='evangelion'] .contact {
+  box-shadow: inset 0 0 0 1px transparent;
+}
+
+:root[data-theme='evangelion'] .contact:hover {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-theme='evangelion'] .contact.selected {
+  background: var(--sel);
+  box-shadow:
+    inset 3px 0 0 var(--action),
+    inset 0 0 0 1px var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .contact-renamed-icon {
+  color: var(--action);
+  opacity: 0.92;
+}
+
+:root[data-theme='evangelion'] .avatar {
+  color: var(--field-ink, var(--on-action));
+  background: var(--field, var(--action));
+  border: 1.5px solid
+    color-mix(in srgb, var(--field, var(--action)) 75%, #ffffff 25%);
+}
+
+:root[data-theme='evangelion'] .contact .avatar:not([data-field]) {
+  color: var(--muted);
+  background: transparent;
+  border: 1.5px dashed var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .contact-state::before,
+:root[data-theme='evangelion'] .connection::before {
+  width: 7px;
+  height: 7px;
+}
+
+:root[data-theme='evangelion'] .contact-state.sessione-sicura::before,
+:root[data-theme='evangelion'] .connection.online::before {
+  border-color: var(--secure);
+  background: var(--secure);
+  box-shadow: var(--eva-mint-glow);
+}
+
+:root[data-theme='evangelion'] .contact-state.negoziazione::before,
+:root[data-theme='evangelion'] .connection.connecting::before {
+  border-color: var(--action);
+  background: var(--action);
+}
+
+:root[data-theme='evangelion'] .connection.offline {
+  color: var(--danger);
+}
+
+:root[data-theme='evangelion'] .connection.offline::before {
+  border-color: var(--eva-alert);
+  background: var(--eva-alert);
+  box-shadow: var(--eva-alert-glow);
+}
+
+:root[data-theme='evangelion'] .unread {
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: var(--eva-glow);
+  letter-spacing: 0.04em;
+}
+
+:root[data-theme='evangelion'] .unread.muted {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--muted);
+  box-shadow: none;
+}
+
+:root[data-theme='evangelion'] .local-identity {
+  border-top: 1.5px solid var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .local-identity.selected {
+  background: var(--sel);
+}
+
+:root[data-theme='evangelion']
+  footer.local-identity[data-connection='offline'] {
+  border-top-color: var(--eva-alert);
+}
+
+/* Signature Move: MAGI Status Plate (.conversation-title) */
+:root[data-theme='evangelion'] .conversation-title {
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow:
+    inset 6px 0 0 var(--field, var(--action)),
+    inset 0 -2px 0 var(--field, var(--action));
+}
+
+@media (min-width: 721px) {
+  :root[data-theme='evangelion'] .conversation-title {
+    box-shadow:
+      inset 6px 0 0 var(--field, var(--action)),
+      inset 0 1.5px 0 var(--line-strong),
+      inset -1.5px 0 0 var(--line-strong),
+      inset 0 -2px 0 var(--field, var(--action));
+  }
+}
+
+:root[data-theme='evangelion'] .conversation-title .avatar {
+  background: var(--field, var(--action));
+  color: var(--field-ink, var(--on-action));
+  border-color: color-mix(
+    in srgb,
+    var(--field, var(--action)) 75%,
+    #ffffff 25%
+  );
+  box-shadow: 0 0 10px
+    color-mix(in srgb, var(--field, var(--action)) 45%, transparent);
+}
+
+:root[data-theme='evangelion'] .conversation-title h2 {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text);
+}
+
+:root[data-theme='evangelion'] .conversation-title .contact-renamed-icon {
+  color: var(--field, var(--action));
+  opacity: 0.95;
+}
+
+:root[data-theme='evangelion'] .contact-original-hint {
+  color: var(--muted);
+  opacity: 1;
+}
+
+:root[data-theme='evangelion']
+  .conversation-title
+  .contact-state.sessione-sicura {
+  color: var(--secure);
+  opacity: 1;
+}
+
+:root[data-theme='evangelion']
+  .conversation-title
+  .contact-state.sessione-sicura::before {
+  border-color: var(--secure);
+  background: var(--secure);
+  box-shadow: var(--eva-mint-glow);
+}
+
+:root[data-theme='evangelion']
+  .conversation-title
+  .contact-state.sessione-sicura
+  .contact-state-label::after {
+  content: ' 暗号' / '';
+  display: inline-block;
+  font-family: var(--font-eva-jp);
+  font-weight: 800;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--secure);
+  transform: scaleX(0.76);
+  transform-origin: left center;
+  margin-inline-start: 6px;
+}
+
+:root[data-theme='evangelion']
+  .conversation-title
+  .contact-state:not(.sessione-sicura) {
+  color: var(--muted);
+  opacity: 1;
+}
+
+:root[data-theme='evangelion']
+  .conversation-title
+  .contact-state.riattivazione-necessaria,
+:root[data-theme='evangelion'] .conversation-title .contact-state.negoziazione {
+  color: var(--action);
+}
+
+:root[data-theme='evangelion']
+  .conversation-title
+  .contact-state.riattivazione-necessaria::before {
+  border-color: var(--action);
+  background: transparent;
+}
+
+:root[data-theme='evangelion']
+  .conversation-title
+  .contact-state.negoziazione::before {
+  border-color: var(--action);
+  background: var(--action);
+}
+
+:root[data-theme='evangelion']
+  .conversation-title
+  .contact-state.offline::before {
+  border-color: var(--muted);
+  background: transparent;
+}
+
+:root[data-theme='evangelion'] .conversation-title .conversation-subtitle {
+  color: var(--muted);
+  opacity: 1;
+}
+
+:root[data-theme='evangelion'] .conversation-title button {
+  color: var(--text);
+}
+
+:root[data-theme='evangelion'] .conversation-title :focus-visible {
+  outline-color: var(--action);
+}
+
+/* Hex Field Empty State & Standby Plate */
+:root[data-theme='evangelion'] .conversation:has(> .empty),
+:root[data-theme='evangelion'] .landing {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='49' viewBox='0 0 28 49'%3E%3Cpath d='M21 0L7 8.17V24.5L21 32.67V49M21 0L28 4.08M0 4.08L7 8.17M21 32.67L28 28.58M0 28.58L7 24.5' fill='none' stroke='%23f08724' stroke-opacity='0.065' stroke-width='1'/%3E%3C/svg%3E");
+}
+
+:root[data-theme='evangelion'] .conversation > .empty {
+  border: 1.5px solid var(--line-strong);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .conversation > .empty::before {
+  content: '待機' / '';
+  display: block;
+  margin-bottom: 8px;
+  font: 800 22px/24px var(--font-eva-jp);
+  color: var(--action);
+  text-shadow: var(--eva-glow);
+  transform: scaleX(0.76);
+  transform-origin: center center;
+}
+
+:root[data-theme='evangelion'] .conversation-list .empty {
+  padding: 24px 16px;
+}
+
+/* Messages, Attachments, Replies, Reactions & Jump Controls */
+:root[data-theme='evangelion'] .message p {
+  border: 1.5px solid var(--line);
+  box-shadow: inset 3px 0 0 var(--line-strong);
+  background: var(--incoming);
+  color: var(--text);
+}
+
+:root[data-theme='evangelion'] .message.outgoing p {
+  background: var(--outgoing);
+  border-color: var(--line-strong);
+  box-shadow: inset -3px 0 0 var(--action);
+  color: var(--text);
+}
+
+:root[data-theme='evangelion'] .message time {
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+:root[data-theme='evangelion'] .file-attachment {
+  border: 1.5px solid var(--line);
+  box-shadow: inset 3px 0 0 var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .message.outgoing .file-attachment {
+  border-color: var(--line-strong);
+  box-shadow: inset -3px 0 0 var(--action);
+}
+
+:root[data-theme='evangelion'] .file-attachment-icon {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .shared-contact-card {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .reply-quote,
+:root[data-theme='evangelion'] .reply-banner {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .reply-quote:hover:not(:disabled),
+:root[data-theme='evangelion']
+  .message.outgoing
+  .reply-quote:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--sel);
+}
+
+:root[data-theme='evangelion'] .reaction-pill {
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+}
+
+:root[data-theme='evangelion'] .reaction-pill:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--sel);
+}
+
+:root[data-theme='evangelion'] .reaction-pill.active,
+:root[data-theme='evangelion'] .reaction-pill[aria-pressed='true'] {
+  border-color: var(--action);
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .reaction-pill.active .reaction-count,
+:root[data-theme='evangelion']
+  .reaction-pill[aria-pressed='true']
+  .reaction-count {
+  color: var(--on-action);
+}
+
+:root[data-theme='evangelion'] .reaction-bar-emoji.active,
+:root[data-theme='evangelion'] .reaction-bar-emoji[aria-pressed='true'] {
+  border-color: var(--action);
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .unread-reaction-jump,
+:root[data-theme='evangelion'] .new-messages-jump {
+  border: 1.5px solid var(--action);
+  background: var(--surface-2);
+  color: var(--action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .unread-reaction-jump:hover,
+:root[data-theme='evangelion'] .new-messages-jump:hover {
+  background: var(--sel);
+  color: var(--text);
+}
+
+:root[data-theme='evangelion'] .unread-reaction-count,
+:root[data-theme='evangelion'] .new-messages-count {
+  border: 1px solid var(--on-action);
+  background: var(--action);
+  color: var(--on-action);
+}
+
+:root[data-theme='evangelion'] .group-readonly-banner {
+  border: 1.5px solid var(--eva-alert);
+  box-shadow: inset 6px 0 0 var(--eva-alert);
+  background: #140506;
+  color: var(--text);
+}
+
+/* Composer, Inputs & Console Buttons */
+:root[data-theme='evangelion'] .composer::before {
+  border: 1.5px solid var(--line-strong);
+  background: var(--input);
+}
+
+:root[data-theme='evangelion'] .composer:focus-within::before {
+  border: 2px solid var(--action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .composer:focus-within {
+  outline: none;
+}
+
+:root[data-theme='evangelion'] input,
+:root[data-theme='evangelion'] select,
+:root[data-theme='evangelion'] textarea {
+  border-color: var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .composer textarea {
+  border: 0;
+}
+
+:root[data-theme='evangelion'] input:focus-visible,
+:root[data-theme='evangelion'] select:focus-visible,
+:root[data-theme='evangelion'] textarea:focus-visible {
+  border-color: var(--action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .composer textarea:focus-visible {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-theme='evangelion'] select option {
+  background: var(--surface);
+  color: var(--text);
+}
+
+:root[data-theme='evangelion'] .ui-button[data-variant='primary'],
+:root[data-theme='evangelion'] .ui-button[data-variant='secondary'],
+:root[data-theme='evangelion'] .ui-button[data-variant='danger'],
+:root[data-theme='evangelion'] .group-tab,
+:root[data-theme='evangelion'] .history-window-control .ui-button,
+:root[data-theme='evangelion'] .settings-security-actions .ui-button,
+:root[data-theme='evangelion'] .settings-changelog-button,
+:root[data-theme='evangelion'] .app-lock-footer .ui-button,
+:root[data-theme='evangelion'] .device-section .ui-button[data-variant='ghost'],
+:root[data-theme='evangelion'] .download-link:not(.photo-viewer-action) {
+  font-family: var(--font-ui);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+:root[data-theme='evangelion'] .emoji-suggestions button {
+  font-family: var(--font-reading);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+:root[data-theme='evangelion'] .ui-button[data-variant='primary']:not(.send) {
+  border-width: 1.5px;
+  border-color: var(--action);
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion']
+  .ui-button[data-variant='primary']:not(.send):hover:not(:disabled) {
+  background: #ff9c3b;
+  border-color: #ff9c3b;
+  opacity: 1;
+}
+
+:root[data-theme='evangelion']
+  .ui-button[data-variant='primary']:not(.send):disabled {
+  box-shadow: none;
+}
+
+:root[data-theme='evangelion'] .ui-button[data-variant='secondary'],
+:root[data-theme='evangelion'] .download-link:not(.photo-viewer-action) {
+  border-width: 1.5px;
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+:root[data-theme='evangelion']
+  .ui-button[data-variant='secondary']:hover:not(:disabled),
+:root[data-theme='evangelion'] .download-link:not(.photo-viewer-action):hover {
+  border-color: var(--action);
+  background: var(--sel);
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .ui-button[data-variant='danger'] {
+  border-width: 1.5px;
+  border-color: var(--eva-alert);
+  background: var(--surface);
+  color: var(--danger);
+}
+
+:root[data-theme='evangelion']
+  .ui-button[data-variant='danger']:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--on-action);
+  box-shadow: var(--eva-alert-glow);
+}
+
+:root[data-theme='evangelion'] .icon-button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--action);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-theme='evangelion'] .conversation-title button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--field, var(--action)) 18%, transparent);
+  color: var(--text);
+  box-shadow: none;
+}
+
+:root[data-theme='evangelion'] .conversation-title > button:not(.icon-button) {
+  border: 1.5px solid var(--action);
+  color: var(--action);
+  background: var(--surface);
+}
+
+:root[data-theme='evangelion']
+  .conversation-title
+  > button:not(.icon-button):hover:not(:disabled) {
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .send {
+  background: var(--action);
+  color: var(--on-action);
+  border: 1.5px solid var(--action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .send:hover:not(:disabled) {
+  background: #ff9c3b;
+  border-color: #ff9c3b;
+  color: var(--on-action);
+}
+
+:root[data-theme='evangelion'] .send:disabled {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+  color: var(--muted);
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme='evangelion']
+    button:not(:disabled):not(.contact):not(.local-identity-trigger):active,
+  :root[data-theme='evangelion'] .download-link:active {
+    transform: scale(0.97);
+  }
+}
+
+/* Overlays, Settings, Checkboxes, Tabs & Emergency AlertDialogs */
+:root[data-theme='evangelion'] .settings-panel,
+:root[data-theme='evangelion']
+  [role='dialog']:not(.photo-viewer):not(.message-context-sheet),
+:root[data-theme='evangelion'] .message-context-popover,
+:root[data-theme='evangelion'] .reaction-details-popover,
+:root[data-theme='evangelion'] .emoji-picker-panel,
+:root[data-theme='evangelion'] .emoji-suggestions,
+:root[data-theme='evangelion'] .mention-suggestions {
+  border: 2px solid var(--action);
+  background: var(--surface);
+  box-shadow: var(--overlay-shadow);
+}
+
+:root[data-theme='evangelion'] .message-context-actions,
+:root[data-theme='evangelion'] .message-context-picker,
+:root[data-theme='evangelion'] .reaction-bar {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+}
+
+:root[data-theme='evangelion'] .message-context-popover .reaction-bar {
+  border: 0;
+  box-shadow: none;
+}
+
+:root[data-theme='evangelion']
+  .message-context-popover
+  .message-context-actions {
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+  box-shadow: none;
+}
+
+:root[data-theme='evangelion'] .message-context-picker .emoji-picker-panel {
+  border: 0;
+  box-shadow: none;
+}
+
+:root[data-theme='evangelion'] .settings-heading {
+  text-transform: uppercase;
+  color: var(--action);
+  letter-spacing: 0.08em;
+  border-bottom: 1.5px solid var(--line-strong);
+  padding-bottom: 10px;
+}
+
+:root[data-theme='evangelion'] .settings-heading::after {
+  content: ' 設定' / '';
+  display: inline-block;
+  font-family: var(--font-eva-jp);
+  font-weight: 800;
+  color: var(--action);
+  transform: scaleX(0.76);
+  transform-origin: left center;
+  margin-inline-start: 8px;
+}
+
+:root[data-theme='evangelion'] .dialog-title h2 {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .contact-original-nickname span {
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .contact-local-nickname-form {
+  border-top-color: var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .checkbox-control {
+  border: 1.5px solid var(--action);
+  background: var(--input);
+  color: var(--secure);
+}
+
+:root[data-theme='evangelion'] .checkbox-control[data-state='checked'] {
+  border-color: var(--secure);
+  background: #071e13;
+  color: var(--secure);
+  box-shadow: var(--eva-mint-glow);
+}
+
+:root[data-theme='evangelion'] .group-tabs {
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  padding: 4px;
+  gap: 2px;
+}
+
+:root[data-theme='evangelion'] .group-tab[aria-selected='true'] {
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .group-role-badge {
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--action);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+:root[data-theme='evangelion'] [role='alertdialog'] {
+  border: 2.5px solid var(--eva-alert);
+  background-color: var(--surface);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--eva-alert) 0 10px,
+    #060405 10px 20px
+  );
+  background-repeat: no-repeat;
+  background-size: 100% 12px;
+  padding-top: 28px;
+  box-shadow:
+    0 16px 48px #000000d9,
+    var(--eva-alert-glow);
+}
+
+:root[data-theme='evangelion'] .alert-dialog-title {
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--danger);
+  text-shadow: var(--eva-alert-glow);
+  letter-spacing: 0.04em;
+}
+
+:root[data-theme='evangelion'] .alert-dialog-title::before {
+  content: '緊急 ' / '';
+  display: inline-block;
+  font-family: var(--font-eva-jp);
+  font-weight: 800;
+  color: var(--danger);
+  transform: scaleX(0.76);
+  transform-origin: left center;
+  margin-inline-end: 6px;
+}
+
+/* Toasts */
+:root[data-theme='evangelion'] .toast {
+  border: 2px solid var(--eva-alert);
+  background-color: var(--error);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--eva-alert) 0 6px,
+    #060405 6px 12px
+  );
+  background-repeat: no-repeat;
+  background-size: 10px 100%;
+  padding-left: 24px;
+  color: var(--toast-ink);
+  box-shadow:
+    0 12px 32px #000000cc,
+    var(--eva-alert-glow);
+}
+
+:root[data-theme='evangelion'] .toast::before {
+  content: '警告' / '';
+  flex: none;
+  font-family: var(--font-eva-jp);
+  font-weight: 800;
+  color: var(--danger);
+  transform: scaleX(0.76);
+  transform-origin: left center;
+}
+
+:root[data-theme='evangelion'] .toast .icon-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--eva-alert) 24%, transparent);
+  color: var(--toast-ink);
+  box-shadow: inset 0 0 0 1px var(--eva-alert);
+}
+
+:root[data-theme='evangelion'] .toast.success {
+  border: 2px solid var(--secure);
+  background-color: var(--success);
+  background-image: none;
+  padding-left: 16px;
+  color: var(--toast-ink);
+  box-shadow:
+    0 12px 32px #000000cc,
+    var(--eva-mint-glow);
+}
+
+:root[data-theme='evangelion'] .toast.success::before {
+  content: none;
+}
+
+/* Onboarding, AppLock, QR, Search, Photo Viewer & Media Gallery */
+:root[data-theme='evangelion'] .identity-card {
+  border: 2px solid var(--action);
+  background: var(--surface);
+  box-shadow: var(--overlay-shadow);
+}
+
+:root[data-theme='evangelion'] .identity-card h1 {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+:root[data-theme='evangelion'] .identity-link-hint {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .share-qr-card {
+  background: #ffffff;
+  border: 2px solid var(--action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .photo-viewer-count {
+  color: var(--action);
+  letter-spacing: 0.06em;
+}
+
+:root[data-theme='evangelion'] .photo-viewer-action {
+  border: 1px solid transparent;
+  color: #ffffffd9;
+}
+
+:root[data-theme='evangelion'] .photo-viewer-action:hover {
+  border-color: var(--action);
+  background: color-mix(in srgb, var(--action) 20%, #000000);
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .photo-viewer-action:focus-visible {
+  outline-color: var(--action);
+}
+
+:root[data-theme='evangelion'] .chat-media-tile {
+  border: 1px solid var(--line);
+}
+
+:root[data-theme='evangelion'] .chat-media-jump {
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .chat-media-jump:hover {
+  background: var(--action);
+  color: var(--on-action);
+}
+
+:root[data-theme='evangelion'] .chat-search-bar {
+  border-bottom: 1.5px solid var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .global-search-panel {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .search-highlight {
+  background: color-mix(in srgb, var(--action) 34%, transparent);
+  color: var(--text);
+}
+
+:root[data-theme='evangelion'] .album-transfer-status,
+:root[data-theme='evangelion'] .group-member-picker {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .device-generated-code {
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .drop-zone-option {
+  border: 2px dashed var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .drop-zone-option.active {
+  border-color: var(--action);
+  background: color-mix(in srgb, var(--action) 16%, var(--surface));
+  color: var(--action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .project-github-link:hover {
+  background: var(--hover);
+  color: var(--action);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-theme='evangelion'] .changelog-unread-dot {
+  box-shadow:
+    0 0 0 2px var(--rail),
+    var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .landing-actions .changelog-unread-dot {
+  box-shadow:
+    0 0 0 2px var(--page),
+    var(--eva-glow);
+}
+
+:root[data-theme='evangelion']
+  .settings-changelog-button
+  .changelog-unread-dot {
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .settings-footer {
+  border-top-color: var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .changelog-dialog-status {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .changelog-status-badge {
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--action);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+:root[data-theme='evangelion'] .changelog-status-badge.unread,
+:root[data-theme='evangelion'] .changelog-status-badge[data-status='unread'] {
+  border-color: var(--action);
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .changelog-release {
+  border-bottom-color: var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .changelog-release-version {
+  color: var(--action);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+:root[data-theme='evangelion'] .changelog-release-new {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .changelog-github-link {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+:root[data-theme='evangelion'] .changelog-github-link:hover {
+  background: var(--hover);
+  color: var(--action);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+@media (forced-colors: active) {
+  :root[data-theme='evangelion'] .contact-renamed-icon,
+  :root[data-theme='evangelion'] .conversation-title .contact-renamed-icon {
+    color: currentColor;
+    opacity: 1;
+  }
+}

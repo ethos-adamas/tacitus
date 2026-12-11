@@ -1,38 +1,43 @@
-import { registerAlbumListeners } from '../album/trasferimentiAlbum';
-import { registerAlbumGruppoListeners } from '../album/trasferimentiAlbumGruppo';
-import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
-import { registerFileListeners } from '../files/trasferimentiFile';
-import { albumReducer } from './albumSlice';
-import { changelogReducer } from './changelogSlice';
 import {
   combineReducers,
   configureStore,
+  createListenerMiddleware,
   type UnknownAction,
 } from '@reduxjs/toolkit';
-import { statoApplicazioneBloccato } from './eventi';
+import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
+import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
+import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
+import { registerAlbumListeners } from '../album/trasferimentiAlbum';
+import { registerAlbumGruppoListeners } from '../album/trasferimentiAlbumGruppo';
+import { registerFileListeners } from '../files/trasferimentiFile';
 import { registerDispositiviSyncListeners } from '../listeners/dispositiviSyncListeners';
 import { registerGruppiListeners } from '../listeners/gruppiListeners';
 import { registerMessaggiListeners } from '../listeners/messaggiListeners';
 import { registerNotificheListeners } from '../listeners/notificheListeners';
 import { registerPersistenzaListeners } from '../listeners/persistenzaListeners';
 import { registerSessioniSicureListeners } from '../listeners/sessioniSicureListeners';
-import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
-import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
+import {
+  resolveApplicationPorts,
+  type ApplicationPorts,
+} from '../runtime/applicationPorts';
+import { albumReducer } from './albumSlice';
+import { changelogReducer } from './changelogSlice';
 import { connessioneRelayReducer } from './connessioneRelaySlice';
 import { conversazioniReducer } from './conversazioniSlice';
 import { dispositiviReducer } from './dispositiviSlice';
+import { statoApplicazioneBloccato } from './eventi';
 import { feedbackReducer } from './feedbackSlice';
 import { gruppiReducer } from './gruppiSlice';
 import { identitaLocaleReducer } from './identitaLocaleSlice';
+import { listenerMiddleware, type StartListening } from './listenerMiddleware';
 import { messaggiSalvatiReducer } from './messaggiSalvatiSlice';
-import { notificheReducer } from './notificheSlice';
 import { navigazioneReducer } from './navigazioneSlice';
+import { notificheReducer } from './notificheSlice';
 import { outboxReducer } from './outboxSlice';
 import { presenzeContattiReducer } from './presenzeContattiSlice';
 import { relazioniReducer } from './relazioniSlice';
 import { sessioniSicureReducer } from './sessioniSicureSlice';
 import { temaReducer } from './temaSlice';
-import { listenerMiddleware } from './listenerMiddleware';
 
 const reducers = {
   album: albumReducer,
@@ -55,8 +60,10 @@ const reducers = {
 
 const combinedReducer = combineReducers(reducers);
 
+type CombinedRootState = ReturnType<typeof combinedReducer>;
+
 const rootReducer = (
-  state: ReturnType<typeof combinedReducer> | undefined,
+  state: CombinedRootState | undefined,
   action: UnknownAction,
 ) => {
   if (statoApplicazioneBloccato.match(action) && state) {
@@ -67,17 +74,86 @@ const rootReducer = (
         tema: state.tema,
         notifiche: state.notifiche,
         feedback: state.feedback,
-      } as ReturnType<typeof combinedReducer>,
+      } as CombinedRootState,
       action,
     );
   }
   return combinedReducer(state, action);
 };
 
-export const createTestStore = () =>
-  configureStore({
+const mergePreloadedState = (
+  preloadedState?: Partial<CombinedRootState>,
+): CombinedRootState | undefined =>
+  preloadedState
+    ? {
+        ...rootReducer(undefined, { type: '@@INIT' }),
+        ...preloadedState,
+      }
+    : undefined;
+
+const registerCoreListeners = (
+  startListening: StartListening,
+  ports?: Partial<ApplicationPorts>,
+): void => {
+  const resolved = resolveApplicationPorts(ports);
+  registerSessioniSicureListeners(
+    startListening,
+    resolved.secureSessions,
+    resolved,
+  );
+  registerMessaggiListeners(
+    startListening,
+    resolved.secureSessions,
+    resolved.getRelay,
+    resolved,
+  );
+  registerGruppiListeners(
+    startListening,
+    resolved.groupSessions,
+    resolved.getRelay,
+    resolved,
+  );
+  registerNotificheListeners(startListening);
+  registerDispositiviSyncListeners(startListening, resolved);
+  registerPersistenzaListeners(
+    startListening,
+    resolved.secureSessions,
+    resolved.groupSessions,
+    resolved,
+  );
+};
+
+export const createAppStore = (
+  ports?: Partial<ApplicationPorts>,
+  preloadedState?: Partial<CombinedRootState>,
+) => {
+  const isolatedListenerMiddleware = createListenerMiddleware();
+  registerCoreListeners(
+    isolatedListenerMiddleware.startListening as StartListening,
+    ports,
+  );
+  const merged = mergePreloadedState(preloadedState);
+  return configureStore({
     reducer: rootReducer,
+    ...(merged ? { preloadedState: merged } : {}),
+    middleware: getDefaultMiddleware =>
+      getDefaultMiddleware().prepend(isolatedListenerMiddleware.middleware),
   });
+};
+
+export const createTestStore = (
+  preloadedState?: Partial<CombinedRootState>,
+  ports?: Partial<ApplicationPorts>,
+) => {
+  if (ports !== undefined) {
+    return createAppStore(ports, preloadedState);
+  }
+  const merged = mergePreloadedState(preloadedState);
+  return configureStore({
+    reducer: rootReducer,
+    ...(merged ? { preloadedState: merged } : {}),
+  });
+};
 
 registerSessioniSicureListeners(
   listenerMiddleware.startListening,
@@ -108,4 +184,4 @@ registerFileListeners(listenerMiddleware.startListening, store);
 
 export type AppDispatch = typeof store.dispatch;
 export type AppStore = typeof store;
-export type RootState = ReturnType<typeof store.getState>;
+export type RootState = CombinedRootState;

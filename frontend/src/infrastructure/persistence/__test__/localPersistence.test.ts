@@ -16,6 +16,7 @@ import {
   saveAlbum,
   saveFile,
   saveIdentity,
+  updateStoredIdentityNickname,
   type PersistedState,
 } from '../localPersistence';
 
@@ -1375,5 +1376,48 @@ describe('snapshot locale cifrato', () => {
     expect(albumFinishedWhileSnapshotPending).toBe(true);
     releaseSnapshotWrite?.();
     await slowSnapshot;
+  });
+
+  it('serializza saveIdentity e updateStoredIdentityNickname nella stessa coda senza perdere aggiornamenti concorrenti', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    );
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const identity = {
+      provider: 'browser' as const,
+      nickname: 'alice_base',
+      tacitusId: ALICE_ID,
+      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      privateKey: pair.privateKey,
+      storageKey,
+    };
+
+    // When: saveIdentity e due updateStoredIdentityNickname partono concorrentemente
+    const savePromise = saveIdentity(identity);
+    const nick1Promise = updateStoredIdentityNickname('alice_step1');
+    const nick2Promise = updateStoredIdentityNickname('  Alice_Final ');
+    const [, first, second] = await Promise.all([
+      savePromise,
+      nick1Promise,
+      nick2Promise,
+    ]);
+    const loaded = await loadIdentity();
+
+    // Then: ogni aggiornamento vede lo stato coerente precedente e vince l’ultimo in ordine FIFO
+    expect(first?.nickname).toBe('alice_step1');
+    expect(first?.identityNickname).toBe('alice_base');
+    expect(second?.nickname).toBe('alice_final');
+    expect(second?.identityNickname).toBe('alice_base');
+    expect(loaded?.nickname).toBe('alice_final');
+    expect(loaded?.identityNickname).toBe('alice_base');
   });
 });

@@ -17,10 +17,8 @@ import {
   selectBozzaGruppo,
   type GruppoAttivoView,
 } from '../../application/store/selectors';
-import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
 import type {
   GroupId,
-  Gruppo,
   MembroGruppo,
   MessaggioGruppo,
 } from '../../domain/gruppi';
@@ -38,6 +36,7 @@ import {
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { contactField } from '../contacts/contactField';
+import { groupStatusPresentation } from '../contacts/statusLabels';
 import ConversationShell from '../conversation/ConversationShell';
 import MessageBubbleRow from '../conversation/MessageBubbleRow';
 import MessageComposer, {
@@ -229,31 +228,6 @@ const GroupConversationComposer = memo(
   },
 );
 
-const groupStatusSubtitle = (
-  stato: Gruppo['stato'],
-  onlineCount: number,
-  connection: ConnessioneRelay,
-): string => {
-  if (stato === 'rimosso') return 'Sei stato rimosso dal gruppo';
-  if (stato === 'eliminato') return 'Gruppo eliminato';
-  if (onlineCount === 0 && connection === 'offline') return 'Offline';
-  if (onlineCount === 0) return 'Connessione…';
-  if (onlineCount === 1) return 'Solo tu online';
-  return `${onlineCount} online`;
-};
-
-const groupStateClass = (
-  stato: Gruppo['stato'],
-  onlineCount: number,
-  connection: ConnessioneRelay,
-): string => {
-  if (stato !== 'attivo') return 'offline';
-  if (onlineCount === 0 && connection === 'offline') return 'offline';
-  if (onlineCount === 0) return 'negoziazione';
-  if (onlineCount === 1) return 'solo';
-  return 'sessione-sicura';
-};
-
 type GroupConversationContentProps = {
   group: GruppoAttivoView;
   presences: Record<TacitusId, boolean>;
@@ -335,8 +309,12 @@ const GroupConversationContent = ({
     [group.membri],
   );
 
-  const subtitle = groupStatusSubtitle(group.stato, onlineCount, connection);
-  const stateClass = groupStateClass(group.stato, onlineCount, connection);
+  const { label: subtitle, stateClass } = groupStatusPresentation(
+    group.stato,
+    onlineCount,
+    connection,
+    'header',
+  );
   const composerDisabled = group.stato !== 'attivo';
   const composerPlaceholder = composerDisabled
     ? 'Solo lettura'

@@ -1,0 +1,285 @@
+/* Lettera: an Olivetti office object. Every Contatto owns a flat colour field; red only acts. */
+:root {
+  --font-ui: 'Archivo Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-reading: 'Archivo Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Courier Prime', ui-monospace, monospace;
+  /* VT323 draws small: the rétro theme scales interface-voice size within fixed px line-heights so switching themes never shifts layout. */
+  --ui: 1;
+  --reading-size: 16px;
+  --reading-size-mobile: 15px;
+  --brand-tracking: 0.3em;
+  --page: #e9e7e1;
+  --rail: #dfe5e2;
+  --surface: #faf9f6;
+  --sel: #ffffff;
+  --hover: #ffffffa6;
+  --input: #ffffff;
+  --text: #1c1c1a;
+  --muted: #64635c;
+  --line: #d3d0c7;
+  --action: #d2322d;
+  --on-action: #ffffff;
+  --outgoing: #dce5ee;
+  --incoming: #eeece6;
+  --secure: #2f8a83;
+  --danger: #a13d3b;
+  --focus: #2f5aa8;
+  --error: #a13d3b;
+  --success: #23716b;
+  --toast-ink: #ffffff;
+  --selection-bg: #2f5aa8;
+  --selection-ink: #ffffff;
+  --backdrop: #1c1c1a66;
+  --overlay-shadow: 0 16px 48px #1c1c1a29;
+  --field-0: #2f5aa8;
+  --field-ink-0: #ffffff;
+  --field-1: #d99a1e;
+  --field-ink-1: #1c1c1a;
+  --field-2: #2f8a83;
+  --field-ink-2: #ffffff;
+  --field-3: #6d4c9a;
+  --field-ink-3: #ffffff;
+  --field-4: #6e8b3d;
+  --field-ink-4: #ffffff;
+  --field-5: #c25b3a;
+  --field-ink-5: #ffffff;
+  --radius-panel: 20px;
+  --radius-bubble: 16px;
+  --radius-row: 14px;
+  --radius-control: 12px;
+  --radius-pill: 999px;
+  --radius-circle: 50%;
+  --radius-checkbox: 6px;
+  --sidebar-width: 340px;
+  /* Option 1 ("Vetro Satinato") frosted Liquid Glass tokens for Light & Dark themes only. */
+  --glass-header-tint: 74%;
+  --glass-header-filter: blur(20px) saturate(195%);
+  --glass-header-border: rgba(255, 255, 255, 0.34);
+  --glass-header-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.42), 0 8px 24px rgba(28, 28, 26, 0.14);
+  --glass-composer-bg: rgba(255, 255, 255, 0.72);
+  --glass-composer-border: rgba(28, 28, 26, 0.09);
+  --glass-composer-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.95),
+    0 10px 28px rgba(28, 28, 26, 0.12);
+  --glass-send-disabled-bg: rgba(255, 255, 255, 0.62);
+  --glass-send-disabled-border: rgba(28, 28, 26, 0.08);
+  --glass-send-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.38),
+    0 8px 20px color-mix(in srgb, var(--action) 32%, transparent);
+  --glass-rail: color-mix(in srgb, var(--rail) 78%, transparent);
+  --glass-surface: rgba(250, 249, 246, 0.78);
+  --glass-popover: rgba(250, 249, 246, 0.8);
+  --glass-dialog: rgba(250, 249, 246, 0.84);
+  --glass-border: rgba(28, 28, 26, 0.1);
+  --glass-specular: rgba(255, 255, 255, 0.82);
+  --glass-shadow-subtle: rgba(28, 28, 26, 0.08);
+  --glass-shadow-overlay:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.88),
+    0 18px 46px rgba(28, 28, 26, 0.16);
+  --glass-toast-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.34),
+    0 14px 36px rgba(28, 28, 26, 0.22);
+  font-family: var(--font-ui);
+  font-synthesis: none;
+  color-scheme: light;
+  color: var(--text);
+  background: var(--page);
+  font-size: 16px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --page: #111110;
+  --rail: #1a1e1d;
+  --surface: #1c1c1a;
+  --sel: #2a2f2d;
+  --hover: #2a2f2d99;
+  --input: #252523;
+  --text: #efede7;
+  --muted: #a29f97;
+  --line: #343330;
+  --action: #e8463b;
+  --on-action: #ffffff;
+  --outgoing: #22344a;
+  --incoming: #2a2a27;
+  --secure: #4fb0a7;
+  --danger: #f0a39a;
+  --focus: #8fb0f0;
+  --error: #a63a33;
+  --success: #2e7a73;
+  --backdrop: #000000b3;
+  --selection-bg: #8fb0f0;
+  --selection-ink: #111110;
+  --overlay-shadow: 0 16px 48px #00000080;
+  --field-0: #4f79c4;
+  --field-ink-0: #ffffff;
+  --field-1: #d9a13a;
+  --field-ink-1: #1c1c1a;
+  --field-2: #3e9c94;
+  --field-ink-2: #ffffff;
+  --field-3: #8a6bbe;
+  --field-ink-3: #ffffff;
+  --field-4: #85a050;
+  --field-ink-4: #1c1c1a;
+  --field-5: #d0704f;
+  --field-ink-5: #1c1c1a;
+  --glass-header-tint: 72%;
+  --glass-header-filter: blur(20px) saturate(190%);
+  --glass-header-border: rgba(255, 255, 255, 0.16);
+  --glass-header-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 8px 24px rgba(0, 0, 0, 0.38);
+  --glass-composer-bg: rgba(37, 37, 35, 0.74);
+  --glass-composer-border: rgba(255, 255, 255, 0.12);
+  --glass-composer-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 10px 28px rgba(0, 0, 0, 0.44);
+  --glass-send-disabled-bg: rgba(37, 37, 35, 0.68);
+  --glass-send-disabled-border: rgba(255, 255, 255, 0.12);
+  --glass-send-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 8px 20px color-mix(in srgb, var(--action) 34%, transparent);
+  --glass-rail: color-mix(in srgb, var(--rail) 78%, transparent);
+  --glass-surface: rgba(28, 28, 26, 0.78);
+  --glass-popover: rgba(28, 28, 26, 0.8);
+  --glass-dialog: rgba(28, 28, 26, 0.84);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-specular: rgba(255, 255, 255, 0.14);
+  --glass-shadow-subtle: rgba(0, 0, 0, 0.28);
+  --glass-shadow-overlay:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 18px 46px rgba(0, 0, 0, 0.54);
+  --glass-toast-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 14px 36px rgba(0, 0, 0, 0.48);
+}
+
+:root[data-theme='retro'] {
+  color-scheme: dark;
+  --font-ui: 'VT323', ui-monospace, monospace;
+  --font-reading: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --ui: 1.2;
+  --reading-size: 14px;
+  --reading-size-mobile: 13.5px;
+  --brand-tracking: 0.12em;
+  --page: #050806;
+  --rail: #0b130d;
+  --surface: #08100a;
+  --sel: #13261a;
+  --hover: #13261a99;
+  --input: #0e1a11;
+  --text: #b6f2ae;
+  --muted: #7fb279;
+  --line: #1f3523;
+  --action: #ffb000;
+  --on-action: #140e00;
+  --outgoing: #133a1f;
+  --incoming: #0f1c13;
+  --secure: #55ff55;
+  --danger: #ff8a7a;
+  --focus: #ffb000;
+  --error: #5c1d14;
+  --success: #1c4d24;
+  --toast-ink: #e6ffe2;
+  --selection-bg: #ffb000;
+  --selection-ink: #140e00;
+  --backdrop: #000000cc;
+  --overlay-shadow: 0 16px 48px #000000b3;
+  --field-0: #55ffff;
+  --field-ink-0: #03181a;
+  --field-1: #ffff55;
+  --field-ink-1: #1a1a03;
+  --field-2: #55ff55;
+  --field-ink-2: #031a06;
+  --field-3: #ff55ff;
+  --field-ink-3: #1a031a;
+  --field-4: #aaaaff;
+  --field-ink-4: #08082a;
+  --field-5: #ff8855;
+  --field-ink-5: #1a0903;
+}
+
+:root[data-theme='evangelion'] {
+  color-scheme: dark;
+  --font-ui: 'Barlow Condensed', ui-sans-serif, system-ui, sans-serif;
+  --font-reading: 'Share Tech Mono', ui-monospace, monospace;
+  --font-mono: 'Share Tech Mono', ui-monospace, monospace;
+  --font-eva-jp:
+    'Shippori Mincho B1', 'Hiragino Mincho ProN', 'Yu Mincho', serif;
+  --ui: 1.06;
+  --reading-size: 14.5px;
+  --reading-size-mobile: 14px;
+  --brand-tracking: 0.18em;
+  --page: #060405;
+  --rail: #0b0607;
+  --surface: #090506;
+  --surface-2: #12090a;
+  --sel: #1b0e09;
+  --hover: #140a07;
+  --input: #060405;
+  --text: #f4e8dc;
+  --muted: #bfa38c;
+  --line: #f0872447;
+  --line-strong: #f087249e;
+  --action: #f08724;
+  --on-action: #060405;
+  --outgoing: #1d0f06;
+  --incoming: #0f0809;
+  --secure: #5ee39b;
+  --danger: #ff473e;
+  --focus: #f08724;
+  --error: #180506;
+  --success: #061810;
+  --toast-ink: #f4e8dc;
+  --selection-bg: #f08724;
+  --selection-ink: #060405;
+  --backdrop: #040203d9;
+  --overlay-shadow: 0 12px 36px #000000cc, 0 0 14px #f087244d;
+  --eva-alert: #e31c18;
+  --eva-glow: 0 0 12px #f0872461;
+  --eva-alert-glow: 0 0 14px #e31c1880;
+  --eva-mint-glow: 0 0 8px #5ee39b80;
+  --field-0: #f08724;
+  --field-ink-0: #060405;
+  --field-1: #4c96ff;
+  --field-ink-1: #060405;
+  --field-2: #5ee39b;
+  --field-ink-2: #060405;
+  --field-3: #b37bff;
+  --field-ink-3: #060405;
+  --field-4: #ff5a36;
+  --field-ink-4: #060405;
+  --field-5: #f2d16b;
+  --field-ink-5: #060405;
+  --radius-panel: 0px;
+  --radius-bubble: 0px;
+  --radius-row: 0px;
+  --radius-control: 0px;
+  --radius-pill: 0px;
+  --radius-circle: 0px;
+  --radius-checkbox: 0px;
+}
+
+/* Contact colour fields: avatars and the open Conversazione's band share them. */
+[data-field='0'] {
+  --field: var(--field-0);
+  --field-ink: var(--field-ink-0);
+}
+[data-field='1'] {
+  --field: var(--field-1);
+  --field-ink: var(--field-ink-1);
+}
+[data-field='2'] {
+  --field: var(--field-2);
+  --field-ink: var(--field-ink-2);
+}
+[data-field='3'] {
+  --field: var(--field-3);
+  --field-ink: var(--field-ink-3);
+}
+[data-field='4'] {
+  --field: var(--field-4);
+  --field-ink: var(--field-ink-4);
+}
+[data-field='5'] {
+  --field: var(--field-5);
+  --field-ink: var(--field-ink-5);
+}

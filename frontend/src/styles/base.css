@@ -1,0 +1,354 @@
+/* Base reset, accessibility utilities, typography, shared controls and form primitives. */
+* {
+  box-sizing: border-box;
+  scrollbar-color: var(--line) transparent;
+}
+
+/* The shell is fixed: a scrollable document lets iOS rubber-band it against --viewport-top. */
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  font-size: calc(14px * var(--ui));
+  line-height: 20px;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+svg {
+  flex-shrink: 0;
+  stroke-width: 1.75;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin-block-start: 0;
+}
+
+label,
+select,
+option {
+  font-family: var(--font-ui);
+}
+
+input,
+textarea,
+select {
+  caret-color: var(--action);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+::selection {
+  color: var(--selection-ink);
+  background: var(--selection-bg);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+a {
+  text-underline-offset: 0.2em;
+}
+
+code {
+  color: var(--muted);
+  font: 13px/20px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+time,
+output {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+/* UI kit primitives: :where(...) keeps zero specificity so screen rules override cleanly without !important. */
+:where(.ui-button) {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  padding: 8px 12px;
+  font-size: calc(14px * var(--ui));
+  line-height: 20px;
+  font-weight: 500;
+}
+
+:where(.ui-button:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+:where(.ui-button:disabled) {
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+:where(.ui-button[data-variant='primary']) {
+  border-color: var(--action);
+  background: var(--action);
+  color: var(--on-action);
+}
+
+:where(.ui-button[data-variant='primary']:hover) {
+  opacity: 0.9;
+}
+
+:where(.ui-button[data-variant='secondary']) {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+
+:where(.ui-button[data-variant='secondary']:hover) {
+  background: var(--hover);
+}
+
+:where(.ui-button[data-variant='danger']) {
+  border-color: var(--danger);
+  background: var(--surface);
+  color: var(--danger);
+}
+
+:where(.ui-button[data-variant='danger']:hover) {
+  background: var(--hover);
+}
+
+:where(.ui-button[data-variant='ghost']) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+}
+
+:where(.ui-button[data-variant='ghost']:hover) {
+  background: var(--hover);
+}
+
+:where(.download-link) {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 8px 12px;
+  font-size: calc(14px * var(--ui));
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text);
+  text-decoration: none;
+}
+
+:where(.download-link:hover) {
+  background: var(--hover);
+}
+
+:where(.download-link:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+:where(.ui-field) {
+  min-height: 44px;
+  width: 100%;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--input);
+  padding: 8px 12px;
+  color: var(--text);
+}
+
+:where(.ui-field:focus-visible) {
+  outline: 3px solid var(--focus);
+}
+
+:where(.ui-popover-content) {
+  z-index: 50;
+  max-height: min(
+    var(
+      --radix-popover-content-available-height,
+      calc(var(--viewport-height, 100dvh) - 2rem)
+    ),
+    calc(var(--viewport-height, 100dvh) - 2rem)
+  );
+  width: min(300px, calc(100vw - 2rem));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 16px;
+  color: var(--text);
+  box-shadow: var(--overlay-shadow);
+  outline: none;
+}
+
+:where(.ui-popover-header) {
+  margin-bottom: 12px;
+  font-weight: 600;
+}
+
+.icon-button {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-circle);
+}
+
+.field-label,
+form,
+label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+form {
+  gap: 16px;
+}
+
+label {
+  font-size: calc(14px * var(--ui));
+  line-height: 20px;
+  font-weight: 600;
+}
+
+input,
+select,
+textarea {
+  min-width: 0;
+  width: 100%;
+  border-radius: var(--radius-control);
+  font-size: max(16px, 1rem);
+}
+
+input,
+select {
+  height: 44px;
+  min-height: 44px;
+  line-height: 20px;
+  font-weight: 400;
+}
+
+input {
+  font-family: var(--font-reading);
+}
+
+select {
+  font-size: 16px;
+}
+
+.checkbox-field {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.checkbox-field > span {
+  min-width: 0;
+}
+
+.checkbox-control {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1.5px solid var(--muted);
+  border-radius: var(--radius-checkbox);
+  background: var(--input);
+  color: var(--surface);
+}
+
+.checkbox-control[data-state='checked'] {
+  border-color: var(--text);
+  background: var(--text);
+}
+
+.checkbox-field:has(.checkbox-control:disabled) {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.field-legend {
+  padding: 0 4px;
+  font: 600 calc(13px * var(--ui))/18px var(--font-ui);
+  color: var(--muted);
+}
+
+.error,
+[role='alert'] {
+  color: var(--danger);
+  font-family: var(--font-reading);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  button,
+  input,
+  textarea,
+  select,
+  .project-github-link,
+  .changelog-github-link {
+    transition:
+      background-color 160ms ease-out,
+      color 160ms ease-out,
+      border-color 160ms ease-out;
+  }
+}

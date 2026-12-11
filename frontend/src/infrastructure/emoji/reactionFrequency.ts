@@ -1,6 +1,9 @@
 import { isValidReactionEmoji } from '../../domain/messaggi';
+import { registerPreferenceKey } from '../persistence/browserPreferences';
 
 export const REACTION_FREQUENCY_KEY = 'tacitus.reaction-emoji-frequency';
+
+registerPreferenceKey(REACTION_FREQUENCY_KEY);
 
 export const DEFAULT_QUICK_REACTIONS: readonly string[] = [
   '👍',

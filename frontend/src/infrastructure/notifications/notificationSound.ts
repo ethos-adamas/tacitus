@@ -1,4 +1,8 @@
+import { registerPreferenceKey } from '../persistence/browserPreferences';
+
 export const NOTIFICATION_SOUND_KEY = 'tacitus.v3.notifications.sound';
+
+registerPreferenceKey(NOTIFICATION_SOUND_KEY);
 
 type AudioContextWindow = {
   AudioContext?: typeof AudioContext;

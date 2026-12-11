@@ -1,49 +1,11 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type { GroupId } from '../../domain/gruppi';
-import type {
-  ContattoCondiviso,
-  RiferimentoRisposta,
-} from '../../domain/messaggi';
+import type { OutboxItem } from '../../domain/persistenza';
 import type { TacitusId } from '../../domain/tacitusId';
 
 export const MAX_OUTBOX_ITEMS = 500;
 
-export type OutboxItem =
-  | {
-      id: string;
-      kind: 'contatto.messaggio';
-      contattoId: TacitusId;
-      testo: string;
-      creatoIl: number;
-      rispostaA?: RiferimentoRisposta;
-      contattoCondiviso?: ContattoCondiviso;
-    }
-  | {
-      id: string;
-      kind: 'contatto.reazione';
-      contattoId: TacitusId;
-      messageId: string;
-      emoji: string | null;
-      creatoIl: number;
-    }
-  | {
-      id: string;
-      kind: 'gruppo.messaggio';
-      groupId: GroupId;
-      testo: string;
-      creatoIl: number;
-      rispostaA?: RiferimentoRisposta;
-      menzioni?: TacitusId[];
-      contattoCondiviso?: ContattoCondiviso;
-    }
-  | {
-      id: string;
-      kind: 'gruppo.reazione';
-      groupId: GroupId;
-      messageId: string;
-      emoji: string | null;
-      creatoIl: number;
-    };
+export type { OutboxItem };
 
 export type OutboxState = {
   items: OutboxItem[];

@@ -17,7 +17,10 @@ import {
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import type { RootState } from '../store/store';
-import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import {
+  resolveApplicationPorts,
+  type ApplicationPorts,
+} from '../runtime/applicationPorts';
 import {
   LEGACY_DEVICE_ID,
   extractPeerIdFromCompositeKey,
@@ -26,8 +29,11 @@ import type { GestoreSessioniSicure } from '../../infrastructure/secure-session/
 
 export const registerSessioniSicureListeners = (
   startListening: StartListening,
-  sessioni: GestoreSessioniSicure,
+  sessioni?: GestoreSessioniSicure,
+  ports?: Partial<ApplicationPorts>,
 ): void => {
+  const resolvedPorts = resolveApplicationPorts(ports);
+  const activeSessions = sessioni ?? resolvedPorts.secureSessions;
   type DrainPhase = 'pre-drain' | 'draining-buffer' | 'ready';
   let phase: DrainPhase = 'pre-drain';
   let drainGeneration = 0;
@@ -60,12 +66,8 @@ export const registerSessioniSicureListeners = (
     const rel = state.relazioni?.relazioni?.[tacitusId];
     if (rel?.stato !== 'attiva') return;
     if (state.presenzeContatti?.[tacitusId] !== 'online') return;
-    let localIdentity: ReturnType<typeof leggiIdentitaLocale>;
-    try {
-      localIdentity = leggiIdentitaLocale();
-    } catch {
-      return;
-    }
+    const localIdentity = resolvedPorts.getIdentity();
+    if (!localIdentity) return;
     const onlineDevices =
       state.relazioni?.dispositiviOnlinePerContatto?.[tacitusId];
     const targetDevices =
@@ -75,13 +77,13 @@ export const registerSessioniSicureListeners = (
     const offlineCapable = rel.offlineCapable === true;
     for (const deviceId of targetDevices) {
       if (
-        sessioni.pronta(tacitusId, deviceId) ||
-        sessioni.inNegoziazione(tacitusId, deviceId)
+        activeSessions.pronta(tacitusId, deviceId) ||
+        activeSessions.inNegoziazione(tacitusId, deviceId)
       ) {
         continue;
       }
       try {
-        sessioni.avvia(localIdentity, tacitusId, {
+        activeSessions.avvia(localIdentity, tacitusId, {
           forza: offlineCapable,
           ...(deviceId !== LEGACY_DEVICE_ID ? { deviceId } : {}),
         });
@@ -90,8 +92,8 @@ export const registerSessioniSicureListeners = (
       }
     }
     if (
-      !sessioni.pronta(tacitusId) &&
-      sessioni.inNegoziazione(tacitusId) &&
+      !activeSessions.pronta(tacitusId) &&
+      activeSessions.inNegoziazione(tacitusId) &&
       state.sessioniSicure?.[tacitusId] !== 'negoziazione'
     ) {
       dispatch(sessioneSicuraInNegoziazione(tacitusId));
@@ -108,8 +110,11 @@ export const registerSessioniSicureListeners = (
     ) as TacitusId[]) {
       const rel = state.relazioni.relazioni[tacitusId];
       if (rel?.stato === 'da-riattivare') {
-        if (sessioni.pronta(tacitusId) || sessioni.inNegoziazione(tacitusId)) {
-          sessioni.elimina(tacitusId);
+        if (
+          activeSessions.pronta(tacitusId) ||
+          activeSessions.inNegoziazione(tacitusId)
+        ) {
+          activeSessions.elimina(tacitusId);
           dispatch(sessioneSicuraAzzerata(tacitusId));
         }
         continue;
@@ -146,12 +151,8 @@ export const registerSessioniSicureListeners = (
     dispatch: (action: { type: string; payload?: unknown }) => unknown,
     getState: () => unknown,
   ) => {
-    let identita: ReturnType<typeof leggiIdentitaLocale>;
-    try {
-      identita = leggiIdentitaLocale();
-    } catch {
-      return;
-    }
+    const identita = resolvedPorts.getIdentity();
+    if (!identita) return;
     const currentState = getState() as RootState;
     if (
       !currentState.relazioni?.contatti?.[tacitusId] ||
@@ -160,7 +161,7 @@ export const registerSessioniSicureListeners = (
       return;
     }
     try {
-      const result = await sessioni.ricevi(
+      const result = await activeSessions.ricevi(
         identita,
         tacitusId,
         body,
@@ -169,14 +170,14 @@ export const registerSessioniSicureListeners = (
       if (result.pronta) {
         dispatch(sessioneSicuraStabilita(tacitusId));
       } else if (
-        !sessioni.pronta(tacitusId) &&
-        sessioni.inNegoziazione(tacitusId) &&
+        !activeSessions.pronta(tacitusId) &&
+        activeSessions.inNegoziazione(tacitusId) &&
         (getState() as RootState).sessioniSicure?.[tacitusId] !== 'negoziazione'
       ) {
         dispatch(sessioneSicuraInNegoziazione(tacitusId));
       }
     } catch {
-      if (!sessioni.pronta(tacitusId)) {
+      if (!activeSessions.pronta(tacitusId)) {
         dispatch(sessioneSicuraAzzerata(tacitusId));
       }
       dispatch(erroreMostrato('Connessione protetta non riuscita.'));
@@ -231,8 +232,8 @@ export const registerSessioniSicureListeners = (
       const offlineCapable =
         payload.peerFeatures?.includes(OFFLINE_DELIVERY_FEATURE) === true;
       if (!payload.online) {
-        if (!offlineCapable || !sessioni.pronta(payload.tacitusId)) {
-          sessioni.elimina(payload.tacitusId);
+        if (!offlineCapable || !activeSessions.pronta(payload.tacitusId)) {
+          activeSessions.elimina(payload.tacitusId);
           if (
             (getState() as RootState).sessioniSicure?.[payload.tacitusId] !==
             'assente'
@@ -254,8 +255,8 @@ export const registerSessioniSicureListeners = (
         state.relazioni?.relazioni?.[payload.tacitusId]?.offlineCapable ===
         true;
       if (!payload.online) {
-        if (!offlineCapable || !sessioni.pronta(payload.tacitusId)) {
-          sessioni.elimina(payload.tacitusId);
+        if (!offlineCapable || !activeSessions.pronta(payload.tacitusId)) {
+          activeSessions.elimina(payload.tacitusId);
           if (state.sessioniSicure?.[payload.tacitusId] !== 'assente') {
             dispatch(sessioneSicuraAzzerata(payload.tacitusId));
           }
@@ -289,7 +290,7 @@ export const registerSessioniSicureListeners = (
     actionCreator: relazioneDisattivata,
     effect: ({ payload }) => {
       removeBufferedHandshakes(payload);
-      sessioni.elimina(payload);
+      activeSessions.elimina(payload);
     },
   });
 
@@ -297,7 +298,7 @@ export const registerSessioniSicureListeners = (
     actionCreator: contattoRimosso,
     effect: ({ payload }) => {
       removeBufferedHandshakes(payload);
-      sessioni.elimina(payload);
+      activeSessions.elimina(payload);
     },
   });
 
@@ -305,7 +306,7 @@ export const registerSessioniSicureListeners = (
     actionCreator: contattoBloccato,
     effect: ({ payload }) => {
       removeBufferedHandshakes(payload);
-      sessioni.elimina(payload);
+      activeSessions.elimina(payload);
     },
   });
 
@@ -316,9 +317,9 @@ export const registerSessioniSicureListeners = (
       phase = 'pre-drain';
       pendingHandshakes.length = 0;
       const state = getState() as RootState;
-      const sessionKeys = sessioni.elencaChiavi
-        ? sessioni.elencaChiavi()
-        : Object.keys(sessioni.esportaStati());
+      const sessionKeys = activeSessions.elencaChiavi
+        ? activeSessions.elencaChiavi()
+        : Object.keys(activeSessions.esportaStati());
       const ids = new Set<TacitusId>([
         ...(Object.keys(state.relazioni?.contatti ?? {}) as TacitusId[]),
         ...(Object.keys(state.sessioniSicure ?? {}) as TacitusId[]),
@@ -327,8 +328,8 @@ export const registerSessioniSicureListeners = (
       ids.forEach(tacitusId => {
         const offlineCapable =
           state.relazioni?.relazioni?.[tacitusId]?.offlineCapable === true;
-        if (!offlineCapable || !sessioni.pronta(tacitusId)) {
-          sessioni.elimina(tacitusId);
+        if (!offlineCapable || !activeSessions.pronta(tacitusId)) {
+          activeSessions.elimina(tacitusId);
           if (state.sessioniSicure?.[tacitusId] === 'pronta') {
             dispatch(sessioneSicuraAzzerata(tacitusId));
           }

@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { applyTheme } from '../theme';
 
-const loadIndexCss = async (): Promise<string> => {
+const CORE_STYLESHEETS = [
+  'src/styles/tokens.css',
+  'src/styles/base.css',
+  'src/styles/shell.css',
+  'src/styles/conversation.css',
+  'src/styles/overlays.css',
+  'src/styles/glass.css',
+] as const;
+
+const EVANGELION_STYLESHEET = 'src/styles/themes/evangelion.css';
+
+const readStylesheetFile = async (relativePath: string): Promise<string> => {
   const fsSpecifier = 'node:fs';
   const pathSpecifier = 'node:path';
   const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
@@ -14,14 +26,24 @@ const loadIndexCss = async (): Promise<string> => {
     globalThis as unknown as { process: { cwd: () => string } }
   ).process.cwd();
   const candidates = [
-    path.resolve(cwd, 'src/index.css'),
-    path.resolve(cwd, 'frontend/src/index.css'),
+    path.resolve(cwd, relativePath),
+    path.resolve(cwd, 'frontend', relativePath),
   ];
   const filePath = candidates.find(candidate => fs.existsSync(candidate));
   if (!filePath) {
-    throw new Error(`Could not locate index.css from ${cwd}`);
+    throw new Error(`Could not locate ${relativePath} from ${cwd}`);
   }
   return fs.readFileSync(filePath, 'utf8');
+};
+
+const loadIndexCss = async (): Promise<string> => {
+  const manifest = await readStylesheetFile('src/index.css');
+  const importedFiles = [
+    ...manifest.matchAll(/@import\s+['"]([^'"]+)['"]\s*;/g),
+  ].map(match => `src/${match[1].replace(/^\.\//, '')}`);
+  const paths = [...importedFiles, EVANGELION_STYLESHEET];
+  const contents = await Promise.all(paths.map(readStylesheetFile));
+  return `\n${contents.join('\n\n')}`;
 };
 
 const extractRuleBody = (css: string, selectorPattern: RegExp): string => {
@@ -45,10 +67,10 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     );
     const localIdentityBlock = extractRuleBody(
       css,
-      /\n\.local-identity\s*\{([^}]+)\}/,
+      /\n\n\.local-identity\s*\{([^}]+)\}/,
     );
     const panelTitleBlock = extractRuleBody(css, /\.panel-title\s*\{([^}]+)\}/);
-    const selectRule = extractRuleBody(css, /\n\s*select\s*\{([^}]+)\}/);
+    const selectRule = extractRuleBody(css, /\n\nselect\s*\{([^}]+)\}/);
 
     // Then: rétro calibra --ui <= 1.2 e --reading-size per pareggiare la larghezza di Archivo
     const uiScaleMatch = retroBlock.match(/--ui:\s*([0-9.]+)\s*;/);
@@ -606,48 +628,47 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     );
   });
 
-  it('isola il Liquid Glass Vetro Satinato ai soli temi light e dark con scorrimento trasparente, fallback accessibili e zero impatto su retro/evangelion', async () => {
-    // Given: il foglio di stile completo index.css
+  it('isola il Liquid Glass Vetro Satinato ai soli temi light e dark tramite data-surface="glass" con scorrimento trasparente, fallback accessibili e zero impatto su retro/evangelion', async () => {
+    // Given: i fogli di stile modulari (incluso tokens.css e glass.css)
     const css = await loadIndexCss();
+    const tokensCss = await readStylesheetFile('src/styles/tokens.css');
+    const glassCss = await readStylesheetFile('src/styles/glass.css');
 
-    // When: si estraggono le regole Liquid Glass, i fallback reduced-transparency e tutte le regole scoped su retro/evangelion
-    const glassHeaderLayoutBlock = extractRuleBody(
-      css,
-      /:root\[data-theme='light'\]\s+\.conversation-title,\s*:root\[data-theme='dark'\]\s+\.conversation-title\s*\{([^}]+)\}/,
+    // When: si estraggono le regole Liquid Glass basate su :root[data-surface='glass'], i token light/dark e i fallback reduced-transparency
+    const rootBlock = extractRuleBody(tokensCss, /:root\s*\{([^}]+)\}/);
+    const darkBlock = extractRuleBody(
+      tokensCss,
+      /:root\[data-theme='dark'\]\s*\{([^}]+)\}/,
     );
-    const lightHeaderBlock = extractRuleBody(
-      css,
-      /\}\s*:root\[data-theme='light'\]\s+\.conversation-title\s*\{([^}]+)\}/,
-    );
-    const darkHeaderBlock = extractRuleBody(
-      css,
-      /\}\s*:root\[data-theme='dark'\]\s+\.conversation-title\s*\{([^}]+)\}/,
+    const glassHeaderBlock = extractRuleBody(
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.conversation-title\s*\{([^}]+)\}/,
     );
     const glassMessagesAreaBlock = extractRuleBody(
-      css,
-      /:root\[data-theme='light'\]\s+\.messages-area,\s*:root\[data-theme='dark'\]\s+\.messages-area\s*\{([^}]+)\}/,
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.messages-area\s*\{([^}]+)\}/,
     );
     const glassComposerWrapBlock = extractRuleBody(
-      css,
-      /:root\[data-theme='light'\]\s+\.conversation-composer,\s*:root\[data-theme='dark'\]\s+\.conversation-composer\s*\{([^}]+)\}/,
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.conversation-composer\s*\{([^}]+)\}/,
     );
     const glassComposerBeforeBlock = extractRuleBody(
-      css,
-      /:root\[data-theme='light'\]\s+\.composer::before,\s*:root\[data-theme='dark'\]\s+\.composer::before\s*\{([^}]+)\}/,
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.composer::before\s*\{([^}]+)\}/,
     );
     const glassComposerChildrenBlock = extractRuleBody(
-      css,
-      /:root\[data-theme='light'\]\s+\.composer\s*>\s*:not\(\.emoji-picker-panel\):not\(\.emoji-suggestions\),\s*:root\[data-theme='dark'\]\s+\.composer\s*>\s*:not\(\.emoji-picker-panel\):not\(\.emoji-suggestions\)\s*\{([^}]+)\}/,
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.composer\s*>\s*:not\(\.emoji-picker-panel\):not\(\.emoji-suggestions\)\s*\{([^}]+)\}/,
     );
     const glassSettingsPanelBlock = extractRuleBody(
-      css,
-      /:root\[data-theme='light'\]\s+\.settings-panel,\s*:root\[data-theme='dark'\]\s+\.settings-panel\s*\{([^}]+)\}/,
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.settings-panel\s*\{([^}]+)\}/,
     );
     const glassStickyPanelTitleBlock = extractRuleBody(
-      css,
-      /:root\[data-theme='light'\]\s+\.app-shell:not\(\.sidebar-collapsed\)\s+\.panel-title,\s*:root\[data-theme='dark'\]\s+\.app-shell:not\(\.sidebar-collapsed\)\s+\.panel-title\s*\{([^}]+)\}/,
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.app-shell:not\(\.sidebar-collapsed\)\s+\.panel-title\s*\{([^}]+)\}/,
     );
-    const reducedTransparencyMatch = css.match(
+    const reducedTransparencyMatch = glassCss.match(
       /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{([\s\S]*?)\n\}/,
     );
     expect(reducedTransparencyMatch).not.toBeNull();
@@ -665,20 +686,25 @@ describe('Theme and media layout stability invariants (index.css)', () => {
         rule.selector.includes("data-theme='evangelion'"),
     );
 
-    // Then: light e dark applicano Vetro Satinato con scorrimento reale dietro header e composer
-    expect(glassHeaderLayoutBlock).toMatch(/grid-row:\s*1\s*;/);
-    expect(glassHeaderLayoutBlock).toMatch(/z-index:\s*4\s*;/);
-    expect(lightHeaderBlock).toMatch(
-      /background:\s*color-mix\(in srgb,\s*var\(--field\)\s+74%,\s*transparent\)\s*;/,
+    // Then: glass.css non duplica mai coppie di selettori :root[data-theme='light'] / :root[data-theme='dark']
+    expect(glassCss).not.toMatch(/:root\[data-theme='(?:light|dark)'\]/);
+
+    // Then: light e dark applicano Vetro Satinato con token differenziati e scorrimento reale dietro header e composer
+    expect(rootBlock).toMatch(/--glass-header-tint:\s*74%\s*;/);
+    expect(rootBlock).toMatch(
+      /--glass-header-filter:\s*blur\(20px\)\s+saturate\(195%\)\s*;/,
     );
-    expect(lightHeaderBlock).toMatch(
-      /backdrop-filter:\s*blur\(20px\)\s+saturate\(195%\)\s*;/,
+    expect(darkBlock).toMatch(/--glass-header-tint:\s*72%\s*;/);
+    expect(darkBlock).toMatch(
+      /--glass-header-filter:\s*blur\(20px\)\s+saturate\(190%\)\s*;/,
     );
-    expect(darkHeaderBlock).toMatch(
-      /background:\s*color-mix\(in srgb,\s*var\(--field\)\s+72%,\s*transparent\)\s*;/,
+    expect(glassHeaderBlock).toMatch(/grid-row:\s*1\s*;/);
+    expect(glassHeaderBlock).toMatch(/z-index:\s*4\s*;/);
+    expect(glassHeaderBlock).toMatch(
+      /background:\s*color-mix\(\s*in srgb,\s*var\(--field\)\s+var\(--glass-header-tint\),\s*transparent\s*\)\s*;/,
     );
-    expect(darkHeaderBlock).toMatch(
-      /backdrop-filter:\s*blur\(20px\)\s+saturate\(190%\)\s*;/,
+    expect(glassHeaderBlock).toMatch(
+      /backdrop-filter:\s*var\(--glass-header-filter\)\s*;/,
     );
     expect(glassMessagesAreaBlock).toMatch(/grid-row:\s*1\s*\/\s*4\s*;/);
     expect(glassMessagesAreaBlock).toMatch(/z-index:\s*1\s*;/);
@@ -789,17 +815,18 @@ describe('Theme and media layout stability invariants (index.css)', () => {
   });
 
   it('evita backdrop-filter sprecati su .app-header/.local-identity statici e limita will-change mobile a [data-swiping="true"]', async () => {
-    // Given: il foglio di stile completo index.css
+    // Given: i fogli di stile modulari (inclusi glass.css e conversation.css)
     const css = await loadIndexCss();
+    const glassCss = await readStylesheetFile('src/styles/glass.css');
 
     // When: si estraggono le regole statiche di .app-header, .local-identity e la sezione mobile @media (max-width: 720px)
-    const lightDarkAppHeader = extractRuleBody(
-      css,
-      /:root\[data-theme='light'\]\s+\.app-header,\s*:root\[data-theme='dark'\]\s+\.app-header\s*\{([^}]+)\}/,
+    const glassAppHeader = extractRuleBody(
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.app-header\s*\{([^}]+)\}/,
     );
-    const lightDarkLocalIdentity = extractRuleBody(
-      css,
-      /:root\[data-theme='light'\]\s+\.local-identity,\s*:root\[data-theme='dark'\]\s+\.local-identity\s*\{([^}]+)\}/,
+    const glassLocalIdentity = extractRuleBody(
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.local-identity\s*\{([^}]+)\}/,
     );
     const mobileConversation = extractRuleBody(
       css,
@@ -807,13 +834,88 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     );
 
     // Then: .app-header e .local-identity non applicano GPU backdrop-filter (nulla scorre dietro di loro)
-    expect(lightDarkAppHeader).not.toMatch(/backdrop-filter/);
-    expect(lightDarkLocalIdentity).not.toMatch(/backdrop-filter/);
+    expect(glassAppHeader).not.toMatch(/backdrop-filter/);
+    expect(glassLocalIdentity).not.toMatch(/backdrop-filter/);
 
     // Then: .conversation su mobile non promuove un layer GPU permanente con will-change; lo abilita solo con data-swiping='true'
     expect(mobileConversation).not.toMatch(/will-change:\s*transform/);
     expect(css).toMatch(
       /\[data-swiping='true'\]\s+\.conversation\s*\{[^}]*will-change:\s*transform\s*;/,
     );
+  });
+
+  it('modularizza index.css in manifest snello, usa token di raggio senza blocco override 0px e preserva altezza identica per .group-tabs su tutti e 4 i temi', async () => {
+    // Given: il manifest index.css e i fogli di stile modulari
+    const manifest = await readStylesheetFile('src/index.css');
+    const tokensCss = await readStylesheetFile('src/styles/tokens.css');
+    const overlaysCss = await readStylesheetFile('src/styles/overlays.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    // When: si ispezionano gli @import del manifest, i token di raggio e le regole di .group-tabs
+    const importedPaths = [
+      ...manifest.matchAll(/@import\s+['"]([^'"]+)['"]\s*;/g),
+    ].map(match => `src/${match[1].replace(/^\.\//, '')}`);
+    const rootBlock = extractRuleBody(tokensCss, /:root\s*\{([^}]+)\}/);
+    const evaTokenBlock = extractRuleBody(
+      tokensCss,
+      /:root\[data-theme='evangelion'\]\s*\{([^}]+)\}/,
+    );
+    const baseGroupTabs = extractRuleBody(
+      overlaysCss,
+      /\.group-tabs\s*\{([^}]+)\}/,
+    );
+    const baseGroupTab = extractRuleBody(
+      overlaysCss,
+      /\.group-tab\s*\{([^}]+)\}/,
+    );
+    const evaGroupTabs = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.group-tabs\s*\{([^}]+)\}/,
+    );
+
+    // Then: index.css importa esattamente i 6 moduli core e non include evangelion.css
+    expect(importedPaths).toEqual([...CORE_STYLESHEETS]);
+    expect(manifest).not.toContain('evangelion.css');
+
+    // Then: tokens.css espone tutti i 7 token --radius-* e li azzera a 0px su Evangelion eliminando il blocco override in evangelion.css
+    expect(rootBlock).toMatch(/--radius-panel:\s*20px\s*;/);
+    expect(rootBlock).toMatch(/--radius-bubble:\s*16px\s*;/);
+    expect(rootBlock).toMatch(/--radius-row:\s*14px\s*;/);
+    expect(rootBlock).toMatch(/--radius-control:\s*12px\s*;/);
+    expect(rootBlock).toMatch(/--radius-pill:\s*999px\s*;/);
+    expect(rootBlock).toMatch(/--radius-circle:\s*50%\s*;/);
+    expect(rootBlock).toMatch(/--radius-checkbox:\s*6px\s*;/);
+    for (const token of [
+      '--radius-panel',
+      '--radius-bubble',
+      '--radius-row',
+      '--radius-control',
+      '--radius-pill',
+      '--radius-circle',
+      '--radius-checkbox',
+    ]) {
+      expect(evaTokenBlock).toMatch(new RegExp(`${token}:\\s*0px\\s*;`));
+    }
+    expect(evaCss).not.toMatch(/border-radius:\s*0\b/);
+
+    // Then: .group-tabs mantiene padding: 4px e bordo 1px anche in Evangelion (0px di slittamento verticale)
+    expect(baseGroupTabs).toMatch(/padding:\s*4px\s*;/);
+    expect(baseGroupTabs).toMatch(/border:\s*1px solid var\(--line\)\s*;/);
+    expect(baseGroupTab).toMatch(/height:\s*40px\s*;/);
+    expect(baseGroupTab).toMatch(/min-height:\s*40px\s*;/);
+    expect(evaGroupTabs).toMatch(/padding:\s*4px\s*;/);
+    expect(evaGroupTabs).toMatch(
+      /border(?:-width)?:\s*1px(?:\s+solid\s+var\(--line-strong\))?\s*;/,
+    );
+
+    // Then: applyTheme imposta data-surface="glass" solo su light/dark e "flat" su retro/evangelion
+    applyTheme('light');
+    expect(document.documentElement.dataset.surface).toBe('glass');
+    applyTheme('dark');
+    expect(document.documentElement.dataset.surface).toBe('glass');
+    applyTheme('retro');
+    expect(document.documentElement.dataset.surface).toBe('flat');
+    applyTheme('evangelion');
+    expect(document.documentElement.dataset.surface).toBe('flat');
   });
 });

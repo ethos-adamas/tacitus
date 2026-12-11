@@ -1,5 +1,6 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type { GroupId } from '../../domain/gruppi';
+import type { ConsensoFoto, PreferenzeAlbum } from '../../domain/persistenza';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   contattoBloccato,
@@ -10,11 +11,7 @@ import {
 } from './eventi';
 import { gruppoEliminatoLocalmente, gruppoStatoCambiato } from './gruppiSlice';
 
-export type ConsensoFoto = 'ask' | 'allow' | 'block';
-export type PreferenzeAlbum = {
-  abilitate: boolean;
-  contatti: Record<TacitusId, ConsensoFoto>;
-};
+export type { ConsensoFoto, PreferenzeAlbum };
 export type AnteprimaAlbumMeta = {
   fotoIds: string[];
   preparazione: boolean;

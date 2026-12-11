@@ -97,11 +97,7 @@ import {
   relazioniCaricate,
 } from '../store/relazioniSlice';
 import type { RootState } from '../store/store';
-import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
-import {
-  enqueueStateSave,
-  type PersistedState,
-} from '../../infrastructure/persistence/localPersistence';
+import type { PersistedState } from '../../domain/persistenza';
 import type {
   GestoreSessioniGruppo,
   PersistedGroupSession,
@@ -110,6 +106,10 @@ import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessio
 import { extractPeerIdFromCompositeKey } from '../../infrastructure/secure-session/compositePeerKey';
 import type { GestoreSessioniSicure } from '../../infrastructure/secure-session/sessioniSicure';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
+import {
+  resolveApplicationPorts,
+  type ApplicationPorts,
+} from '../runtime/applicationPorts';
 
 const DRAFT_SAVE_DELAY_MS = 500;
 const FREQUENT_SAVE_DELAY_MS = 120;
@@ -302,15 +302,13 @@ const isFrequentSaveAction = isAnyOf(
 
 export const registerPersistenzaListeners = (
   startListening: StartListening,
-  sessioniSicure: Pick<
-    GestoreSessioniSicure,
-    'esportaStati'
-  > = sessioniSicureAttive,
-  sessioniGruppo: Pick<
-    GestoreSessioniGruppo,
-    'esportaStati'
-  > = sessioniGruppoAttive,
+  sessioniSicure?: Pick<GestoreSessioniSicure, 'esportaStati'>,
+  sessioniGruppo?: Pick<GestoreSessioniGruppo, 'esportaStati'>,
+  ports?: Partial<ApplicationPorts>,
 ): void => {
+  const resolvedPorts = resolveApplicationPorts(ports);
+  const activeSecureSessions = sessioniSicure ?? resolvedPorts.secureSessions;
+  const activeGroupSessions = sessioniGruppo ?? resolvedPorts.groupSessions;
   ensureLifecycleListeners();
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingKind: 'frequent' | 'draft' | undefined;
@@ -335,18 +333,22 @@ export const registerPersistenzaListeners = (
   ): void => {
     const state = getState();
     if (state.identitaLocale.stato !== 'pronta') return;
+    const identity = resolvedPorts.getIdentity();
+    if (!identity) return;
     const persisted = buildPersistedState(
       state,
-      sessioniSicure,
-      sessioniGruppo,
+      activeSecureSessions,
+      activeGroupSessions,
     );
-    void enqueueStateSave(leggiIdentitaLocale(), persisted).catch(reason => {
-      const message =
-        reason instanceof DOMException && reason.name === 'QuotaExceededError'
-          ? 'Spazio sul dispositivo esaurito. I nuovi dati non sono stati salvati.'
-          : 'Salvataggio non riuscito. I nuovi dati non sono stati salvati.';
-      dispatch(erroreMostrato(message));
-    });
+    void resolvedPorts.persistence
+      .enqueueStateSave(identity, persisted)
+      .catch(reason => {
+        const message =
+          reason instanceof DOMException && reason.name === 'QuotaExceededError'
+            ? 'Spazio sul dispositivo esaurito. I nuovi dati non sono stati salvati.'
+            : 'Salvataggio non riuscito. I nuovi dati non sono stati salvati.';
+        dispatch(erroreMostrato(message));
+      });
   };
 
   const flushNow = (): void => {

@@ -5,9 +5,15 @@ import {
   parseMuteGruppo,
   parseNomeGruppo,
 } from './gruppi';
-import { parseMessaggio, type Messaggio } from './messaggi';
+import {
+  parseMessaggio,
+  unisciMessaggiCronologici,
+  type Messaggio,
+} from './messaggi';
 import type { Blocco, Contatto, Relazione } from './relazioni';
 import { parseTacitusId, type TacitusId } from './tacitusId';
+
+export { unisciMessaggiCronologici };
 
 export type ContattoMigrazione = {
   tacitusId: TacitusId;
@@ -43,65 +49,6 @@ export type RiepilogoMerge = {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const mergeReactions = (
-  first?: Record<TacitusId, string>,
-  second?: Record<TacitusId, string>,
-): Record<TacitusId, string> | undefined => {
-  if (!first && !second) return undefined;
-  return { ...(first ?? {}), ...(second ?? {}) };
-};
-
-export const unisciMessaggiCronologici = <
-  T extends {
-    id: string;
-    creatoIl: number;
-    reazioni?: Record<TacitusId, string>;
-  },
->(
-  esistenti: readonly T[],
-  inArrivo: readonly T[],
-): { uniti: T[]; aggiunti: number } => {
-  if (inArrivo.length === 0) {
-    return { uniti: [...esistenti], aggiunti: 0 };
-  }
-  if (inArrivo.length === 1) {
-    const incoming = inArrivo[0];
-    if (esistenti.length === 0) {
-      return { uniti: [incoming], aggiunti: 1 };
-    }
-    const last = esistenti[esistenti.length - 1];
-    if (
-      incoming.creatoIl > last.creatoIl ||
-      (incoming.creatoIl === last.creatoIl &&
-        incoming.id.localeCompare(last.id) > 0)
-    ) {
-      return { uniti: [...esistenti, incoming], aggiunti: 1 };
-    }
-  }
-  const byId = new Map<string, T>();
-  for (const item of esistenti) {
-    byId.set(item.id, item);
-  }
-  let aggiunti = 0;
-  for (const item of inArrivo) {
-    const existing = byId.get(item.id);
-    if (!existing) {
-      byId.set(item.id, item);
-      aggiunti += 1;
-    } else {
-      const mergedReactions = mergeReactions(existing.reazioni, item.reazioni);
-      if (mergedReactions) {
-        byId.set(item.id, { ...existing, reazioni: mergedReactions });
-      }
-    }
-  }
-  const uniti = [...byId.values()].sort((a, b) => {
-    if (a.creatoIl !== b.creatoIl) return a.creatoIl - b.creatoIl;
-    return a.id.localeCompare(b.id);
-  });
-  return { uniti, aggiunti };
-};
 
 export const creaBundleMigrazione = (params: {
   sorgenteTacitusId: TacitusId;

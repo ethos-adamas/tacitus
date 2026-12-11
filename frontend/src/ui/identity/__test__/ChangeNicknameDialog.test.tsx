@@ -47,6 +47,19 @@ vi.mock('../../../infrastructure/persistence/localPersistence', async () => {
     enqueueStateSave: vi.fn(async () => undefined),
     loadIdentity: loadIdentityMock,
     saveIdentity: saveIdentityMock,
+    updateStoredIdentityNickname: async (newNickname: string) => {
+      const stored = await loadIdentityMock();
+      if (!stored) return undefined;
+      const updated: LocalIdentity = {
+        ...stored,
+        ...(stored.identityNickname
+          ? {}
+          : { identityNickname: stored.nickname }),
+        nickname: newNickname,
+      };
+      await saveIdentityMock(updated);
+      return updated;
+    },
   };
 });
 

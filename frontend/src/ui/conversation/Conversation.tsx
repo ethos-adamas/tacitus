@@ -27,6 +27,7 @@ import {
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { contactField } from '../contacts/contactField';
+import { contactStatusLabel } from '../contacts/statusLabels';
 import { Button } from '../kit/Button';
 import ConversationShell from './ConversationShell';
 import MessageBubbleRow from './MessageBubbleRow';
@@ -171,16 +172,7 @@ const ConversationContent = ({
     canSendText && !contactOnline
       ? 'Le foto possono essere inviate quando il contatto è online'
       : undefined;
-  const status =
-    contactState === 'sessione-sicura'
-      ? 'Online'
-      : contactState === 'offline'
-        ? 'Offline'
-        : contactState === 'negoziazione'
-          ? 'Connessione…'
-          : contactState === 'in-attesa'
-            ? 'In attesa del contatto'
-            : 'Riattivazione necessaria';
+  const status = contactStatusLabel(contactState);
 
   const { riattiva } = useRelazioni();
   const { aggiornaBozza, impostaRisposta, invia, reagisci, visitaReazione } =

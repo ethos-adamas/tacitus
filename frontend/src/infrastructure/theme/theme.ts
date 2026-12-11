@@ -38,6 +38,16 @@ const THEME_COLOR_BY_THEME: Record<Tema, string> = {
 
 let lastAppliedTheme: Tema | undefined;
 let pendingThemeColorRepaintFrame: number | undefined;
+let evangelionStylesPromise: Promise<void> | undefined;
+
+const ensureEvangelionStyles = (): void => {
+  evangelionStylesPromise ??= import('../../styles/themes/evangelion.css')
+    .then(() => undefined)
+    .catch(() => {
+      evangelionStylesPromise = undefined;
+    });
+  void evangelionStylesPromise;
+};
 
 const replaceHeadMeta = (name: string, content: string): void => {
   // WebKit (iOS Safari & installed iOS PWAs) frequently ignores in-place attribute mutations
@@ -55,14 +65,19 @@ export const applyTheme = (theme: Tema): void => {
   if (theme === 'retro' || theme === 'evangelion') {
     ensureThemeFonts(theme);
   }
+  if (theme === 'evangelion') {
+    ensureEvangelionStyles();
+  }
   const root = document.documentElement;
   const color = THEME_COLOR_BY_THEME[theme];
   const colorScheme = theme === 'light' ? 'light' : 'dark';
+  const surface = theme === 'light' || theme === 'dark' ? 'glass' : 'flat';
   const themeChanged =
     lastAppliedTheme !== undefined && lastAppliedTheme !== theme;
   lastAppliedTheme = theme;
 
   root.dataset.theme = theme;
+  root.dataset.surface = surface;
   root.classList.toggle('dark', theme !== 'light');
   root.style.colorScheme = colorScheme;
   root.style.backgroundColor = color;

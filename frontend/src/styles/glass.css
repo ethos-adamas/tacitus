@@ -1,0 +1,462 @@
+/* Option 1 ("Vetro Satinato") Liquid Glass: scoped strictly to :root[data-surface='glass'] (Light & Dark) with zero layout shift. */
+:root[data-surface='glass'] .conversation-title {
+  grid-column: 1;
+  grid-row: 1;
+  z-index: 4;
+  background: color-mix(
+    in srgb,
+    var(--field) var(--glass-header-tint),
+    transparent
+  );
+  -webkit-backdrop-filter: var(--glass-header-filter);
+  backdrop-filter: var(--glass-header-filter);
+  border-bottom: 1px solid var(--glass-header-border);
+  box-shadow: var(--glass-header-shadow);
+}
+
+:root[data-surface='glass'] .conversation-title .avatar {
+  background: color-mix(in srgb, var(--field-ink) 92%, transparent);
+}
+
+:root[data-surface='glass'] .messages-area {
+  grid-column: 1;
+  grid-row: 1 / 4;
+  z-index: 1;
+}
+
+:root[data-surface='glass'] .messages {
+  padding-top: 84px;
+  padding-bottom: 100px;
+}
+
+:root[data-surface='glass'] .message {
+  scroll-margin-top: 84px;
+  scroll-margin-bottom: 104px;
+}
+
+:root[data-surface='glass'] .chat-search-bar {
+  margin-top: 64px;
+  z-index: 3;
+  background: var(--glass-rail);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  backdrop-filter: blur(20px) saturate(185%);
+  border-bottom-color: var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 6px 16px var(--glass-shadow-subtle);
+}
+
+:root[data-surface='glass'] .messages-area:has(.chat-search-bar) > .messages {
+  padding-top: 16px;
+}
+
+:root[data-surface='glass'] .chat-jump-stack {
+  bottom: 100px;
+}
+
+:root[data-surface='glass'] .messages-area:has(.chat-jump-stack) > .messages {
+  padding-bottom: 156px;
+}
+
+:root[data-surface='glass'] .conversation-composer {
+  grid-column: 1;
+  grid-row: 3;
+  z-index: 4;
+  background: transparent;
+  pointer-events: none;
+}
+
+:root[data-surface='glass'] .conversation-composer > * {
+  pointer-events: auto;
+}
+
+:root[data-surface='glass'] .composer::before {
+  z-index: 0;
+  background: var(--glass-composer-bg);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  backdrop-filter: blur(22px) saturate(190%);
+  border-color: var(--glass-composer-border);
+  box-shadow: var(--glass-composer-shadow);
+}
+
+:root[data-surface='glass']
+  .composer
+  > :not(.emoji-picker-panel):not(.emoji-suggestions) {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-surface='glass'] .send:not(:disabled) {
+  background: color-mix(in srgb, var(--action) 90%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(180%);
+  box-shadow: var(--glass-send-shadow);
+}
+
+:root[data-surface='glass'] .send:disabled {
+  background: var(--glass-send-disabled-bg);
+  color: var(--muted);
+  border: 1px solid var(--glass-send-disabled-border);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 4px 12px var(--glass-shadow-subtle);
+}
+
+:root[data-surface='glass'] .reply-banner,
+:root[data-surface='glass'] .album-transfer-status,
+:root[data-surface='glass'] .group-readonly-banner {
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  backdrop-filter: blur(20px) saturate(185%);
+  border-color: var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 8px 22px var(--glass-shadow-subtle);
+}
+
+:root[data-surface='glass'] .album-preview {
+  padding: 12px 14px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-panel);
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  backdrop-filter: blur(20px) saturate(185%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 8px 22px var(--glass-shadow-subtle);
+}
+
+/* Sidebar surfaces (Light & Dark only; #conversation-list stays in grid-row: 2, nothing scrolls behind header/footer) */
+:root[data-surface='glass'] .app-header {
+  background: var(--glass-rail);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    inset 0 -1px 0 var(--glass-border);
+}
+
+:root[data-surface='glass'] .local-identity {
+  background: var(--glass-rail);
+  border-top-color: var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+}
+
+:root[data-surface='glass'] .local-identity.selected {
+  background: color-mix(in srgb, var(--sel) 86%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 -4px 14px var(--glass-shadow-subtle);
+}
+
+:root[data-surface='glass'] .app-shell:not(.sidebar-collapsed) .panel-title {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  border-radius: var(--radius-row);
+  background: var(--glass-rail);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  backdrop-filter: blur(20px) saturate(185%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 4px 12px var(--glass-shadow-subtle);
+}
+
+:root[data-surface='glass'] .contact.selected {
+  background: color-mix(in srgb, var(--sel) 86%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 4px 14px var(--glass-shadow-subtle);
+}
+
+/* Overlays, popovers, dialogs, menus, jump pills & toasts */
+:root[data-surface='glass'] .settings-panel {
+  background: var(--glass-popover);
+  -webkit-backdrop-filter: blur(24px) saturate(200%);
+  backdrop-filter: blur(24px) saturate(200%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-overlay);
+}
+
+:root[data-surface='glass']
+  [role='dialog']:not(.photo-viewer):not(.message-context-sheet),
+:root[data-surface='glass'] [role='alertdialog'] {
+  background: var(--glass-dialog);
+  -webkit-backdrop-filter: blur(24px) saturate(195%);
+  backdrop-filter: blur(24px) saturate(195%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-overlay);
+}
+
+:root[data-surface='glass'] .app-dialog-overlay {
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+:root[data-surface='glass'] .message-context-popover,
+:root[data-surface='glass'] .reaction-details-popover,
+:root[data-surface='glass'] .reaction-bar,
+:root[data-surface='glass'] .message-context-actions,
+:root[data-surface='glass'] .message-context-picker,
+:root[data-surface='glass'] .emoji-picker-panel,
+:root[data-surface='glass'] .emoji-suggestions,
+:root[data-surface='glass'] .mention-suggestions,
+:root[data-surface='glass'] .unread-reaction-jump,
+:root[data-surface='glass'] .new-messages-jump {
+  background: var(--glass-popover);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  backdrop-filter: blur(22px) saturate(190%);
+  border-color: var(--glass-border);
+  box-shadow: var(--glass-shadow-overlay);
+}
+
+:root[data-surface='glass'] .emoji-picker-panel emoji-picker {
+  --background: transparent;
+}
+
+:root[data-surface='glass'] .message-context-popover .reaction-bar,
+:root[data-surface='glass'] .message-context-popover .message-context-actions,
+:root[data-surface='glass'] .message-context-picker .emoji-picker-panel {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+:root[data-surface='glass'] .global-search-panel {
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: blur(18px) saturate(185%);
+  backdrop-filter: blur(18px) saturate(185%);
+  border-color: var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 6px 18px var(--glass-shadow-subtle);
+}
+
+:root[data-surface='glass'] .chat-media-jump {
+  background: var(--glass-popover);
+  -webkit-backdrop-filter: blur(14px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(180%);
+  border-color: var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 4px 12px var(--glass-shadow-subtle);
+}
+
+:root[data-surface='glass'] .unread-reaction-jump:hover,
+:root[data-surface='glass'] .new-messages-jump:hover,
+:root[data-surface='glass'] .chat-media-jump:hover {
+  background: var(--glass-dialog);
+}
+
+:root[data-surface='glass'] .changelog-dialog-status {
+  background: color-mix(in srgb, var(--rail) 68%, transparent);
+  border-color: var(--glass-border);
+}
+
+:root[data-surface='glass'] .toast {
+  background: color-mix(in srgb, var(--error) 84%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(185%);
+  backdrop-filter: blur(18px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: var(--glass-toast-shadow);
+}
+
+:root[data-surface='glass'] .toast.success {
+  background: color-mix(in srgb, var(--success) 84%, transparent);
+}
+
+@media (max-width: 720px) {
+  :root[data-surface='glass'] .conversation-title {
+    padding-bottom: 7px;
+  }
+
+  :root[data-surface='glass'] .messages {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 72px);
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
+  }
+
+  :root[data-surface='glass'][data-keyboard-open='true'] .messages {
+    padding-bottom: 80px;
+  }
+
+  :root[data-surface='glass'] .message {
+    scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 72px);
+    scroll-margin-bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
+  }
+
+  :root[data-surface='glass'] .chat-search-bar {
+    margin-top: calc(env(safe-area-inset-top, 0px) + 60px);
+  }
+
+  :root[data-surface='glass'] .messages-area:has(.chat-search-bar) > .messages {
+    padding-top: 16px;
+  }
+
+  :root[data-surface='glass'] .chat-jump-stack {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 78px);
+  }
+
+  :root[data-surface='glass'][data-keyboard-open='true'] .chat-jump-stack {
+    bottom: 76px;
+  }
+
+  :root[data-surface='glass'] .messages-area:has(.chat-jump-stack) > .messages {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 140px);
+  }
+
+  :root[data-surface='glass'][data-keyboard-open='true']
+    .messages-area:has(.chat-jump-stack)
+    > .messages {
+    padding-bottom: 138px;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-surface='glass'] .conversation-title,
+  :root[data-surface='glass'] .composer::before,
+  :root[data-surface='glass'] .send,
+  :root[data-surface='glass'] .reply-banner,
+  :root[data-surface='glass'] .album-preview,
+  :root[data-surface='glass'] .album-transfer-status,
+  :root[data-surface='glass'] .group-readonly-banner,
+  :root[data-surface='glass'] .app-header,
+  :root[data-surface='glass'] .local-identity,
+  :root[data-surface='glass'] .app-shell:not(.sidebar-collapsed) .panel-title,
+  :root[data-surface='glass'] .chat-search-bar,
+  :root[data-surface='glass'] .settings-panel,
+  :root[data-surface='glass']
+    [role='dialog']:not(.photo-viewer):not(.message-context-sheet),
+  :root[data-surface='glass'] [role='alertdialog'],
+  :root[data-surface='glass'] .app-dialog-overlay,
+  :root[data-surface='glass'] .message-context-popover,
+  :root[data-surface='glass'] .reaction-details-popover,
+  :root[data-surface='glass'] .reaction-bar,
+  :root[data-surface='glass'] .message-context-actions,
+  :root[data-surface='glass'] .message-context-picker,
+  :root[data-surface='glass'] .emoji-picker-panel,
+  :root[data-surface='glass'] .emoji-suggestions,
+  :root[data-surface='glass'] .mention-suggestions,
+  :root[data-surface='glass'] .global-search-panel,
+  :root[data-surface='glass'] .unread-reaction-jump,
+  :root[data-surface='glass'] .new-messages-jump,
+  :root[data-surface='glass'] .chat-media-jump,
+  :root[data-surface='glass'] .toast {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  :root[data-surface='glass'] .conversation-title {
+    background: var(--field);
+  }
+
+  :root[data-surface='glass'] .conversation-title .avatar {
+    background: var(--field-ink);
+  }
+
+  :root[data-surface='glass'] .composer::before {
+    background: var(--input);
+    border-color: var(--line);
+  }
+
+  :root[data-surface='glass'] .send:not(:disabled) {
+    background: var(--action);
+  }
+
+  :root[data-surface='glass'] .send:disabled {
+    background: var(--rail);
+    border-color: var(--line);
+  }
+
+  :root[data-surface='glass'] .app-header,
+  :root[data-surface='glass'] .local-identity,
+  :root[data-surface='glass'] .app-shell:not(.sidebar-collapsed) .panel-title,
+  :root[data-surface='glass'] .chat-search-bar,
+  :root[data-surface='glass'] .reply-banner,
+  :root[data-surface='glass'] .group-readonly-banner,
+  :root[data-surface='glass'] .changelog-dialog-status {
+    background: var(--rail);
+  }
+
+  :root[data-surface='glass'] .local-identity.selected,
+  :root[data-surface='glass'] .contact.selected {
+    background: var(--sel);
+  }
+
+  :root[data-surface='glass'] .settings-panel,
+  :root[data-surface='glass']
+    [role='dialog']:not(.photo-viewer):not(.message-context-sheet),
+  :root[data-surface='glass'] [role='alertdialog'],
+  :root[data-surface='glass'] .message-context-popover,
+  :root[data-surface='glass'] .reaction-details-popover,
+  :root[data-surface='glass'] .reaction-bar,
+  :root[data-surface='glass'] .message-context-actions,
+  :root[data-surface='glass'] .message-context-picker,
+  :root[data-surface='glass'] .emoji-picker-panel,
+  :root[data-surface='glass'] .emoji-suggestions,
+  :root[data-surface='glass'] .mention-suggestions,
+  :root[data-surface='glass'] .global-search-panel,
+  :root[data-surface='glass'] .unread-reaction-jump,
+  :root[data-surface='glass'] .new-messages-jump,
+  :root[data-surface='glass'] .chat-media-jump,
+  :root[data-surface='glass'] .album-preview,
+  :root[data-surface='glass'] .album-transfer-status {
+    background: var(--surface);
+  }
+
+  :root[data-surface='glass'] .toast {
+    background: var(--error);
+  }
+
+  :root[data-surface='glass'] .toast.success {
+    background: var(--success);
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-surface='glass'] .conversation-title,
+  :root[data-surface='glass'] .composer::before,
+  :root[data-surface='glass'] .send,
+  :root[data-surface='glass'] .reply-banner,
+  :root[data-surface='glass'] .album-preview,
+  :root[data-surface='glass'] .album-transfer-status,
+  :root[data-surface='glass'] .group-readonly-banner,
+  :root[data-surface='glass'] .app-header,
+  :root[data-surface='glass'] .local-identity,
+  :root[data-surface='glass'] .app-shell:not(.sidebar-collapsed) .panel-title,
+  :root[data-surface='glass'] .chat-search-bar,
+  :root[data-surface='glass'] .settings-panel,
+  :root[data-surface='glass']
+    [role='dialog']:not(.photo-viewer):not(.message-context-sheet),
+  :root[data-surface='glass'] [role='alertdialog'],
+  :root[data-surface='glass'] .app-dialog-overlay,
+  :root[data-surface='glass'] .message-context-popover,
+  :root[data-surface='glass'] .reaction-details-popover,
+  :root[data-surface='glass'] .reaction-bar,
+  :root[data-surface='glass'] .message-context-actions,
+  :root[data-surface='glass'] .message-context-picker,
+  :root[data-surface='glass'] .emoji-picker-panel,
+  :root[data-surface='glass'] .emoji-suggestions,
+  :root[data-surface='glass'] .mention-suggestions,
+  :root[data-surface='glass'] .global-search-panel,
+  :root[data-surface='glass'] .unread-reaction-jump,
+  :root[data-surface='glass'] .new-messages-jump,
+  :root[data-surface='glass'] .chat-media-jump,
+  :root[data-surface='glass'] .toast {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  :root[data-surface='glass'] .conversation-title,
+  :root[data-surface='glass'] .composer::before,
+  :root[data-surface='glass'] .settings-panel,
+  :root[data-surface='glass']
+    [role='dialog']:not(.photo-viewer):not(.message-context-sheet),
+  :root[data-surface='glass'] [role='alertdialog'],
+  :root[data-surface='glass'] .chat-search-bar,
+  :root[data-surface='glass'] .album-preview,
+  :root[data-surface='glass'] .album-transfer-status,
+  :root[data-surface='glass'] .toast {
+    border: 1px solid ButtonText;
+  }
+}

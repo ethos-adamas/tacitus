@@ -1,4 +1,4 @@
-import type { LocalIdentity } from './identityProvider';
+import type { LocalIdentity } from './localIdentityTypes';
 
 let identita: LocalIdentity | undefined;
 

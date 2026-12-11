@@ -3,6 +3,7 @@ import {
   GroupSenderKey,
   PeerSession,
 } from '../protocol/protocolAdapter';
+import type { PersistedGroupSession } from '../../domain/persistenza';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
@@ -11,6 +12,20 @@ import {
   sign,
   type LocalIdentity,
 } from '../identity/identityProvider';
+import {
+  createMonotonicTimestampGenerator,
+  createReplayGuard,
+  deriveEcdhAesGcmKey,
+  generateEcdhP256KeyPair,
+  generateHandshakeNonce,
+  isValidNonceB64,
+  isValidSignatureB64,
+  isValidUncompressedP256B64,
+  openAesGcmBytes,
+  sealAesGcmBytes,
+  verifyEcdsaP256Signature,
+  type ReplayGuard,
+} from '../security/signedEcdhChannel';
 import {
   LEGACY_DEVICE_ID,
   compositePeerPrefix,
@@ -31,13 +46,7 @@ export class ChiaveRicezioneGruppoAssenteError extends Error {
   }
 }
 
-export type PersistedGroupSession = {
-  pairwise: Record<string, string>;
-  senderKey?: string;
-  distributedKeyIds: Record<string, string>;
-  receiverKeys: Record<string, Record<string, string>>;
-  lastSyncedPeers: TacitusId[];
-};
+export type { PersistedGroupSession };
 
 type SiblingPairwiseSession = {
   ready: boolean;
@@ -54,8 +63,7 @@ type GroupSessionState = {
   ownId?: TacitusId;
   pairwise: Map<string, PeerSession>;
   siblingPairwise: Map<string, SiblingPairwiseSession>;
-  seenSiblingNonces: Set<string>;
-  lastSiblingOfferTimestamp: Map<string, number>;
+  siblingReplayGuard: ReplayGuard;
   senderKey?: GroupSenderKey;
   distributedKeyIds: Map<string, string>;
   receiverKeys: Map<string, Map<string, GroupReceiverKey>>;
@@ -65,55 +73,11 @@ type GroupSessionState = {
 const SIBLING_KEY_SALT = new TextEncoder().encode(
   'tacitus/group-sibling-key/v2',
 );
-const MAX_SEEN_SIBLING_NONCES = 2048;
 
-let lastSiblingOfferIssuedAt = 0;
-const nextSiblingOfferTimestamp = (): number => {
-  lastSiblingOfferIssuedAt = Math.max(Date.now(), lastSiblingOfferIssuedAt + 1);
-  return lastSiblingOfferIssuedAt;
-};
+const siblingOfferTimestamps = createMonotonicTimestampGenerator();
 
 const encodeUtf8 = (value: string): Uint8Array =>
   new TextEncoder().encode(value);
-
-const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return copy.buffer;
-};
-
-const isValidUncompressedP256B64 = (value: string): boolean => {
-  try {
-    const raw = fromBase64Url(value);
-    return raw.length === 65 && raw[0] === 0x04;
-  } catch {
-    return false;
-  }
-};
-
-const isValidNonceB64 = (value: string): boolean => {
-  try {
-    return fromBase64Url(value).length === 16;
-  } catch {
-    return false;
-  }
-};
-
-const isValidSignatureB64 = (value: string): boolean => {
-  try {
-    return fromBase64Url(value).length === 64;
-  } catch {
-    return false;
-  }
-};
-
-const rememberSeenSiblingNonce = (seenSet: Set<string>, key: string): void => {
-  if (seenSet.size >= MAX_SEEN_SIBLING_NONCES) {
-    const oldest = seenSet.values().next().value;
-    if (oldest !== undefined) seenSet.delete(oldest);
-  }
-  seenSet.add(key);
-};
 
 const siblingOfferPayload = (
   tacitusId: TacitusId,
@@ -152,31 +116,23 @@ const siblingSenderKeyAad = (
     `tacitus/group-sibling-sk/v2|${tacitusId}|${groupId}|${fromDeviceId}|${toDeviceId}`,
   );
 
-const verifyOwnIdentitySignature = async (
+const verifyOwnIdentitySignature = (
   ownPublicKey: Uint8Array,
   payload: Uint8Array,
   signatureB64: string,
 ): Promise<boolean> => {
   try {
-    const verifyKey = await crypto.subtle.importKey(
-      'raw',
-      toArrayBuffer(ownPublicKey),
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      false,
-      ['verify'],
-    );
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      verifyKey,
-      toArrayBuffer(fromBase64Url(signatureB64)),
-      toArrayBuffer(payload),
+    return verifyEcdsaP256Signature(
+      ownPublicKey,
+      payload,
+      fromBase64Url(signatureB64),
     );
   } catch {
-    return false;
+    return Promise.resolve(false);
   }
 };
 
-const deriveSiblingAesKey = async (params: {
+const deriveSiblingAesKey = (params: {
   tacitusId: TacitusId;
   groupId: GroupId;
   ownDeviceId: string;
@@ -186,41 +142,16 @@ const deriveSiblingAesKey = async (params: {
   ownEphPrivateKey: CryptoKey;
   peerEphPublicRaw: Uint8Array;
 }): Promise<CryptoKey> => {
-  const peerPub = await crypto.subtle.importKey(
-    'raw',
-    toArrayBuffer(params.peerEphPublicRaw),
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    [],
-  );
-  const sharedBits = await crypto.subtle.deriveBits(
-    { name: 'ECDH', public: peerPub },
-    params.ownEphPrivateKey,
-    256,
-  );
-  const hkdfKey = await crypto.subtle.importKey(
-    'raw',
-    sharedBits,
-    'HKDF',
-    false,
-    ['deriveKey'],
-  );
   const pair = [params.ownDeviceId, params.peerDeviceId].sort().join('|');
   const info = encodeUtf8(
     `tacitus/group-sibling-aes/v2|${params.tacitusId}|${params.groupId}|${pair}|${params.offerNonce}|${params.answerNonce}`,
   );
-  return crypto.subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: toArrayBuffer(SIBLING_KEY_SALT),
-      info: toArrayBuffer(info),
-    },
-    hkdfKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
+  return deriveEcdhAesGcmKey({
+    ownPrivateKey: params.ownEphPrivateKey,
+    peerPublicKeyRaw: params.peerEphPublicRaw,
+    salt: SIBLING_KEY_SALT,
+    info,
+  });
 };
 
 export type GestoreSessioniGruppo = {
@@ -365,8 +296,7 @@ export const createSessioniGruppo = (
     state.pairwise.forEach(sessione => sessione.free());
     state.pairwise.clear();
     state.siblingPairwise.clear();
-    state.seenSiblingNonces.clear();
-    state.lastSiblingOfferTimestamp.clear();
+    state.siblingReplayGuard.clear();
     state.senderKey?.free();
     state.senderKey = undefined;
     state.distributedKeyIds.clear();
@@ -423,23 +353,16 @@ export const createSessioniGruppo = (
     const localDeviceId = localDeviceIdOf(identita);
     try {
       const plaintext = encodeUtf8(senderKey.distributionJson());
-      const iv = crypto.getRandomValues(new Uint8Array(12));
       const aad = siblingSenderKeyAad(
         identita.tacitusId,
         groupId,
         localDeviceId,
         siblingDeviceId,
       );
-      const ciphertext = new Uint8Array(
-        await crypto.subtle.encrypt(
-          {
-            name: 'AES-GCM',
-            iv: toArrayBuffer(iv),
-            additionalData: toArrayBuffer(aad),
-          },
-          sibling.aesKey,
-          toArrayBuffer(plaintext),
-        ),
+      const { iv, ciphertext } = await sealAesGcmBytes(
+        sibling.aesKey,
+        plaintext,
+        aad,
       );
       if (
         gruppi.get(groupId) !== state ||
@@ -489,19 +412,11 @@ export const createSessioniGruppo = (
     state.siblingPairwise.set(siblingDeviceId, session);
     void (async () => {
       try {
-        const ephPair = await crypto.subtle.generateKey(
-          { name: 'ECDH', namedCurve: 'P-256' },
-          false,
-          ['deriveBits'],
-        );
-        const ephPubRaw = new Uint8Array(
-          await crypto.subtle.exportKey('raw', ephPair.publicKey),
-        );
-        const ephPubB64 = toBase64Url(ephPubRaw);
-        const handshakeNonce = toBase64Url(
-          crypto.getRandomValues(new Uint8Array(16)),
-        );
-        const sessionTimestamp = nextSiblingOfferTimestamp();
+        const ephPair = await generateEcdhP256KeyPair();
+        const ephPubRaw = ephPair.publicKeyRaw;
+        const ephPubB64 = ephPair.publicKeyB64;
+        const handshakeNonce = generateHandshakeNonce().b64;
+        const sessionTimestamp = siblingOfferTimestamps.next();
         const signature = await sign(
           identita,
           siblingOfferPayload(
@@ -584,14 +499,11 @@ export const createSessioniGruppo = (
         fromDeviceId,
         localDeviceId,
       );
-      const plaintext = await crypto.subtle.decrypt(
-        {
-          name: 'AES-GCM',
-          iv: toArrayBuffer(fromBase64Url(parsed.iv)),
-          additionalData: toArrayBuffer(aad),
-        },
+      const plaintext = await openAesGcmBytes(
         sibling.aesKey,
-        toArrayBuffer(fromBase64Url(parsed.ct)),
+        fromBase64Url(parsed.iv),
+        fromBase64Url(parsed.ct),
+        aad,
       );
       const distributionJson = new TextDecoder().decode(plaintext);
       const receiverKey = GroupReceiverKey.fromDistributionJson(
@@ -642,13 +554,14 @@ export const createSessioniGruppo = (
         return { prontaPairwise: false, pronto: isReady(state) };
       }
       const nonceKey = `${fromDeviceId}:${parsed.handshakeNonce}`;
-      if (state.seenSiblingNonces.has(nonceKey)) {
+      if (state.siblingReplayGuard.hasNonce(nonceKey)) {
         throw new Error('Offerta di handshake già utilizzata.');
       }
-      const lastTimestamp = state.lastSiblingOfferTimestamp.get(fromDeviceId);
       if (
-        lastTimestamp !== undefined &&
-        parsed.sessionTimestamp <= lastTimestamp
+        !state.siblingReplayGuard.isTimestampFresh(
+          fromDeviceId,
+          parsed.sessionTimestamp,
+        )
       ) {
         throw new Error('Offerta di handshake scaduta.');
       }
@@ -674,24 +587,15 @@ export const createSessioniGruppo = (
       if (!validSig) {
         throw new Error('Verifica dispositivo gemello non riuscita.');
       }
-      rememberSeenSiblingNonce(state.seenSiblingNonces, nonceKey);
-      state.lastSiblingOfferTimestamp.set(
+      state.siblingReplayGuard.recordNonce(nonceKey);
+      state.siblingReplayGuard.recordTimestamp(
         fromDeviceId,
         parsed.sessionTimestamp,
       );
       const peerEphRaw = fromBase64Url(parsed.ephPublicKey);
-      const ephPair = await crypto.subtle.generateKey(
-        { name: 'ECDH', namedCurve: 'P-256' },
-        false,
-        ['deriveBits'],
-      );
-      const ownEphRaw = new Uint8Array(
-        await crypto.subtle.exportKey('raw', ephPair.publicKey),
-      );
-      const ownEphB64 = toBase64Url(ownEphRaw);
-      const answerNonce = toBase64Url(
-        crypto.getRandomValues(new Uint8Array(16)),
-      );
+      const ephPair = await generateEcdhP256KeyPair();
+      const ownEphB64 = ephPair.publicKeyB64;
+      const answerNonce = generateHandshakeNonce().b64;
       const signature = await sign(
         identita,
         siblingAnswerPayload(
@@ -762,7 +666,7 @@ export const createSessioniGruppo = (
         throw new Error('Risposta di verifica dispositivo non corrispondente.');
       }
       const answerNonceKey = `${fromDeviceId}:ans:${parsed.handshakeNonce}`;
-      if (state.seenSiblingNonces.has(answerNonceKey)) {
+      if (state.siblingReplayGuard.hasNonce(answerNonceKey)) {
         throw new Error('Risposta di verifica dispositivo già utilizzata.');
       }
       const ownEphB64 = toBase64Url(session.ephPublicRaw);
@@ -783,7 +687,7 @@ export const createSessioniGruppo = (
       if (!validSig) {
         throw new Error('Verifica risposta dispositivo gemello non riuscita.');
       }
-      rememberSeenSiblingNonce(state.seenSiblingNonces, answerNonceKey);
+      state.siblingReplayGuard.recordNonce(answerNonceKey);
       const aesKey = await deriveSiblingAesKey({
         tacitusId: identita.tacitusId,
         groupId,
@@ -926,8 +830,7 @@ export const createSessioniGruppo = (
         ownId: identita.tacitusId,
         pairwise: new Map(),
         siblingPairwise: new Map(),
-        seenSiblingNonces: new Set(),
-        lastSiblingOfferTimestamp: new Map(),
+        siblingReplayGuard: createReplayGuard(),
         distributedKeyIds: new Map(),
         receiverKeys: new Map(),
         lastSyncedPeers: new Set(),
@@ -1313,8 +1216,7 @@ export const createSessioniGruppo = (
         ownId: identita.tacitusId,
         pairwise: new Map(),
         siblingPairwise: new Map(),
-        seenSiblingNonces: new Set(),
-        lastSiblingOfferTimestamp: new Map(),
+        siblingReplayGuard: createReplayGuard(),
         distributedKeyIds: new Map(),
         receiverKeys: new Map(),
         lastSyncedPeers: new Set(

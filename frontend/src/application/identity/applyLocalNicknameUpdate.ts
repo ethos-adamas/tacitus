@@ -9,6 +9,7 @@ import {
 } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { updateStoredIdentityNickname } from '../../infrastructure/identity/identityProvider';
 import { saveIdentity } from '../../infrastructure/persistence/localPersistence';
+import type { ApplicationPorts } from '../runtime/applicationPorts';
 import { nicknameProprioInGruppiAggiornato } from '../store/gruppiSlice';
 import { nicknameLocaleAggiornato } from '../store/identitaLocaleSlice';
 import type { RootState } from '../store/store';
@@ -21,6 +22,7 @@ export type LocalNicknameUpdateParams = Readonly<{
   identityNickname?: string;
   validateRemote?: boolean;
   awaitPersistence?: boolean;
+  ports?: Pick<ApplicationPorts, 'getIdentity' | 'persistence'>;
 }>;
 
 export const applyLocalNicknameUpdate = async ({
@@ -31,7 +33,20 @@ export const applyLocalNicknameUpdate = async ({
   identityNickname,
   validateRemote = false,
   awaitPersistence = false,
+  ports,
 }: LocalNicknameUpdateParams): Promise<boolean> => {
+  const readIdentity = () => {
+    if (ports) return ports.getIdentity();
+    try {
+      return leggiIdentitaLocale();
+    } catch {
+      return undefined;
+    }
+  };
+  const persistNicknameUpdate = (nextNickname: string) =>
+    ports
+      ? ports.persistence.updateStoredIdentityNickname(nextNickname)
+      : updateStoredIdentityNickname(nextNickname);
   const current = getState().identitaLocale;
   const currentUpdatedAt =
     current.stato === 'pronta' ? (current.nicknameUpdatedAt ?? 0) : 0;
@@ -77,15 +92,15 @@ export const applyLocalNicknameUpdate = async ({
       return;
     }
     if (isNewerNickname && effectiveNickname !== undefined) {
-      await updateStoredIdentityNickname(effectiveNickname);
+      await persistNicknameUpdate(effectiveNickname);
     }
   };
 
   if (awaitPersistence) {
     let updatedLocal: ReturnType<typeof leggiIdentitaLocale> | undefined;
     let identityNicknameChanged = false;
-    try {
-      const local = leggiIdentitaLocale();
+    const local = readIdentity();
+    if (local) {
       const nextNickname =
         isNewerNickname && effectiveNickname !== undefined
           ? effectiveNickname
@@ -102,13 +117,11 @@ export const applyLocalNicknameUpdate = async ({
           ? { identityNickname: nextIdentityNickname }
           : {}),
       };
-    } catch {
-      updatedLocal = undefined;
     }
 
     await persistIdentityChange(updatedLocal, identityNicknameChanged);
 
-    if (updatedLocal) {
+    if (updatedLocal && !ports) {
       memorizzaIdentitaLocale(updatedLocal);
     }
     if (
@@ -157,8 +170,8 @@ export const applyLocalNicknameUpdate = async ({
 
   let persistedViaSaveIdentity = false;
   let localMemoryChanged = false;
-  try {
-    const local = leggiIdentitaLocale();
+  const local = readIdentity();
+  if (local) {
     const nextNickname =
       isNewerNickname && effectiveNickname !== undefined
         ? effectiveNickname
@@ -182,14 +195,14 @@ export const applyLocalNicknameUpdate = async ({
           ? { identityNickname: nextIdentityNickname }
           : {}),
       };
-      memorizzaIdentitaLocale(updated);
+      if (!ports) {
+        memorizzaIdentitaLocale(updated);
+      }
       if (identityNicknameChanged) {
         persistedViaSaveIdentity = true;
         void saveIdentity(updated).catch(() => undefined);
       }
     }
-  } catch {
-    // Ignore if local identity is not mounted (e.g. unit tests or pre-boot).
   }
 
   if (
@@ -198,7 +211,7 @@ export const applyLocalNicknameUpdate = async ({
     effectiveNickname !== undefined &&
     (localMemoryChanged || hasAuthoritativeTs)
   ) {
-    void updateStoredIdentityNickname(effectiveNickname).catch(() => undefined);
+    void persistNicknameUpdate(effectiveNickname).catch(() => undefined);
   }
 
   return isNewerNickname || localMemoryChanged;

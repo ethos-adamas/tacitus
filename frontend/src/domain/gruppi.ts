@@ -1,5 +1,6 @@
 import {
   parseMessaggio,
+  unisciMessaggiCronologici,
   type AllegatoFile,
   type ContattoCondiviso,
   type RiferimentoRisposta,
@@ -250,4 +251,178 @@ export const isUtenteMenzionato = (
     }
   }
   return false;
+};
+
+export type GruppoSincronizzatoInput = {
+  groupId: GroupId;
+  nome: string;
+  creatoreId: TacitusId;
+  autorevole?: boolean;
+  stato?: StatoGruppo;
+  epocaCorrente?: number;
+  certificatoMembro?: CertificatoMembroGruppo;
+  membri?: Record<TacitusId, MembroGruppo>;
+  invitatiInAttesa?: Record<TacitusId, InvitoGruppoInviato>;
+  revoche?: Record<TacitusId, RevocaGruppo>;
+  presenze?: Record<TacitusId, boolean>;
+  messaggi: MessaggioGruppo[];
+  silenziatoFinoA?: MuteGruppo | null;
+  notificaMenzioniQuandoSilenziato?: boolean;
+  incrementaNonLetti?: boolean;
+};
+
+export type RisultatoRiconciliazioneGruppo = {
+  gruppo: Gruppo;
+  presenze?: Record<TacitusId, boolean>;
+  pulisciSessioneAttiva: boolean;
+};
+
+const hasValidGroupCertificate = (cert?: CertificatoMembroGruppo): boolean =>
+  Boolean(
+    cert &&
+    cert.creatoreNickname.trim() &&
+    cert.creatorePublicKey.trim() &&
+    cert.firma.trim() &&
+    Number.isSafeInteger(cert.epoca) &&
+    cert.epoca >= 1,
+  );
+
+const canonicalArchivedCertificate = (
+  cert?: CertificatoMembroGruppo,
+): CertificatoMembroGruppo => ({
+  creatoreNickname: '',
+  creatorePublicKey: '',
+  epoca:
+    cert && Number.isSafeInteger(cert.epoca) && cert.epoca >= 1
+      ? cert.epoca
+      : 1,
+  firma: '',
+});
+
+const safeGroupEpoch = (value?: number): number | undefined =>
+  value !== undefined && Number.isSafeInteger(value) && value >= 1
+    ? value
+    : undefined;
+
+export const riconciliaGruppoSincronizzato = (
+  esistente: Gruppo | undefined,
+  payload: GruppoSincronizzatoInput,
+  gruppoAttivo: boolean,
+): RisultatoRiconciliazioneGruppo => {
+  let gruppo: Gruppo;
+  let presenze: Record<TacitusId, boolean> | undefined;
+  let pulisciSessioneAttiva = false;
+
+  if (!esistente) {
+    const requestedStato = payload.autorevole
+      ? (payload.stato ?? 'rimosso')
+      : 'rimosso';
+    const certValid = hasValidGroupCertificate(payload.certificatoMembro);
+    const effectiveStato: StatoGruppo =
+      requestedStato === 'attivo' && !certValid ? 'rimosso' : requestedStato;
+    gruppo = {
+      groupId: payload.groupId,
+      nome: payload.nome,
+      creatoreId: payload.creatoreId,
+      certificatoMembro:
+        certValid && payload.certificatoMembro
+          ? payload.certificatoMembro
+          : canonicalArchivedCertificate(payload.certificatoMembro),
+      stato: effectiveStato,
+      epocaCorrente: safeGroupEpoch(payload.epocaCorrente) ?? 1,
+      membri: payload.membri ?? {},
+      invitatiInAttesa: payload.invitatiInAttesa ?? {},
+      revoche: payload.revoche ?? {},
+      messaggi: [],
+      nonLetti: 0,
+      bozza: '',
+      ...(payload.silenziatoFinoA != null
+        ? { silenziatoFinoA: payload.silenziatoFinoA }
+        : {}),
+      ...(payload.notificaMenzioniQuandoSilenziato !== undefined
+        ? {
+            notificaMenzioniQuandoSilenziato:
+              payload.notificaMenzioniQuandoSilenziato,
+          }
+        : {}),
+    };
+    if (effectiveStato === 'attivo' && payload.presenze) {
+      presenze = { ...payload.presenze };
+    }
+  } else if (payload.autorevole) {
+    gruppo = { ...esistente, nome: payload.nome };
+    const nextCert = payload.certificatoMembro ?? gruppo.certificatoMembro;
+    const nextCertValid = hasValidGroupCertificate(nextCert);
+    if (payload.stato !== undefined) {
+      const nextStato: StatoGruppo =
+        payload.stato === 'attivo' && !nextCertValid
+          ? 'rimosso'
+          : payload.stato;
+      gruppo.stato = nextStato;
+      if (nextStato !== 'attivo') {
+        pulisciSessioneAttiva = true;
+        delete gruppo.rispostaInCorso;
+      }
+    }
+    const incomingEpoch = safeGroupEpoch(payload.epocaCorrente);
+    if (incomingEpoch !== undefined) {
+      gruppo.epocaCorrente = Math.max(gruppo.epocaCorrente, incomingEpoch);
+    }
+    if (payload.certificatoMembro) {
+      if (hasValidGroupCertificate(payload.certificatoMembro)) {
+        gruppo.certificatoMembro = payload.certificatoMembro;
+      } else if (gruppo.stato !== 'attivo') {
+        gruppo.certificatoMembro = canonicalArchivedCertificate(
+          payload.certificatoMembro,
+        );
+      }
+    }
+    if (payload.membri) {
+      gruppo.membri = payload.membri;
+    }
+    if (payload.invitatiInAttesa) {
+      gruppo.invitatiInAttesa = payload.invitatiInAttesa;
+    }
+    if (payload.revoche) {
+      gruppo.revoche = payload.revoche;
+    }
+    if (payload.notificaMenzioniQuandoSilenziato !== undefined) {
+      gruppo.notificaMenzioniQuandoSilenziato =
+        payload.notificaMenzioniQuandoSilenziato;
+    }
+    if (payload.silenziatoFinoA === null) {
+      delete gruppo.silenziatoFinoA;
+    } else if (payload.silenziatoFinoA !== undefined) {
+      gruppo.silenziatoFinoA = payload.silenziatoFinoA;
+    }
+    if (gruppo.stato === 'attivo' && payload.presenze) {
+      presenze = { ...payload.presenze };
+    }
+  } else {
+    gruppo = { ...esistente };
+    if (payload.silenziatoFinoA != null && !gruppo.silenziatoFinoA) {
+      gruppo.silenziatoFinoA = payload.silenziatoFinoA;
+    }
+  }
+
+  const existingIds = new Set(gruppo.messaggi.map(m => m.id));
+  const { uniti } = unisciMessaggiCronologici(
+    gruppo.messaggi,
+    payload.messaggi,
+  );
+  gruppo.messaggi = uniti;
+  if (payload.incrementaNonLetti && !gruppoAttivo) {
+    const nuoviRicevuti = payload.messaggi.filter(
+      m => m.direzione === 'ricevuto' && !existingIds.has(m.id),
+    ).length;
+    if (nuoviRicevuti > 0) {
+      gruppo.nonLetti += nuoviRicevuti;
+    }
+  }
+
+  return {
+    gruppo,
+    ...(presenze ? { presenze } : {}),
+    pulisciSessioneAttiva,
+  };
 };
