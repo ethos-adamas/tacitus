@@ -276,22 +276,17 @@ export const parseAppLockRecord = (value: unknown): AppLockRecord => {
   };
 };
 
-type SerializableSnapshot =
-  | { kind: 'aes'; nonce: string; ciphertext: string }
-  | { kind: 'native'; native: string };
+type SerializableSnapshot = { kind: 'aes'; nonce: string; ciphertext: string };
 
 export const sealWithLockKey = async (
   lockKey: CryptoKey,
-  inner: { nonce: Uint8Array; ciphertext: Uint8Array } | { native: string },
+  inner: { nonce: Uint8Array; ciphertext: Uint8Array },
 ): Promise<LockWrappedSnapshot> => {
-  const payload: SerializableSnapshot =
-    'native' in inner
-      ? { kind: 'native', native: inner.native }
-      : {
-          kind: 'aes',
-          nonce: toBase64Url(inner.nonce),
-          ciphertext: toBase64Url(inner.ciphertext),
-        };
+  const payload: SerializableSnapshot = {
+    kind: 'aes',
+    nonce: toBase64Url(inner.nonce),
+    ciphertext: toBase64Url(inner.ciphertext),
+  };
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = new Uint8Array(
     await crypto.subtle.encrypt(
@@ -310,9 +305,7 @@ export const sealWithLockKey = async (
 export const openWithLockKey = async (
   lockKey: CryptoKey,
   outer: LockWrappedSnapshot,
-): Promise<
-  { nonce: Uint8Array; ciphertext: Uint8Array } | { native: string }
-> => {
+): Promise<{ nonce: Uint8Array; ciphertext: Uint8Array }> => {
   const plain = await crypto.subtle.decrypt(
     {
       name: 'AES-GCM',
@@ -325,9 +318,6 @@ export const openWithLockKey = async (
   const parsed = JSON.parse(
     new TextDecoder().decode(plain),
   ) as SerializableSnapshot;
-  if (parsed.kind === 'native' && typeof parsed.native === 'string') {
-    return { native: parsed.native };
-  }
   if (
     parsed.kind === 'aes' &&
     typeof parsed.nonce === 'string' &&

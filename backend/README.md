@@ -26,7 +26,7 @@ cargo test -p tacitus-backend
 Variabili d'ambiente:
 
 - `BIND_ADDRESS`: indirizzo listener WebSocket/HTTP pubblico, default `0.0.0.0:3000`;
-- `PUBLIC_ORIGINS`: lista separata da virgole degli origin esatti accettati in produzione (il deploy include Web e i due origin Tauri mobile);
+- `PUBLIC_ORIGINS`: lista separata da virgole degli origin esatti accettati in produzione (nel deploy: `https://tacitus.ethos-adamas.it`);
 - `DATABASE_PATH`: percorso del database SQLite (`PRAGMA journal_mode = WAL; PRAGMA temp_store = MEMORY;`). Se omesso o vuoto usa `:memory:` (sviluppo locale e test); in K3s monta il PVC `tacitus-backend-data` (`1Gi`) su `/var/lib/tacitus/tacitus.db`;
 - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`: configurazione opzionale per le notifiche Web Push **RFC 8291 (`aes128gcm`) + VAPID ES256** (fino a **5** subscription per `tacitus_id`, coalescing **5 s** per destinatario, protezione anti-SSRF con solo `https://`, blocco IP non globali e hostname single-label, DNS pinning, zero redirect, timeout `5 s`, rimozione automatica su HTTP `404`/`410`). Se tutte assenti o vuote, il Web Push resta disabilitato; una configurazione parziale o incoerente blocca l'avvio;
 - `METRICS_LISTEN_ADDR`: indirizzo del listener interno delle metriche Prometheus zero-PII (`GET /metrics`), default `0.0.0.0:9090` (valore vuoto o whitespace per disabilitarlo). Il listener pubblico `:3000` risponde `404` su `/metrics`, mentre `:9090` risponde `404` su `/health` e `/ws`;

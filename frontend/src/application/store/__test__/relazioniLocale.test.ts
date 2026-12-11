@@ -33,7 +33,7 @@ import { selectElencoConversazioni } from '../selectors';
 import { createTestStore } from '../store';
 
 vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
-  leggiIdentitaLocale: () => ({ provider: 'native' }),
+  leggiIdentitaLocale: () => ({ provider: 'browser' }),
 }));
 
 vi.mock('../../../infrastructure/persistence/localPersistence', () => ({

@@ -1,4 +1,3 @@
-import { isTauri } from '@tauri-apps/api/core';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 
 export const PUBLIC_APP_ORIGIN = 'https://tacitus.ethos-adamas.it';
@@ -11,9 +10,7 @@ export const buildContactLink = (
 ): string => {
   const baseOrigin =
     originOverride ??
-    (isTauri() ||
-    typeof window === 'undefined' ||
-    !window.location.origin.startsWith('http')
+    (typeof window === 'undefined' || !window.location.origin.startsWith('http')
       ? PUBLIC_APP_ORIGIN
       : window.location.origin);
   return `${baseOrigin.replace(/\/+$/, '')}/${ADD_HASH_PREFIX}${tacitusId}`;

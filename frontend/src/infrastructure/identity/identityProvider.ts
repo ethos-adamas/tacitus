@@ -1,4 +1,3 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   IdentityDocument,
   authenticationPayload,
@@ -8,7 +7,7 @@ import {
   normalizeNickname,
 } from '../../generated/tacitus_protocol';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
-import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
+import { fromBase64Url } from '../encoding/base64Url';
 import { loadIdentity, saveIdentity } from '../persistence/localPersistence';
 
 export type SealedIdentityKey = {
@@ -30,16 +29,6 @@ export type BrowserIdentity = {
   sealedIdentityKey?: SealedIdentityKey;
 };
 
-export type NativeIdentity = {
-  provider: 'native';
-  nickname: string;
-  identityNickname?: string;
-  tacitusId: ReturnType<typeof parseTacitusId>;
-  deviceId?: string;
-  label?: string;
-  publicKey: Uint8Array;
-};
-
 export type PendingDevicePairing = {
   tacitusId: TacitusId;
   deviceId: string;
@@ -50,12 +39,7 @@ export type PendingDevicePairing = {
   ephPrivateKey: CryptoKey;
 };
 
-export type LocalIdentity = BrowserIdentity | NativeIdentity;
-
-type IdentityProvider = {
-  create: (nickname: string) => Promise<LocalIdentity>;
-  sign: (identity: LocalIdentity, payload: Uint8Array) => Promise<Uint8Array>;
-};
+export type LocalIdentity = BrowserIdentity;
 
 const SEALED_IDENTITY_AAD = new TextEncoder().encode(
   'tacitus/sealed-identity-key/v1',
@@ -97,12 +81,12 @@ const sealIdentityPkcs8 = async (
 };
 
 export const canExportIdentityKey = (identity: LocalIdentity): boolean =>
-  identity.provider === 'browser' && Boolean(identity.sealedIdentityKey);
+  Boolean(identity.sealedIdentityKey);
 
 export const unsealIdentityPkcs8 = async (
   identity: LocalIdentity,
 ): Promise<Uint8Array> => {
-  if (identity.provider !== 'browser' || !identity.sealedIdentityKey) {
+  if (!identity.sealedIdentityKey) {
     throw new Error(
       'Questo dispositivo non consente di esportare la chiave di accesso.',
     );
@@ -167,92 +151,50 @@ const createIdentityDocument = (nickname: string, publicKey: Uint8Array) => {
   return identity;
 };
 
-const browserIdentityProvider: IdentityProvider = {
-  create: async nickname => {
-    const pair = await crypto.subtle.generateKey(
+export const createIdentity = async (
+  nickname: string,
+): Promise<LocalIdentity> => {
+  const pair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const publicKey = new Uint8Array(
+    await crypto.subtle.exportKey('raw', pair.publicKey),
+  );
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey('pkcs8', pair.privateKey),
+  );
+  try {
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const sealedIdentityKey = await sealIdentityPkcs8(storageKey, pkcs8);
+    const privateKey = await crypto.subtle.importKey(
+      'pkcs8',
+      bytes(pkcs8),
       { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
+      false,
+      ['sign'],
     );
-    const publicKey = new Uint8Array(
-      await crypto.subtle.exportKey('raw', pair.publicKey),
-    );
-    const pkcs8 = new Uint8Array(
-      await crypto.subtle.exportKey('pkcs8', pair.privateKey),
-    );
-    try {
-      const storageKey = await crypto.subtle.generateKey(
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['encrypt', 'decrypt'],
-      );
-      const sealedIdentityKey = await sealIdentityPkcs8(storageKey, pkcs8);
-      const privateKey = await crypto.subtle.importKey(
-        'pkcs8',
-        bytes(pkcs8),
-        { name: 'ECDSA', namedCurve: 'P-256' },
-        false,
-        ['sign'],
-      );
-      const doc = createIdentityDocument(nickname, publicKey);
-      return {
-        ...doc,
-        identityNickname: doc.nickname,
-        provider: 'browser',
-        deviceId: createRandomDeviceId(),
-        label: detectDeviceLabel(),
-        publicKey,
-        privateKey,
-        storageKey,
-        sealedIdentityKey,
-      };
-    } finally {
-      pkcs8.fill(0);
-    }
-  },
-  sign: async (identity, payload) => {
-    if (identity.provider === 'native') {
-      throw new Error('Impossibile firmare con questo dispositivo.');
-    }
-    return new Uint8Array(
-      await crypto.subtle.sign(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        identity.privateKey,
-        bytes(payload),
-      ),
-    );
-  },
-};
-
-const nativeIdentityProvider: IdentityProvider = {
-  create: async nickname => {
-    const response = await invoke<{ publicKey: string }>(
-      'plugin:identity|get_or_create',
-      { payload: { nickname: nickname.trim().toLowerCase() } },
-    );
-    const publicKey = fromBase64Url(response.publicKey);
     const doc = createIdentityDocument(nickname, publicKey);
     return {
       ...doc,
       identityNickname: doc.nickname,
-      provider: 'native',
+      provider: 'browser',
       deviceId: createRandomDeviceId(),
       label: detectDeviceLabel(),
       publicKey,
+      privateKey,
+      storageKey,
+      sealedIdentityKey,
     };
-  },
-  sign: async (_identity, payload) => {
-    const response = await invoke<{ value: string }>('plugin:identity|sign', {
-      payload: { value: toBase64Url(payload) },
-    });
-    return fromBase64Url(response.value);
-  },
+  } finally {
+    pkcs8.fill(0);
+  }
 };
-
-const provider = (): IdentityProvider =>
-  isTauri() ? nativeIdentityProvider : browserIdentityProvider;
-
-export const createIdentity = (nickname: string) => provider().create(nickname);
 
 export const createPendingDevicePairing = async (
   tacitusId: TacitusId,
@@ -372,8 +314,17 @@ export const createSymmetricIdentityFromKeyBundle = async (params: {
   }
 };
 
-export const sign = (identity: LocalIdentity, payload: Uint8Array) =>
-  provider().sign(identity, payload);
+export const sign = async (
+  identity: LocalIdentity,
+  payload: Uint8Array,
+): Promise<Uint8Array> =>
+  new Uint8Array(
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      identity.privateKey,
+      bytes(payload),
+    ),
+  );
 
 export const identityDocument = (identity: LocalIdentity) =>
   new IdentityDocument(

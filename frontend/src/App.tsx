@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { isTauri } from '@tauri-apps/api/core';
 import { useIdentitaLocale } from './application/hooks/useIdentitaLocale';
 import { useNotifications } from './application/hooks/useNotifications';
 import { useRelayConnection } from './application/hooks/useRelayConnection';
@@ -19,7 +18,7 @@ const App = () => {
   const [updateRequired, setUpdateRequired] = useState(false);
 
   useEffect(() => {
-    if (import.meta.env.DEV || isTauri()) return undefined;
+    if (import.meta.env.DEV) return undefined;
     const showFallback = () => setUpdateRequired(true);
     return startAppVersionCheck({
       currentBuildId: __APP_BUILD_ID__,

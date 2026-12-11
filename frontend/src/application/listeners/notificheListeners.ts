@@ -11,7 +11,6 @@ import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
 import type { RootState } from '../store/store';
 import {
-  notificationSoundSupported,
   shouldNotify,
   showGroupNotification,
   showMessageNotification,
@@ -34,7 +33,7 @@ const inviaNotifica = async (
   }
   try {
     await mostra();
-    if (state.notifiche?.suonoAbilitato && notificationSoundSupported()) {
+    if (state.notifiche?.suonoAbilitato) {
       playNotificationSound();
     }
   } catch {
@@ -52,7 +51,7 @@ export const registerNotificheListeners = (
       await inviaNotifica(
         state,
         () =>
-          showMessageNotification(payload, () =>
+          showMessageNotification(() =>
             dispatch(conversazioneSelezionata(payload)),
           ),
         dispatch,
@@ -70,10 +69,7 @@ export const registerNotificheListeners = (
       }
       await inviaNotifica(
         state,
-        () =>
-          showGroupNotification(groupId, () =>
-            dispatch(gruppoSelezionato(groupId)),
-          ),
+        () => showGroupNotification(() => dispatch(gruppoSelezionato(groupId))),
         dispatch,
       );
     },
@@ -93,10 +89,7 @@ export const registerNotificheListeners = (
       }
       await inviaNotifica(
         state,
-        () =>
-          showGroupNotification(groupId, () =>
-            dispatch(gruppoSelezionato(groupId)),
-          ),
+        () => showGroupNotification(() => dispatch(gruppoSelezionato(groupId))),
         dispatch,
       );
     },
@@ -104,11 +97,11 @@ export const registerNotificheListeners = (
 
   startListening({
     actionCreator: notificaRichiestaContattoRichiesta,
-    effect: async ({ payload: tacitusId }, { dispatch, getState }) => {
+    effect: async (_action, { dispatch, getState }) => {
       const state = getState() as Partial<RootState>;
       await inviaNotifica(
         state,
-        () => showMessageNotification(tacitusId, () => undefined),
+        () => showMessageNotification(() => undefined),
         dispatch,
       );
     },

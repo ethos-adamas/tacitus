@@ -3,7 +3,6 @@ import { parseTacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../encoding/base64Url';
 import type { LocalIdentity } from '../../identity/identityProvider';
 
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => false }));
 vi.mock('../../identity/identityProvider', () => ({
   authenticationSignature: vi.fn(async () => new Uint8Array([3])),
 }));
@@ -32,9 +31,11 @@ class FakeWebSocket {
 }
 
 const identity: LocalIdentity = {
-  provider: 'native',
+  provider: 'browser',
   nickname: 'alice',
   publicKey: new Uint8Array([1]),
+  privateKey: {} as CryptoKey,
+  storageKey: {} as CryptoKey,
   tacitusId: parseTacitusId('00000-00000-00000-00000-000000'),
 };
 

@@ -103,10 +103,6 @@ const { playNotificationSoundMock, showGroupNotificationMock } = vi.hoisted(
   }),
 );
 
-vi.mock('@tauri-apps/api/core', () => ({
-  isTauri: () => false,
-}));
-
 vi.mock('../../../infrastructure/notifications/notificationSound', () => ({
   playNotificationSound: playNotificationSoundMock,
 }));

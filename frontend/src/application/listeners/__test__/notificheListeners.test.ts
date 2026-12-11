@@ -16,19 +16,13 @@ import {
 import { registerNotificheListeners } from '../notificheListeners';
 
 const {
-  isTauriMock,
   playNotificationSoundMock,
   showGroupNotificationMock,
   showMessageNotificationMock,
 } = vi.hoisted(() => ({
-  isTauriMock: vi.fn(() => false),
   playNotificationSoundMock: vi.fn(),
   showGroupNotificationMock: vi.fn(),
   showMessageNotificationMock: vi.fn(),
-}));
-
-vi.mock('@tauri-apps/api/core', () => ({
-  isTauri: isTauriMock,
 }));
 
 vi.mock('../../../infrastructure/notifications/notificationSound', () => ({
@@ -65,7 +59,6 @@ const setupStore = () => {
 
 describe('listener delle notifiche', () => {
   beforeEach(() => {
-    isTauriMock.mockReturnValue(false);
     playNotificationSoundMock.mockReset();
     showGroupNotificationMock.mockReset();
     showGroupNotificationMock.mockResolvedValue(undefined);
@@ -144,27 +137,6 @@ describe('listener delle notifiche', () => {
 
     // Then
     expect(showMessageNotificationMock).not.toHaveBeenCalled();
-    expect(playNotificationSoundMock).not.toHaveBeenCalled();
-  });
-
-  it('non riproduce il suono su piattaforma Tauri mobile', async () => {
-    // Given
-    isTauriMock.mockReturnValue(true);
-    const store = setupStore();
-    store.dispatch(
-      notificheConfigurate({
-        abilitate: true,
-        permesso: 'granted',
-        suonoAbilitato: true,
-      }),
-    );
-
-    // When
-    store.dispatch(notificaMessaggioRichiesta(ALICE_ID));
-    await Promise.resolve();
-
-    // Then
-    expect(showMessageNotificationMock).toHaveBeenCalledTimes(1);
     expect(playNotificationSoundMock).not.toHaveBeenCalled();
   });
 

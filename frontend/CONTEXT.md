@@ -1,6 +1,6 @@
 # Messaggistica privata
 
-Tacitus è una Progressive Web App (PWA) installabile su smartphone e desktop (oltre che app nativa Tauri su Android e iOS) che consente a persone approvate reciprocamente online di avviare una Relazione e poi scambiare Messaggi cifrati asincroni 1-a-1, Album foto online-only e Messaggi di Gruppo E2EE con Sender Key senza affidare chiavi o testi in chiaro al server.
+Tacitus è una Progressive Web App (PWA) installabile su smartphone e desktop che consente a persone approvate reciprocamente online di avviare una Relazione e poi scambiare Messaggi cifrati asincroni 1-a-1, Album foto online-only e Messaggi di Gruppo E2EE con Sender Key senza affidare chiavi o testi in chiaro al server.
 
 ## Language
 

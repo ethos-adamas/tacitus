@@ -2,5 +2,3 @@ dist
 node_modules
 src/generated
 src/index.css
-src-tauri/gen
-src-tauri/target

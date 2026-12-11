@@ -157,8 +157,7 @@ const hydratePersistedState = async (
       }
     }
   }
-  const identityNicknameUpdatedAt =
-    identity.provider === 'browser' ? identity.nicknameUpdatedAt : undefined;
+  const identityNicknameUpdatedAt = identity.nicknameUpdatedAt;
   const effectiveNicknameUpdatedAt =
     persisted?.nicknameUpdatedAt !== undefined &&
     identityNicknameUpdatedAt !== undefined

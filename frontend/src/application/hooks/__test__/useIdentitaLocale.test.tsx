@@ -111,9 +111,11 @@ describe('useGestioneIdentitaLocale', () => {
   it('disiscrive Web Push in best-effort prima di cancellare i dati locali', async () => {
     // Given
     memorizzaIdentitaLocale({
-      provider: 'native',
+      provider: 'browser',
       nickname: 'alice',
       publicKey: new Uint8Array(32).fill(1),
+      privateKey: {} as CryptoKey,
+      storageKey: {} as CryptoKey,
       tacitusId: aliceId,
     });
     const disiscriviPush = vi.fn();
@@ -186,9 +188,11 @@ describe('useGestioneIdentitaLocale', () => {
     const reactivateId = parseTacitusId('4G4DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const groupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC' as GroupId;
     const identity = {
-      provider: 'native' as const,
+      provider: 'browser' as const,
       nickname: 'alice',
       publicKey: new Uint8Array(32).fill(1),
+      privateKey: {} as CryptoKey,
+      storageKey: {} as CryptoKey,
       tacitusId: aliceId,
     };
     loadIdentityMock.mockResolvedValue(identity);

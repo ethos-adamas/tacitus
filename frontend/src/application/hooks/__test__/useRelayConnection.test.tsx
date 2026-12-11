@@ -24,7 +24,6 @@ const { updateStoredIdentityNicknameMock } = vi.hoisted(() => ({
   updateStoredIdentityNicknameMock: vi.fn(async () => undefined),
 }));
 
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => false }));
 vi.mock('../../../infrastructure/identity/identityProvider', () => ({
   authenticationSignature: vi.fn(async () => new Uint8Array([3])),
   updateStoredIdentityNickname: updateStoredIdentityNicknameMock,
@@ -79,9 +78,11 @@ describe('useRelayConnection Web Push integration', () => {
     const vapidPublicKey = toBase64Url(vapidKeyBytes);
 
     memorizzaIdentitaLocale({
-      provider: 'native',
+      provider: 'browser',
       nickname: 'alice',
       publicKey: new Uint8Array(32).fill(1),
+      privateKey: {} as CryptoKey,
+      storageKey: {} as CryptoKey,
       tacitusId: aliceId,
     });
     const store = createTestStore();
@@ -166,10 +167,12 @@ describe('useRelayConnection Web Push integration', () => {
     const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
 
     memorizzaIdentitaLocale({
-      provider: 'native',
+      provider: 'browser',
       nickname: 'alice',
       identityNickname: 'alice',
       publicKey: new Uint8Array(32).fill(1),
+      privateKey: {} as CryptoKey,
+      storageKey: {} as CryptoKey,
       tacitusId: aliceId,
     });
     const store = createTestStore();
@@ -317,10 +320,12 @@ describe('useRelayConnection Web Push integration', () => {
     const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
 
     memorizzaIdentitaLocale({
-      provider: 'native',
+      provider: 'browser',
       nickname: 'alice',
       identityNickname: 'alice_originale',
       publicKey: new Uint8Array(32).fill(1),
+      privateKey: {} as CryptoKey,
+      storageKey: {} as CryptoKey,
       tacitusId: aliceId,
     });
     const store = createTestStore();

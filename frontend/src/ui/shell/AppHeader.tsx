@@ -35,7 +35,7 @@ const AppHeader = () => {
     state => state.navigazione.contattiRidotti,
   );
   const { blocca, cancella } = useGestioneIdentitaLocale();
-  const { cambiaNotifiche, cambiaSuonoNotifiche, notifiche, suonoSupportato } =
+  const { cambiaNotifiche, cambiaSuonoNotifiche, notifiche } =
     useImpostazioniNotifiche();
   const { versioneCorrente, ultimaVersioneLetta, nonLetto, segnaComeLetto } =
     useChangelog();
@@ -274,15 +274,13 @@ const AppHeader = () => {
                   {notificationsHelp}
                 </p>
               )}
-              {suonoSupportato && (
-                <CheckboxField
-                  id="notifications-sound-setting"
-                  label="Suono notifiche"
-                  checked={notifiche.suonoAbilitato}
-                  disabled={soundDisabled}
-                  onCheckedChange={changeNotificationSound}
-                />
-              )}
+              <CheckboxField
+                id="notifications-sound-setting"
+                label="Suono notifiche"
+                checked={notifiche.suonoAbilitato}
+                disabled={soundDisabled}
+                onCheckedChange={changeNotificationSound}
+              />
               <div className="settings-security-actions">
                 <Button type="button" onClick={openDevices}>
                   <Laptop size={16} aria-hidden="true" />

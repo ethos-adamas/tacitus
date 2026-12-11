@@ -35,23 +35,19 @@ import { GITHUB_REPO_URL } from '../GitHubLink';
 
 const {
   notificationSoundEnabled,
-  notificationSoundSupported,
   playNotificationSound,
   requestNotificationPermission,
   saveNotificationSoundEnabled,
   saveNotificationsEnabled,
 } = vi.hoisted(() => ({
   notificationSoundEnabled: vi.fn(() => false),
-  notificationSoundSupported: vi.fn(() => true),
   playNotificationSound: vi.fn(),
   requestNotificationPermission: vi.fn(),
   saveNotificationSoundEnabled: vi.fn(),
   saveNotificationsEnabled: vi.fn(),
 }));
 vi.mock('../../../infrastructure/notifications/notifications', () => ({
-  listenForNotificationClicks: vi.fn(),
   notificationPermission: vi.fn(),
-  notificationSoundSupported,
   notificationsEnabled: vi.fn(),
   requestNotificationPermission,
   saveNotificationsEnabled,
@@ -162,8 +158,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   notificationSoundEnabled.mockReset();
   notificationSoundEnabled.mockReturnValue(false);
-  notificationSoundSupported.mockReset();
-  notificationSoundSupported.mockReturnValue(true);
   playNotificationSound.mockReset();
   requestNotificationPermission.mockReset();
   saveNotificationSoundEnabled.mockReset();
@@ -394,24 +388,6 @@ it('attiva Suono notifiche, salva la preferenza e riproduce l’anteprima solo a
   expect(store.getState().notifiche.suonoAbilitato).toBe(false);
   expect(saveNotificationSoundEnabled).toHaveBeenCalledWith(false);
   expect(playNotificationSound).toHaveBeenCalledTimes(1);
-});
-
-it('nasconde Suono notifiche su piattaforma Tauri mobile', () => {
-  // Given
-  notificationSoundSupported.mockReturnValue(false);
-
-  // When
-  renderHeader({ abilitate: true, permesso: 'granted' });
-
-  // Then
-  expect(
-    screen.queryByRole('checkbox', { name: 'Suono notifiche' }),
-  ).toBeNull();
-  expect(
-    screen.queryByText(
-      'Riproduce un segnale acustico su PC quando arriva una notifica.',
-    ),
-  ).toBeNull();
 });
 
 it('mostra la guida iOS per Aggiungi alla schermata Home su iOS Safari non standalone', () => {

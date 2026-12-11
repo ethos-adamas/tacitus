@@ -7,14 +7,9 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { isTauriMock, startCheckMock, forceReloadMock } = vi.hoisted(() => ({
-  isTauriMock: vi.fn(() => false),
+const { startCheckMock, forceReloadMock } = vi.hoisted(() => ({
   startCheckMock: vi.fn(),
   forceReloadMock: vi.fn(),
-}));
-
-vi.mock('@tauri-apps/api/core', () => ({
-  isTauri: isTauriMock,
 }));
 
 vi.mock('../application/hooks/useIdentitaLocale', () => ({
@@ -48,7 +43,6 @@ describe('App version check integration', () => {
   const originalDev = import.meta.env.DEV;
 
   beforeEach(() => {
-    isTauriMock.mockReturnValue(false);
     startCheckMock.mockReset();
     startCheckMock.mockReturnValue(vi.fn());
     forceReloadMock.mockReset();
@@ -71,22 +65,9 @@ describe('App version check integration', () => {
     expect(startCheckMock).not.toHaveBeenCalled();
   });
 
-  it('non avvia il controllo versione in ambiente Tauri nativo', () => {
-    // Given
-    (import.meta.env as { DEV: boolean }).DEV = false;
-    isTauriMock.mockReturnValue(true);
-
-    // When
-    render(<App />);
-
-    // Then
-    expect(startCheckMock).not.toHaveBeenCalled();
-  });
-
   it('avvia il controllo versione in browser di produzione e apre UpdateRequiredDialog sul fallback', () => {
     // Given
     (import.meta.env as { DEV: boolean }).DEV = false;
-    isTauriMock.mockReturnValue(false);
     const stopCheck = vi.fn();
     let triggerFallback: (() => void) | undefined;
     startCheckMock.mockImplementation(

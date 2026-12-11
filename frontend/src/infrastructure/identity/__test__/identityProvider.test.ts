@@ -5,7 +5,7 @@ import {
   verifyNicknameUpdate,
 } from '../../../generated/tacitus_protocol';
 import { parseTacitusId } from '../../../domain/tacitusId';
-import { fromBase64Url, toBase64Url } from '../../encoding/base64Url';
+import { toBase64Url } from '../../encoding/base64Url';
 import { loadIdentity, saveIdentity } from '../../persistence/localPersistence';
 import {
   decryptPairingKeyBundle,
@@ -23,18 +23,7 @@ import {
   unsealIdentityPkcs8,
   updateStoredIdentityNickname,
   type BrowserIdentity,
-  type NativeIdentity,
 } from '../identityProvider';
-
-const { invokeMock, isTauriMock } = vi.hoisted(() => ({
-  invokeMock: vi.fn(),
-  isTauriMock: vi.fn(() => false),
-}));
-
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: invokeMock,
-  isTauri: isTauriMock,
-}));
 
 const loadWasmBytes = (): Uint8Array => {
   const proc = (
@@ -63,8 +52,6 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
   });
 
   afterEach(() => {
-    isTauriMock.mockReturnValue(false);
-    invokeMock.mockReset();
     vi.unstubAllGlobals();
   });
 
@@ -185,7 +172,7 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
     expect(canExportIdentityKey(identity)).toBe(false);
   });
 
-  it('firma nicknameUpdatePayload per browser simmetrico, browser legacy e nativo Tauri verificabile via WASM', async () => {
+  it('firma nicknameUpdatePayload per browser simmetrico e browser legacy verificabile via WASM', async () => {
     // Given: identità browser simmetrica
     const alice = (await createIdentity('alice_orig')) as BrowserIdentity;
 
@@ -227,47 +214,9 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
         legacySig,
       ),
     ).toBe('legacy_2');
-
-    // Given: identità nativa Tauri
-    isTauriMock.mockReturnValue(true);
-    invokeMock.mockImplementation(
-      async (command: string, args: { payload: { value: string } }) => {
-        if (command === 'plugin:identity|sign') {
-          const payloadBytes = fromBase64Url(args.payload.value);
-          const sigBytes = new Uint8Array(
-            await crypto.subtle.sign(
-              { name: 'ECDSA', hash: 'SHA-256' },
-              alice.privateKey,
-              new Uint8Array(payloadBytes),
-            ),
-          );
-          return { value: toBase64Url(sigBytes) };
-        }
-        throw new Error(`Unexpected command ${command}`);
-      },
-    );
-    const nativeId: NativeIdentity = {
-      provider: 'native',
-      nickname: 'alice_orig',
-      identityNickname: 'alice_orig',
-      tacitusId: alice.tacitusId,
-      deviceId: 'dev_nat1',
-      label: 'Android',
-      publicKey: alice.publicKey,
-    };
-    const nativeSig = await signNicknameUpdate(nativeId, 'Alice_Mob', 2_000);
-    expect(
-      verifyNicknameUpdate(
-        nativeId.tacitusId,
-        'alice_mob',
-        2_000n,
-        nativeId.publicKey,
-        nativeSig,
-      ),
-    ).toBe('alice_mob');
   });
 
-  it('updateStoredIdentityNickname aggiorna solo nickname in IndexedDB senza toccare chiavi o chiamare get_or_create', async () => {
+  it('updateStoredIdentityNickname aggiorna solo nickname in IndexedDB senza toccare chiavi o identità', async () => {
     // Given
     const stores = new Map<string, Map<IDBValidKey, unknown>>();
     const ensureStore = (name: string) => {
@@ -343,6 +292,5 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
     expect(reloaded.privateKey).toBe(alice.privateKey);
     expect(reloaded.storageKey).toBe(alice.storageKey);
     expect(reloaded.sealedIdentityKey).toEqual(alice.sealedIdentityKey);
-    expect(invokeMock).not.toHaveBeenCalled();
   });
 });

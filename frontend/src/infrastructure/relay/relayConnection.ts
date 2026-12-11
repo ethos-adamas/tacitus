@@ -1,4 +1,3 @@
-import { isTauri } from '@tauri-apps/api/core';
 import type { GroupId } from '../../domain/gruppi';
 import {
   MAX_RECONNECT_RECEIPTS,
@@ -233,9 +232,7 @@ const NICKNAME_UPDATE_TIMEOUT_MS = 10_000;
 
 const socketUrl = () =>
   import.meta.env.VITE_RELAY_URL ??
-  (isTauri()
-    ? 'wss://tacitus.ethos-adamas.it/ws'
-    : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
 
 export type LinkedDeviceAuthProbe =
   | { authorized: true; identity: BrowserIdentity }

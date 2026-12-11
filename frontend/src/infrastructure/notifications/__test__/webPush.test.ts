@@ -1,14 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toBase64Url } from '../../encoding/base64Url';
-
-const { isTauriMock } = vi.hoisted(() => ({
-  isTauriMock: vi.fn(() => false),
-}));
-
-vi.mock('@tauri-apps/api/core', () => ({
-  isTauri: isTauriMock,
-}));
-
 import {
   isIosBrowserNotInstalled,
   syncWebPushSubscription,
@@ -93,14 +84,12 @@ const setupPushEnvironment = ({
 
 describe('webPush', () => {
   afterEach(() => {
-    isTauriMock.mockReset();
-    isTauriMock.mockReturnValue(false);
     restoreNavigatorProperties();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it('rileva il supporto Web Push solo nei browser compatibili e mai in Tauri', () => {
+  it('rileva il supporto Web Push solo nei browser compatibili', () => {
     // Given
     setupPushEnvironment();
 
@@ -111,16 +100,6 @@ describe('webPush', () => {
     expect(browserSupported).toBe(true);
 
     // Given
-    isTauriMock.mockReturnValue(true);
-
-    // When
-    const tauriSupported = webPushSupported();
-
-    // Then
-    expect(tauriSupported).toBe(false);
-
-    // Given
-    isTauriMock.mockReturnValue(false);
     vi.stubGlobal('PushManager', undefined);
 
     // When

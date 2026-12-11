@@ -34,17 +34,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - run: rustup target add wasm32-unknown-unknown aarch64-linux-android
+      - run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            .
-            frontend/src-tauri
           cache-on-failure: true
       - run: cargo test -p tacitus-protocol --locked
-      - run: cargo fmt --manifest-path frontend/src-tauri/Cargo.toml --all --check
-      - run: cargo fmt --manifest-path frontend/src-tauri/plugins/identity/Cargo.toml --all --check
-      - run: cargo clippy --manifest-path frontend/src-tauri/Cargo.toml --target aarch64-linux-android --locked -- -D warnings
 
   web-test-build:
     runs-on: ubuntu-24.04

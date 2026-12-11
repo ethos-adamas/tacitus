@@ -64,7 +64,7 @@ import {
 } from '../../store/outboxSlice';
 
 vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
-  leggiIdentitaLocale: () => ({ provider: 'native' }),
+  leggiIdentitaLocale: () => ({ provider: 'browser' }),
 }));
 
 vi.mock('../../../infrastructure/persistence/localPersistence', () => ({

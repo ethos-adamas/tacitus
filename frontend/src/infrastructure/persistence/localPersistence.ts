@@ -3,7 +3,6 @@ import type {
   ConsensoFoto,
 } from '../../application/store/albumSlice';
 import { validAlbumId, validateWebP } from '../album/album';
-import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { ConversazioniState } from '../../application/store/conversazioniSlice';
 import type { GruppiState } from '../../application/store/gruppiSlice';
 import type { OutboxItem } from '../../application/store/outboxSlice';
@@ -115,8 +114,7 @@ export type EncryptedSnapshot = {
   ciphertext: Uint8Array;
 };
 
-type StoredSnapshot =
-  EncryptedSnapshot | { native: string } | LockWrappedSnapshot;
+type StoredSnapshot = EncryptedSnapshot | LockWrappedSnapshot;
 
 let pendingSave = Promise.resolve();
 let clearing = false;
@@ -1178,7 +1176,6 @@ const parseLocalIdentity = (value: unknown): LocalIdentity => {
         ? new Uint8Array(identity.publicKey)
         : invalidData(),
   };
-  if (provider === 'native') return { ...base, provider };
   if (
     provider !== 'browser' ||
     typeof CryptoKey === 'undefined' ||
@@ -1275,7 +1272,6 @@ const deleteDatabase = (name: string): Promise<void> =>
 
 export const resetLegacyData = async (): Promise<void> => {
   if (localStorage.getItem(STORAGE_VERSION_KEY) === '3') return;
-  if (isTauri()) await invoke('plugin:identity|delete');
   await deleteDatabase(LEGACY_DATABASE);
   localStorage.removeItem('tacitus.theme');
   localStorage.removeItem('tacitus.notifications');
@@ -1385,13 +1381,6 @@ const openValue = async (
     }
     inner = await openWithLockKey(lockKey, encrypted);
   }
-  if (identity.provider === 'native') {
-    const stored = record(inner);
-    const response = await invoke<{ value: string }>('plugin:identity|open', {
-      payload: { value: string(stored.native) },
-    });
-    return JSON.parse(new TextDecoder().decode(fromBase64Url(response.value)));
-  }
   return decryptSnapshot(identity.storageKey, parseEncryptedSnapshot(inner));
 };
 
@@ -1399,16 +1388,7 @@ const sealValue = async (
   identity: LocalIdentity,
   state: unknown,
 ): Promise<StoredSnapshot> => {
-  let encrypted: EncryptedSnapshot | { native: string };
-  if (identity.provider === 'native') {
-    const plaintext = new TextEncoder().encode(JSON.stringify(state));
-    const response = await invoke<{ value: string }>('plugin:identity|seal', {
-      payload: { value: toBase64Url(plaintext) },
-    });
-    encrypted = { native: response.value };
-  } else {
-    encrypted = await encryptSnapshot(identity.storageKey, state);
-  }
+  const encrypted = await encryptSnapshot(identity.storageKey, state);
   const lockKey = getActiveLockKey();
   if (lockKey) {
     return sealWithLockKey(lockKey, encrypted);
@@ -1684,7 +1664,6 @@ export const clearLocalData = async (): Promise<void> => {
   clearActiveLockKey();
   try {
     await pendingSave.catch(() => undefined);
-    if (isTauri()) await invoke('plugin:identity|delete');
     await deleteDatabase(DATABASE);
     localStorage.removeItem(NOTIFICATION_SOUND_KEY);
     localStorage.removeItem(SIDEBAR_WIDTH_KEY);

@@ -1,10 +1,10 @@
 # Client Tacitus (2.0.0)
 
-La stessa SPA React funziona come **Progressive Web App (PWA) installabile** nel browser (con manifest, icone e Service Worker `/sw.js`) e nelle app Tauri per Android e iOS, appoggiandosi al core Rust `tacitus-protocol` compilato in WebAssembly. La chiave persistente dell'Identità resta dietro un provider non esportabile: WebCrypto nel browser, Android Keystore/StrongBox o iOS Secure Enclave nelle app Tauri.
+La SPA React funziona come **Progressive Web App (PWA) installabile** nel browser (con manifest, icone e Service Worker `/sw.js`), appoggiandosi al core Rust `tacitus-protocol` compilato in WebAssembly. La chiave persistente dell'Identità resta dietro un provider WebCrypto non esportabile in IndexedDB.
 
 Gli stati crittografici delle `PeerSession` 1-a-1 (`offline_delivery`), delle `PeerSession` pairwise di Gruppo, delle `GroupSenderKey` e delle `GroupReceiverKey` vivono fuori da Redux nei moduli WASM e vengono salvati localmente dentro lo snapshot cifrato AES-256-GCM del dispositivo, così i messaggi ricevuti mentre il dispositivo era offline vengono decifrati subito al rientro.
 
-Il tema segue il sistema (`light`, `dark` o `retro`) finché non viene selezionato manualmente. Su desktop (`> 720px`) la sidebar è ridimensionabile con persistenza locale della larghezza. Le notifiche sono opt-in: su Web/PWA usano Notification API e **Web Push (RFC 8291 + VAPID)** tramite `/sw.js` (su iOS Safari 16.4+ dopo aggiunta alla schermata Home) con payload generico zero-PII, più un opzionale **Suono notifiche** Web Audio su browser desktop; su Android/iOS Tauri usano il plugin nativo di notifica.
+Il tema segue il sistema (`light`, `dark` o `retro`) finché non viene selezionato manualmente. Su desktop (`> 720px`) la sidebar è ridimensionabile con persistenza locale della larghezza. Le notifiche sono opt-in: su Web/PWA usano Notification API e **Web Push (RFC 8291 + VAPID)** tramite `/sw.js` (su iOS Safari 16.4+ dopo aggiunta alla schermata Home) con payload generico zero-PII, più un opzionale **Suono notifiche** Web Audio.
 
 Il protocollo wire e crittografico completo è documentato nel [`README` principale](../README.md#protocollo-wire-v3).
 
@@ -30,27 +30,7 @@ npm install
 npm run dev
 ```
 
-`npm run build` rigenera automaticamente `src/generated/` e produce `dist/`. Il Dockerfile contiene soltanto Nginx e il `dist/` già costruito dalla pipeline.
-
-## Android e iOS
-
-Il guscio Tauri è in `src-tauri/`; il plugin nativo è in `src-tauri/plugins/identity/`. Dopo aver installato i prerequisiti Tauri della piattaforma:
-
-```bash
-npm run tauri android init
-npm run tauri android dev
-```
-
-Su macOS:
-
-```bash
-npm run tauri ios init
-npm run tauri ios dev
-```
-
-Le app usano `wss://tacitus.ethos-adamas.it/ws`; `VITE_RELAY_URL` permette di puntare un relay di sviluppo diverso.
-
-Android richiede API 23 o successiva; StrongBox viene usata da API 28 quando disponibile. Su dispositivo iOS la creazione P-256 richiede Secure Enclave; il simulatore usa una chiave software non esportabile per lo sviluppo.
+`npm run build` rigenera automaticamente `src/generated/` e produce `dist/`. Il Dockerfile contiene soltanto Nginx e il `dist/` già costruito dalla pipeline. `VITE_RELAY_URL` permette di puntare un relay di sviluppo diverso.
 
 ## Test
 
@@ -73,9 +53,9 @@ Sul client in esecuzione, `localStorage.setItem('tacitus.perf', '1')` seguito da
 
 ## Versione e interfaccia
 
-`package.json` è la fonte della versione mostrata nel brand e della versione dell'app Tauri (`src-tauri/tauri.conf.json` la legge direttamente). Il brand resta visibile su mobile. Tema, notifiche e cancellazione dati sono raccolti sotto l'ingranaggio Impostazioni.
+`package.json` è la fonte della versione mostrata nel brand. Il brand resta visibile su mobile. Tema, notifiche e cancellazione dati sono raccolti sotto l'ingranaggio Impostazioni.
 
-La chat segue la viewport visibile, comprese le variazioni della tastiera; scorre soltanto la cronologia. Il componente emoji richiede stili inline, autorizzati dalla policy CSS di Nginx come già avviene in Tauri; la policy degli script resta invariata.
+La chat segue la viewport visibile, comprese le variazioni della tastiera; scorre soltanto la cronologia. Il componente emoji richiede stili inline, autorizzati dalla policy CSS di Nginx; la policy degli script resta invariata.
 
 Tacitus non gestisce lo spazio del dispositivo: nessuna quota applicativa, monitoraggio dello spazio o cancellazione automatica. Gli errori di quota vengono segnalati esplicitamente; ogni salvataggio attende il commit IndexedDB prima di considerarsi riuscito.
 

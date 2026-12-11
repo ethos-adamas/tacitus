@@ -72,9 +72,11 @@ vi.mock('../../identity/identityProvider', () => ({
 }));
 
 const identity: LocalIdentity = {
-  provider: 'native',
+  provider: 'browser',
   nickname: 'alice',
   publicKey: new Uint8Array([1]),
+  privateKey: {} as CryptoKey,
+  storageKey: {} as CryptoKey,
   tacitusId: parseTacitusId('00000-00000-00000-00000-000000'),
 };
 

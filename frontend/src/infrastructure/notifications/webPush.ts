@@ -1,4 +1,3 @@
-import { isTauri } from '@tauri-apps/api/core';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 
 export type WebPushSubscriptionPayload = {
@@ -109,26 +108,18 @@ const extractSubscriptionPayload = (
   };
 };
 
-export const webPushSupported = (): boolean => {
-  if (isTauri()) return false;
-  return (
-    typeof window !== 'undefined' &&
-    typeof navigator !== 'undefined' &&
-    'serviceWorker' in navigator &&
-    Boolean(navigator.serviceWorker) &&
-    'PushManager' in window &&
-    Boolean(window.PushManager) &&
-    'Notification' in window &&
-    Boolean(window.Notification)
-  );
-};
+export const webPushSupported = (): boolean =>
+  typeof window !== 'undefined' &&
+  typeof navigator !== 'undefined' &&
+  'serviceWorker' in navigator &&
+  Boolean(navigator.serviceWorker) &&
+  'PushManager' in window &&
+  Boolean(window.PushManager) &&
+  'Notification' in window &&
+  Boolean(window.Notification);
 
 export const isIosBrowserNotInstalled = (): boolean => {
-  if (
-    isTauri() ||
-    typeof window === 'undefined' ||
-    typeof navigator === 'undefined'
-  ) {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return false;
   }
   const userAgent = navigator.userAgent ?? '';

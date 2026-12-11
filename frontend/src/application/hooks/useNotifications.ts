@@ -12,10 +12,8 @@ import {
 } from '../store/notificheSlice';
 import type { AppDispatch, RootState } from '../store/store';
 import {
-  listenForNotificationClicks,
   listenForServiceWorkerNotificationClicks,
   notificationPermission,
-  notificationSoundSupported,
   notificationsEnabled,
   requestNotificationPermission,
   saveNotificationsEnabled,
@@ -140,7 +138,6 @@ export const useNotifications = (): void => {
 
   useEffect(() => {
     let active = true;
-    let stopListening: (() => void) | undefined;
 
     const triggerOpenUnread = () => {
       if (apriChatNonLettaPiuRecente(store.getState(), dispatch)) {
@@ -165,8 +162,7 @@ export const useNotifications = (): void => {
           notificheConfigurate({
             abilitate: nextPermission === 'granted' && notificationsEnabled(),
             permesso: nextPermission,
-            suonoAbilitato:
-              notificationSoundSupported() && notificationSoundEnabled(),
+            suonoAbilitato: notificationSoundEnabled(),
           }),
         );
       })
@@ -181,22 +177,8 @@ export const useNotifications = (): void => {
           );
         }
       });
-    void listenForNotificationClicks(
-      tacitusId => dispatch(conversazioneSelezionata(tacitusId)),
-      groupId => dispatch(gruppoSelezionato(groupId)),
-    )
-      .then(stop => {
-        if (active) stopListening = stop;
-        else stop();
-      })
-      .catch(() => {
-        if (active) {
-          dispatch(erroreMostrato('Ascolto delle notifiche non disponibile.'));
-        }
-      });
     return () => {
       active = false;
-      stopListening?.();
       stopServiceWorkerClicks();
     };
   }, [dispatch, store]);
@@ -261,7 +243,6 @@ export const useImpostazioniNotifiche = () => {
   const dispatch = useDispatch();
   const store = useStore();
   const notifiche = useSelector(state => state.notifiche);
-  const suonoSupportato = notificationSoundSupported();
 
   const cambiaNotifiche = async () => {
     if (notifiche.abilitate) {
@@ -313,7 +294,6 @@ export const useImpostazioniNotifiche = () => {
   };
 
   const cambiaSuonoNotifiche = (abilitato: boolean) => {
-    if (!notificationSoundSupported()) return;
     saveNotificationSoundEnabled(abilitato);
     dispatch(suonoNotificheCambiato(abilitato));
     if (abilitato) {
@@ -325,6 +305,5 @@ export const useImpostazioniNotifiche = () => {
     cambiaNotifiche,
     cambiaSuonoNotifiche,
     notifiche,
-    suonoSupportato,
   };
 };

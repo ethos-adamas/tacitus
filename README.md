@@ -1,6 +1,6 @@
 # Tacitus
 
-Tacitus è una messaggistica privata end-to-end encrypted per Web (Progressive Web App installabile su smartphone e desktop), Android e iOS con Conversazioni 1-a-1 (testo asincrono e Album foto online-only) e Gruppi testuali privati basati su Sender Keys. Non ha account, directory pubbliche o cronologie permanenti sul server: per comunicare 1-a-1 due Identità devono approvarsi reciprocamente dal vivo la prima volta, mentre in seguito i messaggi testuali (1-a-1 e di Gruppo) viaggiano anche quando il destinatario è offline tramite una coda cifrata temporanea (TTL 7 giorni) accompagnata da notifiche Web Push generiche.
+Tacitus è una messaggistica privata end-to-end encrypted distribuita come Progressive Web App (PWA) installabile su smartphone e desktop, con Conversazioni 1-a-1 (testo asincrono e Album foto online-only) e Gruppi testuali privati basati su Sender Keys. Non ha account, directory pubbliche o cronologie permanenti sul server: per comunicare 1-a-1 due Identità devono approvarsi reciprocamente dal vivo la prima volta, mentre in seguito i messaggi testuali (1-a-1 e di Gruppo) viaggiano anche quando il destinatario è offline tramite una coda cifrata temporanea (TTL 7 giorni) accompagnata da notifiche Web Push generiche.
 
 Tacitus usa la versione 2 del protocollo crittografico e la versione 3 del protocollo wire (esteso nella `2.0.0` con capability negotiation retrocompatibile per `1.4.0`). Il wire V3 sostituisce integralmente V1 e V2: i vecchi frame non sono accettati né migrati.
 
@@ -9,8 +9,7 @@ Le novità per gli utenti dalla versione `0.1.0` alla `2.0.0` sono raccontate in
 ## Componenti
 
 - `protocol/`: core Rust condiviso, usato nativamente nei test e compilato in WebAssembly nel client (handshake SIGMA-I, Double Ratchet con finestra `skipped_keys` ed export/import dello stato crittografico, ricevute di riconnessione, certificati di gruppo e Sender Keys persistibili);
-- `frontend/`: unica SPA React/Vite e **PWA installabile** (`manifest.webmanifest`, Service Worker `/sw.js`, icone app, meta tag iOS e Web Push) per Web e Tauri mobile;
-- `frontend/src-tauri/plugins/identity/`: provider Android Keystore/StrongBox e iOS Secure Enclave/Keychain;
+- `frontend/`: SPA React/Vite e **PWA installabile** (`manifest.webmanifest`, Service Worker `/sw.js`, icone app, meta tag iOS e Web Push);
 - `backend/`: registry e relay WebSocket Axum con `SqliteStore` locale minimo (`DATABASE_PATH`, in-memory `:memory:` quando omesso), coda cifrata offline P2, worker Web Push asincrono (RFC 8291 + VAPID con anti-SSRF) e listener interno `/metrics` senza PII;
 - `deploy/`: deploy K3s a replica singola (`Recreate`, PVC `tacitus-backend-data` da `1Gi` su `local-path` e Secret opzionale `tacitus-vapid`);
 - [`deploy/monitoring/`](deploy/monitoring/README.md): stack K3s di osservabilità (VictoriaMetrics, `node-exporter`, `kube-state-metrics`, Grafana) accessibile esclusivamente via Tailscale.
@@ -27,11 +26,7 @@ L'Identità contiene un nickname immutabile e una chiave pubblica ECDSA P-256 SE
 0x02 | nickname_len:u8 | nickname_ascii | 0x41 | p256_public_key:65
 ```
 
-Il nickname viene normalizzato in minuscolo e deve rispettare `^[a-z0-9_]{3,24}$`. La chiave privata è non esportabile:
-
-- Web: `CryptoKey` WebCrypto in IndexedDB;
-- Android: P-256 in Android Keystore, StrongBox quando disponibile;
-- iOS: P-256 nel Secure Enclave; il simulatore usa Keychain software per consentire lo sviluppo.
+Il nickname viene normalizzato in minuscolo e deve rispettare `^[a-z0-9_]{3,24}$`. La chiave privata è una `CryptoKey` WebCrypto non esportabile memorizzata in IndexedDB.
 
 Il Tacitus ID è lungo 128 bit:
 
@@ -162,11 +157,7 @@ I Gruppi estendono il modello E2EE a relay cieco di Tacitus alle chat multi-part
 
 ### Cronologia locale, PWA, Web Push e interfaccia desktop
 
-La Conversazione è separata dalla Sessione. Il client conserva testo, bozze, riferimenti agli Album, consenso, ricevute di riconnessione, stati crittografici delle sessioni `offline_capable` e Gruppi (inclusa la cronologia locale cifrata, certificati e stati pairwise/Sender Key) in uno snapshot cifrato:
-
-- Web: AES-256-GCM con chiave WebCrypto non esportabile;
-- Android: AES-256-GCM con chiave Android Keystore/StrongBox;
-- iOS: AES-256-GCM con chiave `ThisDeviceOnly` in Keychain.
+La Conversazione è separata dalla Sessione. Il client conserva testo, bozze, riferimenti agli Album, consenso, ricevute di riconnessione, stati crittografici delle sessioni `offline_capable` e Gruppi (inclusa la cronologia locale cifrata, certificati e stati pairwise/Sender Key) in uno snapshot cifrato AES-256-GCM con chiave WebCrypto non esportabile.
 
 Gli Album sono record cifrati separati in IndexedDB, identificati da UUID opachi; il Contatto e le foto stanno nel ciphertext. La cancellazione di un Contatto elimina i relativi Album. Non vengono misurati lo spazio disponibile né imposte quote complessive o cancellazioni automatiche: un errore di spazio viene segnalato e non crea un Album incompleto. Un crash può lasciare un asset temporaneo non referenziato; non è prevista manutenzione automatica dello spazio.
 
@@ -178,7 +169,7 @@ Il client segue inizialmente il tema del sistema e conserva un'eventuale scelta 
   - **Android**: installabile da browser o PWA standalone con supporto diretto alle notifiche Web Push.
   - **iOS / iPadOS (Safari 16.4+)**: le notifiche Web Push sono attive esclusivamente quando l'app viene aggiunta alla schermata Home (**Condividi → Aggiungi alla schermata Home**); se aperta nel browser Safari non installato, le Impostazioni mostrano una guida dedicata.
 - **Notifiche Web Push cifrate (RFC 8291 + VAPID)**: quando `Notifiche` è abilitato su Web/PWA e `auth.ready` fornisce `vapid_public_key`, il frontend registra `/sw.js`, sottoscrive `PushManager` e sincronizza la subscription via `push.subscribe` (massimo **5** subscription per `tacitus_id` in SQLite). Ogni volta che un messaggio o invito viene accodato per un destinatario offline, un worker asincrono dedicato sul backend (fuori dal loop di `RelayActor`) cifra il payload generico zero-PII `{"v":1,"event":"new_message"}` con RFC 8291 (`aes128gcm`), firma il token VAPID ES256, applica rate-limit/coalescing (massimo 1 push ogni **5 secondi** per `tacitus_id`), impone controlli anti-SSRF rigorosi (solo `https://`, blocco IP privati/loopback/link-local/riservati e hostname single-label, risoluzione DNS con IP pinning, zero redirect HTTP, timeout `5s`) e rimuove automaticamente le subscription scadute su HTTP `404`/`410 Gone`. Quando una finestra dell'app è già visibile e focalizzata `/sw.js` sopprime il banner; altrimenti mostra una notifica push strettamente generica zero-PII *«Tacitus — Hai ricevuto un nuovo messaggio»* (zero mittente, zero gruppo, zero testo).
-- **Notifiche desktop in-app e suono (desktop)**: le notifiche desktop/Tauri per messaggi 1-a-1 restano generiche (*«Tacitus — Hai ricevuto un nuovo messaggio»*), mentre le notifiche live in-app dei Gruppi mostrano localmente sul dispositivo aperto soltanto il nome del Gruppo (*«Tacitus · <nome> — Nuovo messaggio in <nome>»*, senza mittente né testo del messaggio). Nel popover Impostazioni, sotto `Notifiche`, l'opzione opt-in separata **Suono notifiche** (visibile su browser desktop e nascosta sulle piattaforme mobile Tauri Android/iOS dove i suoni appartengono al canale di notifica nativo, persistita in `localStorage` sotto `tacitus.v3.notifications.sound`) sintetizza un breve segnale acustico tramite **Web Audio API** (CSP-safe, senza risorse esterne) esclusivamente quando scatta una notifica desktop, più una breve anteprima all'attivazione.
+- **Notifiche desktop in-app e suono**: le notifiche browser per messaggi 1-a-1 e Gruppi restano generiche (*«Tacitus — Hai ricevuto un nuovo messaggio»*, senza mittente, nome del Gruppo né testo del messaggio). Nel popover Impostazioni, sotto `Notifiche`, l'opzione opt-in separata **Suono notifiche** (persistita in `localStorage` sotto `tacitus.v3.notifications.sound`) sintetizza un breve segnale acustico tramite **Web Audio API** (CSP-safe, senza risorse esterne) esclusivamente quando scatta una notifica desktop, più una breve anteprima all'attivazione.
 - **Sidebar ridimensionabile su PC**: sui viewport desktop (`> 720px`) una maniglia accessibile (`role="separator"`) lungo il pannello Conversazioni permette di regolare `--sidebar-width` tra **`240px`** e **`min(520px, 45vw)`** (default **`340px`**) tramite trascinamento, frecce Sinistra/Destra (`16px`) oppure doppio clic / `Home` per il ripristino; il valore è salvato in `localStorage` (`tacitus.v3.sidebar.width`) e viene clampato dinamicamente al ridimensionamento della finestra. Su mobile (`<= 720px`) la maniglia è nascosta e la navigazione a vista singola resta invariata.
 
 ## Protocollo wire V3

@@ -35,9 +35,11 @@ const BOB_ID = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const CAROL_ID = parseTacitusId('4H4EY-7Q286-1QK7F-R48V1-R05ZKD');
 
 const aliceIdentity: LocalIdentity = {
-  provider: 'native',
+  provider: 'browser',
   nickname: 'alice',
   publicKey: new Uint8Array(32).fill(1),
+  privateKey: {} as CryptoKey,
+  storageKey: {} as CryptoKey,
   tacitusId: ALICE_ID,
   deviceId: 'dev_a1',
 };

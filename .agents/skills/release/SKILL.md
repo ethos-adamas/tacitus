@@ -29,20 +29,17 @@ Choose `X.Y.Z` with **no leading `v`** (enforced by `.github/scripts/release-tit
 ## 2. Bump all version manifests and lockfiles
 
 Set `version` to `X.Y.Z` in every workspace manifest:
-- `frontend/package.json` (`frontend/src-tauri/tauri.conf.json` reads from it)
+- `frontend/package.json`
 - `backend/Cargo.toml`
 - `protocol/Cargo.toml`
-- `frontend/src-tauri/Cargo.toml`
-- `frontend/src-tauri/plugins/identity/Cargo.toml`
 
-Refresh both Cargo lockfiles offline so external dependencies stay pinned:
+Refresh the Cargo lockfile offline so external dependencies stay pinned:
 
 ```bash
 cargo update --workspace --offline
-cargo update --manifest-path frontend/src-tauri/Cargo.toml --workspace --offline
 ```
 
-**Done when:** all 7 manifests/lockfiles match `X.Y.Z` and `git diff Cargo.lock frontend/src-tauri/Cargo.lock` shows only Tacitus workspace crates updated.
+**Done when:** all 4 manifests/lockfiles match `X.Y.Z` and `git diff Cargo.lock` shows only Tacitus workspace crates updated.
 
 ## 3. Update root `CHANGELOG.md` for end users
 
