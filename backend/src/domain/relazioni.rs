@@ -1,6 +1,3 @@
-use std::str::FromStr;
-
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use tacitus_protocol::{IdentityDocument, parse_tacitus_id, verify_reconnect_receipt};
 
 use crate::domain::identita::TacitusId;
@@ -11,7 +8,8 @@ pub const MASSIME_RICHIESTE_CONTATTO_USCENTI: usize = 5;
 pub const MASSIME_RICHIESTE_CONTATTO_ENTRANTI: usize = 10;
 pub const MASSIME_RICHIESTE_CONTATTO_PER_FINESTRA: usize = 10;
 pub const FINESTRA_RATE_LIMIT_RICHIESTE_SECS: i64 = 600;
-const MASSIMA_LUNGHEZZA_BASE64_RICEVUTA: usize = 128;
+pub const CONTACT_REQUEST_TTL_SECS: i64 = 604_800;
+pub const BLOCK_TOMBSTONE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RispostaRichiestaContatto {
@@ -32,25 +30,13 @@ pub struct RicevutaRiconnessione {
 pub struct RicevutaNonValida;
 
 impl RicevutaRiconnessione {
-    /// Parses and validates the signer identity document fields for a reconnect receipt.
-    pub fn parse(
-        tacitus_id: &str,
+    /// Constructs and validates the signer identity document fields for a reconnect receipt.
+    pub fn new(
+        firmatario: TacitusId,
         nickname: &str,
-        chiave_pubblica_b64: &str,
-        firma_b64: &str,
+        chiave_pubblica: Vec<u8>,
+        firma: Vec<u8>,
     ) -> Result<Self, RicevutaNonValida> {
-        let firmatario = TacitusId::from_str(tacitus_id).map_err(|_| RicevutaNonValida)?;
-        if chiave_pubblica_b64.len() > MASSIMA_LUNGHEZZA_BASE64_RICEVUTA
-            || firma_b64.len() > MASSIMA_LUNGHEZZA_BASE64_RICEVUTA
-        {
-            return Err(RicevutaNonValida);
-        }
-        let chiave_pubblica = URL_SAFE_NO_PAD
-            .decode(chiave_pubblica_b64)
-            .map_err(|_| RicevutaNonValida)?;
-        let firma = URL_SAFE_NO_PAD
-            .decode(firma_b64)
-            .map_err(|_| RicevutaNonValida)?;
         if firma.len() != 64 {
             return Err(RicevutaNonValida);
         }

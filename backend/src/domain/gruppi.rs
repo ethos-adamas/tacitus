@@ -1,6 +1,5 @@
 use std::{fmt, str::FromStr};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use tacitus_protocol::{
     IdentityDocument, format_group_id, normalize_group_name, parse_group_id, parse_tacitus_id,
     verify_group_dissolve, verify_group_member, verify_group_revoke,
@@ -18,7 +17,6 @@ pub const MASSIME_REVOCHE_PER_GRUPPO: usize = 256;
 pub const MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA: usize = 64;
 pub const MASSIMI_GRUPPI_SCIOLTI: usize = 4_096;
 pub const MASSIMI_GRUPPI_IN_MEMORIA: usize = 4_096;
-const MASSIMA_LUNGHEZZA_BASE64_GRUPPO: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GruppoNonValido;
@@ -84,9 +82,9 @@ pub enum TipoPayloadPairwiseGruppo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevocaGruppo {
-    pub destinatario: TacitusId,
-    pub epoca: u64,
-    pub firma: Vec<u8>,
+    destinatario: TacitusId,
+    epoca: u64,
+    firma: Vec<u8>,
 }
 
 impl RevocaGruppo {
@@ -106,16 +104,16 @@ impl RevocaGruppo {
         })
     }
 
-    /// Parses a wire revocation entry from canonical fields and base64url signature.
-    pub fn parse(destinatario: &str, epoca: u64, firma_b64: &str) -> Result<Self, GruppoNonValido> {
-        let destinatario = TacitusId::from_str(destinatario).map_err(|_| GruppoNonValido)?;
-        let firma = decodifica_firma(firma_b64)?;
-        Self::new(destinatario, epoca, firma)
+    pub fn destinatario(&self) -> &TacitusId {
+        &self.destinatario
     }
 
-    /// Encodes the 64-byte raw signature as base64url without padding.
-    pub fn firma_b64(&self) -> String {
-        URL_SAFE_NO_PAD.encode(&self.firma)
+    pub fn epoca(&self) -> u64 {
+        self.epoca
+    }
+
+    pub fn firma(&self) -> &[u8] {
+        &self.firma
     }
 
     /// Verifies this revocation signature against the group ID and creator document.
@@ -148,30 +146,6 @@ pub struct MembroStatoGruppo {
     pub epoca: u64,
     pub online: bool,
     pub device_ids: Vec<DeviceId>,
-}
-
-/// Decodes a base64url-encoded SEC1 public key within wire bounds.
-pub fn decodifica_chiave_pubblica(chiave_b64: &str) -> Result<Vec<u8>, GruppoNonValido> {
-    if chiave_b64.len() > MASSIMA_LUNGHEZZA_BASE64_GRUPPO {
-        return Err(GruppoNonValido);
-    }
-    URL_SAFE_NO_PAD
-        .decode(chiave_b64)
-        .map_err(|_| GruppoNonValido)
-}
-
-/// Decodes a base64url-encoded 64-byte ECDSA P-256 signature within wire bounds.
-pub fn decodifica_firma(firma_b64: &str) -> Result<Vec<u8>, GruppoNonValido> {
-    if firma_b64.len() > MASSIMA_LUNGHEZZA_BASE64_GRUPPO {
-        return Err(GruppoNonValido);
-    }
-    let firma = URL_SAFE_NO_PAD
-        .decode(firma_b64)
-        .map_err(|_| GruppoNonValido)?;
-    if firma.len() != 64 {
-        return Err(GruppoNonValido);
-    }
-    Ok(firma)
 }
 
 /// Builds and validates a protocol `IdentityDocument` from an authenticated identity.

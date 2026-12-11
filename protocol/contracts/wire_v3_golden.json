@@ -1,0 +1,981 @@
+{
+  "version": 3,
+  "limits": {
+    "maxMessageLength": 4000,
+    "maxReconnectReceipts": 64,
+    "maxBlocksPerIdentity": 1024,
+    "groupNameMin": 3,
+    "groupNameMax": 32,
+    "maxActiveGroups": 16,
+    "maxGroupMembers": 32,
+    "maxGroupPendingInvites": 32,
+    "maxGroupRevocations": 256,
+    "wsCloseDeviceRevokedCode": 4001,
+    "wsCloseDeviceRevokedReason": "device revoked",
+    "wsCloseSessionReplacedReason": "session replaced"
+  },
+  "errorCodes": [
+    "server_busy",
+    "server_unavailable",
+    "authentication_failed",
+    "identity_collision",
+    "contact_unavailable",
+    "invalid_request",
+    "too_many_contacts",
+    "group_member_revoked",
+    "group_dissolved",
+    "group_unavailable",
+    "too_many_groups",
+    "payload_too_large",
+    "offline_queue_full",
+    "rate_limited",
+    "device_revoked"
+  ],
+  "clientFrames": [
+    {
+      "name": "Auth response",
+      "expectedType": "auth.respond",
+      "json": {
+        "v": 3,
+        "type": "auth.respond",
+        "nickname": "alice",
+        "identity_nickname": "alice_main",
+        "public_key": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+        "signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw",
+        "features": ["offline_delivery", "multi_device"],
+        "device_id": "01040-G2081-040G2-08104-0G2081",
+        "label": "Laptop",
+        "tacitus_id": "69Q4V-2QMSV-DN7SF-VHAT5-ZH2BET"
+      }
+    },
+    {
+      "name": "Sync blocked identities",
+      "expectedType": "contact.blocks.sync",
+      "json": {
+        "v": 3,
+        "type": "contact.blocks.sync",
+        "tacitus_ids": ["39PQ4-V8TST-4VBPB-0S17P-TRB0A3"]
+      }
+    },
+    {
+      "name": "Sync reconnection receipts",
+      "expectedType": "contact.reconnect.sync",
+      "json": {
+        "v": 3,
+        "type": "contact.reconnect.sync",
+        "request_id": "req-reconnect",
+        "contacts": [
+          {
+            "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+            "nickname": "bob",
+            "public_key": "BHzyexiNA09-ilI4AwS1GsPAiWnid_IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E",
+            "signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Add contact intent",
+      "expectedType": "contact.add",
+      "json": {
+        "v": 3,
+        "type": "contact.add",
+        "request_id": "req-contact-add",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Cancel contact intent",
+      "expectedType": "contact.cancel",
+      "json": {
+        "v": 3,
+        "type": "contact.cancel",
+        "request_id": "req-contact-cancel",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Send contact request with PoW",
+      "expectedType": "contact.request",
+      "json": {
+        "v": 3,
+        "type": "contact.request",
+        "request_id": "req-contact-request",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "pow_nonce": 42
+      }
+    },
+    {
+      "name": "Cancel outgoing contact request",
+      "expectedType": "contact.request.cancel",
+      "json": {
+        "v": 3,
+        "type": "contact.request.cancel",
+        "request_id": "req-contact-request-cancel",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Respond to incoming contact request",
+      "expectedType": "contact.request.respond",
+      "json": {
+        "v": 3,
+        "type": "contact.request.respond",
+        "request_id": "req-contact-request-respond",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "action": "accept"
+      }
+    },
+    {
+      "name": "Remove contact",
+      "expectedType": "contact.remove",
+      "json": {
+        "v": 3,
+        "type": "contact.remove",
+        "request_id": "req-contact-remove",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Block contact",
+      "expectedType": "contact.block",
+      "json": {
+        "v": 3,
+        "type": "contact.block",
+        "request_id": "req-contact-block",
+        "tacitus_id": "39PQ4-V8TST-4VBPB-0S17P-TRB0A3"
+      }
+    },
+    {
+      "name": "Unblock contact",
+      "expectedType": "contact.unblock",
+      "json": {
+        "v": 3,
+        "type": "contact.unblock",
+        "request_id": "req-contact-unblock",
+        "tacitus_id": "39PQ4-V8TST-4VBPB-0S17P-TRB0A3"
+      }
+    },
+    {
+      "name": "Send 1:1 handshake",
+      "expectedType": "handshake.send",
+      "json": {
+        "v": 3,
+        "type": "handshake.send",
+        "request_id": "req-handshake",
+        "to_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "to_device_id": "01040-G2081-040G2-08104-0G2081",
+        "body": "handshake-ciphertext-v3"
+      }
+    },
+    {
+      "name": "Send 1:1 encrypted message",
+      "expectedType": "message.send",
+      "json": {
+        "v": 3,
+        "type": "message.send",
+        "request_id": "req-message",
+        "to_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "to_device_id": "01040-G2081-040G2-08104-0G2081",
+        "body": "message-ciphertext-v3"
+      }
+    },
+    {
+      "name": "Join or announce group membership",
+      "expectedType": "group.join",
+      "json": {
+        "v": 3,
+        "type": "group.join",
+        "request_id": "req-group-join",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "group_name": "Core Team",
+        "creator_id": "69Q4V-2QMSV-DN7SF-VHAT5-ZH2BET",
+        "creator_nickname": "alice",
+        "creator_identity_nickname": "alice_main",
+        "creator_public_key": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+        "member_epoch": 1,
+        "member_signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw",
+        "revocations": [
+          {
+            "target_id": "39PQ4-V8TST-4VBPB-0S17P-TRB0A3",
+            "epoch": 2,
+            "revocation_signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Send group invite",
+      "expectedType": "group.invite.send",
+      "json": {
+        "v": 3,
+        "type": "group.invite.send",
+        "request_id": "req-group-invite",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "group_name": "Core Team",
+        "target_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "creator_nickname": "alice",
+        "creator_identity_nickname": "alice_main",
+        "creator_public_key": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+        "member_epoch": 1,
+        "member_signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+      }
+    },
+    {
+      "name": "Cancel group invite",
+      "expectedType": "group.invite.cancel",
+      "json": {
+        "v": 3,
+        "type": "group.invite.cancel",
+        "request_id": "req-group-invite-cancel",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "target_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Respond to group invite",
+      "expectedType": "group.invite.respond",
+      "json": {
+        "v": 3,
+        "type": "group.invite.respond",
+        "request_id": "req-group-invite-respond",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "accepted": true
+      }
+    },
+    {
+      "name": "Remove group member",
+      "expectedType": "group.member.remove",
+      "json": {
+        "v": 3,
+        "type": "group.member.remove",
+        "request_id": "req-group-remove",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "target_id": "39PQ4-V8TST-4VBPB-0S17P-TRB0A3",
+        "epoch": 2,
+        "revocation_signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+      }
+    },
+    {
+      "name": "Delete group",
+      "expectedType": "group.delete",
+      "json": {
+        "v": 3,
+        "type": "group.delete",
+        "request_id": "req-group-delete",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "dissolution_signature": "zc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3NzQ"
+      }
+    },
+    {
+      "name": "Leave group",
+      "expectedType": "group.leave",
+      "json": {
+        "v": 3,
+        "type": "group.leave",
+        "request_id": "req-group-leave",
+        "group_id": "0G208-1040G-20810-40G20-81040G"
+      }
+    },
+    {
+      "name": "Send group pairwise payload",
+      "expectedType": "group.pairwise.send",
+      "json": {
+        "v": 3,
+        "type": "group.pairwise.send",
+        "request_id": "req-group-pairwise",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "to_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "to_device_id": "01040-G2081-040G2-08104-0G2081",
+        "kind": "sender_key",
+        "body": "group-sender-key-ciphertext"
+      }
+    },
+    {
+      "name": "Send group message",
+      "expectedType": "group.message.send",
+      "json": {
+        "v": 3,
+        "type": "group.message.send",
+        "request_id": "req-group-message",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "body": "group-message-ciphertext"
+      }
+    },
+    {
+      "name": "Subscribe to Web Push",
+      "expectedType": "push.subscribe",
+      "json": {
+        "v": 3,
+        "type": "push.subscribe",
+        "request_id": "req-push-subscribe",
+        "endpoint": "https://push.example/subscription/1",
+        "keys": {
+          "p256dh": "BLAaFyp2pGAsktMkLLiX3eMCTHQN67IVtMawquk8IpGp6FwQdDI32tVv7A4t-6cDeRwA93Acfha9_XxIU4_Hf-I",
+          "auth": "d3d3d3d3d3d3d3d3d3d3dw"
+        }
+      }
+    },
+    {
+      "name": "Unsubscribe from Web Push",
+      "expectedType": "push.unsubscribe",
+      "json": {
+        "v": 3,
+        "type": "push.unsubscribe",
+        "request_id": "req-push-unsubscribe",
+        "endpoint": "https://push.example/subscription/1"
+      }
+    },
+    {
+      "name": "Register identity passkey",
+      "expectedType": "device.passkey.register",
+      "json": {
+        "v": 3,
+        "type": "device.passkey.register",
+        "request_id": "req-passkey-register",
+        "credential_id": "mZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZk",
+        "public_key": "BI5TO2-gv3tGJbswZnwB-2B--fi4qA_vWzAGKHAxh7Kjc-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ",
+        "rp_id": "tacitus.example"
+      }
+    },
+    {
+      "name": "Authorize linked device (direct signature)",
+      "expectedType": "device.authorize",
+      "json": {
+        "v": 3,
+        "type": "device.authorize",
+        "request_id": "req-device-authorize",
+        "device_id": "01040-G2081-040G2-08104-0G2081",
+        "label": "Laptop",
+        "device_public_key": "BFFZC3pRUUDS14TIVghmj9_vjIL9H1vlJCFVSg3D0DPt4MF9qJBKcn2K4b82v4p5Jg0BLwDU2AiI0dC7RP2hbaQ",
+        "epoch": 1,
+        "auth_kind": "direct",
+        "signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw",
+        "key_bundle": "eyJlbmNyeXB0ZWQiOiJ0ZXN0In0"
+      }
+    },
+    {
+      "name": "Revoke linked device (WebAuthn assertion)",
+      "expectedType": "device.revoke",
+      "json": {
+        "v": 3,
+        "type": "device.revoke",
+        "request_id": "req-device-revoke",
+        "target_device_id": "02081-040G2-08104-0G208-1040G2",
+        "epoch": 2,
+        "auth_kind": "webauthn",
+        "signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw",
+        "authenticator_data": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMw",
+        "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZEdWemRBIiwib3JpZ2luIjoiaHR0cHM6Ly90YWNpdHVzLmV4YW1wbGUifQ"
+      }
+    },
+    {
+      "name": "List identity devices",
+      "expectedType": "device.list",
+      "json": {
+        "v": 3,
+        "type": "device.list",
+        "request_id": "req-device-list"
+      }
+    },
+    {
+      "name": "Send intra-identity device sync payload",
+      "expectedType": "device.sync.send",
+      "json": {
+        "v": 3,
+        "type": "device.sync.send",
+        "request_id": "req-device-sync",
+        "to_device_id": "02081-040G2-08104-0G208-1040G2",
+        "sync_kind": "delta",
+        "body": "device-sync-delta-ciphertext"
+      }
+    },
+    {
+      "name": "Update signed identity nickname",
+      "expectedType": "identity.nickname.update",
+      "json": {
+        "v": 3,
+        "type": "identity.nickname.update",
+        "request_id": "req-nickname-update",
+        "nickname": "alice_new",
+        "updated_at": 1740000000000,
+        "signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+      }
+    }
+  ],
+  "serverFrames": [
+    {
+      "name": "Auth challenge",
+      "expectedType": "auth.challenge",
+      "json": {
+        "v": 3,
+        "type": "auth.challenge",
+        "nonce": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU"
+      }
+    },
+    {
+      "name": "Auth ready",
+      "expectedType": "auth.ready",
+      "json": {
+        "v": 3,
+        "type": "auth.ready",
+        "nickname": "alice",
+        "identity_nickname": "alice_main",
+        "nickname_updated_at": 1740000000000,
+        "tacitus_id": "69Q4V-2QMSV-DN7SF-VHAT5-ZH2BET",
+        "device_id": "01040-G2081-040G2-08104-0G2081",
+        "key_bundle": "eyJlbmNyeXB0ZWQiOiJ0ZXN0In0",
+        "vapid_public_key": "BOJTSjUy0I-7oC3eZZ7mK9ADH-LbeFWW71CTAkRrAwhS4PFXWkxjPMcZ3-5f2oYtdk78lsPzDuAFXELCPxhO2MY",
+        "blocked_ids": ["39PQ4-V8TST-4VBPB-0S17P-TRB0A3"]
+      }
+    },
+    {
+      "name": "Offline queue drained",
+      "expectedType": "queue.drained",
+      "json": {
+        "v": 3,
+        "type": "queue.drained"
+      }
+    },
+    {
+      "name": "Contact intent pending",
+      "expectedType": "contact.pending",
+      "json": {
+        "v": 3,
+        "type": "contact.pending",
+        "request_id": "req-contact-add",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Contact request sent",
+      "expectedType": "contact.request.sent",
+      "json": {
+        "v": 3,
+        "type": "contact.request.sent",
+        "request_id": "req-contact-request",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Contact request received",
+      "expectedType": "contact.request.received",
+      "json": {
+        "v": 3,
+        "type": "contact.request.received",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "nickname": "bob",
+        "created_at": 1740000000
+      }
+    },
+    {
+      "name": "Contact request removed",
+      "expectedType": "contact.request.removed",
+      "json": {
+        "v": 3,
+        "type": "contact.request.removed",
+        "request_id": "req-contact-request-cancel",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Contact matched",
+      "expectedType": "contact.matched",
+      "json": {
+        "v": 3,
+        "type": "contact.matched",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "nickname": "bob",
+        "online": true,
+        "peer_features": ["offline_delivery", "multi_device"],
+        "devices": ["01040-G2081-040G2-08104-0G2081"]
+      }
+    },
+    {
+      "name": "Contact reconnection synced",
+      "expectedType": "contact.reconnect.synced",
+      "json": {
+        "v": 3,
+        "type": "contact.reconnect.synced",
+        "request_id": "req-reconnect"
+      }
+    },
+    {
+      "name": "Contact state changed",
+      "expectedType": "contact.state",
+      "json": {
+        "v": 3,
+        "type": "contact.state",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "active": true
+      }
+    },
+    {
+      "name": "Contact removed",
+      "expectedType": "contact.removed",
+      "json": {
+        "v": 3,
+        "type": "contact.removed",
+        "request_id": "req-contact-remove",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Contact blocked",
+      "expectedType": "contact.blocked",
+      "json": {
+        "v": 3,
+        "type": "contact.blocked",
+        "request_id": "req-contact-block",
+        "tacitus_id": "39PQ4-V8TST-4VBPB-0S17P-TRB0A3"
+      }
+    },
+    {
+      "name": "Contact unblocked",
+      "expectedType": "contact.unblocked",
+      "json": {
+        "v": 3,
+        "type": "contact.unblocked",
+        "request_id": "req-contact-unblock",
+        "tacitus_id": "39PQ4-V8TST-4VBPB-0S17P-TRB0A3"
+      }
+    },
+    {
+      "name": "Presence changed",
+      "expectedType": "presence.changed",
+      "json": {
+        "v": 3,
+        "type": "presence.changed",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "online": true,
+        "devices": ["01040-G2081-040G2-08104-0G2081"]
+      }
+    },
+    {
+      "name": "Handshake sent",
+      "expectedType": "handshake.sent",
+      "json": {
+        "v": 3,
+        "type": "handshake.sent",
+        "request_id": "req-handshake"
+      }
+    },
+    {
+      "name": "Handshake received",
+      "expectedType": "handshake.received",
+      "json": {
+        "v": 3,
+        "type": "handshake.received",
+        "from_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "from_device_id": "01040-G2081-040G2-08104-0G2081",
+        "body": "handshake-ciphertext-v3"
+      }
+    },
+    {
+      "name": "Message sent",
+      "expectedType": "message.sent",
+      "json": {
+        "v": 3,
+        "type": "message.sent",
+        "request_id": "req-message",
+        "queued": false
+      }
+    },
+    {
+      "name": "Message received",
+      "expectedType": "message.received",
+      "json": {
+        "v": 3,
+        "type": "message.received",
+        "from_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "from_device_id": "01040-G2081-040G2-08104-0G2081",
+        "body": "message-ciphertext-v3"
+      }
+    },
+    {
+      "name": "Group state snapshot",
+      "expectedType": "group.state",
+      "json": {
+        "v": 3,
+        "type": "group.state",
+        "request_id": "req-group-join",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "group_name": "Core Team",
+        "creator_id": "69Q4V-2QMSV-DN7SF-VHAT5-ZH2BET",
+        "members": [
+          {
+            "tacitus_id": "69Q4V-2QMSV-DN7SF-VHAT5-ZH2BET",
+            "nickname": "alice",
+            "member_epoch": 1,
+            "online": true,
+            "device_ids": ["01040-G2081-040G2-08104-0G2081"]
+          }
+        ],
+        "revocations": [
+          {
+            "target_id": "39PQ4-V8TST-4VBPB-0S17P-TRB0A3",
+            "epoch": 2,
+            "revocation_signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Group member online",
+      "expectedType": "group.member.online",
+      "json": {
+        "v": 3,
+        "type": "group.member.online",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "nickname": "bob",
+        "member_epoch": 1,
+        "device_id": "01040-G2081-040G2-08104-0G2081",
+        "device_ids": ["01040-G2081-040G2-08104-0G2081"]
+      }
+    },
+    {
+      "name": "Group member offline",
+      "expectedType": "group.member.offline",
+      "json": {
+        "v": 3,
+        "type": "group.member.offline",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "device_id": "01040-G2081-040G2-08104-0G2081",
+        "online": false
+      }
+    },
+    {
+      "name": "Group member left",
+      "expectedType": "group.member.left",
+      "json": {
+        "v": 3,
+        "type": "group.member.left",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Group member removed",
+      "expectedType": "group.member.removed",
+      "json": {
+        "v": 3,
+        "type": "group.member.removed",
+        "request_id": "req-group-remove",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "target_id": "39PQ4-V8TST-4VBPB-0S17P-TRB0A3",
+        "epoch": 2,
+        "revocation_signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+      }
+    },
+    {
+      "name": "Group dissolved",
+      "expectedType": "group.dissolved",
+      "json": {
+        "v": 3,
+        "type": "group.dissolved",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "dissolution_signature": "zc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3NzQ"
+      }
+    },
+    {
+      "name": "Group invite received",
+      "expectedType": "group.invite.received",
+      "json": {
+        "v": 3,
+        "type": "group.invite.received",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "group_name": "Core Team",
+        "creator_id": "69Q4V-2QMSV-DN7SF-VHAT5-ZH2BET",
+        "creator_nickname": "alice",
+        "creator_identity_nickname": "alice_main",
+        "creator_public_key": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+        "member_epoch": 1,
+        "member_signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+      }
+    },
+    {
+      "name": "Group invite sent",
+      "expectedType": "group.invite.sent",
+      "json": {
+        "v": 3,
+        "type": "group.invite.sent",
+        "request_id": "req-group-invite",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "target_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Group invite cancelled",
+      "expectedType": "group.invite.cancelled",
+      "json": {
+        "v": 3,
+        "type": "group.invite.cancelled",
+        "request_id": "req-group-invite-cancel",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "target_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Group invite accepted",
+      "expectedType": "group.invite.accepted",
+      "json": {
+        "v": 3,
+        "type": "group.invite.accepted",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "target_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "member_epoch": 1
+      }
+    },
+    {
+      "name": "Group invite declined",
+      "expectedType": "group.invite.declined",
+      "json": {
+        "v": 3,
+        "type": "group.invite.declined",
+        "request_id": "req-group-invite-decline",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "target_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C"
+      }
+    },
+    {
+      "name": "Group pairwise payload sent",
+      "expectedType": "group.pairwise.sent",
+      "json": {
+        "v": 3,
+        "type": "group.pairwise.sent",
+        "request_id": "req-group-pairwise",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "to_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "kind": "sender_key"
+      }
+    },
+    {
+      "name": "Group pairwise payload received",
+      "expectedType": "group.pairwise.received",
+      "json": {
+        "v": 3,
+        "type": "group.pairwise.received",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "from_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "from_device_id": "01040-G2081-040G2-08104-0G2081",
+        "kind": "sender_key",
+        "body": "group-sender-key-ciphertext"
+      }
+    },
+    {
+      "name": "Group message sent",
+      "expectedType": "group.message.sent",
+      "json": {
+        "v": 3,
+        "type": "group.message.sent",
+        "request_id": "req-group-message",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "queued_count": 1
+      }
+    },
+    {
+      "name": "Group message received",
+      "expectedType": "group.message.received",
+      "json": {
+        "v": 3,
+        "type": "group.message.received",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "from_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "from_device_id": "01040-G2081-040G2-08104-0G2081",
+        "body": "group-message-ciphertext"
+      }
+    },
+    {
+      "name": "Group left confirmation",
+      "expectedType": "group.left",
+      "json": {
+        "v": 3,
+        "type": "group.left",
+        "request_id": "req-group-leave",
+        "group_id": "0G208-1040G-20810-40G20-81040G"
+      }
+    },
+    {
+      "name": "Group deleted confirmation",
+      "expectedType": "group.deleted",
+      "json": {
+        "v": 3,
+        "type": "group.deleted",
+        "request_id": "req-group-delete",
+        "group_id": "0G208-1040G-20810-40G20-81040G"
+      }
+    },
+    {
+      "name": "Push subscribed",
+      "expectedType": "push.subscribed",
+      "json": {
+        "v": 3,
+        "type": "push.subscribed",
+        "request_id": "req-push-subscribe"
+      }
+    },
+    {
+      "name": "Push unsubscribed",
+      "expectedType": "push.unsubscribed",
+      "json": {
+        "v": 3,
+        "type": "push.unsubscribed",
+        "request_id": "req-push-unsubscribe"
+      }
+    },
+    {
+      "name": "Identity passkey registered",
+      "expectedType": "device.passkey.registered",
+      "json": {
+        "v": 3,
+        "type": "device.passkey.registered",
+        "request_id": "req-passkey-register",
+        "passkey": {
+          "credential_id": "mZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZk",
+          "public_key": "BI5TO2-gv3tGJbswZnwB-2B--fi4qA_vWzAGKHAxh7Kjc-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ",
+          "rp_id": "tacitus.example"
+        }
+      }
+    },
+    {
+      "name": "Linked device authorized",
+      "expectedType": "device.authorized",
+      "json": {
+        "v": 3,
+        "type": "device.authorized",
+        "request_id": "req-device-authorize",
+        "device": {
+          "device_id": "01040-G2081-040G2-08104-0G2081",
+          "label": "Laptop",
+          "device_public_key": "BFFZC3pRUUDS14TIVghmj9_vjIL9H1vlJCFVSg3D0DPt4MF9qJBKcn2K4b82v4p5Jg0BLwDU2AiI0dC7RP2hbaQ",
+          "epoch": 1,
+          "online": true
+        }
+      }
+    },
+    {
+      "name": "Linked device revoked",
+      "expectedType": "device.revoked",
+      "json": {
+        "v": 3,
+        "type": "device.revoked",
+        "request_id": "req-device-revoke",
+        "revocation": {
+          "target_device_id": "02081-040G2-08104-0G208-1040G2",
+          "epoch": 2,
+          "auth_kind": "webauthn",
+          "signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+        }
+      }
+    },
+    {
+      "name": "Device list state",
+      "expectedType": "device.list.state",
+      "json": {
+        "v": 3,
+        "type": "device.list.state",
+        "request_id": "req-device-list",
+        "devices": [
+          {
+            "device_id": "01040-G2081-040G2-08104-0G2081",
+            "label": "Laptop",
+            "device_public_key": "BFFZC3pRUUDS14TIVghmj9_vjIL9H1vlJCFVSg3D0DPt4MF9qJBKcn2K4b82v4p5Jg0BLwDU2AiI0dC7RP2hbaQ",
+            "epoch": 1,
+            "online": true
+          }
+        ],
+        "passkey": {
+          "credential_id": "mZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZk",
+          "public_key": "BI5TO2-gv3tGJbswZnwB-2B--fi4qA_vWzAGKHAxh7Kjc-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ",
+          "rp_id": "tacitus.example"
+        },
+        "revocations": [
+          {
+            "target_device_id": "02081-040G2-08104-0G208-1040G2",
+            "epoch": 2,
+            "auth_kind": "webauthn",
+            "signature": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Device presence changed",
+      "expectedType": "device.presence",
+      "json": {
+        "v": 3,
+        "type": "device.presence",
+        "device_id": "01040-G2081-040G2-08104-0G2081",
+        "label": "Laptop",
+        "online": true
+      }
+    },
+    {
+      "name": "Device sync sent",
+      "expectedType": "device.sync.sent",
+      "json": {
+        "v": 3,
+        "type": "device.sync.sent",
+        "request_id": "req-device-sync",
+        "delivered": 1
+      }
+    },
+    {
+      "name": "Device sync received",
+      "expectedType": "device.sync.received",
+      "json": {
+        "v": 3,
+        "type": "device.sync.received",
+        "from_device_id": "01040-G2081-040G2-08104-0G2081",
+        "sync_kind": "delta",
+        "body": "device-sync-delta-ciphertext"
+      }
+    },
+    {
+      "name": "Identity nickname updated",
+      "expectedType": "identity.nickname.updated",
+      "json": {
+        "v": 3,
+        "type": "identity.nickname.updated",
+        "request_id": "req-nickname-update",
+        "nickname": "alice_new",
+        "updated_at": 1740000000000
+      }
+    },
+    {
+      "name": "Contact nickname updated",
+      "expectedType": "contact.nickname.updated",
+      "json": {
+        "v": 3,
+        "type": "contact.nickname.updated",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "nickname": "bob_new",
+        "updated_at": 1740000000000
+      }
+    },
+    {
+      "name": "Group member nickname updated",
+      "expectedType": "group.member.nickname.updated",
+      "json": {
+        "v": 3,
+        "type": "group.member.nickname.updated",
+        "group_id": "0G208-1040G-20810-40G20-81040G",
+        "tacitus_id": "4TV2R-DSTKV-Y7W8J-CE1EQ-YP0E7C",
+        "nickname": "bob_new",
+        "updated_at": 1740000000000
+      }
+    },
+    {
+      "name": "Protocol error frame",
+      "expectedType": "error",
+      "json": {
+        "v": 3,
+        "type": "error",
+        "request_id": "req-error",
+        "code": "invalid_request"
+      }
+    }
+  ]
+}

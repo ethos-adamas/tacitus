@@ -32,31 +32,6 @@ impl fmt::Display for SessionId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StatoSessione {
-    Attiva(SessionId),
-    InAttesaDiRiconnessione(SessionId),
-}
-
-impl StatoSessione {
-    pub fn id(&self) -> &SessionId {
-        match self {
-            Self::Attiva(id) | Self::InAttesaDiRiconnessione(id) => id,
-        }
-    }
-
-    pub fn attiva(&self) -> bool {
-        matches!(self, Self::Attiva(_))
-    }
-
-    pub fn presenza(&self) -> Presenza {
-        match self {
-            Self::Attiva(_) => Presenza::Online,
-            Self::InAttesaDiRiconnessione(_) => Presenza::Offline,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presenza {
     Online,

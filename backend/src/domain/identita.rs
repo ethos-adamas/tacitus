@@ -1,5 +1,37 @@
 use std::{fmt, str::FromStr};
-use tacitus_protocol::{format_tacitus_id, parse_tacitus_id};
+use tacitus_protocol::{format_tacitus_id, normalize_nickname, parse_tacitus_id};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Nickname(String);
+
+impl Nickname {
+    pub fn parse(raw: &str) -> Result<Self, IdentitaNonValida> {
+        let normalized = normalize_nickname(raw).map_err(|_| IdentitaNonValida)?;
+        Ok(Self(normalized))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl FromStr for Nickname {
+    type Err = IdentitaNonValida;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
+impl fmt::Display for Nickname {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TacitusId(String);
@@ -79,10 +111,8 @@ impl IdentitaAutenticata {
         &self.nickname
     }
 
-    pub fn imposta_nickname(&mut self, nickname: String) {
-        if !nickname.is_empty() {
-            self.nickname = nickname;
-        }
+    pub fn imposta_nickname(&mut self, nickname: Nickname) {
+        self.nickname = nickname.into_string();
     }
 
     pub fn documento_pubblico(&self) -> &[u8] {

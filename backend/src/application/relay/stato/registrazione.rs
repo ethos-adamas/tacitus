@@ -5,7 +5,7 @@ use tacitus_protocol::verify_nickname_update;
 use crate::domain::{
     dispositivi::{DEFAULT_DEVICE_LABEL, DeviceId, MAX_DISPOSITIVI_PER_IDENTITA},
     gruppi::GroupId,
-    identita::{IdentitaAutenticata, TacitusId},
+    identita::{IdentitaAutenticata, Nickname, TacitusId},
     relay::RichiestaId,
     relazioni::{Blocco, MASSIMO_BLOCCHI_PER_IDENTITA, Relazione},
     sessioni::{Presenza, SessionId, has_offline_delivery},
@@ -107,22 +107,23 @@ impl Relay {
             return (Err(ErroreRelay::CollisioneIdentita), esito_coda);
         }
 
-        let (authoritative_nickname, nickname_updated_at) = if let Some(esistente) =
-            self.identita.get(&tacitus_id)
+        let nickname_updated_at = if let Some(esistente) = self.identita.get(&tacitus_id)
             && esistente.nickname_updated_at > 0
         {
-            (
-                esistente.identita.nickname().to_owned(),
-                esistente.nickname_updated_at,
-            )
+            if let Ok(nick) = Nickname::parse(esistente.identita.nickname()) {
+                identita.imposta_nickname(nick);
+            }
+            esistente.nickname_updated_at
         } else if let Some(ref meta) = meta_sqlite
             && meta.nickname_updated_at > 0
         {
-            (meta.nickname.clone(), meta.nickname_updated_at)
+            if let Ok(nick) = Nickname::parse(&meta.nickname) {
+                identita.imposta_nickname(nick);
+            }
+            meta.nickname_updated_at
         } else {
-            (identita.nickname().to_owned(), 0)
+            0
         };
-        identita.imposta_nickname(authoritative_nickname);
 
         let effective_label = label.unwrap_or_else(|| {
             self.dispositivi_per_identita
@@ -708,7 +709,7 @@ impl Relay {
         &mut self,
         sessione: &SessionId,
         richiesta: Option<RichiestaId>,
-        nickname: String,
+        nickname: Nickname,
         updated_at: u64,
         firma: Vec<u8>,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
@@ -728,17 +729,19 @@ impl Relay {
         }
         let normalized = verify_nickname_update(
             &mittente.to_bytes(),
-            &nickname,
+            nickname.as_str(),
             updated_at,
             &public_key,
             &firma,
         )
         .map_err(|_| ErroreRelay::RichiestaNonValida)?;
+        let validated_nickname =
+            Nickname::parse(&normalized).map_err(|_| ErroreRelay::RichiestaNonValida)?;
 
         let ora = Self::ora_unix_corrente();
         if let Some(archivio) = self.archivio.as_ref()
             && archivio
-                .aggiorna_nickname_identita(&mittente, &normalized, updated_at, ora)
+                .aggiorna_nickname_identita(&mittente, validated_nickname.as_str(), updated_at, ora)
                 .is_err()
         {
             tracing::warn!(evento = "errore_archivio_aggiorna_nickname");
@@ -746,7 +749,7 @@ impl Relay {
         }
 
         let meta_aggiornata = self.identita.get_mut(&mittente).map(|runtime| {
-            runtime.identita.imposta_nickname(normalized.clone());
+            runtime.identita.imposta_nickname(validated_nickname);
             runtime.nickname_updated_at = updated_at;
             MetaIdentita {
                 tacitus_id: mittente.clone(),

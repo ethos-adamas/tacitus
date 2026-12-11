@@ -6,6 +6,7 @@ pub const MAX_DISPOSITIVI_PER_IDENTITA: usize = 5;
 pub const LEGACY_DEVICE_ID: &str = "legacy";
 pub const DEFAULT_DEVICE_LABEL: &str = "Dispositivo";
 pub const MAX_PAIRING_KEY_BUNDLE_BYTES: usize = 32 * 1024;
+pub const PAIRING_KEY_BUNDLE_TTL_SECS: i64 = 600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DispositivoNonValido;
@@ -56,9 +57,9 @@ pub fn valida_etichetta_dispositivo(raw: &str) -> Result<String, DispositivoNonV
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasskeyIdentita {
-    pub credential_id: String,
-    pub public_key: Vec<u8>,
-    pub rp_id: String,
+    credential_id: String,
+    public_key: Vec<u8>,
+    rp_id: String,
 }
 
 impl PasskeyIdentita {
@@ -82,6 +83,113 @@ impl PasskeyIdentita {
             rp_id,
         })
     }
+
+    pub fn credential_id(&self) -> &str {
+        &self.credential_id
+    }
+
+    pub fn public_key(&self) -> &[u8] {
+        &self.public_key
+    }
+
+    pub fn rp_id(&self) -> &str {
+        &self.rp_id
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirmaAutorizzazione {
+    Diretta {
+        firma: Vec<u8>,
+    },
+    WebAuthn {
+        firma: Vec<u8>,
+        authenticator_data: Vec<u8>,
+        client_data_json: Vec<u8>,
+    },
+}
+
+impl FirmaAutorizzazione {
+    pub fn diretta(firma: Vec<u8>) -> Result<Self, DispositivoNonValido> {
+        if firma.is_empty() || firma.len() > 128 {
+            return Err(DispositivoNonValido);
+        }
+        Ok(Self::Diretta { firma })
+    }
+
+    pub fn webauthn(
+        firma: Vec<u8>,
+        authenticator_data: Vec<u8>,
+        client_data_json: Vec<u8>,
+    ) -> Result<Self, DispositivoNonValido> {
+        if firma.is_empty()
+            || firma.len() > 128
+            || authenticator_data.len() < 37
+            || authenticator_data.len() > 1024
+            || client_data_json.len() < 16
+            || client_data_json.len() > 2048
+        {
+            return Err(DispositivoNonValido);
+        }
+        Ok(Self::WebAuthn {
+            firma,
+            authenticator_data,
+            client_data_json,
+        })
+    }
+
+    pub fn from_parts(
+        auth_kind: &str,
+        firma: Vec<u8>,
+        authenticator_data: Option<Vec<u8>>,
+        client_data_json: Option<Vec<u8>>,
+    ) -> Result<Self, DispositivoNonValido> {
+        match auth_kind {
+            "direct" => {
+                if authenticator_data.is_some() || client_data_json.is_some() {
+                    return Err(DispositivoNonValido);
+                }
+                Self::diretta(firma)
+            }
+            "webauthn" => {
+                let auth_data = authenticator_data.ok_or(DispositivoNonValido)?;
+                let client_data = client_data_json.ok_or(DispositivoNonValido)?;
+                Self::webauthn(firma, auth_data, client_data)
+            }
+            _ => Err(DispositivoNonValido),
+        }
+    }
+
+    pub fn auth_kind(&self) -> &'static str {
+        match self {
+            Self::Diretta { .. } => "direct",
+            Self::WebAuthn { .. } => "webauthn",
+        }
+    }
+
+    pub fn firma(&self) -> &[u8] {
+        match self {
+            Self::Diretta { firma } | Self::WebAuthn { firma, .. } => firma,
+        }
+    }
+
+    pub fn authenticator_data(&self) -> Option<&[u8]> {
+        match self {
+            Self::Diretta { .. } => None,
+            Self::WebAuthn {
+                authenticator_data, ..
+            } => Some(authenticator_data),
+        }
+    }
+
+    pub fn client_data_json(&self) -> Option<&[u8]> {
+        match self {
+            Self::Diretta { .. } => None,
+            Self::WebAuthn {
+                client_data_json, ..
+            } => Some(client_data_json),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,20 +198,14 @@ pub struct CertificatoDispositivo {
     pub label: String,
     pub device_public_key: Vec<u8>,
     pub epoch: u64,
-    pub auth_kind: String,
-    pub signature: Vec<u8>,
-    pub authenticator_data: Option<Vec<u8>>,
-    pub client_data_json: Option<Vec<u8>>,
+    pub autorizzazione: FirmaAutorizzazione,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevocaDispositivo {
     pub target_device_id: DeviceId,
     pub epoch: u64,
-    pub auth_kind: String,
-    pub signature: Vec<u8>,
-    pub authenticator_data: Option<Vec<u8>>,
-    pub client_data_json: Option<Vec<u8>>,
+    pub autorizzazione: FirmaAutorizzazione,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

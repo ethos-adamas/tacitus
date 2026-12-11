@@ -262,7 +262,6 @@ async fn una_registrazione_fallita_non_lascia_una_sessione_fantasma() {
 
 #[tokio::test]
 async fn errore_consegna_peer_in_sincronizza_riconnessioni_non_interrompe_il_batch() {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use p256::ecdsa::{Signature, SigningKey, signature::Signer};
     use tacitus_backend::domain::relazioni::RicevutaRiconnessione;
     use tacitus_protocol::{IdentityDocument, parse_tacitus_id, reconnect_receipt_payload};
@@ -289,11 +288,11 @@ async fn errore_consegna_peer_in_sincronizza_riconnessioni_non_interrompe_il_bat
         )
         .unwrap();
         let sig: Signature = chiave.sign(&payload);
-        RicevutaRiconnessione::parse(
-            firmatario.tacitus_id().as_str(),
+        RicevutaRiconnessione::new(
+            firmatario.tacitus_id().clone(),
             firmatario.nickname(),
-            &URL_SAFE_NO_PAD.encode(firmatario.documento_pubblico()),
-            &URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            firmatario.documento_pubblico().to_vec(),
+            sig.to_bytes().to_vec(),
         )
         .unwrap()
     }
@@ -437,13 +436,14 @@ async fn pulizia_scadenze_actor_rimuove_pairing_key_bundle_e_cronologia_richiest
     use p256::ecdsa::{Signature, SigningKey, signature::Signer};
     use tacitus_backend::{
         domain::{
-            dispositivi::{CertificatoDispositivo, DeviceId},
+            dispositivi::{
+                CertificatoDispositivo, DeviceId, FirmaAutorizzazione, PAIRING_KEY_BUNDLE_TTL_SECS,
+            },
             relazioni::FINESTRA_RATE_LIMIT_RICHIESTE_SECS,
         },
         infrastructure::{
-            actors::avvia_relay_actor_con_persistenza,
-            osservabilita::Metriche,
-            storage::{PAIRING_KEY_BUNDLE_TTL_SECS, SqliteStore},
+            actors::avvia_relay_actor_con_persistenza, osservabilita::Metriche,
+            storage::SqliteStore,
         },
     };
     use tacitus_protocol::{
@@ -506,10 +506,7 @@ async fn pulizia_scadenze_actor_rimuove_pairing_key_bundle_e_cronologia_richiest
                 label: "Phone".to_owned(),
                 device_public_key: dev2_pk.clone(),
                 epoch: 1,
-                auth_kind: "direct".to_owned(),
-                signature: cert_sig.to_bytes().to_vec(),
-                authenticator_data: None,
-                client_data_json: None,
+                autorizzazione: FirmaAutorizzazione::diretta(cert_sig.to_bytes().to_vec()).unwrap(),
             },
             key_bundle: Some("expiring-key-bundle".to_owned()),
         })

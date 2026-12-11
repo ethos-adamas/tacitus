@@ -129,7 +129,7 @@ impl Relay {
             if stanza
                 .revoche
                 .get(&mittente)
-                .is_some_and(|r| r.epoca >= epoca)
+                .is_some_and(|r| r.epoca() >= epoca)
             {
                 return Err(ErroreRelay::MembroGruppoRevocato);
             }
@@ -144,7 +144,7 @@ impl Relay {
 
         if revoche
             .iter()
-            .any(|r| r.destinatario == mittente && r.epoca >= epoca)
+            .any(|r| r.destinatario() == &mittente && r.epoca() >= epoca)
         {
             return Err(ErroreRelay::MembroGruppoRevocato);
         }
@@ -177,9 +177,9 @@ impl Relay {
             let existing_count = existing_revocations.map_or(0, HashMap::len);
             let mut inserted_new = 0_usize;
             for revoca in &revoche {
-                let aggiorna = match existing_revocations.and_then(|r| r.get(&revoca.destinatario))
+                let aggiorna = match existing_revocations.and_then(|r| r.get(revoca.destinatario()))
                 {
-                    Some(esistente) => revoca.epoca > esistente.epoca,
+                    Some(esistente) => revoca.epoca() > esistente.epoca(),
                     None => {
                         if existing_count + inserted_new < MASSIME_REVOCHE_PER_GRUPPO {
                             inserted_new += 1;
@@ -283,8 +283,8 @@ impl Relay {
         let mut revoche_espulse = Vec::new();
         let mut identita_revocate_toccate = Vec::new();
         for revoca in revoche_da_applicare {
-            let target_id = revoca.destinatario.clone();
-            let target_epoca = revoca.epoca;
+            let target_id = revoca.destinatario().clone();
+            let target_epoca = revoca.epoca();
             stanza.revoche.insert(target_id.clone(), revoca.clone());
             if stanza
                 .inviti_pendenti
@@ -421,7 +421,7 @@ impl Relay {
 
         for revoca in revoche_espulse {
             for peer_id in &altri_verificati {
-                if peer_id == &revoca.destinatario {
+                if peer_id == revoca.destinatario() {
                     continue;
                 }
                 self.consegna_o_accoda_gruppo(
@@ -437,8 +437,8 @@ impl Relay {
                     esito_coda,
                 );
             }
-            if revoca.destinatario != mittente {
-                let target = revoca.destinatario.clone();
+            if revoca.destinatario() != &mittente {
+                let target = revoca.destinatario().clone();
                 self.consegna_o_accoda_gruppo(
                     &mittente,
                     &target,
@@ -518,7 +518,7 @@ impl Relay {
             if stanza
                 .revoche
                 .get(&destinatario)
-                .is_some_and(|r| r.epoca >= epoca)
+                .is_some_and(|r| r.epoca() >= epoca)
             {
                 return Err(ErroreRelay::MembroGruppoRevocato);
             }
@@ -863,7 +863,7 @@ impl Relay {
             if stanza
                 .revoche
                 .get(&mittente)
-                .is_some_and(|r| r.epoca >= invito.epoca)
+                .is_some_and(|r| r.epoca() >= invito.epoca)
             {
                 if let Some(archivio) = self.archivio.as_ref()
                     && archivio
@@ -1091,7 +1091,7 @@ impl Relay {
             let aggiorna = stanza
                 .revoche
                 .get(&destinatario)
-                .is_none_or(|esistente| epoca > esistente.epoca);
+                .is_none_or(|esistente| epoca > esistente.epoca());
             let rimuovi_inv = stanza
                 .inviti_pendenti
                 .get(&destinatario)
@@ -2226,7 +2226,7 @@ impl Relay {
 
     fn revoche_ordinate(stanza: &StanzaGruppo) -> Vec<RevocaGruppo> {
         let mut revoche: Vec<_> = stanza.revoche.values().cloned().collect();
-        revoche.sort_by(|a, b| a.destinatario.cmp(&b.destinatario));
+        revoche.sort_by(|a, b| a.destinatario().cmp(b.destinatario()));
         revoche
     }
 }

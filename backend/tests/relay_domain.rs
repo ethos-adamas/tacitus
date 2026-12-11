@@ -438,7 +438,6 @@ fn ricevuta_firmata(
     firmatario: &IdentitaAutenticata,
     chiave: &p256::ecdsa::SigningKey,
 ) -> tacitus_backend::domain::relazioni::RicevutaRiconnessione {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use p256::ecdsa::{Signature, signature::Signer};
     use tacitus_protocol::{parse_tacitus_id, reconnect_receipt_payload};
 
@@ -446,11 +445,11 @@ fn ricevuta_firmata(
     let signer_bytes = parse_tacitus_id(firmatario.tacitus_id().as_str()).unwrap();
     let payload = reconnect_receipt_payload(&beneficiary_bytes, &signer_bytes).unwrap();
     let sig: Signature = chiave.sign(&payload);
-    tacitus_backend::domain::relazioni::RicevutaRiconnessione::parse(
-        firmatario.tacitus_id().as_str(),
+    tacitus_backend::domain::relazioni::RicevutaRiconnessione::new(
+        firmatario.tacitus_id().clone(),
         firmatario.nickname(),
-        &URL_SAFE_NO_PAD.encode(firmatario.documento_pubblico()),
-        &URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+        firmatario.documento_pubblico().to_vec(),
+        sig.to_bytes().to_vec(),
     )
     .unwrap()
 }
@@ -932,4 +931,78 @@ fn sostituzione_sessione_attiva_pulisce_intenti_e_intenti_riconnessione() {
             ..
         }
     )));
+}
+
+#[test]
+fn nickname_value_object_normalizza_rifiuta_input_non_validi_e_aggiorna_identita() {
+    use tacitus_backend::domain::identita::{IdentitaNonValida, Nickname};
+
+    // Given: invalid nickname candidates and a valid authenticated identity
+    let mut alice = identita(101, "alice");
+
+    // When / Then: empty, whitespace, too short, too long, and invalid chars are rejected
+    assert_eq!(Nickname::parse(""), Err(IdentitaNonValida));
+    assert_eq!(Nickname::parse("   "), Err(IdentitaNonValida));
+    assert_eq!(Nickname::parse("ab"), Err(IdentitaNonValida));
+    assert_eq!(Nickname::parse(&"a".repeat(25)), Err(IdentitaNonValida));
+    assert_eq!(Nickname::parse("alice-bad"), Err(IdentitaNonValida));
+
+    // When: parsing a valid nickname and applying it to IdentitaAutenticata
+    let valido = Nickname::parse("  Alice_99 ").expect("nickname valido");
+    assert_eq!(valido.as_str(), "alice_99");
+    alice.imposta_nickname(valido);
+
+    // Then: display nickname updates while immutable identity_nickname is preserved
+    assert_eq!(alice.nickname(), "alice_99");
+    assert_eq!(alice.identity_nickname(), "alice");
+}
+
+#[test]
+fn passkey_identita_e_revoca_gruppo_incapsulano_gli_invarianti_con_getter() {
+    use tacitus_backend::domain::{
+        dispositivi::{DispositivoNonValido, PasskeyIdentita},
+        gruppi::{GruppoNonValido, RevocaGruppo},
+    };
+
+    // Given: invalid and valid inputs for PasskeyIdentita and RevocaGruppo
+    let valid_pk = {
+        let mut bytes = vec![0x04_u8; 65];
+        bytes[1] = 0xAA;
+        bytes
+    };
+    let target = TacitusId::from_bytes([0x55; 16]);
+    let valid_sig = vec![0xBB_u8; 64];
+
+    // When / Then: constructors enforce domain invariants
+    assert_eq!(
+        PasskeyIdentita::new(String::new(), valid_pk.clone(), "tacitus.local".into()),
+        Err(DispositivoNonValido)
+    );
+    assert_eq!(
+        PasskeyIdentita::new("cred-1".into(), vec![0x02; 65], "tacitus.local".into()),
+        Err(DispositivoNonValido)
+    );
+    assert_eq!(
+        PasskeyIdentita::new("cred-1".into(), valid_pk.clone(), String::new()),
+        Err(DispositivoNonValido)
+    );
+    assert_eq!(
+        RevocaGruppo::new(target.clone(), 0, valid_sig.clone()),
+        Err(GruppoNonValido)
+    );
+    assert_eq!(
+        RevocaGruppo::new(target.clone(), 1, vec![0xBB_u8; 63]),
+        Err(GruppoNonValido)
+    );
+
+    let passkey = PasskeyIdentita::new("cred-1".into(), valid_pk.clone(), "tacitus.local".into())
+        .expect("passkey valida");
+    let revoca = RevocaGruppo::new(target.clone(), 3, valid_sig.clone()).expect("revoca valida");
+
+    assert_eq!(passkey.credential_id(), "cred-1");
+    assert_eq!(passkey.public_key(), valid_pk.as_slice());
+    assert_eq!(passkey.rp_id(), "tacitus.local");
+    assert_eq!(revoca.destinatario(), &target);
+    assert_eq!(revoca.epoca(), 3);
+    assert_eq!(revoca.firma(), valid_sig.as_slice());
 }

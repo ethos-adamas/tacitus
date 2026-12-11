@@ -113,33 +113,32 @@ impl RelayHandle {
         self.registra_con_drenaggio_opzionale(registrazione, Some(device_id), label)
     }
 
-    fn registra_con_drenaggio_opzionale(
+    fn invia_richiesta_actor<T: Send + 'static>(
         &self,
-        registrazione: RegistrazioneSessione,
-        device_id: Option<DeviceId>,
-        label: Option<String>,
-    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
-    {
-        let mailbox = self.mailbox.clone();
+        costruisci: impl FnOnce(oneshot::Sender<Result<T, ErroreCoordinatore>>) -> MessaggioActor,
+        registra_capacita_auth: bool,
+        ignora_errori: bool,
+    ) -> impl Future<Output = Result<T, ErroreCoordinatore>> + Send {
+        let (risposta, ricevitore) = oneshot::channel();
+        let invio = self.mailbox.try_send(costruisci(risposta));
         let metriche = self.metriche.clone();
         async move {
-            let (risposta, ricevitore) = oneshot::channel();
-            if let Err(errore) = mailbox.try_send(MessaggioActor::Registra {
-                registrazione,
-                device_id,
-                label,
-                separa_iniziali: true,
-                risposta,
-            }) {
-                metriche.registra_auth(EsitoAuth::Capacity);
+            if let Err(errore) = invio {
+                if registra_capacita_auth {
+                    metriche.registra_auth(EsitoAuth::Capacity);
+                }
                 return Err(match errore {
                     mpsc::error::TrySendError::Full(_) => {
                         metriche.incrementa_mailbox_droppate();
-                        metriche.registra_errore(CodiceErrore::ServerBusy);
+                        if !ignora_errori {
+                            metriche.registra_errore(CodiceErrore::ServerBusy);
+                        }
                         ErroreCoordinatore::ServerOccupato
                     }
                     mpsc::error::TrySendError::Closed(_) => {
-                        metriche.registra_errore(CodiceErrore::ServerUnavailable);
+                        if !ignora_errori {
+                            metriche.registra_errore(CodiceErrore::ServerUnavailable);
+                        }
                         ErroreCoordinatore::ActorTerminato
                     }
                 });
@@ -147,12 +146,36 @@ impl RelayHandle {
             match ricevitore.await {
                 Ok(risultato) => risultato,
                 Err(_) => {
-                    metriche.registra_auth(EsitoAuth::Capacity);
-                    metriche.registra_errore(CodiceErrore::ServerUnavailable);
+                    if registra_capacita_auth {
+                        metriche.registra_auth(EsitoAuth::Capacity);
+                    }
+                    if !ignora_errori {
+                        metriche.registra_errore(CodiceErrore::ServerUnavailable);
+                    }
                     Err(ErroreCoordinatore::ActorTerminato)
                 }
             }
         }
+    }
+
+    fn registra_con_drenaggio_opzionale(
+        &self,
+        registrazione: RegistrazioneSessione,
+        device_id: Option<DeviceId>,
+        label: Option<String>,
+    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
+    {
+        self.invia_richiesta_actor(
+            |risposta| MessaggioActor::Registra {
+                registrazione,
+                device_id,
+                label,
+                separa_iniziali: true,
+                risposta,
+            },
+            true,
+            false,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -167,11 +190,8 @@ impl RelayHandle {
         destinatario: Arc<dyn DestinatarioSessione>,
     ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
     {
-        let mailbox = self.mailbox.clone();
-        let metriche = self.metriche.clone();
-        async move {
-            let (risposta, ricevitore) = oneshot::channel();
-            if let Err(errore) = mailbox.try_send(MessaggioActor::RegistraDispositivo {
+        self.invia_richiesta_actor(
+            |risposta| MessaggioActor::RegistraDispositivo {
                 tacitus_id,
                 device_id,
                 device_public_key,
@@ -180,29 +200,10 @@ impl RelayHandle {
                 sessione,
                 destinatario,
                 risposta,
-            }) {
-                metriche.registra_auth(EsitoAuth::Capacity);
-                return Err(match errore {
-                    mpsc::error::TrySendError::Full(_) => {
-                        metriche.incrementa_mailbox_droppate();
-                        metriche.registra_errore(CodiceErrore::ServerBusy);
-                        ErroreCoordinatore::ServerOccupato
-                    }
-                    mpsc::error::TrySendError::Closed(_) => {
-                        metriche.registra_errore(CodiceErrore::ServerUnavailable);
-                        ErroreCoordinatore::ActorTerminato
-                    }
-                });
-            }
-            match ricevitore.await {
-                Ok(risultato) => risultato,
-                Err(_) => {
-                    metriche.registra_auth(EsitoAuth::Capacity);
-                    metriche.registra_errore(CodiceErrore::ServerUnavailable);
-                    Err(ErroreCoordinatore::ActorTerminato)
-                }
-            }
-        }
+            },
+            true,
+            false,
+        )
     }
 
     /// Deletes a batch of delivered `offline_queue` row IDs off the actor thread and updates delivery metrics.
@@ -342,39 +343,11 @@ impl RelayHandle {
         comando: ComandoRelay,
     ) -> impl Future<Output = Result<(), ErroreCoordinatore>> + Send {
         let ignora_errori = matches!(comando, ComandoRelay::Disconnetti { .. });
-        let (risposta, ricevitore) = oneshot::channel();
-        let invio = self
-            .mailbox
-            .try_send(MessaggioActor::Esegui { comando, risposta });
-        let metriche = self.metriche.clone();
-        async move {
-            if let Err(errore) = invio {
-                return Err(match errore {
-                    mpsc::error::TrySendError::Full(_) => {
-                        metriche.incrementa_mailbox_droppate();
-                        if !ignora_errori {
-                            metriche.registra_errore(CodiceErrore::ServerBusy);
-                        }
-                        ErroreCoordinatore::ServerOccupato
-                    }
-                    mpsc::error::TrySendError::Closed(_) => {
-                        if !ignora_errori {
-                            metriche.registra_errore(CodiceErrore::ServerUnavailable);
-                        }
-                        ErroreCoordinatore::ActorTerminato
-                    }
-                });
-            }
-            match ricevitore.await {
-                Ok(risultato) => risultato,
-                Err(_) => {
-                    if !ignora_errori {
-                        metriche.registra_errore(CodiceErrore::ServerUnavailable);
-                    }
-                    Err(ErroreCoordinatore::ActorTerminato)
-                }
-            }
-        }
+        self.invia_richiesta_actor(
+            |risposta| MessaggioActor::Esegui { comando, risposta },
+            false,
+            ignora_errori,
+        )
     }
 }
 
@@ -390,39 +363,18 @@ impl CoordinatoreRelay for RelayHandle {
         &self,
         registrazione: RegistrazioneSessione,
     ) -> impl Future<Output = Result<(), ErroreCoordinatore>> + Send {
-        let mailbox = self.mailbox.clone();
-        let metriche = self.metriche.clone();
-        async move {
-            let (risposta, ricevitore) = oneshot::channel();
-            if let Err(errore) = mailbox.try_send(MessaggioActor::Registra {
+        let richiesta = self.invia_richiesta_actor(
+            |risposta| MessaggioActor::Registra {
                 registrazione,
                 device_id: None,
                 label: None,
                 separa_iniziali: false,
                 risposta,
-            }) {
-                metriche.registra_auth(EsitoAuth::Capacity);
-                return Err(match errore {
-                    mpsc::error::TrySendError::Full(_) => {
-                        metriche.incrementa_mailbox_droppate();
-                        metriche.registra_errore(CodiceErrore::ServerBusy);
-                        ErroreCoordinatore::ServerOccupato
-                    }
-                    mpsc::error::TrySendError::Closed(_) => {
-                        metriche.registra_errore(CodiceErrore::ServerUnavailable);
-                        ErroreCoordinatore::ActorTerminato
-                    }
-                });
-            }
-            match ricevitore.await {
-                Ok(risultato) => risultato.map(|_| ()),
-                Err(_) => {
-                    metriche.registra_auth(EsitoAuth::Capacity);
-                    metriche.registra_errore(CodiceErrore::ServerUnavailable);
-                    Err(ErroreCoordinatore::ActorTerminato)
-                }
-            }
-        }
+            },
+            true,
+            false,
+        );
+        async move { richiesta.await.map(|_| ()) }
     }
 
     fn arresta(&self) -> impl Future<Output = Result<(), ErroreCoordinatore>> + Send {

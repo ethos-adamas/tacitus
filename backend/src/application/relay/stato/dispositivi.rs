@@ -6,15 +6,14 @@ use crate::{
     application::relay::{ErroreRelay, EventoRelay, EventoSessione, MotivoChiusura},
     domain::{
         dispositivi::{
-            CertificatoDispositivo, DeviceId, MAX_DISPOSITIVI_PER_IDENTITA,
-            MAX_PAIRING_KEY_BUNDLE_BYTES, PasskeyIdentita, RevocaDispositivo,
-            StatoDispositivoOnline, TipoSyncDispositivo,
+            CertificatoDispositivo, DeviceId, FirmaAutorizzazione, MAX_DISPOSITIVI_PER_IDENTITA,
+            MAX_PAIRING_KEY_BUNDLE_BYTES, PAIRING_KEY_BUNDLE_TTL_SECS, PasskeyIdentita,
+            RevocaDispositivo, StatoDispositivoOnline, TipoSyncDispositivo,
         },
         identita::TacitusId,
         relay::{CorpoCifrato, RichiestaId},
         sessioni::{Presenza, SessionId},
     },
-    infrastructure::storage::PAIRING_KEY_BUNDLE_TTL_SECS,
 };
 
 use super::{KeyBundlePendente, Relay};
@@ -61,20 +60,19 @@ impl Relay {
     pub(super) fn chiave_autorita_dispositivi(
         &self,
         identita: &TacitusId,
-        auth_kind: &str,
+        autorizzazione: &FirmaAutorizzazione,
     ) -> Result<Vec<u8>, ErroreRelay> {
-        match auth_kind {
-            "webauthn" => self
+        match autorizzazione {
+            FirmaAutorizzazione::WebAuthn { .. } => self
                 .passkey_per_identita
                 .get(identita)
-                .map(|passkey| passkey.public_key.clone())
+                .map(|passkey| passkey.public_key().to_vec())
                 .ok_or(ErroreRelay::AutenticazioneFallita),
-            "direct" => self
+            FirmaAutorizzazione::Diretta { .. } => self
                 .identita
                 .get(identita)
                 .map(|runtime| runtime.identita.documento_pubblico().to_vec())
                 .ok_or(ErroreRelay::AutenticazioneFallita),
-            _ => Err(ErroreRelay::RichiestaNonValida),
         }
     }
 
@@ -138,7 +136,8 @@ impl Relay {
             return Err(ErroreRelay::RichiestaNonValida);
         }
 
-        let authority_key = self.chiave_autorita_dispositivi(&identita, &certificato.auth_kind)?;
+        let authority_key =
+            self.chiave_autorita_dispositivi(&identita, &certificato.autorizzazione)?;
         let did_bytes = parse_device_id(certificato.device_id.as_str())
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
         verify_device_certificate(
@@ -148,10 +147,10 @@ impl Relay {
             &certificato.device_public_key,
             &certificato.label,
             certificato.epoch,
-            &certificato.auth_kind,
-            &certificato.signature,
-            certificato.authenticator_data.as_deref(),
-            certificato.client_data_json.as_deref(),
+            certificato.autorizzazione.auth_kind(),
+            certificato.autorizzazione.firma(),
+            certificato.autorizzazione.authenticator_data(),
+            certificato.autorizzazione.client_data_json(),
         )
         .map_err(|_| ErroreRelay::AutenticazioneFallita)?;
 
@@ -250,7 +249,7 @@ impl Relay {
         if revoca.target_device_id == mittente_device_id {
             return Err(ErroreRelay::RichiestaNonValida);
         }
-        let authority_key = self.chiave_autorita_dispositivi(&identita, &revoca.auth_kind)?;
+        let authority_key = self.chiave_autorita_dispositivi(&identita, &revoca.autorizzazione)?;
         let did_bytes = parse_device_id(revoca.target_device_id.as_str())
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
         verify_device_revocation(
@@ -258,10 +257,10 @@ impl Relay {
             &authority_key,
             &did_bytes,
             revoca.epoch,
-            &revoca.auth_kind,
-            &revoca.signature,
-            revoca.authenticator_data.as_deref(),
-            revoca.client_data_json.as_deref(),
+            revoca.autorizzazione.auth_kind(),
+            revoca.autorizzazione.firma(),
+            revoca.autorizzazione.authenticator_data(),
+            revoca.autorizzazione.client_data_json(),
         )
         .map_err(|_| ErroreRelay::AutenticazioneFallita)?;
 

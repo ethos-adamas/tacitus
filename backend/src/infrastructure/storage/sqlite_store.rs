@@ -25,20 +25,20 @@ use crate::{
         relay::EventoSessione,
     },
     domain::{
-        dispositivi::{CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo},
+        dispositivi::{
+            CertificatoDispositivo, DeviceId, FirmaAutorizzazione, PasskeyIdentita,
+            RevocaDispositivo,
+        },
         gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
         identita::TacitusId,
         relay::{CorpoCifrato, TipoPayload},
-        relazioni::Blocco,
+        relazioni::{BLOCK_TOMBSTONE_TTL_SECS, Blocco, CONTACT_REQUEST_TTL_SECS},
         sessioni::has_offline_delivery,
     },
 };
 
 pub const OFFLINE_QUEUE_TTL_SECS: i64 = 604_800;
 pub const GROUP_INVITE_TTL_SECS: i64 = 604_800;
-pub const CONTACT_REQUEST_TTL_SECS: i64 = 604_800;
-pub const PAIRING_KEY_BUNDLE_TTL_SECS: i64 = 600;
-pub const BLOCK_TOMBSTONE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 pub const MAX_OFFLINE_MESSAGES_PER_RECIPIENT: usize = 200;
 pub const MAX_OFFLINE_CONTROL_PER_RECIPIENT: usize = 64;
 /// Envelope ceiling wrapping up to 48 KiB `CorpoCifrato` payloads plus `OfflinePayloadWire` JSON metadata.
@@ -1338,9 +1338,9 @@ impl OfflinePayloadWire {
                 Self::MembroGruppoRimosso {
                     v: PROTOCOL_VERSION,
                     group_id: group_id.to_string(),
-                    target_id: revoca.destinatario.to_string(),
-                    epoch: revoca.epoca,
-                    revocation_signature: revoca.firma_b64(),
+                    target_id: revoca.destinatario().to_string(),
+                    epoch: revoca.epoca(),
+                    revocation_signature: URL_SAFE_NO_PAD.encode(revoca.firma()),
                 },
             )),
             EventoSessione::GruppoSciolto { group_id, firma } => Some((
@@ -1475,11 +1475,15 @@ impl OfflinePayloadWire {
                 target_id,
                 epoch,
                 revocation_signature,
-            } if v == PROTOCOL_VERSION => Some(EventoSessione::MembroGruppoRimosso {
-                richiesta: None,
-                group_id: GroupId::from_str(&group_id).ok()?,
-                revoca: RevocaGruppo::parse(&target_id, epoch, &revocation_signature).ok()?,
-            }),
+            } if v == PROTOCOL_VERSION => {
+                let destinatario = TacitusId::from_str(&target_id).ok()?;
+                let firma = URL_SAFE_NO_PAD.decode(revocation_signature).ok()?;
+                Some(EventoSessione::MembroGruppoRimosso {
+                    richiesta: None,
+                    group_id: GroupId::from_str(&group_id).ok()?,
+                    revoca: RevocaGruppo::new(destinatario, epoch, firma).ok()?,
+                })
+            }
             Self::GruppoSciolto {
                 v,
                 group_id,
@@ -1532,114 +1536,159 @@ fn canonical_pair<'a>(prima: &'a TacitusId, seconda: &'a TacitusId) -> (&'a str,
     }
 }
 
+enum ErroreOp {
+    Storage(ErroreStorage),
+    Sqlite(rusqlite::Error),
+    Json(serde_json::Error),
+    Int(std::num::TryFromIntError),
+    Messaggio(&'static str),
+}
+
+impl fmt::Display for ErroreOp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(err) => err.fmt(formatter),
+            Self::Sqlite(err) => write!(formatter, "errore sqlite: {err}"),
+            Self::Json(err) => write!(formatter, "errore serializzazione json: {err}"),
+            Self::Int(err) => write!(formatter, "errore conversione intero: {err}"),
+            Self::Messaggio(msg) => formatter.write_str(msg),
+        }
+    }
+}
+
+impl From<ErroreStorage> for ErroreOp {
+    fn from(err: ErroreStorage) -> Self {
+        Self::Storage(err)
+    }
+}
+
+impl From<rusqlite::Error> for ErroreOp {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Sqlite(err)
+    }
+}
+
+impl From<serde_json::Error> for ErroreOp {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Json(err)
+    }
+}
+
+impl From<std::num::TryFromIntError> for ErroreOp {
+    fn from(err: std::num::TryFromIntError) -> Self {
+        Self::Int(err)
+    }
+}
+
+fn errore_archivio(operazione: &'static str, err: impl fmt::Display) -> ErroreArchivio {
+    let dettaglio = err.to_string();
+    tracing::error!(
+        evento = "errore_archivio_sqlite",
+        operazione,
+        dettaglio = %dettaglio
+    );
+    ErroreArchivio::new(operazione, dettaglio)
+}
+
+fn esegui_archivio<T>(
+    operazione: &'static str,
+    op: impl FnOnce() -> Result<T, ErroreOp>,
+) -> Result<T, ErroreArchivio> {
+    op().map_err(|err| errore_archivio(operazione, err))
+}
+
 impl ArchivioRelay for SqliteStore {
     fn carica_stato(&self, ora: i64) -> Result<(StatoPersistitoRelay, usize), ErroreArchivio> {
-        let (expired_queue, _) = self
-            .purge_expired_detailed(ora)
-            .map_err(|_| ErroreArchivio)?;
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        // Non-offline relationships never survive process restarts.
-        tx.execute(
-            "DELETE FROM verified_relationships WHERE offline_capable = 0",
-            [],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        esegui_archivio("carica_stato", || {
+            let (expired_queue, _) = self.purge_expired_detailed(ora)?;
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            // Non-offline relationships never survive process restarts.
+            tx.execute(
+                "DELETE FROM verified_relationships WHERE offline_capable = 0",
+                [],
+            )?;
 
-        let IdentitaCaricate {
-            offline_capable: offline_capable_ids,
-            non_offline: non_offline_ids,
-            meta_identita,
-        } = carica_mappa_identita_tx(&tx).map_err(|_| ErroreArchivio)?;
+            let IdentitaCaricate {
+                offline_capable: offline_capable_ids,
+                non_offline: non_offline_ids,
+                meta_identita,
+            } = carica_mappa_identita_tx(&tx)?;
 
-        let mut stato = StatoPersistitoRelay {
-            meta_identita,
-            ..StatoPersistitoRelay::default()
-        };
+            let mut stato = StatoPersistitoRelay {
+                meta_identita,
+                ..StatoPersistitoRelay::default()
+            };
 
-        {
-            let mut stmt = tx
-                .prepare("SELECT from_id, to_id FROM blocks")
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+            {
+                let mut stmt = tx.prepare("SELECT from_id, to_id FROM blocks")?;
+                let rows = stmt.query_map([], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (from_raw, to_raw) = row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(da), Ok(verso)) =
-                    (TacitusId::from_str(&from_raw), TacitusId::from_str(&to_raw))
-                {
-                    stato.blocchi.push(Blocco::new(da, verso));
+                })?;
+                for row in rows {
+                    let (from_raw, to_raw) = row?;
+                    if let (Ok(da), Ok(verso)) =
+                        (TacitusId::from_str(&from_raw), TacitusId::from_str(&to_raw))
+                    {
+                        stato.blocchi.push(Blocco::new(da, verso));
+                    }
                 }
             }
-        }
 
-        {
-            let mut stmt = tx
-                .prepare("SELECT blocker_id, blocked_id, unblocked_at FROM block_tombstones")
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+            {
+                let mut stmt = tx
+                    .prepare("SELECT blocker_id, blocked_id, unblocked_at FROM block_tombstones")?;
+                let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, i64>(2)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (from_raw, to_raw, unblocked_at) = row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(da), Ok(verso)) =
-                    (TacitusId::from_str(&from_raw), TacitusId::from_str(&to_raw))
-                {
-                    stato
-                        .block_tombstones
-                        .push((Blocco::new(da, verso), unblocked_at));
+                })?;
+                for row in rows {
+                    let (from_raw, to_raw, unblocked_at) = row?;
+                    if let (Ok(da), Ok(verso)) =
+                        (TacitusId::from_str(&from_raw), TacitusId::from_str(&to_raw))
+                    {
+                        stato
+                            .block_tombstones
+                            .push((Blocco::new(da, verso), unblocked_at));
+                    }
                 }
             }
-        }
 
-        {
-            let mut stmt = tx
-                .prepare(
+            {
+                let mut stmt = tx.prepare(
                     "SELECT id_a, id_b, offline_capable FROM verified_relationships WHERE offline_capable = 1",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+                )?;
+                let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, i64>(2)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (a_raw, b_raw, cap) = row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(id_a), Ok(id_b)) =
-                    (TacitusId::from_str(&a_raw), TacitusId::from_str(&b_raw))
-                {
-                    stato.relazioni.push(RelazionePersistita {
-                        id_a,
-                        id_b,
-                        offline_capable: cap != 0,
-                    });
+                })?;
+                for row in rows {
+                    let (a_raw, b_raw, cap) = row?;
+                    if let (Ok(id_a), Ok(id_b)) =
+                        (TacitusId::from_str(&a_raw), TacitusId::from_str(&b_raw))
+                    {
+                        stato.relazioni.push(RelazionePersistita {
+                            id_a,
+                            id_b,
+                            offline_capable: cap != 0,
+                        });
+                    }
                 }
             }
-        }
 
-        {
-            let mut stmt = tx
-                .prepare(
+            {
+                let mut stmt = tx.prepare(
                     "SELECT from_id, to_id, from_nickname, created_at, expires_at
                      FROM contact_requests
                      WHERE expires_at > ?1",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map(params![ora], |row| {
+                )?;
+                let rows = stmt.query_map(params![ora], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -1647,73 +1696,65 @@ impl ArchivioRelay for SqliteStore {
                         row.get::<_, i64>(3)?,
                         row.get::<_, i64>(4)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (from_raw, to_raw, from_nickname, creato_il, scade_il) =
-                    row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(mittente), Ok(destinatario)) =
-                    (TacitusId::from_str(&from_raw), TacitusId::from_str(&to_raw))
-                {
-                    stato.richieste_contatto.push(RichiestaContattoPersistita {
-                        mittente,
-                        destinatario,
-                        mittente_nickname: from_nickname,
-                        creato_il,
-                        scade_il,
-                    });
+                })?;
+                for row in rows {
+                    let (from_raw, to_raw, from_nickname, creato_il, scade_il) = row?;
+                    if let (Ok(mittente), Ok(destinatario)) =
+                        (TacitusId::from_str(&from_raw), TacitusId::from_str(&to_raw))
+                    {
+                        stato.richieste_contatto.push(RichiestaContattoPersistita {
+                            mittente,
+                            destinatario,
+                            mittente_nickname: from_nickname,
+                            creato_il,
+                            scade_il,
+                        });
+                    }
                 }
             }
-        }
 
-        let mut stanze: HashMap<GroupId, StanzaGruppoPersistita> = HashMap::new();
-        {
-            let mut stmt = tx
-                .prepare("SELECT group_id, group_name, creator_id, creator_identity_nickname FROM group_rooms")
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+            let mut stanze: HashMap<GroupId, StanzaGruppoPersistita> = HashMap::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT group_id, group_name, creator_id, creator_identity_nickname FROM group_rooms",
+                )?;
+                let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (gid_raw, name_raw, creator_raw, creator_id_nick) =
-                    row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(group_id), Ok(nome), Ok(creatore_id)) = (
-                    GroupId::from_str(&gid_raw),
-                    NomeGruppo::parse(&name_raw),
-                    TacitusId::from_str(&creator_raw),
-                ) {
-                    stanze.insert(
-                        group_id.clone(),
-                        StanzaGruppoPersistita {
-                            group_id,
-                            nome,
-                            creatore_id,
-                            creatore_identity_nickname: creator_id_nick,
-                            membri: Vec::new(),
-                            inviti: Vec::new(),
-                            revoche: Vec::new(),
-                        },
-                    );
+                })?;
+                for row in rows {
+                    let (gid_raw, name_raw, creator_raw, creator_id_nick) = row?;
+                    if let (Ok(group_id), Ok(nome), Ok(creatore_id)) = (
+                        GroupId::from_str(&gid_raw),
+                        NomeGruppo::parse(&name_raw),
+                        TacitusId::from_str(&creator_raw),
+                    ) {
+                        stanze.insert(
+                            group_id.clone(),
+                            StanzaGruppoPersistita {
+                                group_id,
+                                nome,
+                                creatore_id,
+                                creatore_identity_nickname: creator_id_nick,
+                                membri: Vec::new(),
+                                inviti: Vec::new(),
+                                revoche: Vec::new(),
+                            },
+                        );
+                    }
                 }
             }
-        }
 
-        let mut membri_non_offline: Vec<(String, String)> = Vec::new();
-        {
-            let mut stmt = tx
-                .prepare(
+            let mut membri_non_offline: Vec<(String, String)> = Vec::new();
+            {
+                let mut stmt = tx.prepare(
                     "SELECT group_id, tacitus_id, nickname, member_epoch, member_signature FROM group_members",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+                )?;
+                let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -1721,48 +1762,42 @@ impl ArchivioRelay for SqliteStore {
                         row.get::<_, i64>(3)?,
                         row.get::<_, Vec<u8>>(4)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (gid_raw, tid_raw, nickname, epoca_raw, firma) =
-                    row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(group_id), Ok(tacitus_id), Ok(epoca)) = (
-                    GroupId::from_str(&gid_raw),
-                    TacitusId::from_str(&tid_raw),
-                    u64::try_from(epoca_raw),
-                ) {
-                    if !offline_capable_ids.contains(&tacitus_id) {
-                        membri_non_offline.push((gid_raw, tid_raw));
-                    } else if let Some(stanza) = stanze.get_mut(&group_id) {
-                        stanza.membri.push(MembroGruppoPersistito {
-                            tacitus_id,
-                            nickname,
-                            epoca,
-                            firma,
-                        });
+                })?;
+                for row in rows {
+                    let (gid_raw, tid_raw, nickname, epoca_raw, firma) = row?;
+                    if let (Ok(group_id), Ok(tacitus_id), Ok(epoca)) = (
+                        GroupId::from_str(&gid_raw),
+                        TacitusId::from_str(&tid_raw),
+                        u64::try_from(epoca_raw),
+                    ) {
+                        if !offline_capable_ids.contains(&tacitus_id) {
+                            membri_non_offline.push((gid_raw, tid_raw));
+                        } else if let Some(stanza) = stanze.get_mut(&group_id) {
+                            stanza.membri.push(MembroGruppoPersistito {
+                                tacitus_id,
+                                nickname,
+                                epoca,
+                                firma,
+                            });
+                        }
                     }
                 }
             }
-        }
-        for (gid_raw, tid_raw) in membri_non_offline {
-            tx.execute(
-                "DELETE FROM group_members WHERE group_id = ?1 AND tacitus_id = ?2",
-                params![gid_raw, tid_raw],
-            )
-            .map_err(|_| ErroreArchivio)?;
-        }
+            for (gid_raw, tid_raw) in membri_non_offline {
+                tx.execute(
+                    "DELETE FROM group_members WHERE group_id = ?1 AND tacitus_id = ?2",
+                    params![gid_raw, tid_raw],
+                )?;
+            }
 
-        let mut inviti_non_offline: Vec<(String, String)> = Vec::new();
-        {
-            let mut stmt = tx
-                .prepare(
+            let mut inviti_non_offline: Vec<(String, String)> = Vec::new();
+            {
+                let mut stmt = tx.prepare(
                     "SELECT group_id, target_id, group_name, creator_id, creator_nickname, COALESCE(creator_identity_nickname, creator_nickname), creator_public_key, member_epoch, member_signature
                      FROM group_invites
                      WHERE expires_at > ?1",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map(params![ora], |row| {
+                )?;
+                let rows = stmt.query_map(params![ora], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -1774,173 +1809,154 @@ impl ArchivioRelay for SqliteStore {
                         row.get::<_, i64>(7)?,
                         row.get::<_, Vec<u8>>(8)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (
-                    gid_raw,
-                    target_raw,
-                    name_raw,
-                    creator_raw,
-                    creator_nick,
-                    creator_id_nick,
-                    creator_pk,
-                    epoca_raw,
-                    firma,
-                ) = row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(group_id), Ok(destinatario), Ok(nome), Ok(creatore_id), Ok(epoca)) = (
-                    GroupId::from_str(&gid_raw),
-                    TacitusId::from_str(&target_raw),
-                    NomeGruppo::parse(&name_raw),
-                    TacitusId::from_str(&creator_raw),
-                    u64::try_from(epoca_raw),
-                ) {
-                    if !offline_capable_ids.contains(&creatore_id)
-                        || non_offline_ids.contains(&destinatario)
-                    {
-                        inviti_non_offline.push((gid_raw, target_raw));
-                    } else if let Some(stanza) = stanze.get_mut(&group_id) {
-                        stanza.inviti.push(InvitoGruppoPersistito {
-                            group_id,
-                            nome,
-                            creatore_id,
-                            creatore_nickname: creator_nick,
-                            creatore_identity_nickname: creator_id_nick,
-                            creatore_chiave_pubblica: creator_pk,
-                            destinatario,
-                            epoca,
-                            firma,
-                        });
+                })?;
+                for row in rows {
+                    let (
+                        gid_raw,
+                        target_raw,
+                        name_raw,
+                        creator_raw,
+                        creator_nick,
+                        creator_id_nick,
+                        creator_pk,
+                        epoca_raw,
+                        firma,
+                    ) = row?;
+                    if let (Ok(group_id), Ok(destinatario), Ok(nome), Ok(creatore_id), Ok(epoca)) = (
+                        GroupId::from_str(&gid_raw),
+                        TacitusId::from_str(&target_raw),
+                        NomeGruppo::parse(&name_raw),
+                        TacitusId::from_str(&creator_raw),
+                        u64::try_from(epoca_raw),
+                    ) {
+                        if !offline_capable_ids.contains(&creatore_id)
+                            || non_offline_ids.contains(&destinatario)
+                        {
+                            inviti_non_offline.push((gid_raw, target_raw));
+                        } else if let Some(stanza) = stanze.get_mut(&group_id) {
+                            stanza.inviti.push(InvitoGruppoPersistito {
+                                group_id,
+                                nome,
+                                creatore_id,
+                                creatore_nickname: creator_nick,
+                                creatore_identity_nickname: creator_id_nick,
+                                creatore_chiave_pubblica: creator_pk,
+                                destinatario,
+                                epoca,
+                                firma,
+                            });
+                        }
                     }
                 }
             }
-        }
-        for (gid_raw, target_raw) in inviti_non_offline {
-            tx.execute(
-                "DELETE FROM group_invites WHERE group_id = ?1 AND target_id = ?2",
-                params![gid_raw, target_raw],
-            )
-            .map_err(|_| ErroreArchivio)?;
-        }
+            for (gid_raw, target_raw) in inviti_non_offline {
+                tx.execute(
+                    "DELETE FROM group_invites WHERE group_id = ?1 AND target_id = ?2",
+                    params![gid_raw, target_raw],
+                )?;
+            }
 
-        {
-            let mut stmt = tx
-                .prepare(
+            {
+                let mut stmt = tx.prepare(
                     "SELECT group_id, target_id, epoch, revocation_signature FROM group_revocations",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+                )?;
+                let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, i64>(2)?,
                         row.get::<_, Vec<u8>>(3)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (gid_raw, target_raw, epoca_raw, firma) = row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(group_id), Ok(destinatario), Ok(epoca)) = (
-                    GroupId::from_str(&gid_raw),
-                    TacitusId::from_str(&target_raw),
-                    u64::try_from(epoca_raw),
-                ) && let Ok(revoca) = RevocaGruppo::new(destinatario, epoca, firma)
-                    && let Some(stanza) = stanze.get_mut(&group_id)
-                {
-                    stanza.revoche.push(revoca);
+                })?;
+                for row in rows {
+                    let (gid_raw, target_raw, epoca_raw, firma) = row?;
+                    if let (Ok(group_id), Ok(destinatario), Ok(epoca)) = (
+                        GroupId::from_str(&gid_raw),
+                        TacitusId::from_str(&target_raw),
+                        u64::try_from(epoca_raw),
+                    ) && let Ok(revoca) = RevocaGruppo::new(destinatario, epoca, firma)
+                        && let Some(stanza) = stanze.get_mut(&group_id)
+                    {
+                        stanza.revoche.push(revoca);
+                    }
                 }
             }
-        }
 
-        let mut stanze_inattive = Vec::new();
-        for (gid, stanza) in &stanze {
-            let inattiva = stanza.membri.is_empty()
-                && stanza.inviti.is_empty()
-                && (stanza.revoche.is_empty()
-                    || !offline_capable_ids.contains(&stanza.creatore_id));
-            if inattiva {
-                stanze_inattive.push(gid.clone());
+            let mut stanze_inattive = Vec::new();
+            for (gid, stanza) in &stanze {
+                let inattiva = stanza.membri.is_empty()
+                    && stanza.inviti.is_empty()
+                    && (stanza.revoche.is_empty()
+                        || !offline_capable_ids.contains(&stanza.creatore_id));
+                if inattiva {
+                    stanze_inattive.push(gid.clone());
+                }
             }
-        }
-        for gid in stanze_inattive {
-            stanze.remove(&gid);
-            tx.execute(
-                "DELETE FROM group_rooms WHERE group_id = ?1",
-                params![gid.as_str()],
-            )
-            .map_err(|_| ErroreArchivio)?;
-        }
+            for gid in stanze_inattive {
+                stanze.remove(&gid);
+                tx.execute(
+                    "DELETE FROM group_rooms WHERE group_id = ?1",
+                    params![gid.as_str()],
+                )?;
+            }
 
-        {
-            let mut stmt = tx
-                .prepare(
+            {
+                let mut stmt = tx.prepare(
                     "SELECT group_id, creator_id, dissolution_signature
                      FROM group_dissolutions
                      ORDER BY created_at ASC, rowid ASC",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+                )?;
+                let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, Vec<u8>>(2)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (gid_raw, creator_raw, firma) = row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(group_id), Ok(creatore_id)) = (
-                    GroupId::from_str(&gid_raw),
-                    TacitusId::from_str(&creator_raw),
-                ) && firma.len() == 64
-                {
-                    stato.scioglimenti.push(ScioglimentoGruppoPersistito {
-                        group_id,
-                        creatore_id,
-                        firma,
-                    });
+                })?;
+                for row in rows {
+                    let (gid_raw, creator_raw, firma) = row?;
+                    if let (Ok(group_id), Ok(creatore_id)) = (
+                        GroupId::from_str(&gid_raw),
+                        TacitusId::from_str(&creator_raw),
+                    ) && firma.len() == 64
+                    {
+                        stato.scioglimenti.push(ScioglimentoGruppoPersistito {
+                            group_id,
+                            creatore_id,
+                            firma,
+                        });
+                    }
                 }
             }
-        }
 
-        {
-            let mut stmt = tx
-                .prepare(
+            {
+                let mut stmt = tx.prepare(
                     "SELECT tacitus_id, credential_id, public_key, rp_id FROM identity_passkeys",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+                )?;
+                let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, Vec<u8>>(2)?,
                         row.get::<_, String>(3)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (tid_raw, credential_id, public_key, rp_id) =
-                    row.map_err(|_| ErroreArchivio)?;
-                if let Ok(tid) = TacitusId::from_str(&tid_raw)
-                    && let Ok(passkey) = PasskeyIdentita::new(credential_id, public_key, rp_id)
-                {
-                    stato.passkey.push((tid, passkey));
+                })?;
+                for row in rows {
+                    let (tid_raw, credential_id, public_key, rp_id) = row?;
+                    if let Ok(tid) = TacitusId::from_str(&tid_raw)
+                        && let Ok(passkey) = PasskeyIdentita::new(credential_id, public_key, rp_id)
+                    {
+                        stato.passkey.push((tid, passkey));
+                    }
                 }
             }
-        }
 
-        {
-            let mut stmt = tx
-                .prepare(
+            {
+                let mut stmt = tx.prepare(
                     "SELECT tacitus_id, device_id, label, device_public_key, epoch, auth_kind, signature, authenticator_data, client_data_json
                      FROM linked_devices",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+                )?;
+                let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -1952,51 +1968,50 @@ impl ArchivioRelay for SqliteStore {
                         row.get::<_, Option<Vec<u8>>>(7)?,
                         row.get::<_, Option<Vec<u8>>>(8)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (
-                    tid_raw,
-                    did_raw,
-                    label,
-                    device_public_key,
-                    epoch_raw,
-                    auth_kind,
-                    signature,
-                    authenticator_data,
-                    client_data_json,
-                ) = row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(tid), Ok(device_id), Ok(epoch)) = (
-                    TacitusId::from_str(&tid_raw),
-                    DeviceId::parse(&did_raw),
-                    u64::try_from(epoch_raw),
-                ) {
-                    stato.dispositivi_collegati.push((
-                        tid,
-                        CertificatoDispositivo {
-                            device_id,
-                            label,
-                            device_public_key,
-                            epoch,
-                            auth_kind,
+                })?;
+                for row in rows {
+                    let (
+                        tid_raw,
+                        did_raw,
+                        label,
+                        device_public_key,
+                        epoch_raw,
+                        auth_kind,
+                        signature,
+                        authenticator_data,
+                        client_data_json,
+                    ) = row?;
+                    if let (Ok(tid), Ok(device_id), Ok(epoch), Ok(autorizzazione)) = (
+                        TacitusId::from_str(&tid_raw),
+                        DeviceId::parse(&did_raw),
+                        u64::try_from(epoch_raw),
+                        FirmaAutorizzazione::from_parts(
+                            &auth_kind,
                             signature,
                             authenticator_data,
                             client_data_json,
-                        },
-                    ));
+                        ),
+                    ) {
+                        stato.dispositivi_collegati.push((
+                            tid,
+                            CertificatoDispositivo {
+                                device_id,
+                                label,
+                                device_public_key,
+                                epoch,
+                                autorizzazione,
+                            },
+                        ));
+                    }
                 }
             }
-        }
 
-        {
-            let mut stmt = tx
-                .prepare(
+            {
+                let mut stmt = tx.prepare(
                     "SELECT tacitus_id, target_device_id, epoch, auth_kind, signature, authenticator_data, client_data_json
                      FROM device_revocations",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map([], |row| {
+                )?;
+                let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -2006,74 +2021,73 @@ impl ArchivioRelay for SqliteStore {
                         row.get::<_, Option<Vec<u8>>>(5)?,
                         row.get::<_, Option<Vec<u8>>>(6)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (
-                    tid_raw,
-                    did_raw,
-                    epoch_raw,
-                    auth_kind,
-                    signature,
-                    authenticator_data,
-                    client_data_json,
-                ) = row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(tid), Ok(target_device_id), Ok(epoch)) = (
-                    TacitusId::from_str(&tid_raw),
-                    DeviceId::parse(&did_raw),
-                    u64::try_from(epoch_raw),
-                ) {
-                    stato.revoche_dispositivi.push((
-                        tid,
-                        RevocaDispositivo {
-                            target_device_id,
-                            epoch,
-                            auth_kind,
+                })?;
+                for row in rows {
+                    let (
+                        tid_raw,
+                        did_raw,
+                        epoch_raw,
+                        auth_kind,
+                        signature,
+                        authenticator_data,
+                        client_data_json,
+                    ) = row?;
+                    if let (Ok(tid), Ok(target_device_id), Ok(epoch), Ok(autorizzazione)) = (
+                        TacitusId::from_str(&tid_raw),
+                        DeviceId::parse(&did_raw),
+                        u64::try_from(epoch_raw),
+                        FirmaAutorizzazione::from_parts(
+                            &auth_kind,
                             signature,
                             authenticator_data,
                             client_data_json,
-                        },
-                    ));
+                        ),
+                    ) {
+                        stato.revoche_dispositivi.push((
+                            tid,
+                            RevocaDispositivo {
+                                target_device_id,
+                                epoch,
+                                autorizzazione,
+                            },
+                        ));
+                    }
                 }
             }
-        }
 
-        {
-            let mut stmt = tx
-                .prepare(
+            {
+                let mut stmt = tx.prepare(
                     "SELECT tacitus_id, device_id, key_bundle, expires_at
                      FROM pairing_key_bundles
                      WHERE expires_at > ?1",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map(params![ora], |row| {
+                )?;
+                let rows = stmt.query_map(params![ora], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, i64>(3)?,
                     ))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            for row in rows {
-                let (tid_raw, did_raw, key_bundle, expires_at) = row.map_err(|_| ErroreArchivio)?;
-                if let (Ok(tacitus_id), Ok(device_id)) =
-                    (TacitusId::from_str(&tid_raw), DeviceId::parse(&did_raw))
-                {
-                    stato.pairing_key_bundles.push(PairingKeyBundlePersistito {
-                        tacitus_id,
-                        device_id,
-                        key_bundle,
-                        expires_at,
-                    });
+                })?;
+                for row in rows {
+                    let (tid_raw, did_raw, key_bundle, expires_at) = row?;
+                    if let (Ok(tacitus_id), Ok(device_id)) =
+                        (TacitusId::from_str(&tid_raw), DeviceId::parse(&did_raw))
+                    {
+                        stato.pairing_key_bundles.push(PairingKeyBundlePersistito {
+                            tacitus_id,
+                            device_id,
+                            key_bundle,
+                            expires_at,
+                        });
+                    }
                 }
             }
-        }
 
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        stato.gruppi = stanze.into_values().collect();
-        Ok((stato, expired_queue))
+            tx.commit()?;
+            stato.gruppi = stanze.into_values().collect();
+            Ok((stato, expired_queue))
+        })
     }
 
     fn salva_passkey(
@@ -2082,25 +2096,26 @@ impl ArchivioRelay for SqliteStore {
         passkey: &PasskeyIdentita,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO identity_passkeys (tacitus_id, credential_id, public_key, rp_id, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(tacitus_id) DO UPDATE SET
-                 credential_id = excluded.credential_id,
-                 public_key = excluded.public_key,
-                 rp_id = excluded.rp_id,
-                 updated_at = excluded.updated_at",
-            params![
-                tacitus_id.as_str(),
-                &passkey.credential_id,
-                &passkey.public_key,
-                &passkey.rp_id,
-                ora
-            ],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("salva_passkey", || {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO identity_passkeys (tacitus_id, credential_id, public_key, rp_id, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(tacitus_id) DO UPDATE SET
+                     credential_id = excluded.credential_id,
+                     public_key = excluded.public_key,
+                     rp_id = excluded.rp_id,
+                     updated_at = excluded.updated_at",
+                params![
+                    tacitus_id.as_str(),
+                    passkey.credential_id(),
+                    passkey.public_key(),
+                    passkey.rp_id(),
+                    ora
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     fn salva_dispositivo_collegato(
@@ -2109,37 +2124,38 @@ impl ArchivioRelay for SqliteStore {
         certificato: &CertificatoDispositivo,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let epoch = i64::try_from(certificato.epoch).map_err(|_| ErroreArchivio)?;
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO linked_devices (
-                 tacitus_id, device_id, label, device_public_key, epoch, auth_kind,
-                 signature, authenticator_data, client_data_json, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
-                 label = excluded.label,
-                 device_public_key = excluded.device_public_key,
-                 epoch = excluded.epoch,
-                 auth_kind = excluded.auth_kind,
-                 signature = excluded.signature,
-                 authenticator_data = excluded.authenticator_data,
-                 client_data_json = excluded.client_data_json,
-                 updated_at = excluded.updated_at",
-            params![
-                tacitus_id.as_str(),
-                certificato.device_id.as_str(),
-                &certificato.label,
-                &certificato.device_public_key,
-                epoch,
-                &certificato.auth_kind,
-                &certificato.signature,
-                certificato.authenticator_data.as_deref(),
-                certificato.client_data_json.as_deref(),
-                ora
-            ],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("salva_dispositivo_collegato", || {
+            let epoch = i64::try_from(certificato.epoch)?;
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO linked_devices (
+                     tacitus_id, device_id, label, device_public_key, epoch, auth_kind,
+                     signature, authenticator_data, client_data_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
+                     label = excluded.label,
+                     device_public_key = excluded.device_public_key,
+                     epoch = excluded.epoch,
+                     auth_kind = excluded.auth_kind,
+                     signature = excluded.signature,
+                     authenticator_data = excluded.authenticator_data,
+                     client_data_json = excluded.client_data_json,
+                     updated_at = excluded.updated_at",
+                params![
+                    tacitus_id.as_str(),
+                    certificato.device_id.as_str(),
+                    &certificato.label,
+                    &certificato.device_public_key,
+                    epoch,
+                    certificato.autorizzazione.auth_kind(),
+                    certificato.autorizzazione.firma(),
+                    certificato.autorizzazione.authenticator_data(),
+                    certificato.autorizzazione.client_data_json(),
+                    ora
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     fn aggiorna_chiave_pubblica_dispositivo(
@@ -2149,20 +2165,21 @@ impl ArchivioRelay for SqliteStore {
         device_public_key: &[u8],
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "UPDATE linked_devices
-             SET device_public_key = ?3, updated_at = ?4
-             WHERE tacitus_id = ?1 AND device_id = ?2 AND device_public_key != ?3",
-            params![
-                tacitus_id.as_str(),
-                device_id.as_str(),
-                device_public_key,
-                ora
-            ],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("aggiorna_chiave_pubblica_dispositivo", || {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE linked_devices
+                 SET device_public_key = ?3, updated_at = ?4
+                 WHERE tacitus_id = ?1 AND device_id = ?2 AND device_public_key != ?3",
+                params![
+                    tacitus_id.as_str(),
+                    device_id.as_str(),
+                    device_public_key,
+                    ora
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     fn salva_revoca_dispositivo(
@@ -2171,45 +2188,44 @@ impl ArchivioRelay for SqliteStore {
         revoca: &RevocaDispositivo,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let epoch = i64::try_from(revoca.epoch).map_err(|_| ErroreArchivio)?;
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "DELETE FROM linked_devices WHERE tacitus_id = ?1 AND device_id = ?2",
-            params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "DELETE FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
-            params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "INSERT INTO device_revocations (
-                 tacitus_id, target_device_id, epoch, auth_kind,
-                 signature, authenticator_data, client_data_json, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(tacitus_id, target_device_id) DO UPDATE SET
-                 epoch = excluded.epoch,
-                 auth_kind = excluded.auth_kind,
-                 signature = excluded.signature,
-                 authenticator_data = excluded.authenticator_data,
-                 client_data_json = excluded.client_data_json,
-                 updated_at = excluded.updated_at",
-            params![
-                tacitus_id.as_str(),
-                revoca.target_device_id.as_str(),
-                epoch,
-                &revoca.auth_kind,
-                &revoca.signature,
-                revoca.authenticator_data.as_deref(),
-                revoca.client_data_json.as_deref(),
-                ora
-            ],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("salva_revoca_dispositivo", || {
+            let epoch = i64::try_from(revoca.epoch)?;
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            tx.execute(
+                "DELETE FROM linked_devices WHERE tacitus_id = ?1 AND device_id = ?2",
+                params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
+            )?;
+            tx.execute(
+                "DELETE FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
+                params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
+            )?;
+            tx.execute(
+                "INSERT INTO device_revocations (
+                     tacitus_id, target_device_id, epoch, auth_kind,
+                     signature, authenticator_data, client_data_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(tacitus_id, target_device_id) DO UPDATE SET
+                     epoch = excluded.epoch,
+                     auth_kind = excluded.auth_kind,
+                     signature = excluded.signature,
+                     authenticator_data = excluded.authenticator_data,
+                     client_data_json = excluded.client_data_json,
+                     updated_at = excluded.updated_at",
+                params![
+                    tacitus_id.as_str(),
+                    revoca.target_device_id.as_str(),
+                    epoch,
+                    revoca.autorizzazione.auth_kind(),
+                    revoca.autorizzazione.firma(),
+                    revoca.autorizzazione.authenticator_data(),
+                    revoca.autorizzazione.client_data_json(),
+                    ora
+                ],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn salva_pairing_key_bundle(
@@ -2219,25 +2235,26 @@ impl ArchivioRelay for SqliteStore {
         key_bundle: &str,
         expires_at: i64,
     ) -> Result<(), ErroreArchivio> {
-        let now = Self::now_unix_secs();
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO pairing_key_bundles (tacitus_id, device_id, key_bundle, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
-                 key_bundle = excluded.key_bundle,
-                 created_at = excluded.created_at,
-                 expires_at = excluded.expires_at",
-            params![
-                tacitus_id.as_str(),
-                device_id.as_str(),
-                key_bundle,
-                now,
-                expires_at
-            ],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("salva_pairing_key_bundle", || {
+            let now = Self::now_unix_secs();
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO pairing_key_bundles (tacitus_id, device_id, key_bundle, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
+                     key_bundle = excluded.key_bundle,
+                     created_at = excluded.created_at,
+                     expires_at = excluded.expires_at",
+                params![
+                    tacitus_id.as_str(),
+                    device_id.as_str(),
+                    key_bundle,
+                    now,
+                    expires_at
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     fn consuma_pairing_key_bundle(
@@ -2246,53 +2263,23 @@ impl ArchivioRelay for SqliteStore {
         device_id: &DeviceId,
         ora: i64,
     ) -> Result<Option<String>, ErroreArchivio> {
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        let row = tx
-            .query_row(
-                "SELECT key_bundle, expires_at FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
+        esegui_archivio("consuma_pairing_key_bundle", || {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            let row = tx
+                .query_row(
+                    "SELECT key_bundle, expires_at FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
+                    params![tacitus_id.as_str(), device_id.as_str()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()?;
+            tx.execute(
+                "DELETE FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
                 params![tacitus_id.as_str(), device_id.as_str()],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .optional()
-            .map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "DELETE FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
-            params![tacitus_id.as_str(), device_id.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        Ok(row.and_then(|(bundle, expires_at)| (expires_at > ora).then_some(bundle)))
-    }
-
-    fn salva_meta_identita(
-        &self,
-        tacitus_id: &TacitusId,
-        nickname: &str,
-        features: &[String],
-        ora: i64,
-    ) -> Result<(), ErroreArchivio> {
-        let features_json = serde_json::to_string(features).map_err(|_| ErroreArchivio)?;
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
-                "INSERT INTO identities_meta (
-                     tacitus_id, nickname, identity_nickname, nickname_updated_at, features_json, updated_at
-                 )
-                 VALUES (?1, ?2, ?2, 0, ?3, ?4)
-                 ON CONFLICT(tacitus_id) DO UPDATE SET
-                     nickname = CASE
-                         WHEN identities_meta.nickname_updated_at > 0 THEN identities_meta.nickname
-                         ELSE excluded.nickname
-                     END,
-                     identity_nickname = COALESCE(identities_meta.identity_nickname, excluded.identity_nickname),
-                     features_json = excluded.features_json,
-                     updated_at = excluded.updated_at",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![tacitus_id.as_str(), nickname, features_json, ora])
-            .map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            tx.commit()?;
+            Ok(row.and_then(|(bundle, expires_at)| (expires_at > ora).then_some(bundle)))
+        })
     }
 
     fn salva_meta_identita_completa(
@@ -2304,10 +2291,10 @@ impl ArchivioRelay for SqliteStore {
         features: &[String],
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let features_json = serde_json::to_string(features).map_err(|_| ErroreArchivio)?;
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("salva_meta_identita_completa", || {
+            let features_json = serde_json::to_string(features)?;
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO identities_meta (
                      tacitus_id, nickname, identity_nickname, nickname_updated_at, public_key, features_json, updated_at
                  )
@@ -2321,18 +2308,17 @@ impl ArchivioRelay for SqliteStore {
                      public_key = COALESCE(excluded.public_key, identities_meta.public_key),
                      features_json = excluded.features_json,
                      updated_at = excluded.updated_at",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![
-            tacitus_id.as_str(),
-            nickname,
-            identity_nickname,
-            public_key,
-            features_json,
-            ora
-        ])
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            stmt.execute(params![
+                tacitus_id.as_str(),
+                nickname,
+                identity_nickname,
+                public_key,
+                features_json,
+                ora
+            ])?;
+            Ok(())
+        })
     }
 
     fn aggiorna_nickname_identita(
@@ -2342,141 +2328,82 @@ impl ArchivioRelay for SqliteStore {
         updated_at: u64,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let updated_at_i64 = i64::try_from(updated_at).map_err(|_| ErroreArchivio)?;
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        {
-            let mut stmt = tx
-                .prepare_cached(
+        esegui_archivio("aggiorna_nickname_identita", || {
+            let updated_at_i64 = i64::try_from(updated_at)?;
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
                     "UPDATE identities_meta
                      SET nickname = ?2, nickname_updated_at = ?3, updated_at = ?4
                      WHERE tacitus_id = ?1",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            stmt.execute(params![tacitus_id.as_str(), nickname, updated_at_i64, ora])
-                .map_err(|_| ErroreArchivio)?;
-        }
-        {
-            let mut stmt = tx
-                .prepare_cached("UPDATE contact_requests SET from_nickname = ?2 WHERE from_id = ?1")
-                .map_err(|_| ErroreArchivio)?;
-            stmt.execute(params![tacitus_id.as_str(), nickname])
-                .map_err(|_| ErroreArchivio)?;
-        }
-        {
-            let mut stmt = tx
-                .prepare_cached(
+                )?;
+                stmt.execute(params![tacitus_id.as_str(), nickname, updated_at_i64, ora])?;
+            }
+            {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE contact_requests SET from_nickname = ?2 WHERE from_id = ?1",
+                )?;
+                stmt.execute(params![tacitus_id.as_str(), nickname])?;
+            }
+            {
+                let mut stmt = tx.prepare_cached(
                     "UPDATE group_members SET nickname = ?2, updated_at = ?3 WHERE tacitus_id = ?1",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            stmt.execute(params![tacitus_id.as_str(), nickname, ora])
-                .map_err(|_| ErroreArchivio)?;
-        }
-        {
-            let mut stmt = tx
-                .prepare_cached(
+                )?;
+                stmt.execute(params![tacitus_id.as_str(), nickname, ora])?;
+            }
+            {
+                let mut stmt = tx.prepare_cached(
                     "UPDATE group_invites
                      SET creator_identity_nickname = COALESCE(creator_identity_nickname, creator_nickname),
                          creator_nickname = ?2
                      WHERE creator_id = ?1",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            stmt.execute(params![tacitus_id.as_str(), nickname])
-                .map_err(|_| ErroreArchivio)?;
-        }
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        Ok(())
+                )?;
+                stmt.execute(params![tacitus_id.as_str(), nickname])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn leggi_meta_identita(
         &self,
         tacitus_id: &TacitusId,
     ) -> Result<Option<MetaIdentita>, ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("leggi_meta_identita", || {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "SELECT nickname, COALESCE(identity_nickname, nickname), nickname_updated_at, public_key, features_json
                  FROM identities_meta
                  WHERE tacitus_id = ?1",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        let row = stmt
-            .query_row(params![tacitus_id.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, Option<Vec<u8>>>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            })
-            .optional()
-            .map_err(|_| ErroreArchivio)?;
-        let Some((nickname, identity_nickname, updated_at_raw, public_key, features_json)) = row
-        else {
-            return Ok(None);
-        };
-        let features: Vec<String> =
-            serde_json::from_str(&features_json).map_err(|_| ErroreArchivio)?;
-        let nickname_updated_at = u64::try_from(updated_at_raw.max(0)).unwrap_or(0);
-        Ok(Some(MetaIdentita {
-            tacitus_id: tacitus_id.clone(),
-            nickname,
-            identity_nickname,
-            nickname_updated_at,
-            public_key,
-            features,
-        }))
-    }
-
-    fn sostituisci_blocchi(
-        &self,
-        da: &TacitusId,
-        blocchi: &[Blocco],
-    ) -> Result<(), ErroreArchivio> {
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "DELETE FROM blocks WHERE from_id = ?1",
-            params![da.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        {
-            let mut stmt = tx
-                .prepare("INSERT OR IGNORE INTO blocks (from_id, to_id) VALUES (?1, ?2)")
-                .map_err(|_| ErroreArchivio)?;
-            for blocco in blocchi {
-                stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
-                    .map_err(|_| ErroreArchivio)?;
-            }
-        }
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        Ok(())
-    }
-
-    fn unisci_blocchi(&self, da: &TacitusId, blocchi: &[Blocco]) -> Result<(), ErroreArchivio> {
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT OR IGNORE INTO blocks (from_id, to_id)
-                     SELECT ?1, ?2
-                     WHERE NOT EXISTS (
-                         SELECT 1 FROM block_tombstones
-                         WHERE blocker_id = ?1 AND blocked_id = ?2
-                     )",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            for blocco in blocchi {
-                if &blocco.da == da {
-                    stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
-                        .map_err(|_| ErroreArchivio)?;
-                }
-            }
-        }
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            let row = stmt
+                .query_row(params![tacitus_id.as_str()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, Option<Vec<u8>>>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                })
+                .optional()?;
+            let Some((nickname, identity_nickname, updated_at_raw, public_key, features_json)) =
+                row
+            else {
+                return Ok(None);
+            };
+            let features: Vec<String> = serde_json::from_str(&features_json)?;
+            let nickname_updated_at = u64::try_from(updated_at_raw.max(0)).unwrap_or(0);
+            Ok(Some(MetaIdentita {
+                tacitus_id: tacitus_id.clone(),
+                nickname,
+                identity_nickname,
+                nickname_updated_at,
+                public_key,
+                features,
+            }))
+        })
     }
 
     fn unisci_blocchi_attivi(
@@ -2485,63 +2412,55 @@ impl ArchivioRelay for SqliteStore {
         blocchi: &[Blocco],
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let cutoff = ora
-            .checked_sub(BLOCK_TOMBSTONE_TTL_SECS)
-            .unwrap_or(i64::MIN);
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "DELETE FROM block_tombstones WHERE blocker_id = ?1 AND unblocked_at <= ?2",
-            params![da.as_str(), cutoff],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        {
-            let mut stmt = tx
-                .prepare(
+        esegui_archivio("unisci_blocchi_attivi", || {
+            let cutoff = ora
+                .checked_sub(BLOCK_TOMBSTONE_TTL_SECS)
+                .unwrap_or(i64::MIN);
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            tx.execute(
+                "DELETE FROM block_tombstones WHERE blocker_id = ?1 AND unblocked_at <= ?2",
+                params![da.as_str(), cutoff],
+            )?;
+            {
+                let mut stmt = tx.prepare(
                     "INSERT OR IGNORE INTO blocks (from_id, to_id)
                      SELECT ?1, ?2
                      WHERE NOT EXISTS (
                          SELECT 1 FROM block_tombstones
                          WHERE blocker_id = ?1 AND blocked_id = ?2
                      )",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            for blocco in blocchi {
-                if &blocco.da == da {
-                    stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
-                        .map_err(|_| ErroreArchivio)?;
+                )?;
+                for blocco in blocchi {
+                    if &blocco.da == da {
+                        stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])?;
+                    }
                 }
             }
-        }
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        Ok(())
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn aggiungi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio> {
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        {
-            let mut stmt = tx
-                .prepare_cached("INSERT OR IGNORE INTO blocks (from_id, to_id) VALUES (?1, ?2)")
-                .map_err(|_| ErroreArchivio)?;
-            stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
-                .map_err(|_| ErroreArchivio)?;
-        }
-        {
-            let mut stmt = tx
-                .prepare_cached(
+        esegui_archivio("aggiungi_blocco", || {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO blocks (from_id, to_id) VALUES (?1, ?2)",
+                )?;
+                stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])?;
+            }
+            {
+                let mut stmt = tx.prepare_cached(
                     "DELETE FROM block_tombstones WHERE blocker_id = ?1 AND blocked_id = ?2",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
-                .map_err(|_| ErroreArchivio)?;
-        }
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        Ok(())
-    }
-
-    fn rimuovi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio> {
-        self.rimuovi_blocco_con_tombstone(blocco, Self::now_unix_secs())
+                )?;
+                stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn rimuovi_blocco_con_tombstone(
@@ -2549,28 +2468,25 @@ impl ArchivioRelay for SqliteStore {
         blocco: &Blocco,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        {
-            let mut stmt = tx
-                .prepare_cached("DELETE FROM blocks WHERE from_id = ?1 AND to_id = ?2")
-                .map_err(|_| ErroreArchivio)?;
-            stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
-                .map_err(|_| ErroreArchivio)?;
-        }
-        {
-            let mut stmt = tx
-                .prepare_cached(
+        esegui_archivio("rimuovi_blocco_con_tombstone", || {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            {
+                let mut stmt =
+                    tx.prepare_cached("DELETE FROM blocks WHERE from_id = ?1 AND to_id = ?2")?;
+                stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])?;
+            }
+            {
+                let mut stmt = tx.prepare_cached(
                     "INSERT INTO block_tombstones (blocker_id, blocked_id, unblocked_at)
                      VALUES (?1, ?2, ?3)
                      ON CONFLICT(blocker_id, blocked_id) DO UPDATE SET unblocked_at = excluded.unblocked_at",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str(), ora])
-                .map_err(|_| ErroreArchivio)?;
-        }
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        Ok(())
+                )?;
+                stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str(), ora])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn salva_relazione(
@@ -2580,20 +2496,19 @@ impl ArchivioRelay for SqliteStore {
         offline_capable: bool,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let (id_a, id_b) = canonical_pair(prima, seconda);
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("salva_relazione", || {
+            let (id_a, id_b) = canonical_pair(prima, seconda);
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO verified_relationships (id_a, id_b, offline_capable, updated_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(id_a, id_b) DO UPDATE SET
                      offline_capable = excluded.offline_capable,
                      updated_at = excluded.updated_at",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![id_a, id_b, i64::from(offline_capable), ora])
-            .map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            stmt.execute(params![id_a, id_b, i64::from(offline_capable), ora])?;
+            Ok(())
+        })
     }
 
     fn declassa_relazioni_offline(
@@ -2601,17 +2516,16 @@ impl ArchivioRelay for SqliteStore {
         identita: &TacitusId,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("declassa_relazioni_offline", || {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "UPDATE verified_relationships
                  SET offline_capable = 0, updated_at = ?2
                  WHERE id_a = ?1 OR id_b = ?1",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![identita.as_str(), ora])
-            .map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            stmt.execute(params![identita.as_str(), ora])?;
+            Ok(())
+        })
     }
 
     fn rimuovi_relazione(
@@ -2619,14 +2533,15 @@ impl ArchivioRelay for SqliteStore {
         prima: &TacitusId,
         seconda: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
-        let (id_a, id_b) = canonical_pair(prima, seconda);
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached("DELETE FROM verified_relationships WHERE id_a = ?1 AND id_b = ?2")
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![id_a, id_b])
-            .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("rimuovi_relazione", || {
+            let (id_a, id_b) = canonical_pair(prima, seconda);
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
+                "DELETE FROM verified_relationships WHERE id_a = ?1 AND id_b = ?2",
+            )?;
+            stmt.execute(params![id_a, id_b])?;
+            Ok(())
+        })
     }
 
     fn salva_richiesta_contatto(
@@ -2636,26 +2551,25 @@ impl ArchivioRelay for SqliteStore {
         mittente_nickname: &str,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let expires_at = ora.saturating_add(CONTACT_REQUEST_TTL_SECS);
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("salva_richiesta_contatto", || {
+            let expires_at = ora.saturating_add(CONTACT_REQUEST_TTL_SECS);
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO contact_requests (from_id, to_id, from_nickname, created_at, expires_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(from_id, to_id) DO UPDATE SET
                      from_nickname = excluded.from_nickname,
                      expires_at = excluded.expires_at",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![
-            mittente.as_str(),
-            destinatario.as_str(),
-            mittente_nickname,
-            ora,
-            expires_at
-        ])
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            stmt.execute(params![
+                mittente.as_str(),
+                destinatario.as_str(),
+                mittente_nickname,
+                ora,
+                expires_at
+            ])?;
+            Ok(())
+        })
     }
 
     fn rimuovi_richiesta_contatto(
@@ -2663,13 +2577,13 @@ impl ArchivioRelay for SqliteStore {
         mittente: &TacitusId,
         destinatario: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached("DELETE FROM contact_requests WHERE from_id = ?1 AND to_id = ?2")
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![mittente.as_str(), destinatario.as_str()])
-            .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("rimuovi_richiesta_contatto", || {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn
+                .prepare_cached("DELETE FROM contact_requests WHERE from_id = ?1 AND to_id = ?2")?;
+            stmt.execute(params![mittente.as_str(), destinatario.as_str()])?;
+            Ok(())
+        })
     }
 
     fn rimuovi_richieste_contatto_per_coppia(
@@ -2677,26 +2591,15 @@ impl ArchivioRelay for SqliteStore {
         prima: &TacitusId,
         seconda: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("rimuovi_richieste_contatto_per_coppia", || {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "DELETE FROM contact_requests
                  WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![prima.as_str(), seconda.as_str()])
-            .map_err(|_| ErroreArchivio)?;
-        Ok(())
-    }
-
-    fn salva_stanza_gruppo(
-        &self,
-        group_id: &GroupId,
-        nome: &NomeGruppo,
-        creatore_id: &TacitusId,
-        ora: i64,
-    ) -> Result<(), ErroreArchivio> {
-        self.salva_stanza_gruppo_completa(group_id, nome, creatore_id, None, ora)
+            )?;
+            stmt.execute(params![prima.as_str(), seconda.as_str()])?;
+            Ok(())
+        })
     }
 
     fn salva_stanza_gruppo_completa(
@@ -2707,9 +2610,9 @@ impl ArchivioRelay for SqliteStore {
         creatore_identity_nickname: Option<&str>,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("salva_stanza_gruppo_completa", || {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO group_rooms (
                      group_id, group_name, creator_id, creator_identity_nickname, created_at, updated_at
                  )
@@ -2721,17 +2624,16 @@ impl ArchivioRelay for SqliteStore {
                          excluded.creator_identity_nickname
                      ),
                      updated_at = excluded.updated_at",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![
-            group_id.as_str(),
-            nome.as_str(),
-            creatore_id.as_str(),
-            creatore_identity_nickname,
-            ora
-        ])
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            stmt.execute(params![
+                group_id.as_str(),
+                nome.as_str(),
+                creatore_id.as_str(),
+                creatore_identity_nickname,
+                ora
+            ])?;
+            Ok(())
+        })
     }
 
     fn salva_membro_gruppo(
@@ -2740,10 +2642,10 @@ impl ArchivioRelay for SqliteStore {
         membro: &MembroGruppoPersistito,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let epoca = i64::try_from(membro.epoca).map_err(|_| ErroreArchivio)?;
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("salva_membro_gruppo", || {
+            let epoca = i64::try_from(membro.epoca)?;
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO group_members (group_id, tacitus_id, nickname, member_epoch, member_signature, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(group_id, tacitus_id) DO UPDATE SET
@@ -2754,18 +2656,17 @@ impl ArchivioRelay for SqliteStore {
                          ELSE group_members.member_signature
                      END,
                      updated_at = excluded.updated_at",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![
-            group_id.as_str(),
-            membro.tacitus_id.as_str(),
-            membro.nickname,
-            epoca,
-            membro.firma,
-            ora
-        ])
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            stmt.execute(params![
+                group_id.as_str(),
+                membro.tacitus_id.as_str(),
+                membro.nickname,
+                epoca,
+                membro.firma,
+                ora
+            ])?;
+            Ok(())
+        })
     }
 
     fn rimuovi_membro_gruppo(
@@ -2773,13 +2674,14 @@ impl ArchivioRelay for SqliteStore {
         group_id: &GroupId,
         tacitus_id: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached("DELETE FROM group_members WHERE group_id = ?1 AND tacitus_id = ?2")
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![group_id.as_str(), tacitus_id.as_str()])
-            .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("rimuovi_membro_gruppo", || {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
+                "DELETE FROM group_members WHERE group_id = ?1 AND tacitus_id = ?2",
+            )?;
+            stmt.execute(params![group_id.as_str(), tacitus_id.as_str()])?;
+            Ok(())
+        })
     }
 
     fn salva_invito_gruppo(
@@ -2787,11 +2689,11 @@ impl ArchivioRelay for SqliteStore {
         invito: &InvitoGruppoPersistito,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let epoca = i64::try_from(invito.epoca).map_err(|_| ErroreArchivio)?;
-        let expires_at = ora.saturating_add(GROUP_INVITE_TTL_SECS);
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("salva_invito_gruppo", || {
+            let epoca = i64::try_from(invito.epoca)?;
+            let expires_at = ora.saturating_add(GROUP_INVITE_TTL_SECS);
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO group_invites (
                      group_id, target_id, group_name, creator_id, creator_nickname,
                      creator_identity_nickname, creator_public_key, member_epoch, member_signature,
@@ -2807,23 +2709,22 @@ impl ArchivioRelay for SqliteStore {
                      member_signature = excluded.member_signature,
                      created_at = excluded.created_at,
                      expires_at = excluded.expires_at",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![
-            invito.group_id.as_str(),
-            invito.destinatario.as_str(),
-            invito.nome.as_str(),
-            invito.creatore_id.as_str(),
-            invito.creatore_nickname,
-            invito.creatore_identity_nickname,
-            invito.creatore_chiave_pubblica,
-            epoca,
-            invito.firma,
-            ora,
-            expires_at
-        ])
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            stmt.execute(params![
+                invito.group_id.as_str(),
+                invito.destinatario.as_str(),
+                invito.nome.as_str(),
+                invito.creatore_id.as_str(),
+                invito.creatore_nickname,
+                invito.creatore_identity_nickname,
+                invito.creatore_chiave_pubblica,
+                epoca,
+                invito.firma,
+                ora,
+                expires_at
+            ])?;
+            Ok(())
+        })
     }
 
     fn rimuovi_invito_gruppo(
@@ -2831,13 +2732,14 @@ impl ArchivioRelay for SqliteStore {
         group_id: &GroupId,
         destinatario: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached("DELETE FROM group_invites WHERE group_id = ?1 AND target_id = ?2")
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![group_id.as_str(), destinatario.as_str()])
-            .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("rimuovi_invito_gruppo", || {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
+                "DELETE FROM group_invites WHERE group_id = ?1 AND target_id = ?2",
+            )?;
+            stmt.execute(params![group_id.as_str(), destinatario.as_str()])?;
+            Ok(())
+        })
     }
 
     fn salva_revoca_gruppo(
@@ -2846,10 +2748,10 @@ impl ArchivioRelay for SqliteStore {
         revoca: &RevocaGruppo,
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let epoca = i64::try_from(revoca.epoca).map_err(|_| ErroreArchivio)?;
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached(
+        esegui_archivio("salva_revoca_gruppo", || {
+            let epoca = i64::try_from(revoca.epoca())?;
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO group_revocations (group_id, target_id, epoch, revocation_signature, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(group_id, target_id) DO UPDATE SET
@@ -2857,27 +2759,25 @@ impl ArchivioRelay for SqliteStore {
                      revocation_signature = excluded.revocation_signature,
                      updated_at = excluded.updated_at
                  WHERE excluded.epoch > group_revocations.epoch",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![
-            group_id.as_str(),
-            revoca.destinatario.as_str(),
-            epoca,
-            revoca.firma,
-            ora
-        ])
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+            )?;
+            stmt.execute(params![
+                group_id.as_str(),
+                revoca.destinatario().as_str(),
+                epoca,
+                revoca.firma(),
+                ora
+            ])?;
+            Ok(())
+        })
     }
 
     fn rimuovi_stanza_gruppo(&self, group_id: &GroupId) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached("DELETE FROM group_rooms WHERE group_id = ?1")
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![group_id.as_str()])
-            .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("rimuovi_stanza_gruppo", || {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare_cached("DELETE FROM group_rooms WHERE group_id = ?1")?;
+            stmt.execute(params![group_id.as_str()])?;
+            Ok(())
+        })
     }
 
     fn salva_scioglimento_gruppo(
@@ -2887,14 +2787,15 @@ impl ArchivioRelay for SqliteStore {
         firma: &[u8],
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT OR IGNORE INTO group_dissolutions (group_id, creator_id, dissolution_signature, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![group_id.as_str(), creatore_id.as_str(), firma, ora],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
+        esegui_archivio("salva_scioglimento_gruppo", || {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT OR IGNORE INTO group_dissolutions (group_id, creator_id, dissolution_signature, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![group_id.as_str(), creatore_id.as_str(), firma, ora],
+            )?;
+            Ok(())
+        })
     }
 
     fn rimuovi_scioglimento_gruppo(
@@ -2902,22 +2803,14 @@ impl ArchivioRelay for SqliteStore {
         group_id: &GroupId,
         creatore_id: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "DELETE FROM group_dissolutions WHERE group_id = ?1 AND creator_id = ?2",
-            params![group_id.as_str(), creatore_id.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        Ok(())
-    }
-
-    fn accoda_offline(
-        &self,
-        destinatario: &TacitusId,
-        evento: &EventoSessione,
-        ora: i64,
-    ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
-        self.accoda_offline_dispositivo(destinatario, None, evento, ora)
+        esegui_archivio("rimuovi_scioglimento_gruppo", || {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "DELETE FROM group_dissolutions WHERE group_id = ?1 AND creator_id = ?2",
+                params![group_id.as_str(), creatore_id.as_str()],
+            )?;
+            Ok(())
+        })
     }
 
     fn accoda_offline_dispositivo(
@@ -2927,36 +2820,36 @@ impl ArchivioRelay for SqliteStore {
         evento: &EventoSessione,
         ora: i64,
     ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
-        let (kind, wire) = OfflinePayloadWire::from_evento(evento).ok_or(ErroreArchivio)?;
-        let sender_id = wire.sender_id();
-        let group_id = wire.group_id();
-        let payload_json = serde_json::to_string(&wire).map_err(|_| ErroreArchivio)?;
-        match self.enqueue_offline_for_device_with_meta(
-            destinatario,
-            target_device_id,
-            kind,
-            &payload_json,
-            sender_id,
-            group_id,
-            ora,
-        ) {
-            Ok((id, scaduti_rimossi)) => Ok(EsitoAccodamentoOffline::Accodato {
-                id,
-                scaduti_rimossi,
-            }),
-            Err(ErroreStorage::QueueFull { expired_cleaned }) => {
-                Ok(EsitoAccodamentoOffline::CodaPiena {
-                    scaduti_rimossi: expired_cleaned,
-                })
+        esegui_archivio("accoda_offline_dispositivo", || {
+            let (kind, wire) = OfflinePayloadWire::from_evento(evento)
+                .ok_or(ErroreOp::Messaggio("evento non accodabile offline"))?;
+            let sender_id = wire.sender_id();
+            let group_id = wire.group_id();
+            let payload_json = serde_json::to_string(&wire)?;
+            match self.enqueue_offline_for_device_with_meta(
+                destinatario,
+                target_device_id,
+                kind,
+                &payload_json,
+                sender_id,
+                group_id,
+                ora,
+            ) {
+                Ok((id, scaduti_rimossi)) => Ok(EsitoAccodamentoOffline::Accodato {
+                    id,
+                    scaduti_rimossi,
+                }),
+                Err(ErroreStorage::QueueFull { expired_cleaned }) => {
+                    Ok(EsitoAccodamentoOffline::CodaPiena {
+                        scaduti_rimossi: expired_cleaned,
+                    })
+                }
+                Err(ErroreStorage::PayloadTooLarge) => {
+                    Ok(EsitoAccodamentoOffline::PayloadTroppoGrande)
+                }
+                Err(err) => Err(ErroreOp::Storage(err)),
             }
-            Err(ErroreStorage::PayloadTooLarge) => Ok(EsitoAccodamentoOffline::PayloadTroppoGrande),
-            Err(
-                ErroreStorage::Sqlite(_)
-                | ErroreStorage::Io(_)
-                | ErroreStorage::InvalidData
-                | ErroreStorage::LockAvvelenato,
-            ) => Err(ErroreArchivio),
-        }
+        })
     }
 
     fn accoda_eventi_offline_batch(
@@ -2965,71 +2858,61 @@ impl ArchivioRelay for SqliteStore {
         evento: &EventoSessione,
         ora: i64,
     ) -> Result<Vec<EsitoAccodamentoOffline>, ErroreArchivio> {
-        if destinatari.is_empty() {
-            return Ok(Vec::new());
-        }
-        let (kind, wire) = OfflinePayloadWire::from_evento(evento).ok_or(ErroreArchivio)?;
-        let sender_id = wire.sender_id();
-        let group_id = wire.group_id();
-        let payload_json = serde_json::to_string(&wire).map_err(|_| ErroreArchivio)?;
-        if payload_json.len() > MAX_OFFLINE_PAYLOAD_BYTES {
-            return Ok(vec![
-                EsitoAccodamentoOffline::PayloadTroppoGrande;
-                destinatari.len()
-            ]);
-        }
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        let mut esiti = Vec::with_capacity(destinatari.len());
-        let mut total_added = 0_usize;
-        let mut total_removed = 0_usize;
-        for (destinatario, target_device_id) in destinatari {
-            match enqueue_offline_with_meta_tx(
-                &tx,
-                destinatario,
-                target_device_id.as_ref(),
-                kind,
-                &payload_json,
-                sender_id,
-                group_id,
-                ora,
-            ) {
-                Ok((id, scaduti_rimossi)) => {
-                    total_added += 1;
-                    total_removed += scaduti_rimossi;
-                    esiti.push(EsitoAccodamentoOffline::Accodato {
-                        id,
-                        scaduti_rimossi,
-                    });
-                }
-                Err(ErroreStorage::QueueFull { expired_cleaned }) => {
-                    total_removed += expired_cleaned;
-                    esiti.push(EsitoAccodamentoOffline::CodaPiena {
-                        scaduti_rimossi: expired_cleaned,
-                    });
-                }
-                Err(ErroreStorage::PayloadTooLarge) => {
-                    esiti.push(EsitoAccodamentoOffline::PayloadTroppoGrande);
-                }
-                Err(
-                    ErroreStorage::Sqlite(_)
-                    | ErroreStorage::Io(_)
-                    | ErroreStorage::InvalidData
-                    | ErroreStorage::LockAvvelenato,
-                ) => return Err(ErroreArchivio),
+        esegui_archivio("accoda_eventi_offline_batch", || {
+            if destinatari.is_empty() {
+                return Ok(Vec::new());
             }
-        }
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        self.update_queue_depth(&conn, total_added, total_removed);
-        Ok(esiti)
-    }
-
-    fn drena_coda_offline(
-        &self,
-        destinatario: &TacitusId,
-        ora: i64,
-    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
-        drena_filtrato(self, destinatario, None, None, ora)
+            let (kind, wire) = OfflinePayloadWire::from_evento(evento)
+                .ok_or(ErroreOp::Messaggio("evento non accodabile offline"))?;
+            let sender_id = wire.sender_id();
+            let group_id = wire.group_id();
+            let payload_json = serde_json::to_string(&wire)?;
+            if payload_json.len() > MAX_OFFLINE_PAYLOAD_BYTES {
+                return Ok(vec![
+                    EsitoAccodamentoOffline::PayloadTroppoGrande;
+                    destinatari.len()
+                ]);
+            }
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            let mut esiti = Vec::with_capacity(destinatari.len());
+            let mut total_added = 0_usize;
+            let mut total_removed = 0_usize;
+            for (destinatario, target_device_id) in destinatari {
+                match enqueue_offline_with_meta_tx(
+                    &tx,
+                    destinatario,
+                    target_device_id.as_ref(),
+                    kind,
+                    &payload_json,
+                    sender_id,
+                    group_id,
+                    ora,
+                ) {
+                    Ok((id, scaduti_rimossi)) => {
+                        total_added += 1;
+                        total_removed += scaduti_rimossi;
+                        esiti.push(EsitoAccodamentoOffline::Accodato {
+                            id,
+                            scaduti_rimossi,
+                        });
+                    }
+                    Err(ErroreStorage::QueueFull { expired_cleaned }) => {
+                        total_removed += expired_cleaned;
+                        esiti.push(EsitoAccodamentoOffline::CodaPiena {
+                            scaduti_rimossi: expired_cleaned,
+                        });
+                    }
+                    Err(ErroreStorage::PayloadTooLarge) => {
+                        esiti.push(EsitoAccodamentoOffline::PayloadTroppoGrande);
+                    }
+                    Err(err) => return Err(ErroreOp::Storage(err)),
+                }
+            }
+            tx.commit()?;
+            self.update_queue_depth(&conn, total_added, total_removed);
+            Ok(esiti)
+        })
     }
 
     fn drena_coda_offline_dispositivo(
@@ -3038,16 +2921,14 @@ impl ArchivioRelay for SqliteStore {
         device_id: Option<&DeviceId>,
         ora: i64,
     ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
-        drena_filtrato(self, destinatario, device_id, None, ora)
-    }
-
-    fn drena_coda_gruppo(
-        &self,
-        destinatario: &TacitusId,
-        group_id: &GroupId,
-        ora: i64,
-    ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
-        drena_filtrato(self, destinatario, None, Some(group_id.as_str()), ora)
+        drena_filtrato(
+            self,
+            "drena_coda_offline_dispositivo",
+            destinatario,
+            device_id,
+            None,
+            ora,
+        )
     }
 
     fn drena_coda_gruppo_dispositivo(
@@ -3057,13 +2938,21 @@ impl ArchivioRelay for SqliteStore {
         group_id: &GroupId,
         ora: i64,
     ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
-        drena_filtrato(self, destinatario, device_id, Some(group_id.as_str()), ora)
+        drena_filtrato(
+            self,
+            "drena_coda_gruppo_dispositivo",
+            destinatario,
+            device_id,
+            Some(group_id.as_str()),
+            ora,
+        )
     }
 
     fn conferma_consegne_coda(&self, ids: &[i64]) -> Result<usize, ErroreArchivio> {
-        self.delete_offline_items_batch(ids)
-            .map(|(deleted, _)| deleted)
-            .map_err(|_| ErroreArchivio)
+        esegui_archivio("conferma_consegne_coda", || {
+            let (deleted, _) = self.delete_offline_items_batch(ids)?;
+            Ok(deleted)
+        })
     }
 
     fn rimuovi_coda_per_blocco(
@@ -3071,74 +2960,63 @@ impl ArchivioRelay for SqliteStore {
         prima: &TacitusId,
         seconda: &TacitusId,
     ) -> Result<usize, ErroreArchivio> {
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        let mut rimossi = 0_usize;
-        {
-            let mut del_stmt = tx
-                .prepare_cached(
+        esegui_archivio("rimuovi_coda_per_blocco", || {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            let mut rimossi = 0_usize;
+            {
+                let mut del_stmt = tx.prepare_cached(
                     "DELETE FROM offline_queue WHERE recipient_id = ?1 AND sender_id = ?2",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            rimossi += del_stmt
-                .execute(params![prima.as_str(), seconda.as_str()])
-                .map_err(|_| ErroreArchivio)?;
-            rimossi += del_stmt
-                .execute(params![seconda.as_str(), prima.as_str()])
-                .map_err(|_| ErroreArchivio)?;
-        }
-        // Fallback only for legacy rows whose sender_id column is NULL.
-        let mut legacy_ids = Vec::new();
-        {
-            let mut null_stmt = tx
-                .prepare_cached(
+                )?;
+                rimossi += del_stmt.execute(params![prima.as_str(), seconda.as_str()])?;
+                rimossi += del_stmt.execute(params![seconda.as_str(), prima.as_str()])?;
+            }
+            // Fallback only for legacy rows whose sender_id column is NULL.
+            let mut legacy_ids = Vec::new();
+            {
+                let mut null_stmt = tx.prepare_cached(
                     "SELECT id, payload_json
                      FROM offline_queue
                      WHERE recipient_id = ?1 AND sender_id IS NULL",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            for (recipient, expected_sender) in [
-                (prima.as_str(), seconda.as_str()),
-                (seconda.as_str(), prima.as_str()),
-            ] {
-                let rows = null_stmt
-                    .query_map(params![recipient], |row| {
+                )?;
+                for (recipient, expected_sender) in [
+                    (prima.as_str(), seconda.as_str()),
+                    (seconda.as_str(), prima.as_str()),
+                ] {
+                    let rows = null_stmt.query_map(params![recipient], |row| {
                         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .map_err(|_| ErroreArchivio)?;
-                for row in rows {
-                    let (id, payload_json) = row.map_err(|_| ErroreArchivio)?;
-                    if let Ok(wire) = serde_json::from_str::<OfflinePayloadWire>(&payload_json)
-                        && wire.sender_id() == Some(expected_sender)
-                    {
-                        legacy_ids.push(id);
+                    })?;
+                    for row in rows {
+                        let (id, payload_json) = row?;
+                        if let Ok(wire) = serde_json::from_str::<OfflinePayloadWire>(&payload_json)
+                            && wire.sender_id() == Some(expected_sender)
+                        {
+                            legacy_ids.push(id);
+                        }
                     }
                 }
             }
-        }
-        if !legacy_ids.is_empty() {
-            let mut del_id = tx
-                .prepare_cached("DELETE FROM offline_queue WHERE id = ?1")
-                .map_err(|_| ErroreArchivio)?;
-            for id in legacy_ids {
-                rimossi += del_id.execute(params![id]).map_err(|_| ErroreArchivio)?;
+            if !legacy_ids.is_empty() {
+                let mut del_id = tx.prepare_cached("DELETE FROM offline_queue WHERE id = ?1")?;
+                for id in legacy_ids {
+                    rimossi += del_id.execute(params![id])?;
+                }
             }
-        }
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        self.update_queue_depth(&conn, 0, rimossi);
-        Ok(rimossi)
+            tx.commit()?;
+            self.update_queue_depth(&conn, 0, rimossi);
+            Ok(rimossi)
+        })
     }
 
     fn rimuovi_coda_destinatario(&self, destinatario: &TacitusId) -> Result<usize, ErroreArchivio> {
-        let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let mut stmt = conn
-            .prepare_cached("DELETE FROM offline_queue WHERE recipient_id = ?1")
-            .map_err(|_| ErroreArchivio)?;
-        let rimossi = stmt
-            .execute(params![destinatario.as_str()])
-            .map_err(|_| ErroreArchivio)?;
-        self.update_queue_depth(&conn, 0, rimossi);
-        Ok(rimossi)
+        esegui_archivio("rimuovi_coda_destinatario", || {
+            let conn = self.lock_conn()?;
+            let mut stmt =
+                conn.prepare_cached("DELETE FROM offline_queue WHERE recipient_id = ?1")?;
+            let rimossi = stmt.execute(params![destinatario.as_str()])?;
+            self.update_queue_depth(&conn, 0, rimossi);
+            Ok(rimossi)
+        })
     }
 
     fn rimuovi_invito_accodato(
@@ -3146,31 +3024,30 @@ impl ArchivioRelay for SqliteStore {
         destinatario: &TacitusId,
         group_id: &GroupId,
     ) -> Result<usize, ErroreArchivio> {
-        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        let rimossi = {
-            let mut stmt = tx
-                .prepare_cached(
+        esegui_archivio("rimuovi_invito_accodato", || {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            let rimossi = {
+                let mut stmt = tx.prepare_cached(
                     "DELETE FROM offline_queue
                      WHERE recipient_id = ?1
                        AND group_id = ?2
                        AND kind = 'control'
                        AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.type') END = 'group.invite.received'",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            stmt.execute(params![destinatario.as_str(), group_id.as_str()])
-                .map_err(|_| ErroreArchivio)?
-        };
-        tx.commit().map_err(|_| ErroreArchivio)?;
-        self.update_queue_depth(&conn, 0, rimossi);
-        Ok(rimossi)
+                )?;
+                stmt.execute(params![destinatario.as_str(), group_id.as_str()])?
+            };
+            tx.commit()?;
+            self.update_queue_depth(&conn, 0, rimossi);
+            Ok(rimossi)
+        })
     }
 
     fn pulisci_scadenze(
         &self,
         ora: i64,
     ) -> Result<(usize, Vec<(GroupId, TacitusId)>), ErroreArchivio> {
-        self.purge_expired_detailed(ora).map_err(|_| ErroreArchivio)
+        esegui_archivio("pulisci_scadenze", || Ok(self.purge_expired_detailed(ora)?))
     }
 
     fn conteggio_coda_offline(&self) -> Result<usize, ErroreArchivio> {
@@ -3180,121 +3057,100 @@ impl ArchivioRelay for SqliteStore {
 
 fn drena_filtrato(
     store: &SqliteStore,
+    operazione: &'static str,
     destinatario: &TacitusId,
     solo_dispositivo: Option<&DeviceId>,
     solo_gruppo: Option<&str>,
     ora: i64,
 ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
-    let mut conn = store.lock_conn().map_err(|_| ErroreArchivio)?;
-    let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-    let scaduti = {
-        let mut stmt = tx
-            .prepare_cached(
+    esegui_archivio(operazione, || {
+        let mut conn = store.lock_conn()?;
+        let tx = conn.transaction()?;
+        let scaduti = {
+            let mut stmt = tx.prepare_cached(
                 "DELETE FROM offline_queue WHERE recipient_id = ?1 AND expires_at <= ?2",
-            )
-            .map_err(|_| ErroreArchivio)?;
-        stmt.execute(params![destinatario.as_str(), ora])
-            .map_err(|_| ErroreArchivio)?
-    };
-    let mut voci = Vec::new();
-    let mut corrotti = Vec::new();
-    let raw_rows: Vec<(i64, String)> = match (solo_dispositivo, solo_gruppo) {
-        (None, None) => {
-            let mut stmt = tx
-                .prepare_cached(
+            )?;
+            stmt.execute(params![destinatario.as_str(), ora])?
+        };
+        let mut voci = Vec::new();
+        let mut corrotti = Vec::new();
+        let raw_rows: Vec<(i64, String)> = match (solo_dispositivo, solo_gruppo) {
+            (None, None) => {
+                let mut stmt = tx.prepare_cached(
                     "SELECT id, payload_json
                      FROM offline_queue
                      WHERE recipient_id = ?1
                      ORDER BY id ASC",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map(params![destinatario.as_str()], |row| {
+                )?;
+                let rows = stmt.query_map(params![destinatario.as_str()], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|_| ErroreArchivio)?
-        }
-        (Some(dev), None) => {
-            let mut stmt = tx
-                .prepare_cached(
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            (Some(dev), None) => {
+                let mut stmt = tx.prepare_cached(
                     "SELECT id, payload_json
                      FROM offline_queue
                      WHERE recipient_id = ?1
                        AND (target_device_id IS NULL OR target_device_id = ?2)
                      ORDER BY id ASC",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map(params![destinatario.as_str(), dev.as_str()], |row| {
+                )?;
+                let rows = stmt.query_map(params![destinatario.as_str(), dev.as_str()], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|_| ErroreArchivio)?
-        }
-        (None, Some(gid)) => {
-            let mut stmt = tx
-                .prepare_cached(
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            (None, Some(gid)) => {
+                let mut stmt = tx.prepare_cached(
                     "SELECT id, payload_json
                      FROM offline_queue
                      WHERE recipient_id = ?1 AND group_id = ?2
                      ORDER BY id ASC",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map(params![destinatario.as_str(), gid], |row| {
+                )?;
+                let rows = stmt.query_map(params![destinatario.as_str(), gid], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|_| ErroreArchivio)?
-        }
-        (Some(dev), Some(gid)) => {
-            let mut stmt = tx
-                .prepare_cached(
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            (Some(dev), Some(gid)) => {
+                let mut stmt = tx.prepare_cached(
                     "SELECT id, payload_json
                      FROM offline_queue
                      WHERE recipient_id = ?1
                        AND group_id = ?2
                        AND (target_device_id IS NULL OR target_device_id = ?3)
                      ORDER BY id ASC",
-                )
-                .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map(params![destinatario.as_str(), gid, dev.as_str()], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|_| ErroreArchivio)?
-        }
-    };
-    for (id, payload_json) in raw_rows {
-        match serde_json::from_str::<OfflinePayloadWire>(&payload_json) {
-            Ok(wire) => {
-                if let Some(evento) = wire.into_evento() {
-                    voci.push(VoceCodaOffline { id, evento });
-                } else {
-                    corrotti.push(id);
-                }
+                )?;
+                let rows = stmt
+                    .query_map(params![destinatario.as_str(), gid, dev.as_str()], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                    })?;
+                rows.collect::<Result<Vec<_>, _>>()?
             }
-            Err(_) => corrotti.push(id),
+        };
+        for (id, payload_json) in raw_rows {
+            match serde_json::from_str::<OfflinePayloadWire>(&payload_json) {
+                Ok(wire) => {
+                    if let Some(evento) = wire.into_evento() {
+                        voci.push(VoceCodaOffline { id, evento });
+                    } else {
+                        corrotti.push(id);
+                    }
+                }
+                Err(_) => corrotti.push(id),
+            }
         }
-    }
-    let mut rimossi_corrotti = 0;
-    if !corrotti.is_empty() {
-        let mut del_stmt = tx
-            .prepare_cached("DELETE FROM offline_queue WHERE id = ?1")
-            .map_err(|_| ErroreArchivio)?;
-        for id in corrotti {
-            rimossi_corrotti += del_stmt.execute(params![id]).map_err(|_| ErroreArchivio)?;
+        let mut rimossi_corrotti = 0;
+        if !corrotti.is_empty() {
+            let mut del_stmt = tx.prepare_cached("DELETE FROM offline_queue WHERE id = ?1")?;
+            for id in corrotti {
+                rimossi_corrotti += del_stmt.execute(params![id])?;
+            }
         }
-    }
-    tx.commit().map_err(|_| ErroreArchivio)?;
-    store.update_queue_depth(&conn, 0, scaduti + rimossi_corrotti);
-    Ok((voci, scaduti))
+        tx.commit()?;
+        store.update_queue_depth(&conn, 0, scaduti + rimossi_corrotti);
+        Ok((voci, scaduti))
+    })
 }
 
 #[cfg(test)]
@@ -3344,12 +3200,21 @@ mod tests {
         let modern_bob = TacitusId::from_bytes([0x02; 16]);
         let now = 1_000_000_i64;
         store
-            .salva_meta_identita(&legacy_alice, "alice", &["groups".to_owned()], now)
+            .salva_meta_identita_completa(
+                &legacy_alice,
+                "alice",
+                "alice",
+                &[],
+                &["groups".to_owned()],
+                now,
+            )
             .unwrap();
         store
-            .salva_meta_identita(
+            .salva_meta_identita_completa(
                 &modern_bob,
                 "bob",
+                "bob",
+                &[],
                 &["groups".to_owned(), "offline_delivery".to_owned()],
                 now,
             )
@@ -3358,7 +3223,7 @@ mod tests {
         let gid_legacy = GroupId::from_bytes([0xA1; 16]);
         let nome = NomeGruppo::parse("Legacy").unwrap();
         store
-            .salva_stanza_gruppo(&gid_legacy, &nome, &legacy_alice, now)
+            .salva_stanza_gruppo_completa(&gid_legacy, &nome, &legacy_alice, Some("alice"), now)
             .unwrap();
         store
             .salva_membro_gruppo(
@@ -3375,7 +3240,7 @@ mod tests {
 
         let gid_orphan = GroupId::from_bytes([0xA2; 16]);
         store
-            .salva_stanza_gruppo(&gid_orphan, &nome, &modern_bob, now)
+            .salva_stanza_gruppo_completa(&gid_orphan, &nome, &modern_bob, Some("bob"), now)
             .unwrap();
         store
             .salva_invito_gruppo(
@@ -3437,7 +3302,11 @@ mod tests {
             Err(ErroreStorage::LockAvvelenato)
         );
         let recipient = TacitusId::from_bytes([0x22; 16]);
-        assert!(store.drena_coda_offline(&recipient, 100).is_err());
+        assert!(
+            store
+                .drena_coda_offline_dispositivo(&recipient, None, 100)
+                .is_err()
+        );
     }
 
     #[test]
@@ -3703,10 +3572,7 @@ mod tests {
             label: "Tablet".to_owned(),
             device_public_key: pair_pk,
             epoch: 1,
-            auth_kind: "direct".to_owned(),
-            signature: vec![7_u8; 64],
-            authenticator_data: None,
-            client_data_json: None,
+            autorizzazione: FirmaAutorizzazione::diretta(vec![7_u8; 64]).unwrap(),
         };
         store
             .salva_dispositivo_collegato(&alice, &cert, 100)
@@ -3907,19 +3773,25 @@ mod tests {
         let store = SqliteStore::open(Some(&path)).unwrap();
 
         // Then: filtered SQL group drain returns only gid1 rows
-        let (gid1_rows, _) = store.drena_coda_gruppo(&bob, &gid1, now).unwrap();
+        let (gid1_rows, _) = store
+            .drena_coda_gruppo_dispositivo(&bob, None, &gid1, now)
+            .unwrap();
         assert_eq!(gid1_rows.len(), 2);
 
         // Removing queued invite for gid1 deletes only the invite control row (leaves gid1 group message intact)
         let removed_invites = store.rimuovi_invito_accodato(&bob, &gid1).unwrap();
         assert_eq!(removed_invites, 1);
-        let (gid1_after_inv, _) = store.drena_coda_gruppo(&bob, &gid1, now).unwrap();
+        let (gid1_after_inv, _) = store
+            .drena_coda_gruppo_dispositivo(&bob, None, &gid1, now)
+            .unwrap();
         assert_eq!(gid1_after_inv.len(), 1);
 
         // Blocking alice removes the backfilled DM from alice while preserving carol's group messages
         let removed_block = store.rimuovi_coda_per_blocco(&bob, &alice).unwrap();
         assert_eq!(removed_block, 1);
-        let (remaining, _) = store.drena_coda_offline(&bob, now).unwrap();
+        let (remaining, _) = store
+            .drena_coda_offline_dispositivo(&bob, None, now)
+            .unwrap();
         assert_eq!(remaining.len(), 2);
         assert_eq!(store.cached_offline_queue_depth(), 2);
 
@@ -3979,8 +3851,12 @@ mod tests {
             store.count_offline_queue().unwrap(),
             MAX_OFFLINE_MESSAGES_PER_RECIPIENT + 2
         );
-        let (carol_rows, _) = store.drena_coda_gruppo(&carol, &gid, now).unwrap();
-        let (dave_rows, _) = store.drena_coda_gruppo(&dave, &gid, now).unwrap();
+        let (carol_rows, _) = store
+            .drena_coda_gruppo_dispositivo(&carol, None, &gid, now)
+            .unwrap();
+        let (dave_rows, _) = store
+            .drena_coda_gruppo_dispositivo(&dave, None, &gid, now)
+            .unwrap();
         assert_eq!(carol_rows.len(), 1);
         assert_eq!(dave_rows.len(), 1);
     }
@@ -4070,5 +3946,56 @@ mod tests {
         assert_eq!(removed, 5);
         assert_eq!(store.cached_offline_queue_depth(), 0);
         assert_eq!(store.count_offline_queue().unwrap(), 0);
+    }
+
+    #[test]
+    fn errore_archivio_preserva_operazione_e_dettaglio_diagnostico_sqlite() {
+        // Given: a SqliteStore whose `blocks` table has been dropped and another with a poisoned mutex
+        let store = SqliteStore::open(None).unwrap();
+        {
+            let conn = store.lock_conn().unwrap();
+            conn.execute_batch("DROP TABLE blocks;").unwrap();
+        }
+        let alice = TacitusId::from_bytes([0xF1; 16]);
+        let bob = TacitusId::from_bytes([0xF2; 16]);
+        let blocco = Blocco::new(alice.clone(), bob);
+
+        let poisoned = SqliteStore::open(None).unwrap();
+        let cloned = poisoned.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = cloned.conn.lock().unwrap();
+            panic!("poison for diagnostic test");
+        })
+        .join();
+
+        // When: triggering SQLite and lock failures through ArchivioRelay
+        let sql_err = store
+            .aggiungi_blocco(&blocco)
+            .expect_err("must surface structured sqlite error");
+        let lock_err = poisoned
+            .drena_coda_offline_dispositivo(&alice, None, 100)
+            .expect_err("must surface structured lock error");
+
+        // Then: ErroreArchivio preserves operazione, diagnostic dettaglio, and Display formatting
+        assert_eq!(sql_err.operazione, "aggiungi_blocco");
+        assert!(
+            sql_err.dettaglio.contains("no such table"),
+            "unexpected sqlite dettaglio: {}",
+            sql_err.dettaglio
+        );
+        assert!(sql_err.to_string().contains("aggiungi_blocco"));
+        assert!(sql_err.to_string().contains("no such table"));
+
+        assert_eq!(lock_err.operazione, "drena_coda_offline_dispositivo");
+        assert!(
+            lock_err.dettaglio.contains("lock sqlite avvelenato"),
+            "unexpected lock dettaglio: {}",
+            lock_err.dettaglio
+        );
+        assert!(
+            lock_err
+                .to_string()
+                .contains("drena_coda_offline_dispositivo")
+        );
     }
 }

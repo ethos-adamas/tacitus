@@ -16,8 +16,8 @@ use tacitus_backend::{
     },
     domain::{
         dispositivi::{
-            CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo,
-            TipoSyncDispositivo,
+            CertificatoDispositivo, DeviceId, FirmaAutorizzazione, PasskeyIdentita,
+            RevocaDispositivo, TipoSyncDispositivo,
         },
         identita::{IdentitaAutenticata, TacitusId},
         relay::{CorpoCifrato, RichiestaId},
@@ -138,10 +138,7 @@ fn passkey_authorizes_concurrent_device_routes_e2ee_sync_and_revokes() {
                 label: "Laptop Linux".to_owned(),
                 device_public_key: dev2_pk.clone(),
                 epoch: 1,
-                auth_kind: "webauthn".to_owned(),
-                signature: sig,
-                authenticator_data: Some(auth_data),
-                client_data_json: Some(client_data),
+                autorizzazione: FirmaAutorizzazione::webauthn(sig, auth_data, client_data).unwrap(),
             },
             key_bundle: None,
         })
@@ -258,10 +255,8 @@ fn passkey_authorizes_concurrent_device_routes_e2ee_sync_and_revokes() {
             revoca: RevocaDispositivo {
                 target_device_id: dev2_id.clone(),
                 epoch: 2,
-                auth_kind: "webauthn".to_owned(),
-                signature: rev_sig,
-                authenticator_data: Some(rev_auth),
-                client_data_json: Some(rev_client),
+                autorizzazione: FirmaAutorizzazione::webauthn(rev_sig, rev_auth, rev_client)
+                    .unwrap(),
             },
         })
         .unwrap();

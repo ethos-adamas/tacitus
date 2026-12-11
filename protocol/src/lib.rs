@@ -14,9 +14,9 @@ pub use devices::{
 #[cfg(feature = "client-crypto")]
 pub use groups::{GroupReceiverKey, GroupSenderKey, generate_group_id};
 pub use groups::{
-    format_group_id, group_dissolve_payload, group_member_payload, group_revoke_payload,
-    normalize_group_name, parse_group_id, verify_group_dissolve, verify_group_member,
-    verify_group_revoke,
+    MAX_GROUP_NAME_CHARS, MIN_GROUP_NAME_CHARS, format_group_id, group_dissolve_payload,
+    group_member_payload, group_revoke_payload, normalize_group_name, parse_group_id,
+    verify_group_dissolve, verify_group_member, verify_group_revoke,
 };
 #[cfg(feature = "images")]
 pub use images::encode_webp;
@@ -52,8 +52,7 @@ const SESSION_STATE_VERSION: u8 = 1;
 #[cfg(feature = "client-crypto")]
 const MAX_SKIP: usize = 64;
 const MAX_NICKNAME_BYTES: usize = 24;
-#[cfg(feature = "client-crypto")]
-const MAX_TEXT_CHARACTERS: usize = 4_000;
+pub const MAX_TEXT_CHARACTERS: usize = 4_000;
 #[cfg(feature = "client-crypto")]
 const MAX_TEXT_BYTES: usize = 16_000;
 #[cfg(feature = "client-crypto")]

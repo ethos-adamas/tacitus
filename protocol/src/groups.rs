@@ -31,8 +31,8 @@ use crate::{
     verify_signature,
 };
 
-const MIN_GROUP_NAME_CHARS: usize = 3;
-const MAX_GROUP_NAME_CHARS: usize = 32;
+pub const MIN_GROUP_NAME_CHARS: usize = 3;
+pub const MAX_GROUP_NAME_CHARS: usize = 32;
 #[cfg(feature = "client-crypto")]
 const STATE_VERSION: u8 = 1;
 #[cfg(feature = "client-crypto")]

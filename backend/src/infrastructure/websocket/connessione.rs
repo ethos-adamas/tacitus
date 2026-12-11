@@ -26,6 +26,9 @@ use crate::{
 use super::{autenticazione::autentica, limiti::LimitiConnessione};
 
 pub const MASSIMA_DIMENSIONE_FRAME: usize = 64 * 1024;
+pub const WS_CLOSE_DEVICE_REVOKED_CODE: u16 = 4001;
+pub const WS_CLOSE_DEVICE_REVOKED_REASON: &str = "device revoked";
+pub const WS_CLOSE_SESSION_REPLACED_REASON: &str = "session replaced";
 const TIMEOUT_SCRITTURA: Duration = Duration::from_secs(5);
 const CAPACITA_MAILBOX_SESSIONE: usize = 512;
 const BATCH_CONFERMA_CODA: usize = 64;
@@ -180,28 +183,7 @@ async fn invia_iniziali(
                 .conferma_consegne_coda(std::mem::take(&mut consegnati))
                 .await;
         }
-        let frame = match item.evento {
-            EventoSessione::AutenticazioneCompletata {
-                nickname,
-                identity_nickname,
-                nickname_updated_at,
-                tacitus_id,
-                device_id,
-                key_bundle,
-                blocked_ids,
-            } => FrameServer::AutenticazioneCompletata {
-                v: 3,
-                nickname,
-                identity_nickname,
-                nickname_updated_at,
-                tacitus_id: tacitus_id.to_string(),
-                device_id: Some(device_id.as_str().to_owned()),
-                key_bundle,
-                vapid_public_key: vapid_public_key.map(str::to_owned),
-                blocked_ids: blocked_ids.into_iter().map(|id| id.to_string()).collect(),
-            },
-            altro => FrameServer::from(altro),
-        };
+        let frame = FrameServer::da_evento_con_vapid(item.evento, vapid_public_key);
         if invia_frame(socket, &frame).await.is_err() {
             if !consegnati.is_empty() {
                 relay.conferma_consegne_coda(consegnati).await;
@@ -806,8 +788,12 @@ async fn chiudi_socket(socket: &mut WebSocket, motivo: MotivoChiusura) -> Result
     let (code, reason) = match motivo {
         MotivoChiusura::RiavvioServizio => (1012, "service restart"),
         MotivoChiusura::SessioneLenta => (1013, "slow session"),
-        MotivoChiusura::SessioneSostituita => (close_code::NORMAL, "session replaced"),
-        MotivoChiusura::DispositivoRevocato => (4001, "device revoked"),
+        MotivoChiusura::SessioneSostituita => {
+            (close_code::NORMAL, WS_CLOSE_SESSION_REPLACED_REASON)
+        }
+        MotivoChiusura::DispositivoRevocato => {
+            (WS_CLOSE_DEVICE_REVOKED_CODE, WS_CLOSE_DEVICE_REVOKED_REASON)
+        }
     };
     timeout(
         TIMEOUT_SCRITTURA,

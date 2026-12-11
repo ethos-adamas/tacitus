@@ -3,7 +3,7 @@ use crate::domain::{
         CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo,
     },
     gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
-    identita::TacitusId,
+    identita::{Nickname, TacitusId},
     relay::{CorpoCifrato, RichiestaId, TipoPayload},
     relazioni::{RicevutaRiconnessione, RispostaRichiestaContatto},
     sessioni::SessionId,
@@ -174,7 +174,7 @@ pub enum ComandoRelay {
     AggiornaNickname {
         sessione: SessionId,
         richiesta: Option<RichiestaId>,
-        nickname: String,
+        nickname: Nickname,
         updated_at: u64,
         firma: Vec<u8>,
     },

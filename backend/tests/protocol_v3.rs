@@ -403,3 +403,172 @@ fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large()
     assert_eq!(err_big_hs, ErroreFrame::DatiTroppoGrandi);
     assert_eq!(CodiceErrore::from(err_big_hs).as_str(), "payload_too_large");
 }
+
+#[test]
+fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protocollo() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use tacitus_backend::domain::dispositivi::FirmaAutorizzazione;
+
+    // Given: device.authorize and device.revoke frames exercising direct, webauthn, and invalid auth_kind combos
+    let device_id = "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC";
+    let mut pk = vec![0x04_u8; 65];
+    pk[1] = 0x11;
+    let pk_b64 = URL_SAFE_NO_PAD.encode(&pk);
+    let sig_b64 = URL_SAFE_NO_PAD.encode([0x22_u8; 64]);
+    let auth_data_b64 = URL_SAFE_NO_PAD.encode([0x33_u8; 37]);
+    let client_data_b64 = URL_SAFE_NO_PAD.encode(br#"{"type":"webauthn.get","challenge":"abc"}"#);
+
+    let auth_invalid_kind = serde_json::json!({
+        "v": 3,
+        "type": "device.authorize",
+        "request_id": "da-bad-kind",
+        "device_id": device_id,
+        "label": "Laptop",
+        "device_public_key": pk_b64,
+        "epoch": 1,
+        "auth_kind": "password",
+        "signature": sig_b64,
+    })
+    .to_string();
+    let auth_webauthn_missing_auth_data = serde_json::json!({
+        "v": 3,
+        "type": "device.authorize",
+        "request_id": "da-no-ad",
+        "device_id": device_id,
+        "label": "Laptop",
+        "device_public_key": pk_b64,
+        "epoch": 1,
+        "auth_kind": "webauthn",
+        "signature": sig_b64,
+        "client_data_json": client_data_b64,
+    })
+    .to_string();
+    let auth_webauthn_missing_client_data = serde_json::json!({
+        "v": 3,
+        "type": "device.authorize",
+        "request_id": "da-no-cd",
+        "device_id": device_id,
+        "label": "Laptop",
+        "device_public_key": pk_b64,
+        "epoch": 1,
+        "auth_kind": "webauthn",
+        "signature": sig_b64,
+        "authenticator_data": auth_data_b64,
+    })
+    .to_string();
+    let auth_direct_with_stray_webauthn = serde_json::json!({
+        "v": 3,
+        "type": "device.authorize",
+        "request_id": "da-stray",
+        "device_id": device_id,
+        "label": "Laptop",
+        "device_public_key": pk_b64,
+        "epoch": 1,
+        "auth_kind": "direct",
+        "signature": sig_b64,
+        "authenticator_data": auth_data_b64,
+    })
+    .to_string();
+    let auth_direct_valid = serde_json::json!({
+        "v": 3,
+        "type": "device.authorize",
+        "request_id": "da-direct",
+        "device_id": device_id,
+        "label": "Laptop",
+        "device_public_key": pk_b64,
+        "epoch": 1,
+        "auth_kind": "direct",
+        "signature": sig_b64,
+    })
+    .to_string();
+    let auth_webauthn_valid = serde_json::json!({
+        "v": 3,
+        "type": "device.authorize",
+        "request_id": "da-webauthn",
+        "device_id": device_id,
+        "label": "Laptop",
+        "device_public_key": pk_b64,
+        "epoch": 1,
+        "auth_kind": "webauthn",
+        "signature": sig_b64,
+        "authenticator_data": auth_data_b64,
+        "client_data_json": client_data_b64,
+    })
+    .to_string();
+
+    let revoke_invalid_kind = serde_json::json!({
+        "v": 3,
+        "type": "device.revoke",
+        "request_id": "dr-bad-kind",
+        "target_device_id": device_id,
+        "epoch": 2,
+        "auth_kind": "unknown",
+        "signature": sig_b64,
+    })
+    .to_string();
+    let revoke_webauthn_missing_fields = serde_json::json!({
+        "v": 3,
+        "type": "device.revoke",
+        "request_id": "dr-missing",
+        "target_device_id": device_id,
+        "epoch": 2,
+        "auth_kind": "webauthn",
+        "signature": sig_b64,
+    })
+    .to_string();
+    let revoke_webauthn_valid = serde_json::json!({
+        "v": 3,
+        "type": "device.revoke",
+        "request_id": "dr-ok",
+        "target_device_id": device_id,
+        "epoch": 2,
+        "auth_kind": "webauthn",
+        "signature": sig_b64,
+        "authenticator_data": auth_data_b64,
+        "client_data_json": client_data_b64,
+    })
+    .to_string();
+
+    // When / Then: malformed combinations fail immediately at the frame.rs seam
+    assert_eq!(
+        parse_frame_client(&auth_invalid_kind),
+        Err(ErroreFrame::NonValido)
+    );
+    assert_eq!(
+        parse_frame_client(&auth_webauthn_missing_auth_data),
+        Err(ErroreFrame::NonValido)
+    );
+    assert_eq!(
+        parse_frame_client(&auth_webauthn_missing_client_data),
+        Err(ErroreFrame::NonValido)
+    );
+    assert_eq!(
+        parse_frame_client(&auth_direct_with_stray_webauthn),
+        Err(ErroreFrame::NonValido)
+    );
+    assert_eq!(
+        parse_frame_client(&revoke_invalid_kind),
+        Err(ErroreFrame::NonValido)
+    );
+    assert_eq!(
+        parse_frame_client(&revoke_webauthn_missing_fields),
+        Err(ErroreFrame::NonValido)
+    );
+
+    // And: valid direct and WebAuthn frames parse into strongly-typed FirmaAutorizzazione variants
+    assert!(matches!(
+        parse_frame_client(&auth_direct_valid),
+        Ok(FrameClient::AutorizzaDispositivo { certificato, .. })
+            if matches!(certificato.autorizzazione, FirmaAutorizzazione::Diretta { .. })
+    ));
+    assert!(matches!(
+        parse_frame_client(&auth_webauthn_valid),
+        Ok(FrameClient::AutorizzaDispositivo { certificato, .. })
+            if matches!(certificato.autorizzazione, FirmaAutorizzazione::WebAuthn { .. })
+    ));
+    assert!(matches!(
+        parse_frame_client(&revoke_webauthn_valid),
+        Ok(FrameClient::RevocaDispositivo { revoca, .. })
+            if matches!(revoca.autorizzazione, FirmaAutorizzazione::WebAuthn { .. })
+    ));
+}

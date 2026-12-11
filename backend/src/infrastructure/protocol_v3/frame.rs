@@ -2,31 +2,71 @@ use std::str::FromStr;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
-use tacitus_protocol::{MAX_SAFE_INTEGER, normalize_nickname};
+use tacitus_protocol::MAX_SAFE_INTEGER;
 
-use crate::domain::{
-    dispositivi::{
-        CertificatoDispositivo, DeviceId, MAX_PAIRING_KEY_BUNDLE_BYTES, PasskeyIdentita,
-        RevocaDispositivo, TipoSyncDispositivo, valida_etichetta_dispositivo,
+use crate::{
+    domain::{
+        dispositivi::{
+            CertificatoDispositivo, DeviceId, FirmaAutorizzazione, MAX_PAIRING_KEY_BUNDLE_BYTES,
+            PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo, valida_etichetta_dispositivo,
+        },
+        gruppi::{
+            GroupId, MASSIME_REVOCHE_PER_GRUPPO, NomeGruppo, RevocaGruppo,
+            TipoPayloadPairwiseGruppo,
+        },
+        identita::{Nickname, TacitusId},
+        relay::{CorpoCifrato, ErroreDatoRelay, RichiestaId, TipoPayload},
+        relazioni::{
+            MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE, RicevutaRiconnessione,
+            RispostaRichiestaContatto,
+        },
     },
-    gruppi::{
-        GroupId, MASSIME_REVOCHE_PER_GRUPPO, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo,
-        decodifica_chiave_pubblica, decodifica_firma,
-    },
-    identita::TacitusId,
-    relay::{CorpoCifrato, ErroreDatoRelay, RichiestaId, TipoPayload},
-    relazioni::{
-        MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE, RicevutaRiconnessione,
-        RispostaRichiestaContatto,
-    },
+    infrastructure::protocol_v3::codici_errore::CodiceErrore,
 };
 
 mod server;
-pub use server::{FrameServer, codice_errore};
+pub use server::{
+    DispositivoWire, FrameServer, MembroGruppoWire, PasskeyIdentitaWire, RevocaDispositivoWire,
+    RevocaGruppoWire, TIPI_FRAME_SERVER_WIRE, codice_errore,
+};
 
 const VERSIONE_PROTOCOLLO: u8 = 3;
 const MASSIME_FEATURE_PER_SESSIONE: usize = 16;
 const MASSIMA_LUNGHEZZA_FEATURE: usize = 32;
+const MASSIMA_LUNGHEZZA_BASE64_BREVE: usize = 128;
+
+pub const TIPI_FRAME_CLIENT_WIRE: &[&str] = &[
+    "auth.respond",
+    "contact.blocks.sync",
+    "contact.reconnect.sync",
+    "contact.add",
+    "contact.cancel",
+    "contact.request",
+    "contact.request.cancel",
+    "contact.request.respond",
+    "contact.remove",
+    "contact.block",
+    "contact.unblock",
+    "handshake.send",
+    "message.send",
+    "group.join",
+    "group.invite.send",
+    "group.invite.cancel",
+    "group.invite.respond",
+    "group.member.remove",
+    "group.delete",
+    "group.leave",
+    "group.pairwise.send",
+    "group.message.send",
+    "push.subscribe",
+    "push.unsubscribe",
+    "device.passkey.register",
+    "device.authorize",
+    "device.revoke",
+    "device.list",
+    "device.sync.send",
+    "identity.nickname.update",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameClient {
@@ -185,7 +225,7 @@ pub enum FrameClient {
     },
     AggiornaNickname {
         richiesta: Option<RichiestaId>,
-        nickname: String,
+        nickname: Nickname,
         updated_at: u64,
         firma: Vec<u8>,
     },
@@ -237,7 +277,7 @@ struct VoceRiconnessioneWire {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RevocaGruppoWire {
+struct RevocaGruppoIngressoWire {
     target_id: String,
     epoch: u64,
     revocation_signature: String,
@@ -394,7 +434,7 @@ enum FrameClientWire {
         member_epoch: u64,
         member_signature: String,
         #[serde(default)]
-        revocations: Vec<RevocaGruppoWire>,
+        revocations: Vec<RevocaGruppoIngressoWire>,
     },
     #[serde(rename = "group.invite.send")]
     InviaInvitoGruppo {
@@ -633,12 +673,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             let mut contatti = Vec::with_capacity(contacts.len());
             let mut scartate = 0_usize;
             for voce in contacts {
-                match RicevutaRiconnessione::parse(
-                    &voce.tacitus_id,
-                    &voce.nickname,
-                    &voce.public_key,
-                    &voce.signature,
-                ) {
+                match parse_ricevuta_riconnessione(&voce) {
                     Ok(ricevuta) => contatti.push(ricevuta),
                     Err(_) => scartate += 1,
                 }
@@ -761,10 +796,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             }
             let revoche = revocations
                 .into_iter()
-                .map(|r| {
-                    RevocaGruppo::parse(&r.target_id, r.epoch, &r.revocation_signature)
-                        .map_err(|_| ErroreFrame::NonValido)
-                })
+                .map(parse_revoca_gruppo)
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(FrameClient::UniscitiAlGruppo {
                 richiesta: parse_richiesta(request_id)?,
@@ -773,10 +805,9 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                 creatore_id: parse_tacitus_id(creator_id)?,
                 creatore_nickname: creator_nickname,
                 creatore_identity_nickname: creator_identity_nickname,
-                creatore_chiave_pubblica: decodifica_chiave_pubblica(&creator_public_key)
-                    .map_err(|_| ErroreFrame::NonValido)?,
+                creatore_chiave_pubblica: decodifica_chiave_pubblica(&creator_public_key)?,
                 epoca: member_epoch,
-                firma: decodifica_firma(&member_signature).map_err(|_| ErroreFrame::NonValido)?,
+                firma: decodifica_firma(&member_signature)?,
                 revoche,
             })
         }
@@ -802,10 +833,9 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                 destinatario: parse_tacitus_id(target_id)?,
                 creatore_nickname: creator_nickname,
                 creatore_identity_nickname: creator_identity_nickname,
-                creatore_chiave_pubblica: decodifica_chiave_pubblica(&creator_public_key)
-                    .map_err(|_| ErroreFrame::NonValido)?,
+                creatore_chiave_pubblica: decodifica_chiave_pubblica(&creator_public_key)?,
                 epoca: member_epoch,
-                firma: decodifica_firma(&member_signature).map_err(|_| ErroreFrame::NonValido)?,
+                firma: decodifica_firma(&member_signature)?,
             })
         }
         FrameClientWire::AnnullaInvitoGruppo {
@@ -844,8 +874,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                 group_id: parse_group_id(group_id)?,
                 destinatario: parse_tacitus_id(target_id)?,
                 epoca: epoch,
-                firma: decodifica_firma(&revocation_signature)
-                    .map_err(|_| ErroreFrame::NonValido)?,
+                firma: decodifica_firma(&revocation_signature)?,
             })
         }
         FrameClientWire::EliminaGruppo {
@@ -856,7 +885,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
         } => Ok(FrameClient::EliminaGruppo {
             richiesta: parse_richiesta(request_id)?,
             group_id: parse_group_id(group_id)?,
-            firma: decodifica_firma(&dissolution_signature).map_err(|_| ErroreFrame::NonValido)?,
+            firma: decodifica_firma(&dissolution_signature)?,
         }),
         FrameClientWire::AbbandonaGruppo {
             request_id,
@@ -933,7 +962,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             rp_id,
             ..
         } => {
-            let pk = decodifica_chiave_pubblica(&public_key).map_err(|_| ErroreFrame::NonValido)?;
+            let pk = decodifica_chiave_pubblica(&public_key)?;
             let passkey = PasskeyIdentita::new(credential_id, pk, rp_id)
                 .map_err(|_| ErroreFrame::NonValido)?;
             Ok(FrameClient::RegistraPasskey {
@@ -966,17 +995,13 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             };
             let device_id = DeviceId::parse(&device_id).map_err(|_| ErroreFrame::NonValido)?;
             let label = valida_etichetta_dispositivo(&label).map_err(|_| ErroreFrame::NonValido)?;
-            let device_public_key = decodifica_chiave_pubblica(&device_public_key)
-                .map_err(|_| ErroreFrame::NonValido)?;
-            let signature = decodifica_bytes_b64(&signature, 1, 128)?;
-            let authenticator_data = authenticator_data
-                .as_deref()
-                .map(|raw| decodifica_bytes_b64(raw, 37, 1024))
-                .transpose()?;
-            let client_data_json = client_data_json
-                .as_deref()
-                .map(|raw| decodifica_bytes_b64(raw, 16, 2048))
-                .transpose()?;
+            let device_public_key = decodifica_chiave_pubblica(&device_public_key)?;
+            let autorizzazione = parse_firma_autorizzazione(
+                &auth_kind,
+                &signature,
+                authenticator_data.as_deref(),
+                client_data_json.as_deref(),
+            )?;
             Ok(FrameClient::AutorizzaDispositivo {
                 richiesta: parse_richiesta(request_id)?,
                 certificato: CertificatoDispositivo {
@@ -984,10 +1009,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                     label,
                     device_public_key,
                     epoch,
-                    auth_kind,
-                    signature,
-                    authenticator_data,
-                    client_data_json,
+                    autorizzazione,
                 },
                 key_bundle,
             })
@@ -1007,24 +1029,18 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             }
             let target_device_id =
                 DeviceId::parse(&target_device_id).map_err(|_| ErroreFrame::NonValido)?;
-            let signature = decodifica_bytes_b64(&signature, 1, 128)?;
-            let authenticator_data = authenticator_data
-                .as_deref()
-                .map(|raw| decodifica_bytes_b64(raw, 37, 1024))
-                .transpose()?;
-            let client_data_json = client_data_json
-                .as_deref()
-                .map(|raw| decodifica_bytes_b64(raw, 16, 2048))
-                .transpose()?;
+            let autorizzazione = parse_firma_autorizzazione(
+                &auth_kind,
+                &signature,
+                authenticator_data.as_deref(),
+                client_data_json.as_deref(),
+            )?;
             Ok(FrameClient::RevocaDispositivo {
                 richiesta: parse_richiesta(request_id)?,
                 revoca: RevocaDispositivo {
                     target_device_id,
                     epoch,
-                    auth_kind,
-                    signature,
-                    authenticator_data,
-                    client_data_json,
+                    autorizzazione,
                 },
             })
         }
@@ -1062,8 +1078,8 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             if !(1..=MAX_SAFE_INTEGER).contains(&updated_at) {
                 return Err(ErroreFrame::NonValido);
             }
-            let nickname = normalize_nickname(&nickname).map_err(|_| ErroreFrame::NonValido)?;
-            let firma = decodifica_firma(&signature).map_err(|_| ErroreFrame::NonValido)?;
+            let nickname = Nickname::parse(&nickname).map_err(|_| ErroreFrame::NonValido)?;
+            let firma = decodifica_firma(&signature)?;
             Ok(FrameClient::AggiornaNickname {
                 richiesta: request_id.map(parse_richiesta).transpose()?,
                 nickname,
@@ -1072,6 +1088,61 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             })
         }
     }
+}
+
+fn decodifica_chiave_pubblica(chiave_b64: &str) -> Result<Vec<u8>, ErroreFrame> {
+    if chiave_b64.len() > MASSIMA_LUNGHEZZA_BASE64_BREVE {
+        return Err(ErroreFrame::NonValido);
+    }
+    URL_SAFE_NO_PAD
+        .decode(chiave_b64)
+        .map_err(|_| ErroreFrame::NonValido)
+}
+
+fn decodifica_firma(firma_b64: &str) -> Result<Vec<u8>, ErroreFrame> {
+    if firma_b64.len() > MASSIMA_LUNGHEZZA_BASE64_BREVE {
+        return Err(ErroreFrame::NonValido);
+    }
+    let firma = URL_SAFE_NO_PAD
+        .decode(firma_b64)
+        .map_err(|_| ErroreFrame::NonValido)?;
+    if firma.len() != 64 {
+        return Err(ErroreFrame::NonValido);
+    }
+    Ok(firma)
+}
+
+fn parse_revoca_gruppo(wire: RevocaGruppoIngressoWire) -> Result<RevocaGruppo, ErroreFrame> {
+    let destinatario = parse_tacitus_id(wire.target_id)?;
+    let firma = decodifica_firma(&wire.revocation_signature)?;
+    RevocaGruppo::new(destinatario, wire.epoch, firma).map_err(|_| ErroreFrame::NonValido)
+}
+
+fn parse_ricevuta_riconnessione(
+    voce: &VoceRiconnessioneWire,
+) -> Result<RicevutaRiconnessione, ErroreFrame> {
+    let firmatario = TacitusId::from_str(&voce.tacitus_id).map_err(|_| ErroreFrame::NonValido)?;
+    let chiave_pubblica = decodifica_chiave_pubblica(&voce.public_key)?;
+    let firma = decodifica_firma(&voce.signature)?;
+    RicevutaRiconnessione::new(firmatario, &voce.nickname, chiave_pubblica, firma)
+        .map_err(|_| ErroreFrame::NonValido)
+}
+
+fn parse_firma_autorizzazione(
+    auth_kind: &str,
+    signature_b64: &str,
+    authenticator_data_b64: Option<&str>,
+    client_data_json_b64: Option<&str>,
+) -> Result<FirmaAutorizzazione, ErroreFrame> {
+    let firma = decodifica_bytes_b64(signature_b64, 1, 128)?;
+    let authenticator_data = authenticator_data_b64
+        .map(|raw| decodifica_bytes_b64(raw, 37, 1024))
+        .transpose()?;
+    let client_data_json = client_data_json_b64
+        .map(|raw| decodifica_bytes_b64(raw, 16, 2048))
+        .transpose()?;
+    FirmaAutorizzazione::from_parts(auth_kind, firma, authenticator_data, client_data_json)
+        .map_err(|_| ErroreFrame::NonValido)
 }
 
 fn decodifica_bytes_b64(raw: &str, min: usize, max: usize) -> Result<Vec<u8>, ErroreFrame> {
@@ -1153,4 +1224,65 @@ pub enum ErroreFrame {
     NonValido,
     VersioneNonSupportata,
     DatiTroppoGrandi,
+}
+
+impl From<ErroreFrame> for CodiceErrore {
+    fn from(errore: ErroreFrame) -> Self {
+        match errore {
+            ErroreFrame::NonValido | ErroreFrame::VersioneNonSupportata => Self::InvalidRequest,
+            ErroreFrame::DatiTroppoGrandi => Self::PayloadTooLarge,
+        }
+    }
+}
+
+#[cfg(test)]
+mod wire_coverage_tests {
+    use super::*;
+
+    fn wire_type_of(frame: &FrameClientWire) -> &'static str {
+        match frame {
+            FrameClientWire::RispostaAutenticazione { .. } => "auth.respond",
+            FrameClientWire::SincronizzaBlocchi { .. } => "contact.blocks.sync",
+            FrameClientWire::SincronizzaRiconnessioni { .. } => "contact.reconnect.sync",
+            FrameClientWire::CreaIntento { .. } => "contact.add",
+            FrameClientWire::AnnullaIntento { .. } => "contact.cancel",
+            FrameClientWire::InviaRichiestaContatto { .. } => "contact.request",
+            FrameClientWire::AnnullaRichiestaContatto { .. } => "contact.request.cancel",
+            FrameClientWire::RispondiRichiestaContatto { .. } => "contact.request.respond",
+            FrameClientWire::RimuoviContatto { .. } => "contact.remove",
+            FrameClientWire::Blocca { .. } => "contact.block",
+            FrameClientWire::Sblocca { .. } => "contact.unblock",
+            FrameClientWire::InviaHandshake { .. } => "handshake.send",
+            FrameClientWire::InviaMessaggio { .. } => "message.send",
+            FrameClientWire::UniscitiAlGruppo { .. } => "group.join",
+            FrameClientWire::InviaInvitoGruppo { .. } => "group.invite.send",
+            FrameClientWire::AnnullaInvitoGruppo { .. } => "group.invite.cancel",
+            FrameClientWire::RispondiInvitoGruppo { .. } => "group.invite.respond",
+            FrameClientWire::RimuoviMembroGruppo { .. } => "group.member.remove",
+            FrameClientWire::EliminaGruppo { .. } => "group.delete",
+            FrameClientWire::AbbandonaGruppo { .. } => "group.leave",
+            FrameClientWire::InstradaPairwiseGruppo { .. } => "group.pairwise.send",
+            FrameClientWire::InstradaMessaggioGruppo { .. } => "group.message.send",
+            FrameClientWire::IscriviPush { .. } => "push.subscribe",
+            FrameClientWire::DisiscriviPush { .. } => "push.unsubscribe",
+            FrameClientWire::RegistraPasskey { .. } => "device.passkey.register",
+            FrameClientWire::AutorizzaDispositivo { .. } => "device.authorize",
+            FrameClientWire::RevocaDispositivo { .. } => "device.revoke",
+            FrameClientWire::ElencaDispositivi { .. } => "device.list",
+            FrameClientWire::InstradaSyncDispositivo { .. } => "device.sync.send",
+            FrameClientWire::AggiornaNickname { .. } => "identity.nickname.update",
+        }
+    }
+
+    #[test]
+    fn tutti_i_tipi_client_wire_sono_elencati_senza_duplicati() {
+        // Given: the exhaustive list of FrameClientWire type tags
+        let _exhaustive_check: fn(&FrameClientWire) -> &'static str = wire_type_of;
+        let unique: std::collections::HashSet<&str> =
+            TIPI_FRAME_CLIENT_WIRE.iter().copied().collect();
+
+        // When / Then: count equals 30 with no duplicates
+        assert_eq!(TIPI_FRAME_CLIENT_WIRE.len(), 30);
+        assert_eq!(unique.len(), TIPI_FRAME_CLIENT_WIRE.len());
+    }
 }

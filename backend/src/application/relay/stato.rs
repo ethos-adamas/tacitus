@@ -263,7 +263,7 @@ impl Relay {
             }
             let mut revoche = HashMap::with_capacity(stanza.revoche.len());
             for revoca in stanza.revoche {
-                revoche.insert(revoca.destinatario.clone(), revoca);
+                revoche.insert(revoca.destinatario().clone(), revoca);
             }
             relay.inserisci_stanza_indicizzata(StanzaGruppo {
                 group_id: stanza.group_id,
@@ -387,7 +387,7 @@ impl Relay {
     /// Removes expired unblock tombstones from in-memory state.
     pub fn pulisci_tombstone_blocchi_scaduti(&mut self, ora: i64) {
         let cutoff = ora
-            .checked_sub(crate::infrastructure::storage::BLOCK_TOMBSTONE_TTL_SECS)
+            .checked_sub(crate::domain::relazioni::BLOCK_TOMBSTONE_TTL_SECS)
             .unwrap_or(i64::MIN);
         self.block_tombstones
             .retain(|_, unblocked_at| *unblocked_at > cutoff);
@@ -1133,12 +1133,11 @@ mod tests {
     };
 
     use super::*;
-    use crate::{
-        domain::{
-            dispositivi::CertificatoDispositivo, relay::RichiestaId,
-            relazioni::FINESTRA_RATE_LIMIT_RICHIESTE_SECS,
-        },
-        infrastructure::storage::PAIRING_KEY_BUNDLE_TTL_SECS,
+    use crate::domain::{
+        dispositivi::{CertificatoDispositivo, FirmaAutorizzazione, PAIRING_KEY_BUNDLE_TTL_SECS},
+        identita::Nickname,
+        relay::RichiestaId,
+        relazioni::FINESTRA_RATE_LIMIT_RICHIESTE_SECS,
     };
 
     #[test]
@@ -1190,10 +1189,8 @@ mod tests {
                     label: "Phone".to_owned(),
                     device_public_key: dev2_pk,
                     epoch: 1,
-                    auth_kind: "direct".to_owned(),
-                    signature: cert_sig.to_bytes().to_vec(),
-                    authenticator_data: None,
-                    client_data_json: None,
+                    autorizzazione: FirmaAutorizzazione::diretta(cert_sig.to_bytes().to_vec())
+                        .unwrap(),
                 },
                 key_bundle: Some("opaque-key-bundle".to_owned()),
             })
@@ -1302,8 +1299,22 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
+    struct InMemoryArchivioState {
+        meta_identita: HashMap<TacitusId, MetaIdentita>,
+        blocchi: HashSet<Blocco>,
+        relazioni: HashMap<(TacitusId, TacitusId), bool>,
+        gruppi: HashMap<GroupId, crate::application::ports::archivio_relay::StanzaGruppoPersistita>,
+        scioglimenti: HashMap<
+            (GroupId, TacitusId),
+            crate::application::ports::archivio_relay::ScioglimentoGruppoPersistito,
+        >,
+        next_queue_id: i64,
+    }
+
+    #[derive(Default)]
     struct CountingArchivio {
-        inner: crate::infrastructure::storage::SqliteStore,
+        state: Arc<std::sync::Mutex<InMemoryArchivioState>>,
         meta_reads: std::sync::atomic::AtomicUsize,
         single_enqueues: std::sync::atomic::AtomicUsize,
         batch_enqueues: std::sync::atomic::AtomicUsize,
@@ -1311,9 +1322,9 @@ mod tests {
     }
 
     impl CountingArchivio {
-        fn new(inner: crate::infrastructure::storage::SqliteStore) -> Self {
+        fn new_shared(state: Arc<std::sync::Mutex<InMemoryArchivioState>>) -> Self {
             Self {
-                inner,
+                state,
                 meta_reads: std::sync::atomic::AtomicUsize::new(0),
                 single_enqueues: std::sync::atomic::AtomicUsize::new(0),
                 batch_enqueues: std::sync::atomic::AtomicUsize::new(0),
@@ -1325,7 +1336,7 @@ mod tests {
     impl ArchivioRelay for CountingArchivio {
         fn carica_stato(
             &self,
-            ora: i64,
+            _ora: i64,
         ) -> Result<
             (
                 crate::application::ports::archivio_relay::StatoPersistitoRelay,
@@ -1333,18 +1344,29 @@ mod tests {
             ),
             ErroreArchivio,
         > {
-            self.inner.carica_stato(ora)
+            let state = self.state.lock().unwrap();
+            let stato = crate::application::ports::archivio_relay::StatoPersistitoRelay {
+                meta_identita: state.meta_identita.values().cloned().collect(),
+                blocchi: state.blocchi.iter().cloned().collect(),
+                relazioni: state
+                    .relazioni
+                    .iter()
+                    .filter(|(_, offline_capable)| **offline_capable)
+                    .map(|((id_a, id_b), offline_capable)| {
+                        crate::application::ports::archivio_relay::RelazionePersistita {
+                            id_a: id_a.clone(),
+                            id_b: id_b.clone(),
+                            offline_capable: *offline_capable,
+                        }
+                    })
+                    .collect(),
+                gruppi: state.gruppi.values().cloned().collect(),
+                scioglimenti: state.scioglimenti.values().cloned().collect(),
+                ..Default::default()
+            };
+            Ok((stato, 0))
         }
-        fn salva_meta_identita(
-            &self,
-            tacitus_id: &TacitusId,
-            nickname: &str,
-            features: &[String],
-            ora: i64,
-        ) -> Result<(), ErroreArchivio> {
-            self.inner
-                .salva_meta_identita(tacitus_id, nickname, features, ora)
-        }
+
         fn salva_meta_identita_completa(
             &self,
             tacitus_id: &TacitusId,
@@ -1352,209 +1374,401 @@ mod tests {
             identity_nickname: &str,
             public_key: &[u8],
             features: &[String],
-            ora: i64,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.salva_meta_identita_completa(
-                tacitus_id,
-                nickname,
-                identity_nickname,
-                public_key,
-                features,
-                ora,
-            )
+            let mut state = self.state.lock().unwrap();
+            state
+                .meta_identita
+                .entry(tacitus_id.clone())
+                .and_modify(|existing| {
+                    if existing.nickname_updated_at == 0 {
+                        existing.nickname = nickname.to_owned();
+                    }
+                    if existing.public_key.is_none() {
+                        existing.public_key = Some(public_key.to_vec());
+                    }
+                    existing.features = features.to_vec();
+                })
+                .or_insert_with(|| MetaIdentita {
+                    tacitus_id: tacitus_id.clone(),
+                    nickname: nickname.to_owned(),
+                    identity_nickname: identity_nickname.to_owned(),
+                    nickname_updated_at: 0,
+                    public_key: Some(public_key.to_vec()),
+                    features: features.to_vec(),
+                });
+            Ok(())
         }
+
         fn aggiorna_nickname_identita(
             &self,
             tacitus_id: &TacitusId,
             nickname: &str,
             updated_at: u64,
-            ora: i64,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner
-                .aggiorna_nickname_identita(tacitus_id, nickname, updated_at, ora)
+            let mut state = self.state.lock().unwrap();
+            if let Some(meta) = state.meta_identita.get_mut(tacitus_id) {
+                meta.nickname = nickname.to_owned();
+                meta.nickname_updated_at = updated_at;
+            }
+            Ok(())
         }
+
         fn leggi_meta_identita(
             &self,
             tacitus_id: &TacitusId,
         ) -> Result<Option<MetaIdentita>, ErroreArchivio> {
             self.meta_reads
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.inner.leggi_meta_identita(tacitus_id)
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .meta_identita
+                .get(tacitus_id)
+                .cloned())
         }
-        fn sostituisci_blocchi(
+
+        fn unisci_blocchi_attivi(
             &self,
             da: &TacitusId,
             blocchi: &[Blocco],
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.sostituisci_blocchi(da, blocchi)
+            let mut state = self.state.lock().unwrap();
+            for b in blocchi {
+                if &b.da == da {
+                    state.blocchi.insert(b.clone());
+                }
+            }
+            Ok(())
         }
+
         fn aggiungi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio> {
-            self.inner.aggiungi_blocco(blocco)
+            self.state.lock().unwrap().blocchi.insert(blocco.clone());
+            Ok(())
         }
-        fn rimuovi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio> {
-            self.inner.rimuovi_blocco(blocco)
+
+        fn rimuovi_blocco_con_tombstone(
+            &self,
+            blocco: &Blocco,
+            _ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.state.lock().unwrap().blocchi.remove(blocco);
+            Ok(())
         }
+
         fn salva_relazione(
             &self,
             prima: &TacitusId,
             seconda: &TacitusId,
             offline_capable: bool,
-            ora: i64,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner
-                .salva_relazione(prima, seconda, offline_capable, ora)
+            let pair = if prima <= seconda {
+                (prima.clone(), seconda.clone())
+            } else {
+                (seconda.clone(), prima.clone())
+            };
+            self.state
+                .lock()
+                .unwrap()
+                .relazioni
+                .insert(pair, offline_capable);
+            Ok(())
         }
+
         fn declassa_relazioni_offline(
             &self,
             identita: &TacitusId,
-            ora: i64,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.declassa_relazioni_offline(identita, ora)
+            let mut state = self.state.lock().unwrap();
+            for ((a, b), cap) in &mut state.relazioni {
+                if a == identita || b == identita {
+                    *cap = false;
+                }
+            }
+            Ok(())
         }
+
         fn rimuovi_relazione(
             &self,
             prima: &TacitusId,
             seconda: &TacitusId,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.rimuovi_relazione(prima, seconda)
+            let pair = if prima <= seconda {
+                (prima.clone(), seconda.clone())
+            } else {
+                (seconda.clone(), prima.clone())
+            };
+            self.state.lock().unwrap().relazioni.remove(&pair);
+            Ok(())
         }
-        fn salva_stanza_gruppo(
+
+        fn salva_richiesta_contatto(
             &self,
-            group_id: &GroupId,
-            nome: &NomeGruppo,
-            creatore_id: &TacitusId,
-            ora: i64,
+            _mittente: &TacitusId,
+            _destinatario: &TacitusId,
+            _mittente_nickname: &str,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner
-                .salva_stanza_gruppo(group_id, nome, creatore_id, ora)
+            Ok(())
         }
+
+        fn rimuovi_richiesta_contatto(
+            &self,
+            _mittente: &TacitusId,
+            _destinatario: &TacitusId,
+        ) -> Result<(), ErroreArchivio> {
+            Ok(())
+        }
+
+        fn salva_passkey(
+            &self,
+            _tacitus_id: &TacitusId,
+            _passkey: &PasskeyIdentita,
+            _ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            Ok(())
+        }
+
+        fn salva_dispositivo_collegato(
+            &self,
+            _tacitus_id: &TacitusId,
+            _certificato: &CertificatoDispositivo,
+            _ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            Ok(())
+        }
+
+        fn aggiorna_chiave_pubblica_dispositivo(
+            &self,
+            _tacitus_id: &TacitusId,
+            _device_id: &DeviceId,
+            _device_public_key: &[u8],
+            _ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            Ok(())
+        }
+
+        fn salva_revoca_dispositivo(
+            &self,
+            _tacitus_id: &TacitusId,
+            _revoca: &RevocaDispositivo,
+            _ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            Ok(())
+        }
+
+        fn salva_pairing_key_bundle(
+            &self,
+            _tacitus_id: &TacitusId,
+            _device_id: &DeviceId,
+            _key_bundle: &str,
+            _expires_at: i64,
+        ) -> Result<(), ErroreArchivio> {
+            Ok(())
+        }
+
+        fn consuma_pairing_key_bundle(
+            &self,
+            _tacitus_id: &TacitusId,
+            _device_id: &DeviceId,
+            _ora: i64,
+        ) -> Result<Option<String>, ErroreArchivio> {
+            Ok(None)
+        }
+
+        fn rimuovi_richieste_contatto_per_coppia(
+            &self,
+            _prima: &TacitusId,
+            _seconda: &TacitusId,
+        ) -> Result<(), ErroreArchivio> {
+            Ok(())
+        }
+
         fn salva_stanza_gruppo_completa(
             &self,
             group_id: &GroupId,
             nome: &NomeGruppo,
             creatore_id: &TacitusId,
             creatore_identity_nickname: Option<&str>,
-            ora: i64,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.salva_stanza_gruppo_completa(
-                group_id,
-                nome,
-                creatore_id,
-                creatore_identity_nickname,
-                ora,
-            )
+            let mut state = self.state.lock().unwrap();
+            state
+                .gruppi
+                .entry(group_id.clone())
+                .and_modify(|stanza| {
+                    stanza.nome = nome.clone();
+                    if stanza.creatore_identity_nickname.is_none() {
+                        stanza.creatore_identity_nickname =
+                            creatore_identity_nickname.map(str::to_owned);
+                    }
+                })
+                .or_insert_with(|| {
+                    crate::application::ports::archivio_relay::StanzaGruppoPersistita {
+                        group_id: group_id.clone(),
+                        nome: nome.clone(),
+                        creatore_id: creatore_id.clone(),
+                        creatore_identity_nickname: creatore_identity_nickname.map(str::to_owned),
+                        membri: Vec::new(),
+                        inviti: Vec::new(),
+                        revoche: Vec::new(),
+                    }
+                });
+            Ok(())
         }
+
         fn salva_membro_gruppo(
             &self,
             group_id: &GroupId,
             membro: &crate::application::ports::archivio_relay::MembroGruppoPersistito,
-            ora: i64,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.salva_membro_gruppo(group_id, membro, ora)
+            let mut state = self.state.lock().unwrap();
+            if let Some(stanza) = state.gruppi.get_mut(group_id) {
+                stanza.membri.retain(|m| m.tacitus_id != membro.tacitus_id);
+                stanza.membri.push(membro.clone());
+            }
+            Ok(())
         }
+
         fn rimuovi_membro_gruppo(
             &self,
             group_id: &GroupId,
             tacitus_id: &TacitusId,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.rimuovi_membro_gruppo(group_id, tacitus_id)
+            if let Some(stanza) = self.state.lock().unwrap().gruppi.get_mut(group_id) {
+                stanza.membri.retain(|m| &m.tacitus_id != tacitus_id);
+            }
+            Ok(())
         }
+
         fn salva_invito_gruppo(
             &self,
             invito: &crate::application::ports::archivio_relay::InvitoGruppoPersistito,
-            ora: i64,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.salva_invito_gruppo(invito, ora)
+            if let Some(stanza) = self.state.lock().unwrap().gruppi.get_mut(&invito.group_id) {
+                stanza
+                    .inviti
+                    .retain(|i| i.destinatario != invito.destinatario);
+                stanza.inviti.push(invito.clone());
+            }
+            Ok(())
         }
+
         fn rimuovi_invito_gruppo(
             &self,
             group_id: &GroupId,
             destinatario: &TacitusId,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.rimuovi_invito_gruppo(group_id, destinatario)
+            if let Some(stanza) = self.state.lock().unwrap().gruppi.get_mut(group_id) {
+                stanza.inviti.retain(|i| &i.destinatario != destinatario);
+            }
+            Ok(())
         }
+
         fn salva_revoca_gruppo(
             &self,
             group_id: &GroupId,
             revoca: &RevocaGruppo,
-            ora: i64,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner.salva_revoca_gruppo(group_id, revoca, ora)
+            if let Some(stanza) = self.state.lock().unwrap().gruppi.get_mut(group_id) {
+                stanza
+                    .revoche
+                    .retain(|r| r.destinatario() != revoca.destinatario());
+                stanza.revoche.push(revoca.clone());
+            }
+            Ok(())
         }
+
         fn rimuovi_stanza_gruppo(&self, group_id: &GroupId) -> Result<(), ErroreArchivio> {
-            self.inner.rimuovi_stanza_gruppo(group_id)
+            self.state.lock().unwrap().gruppi.remove(group_id);
+            Ok(())
         }
+
         fn salva_scioglimento_gruppo(
             &self,
             group_id: &GroupId,
             creatore_id: &TacitusId,
             firma: &[u8],
-            ora: i64,
+            _ora: i64,
         ) -> Result<(), ErroreArchivio> {
-            self.inner
-                .salva_scioglimento_gruppo(group_id, creatore_id, firma, ora)
+            self.state.lock().unwrap().scioglimenti.insert(
+                (group_id.clone(), creatore_id.clone()),
+                crate::application::ports::archivio_relay::ScioglimentoGruppoPersistito {
+                    group_id: group_id.clone(),
+                    creatore_id: creatore_id.clone(),
+                    firma: firma.to_vec(),
+                },
+            );
+            Ok(())
         }
+
         fn rimuovi_scioglimento_gruppo(
             &self,
             group_id: &GroupId,
             creatore_id: &TacitusId,
         ) -> Result<(), ErroreArchivio> {
-            self.inner
-                .rimuovi_scioglimento_gruppo(group_id, creatore_id)
+            self.state
+                .lock()
+                .unwrap()
+                .scioglimenti
+                .remove(&(group_id.clone(), creatore_id.clone()));
+            Ok(())
         }
-        fn accoda_offline(
-            &self,
-            destinatario: &TacitusId,
-            evento: &EventoSessione,
-            ora: i64,
-        ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
-            self.single_enqueues
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.inner.accoda_offline(destinatario, evento, ora)
-        }
+
         fn accoda_offline_dispositivo(
             &self,
-            destinatario: &TacitusId,
-            target_device_id: Option<&DeviceId>,
-            evento: &EventoSessione,
-            ora: i64,
+            _destinatario: &TacitusId,
+            _target_device_id: Option<&DeviceId>,
+            _evento: &EventoSessione,
+            _ora: i64,
         ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
             self.single_enqueues
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.inner
-                .accoda_offline_dispositivo(destinatario, target_device_id, evento, ora)
+            let mut state = self.state.lock().unwrap();
+            state.next_queue_id += 1;
+            Ok(EsitoAccodamentoOffline::Accodato {
+                id: state.next_queue_id,
+                scaduti_rimossi: 0,
+            })
         }
+
         fn accoda_eventi_offline_batch(
             &self,
             destinatari: &[(TacitusId, Option<DeviceId>)],
-            evento: &EventoSessione,
-            ora: i64,
+            _evento: &EventoSessione,
+            _ora: i64,
         ) -> Result<Vec<EsitoAccodamentoOffline>, ErroreArchivio> {
             self.batch_enqueues
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.batch_recipients
                 .fetch_add(destinatari.len(), std::sync::atomic::Ordering::SeqCst);
-            self.inner
-                .accoda_eventi_offline_batch(destinatari, evento, ora)
+            let mut state = self.state.lock().unwrap();
+            let esiti = destinatari
+                .iter()
+                .map(|_| {
+                    state.next_queue_id += 1;
+                    EsitoAccodamentoOffline::Accodato {
+                        id: state.next_queue_id,
+                        scaduti_rimossi: 0,
+                    }
+                })
+                .collect();
+            Ok(esiti)
         }
-        fn drena_coda_offline(
-            &self,
-            destinatario: &TacitusId,
-            ora: i64,
-        ) -> Result<
-            (
-                Vec<crate::application::ports::archivio_relay::VoceCodaOffline>,
-                usize,
-            ),
-            ErroreArchivio,
-        > {
-            self.inner.drena_coda_offline(destinatario, ora)
-        }
+
         fn drena_coda_offline_dispositivo(
             &self,
-            destinatario: &TacitusId,
-            device_id: Option<&DeviceId>,
-            ora: i64,
+            _destinatario: &TacitusId,
+            _device_id: Option<&DeviceId>,
+            _ora: i64,
         ) -> Result<
             (
                 Vec<crate::application::ports::archivio_relay::VoceCodaOffline>,
@@ -1562,29 +1776,15 @@ mod tests {
             ),
             ErroreArchivio,
         > {
-            self.inner
-                .drena_coda_offline_dispositivo(destinatario, device_id, ora)
+            Ok((Vec::new(), 0))
         }
-        fn drena_coda_gruppo(
-            &self,
-            destinatario: &TacitusId,
-            group_id: &GroupId,
-            ora: i64,
-        ) -> Result<
-            (
-                Vec<crate::application::ports::archivio_relay::VoceCodaOffline>,
-                usize,
-            ),
-            ErroreArchivio,
-        > {
-            self.inner.drena_coda_gruppo(destinatario, group_id, ora)
-        }
+
         fn drena_coda_gruppo_dispositivo(
             &self,
-            destinatario: &TacitusId,
-            device_id: Option<&DeviceId>,
-            group_id: &GroupId,
-            ora: i64,
+            _destinatario: &TacitusId,
+            _device_id: Option<&DeviceId>,
+            _group_id: &GroupId,
+            _ora: i64,
         ) -> Result<
             (
                 Vec<crate::application::ports::archivio_relay::VoceCodaOffline>,
@@ -1592,40 +1792,45 @@ mod tests {
             ),
             ErroreArchivio,
         > {
-            self.inner
-                .drena_coda_gruppo_dispositivo(destinatario, device_id, group_id, ora)
+            Ok((Vec::new(), 0))
         }
-        fn conferma_consegne_coda(&self, ids: &[i64]) -> Result<usize, ErroreArchivio> {
-            self.inner.conferma_consegne_coda(ids)
+
+        fn conferma_consegne_coda(&self, _ids: &[i64]) -> Result<usize, ErroreArchivio> {
+            Ok(0)
         }
+
         fn rimuovi_coda_per_blocco(
             &self,
-            prima: &TacitusId,
-            seconda: &TacitusId,
+            _prima: &TacitusId,
+            _seconda: &TacitusId,
         ) -> Result<usize, ErroreArchivio> {
-            self.inner.rimuovi_coda_per_blocco(prima, seconda)
+            Ok(0)
         }
+
         fn rimuovi_coda_destinatario(
             &self,
-            destinatario: &TacitusId,
+            _destinatario: &TacitusId,
         ) -> Result<usize, ErroreArchivio> {
-            self.inner.rimuovi_coda_destinatario(destinatario)
+            Ok(0)
         }
+
         fn rimuovi_invito_accodato(
             &self,
-            destinatario: &TacitusId,
-            group_id: &GroupId,
+            _destinatario: &TacitusId,
+            _group_id: &GroupId,
         ) -> Result<usize, ErroreArchivio> {
-            self.inner.rimuovi_invito_accodato(destinatario, group_id)
+            Ok(0)
         }
+
         fn pulisci_scadenze(
             &self,
-            ora: i64,
+            _ora: i64,
         ) -> Result<(usize, Vec<(GroupId, TacitusId)>), ErroreArchivio> {
-            self.inner.pulisci_scadenze(ora)
+            Ok((0, Vec::new()))
         }
+
         fn conteggio_coda_offline(&self) -> Result<usize, ErroreArchivio> {
-            self.inner.conteggio_coda_offline()
+            Ok(0)
         }
     }
 
@@ -1646,9 +1851,9 @@ mod tests {
             nickname_update_payload, parse_group_id,
         };
 
-        // Given: a persistent SqliteStore wrapped in CountingArchivio with Alice + 3 peers
-        let store = crate::infrastructure::storage::SqliteStore::open(None).unwrap();
-        let spy = Arc::new(CountingArchivio::new(store.clone()));
+        // Given: an in-memory ArchivioRelay spy with Alice + 3 peers (strictly independent of infrastructure)
+        let shared_state = Arc::new(std::sync::Mutex::new(InMemoryArchivioState::default()));
+        let spy = Arc::new(CountingArchivio::new_shared(Arc::clone(&shared_state)));
         let (mut relay, _) = Relay::con_archivio(spy.clone()).unwrap();
         let offline_features = vec!["groups".to_owned(), "offline_delivery".to_owned()];
 
@@ -1781,8 +1986,8 @@ mod tests {
             verifica_invarianti_indici(&relay);
         }
 
-        // Restart relay from SQLite so meta_identita_cache is hydrated from carica_stato
-        let spy_restarted = Arc::new(CountingArchivio::new(store));
+        // Restart relay from shared in-memory state so meta_identita_cache is hydrated from carica_stato
+        let spy_restarted = Arc::new(CountingArchivio::new_shared(shared_state));
         let (mut relay, _) = Relay::con_archivio(spy_restarted.clone()).unwrap();
         verifica_invarianti_indici(&relay);
 
@@ -1844,7 +2049,7 @@ mod tests {
             .esegui(ComandoRelay::AggiornaNickname {
                 sessione: s_alice_2.clone(),
                 richiesta: Some(RichiestaId::new("nick-1").unwrap()),
-                nickname: "alice_fast".to_owned(),
+                nickname: Nickname::parse("alice_fast").unwrap(),
                 updated_at: 100,
                 firma: nick_sig.to_bytes().to_vec(),
             })

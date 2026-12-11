@@ -24,7 +24,7 @@ use tacitus_backend::{
         relay::{ComandoRelay, ErroreRelay, EventoSessione, Relay},
     },
     domain::{
-        dispositivi::{DeviceId, RevocaDispositivo},
+        dispositivi::{DeviceId, FirmaAutorizzazione, RevocaDispositivo},
         gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
         identita::{IdentitaAutenticata, TacitusId},
         relay::{CorpoCifrato, RichiestaId, TipoPayload},
@@ -1875,7 +1875,14 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
             "offline_delivery".to_owned(),
         ];
         seed_store
-            .salva_meta_identita(&bob_tid, "bob", &feat_vec, now)
+            .salva_meta_identita_completa(
+                &bob_tid,
+                "bob",
+                "bob",
+                bob_doc.public_key(),
+                &feat_vec,
+                now,
+            )
             .unwrap();
         for idx in 0_u16..320 {
             let mut raw = [0_u8; 16];
@@ -1883,8 +1890,16 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
             raw[1] = 0x01;
             raw[14..16].copy_from_slice(&idx.to_be_bytes());
             let peer_tid = TacitusId::from_bytes(raw);
+            let peer_nick = format!("peer-{idx}");
             seed_store
-                .salva_meta_identita(&peer_tid, &format!("peer-{idx}"), &feat_vec, now)
+                .salva_meta_identita_completa(
+                    &peer_tid,
+                    &peer_nick,
+                    &peer_nick,
+                    &[],
+                    &feat_vec,
+                    now,
+                )
                 .unwrap();
             seed_store
                 .salva_relazione(&bob_tid, &peer_tid, true, now)
@@ -2444,11 +2459,23 @@ impl ArchivioRelay for FailingArchivio {
         Ok((StatoPersistitoRelay::default(), 0))
     }
 
-    fn salva_meta_identita(
+    fn salva_meta_identita_completa(
         &self,
         _tacitus_id: &TacitusId,
         _nickname: &str,
+        _identity_nickname: &str,
+        _public_key: &[u8],
         _features: &[String],
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn aggiorna_nickname_identita(
+        &self,
+        _tacitus_id: &TacitusId,
+        _nickname: &str,
+        _updated_at: u64,
         _ora: i64,
     ) -> Result<(), ErroreArchivio> {
         Ok(())
@@ -2468,23 +2495,31 @@ impl ArchivioRelay for FailingArchivio {
         }))
     }
 
-    fn sostituisci_blocchi(
+    fn unisci_blocchi_attivi(
         &self,
         _da: &TacitusId,
         _blocchi: &[Blocco],
+        _ora: i64,
     ) -> Result<(), ErroreArchivio> {
         Ok(())
     }
 
     fn aggiungi_blocco(&self, _blocco: &Blocco) -> Result<(), ErroreArchivio> {
         if self.fail_writes.load(Ordering::Relaxed) {
-            Err(ErroreArchivio)
+            Err(ErroreArchivio::new(
+                "aggiungi_blocco",
+                "injected write failure",
+            ))
         } else {
             Ok(())
         }
     }
 
-    fn rimuovi_blocco(&self, _blocco: &Blocco) -> Result<(), ErroreArchivio> {
+    fn rimuovi_blocco_con_tombstone(
+        &self,
+        _blocco: &Blocco,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
         Ok(())
     }
 
@@ -2496,7 +2531,10 @@ impl ArchivioRelay for FailingArchivio {
         _ora: i64,
     ) -> Result<(), ErroreArchivio> {
         if self.fail_writes.load(Ordering::Relaxed) {
-            Err(ErroreArchivio)
+            Err(ErroreArchivio::new(
+                "salva_relazione",
+                "injected write failure",
+            ))
         } else {
             Ok(())
         }
@@ -2518,11 +2556,94 @@ impl ArchivioRelay for FailingArchivio {
         Ok(())
     }
 
-    fn salva_stanza_gruppo(
+    fn salva_richiesta_contatto(
+        &self,
+        _mittente: &TacitusId,
+        _destinatario: &TacitusId,
+        _mittente_nickname: &str,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn rimuovi_richiesta_contatto(
+        &self,
+        _mittente: &TacitusId,
+        _destinatario: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_passkey(
+        &self,
+        _tacitus_id: &TacitusId,
+        _passkey: &tacitus_backend::domain::dispositivi::PasskeyIdentita,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_dispositivo_collegato(
+        &self,
+        _tacitus_id: &TacitusId,
+        _certificato: &tacitus_backend::domain::dispositivi::CertificatoDispositivo,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn aggiorna_chiave_pubblica_dispositivo(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _device_public_key: &[u8],
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_revoca_dispositivo(
+        &self,
+        _tacitus_id: &TacitusId,
+        _revoca: &RevocaDispositivo,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_pairing_key_bundle(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _key_bundle: &str,
+        _expires_at: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn consuma_pairing_key_bundle(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _ora: i64,
+    ) -> Result<Option<String>, ErroreArchivio> {
+        Ok(None)
+    }
+
+    fn rimuovi_richieste_contatto_per_coppia(
+        &self,
+        _prima: &TacitusId,
+        _seconda: &TacitusId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn salva_stanza_gruppo_completa(
         &self,
         _group_id: &GroupId,
         _nome: &NomeGruppo,
         _creatore_id: &TacitusId,
+        _creatore_identity_nickname: Option<&str>,
         _ora: i64,
     ) -> Result<(), ErroreArchivio> {
         Ok(())
@@ -2592,14 +2713,18 @@ impl ArchivioRelay for FailingArchivio {
         Ok(())
     }
 
-    fn accoda_offline(
+    fn accoda_offline_dispositivo(
         &self,
         _destinatario: &TacitusId,
+        _target_device_id: Option<&DeviceId>,
         _evento: &EventoSessione,
         _ora: i64,
     ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
         if self.fail_queue.load(Ordering::Relaxed) {
-            return Err(ErroreArchivio);
+            return Err(ErroreArchivio::new(
+                "accoda_offline_dispositivo",
+                "injected queue failure",
+            ));
         }
         if let Some(scaduti) = self.coda_piena_con_scaduti {
             return Ok(EsitoAccodamentoOffline::CodaPiena {
@@ -2612,17 +2737,31 @@ impl ArchivioRelay for FailingArchivio {
         })
     }
 
-    fn drena_coda_offline(
+    fn accoda_eventi_offline_batch(
+        &self,
+        destinatari: &[(TacitusId, Option<DeviceId>)],
+        evento: &EventoSessione,
+        ora: i64,
+    ) -> Result<Vec<EsitoAccodamentoOffline>, ErroreArchivio> {
+        destinatari
+            .iter()
+            .map(|(dest, dev)| self.accoda_offline_dispositivo(dest, dev.as_ref(), evento, ora))
+            .collect()
+    }
+
+    fn drena_coda_offline_dispositivo(
         &self,
         _destinatario: &TacitusId,
+        _device_id: Option<&DeviceId>,
         _ora: i64,
     ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
         Ok((Vec::new(), 0))
     }
 
-    fn drena_coda_gruppo(
+    fn drena_coda_gruppo_dispositivo(
         &self,
         _destinatario: &TacitusId,
+        _device_id: Option<&DeviceId>,
         _group_id: &GroupId,
         _ora: i64,
     ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
@@ -3348,10 +3487,7 @@ fn offline_queue_rejects_revoked_target_device_and_isolates_per_device_quota_end
             revoca: RevocaDispositivo {
                 target_device_id: bob_dev_revoked.clone(),
                 epoch: 2,
-                auth_kind: "direct".to_owned(),
-                signature: rev_sig.to_bytes().to_vec(),
-                authenticator_data: None,
-                client_data_json: None,
+                autorizzazione: FirmaAutorizzazione::diretta(rev_sig.to_bytes().to_vec()).unwrap(),
             },
         })
         .unwrap();

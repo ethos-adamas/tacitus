@@ -9,15 +9,14 @@ use crate::{
         identita::TacitusId,
         relay::{CorpoCifrato, RichiestaId, TipoPayload},
         relazioni::{
-            Blocco, FINESTRA_RATE_LIMIT_RICHIESTE_SECS, IntentoDiContatto,
-            MASSIME_RICHIESTE_CONTATTO_ENTRANTI, MASSIME_RICHIESTE_CONTATTO_PER_FINESTRA,
-            MASSIME_RICHIESTE_CONTATTO_USCENTI, MASSIMO_BLOCCHI_PER_IDENTITA,
-            MASSIMO_INTENTI_RICONNESSIONE, Relazione, RicevutaRiconnessione,
-            RispostaRichiestaContatto,
+            Blocco, CONTACT_REQUEST_TTL_SECS, FINESTRA_RATE_LIMIT_RICHIESTE_SECS,
+            IntentoDiContatto, MASSIME_RICHIESTE_CONTATTO_ENTRANTI,
+            MASSIME_RICHIESTE_CONTATTO_PER_FINESTRA, MASSIME_RICHIESTE_CONTATTO_USCENTI,
+            MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE, Relazione,
+            RicevutaRiconnessione, RispostaRichiestaContatto,
         },
         sessioni::{Presenza, SessionId},
     },
-    infrastructure::storage::CONTACT_REQUEST_TTL_SECS,
 };
 
 use super::{EsitoCodaRelay, Relay, RichiestaContattoPendente};

@@ -6,9 +6,60 @@ use serde::Serialize;
 use crate::application::{ports::coordinatore_relay::ErroreCoordinatore, relay::EventoSessione};
 use crate::domain::gruppi::TipoPayloadPairwiseGruppo;
 use crate::domain::relay::TipoPayload;
-use crate::infrastructure::osservabilita::CodiceErrore;
+use crate::infrastructure::protocol_v3::codici_errore::CodiceErrore;
 
 use super::VERSIONE_PROTOCOLLO;
+
+pub const TIPI_FRAME_SERVER_WIRE: &[&str] = &[
+    "auth.challenge",
+    "auth.ready",
+    "queue.drained",
+    "contact.pending",
+    "contact.request.sent",
+    "contact.request.received",
+    "contact.request.removed",
+    "contact.matched",
+    "contact.reconnect.synced",
+    "contact.state",
+    "contact.removed",
+    "contact.blocked",
+    "contact.unblocked",
+    "presence.changed",
+    "handshake.sent",
+    "handshake.received",
+    "message.sent",
+    "message.received",
+    "group.state",
+    "group.member.online",
+    "group.member.offline",
+    "group.member.left",
+    "group.member.removed",
+    "group.dissolved",
+    "group.invite.received",
+    "group.invite.sent",
+    "group.invite.cancelled",
+    "group.invite.accepted",
+    "group.invite.declined",
+    "group.pairwise.sent",
+    "group.pairwise.received",
+    "group.message.sent",
+    "group.message.received",
+    "group.left",
+    "group.deleted",
+    "push.subscribed",
+    "push.unsubscribed",
+    "device.passkey.registered",
+    "device.authorized",
+    "device.revoked",
+    "device.list.state",
+    "device.presence",
+    "device.sync.sent",
+    "device.sync.received",
+    "identity.nickname.updated",
+    "contact.nickname.updated",
+    "group.member.nickname.updated",
+    "error",
+];
 
 fn serialize_arc_str<S: serde::Serializer>(
     value: &Arc<str>,
@@ -419,6 +470,73 @@ pub enum FrameServer {
     },
 }
 
+impl FrameServer {
+    pub fn da_evento_con_vapid(evento: EventoSessione, vapid_public_key: Option<&str>) -> Self {
+        let mut frame = Self::from(evento);
+        if let Self::AutenticazioneCompletata {
+            vapid_public_key: slot,
+            ..
+        } = &mut frame
+        {
+            *slot = vapid_public_key.map(str::to_owned);
+        }
+        frame
+    }
+
+    pub const fn wire_type(&self) -> &'static str {
+        match self {
+            Self::SfidaAutenticazione { .. } => "auth.challenge",
+            Self::AutenticazioneCompletata { .. } => "auth.ready",
+            Self::CodaOfflineDrenata { .. } => "queue.drained",
+            Self::IntentoConfermato { .. } => "contact.pending",
+            Self::RichiestaContattoInviata { .. } => "contact.request.sent",
+            Self::RichiestaContattoRicevuta { .. } => "contact.request.received",
+            Self::RichiestaContattoRimossa { .. } => "contact.request.removed",
+            Self::ContattoAssociato { .. } => "contact.matched",
+            Self::RiconnessioneSincronizzata { .. } => "contact.reconnect.synced",
+            Self::RelazioneCambiata { .. } => "contact.state",
+            Self::ContattoRimosso { .. } => "contact.removed",
+            Self::BloccoConfermato { .. } => "contact.blocked",
+            Self::SbloccoConfermato { .. } => "contact.unblocked",
+            Self::PresenzaCambiata { .. } => "presence.changed",
+            Self::HandshakeInviato { .. } => "handshake.sent",
+            Self::HandshakeRicevuto { .. } => "handshake.received",
+            Self::MessaggioInviato { .. } => "message.sent",
+            Self::MessaggioRicevuto { .. } => "message.received",
+            Self::StatoGruppo { .. } => "group.state",
+            Self::MembroGruppoOnline { .. } => "group.member.online",
+            Self::MembroGruppoOffline { .. } => "group.member.offline",
+            Self::MembroGruppoUscito { .. } => "group.member.left",
+            Self::MembroGruppoRimosso { .. } => "group.member.removed",
+            Self::GruppoSciolto { .. } => "group.dissolved",
+            Self::InvitoGruppoRicevuto { .. } => "group.invite.received",
+            Self::InvitoGruppoInviato { .. } => "group.invite.sent",
+            Self::InvitoGruppoAnnullato { .. } => "group.invite.cancelled",
+            Self::InvitoGruppoAccettato { .. } => "group.invite.accepted",
+            Self::InvitoGruppoRifiutato { .. } => "group.invite.declined",
+            Self::PayloadPairwiseGruppoInviato { .. } => "group.pairwise.sent",
+            Self::PayloadPairwiseGruppoRicevuto { .. } => "group.pairwise.received",
+            Self::MessaggioGruppoInviato { .. } => "group.message.sent",
+            Self::MessaggioGruppoRicevuto { .. } => "group.message.received",
+            Self::GruppoAbbandonato { .. } => "group.left",
+            Self::GruppoEliminato { .. } => "group.deleted",
+            Self::PushIscritto { .. } => "push.subscribed",
+            Self::PushDisiscritto { .. } => "push.unsubscribed",
+            Self::PasskeyRegistrata { .. } => "device.passkey.registered",
+            Self::DispositivoAutorizzato { .. } => "device.authorized",
+            Self::DispositivoRevocato { .. } => "device.revoked",
+            Self::StatoDispositivi { .. } => "device.list.state",
+            Self::PresenzaDispositivoCambiata { .. } => "device.presence",
+            Self::SyncDispositivoInviato { .. } => "device.sync.sent",
+            Self::SyncDispositivoRicevuto { .. } => "device.sync.received",
+            Self::NicknameIdentitaAggiornato { .. } => "identity.nickname.updated",
+            Self::NicknameContattoAggiornato { .. } => "contact.nickname.updated",
+            Self::NicknameMembroGruppoAggiornato { .. } => "group.member.nickname.updated",
+            Self::Errore { .. } => "error",
+        }
+    }
+}
+
 fn kind_pairwise_wire(tipo: TipoPayloadPairwiseGruppo) -> &'static str {
     match tipo {
         TipoPayloadPairwiseGruppo::Handshake => "handshake",
@@ -608,9 +726,9 @@ impl From<EventoSessione> for FrameServer {
                 revocations: revoche
                     .into_iter()
                     .map(|r| RevocaGruppoWire {
-                        target_id: r.destinatario.to_string(),
-                        epoch: r.epoca,
-                        revocation_signature: r.firma_b64(),
+                        target_id: r.destinatario().to_string(),
+                        epoch: r.epoca(),
+                        revocation_signature: URL_SAFE_NO_PAD.encode(r.firma()),
                     })
                     .collect(),
             },
@@ -658,9 +776,9 @@ impl From<EventoSessione> for FrameServer {
                 v: VERSIONE_PROTOCOLLO,
                 request_id: richiesta.map(|id| id.as_str().to_owned()),
                 group_id: group_id.to_string(),
-                target_id: revoca.destinatario.to_string(),
-                epoch: revoca.epoca,
-                revocation_signature: revoca.firma_b64(),
+                target_id: revoca.destinatario().to_string(),
+                epoch: revoca.epoca(),
+                revocation_signature: URL_SAFE_NO_PAD.encode(revoca.firma()),
             },
             EventoSessione::GruppoSciolto { group_id, firma } => Self::GruppoSciolto {
                 v: VERSIONE_PROTOCOLLO,
@@ -795,9 +913,9 @@ impl From<EventoSessione> for FrameServer {
                 v: VERSIONE_PROTOCOLLO,
                 request_id: richiesta.map(|id| id.as_str().to_owned()),
                 passkey: PasskeyIdentitaWire {
-                    credential_id: passkey.credential_id,
-                    public_key: URL_SAFE_NO_PAD.encode(&passkey.public_key),
-                    rp_id: passkey.rp_id,
+                    credential_id: passkey.credential_id().to_owned(),
+                    public_key: URL_SAFE_NO_PAD.encode(passkey.public_key()),
+                    rp_id: passkey.rp_id().to_owned(),
                 },
             },
             EventoSessione::DispositivoAutorizzato {
@@ -821,8 +939,8 @@ impl From<EventoSessione> for FrameServer {
                     revocation: RevocaDispositivoWire {
                         target_device_id: revoca.target_device_id.to_string(),
                         epoch: revoca.epoch,
-                        auth_kind: revoca.auth_kind,
-                        signature: URL_SAFE_NO_PAD.encode(&revoca.signature),
+                        auth_kind: revoca.autorizzazione.auth_kind().to_owned(),
+                        signature: URL_SAFE_NO_PAD.encode(revoca.autorizzazione.firma()),
                     },
                 }
             }
@@ -845,17 +963,17 @@ impl From<EventoSessione> for FrameServer {
                     })
                     .collect(),
                 passkey: passkey.map(|p| PasskeyIdentitaWire {
-                    credential_id: p.credential_id,
-                    public_key: URL_SAFE_NO_PAD.encode(&p.public_key),
-                    rp_id: p.rp_id,
+                    credential_id: p.credential_id().to_owned(),
+                    public_key: URL_SAFE_NO_PAD.encode(p.public_key()),
+                    rp_id: p.rp_id().to_owned(),
                 }),
                 revocations: revoche
                     .into_iter()
                     .map(|r| RevocaDispositivoWire {
                         target_device_id: r.target_device_id.to_string(),
                         epoch: r.epoch,
-                        auth_kind: r.auth_kind,
-                        signature: URL_SAFE_NO_PAD.encode(&r.signature),
+                        auth_kind: r.autorizzazione.auth_kind().to_owned(),
+                        signature: URL_SAFE_NO_PAD.encode(r.autorizzazione.firma()),
                     })
                     .collect(),
             },
