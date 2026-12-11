@@ -7,10 +7,8 @@ import {
 } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import {
-  initSync,
-  verifyNicknameUpdate,
-} from '../../../generated/tacitus_protocol';
+import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
+import { verifyNicknameUpdate } from '../../../infrastructure/protocol/protocolAdapter';
 import {
   relayConnesso,
   relayDisconnesso,
@@ -52,27 +50,6 @@ vi.mock('../../../infrastructure/persistence/localPersistence', async () => {
   };
 });
 
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return new Uint8Array(fs.readFileSync(wasmPath));
-};
-
 const makeRelayDouble = (
   aggiornaNickname: RelayCommands['aggiornaNickname'],
 ): RelayCommands => ({
@@ -106,7 +83,7 @@ describe('ChangeNicknameDialog', () => {
   let activeRelay: RelayCommands | undefined;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     aliceIdentity = (await createIdentity('alice')) as BrowserIdentity;
   });
 

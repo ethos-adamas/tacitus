@@ -1,4 +1,3 @@
-import { clsx, type ClassValue } from 'clsx';
-import { twMerge } from 'tailwind-merge';
-
-export const cn = (...inputs: ClassValue[]) => twMerge(clsx(inputs));
+export const cn = (
+  ...inputs: ReadonlyArray<string | false | null | undefined>
+): string => inputs.filter(Boolean).join(' ');

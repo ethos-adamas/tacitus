@@ -12,10 +12,7 @@ export const PopoverContent = forwardRef<
 >(({ className, ...props }, ref) => (
   <PopoverPrimitive.Popover.Content
     ref={ref}
-    className={cn(
-      'z-50 max-h-[min(var(--radix-popover-content-available-height,calc(var(--viewport-height,100dvh)-2rem)),calc(var(--viewport-height,100dvh)-2rem))] w-[min(300px,calc(100vw-2rem))] overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-xl outline-none',
-      className,
-    )}
+    className={cn('ui-popover-content', className)}
     {...props}
   />
 ));
@@ -27,5 +24,5 @@ export const PopoverHeader = ({
   className,
   ...props
 }: ComponentProps<'div'>) => (
-  <div className={cn('mb-3 font-semibold', className)} {...props} />
+  <div className={cn('ui-popover-header', className)} {...props} />
 );

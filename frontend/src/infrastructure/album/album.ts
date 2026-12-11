@@ -1,4 +1,4 @@
-import { encodeWebP } from '../../generated/tacitus_protocol';
+import { encodeWebP } from '../protocol/protocolAdapter';
 import { base64UrlDecodedByteLength } from '../encoding/base64Url';
 
 export const MAX_IMAGES = 10;

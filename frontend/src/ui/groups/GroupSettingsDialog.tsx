@@ -1,19 +1,17 @@
 import {
   useId,
-  useRef,
+  useMemo,
   useState,
   type ChangeEvent,
-  type KeyboardEvent,
   type ReactElement,
 } from 'react';
 import { PenLine } from 'lucide-react';
-import { useGruppi } from '../../application/hooks/useGruppi';
+import { useAzioniGruppi } from '../../application/hooks/useGruppi';
 import { useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
 import {
   isGruppoSilenziato,
   MAX_GROUP_PENDING_INVITES,
-  type GroupId,
   type Gruppo,
   type InvitoGruppoInviato,
   type MembroGruppo,
@@ -29,7 +27,9 @@ import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { CheckboxField, SelectField } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
+import { SegmentedTabs, type SegmentedTabOption } from '../kit/SegmentedTabs';
 import ChatMediaSection from '../conversation/ChatMediaSection';
+import { formatMessageTime } from '../conversation/formatMessageTime';
 
 type CreatorTab = 'added' | 'pending';
 
@@ -284,8 +284,6 @@ const GroupSettingsDialogBody = ({
 }: GroupSettingsDialogBodyProps) => {
   const [activeTab, setActiveTab] = useState<CreatorTab>('added');
   const [invitingId, setInvitingId] = useState<TacitusId>();
-  const addedTabRef = useRef<HTMLButtonElement>(null);
-  const pendingTabRef = useRef<HTMLButtonElement>(null);
   const addedTabId = useId();
   const pendingTabId = useId();
   const addedPanelId = useId();
@@ -299,7 +297,7 @@ const GroupSettingsDialogBody = ({
     esciDalGruppo,
     invitaContatto,
     rimuoviMembro,
-  } = useGruppi();
+  } = useAzioniGruppi();
   const contattiById = useSelector(state => state.relazioni.contatti);
   const contatti = useSelector(selectContatti);
   const blocchi = useSelector(state => state.relazioni.blocchi);
@@ -332,23 +330,30 @@ const GroupSettingsDialogBody = ({
   const currentTab: CreatorTab =
     otherMembers.length === 0 ? 'pending' : activeTab;
 
-  const selectAddedTab = () => setActiveTab('added');
-  const selectPendingTab = () => setActiveTab('pending');
-
-  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    let nextTab: CreatorTab | undefined;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      nextTab = currentTab === 'added' ? 'pending' : 'added';
-    } else if (event.key === 'Home') {
-      nextTab = 'added';
-    } else if (event.key === 'End') {
-      nextTab = 'pending';
-    }
-    if (!nextTab) return;
-    event.preventDefault();
-    setActiveTab(nextTab);
-    (nextTab === 'added' ? addedTabRef : pendingTabRef).current?.focus();
-  };
+  const creatorTabOptions = useMemo<readonly SegmentedTabOption<CreatorTab>[]>(
+    () => [
+      {
+        value: 'added',
+        label: `Aggiunti (${otherMembers.length})`,
+        tabId: addedTabId,
+        panelId: addedPanelId,
+      },
+      {
+        value: 'pending',
+        label: `In attesa (${pendingInvites.length})`,
+        tabId: pendingTabId,
+        panelId: pendingPanelId,
+      },
+    ],
+    [
+      addedPanelId,
+      addedTabId,
+      otherMembers.length,
+      pendingInvites.length,
+      pendingPanelId,
+      pendingTabId,
+    ],
+  );
 
   const handleInviteContact = async (targetId: TacitusId) => {
     setInvitingId(targetId);
@@ -368,8 +373,7 @@ const GroupSettingsDialogBody = ({
 
   const handleDeleteGroup = () => eliminaGruppo(group.groupId);
   const handleLeaveGroup = () => esciDalGruppo(group.groupId);
-  const handleDeleteLocalHistory = () =>
-    eliminaCronologiaLocale(group.groupId as GroupId);
+  const handleDeleteLocalHistory = () => eliminaCronologiaLocale(group.groupId);
 
   const isMuted = isGruppoSilenziato(group);
   const allowMentionsWhenMuted =
@@ -417,37 +421,12 @@ const GroupSettingsDialogBody = ({
             </section>
           ) : (
             <section className="group-section-first">
-              <div
-                className="group-tabs"
-                role="tablist"
-                aria-label="Membri e inviti del gruppo">
-                <button
-                  ref={addedTabRef}
-                  type="button"
-                  role="tab"
-                  id={addedTabId}
-                  aria-selected={currentTab === 'added'}
-                  aria-controls={addedPanelId}
-                  tabIndex={currentTab === 'added' ? 0 : -1}
-                  className="group-tab"
-                  onClick={selectAddedTab}
-                  onKeyDown={handleTabKeyDown}>
-                  Aggiunti ({otherMembers.length})
-                </button>
-                <button
-                  ref={pendingTabRef}
-                  type="button"
-                  role="tab"
-                  id={pendingTabId}
-                  aria-selected={currentTab === 'pending'}
-                  aria-controls={pendingPanelId}
-                  tabIndex={currentTab === 'pending' ? 0 : -1}
-                  className="group-tab"
-                  onClick={selectPendingTab}
-                  onKeyDown={handleTabKeyDown}>
-                  In attesa ({pendingInvites.length})
-                </button>
-              </div>
+              <SegmentedTabs
+                ariaLabel="Membri e inviti del gruppo"
+                options={creatorTabOptions}
+                value={currentTab}
+                onChange={setActiveTab}
+              />
               {currentTab === 'added' ? (
                 <div
                   role="tabpanel"
@@ -539,11 +518,7 @@ const GroupSettingsDialogBody = ({
               <option value="temporaneo">
                 Silenziato fino alle{' '}
                 {typeof group.silenziatoFinoA === 'number'
-                  ? new Date(group.silenziatoFinoA).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      hour12: false,
-                    })
+                  ? formatMessageTime(group.silenziatoFinoA)
                   : ''}
               </option>
             )}

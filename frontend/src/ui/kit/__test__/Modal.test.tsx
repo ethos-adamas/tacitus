@@ -57,7 +57,7 @@ it('mostra il contenuto quando è controllata come aperta e chiude con Escape', 
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
 
-it('applica la classe app-modal-dialog e max-height legato a --viewport-height', () => {
+it('applica la classe semantica app-modal-dialog sulla modale', () => {
   // Given / When
   render(
     <Modal
@@ -73,9 +73,6 @@ it('applica la classe app-modal-dialog e max-height legato a --viewport-height',
   // Then
   const dialog = screen.getByRole('dialog');
   expect(dialog.classList.contains('app-modal-dialog')).toBe(true);
-  expect(dialog.className).toContain('--viewport-height');
-  expect(dialog.className).toContain('overflow-y-auto');
-  expect(dialog.className).toContain('overscroll-contain');
 });
 
 it('blocca la chiusura quando closeDisabled è true e inoltra onCloseAutoFocus', async () => {
@@ -126,4 +123,33 @@ it('blocca la chiusura quando closeDisabled è true e inoltra onCloseAutoFocus',
   await waitFor(() => expect(onCloseAutoFocus).toHaveBeenCalledTimes(1));
   expect(document.activeElement).toBe(returnTarget);
   returnTarget.remove();
+});
+
+it('supporta dismissible=false e priority="high" con classe modal-priority-top senza pulsanti di chiusura', () => {
+  // Given
+  const onOpenChange = vi.fn();
+  render(
+    <Modal
+      open
+      dismissible={false}
+      priority="high"
+      onOpenChange={onOpenChange}
+      title="Aggiornamento richiesto"
+      description="Ricarica per continuare."
+      footer={
+        <div className="dialog-actions">
+          <Button variant="primary">Ricarica</Button>
+        </div>
+      }
+    />,
+  );
+  const dialog = screen.getByRole('dialog');
+
+  // When: si tenta di chiudere con Escape
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+
+  // Then: ignora Escape, nasconde i pulsanti Chiudi e applica modal-priority-top
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Chiudi' })).toBeNull();
+  expect(dialog.classList.contains('modal-priority-top')).toBe(true);
 });

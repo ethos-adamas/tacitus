@@ -8,11 +8,11 @@ import {
   it,
   vi,
 } from 'vitest';
+import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
 import {
   generateGroupId,
   groupMemberPayload,
-  initSync,
-} from '../../../generated/tacitus_protocol';
+} from '../../../infrastructure/protocol/protocolAdapter';
 import {
   parseGroupId,
   type GroupId,
@@ -116,27 +116,6 @@ vi.mock('../../../infrastructure/persistence/localPersistence', async () => {
   };
 });
 
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return new Uint8Array(fs.readFileSync(wasmPath));
-};
-
 const flushMicrotasks = async (rounds = 8) => {
   for (let i = 0; i < rounds; i += 1) {
     await new Promise(resolve => setTimeout(resolve, 10));
@@ -195,7 +174,7 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
   let mockRelay: RelayCommands;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     aliceBase = await createIdentity('daniele');
     const bob = await createIdentity('bob');
     bobId = bob.tacitusId;

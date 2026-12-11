@@ -1,0 +1,204 @@
+import { lazy, Suspense, type ReactNode, type RefObject } from 'react';
+import { ArrowLeft, Search } from 'lucide-react';
+import type { MessaggioGruppo } from '../../domain/gruppi';
+import type { Messaggio, RiferimentoRisposta } from '../../domain/messaggi';
+import type { Tema } from '../../domain/preferenze';
+import type { Photo } from '../kit/PhotoViewer';
+import { Button } from '../kit/Button';
+import ChatSearchBar from './ChatSearchBar';
+import MessageContextMenu from './MessageContextMenu';
+import NewMessagesButton from './NewMessagesButton';
+import UnreadReactionButton from './UnreadReactionButton';
+import type { MessageContextTarget } from './useMessageContextTrigger';
+
+const PhotoViewer = lazy(() => import('../kit/PhotoViewer'));
+
+export type ConversationShellTimeline = {
+  messagesRef: RefObject<HTMLDivElement | null>;
+  searchOpen: boolean;
+  searchQuery: string;
+  searchHitsCount: number;
+  boundedSearchIndex: number;
+  searchFocusTrigger: number;
+  openSearch: () => void;
+  closeSearch: () => void;
+  handleSearchQueryChange: (value: string) => void;
+  handleSearchPrevious: () => void;
+  handleSearchNext: () => void;
+  hasOlder: boolean;
+  hasNewer: boolean;
+  loadOlder: () => void;
+  loadNewer: () => void;
+  showScrollToBottom: boolean;
+  newMessagesCount: number;
+  jumpToBottom: () => void;
+  activeTarget?: MessageContextTarget;
+  closeMenu: () => void;
+  handleBackdropClick: (isTrusted: boolean) => void;
+  photos: readonly Photo[];
+  selectedIndex: number;
+  showPhoto: (index: number) => void;
+  closePhoto: () => void;
+};
+
+export type ConversationShellContextMenu = {
+  message?: Messaggio | MessaggioGruppo;
+  senderLabel?: string;
+  replyQuote?: { replyTo: RiferimentoRisposta; authorName: string };
+  albumImages?: readonly string[];
+  ownReaction?: string;
+  theme: Tema;
+  onReact: (messageId: string, emoji: string | null) => void;
+  onReply: (message: Messaggio | MessaggioGruppo) => void;
+};
+
+type ConversationShellProps = {
+  headerField: number;
+  onBack: () => void;
+  avatar: ReactNode;
+  titleTrigger: ReactNode;
+  subtitle: ReactNode;
+  headerExtraActions?: ReactNode;
+  settingsTrigger: ReactNode;
+  settingsDialog?: ReactNode;
+  emptyText: string;
+  isEmpty: boolean;
+  timeline: ConversationShellTimeline;
+  history: ReactNode;
+  unreadReactionCount?: number;
+  onJumpUnreadReaction?: () => void;
+  contextMenu: ConversationShellContextMenu;
+  composerPrefix?: ReactNode;
+  composer: ReactNode;
+};
+
+export const ConversationShell = ({
+  avatar,
+  composer,
+  composerPrefix,
+  contextMenu,
+  emptyText,
+  headerExtraActions,
+  headerField,
+  history,
+  isEmpty,
+  onBack,
+  onJumpUnreadReaction,
+  settingsDialog,
+  settingsTrigger,
+  subtitle,
+  timeline,
+  titleTrigger,
+  unreadReactionCount = 0,
+}: ConversationShellProps) => (
+  <>
+    <div className="conversation-title" data-field={headerField}>
+      <Button
+        variant="ghost"
+        className="back icon-button"
+        onClick={onBack}
+        aria-label="Torna alle conversazioni">
+        <ArrowLeft size={22} aria-hidden="true" />
+      </Button>
+      <span className="avatar" aria-hidden="true">
+        {avatar}
+      </span>
+      <div className="conversation-heading">
+        <h2 className="group-title-heading">{titleTrigger}</h2>
+        {subtitle}
+      </div>
+      {headerExtraActions}
+      <Button
+        type="button"
+        variant="ghost"
+        className="chat-search-trigger icon-button"
+        onClick={timeline.openSearch}
+        aria-label="Cerca nella conversazione"
+        title="Cerca nella conversazione (Ctrl+F)">
+        <Search size={20} aria-hidden="true" />
+      </Button>
+      {settingsTrigger}
+      {settingsDialog}
+    </div>
+
+    <div className="messages-area">
+      {timeline.searchOpen && (
+        <ChatSearchBar
+          query={timeline.searchQuery}
+          totalMatches={timeline.searchHitsCount}
+          activeIndex={timeline.boundedSearchIndex}
+          focusTrigger={timeline.searchFocusTrigger}
+          onQueryChange={timeline.handleSearchQueryChange}
+          onPrevious={timeline.handleSearchPrevious}
+          onNext={timeline.handleSearchNext}
+          onClose={timeline.closeSearch}
+        />
+      )}
+      <div className="messages" ref={timeline.messagesRef}>
+        {isEmpty && <p className="empty">{emptyText}</p>}
+        {timeline.hasOlder && (
+          <div className="history-window-control">
+            <Button type="button" variant="ghost" onClick={timeline.loadOlder}>
+              Carica messaggi precedenti
+            </Button>
+          </div>
+        )}
+        {history}
+        {timeline.hasNewer && (
+          <div className="history-window-control">
+            <Button type="button" variant="ghost" onClick={timeline.loadNewer}>
+              Carica messaggi successivi
+            </Button>
+          </div>
+        )}
+      </div>
+      {(unreadReactionCount > 0 || timeline.showScrollToBottom) && (
+        <div className="chat-jump-stack">
+          {unreadReactionCount > 0 && onJumpUnreadReaction && (
+            <UnreadReactionButton
+              count={unreadReactionCount}
+              onClick={onJumpUnreadReaction}
+            />
+          )}
+          <NewMessagesButton
+            count={timeline.newMessagesCount}
+            visible={timeline.showScrollToBottom}
+            onClick={timeline.jumpToBottom}
+          />
+        </div>
+      )}
+    </div>
+
+    <MessageContextMenu
+      target={timeline.activeTarget}
+      message={contextMenu.message}
+      senderLabel={contextMenu.senderLabel}
+      replyQuote={contextMenu.replyQuote}
+      albumImages={contextMenu.albumImages}
+      ownReaction={contextMenu.ownReaction}
+      theme={contextMenu.theme}
+      onReact={contextMenu.onReact}
+      onReply={contextMenu.onReply}
+      onClose={timeline.closeMenu}
+      onBackdropDismiss={timeline.handleBackdropClick}
+    />
+
+    {timeline.selectedIndex !== -1 && (
+      <Suspense fallback={null}>
+        <PhotoViewer
+          photos={timeline.photos}
+          index={timeline.selectedIndex}
+          onIndexChange={timeline.showPhoto}
+          onClose={timeline.closePhoto}
+        />
+      </Suspense>
+    )}
+
+    <div className="conversation-composer">
+      {composerPrefix}
+      {composer}
+    </div>
+  </>
+);
+
+export default ConversationShell;

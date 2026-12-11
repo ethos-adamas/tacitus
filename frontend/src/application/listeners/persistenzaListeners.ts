@@ -1,5 +1,4 @@
 import type { GroupId } from '../../domain/gruppi';
-import type { TacitusId } from '../../domain/tacitusId';
 import {
   consensoFotoCambiato,
   ricezioneFotoCambiata,
@@ -108,6 +107,7 @@ import type {
   PersistedGroupSession,
 } from '../../infrastructure/secure-session/sessioniGruppo';
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
+import { extractPeerIdFromCompositeKey } from '../../infrastructure/secure-session/compositePeerKey';
 import type { GestoreSessioniSicure } from '../../infrastructure/secure-session/sessioniSicure';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 
@@ -176,10 +176,7 @@ export const buildPersistedState = (
   const exportedSecure = sessioniSicure.esportaStati();
   const filteredSecure: Record<string, string> = {};
   Object.entries(exportedSecure).forEach(([compositeKey, json]) => {
-    const separator = compositeKey.indexOf('::');
-    const tacitusId = (
-      separator >= 0 ? compositeKey.slice(0, separator) : compositeKey
-    ) as TacitusId;
+    const tacitusId = extractPeerIdFromCompositeKey(compositeKey);
     if (
       state.relazioni.contatti[tacitusId] &&
       !state.relazioni.blocchi[tacitusId] &&

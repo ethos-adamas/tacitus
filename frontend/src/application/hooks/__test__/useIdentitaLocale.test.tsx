@@ -2,10 +2,8 @@ import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import type { ReactNode } from 'react';
-import {
-  initSync,
-  verifyNicknameUpdate,
-} from '../../../generated/tacitus_protocol';
+import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
+import { verifyNicknameUpdate } from '../../../infrastructure/protocol/protocolAdapter';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
@@ -91,27 +89,6 @@ vi.mock('../../../infrastructure/persistence/localPersistence', () => ({
   savePendingMigration: savePendingMigrationMock,
 }));
 
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return new Uint8Array(fs.readFileSync(wasmPath));
-};
-
 vi.mock('../../../infrastructure/notifications/webPush', () => ({
   unsubscribeWebPush: unsubscribeWebPushMock,
   webPushSupported: webPushSupportedMock,
@@ -121,7 +98,7 @@ const aliceId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 
 describe('useGestioneIdentitaLocale', () => {
   beforeAll(() => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
   });
 
   afterEach(() => {

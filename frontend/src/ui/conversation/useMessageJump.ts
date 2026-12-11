@@ -7,25 +7,9 @@ import {
   useState,
 } from 'react';
 import type { RevealMessageResult } from './useWindowedMessages';
+import { findMessageNode } from './findMessageNode';
 
 const HIGHLIGHT_DURATION_MS = 1200;
-
-const findMessageNode = (
-  container: HTMLElement | null,
-  messageId: string,
-): HTMLElement | undefined => {
-  if (!container) return undefined;
-  const elements = container.querySelectorAll('[data-message-id]');
-  for (const element of elements) {
-    if (
-      element instanceof HTMLElement &&
-      element.getAttribute('data-message-id') === messageId
-    ) {
-      return element;
-    }
-  }
-  return undefined;
-};
 
 export const useMessageJump = (
   messagesRef: RefObject<HTMLDivElement | null>,

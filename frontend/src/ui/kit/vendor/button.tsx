@@ -1,35 +1,37 @@
 import { Slot } from 'radix-ui';
 import { forwardRef, type ComponentProps, type ElementRef } from 'react';
-import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '../classNames';
 
-const buttonVariants = cva(
-  'inline-flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-50',
-  {
-    variants: {
-      variant: {
-        primary:
-          'border-primary bg-primary text-primary-foreground hover:opacity-90',
-        secondary: 'border-input bg-background text-foreground hover:bg-accent',
-        danger:
-          'border-destructive bg-background text-destructive hover:bg-accent',
-        ghost:
-          'border-transparent bg-transparent text-foreground hover:bg-accent',
-      },
-    },
-    defaultVariants: { variant: 'secondary' },
-  },
-);
+export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost';
 
-type ButtonProps = ComponentProps<'button'> &
-  VariantProps<typeof buttonVariants> & { asChild?: boolean };
+const BUTTON_VARIANT_CLASS: Record<ButtonVariant, string> = {
+  primary: 'ui-button-primary',
+  secondary: 'ui-button-secondary',
+  danger: 'ui-button-danger',
+  ghost: 'ui-button-ghost',
+};
+
+type ButtonProps = ComponentProps<'button'> & {
+  variant?: ButtonVariant;
+  asChild?: boolean;
+};
 
 export const Button = forwardRef<ElementRef<'button'>, ButtonProps>(
-  ({ asChild = false, className, type = 'button', variant, ...props }, ref) => {
+  (
+    {
+      asChild = false,
+      className,
+      type = 'button',
+      variant = 'secondary',
+      ...props
+    },
+    ref,
+  ) => {
     const Comp = asChild ? Slot.Root : 'button';
     return (
       <Comp
-        className={cn(buttonVariants({ variant }), className)}
+        data-variant={variant}
+        className={cn('ui-button', BUTTON_VARIANT_CLASS[variant], className)}
         ref={ref}
         {...(asChild ? props : { ...props, type })}
       />

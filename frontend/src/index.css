@@ -1,35 +1,5 @@
-@layer theme, base, components, utilities;
-@import 'tailwindcss/theme.css' layer(theme);
-@import 'tailwindcss/utilities.css' layer(utilities);
-
-@theme inline {
-  --color-background: var(--surface);
-  --color-card: var(--surface);
-  --color-popover: var(--surface);
-  --color-foreground: var(--text);
-  --color-card-foreground: var(--text);
-  --color-popover-foreground: var(--text);
-  --color-primary: var(--action);
-  --color-primary-foreground: var(--on-action);
-  --color-secondary: var(--rail);
-  --color-secondary-foreground: var(--text);
-  --color-muted: var(--rail);
-  --color-muted-foreground: var(--muted);
-  --color-accent: var(--hover);
-  --color-accent-foreground: var(--text);
-  --color-border: var(--line);
-  --color-input: var(--line);
-  --color-ring: var(--focus);
-  --color-destructive: var(--danger);
-  --radius-sm: 8px;
-  --radius-md: var(--radius-control);
-  --radius-lg: var(--radius-panel);
-  --radius-xl: var(--radius-panel);
-}
-
 /* Lettera: an Olivetti office object. Every Contatto owns a flat colour field; red only acts. */
-@layer base {
-  :root {
+:root {
     --font-ui: 'Archivo Variable', ui-sans-serif, system-ui, sans-serif;
     --font-reading: 'Archivo Variable', ui-sans-serif, system-ui, sans-serif;
     --font-mono: 'Courier Prime', ui-monospace, monospace;
@@ -251,6 +221,129 @@
   code { color: var(--muted); font: 13px/20px var(--font-mono); overflow-wrap: anywhere; }
   time, output { font-variant-numeric: tabular-nums; }
   * { scrollbar-color: var(--line) transparent; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+/* UI kit primitives: :where(...) keeps zero specificity so screen rules override cleanly without !important. */
+:where(.ui-button) {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  padding: 8px 12px;
+  font-size: calc(14px * var(--ui));
+  line-height: 20px;
+  font-weight: 500;
+}
+:where(.ui-button:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+:where(.ui-button:disabled) {
+  pointer-events: none;
+  opacity: 0.5;
+}
+:where(.ui-button[data-variant='primary']) {
+  border-color: var(--action);
+  background: var(--action);
+  color: var(--on-action);
+}
+:where(.ui-button[data-variant='primary']:hover) {
+  opacity: 0.9;
+}
+:where(.ui-button[data-variant='secondary']) {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+:where(.ui-button[data-variant='secondary']:hover) {
+  background: var(--hover);
+}
+:where(.ui-button[data-variant='danger']) {
+  border-color: var(--danger);
+  background: var(--surface);
+  color: var(--danger);
+}
+:where(.ui-button[data-variant='danger']:hover) {
+  background: var(--hover);
+}
+:where(.ui-button[data-variant='ghost']) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+}
+:where(.ui-button[data-variant='ghost']:hover) {
+  background: var(--hover);
+}
+
+:where(.download-link) {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 8px 12px;
+  font-size: calc(14px * var(--ui));
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text);
+  text-decoration: none;
+}
+:where(.download-link:hover) {
+  background: var(--hover);
+}
+:where(.download-link:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+:where(.ui-field) {
+  min-height: 44px;
+  width: 100%;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--input);
+  padding: 8px 12px;
+  color: var(--text);
+}
+:where(.ui-field:focus-visible) {
+  outline: 3px solid var(--focus);
+}
+
+:where(.ui-popover-content) {
+  z-index: 50;
+  max-height: min(var(--radix-popover-content-available-height, calc(var(--viewport-height, 100dvh) - 2rem)), calc(var(--viewport-height, 100dvh) - 2rem));
+  width: min(300px, calc(100vw - 2rem));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 16px;
+  color: var(--text);
+  box-shadow: var(--overlay-shadow);
+  outline: none;
+}
+:where(.ui-popover-header) {
+  margin-bottom: 12px;
+  font-weight: 600;
 }
 
 /* Contact colour fields: avatars and the open Conversazione's band share them. */
@@ -512,7 +605,15 @@ select { font-size: 16px; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; min-width: 0; }
 .modal-description, .alert-dialog-description, .contact-settings-description { margin: 0; color: var(--muted); font: 14px/22px var(--font-reading); }
 .modal-body { display: grid; min-width: 0; gap: 18px; }
-.app-modal-dialog { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; align-content: start; }
+.app-dialog-overlay { position: fixed; inset: 0; z-index: 50; background: var(--backdrop); }
+.app-alert-overlay { z-index: 60; }
+.app-modal-dialog { position: fixed; left: 50%; top: 50%; z-index: 50; display: grid; max-height: calc(var(--viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 2rem); width: min(500px, calc(100vw - 2rem)); translate: -50% -50%; align-content: start; gap: 16px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; border-radius: var(--radius-panel); border: 1px solid var(--line); background: var(--surface); padding: 16px; color: var(--text); box-shadow: var(--overlay-shadow); }
+.app-modal-dialog:focus { outline: none; }
+@media (min-width: 640px) {
+  .app-modal-dialog { padding: 24px; }
+}
+.app-alert-dialog { z-index: 60; }
+.modal-priority-top { z-index: 90; }
 [role='dialog'], [role='alertdialog'] { border: 0; border-radius: var(--radius-panel); box-shadow: var(--overlay-shadow); }
 .identity-actions { display: grid; gap: 8px; }
 .share-identity-body { display: grid; justify-items: center; gap: 16px; min-width: 0; }
@@ -635,7 +736,7 @@ select { font-size: 16px; }
 .global-search-results { display: grid; gap: 8px; max-height: 50dvh; overflow-y: auto; }
 .global-search-group { display: grid; gap: 2px; }
 .global-search-heading { margin: 4px 8px 2px; color: var(--muted); font: 600 calc(13px * var(--ui))/18px var(--font-ui); }
-.global-search-chat-row, .global-search-hit { width: 100%; grid-template-columns: 36px minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px; border-radius: var(--radius-control); text-align: left; }
+.global-search-chat-row, .global-search-hit { width: 100%; display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px; border-radius: var(--radius-control); text-align: left; }
 .global-search-chat-row .avatar, .global-search-hit .avatar { width: 36px; height: 36px; font-size: calc(15px * var(--ui)); }
 .global-search-chat-row.selected, .global-search-hit.selected { background: var(--sel); }
 .global-search-chat-meta, .global-search-hit-body { min-width: 0; display: grid; gap: 2px; }
@@ -1375,7 +1476,15 @@ select { font-size: 16px; }
   color: var(--text);
 }
 
-:root[data-theme='evangelion'] button:not(.contact):not(.local-identity-trigger):not(.group-title-trigger):not(.reply-quote):not(.reaction-pill):not(.mention-suggestion-item):not(.global-search-chat-row):not(.global-search-hit):not(.album-photo):not(.chat-media-thumb):not(.message-context-action):not(.icon-button):not(.send):not(.reaction-bar-emoji):not(.reaction-bar-expand):not(.unread-reaction-jump):not(.new-messages-jump):not(.photo-viewer-action),
+:root[data-theme='evangelion'] .ui-button[data-variant='primary'],
+:root[data-theme='evangelion'] .ui-button[data-variant='secondary'],
+:root[data-theme='evangelion'] .ui-button[data-variant='danger'],
+:root[data-theme='evangelion'] .group-tab,
+:root[data-theme='evangelion'] .history-window-control .ui-button,
+:root[data-theme='evangelion'] .settings-security-actions .ui-button,
+:root[data-theme='evangelion'] .settings-changelog-button,
+:root[data-theme='evangelion'] .app-lock-footer .ui-button,
+:root[data-theme='evangelion'] .device-section .ui-button[data-variant='ghost'],
 :root[data-theme='evangelion'] .download-link:not(.photo-viewer-action) {
   font-family: var(--font-ui);
   font-weight: 700;
@@ -1389,41 +1498,41 @@ select { font-size: 16px; }
   text-transform: none;
 }
 
-:root[data-theme='evangelion'] button.bg-primary {
+:root[data-theme='evangelion'] .ui-button[data-variant='primary']:not(.send) {
   border-width: 1.5px;
   border-color: var(--action);
   background: var(--action);
   color: var(--on-action);
   box-shadow: var(--eva-glow);
 }
-:root[data-theme='evangelion'] button.bg-primary:hover:not(:disabled) {
+:root[data-theme='evangelion'] .ui-button[data-variant='primary']:not(.send):hover:not(:disabled) {
   background: #ff9c3b;
   border-color: #ff9c3b;
   opacity: 1;
 }
-:root[data-theme='evangelion'] button.bg-primary:disabled {
+:root[data-theme='evangelion'] .ui-button[data-variant='primary']:not(.send):disabled {
   box-shadow: none;
 }
-:root[data-theme='evangelion'] button.border-input,
+:root[data-theme='evangelion'] .ui-button[data-variant='secondary'],
 :root[data-theme='evangelion'] .download-link:not(.photo-viewer-action) {
   border-width: 1.5px;
   border-color: var(--line-strong);
   background: var(--surface-2);
   color: var(--text);
 }
-:root[data-theme='evangelion'] button.border-input:hover:not(:disabled),
+:root[data-theme='evangelion'] .ui-button[data-variant='secondary']:hover:not(:disabled),
 :root[data-theme='evangelion'] .download-link:not(.photo-viewer-action):hover {
   border-color: var(--action);
   background: var(--sel);
   color: var(--action);
 }
-:root[data-theme='evangelion'] button.border-destructive {
+:root[data-theme='evangelion'] .ui-button[data-variant='danger'] {
   border-width: 1.5px;
   border-color: var(--eva-alert);
   background: var(--surface);
   color: var(--danger);
 }
-:root[data-theme='evangelion'] button.border-destructive:hover:not(:disabled) {
+:root[data-theme='evangelion'] .ui-button[data-variant='danger']:hover:not(:disabled) {
   border-color: var(--danger);
   background: var(--danger);
   color: var(--on-action);

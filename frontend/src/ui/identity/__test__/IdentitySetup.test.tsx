@@ -8,7 +8,7 @@ import {
 import { afterEach, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
-import { parseCodiceAccoppiamento } from '../../../domain/sincronizzazioneDispositivi';
+import { parseCodiceAccoppiamento } from '../../../infrastructure/devices/pairingUri';
 import IdentitySetup from '../IdentitySetup';
 
 const { creaMock, collegaDispositivoMock } = vi.hoisted(() => ({

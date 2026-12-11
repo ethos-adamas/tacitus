@@ -6,12 +6,14 @@ import {
   avanzaHlc,
   calcolaDeltaMancante,
   confrontaHlc,
-  creaCodiceAccoppiamento,
   fondiHlc,
   MAX_SYNC_LOG_ENTRIES,
-  parseCodiceAccoppiamento,
   type EventoLogSync,
 } from '../sincronizzazioneDispositivi';
+import {
+  creaCodiceAccoppiamento,
+  parseCodiceAccoppiamento,
+} from '../../infrastructure/devices/pairingUri';
 import { extractRawP256FromSpki } from '../../infrastructure/identity/passkeyProvider';
 
 describe('Eventual Consistency & Multi-Device Sync (CRDT / HLC)', () => {

@@ -11,6 +11,7 @@ import {
   loadChatScrollPosition,
   saveChatScrollPosition,
 } from '../../infrastructure/layout/chatScrollPositions';
+import { findMessageNode } from './findMessageNode';
 
 const NEAR_BOTTOM_THRESHOLD_PX = 80;
 const SAVE_DEBOUNCE_MS = 120;
@@ -80,17 +81,6 @@ const captureAnchor = (
         anchorOffset: Math.round(rect.top - containerRect.top),
       };
     }
-  }
-  return undefined;
-};
-
-const findMessageNode = (
-  container: HTMLElement,
-  messageId: string,
-): HTMLElement | undefined => {
-  const nodes = container.querySelectorAll<HTMLElement>('[data-message-id]');
-  for (const node of nodes) {
-    if (node.dataset.messageId === messageId) return node;
   }
   return undefined;
 };

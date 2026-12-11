@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
 
 const readAppVersion = (): string => {
@@ -39,11 +38,7 @@ export default defineConfig(({ command }) => {
     command === 'build' ? `${appVersion}-${Date.now()}` : `${appVersion}-dev`;
 
   return {
-    plugins: [
-      react(),
-      tailwindcss(),
-      versionManifestPlugin(appVersion, buildId),
-    ],
+    plugins: [react(), versionManifestPlugin(appVersion, buildId)],
     define: {
       __APP_BUILD_ID__: JSON.stringify(buildId),
     },

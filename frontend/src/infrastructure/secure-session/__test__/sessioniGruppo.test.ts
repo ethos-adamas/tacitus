@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { generateGroupId, initSync } from '../../../generated/tacitus_protocol';
+import { initProtocolForTest } from '../../protocol/initProtocolForTest';
+import { generateGroupId } from '../../protocol/protocolAdapter';
 import { parseGroupId, type GroupId } from '../../../domain/gruppi';
 import type { TacitusId } from '../../../domain/tacitusId';
 import {
@@ -12,34 +13,13 @@ import {
 } from '../sessioniGruppo';
 import { generaMessaggioId } from '../sessioniSicure';
 
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return fs.readFileSync(wasmPath);
-};
-
 describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
   let alice: LocalIdentity;
   let bob: LocalIdentity;
   let carol: LocalIdentity;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     const raw = await Promise.all([
       createIdentity('alice'),
       createIdentity('bob'),

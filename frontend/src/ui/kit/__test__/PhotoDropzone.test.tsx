@@ -6,7 +6,8 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { PhotoDropzone, usePhotoDropProtection } from '../PhotoDropzone';
+import { PhotoDropzone } from '../PhotoDropzone';
+import { usePhotoDropProtection } from '../photoDropHelpers';
 
 const DropProtection = () => {
   usePhotoDropProtection();
@@ -209,4 +210,51 @@ it('instrada file generici e immagini rilasciate nella zona Invia come file orig
 
   // Then: il PDF viene instradato a onFile automaticamente
   await waitFor(() => expect(onFile).toHaveBeenCalledWith(pdf));
+});
+
+it('mantiene attivo lo stato drag attraversando figli annidati e lo disattiva uscendo dal contenitore', () => {
+  // Given: dropzone con elemento figlio annidato e un elemento esterno
+  const file = new File(['a'], 'a.png', { type: 'image/png' });
+  const transfer = dataTransferFor([file]);
+  render(
+    <div>
+      <button type="button">Fuori</button>
+      <PhotoDropzone disabled={false} onFiles={vi.fn()} onFilesError={vi.fn()}>
+        <textarea aria-label="Messaggio" />
+      </PhotoDropzone>
+    </div>,
+  );
+  const root = screen.getByRole('presentation');
+  const child = screen.getByLabelText('Messaggio');
+  const outside = screen.getByRole('button', { name: 'Fuori' });
+
+  // When: si entra sul contenitore, poi sul figlio annidato e si lascia il contenitore verso il figlio
+  fireEvent.dragEnter(root, { dataTransfer: transfer });
+  fireEvent.dragEnter(child, { dataTransfer: transfer });
+  fireEvent.dragLeave(root, { dataTransfer: transfer, relatedTarget: child });
+
+  // Then: lo stato drag resta attivo perché il cursore è ancora dentro il contenitore
+  expect(
+    screen.getByText("Rilascia le foto per aggiungerle all'album"),
+  ).toBeDefined();
+
+  // When: si lascia il figlio senza relatedTarget una prima volta (profondità > 0 dopo rientro)
+  fireEvent.dragEnter(child, { dataTransfer: transfer });
+  fireEvent.dragLeave(child, { dataTransfer: transfer });
+
+  // Then: il contatore di profondità mantiene attivo lo stato
+  expect(
+    screen.getByText("Rilascia le foto per aggiungerle all'album"),
+  ).toBeDefined();
+
+  // When: si esce definitivamente verso un nodo esterno al contenitore
+  fireEvent.dragLeave(child, {
+    dataTransfer: transfer,
+    relatedTarget: outside,
+  });
+
+  // Then: lo stato attivo viene rimosso immediatamente
+  expect(
+    screen.queryByText("Rilascia le foto per aggiungerle all'album"),
+  ).toBeNull();
 });

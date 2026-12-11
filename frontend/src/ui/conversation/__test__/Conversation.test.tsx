@@ -935,7 +935,7 @@ describe('Conversation render isolation', () => {
 
   it('non ri-renderizza la cronologia messaggi né ricalcola i selector della chat mentre si digita nel compositore', () => {
     // Given: una Conversazione con 20 messaggi alternati in cronologia
-    const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    const timeSpy = vi.spyOn(Date.prototype, 'toISOString');
     const { store } = renderConversationWithHistory(20);
     expect(timeSpy).toHaveBeenCalledTimes(20);
 
@@ -961,7 +961,7 @@ describe('Conversation render isolation', () => {
 
   it('ri-renderizza soltanto il nuovo messaggio senza ri-renderizzare la cronologia esistente', () => {
     // Given: una Conversazione con 20 messaggi alternati (l'ultimo è ricevuto)
-    const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    const timeSpy = vi.spyOn(Date.prototype, 'toISOString');
     const { store } = renderConversationWithHistory(20);
     expect(timeSpy).toHaveBeenCalledTimes(20);
     timeSpy.mockClear();

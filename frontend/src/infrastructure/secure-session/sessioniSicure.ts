@@ -1,4 +1,4 @@
-import { PeerSession } from '../../generated/tacitus_protocol';
+import { PeerSession } from '../protocol/protocolAdapter';
 import { toBase64Url } from '../encoding/base64Url';
 import {
   identityDocument,
@@ -6,6 +6,15 @@ import {
   type LocalIdentity,
 } from '../identity/identityProvider';
 import type { TacitusId } from '../../domain/tacitusId';
+import {
+  LEGACY_DEVICE_ID,
+  compositePeerPrefix,
+  formatCompositePeerKey,
+  formatPersistedPeerKey,
+  parseCompositePeerKey,
+} from './compositePeerKey';
+
+export { LEGACY_DEVICE_ID };
 
 export const generaMessaggioId = (): string =>
   toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
@@ -16,27 +25,6 @@ export type MessaggioDecifrato = {
   text: string;
   content?: string;
 };
-
-export const LEGACY_DEVICE_ID = 'legacy';
-
-const sessionKey = (tacitusId: TacitusId, deviceId?: string): string =>
-  `${tacitusId}::${deviceId || LEGACY_DEVICE_ID}`;
-
-const parseSessionKey = (
-  key: string,
-): { tacitusId: TacitusId; deviceId: string } => {
-  const separator = key.indexOf('::');
-  if (separator < 0) {
-    return { tacitusId: key as TacitusId, deviceId: LEGACY_DEVICE_ID };
-  }
-  return {
-    tacitusId: key.slice(0, separator) as TacitusId,
-    deviceId: key.slice(separator + 2) || LEGACY_DEVICE_ID,
-  };
-};
-
-const formatPersistedKey = (tacitusId: TacitusId, deviceId: string): string =>
-  deviceId === LEGACY_DEVICE_ID ? tacitusId : `${tacitusId}::${deviceId}`;
 
 export type GestoreSessioniSicure = {
   avvia: (
@@ -140,7 +128,7 @@ export const createSessioniSicure = (
   const sessioni = new Map<string, PeerSession>();
 
   const matchingKeysForPeer = (tacitusId: TacitusId): string[] => {
-    const prefix = `${tacitusId}::`;
+    const prefix = compositePeerPrefix(tacitusId);
     const matches: string[] = [];
     sessioni.forEach((_sessione, key) => {
       if (key.startsWith(prefix)) matches.push(key);
@@ -150,7 +138,7 @@ export const createSessioniSicure = (
 
   const elimina = (tacitusId: TacitusId, deviceId?: string) => {
     if (deviceId !== undefined) {
-      const key = sessionKey(tacitusId, deviceId);
+      const key = formatCompositePeerKey(tacitusId, deviceId);
       sessioni.get(key)?.free();
       sessioni.delete(key);
       return;
@@ -184,12 +172,9 @@ export const createSessioniSicure = (
     identita: LocalIdentity,
     peerId: TacitusId,
     peerDeviceId: string,
-  ): boolean => {
-    const localDevice = identita.deviceId || LEGACY_DEVICE_ID;
-    return (
-      `${identita.tacitusId}::${localDevice}` < `${peerId}::${peerDeviceId}`
-    );
-  };
+  ): boolean =>
+    formatCompositePeerKey(identita.tacitusId, identita.deviceId) <
+    formatCompositePeerKey(peerId, peerDeviceId);
 
   const avvia = (
     identita: LocalIdentity,
@@ -197,7 +182,7 @@ export const createSessioniSicure = (
     options?: { forza?: boolean; deviceId?: string },
   ) => {
     const deviceId = options?.deviceId || LEGACY_DEVICE_ID;
-    const key = sessionKey(tacitusId, deviceId);
+    const key = formatCompositePeerKey(tacitusId, deviceId);
     if (sessioni.has(key)) return;
     if (
       !options?.forza &&
@@ -217,7 +202,7 @@ export const createSessioniSicure = (
     deviceId = LEGACY_DEVICE_ID,
   ) => {
     const parsedType = extractHandshakeType(body);
-    const key = sessionKey(tacitusId, deviceId);
+    const key = formatCompositePeerKey(tacitusId, deviceId);
     const existing = sessioni.get(key);
     const wasReady = existing?.ready === true;
     let cleanupSession: PeerSession | undefined;
@@ -266,7 +251,10 @@ export const createSessioniSicure = (
 
   const pronta = (tacitusId: TacitusId, deviceId?: string) => {
     if (deviceId !== undefined) {
-      return sessioni.get(sessionKey(tacitusId, deviceId))?.ready === true;
+      return (
+        sessioni.get(formatCompositePeerKey(tacitusId, deviceId))?.ready ===
+        true
+      );
     }
     return matchingKeysForPeer(tacitusId).some(
       key => sessioni.get(key)?.ready === true,
@@ -275,7 +263,9 @@ export const createSessioniSicure = (
 
   const inNegoziazione = (tacitusId: TacitusId, deviceId?: string) => {
     if (deviceId !== undefined) {
-      const sessione = sessioni.get(sessionKey(tacitusId, deviceId));
+      const sessione = sessioni.get(
+        formatCompositePeerKey(tacitusId, deviceId),
+      );
       return sessione !== undefined && !sessione.ready;
     }
     if (pronta(tacitusId)) return false;
@@ -289,7 +279,7 @@ export const createSessioniSicure = (
     const readyDevices: string[] = [];
     for (const key of matchingKeysForPeer(tacitusId)) {
       if (sessioni.get(key)?.ready === true) {
-        readyDevices.push(parseSessionKey(key).deviceId);
+        readyDevices.push(parseCompositePeerKey(key).deviceId);
       }
     }
     return readyDevices;
@@ -302,8 +292,8 @@ export const createSessioniSicure = (
     sessioni.forEach((sessione, compositeKey) => {
       if (!sessione.ready) return;
       try {
-        const { tacitusId, deviceId } = parseSessionKey(compositeKey);
-        result[formatPersistedKey(tacitusId, deviceId)] =
+        const { peerId, deviceId } = parseCompositePeerKey(compositeKey);
+        result[formatPersistedPeerKey(peerId, deviceId)] =
           sessione.exportStateJson();
       } catch {
         return;
@@ -319,7 +309,7 @@ export const createSessioniSicure = (
     eliminaTutte();
     const restoredPeers = new Set<TacitusId>();
     Object.entries(stati).forEach(([rawKey, json]) => {
-      const { tacitusId, deviceId } = parseSessionKey(rawKey);
+      const { peerId: tacitusId, deviceId } = parseCompositePeerKey(rawKey);
       try {
         const sessione = PeerSession.importStateJson(
           identityDocument(identita),
@@ -327,7 +317,7 @@ export const createSessioniSicure = (
           json,
         );
         if (sessione.ready) {
-          sessioni.set(sessionKey(tacitusId, deviceId), sessione);
+          sessioni.set(formatCompositePeerKey(tacitusId, deviceId), sessione);
           restoredPeers.add(tacitusId);
         } else {
           sessione.free();
@@ -341,7 +331,9 @@ export const createSessioniSicure = (
 
   const chiavePubblicaPeer = (tacitusId: TacitusId, deviceId?: string) => {
     if (deviceId !== undefined) {
-      const sessione = sessioni.get(sessionKey(tacitusId, deviceId));
+      const sessione = sessioni.get(
+        formatCompositePeerKey(tacitusId, deviceId),
+      );
       return sessione?.ready ? sessione.peerPublicKey : undefined;
     }
     for (const key of matchingKeysForPeer(tacitusId)) {
@@ -353,7 +345,9 @@ export const createSessioniSicure = (
 
   const nicknamePeer = (tacitusId: TacitusId, deviceId?: string) => {
     if (deviceId !== undefined) {
-      const sessione = sessioni.get(sessionKey(tacitusId, deviceId));
+      const sessione = sessioni.get(
+        formatCompositePeerKey(tacitusId, deviceId),
+      );
       return sessione?.ready ? sessione.peerNickname : undefined;
     }
     for (const key of matchingKeysForPeer(tacitusId)) {
@@ -368,11 +362,15 @@ export const createSessioniSicure = (
     deviceId?: string,
   ): PeerSession => {
     if (deviceId !== undefined) {
-      const sessione = sessioni.get(sessionKey(tacitusId, deviceId));
+      const sessione = sessioni.get(
+        formatCompositePeerKey(tacitusId, deviceId),
+      );
       if (!sessione?.ready) throw new Error('Sessione sicura assente.');
       return sessione;
     }
-    const legacy = sessioni.get(sessionKey(tacitusId, LEGACY_DEVICE_ID));
+    const legacy = sessioni.get(
+      formatCompositePeerKey(tacitusId, LEGACY_DEVICE_ID),
+    );
     if (legacy?.ready) return legacy;
     for (const key of matchingKeysForPeer(tacitusId)) {
       const sessione = sessioni.get(key);

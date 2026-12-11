@@ -1,60 +1,39 @@
 import Brand from '../shell/Brand';
 import { GitHubLink } from '../shell/GitHubLink';
-import { Copy, ScrollText, Settings } from 'lucide-react';
+import { ScrollText, Settings } from 'lucide-react';
 import {
   lazy,
   Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from 'react';
-import { encode } from 'uqr';
 import { useChangelog } from '../../application/hooks/useChangelog';
+import { useDevicePairingFlow } from '../../application/hooks/useDevicePairingFlow';
 import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
-import {
-  avvisoMostrato,
-  erroreMostrato,
-} from '../../application/store/feedbackSlice';
+import { erroreMostrato } from '../../application/store/feedbackSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import { normalizzaNickname } from '../../domain/identitaLocale';
-import { creaCodiceAccoppiamento } from '../../domain/sincronizzazioneDispositivi';
 import {
   capturePendingContactLink,
-  copyTextToClipboard,
-  extractTacitusIdInput,
   readPendingContactLink,
 } from '../../infrastructure/contacts/contactLink';
-import { toBase64Url } from '../../infrastructure/encoding/base64Url';
-import {
-  createPendingDevicePairing,
-  type PendingDevicePairing,
-} from '../../infrastructure/identity/identityProvider';
-import { probeLinkedDeviceAuthorization } from '../../infrastructure/relay/relayConnection';
+import { PairingCodePanel } from '../devices/PairingCodePanel';
 import { Button } from '../kit/Button';
+import { TextInput } from '../kit/Fields';
+import { SegmentedTabs, type SegmentedTabOption } from '../kit/SegmentedTabs';
 import { SettingsPopover } from '../kit/SettingsPopover';
 import ThemeSelector from '../shell/ThemeSelector';
-import { TextInput } from '../kit/Fields';
 
 const ChangelogDialog = lazy(() => import('../shell/ChangelogDialog'));
 
 type SetupTab = 'create' | 'link';
 
-const buildQrSvgPath = (matrix: boolean[][]): string => {
-  const segments: string[] = [];
-  for (let row = 0; row < matrix.length; row += 1) {
-    const line = matrix[row];
-    for (let col = 0; col < line.length; col += 1) {
-      if (line[col]) {
-        segments.push(`M${col},${row}h1v1h-1z`);
-      }
-    }
-  }
-  return segments.join('');
-};
+const SETUP_TAB_OPTIONS: readonly SegmentedTabOption<SetupTab>[] = [
+  { value: 'create', label: 'Nuova identità' },
+  { value: 'link', label: 'Aggiungi dispositivo' },
+];
 
 const IdentitySetup = () => {
   const dispatch = useDispatch();
@@ -75,32 +54,24 @@ const IdentitySetup = () => {
   const [nickname, setNickname] = useState('');
   const [targetIdInput, setTargetIdInput] = useState('');
   const [deviceLabel, setDeviceLabel] = useState('');
-  const [pendingDevice, setPendingDevice] = useState<PendingDevicePairing>();
-  const [pairingCode, setPairingCode] = useState<string>();
-  const [linkStatus, setLinkStatus] = useState<string>();
-  const [linkError, setLinkError] = useState<string>();
-  const [linkBusy, setLinkBusy] = useState(false);
   const [pendingLinkId] = useState(
     () => capturePendingContactLink() ?? readPendingContactLink(),
   );
 
-  const pairingQr = useMemo(() => {
-    if (!pairingCode) return undefined;
-    const encoded = encode(pairingCode, { ecc: 'L', border: 2 });
-    return {
-      size: encoded.size,
-      path: buildQrSvgPath(encoded.data),
-    };
-  }, [pairingCode]);
+  const pairing = useDevicePairingFlow({
+    invalidTargetError:
+      'Inserisci un Tacitus ID valido o incolla il link dell’altro dispositivo.',
+    generatedStatus:
+      'Codice generato. Aprilo sull’altro dispositivo in Dispositivi → Aggiungi un dispositivo.',
+    generateFailureError: 'Generazione del codice non riuscita.',
+    probeFailureError: 'Verifica collegamento non riuscita.',
+    copySuccessMessage: 'Codice di collegamento copiato.',
+    onAuthorized: collegaDispositivo,
+  });
 
-  const selectCreateTab = () => {
-    setActiveTab('create');
-    setLinkError(undefined);
-  };
-
-  const selectLinkTab = () => {
-    setActiveTab('link');
-    setLinkError(undefined);
+  const handleTabChange = (nextTab: SetupTab) => {
+    setActiveTab(nextTab);
+    pairing.clearError();
   };
 
   const changeNickname = (event: ChangeEvent<HTMLInputElement>) => {
@@ -109,7 +80,7 @@ const IdentitySetup = () => {
 
   const changeTargetIdInput = (event: ChangeEvent<HTMLInputElement>) => {
     setTargetIdInput(event.target.value);
-    if (linkError) setLinkError(undefined);
+    if (pairing.error) pairing.clearError();
   };
 
   const changeDeviceLabel = (event: ChangeEvent<HTMLInputElement>) => {
@@ -131,98 +102,7 @@ const IdentitySetup = () => {
 
   const submitGenerateLinkCode = async (event: FormEvent) => {
     event.preventDefault();
-    setLinkError(undefined);
-    setLinkStatus(undefined);
-    let parsedTargetId;
-    try {
-      parsedTargetId = extractTacitusIdInput(targetIdInput);
-    } catch {
-      setLinkError(
-        'Inserisci un Tacitus ID valido o incolla il link dell’altro dispositivo.',
-      );
-      return;
-    }
-    setLinkBusy(true);
-    try {
-      const pairing = await createPendingDevicePairing(
-        parsedTargetId,
-        deviceLabel || undefined,
-      );
-      const code = creaCodiceAccoppiamento({
-        v: 2,
-        deviceId: pairing.deviceId,
-        devicePublicKey: toBase64Url(pairing.devicePublicKey),
-        ephPublicKey: toBase64Url(pairing.ephPublicKey),
-        label: pairing.label,
-      });
-      setPendingDevice(pairing);
-      setPairingCode(code);
-      setLinkStatus(
-        'Codice generato. Aprilo sull’altro dispositivo in Dispositivi → Aggiungi un dispositivo.',
-      );
-    } catch {
-      setLinkError('Generazione del codice non riuscita.');
-    } finally {
-      setLinkBusy(false);
-    }
-  };
-
-  const attemptLinkConnection = useCallback(
-    async (silent: boolean) => {
-      if (!pendingDevice) return;
-      if (!silent) {
-        setLinkBusy(true);
-        setLinkError(undefined);
-      }
-      try {
-        const result = await probeLinkedDeviceAuthorization(pendingDevice);
-        if (result.authorized) {
-          await collegaDispositivo(result.identity);
-          return;
-        }
-        if (!silent) {
-          setLinkStatus(result.reason);
-        }
-      } catch {
-        if (!silent) {
-          setLinkError('Verifica collegamento non riuscita.');
-        }
-      } finally {
-        if (!silent) {
-          setLinkBusy(false);
-        }
-      }
-    },
-    [collegaDispositivo, pendingDevice],
-  );
-
-  useEffect(() => {
-    if (!pendingDevice) return;
-    const timer = window.setInterval(() => {
-      void attemptLinkConnection(true);
-    }, 2_500);
-    return () => window.clearInterval(timer);
-  }, [attemptLinkConnection, pendingDevice]);
-
-  const handleManualCheck = () => {
-    void attemptLinkConnection(false);
-  };
-
-  const handleCopyPairingCode = async () => {
-    if (!pairingCode) return;
-    try {
-      await copyTextToClipboard(pairingCode);
-      dispatch(avvisoMostrato('Codice di collegamento copiato.'));
-    } catch {
-      setLinkError('Copia del codice non riuscita.');
-    }
-  };
-
-  const handleResetPendingLink = () => {
-    setPendingDevice(undefined);
-    setPairingCode(undefined);
-    setLinkStatus(undefined);
-    setLinkError(undefined);
+    await pairing.generate(targetIdInput, deviceLabel);
   };
 
   const openChangelogFromHeader = () => {
@@ -332,27 +212,13 @@ const IdentitySetup = () => {
               subito la richiesta.
             </p>
           )}
-          <div
-            className="group-tabs identity-setup-tabs"
-            role="tablist"
-            aria-label="Modalità di accesso">
-            <button
-              type="button"
-              role="tab"
-              className="group-tab"
-              aria-selected={activeTab === 'create'}
-              onClick={selectCreateTab}>
-              Nuova identità
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className="group-tab"
-              aria-selected={activeTab === 'link'}
-              onClick={selectLinkTab}>
-              Aggiungi dispositivo
-            </button>
-          </div>
+          <SegmentedTabs
+            ariaLabel="Modalità di accesso"
+            className="identity-setup-tabs"
+            options={SETUP_TAB_OPTIONS}
+            value={activeTab}
+            onChange={handleTabChange}
+          />
 
           {activeTab === 'create' ? (
             <form onSubmit={submitIdentity}>
@@ -379,7 +245,7 @@ const IdentitySetup = () => {
                 Crea identità
               </Button>
             </form>
-          ) : !pairingCode ? (
+          ) : !pairing.pairingCode ? (
             <form onSubmit={submitGenerateLinkCode}>
               <label>
                 Tacitus ID (o link) dell’altro dispositivo
@@ -391,7 +257,7 @@ const IdentitySetup = () => {
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
-                  disabled={linkBusy}
+                  disabled={pairing.busy}
                 />
               </label>
               <label>
@@ -401,73 +267,42 @@ const IdentitySetup = () => {
                   onChange={changeDeviceLabel}
                   placeholder="Es. Telefono, Laptop, Tablet"
                   maxLength={32}
-                  disabled={linkBusy}
+                  disabled={pairing.busy}
                 />
               </label>
               <small className="settings-help">
                 Questo dispositivo accederà allo stesso Tacitus ID.
               </small>
-              <Button type="submit" variant="primary" disabled={linkBusy}>
+              <Button type="submit" variant="primary" disabled={pairing.busy}>
                 Genera codice
               </Button>
             </form>
           ) : (
-            <div className="device-pair-form">
-              <p className="settings-help">
-                1. Sull’altro dispositivo apri <strong>Dispositivi</strong> e
-                incolla questo codice:
-              </p>
-              {pairingQr && (
-                <div className="share-qr-card device-qr-card">
-                  <svg
-                    className="share-qr-svg"
-                    viewBox={`0 0 ${pairingQr.size} ${pairingQr.size}`}
-                    role="img"
-                    aria-label="QR codice di collegamento dispositivo">
-                    <rect
-                      width={pairingQr.size}
-                      height={pairingQr.size}
-                      fill="#ffffff"
-                    />
-                    <path d={pairingQr.path} fill="#111111" />
-                  </svg>
-                </div>
-              )}
-              <div className="device-generated-code">
-                <code data-testid="login-pairing-code">{pairingCode}</code>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={handleCopyPairingCode}
-                  aria-label="Copia codice di collegamento">
-                  <Copy size={16} aria-hidden="true" />
-                </Button>
-              </div>
-              {linkStatus && (
-                <p className="settings-help" role="status">
-                  {linkStatus}
-                </p>
-              )}
-              <Button
-                type="button"
-                variant="primary"
-                disabled={linkBusy}
-                onClick={handleManualCheck}>
-                Connetti ora
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={linkBusy}
-                onClick={handleResetPendingLink}>
-                Cambia Tacitus ID
-              </Button>
-            </div>
+            <PairingCodePanel
+              instruction={
+                <>
+                  1. Sull’altro dispositivo apri <strong>Dispositivi</strong> e
+                  incolla questo codice:
+                </>
+              }
+              instructionClassName="settings-help"
+              pairingCode={pairing.pairingCode}
+              codeTestId="login-pairing-code"
+              qrLabel="QR codice di collegamento dispositivo"
+              copyAriaLabel="Copia codice di collegamento"
+              status={pairing.status}
+              busy={pairing.busy}
+              confirmLabel="Connetti ora"
+              cancelLabel="Cambia Tacitus ID"
+              onCopy={pairing.copyCode}
+              onConfirm={pairing.checkNow}
+              onCancel={pairing.reset}
+            />
           )}
 
-          {(error || linkError) && (
+          {(error || pairing.error) && (
             <p className="error" role="alert">
-              {linkError ?? error}
+              {pairing.error ?? error}
             </p>
           )}
         </section>

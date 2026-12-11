@@ -1,11 +1,12 @@
 import {
-  IdentityDocument,
   authenticationPayload,
+  createOwnedIdentityDocument,
+  deriveIdentitySummary,
   deviceAuthPayload,
   generateDeviceId,
   nicknameUpdatePayload,
   normalizeNickname,
-} from '../../generated/tacitus_protocol';
+} from '../protocol/protocolAdapter';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url } from '../encoding/base64Url';
 import { loadIdentity, saveIdentity } from '../persistence/localPersistence';
@@ -141,15 +142,8 @@ export const ensureIdentityDeviceMetadata = (
   };
 };
 
-const createIdentityDocument = (nickname: string, publicKey: Uint8Array) => {
-  const document = new IdentityDocument(nickname, publicKey);
-  const identity = {
-    nickname: document.nickname,
-    tacitusId: parseTacitusId(document.id),
-  };
-  document.free();
-  return identity;
-};
+const createIdentityDocument = (nickname: string, publicKey: Uint8Array) =>
+  deriveIdentitySummary(nickname, publicKey);
 
 export const createIdentity = async (
   nickname: string,
@@ -262,15 +256,8 @@ export const createSymmetricIdentityFromKeyBundle = async (params: {
     publicKey.set(y, 33);
 
     const expectedId = parseTacitusId(params.tacitusId);
-    const doc = new IdentityDocument(params.identityNickname, publicKey);
-    let derivedId: TacitusId;
-    let canonicalIdentityNickname: string;
-    try {
-      derivedId = parseTacitusId(doc.id);
-      canonicalIdentityNickname = doc.nickname;
-    } finally {
-      doc.free();
-    }
+    const { tacitusId: derivedId, nickname: canonicalIdentityNickname } =
+      deriveIdentitySummary(params.identityNickname, publicKey);
     if (derivedId !== expectedId) {
       throw new Error(
         'I dati ricevuti non corrispondono al Tacitus ID atteso.',
@@ -327,7 +314,7 @@ export const sign = async (
   );
 
 export const identityDocument = (identity: LocalIdentity) =>
-  new IdentityDocument(
+  createOwnedIdentityDocument(
     identity.identityNickname ?? identity.nickname,
     identity.publicKey,
   );

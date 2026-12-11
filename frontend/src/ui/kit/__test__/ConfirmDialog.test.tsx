@@ -84,7 +84,7 @@ it('chiude dopo il successo e ignora un secondo clic mentre è in corso', async 
   expect(onConfirm).toHaveBeenCalledTimes(1);
 });
 
-it('applica la classe app-modal-dialog e max-height legato a --viewport-height', () => {
+it('applica le classi semantiche app-modal-dialog e app-alert-dialog', () => {
   // Given
   render(
     <ConfirmDialog
@@ -102,5 +102,5 @@ it('applica la classe app-modal-dialog e max-height legato a --viewport-height',
   // Then
   const dialog = screen.getByRole('alertdialog');
   expect(dialog.classList.contains('app-modal-dialog')).toBe(true);
-  expect(dialog.className).toContain('--viewport-height');
+  expect(dialog.classList.contains('app-alert-dialog')).toBe(true);
 });

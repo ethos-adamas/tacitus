@@ -78,6 +78,7 @@ import {
   type AppLockRecord,
   type LockWrappedSnapshot,
 } from '../security/appLock';
+import { parseStrictPersistedCompositePeerKey } from '../secure-session/compositePeerKey';
 import type { PersistedGroupSession } from '../secure-session/sessioniGruppo';
 
 const DATABASE = 'tacitus-v3';
@@ -636,18 +637,12 @@ const jsonObjectString = (value: unknown): string => {
   return raw;
 };
 
-const DEVICE_ID_SEGMENT = /^[A-Za-z0-9_-]{1,64}$/;
-
 const parseSessionCompositeKey = (value: string): string => {
-  if (!value.includes('::')) {
-    return parseTacitusIdStrict(value);
+  try {
+    return parseStrictPersistedCompositePeerKey(value);
+  } catch {
+    return invalidData();
   }
-  const parts = value.split('::');
-  if (parts.length !== 2) return invalidData();
-  const peerId = parseTacitusIdStrict(parts[0]);
-  const deviceId = parts[1];
-  if (!DEVICE_ID_SEGMENT.test(deviceId)) return invalidData();
-  return `${peerId}::${deviceId}`;
 };
 
 const parsePersistedSecureSessions = (

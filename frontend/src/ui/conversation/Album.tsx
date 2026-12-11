@@ -49,31 +49,47 @@ type AlbumGalleryProps = {
   onOpen: (id: string, index: number) => void;
 };
 
+type LoadedAlbumState = Readonly<{
+  key: string;
+  images: readonly string[];
+  error: string;
+}>;
+
 export const AlbumGallery = ({
   id,
   onLoaded,
   onOpen,
   tacitusId,
 }: AlbumGalleryProps) => {
-  const [images, setImages] = useState<string[]>([]);
-  const [error, setError] = useState('');
+  const albumKey = `${tacitusId}:${id}`;
+  const [loaded, setLoaded] = useState<LoadedAlbumState>({
+    key: albumKey,
+    images: [],
+    error: '',
+  });
   useEffect(() => {
     let active = true;
-    setImages([]);
-    setError('');
     void loadAlbum(leggiIdentitaLocale(), tacitusId, id)
       .then(value => {
         if (!active) return;
-        setImages(value);
+        setLoaded({ key: albumKey, images: value, error: '' });
         onLoaded(id, value);
       })
       .catch(() => {
-        if (active) setError('Foto non disponibili.');
+        if (active) {
+          setLoaded({
+            key: albumKey,
+            images: [],
+            error: 'Foto non disponibili.',
+          });
+        }
       });
     return () => {
       active = false;
     };
-  }, [tacitusId, id, onLoaded]);
+  }, [albumKey, tacitusId, id, onLoaded]);
+  const images = loaded.key === albumKey ? loaded.images : [];
+  const error = loaded.key === albumKey ? loaded.error : '';
   const openPhoto = (index: number) => onOpen(id, index);
   return (
     <div className="album-gallery">
@@ -244,41 +260,36 @@ export const AlbumPreview = ({
   );
 };
 
-export const AlbumTransferStatus = ({
-  scope = 'contatto',
-  tacitusId,
-}: {
-  tacitusId: TacitusId | GroupId;
-  scope?: 'contatto' | 'gruppo';
-}) => {
+type AlbumTransferStatusProps =
+  | { scope?: 'contatto'; tacitusId: TacitusId }
+  | { scope: 'gruppo'; tacitusId: GroupId };
+
+export const AlbumTransferStatus = (props: AlbumTransferStatusProps) => {
   const offer = useSelector(state =>
-    scope === 'contatto'
-      ? state.album.offerte[tacitusId as TacitusId]
-      : undefined,
+    props.scope === 'gruppo' ? undefined : state.album.offerte[props.tacitusId],
   );
   const fileOffer = useSelector(state =>
-    scope === 'contatto'
-      ? state.album.offerteFile[tacitusId as TacitusId]
-      : undefined,
+    props.scope === 'gruppo'
+      ? undefined
+      : state.album.offerteFile[props.tacitusId],
   );
-  const progress = useSelector(state => state.album.progresso[tacitusId]);
+  const progress = useSelector(state => state.album.progresso[props.tacitusId]);
   const accept = () => {
-    if (scope === 'contatto') rispondiAlbum(tacitusId as TacitusId, true);
+    if (props.scope !== 'gruppo') rispondiAlbum(props.tacitusId, true);
   };
   const reject = () => {
-    if (scope === 'contatto') rifiutaFoto(tacitusId as TacitusId);
+    if (props.scope !== 'gruppo') rifiutaFoto(props.tacitusId);
   };
   const acceptFile = () => {
-    if (scope === 'contatto')
-      rispondiFileContatto(tacitusId as TacitusId, true);
+    if (props.scope !== 'gruppo') rispondiFileContatto(props.tacitusId, true);
   };
   const rejectFile = () => {
-    if (scope === 'contatto') rifiutaFileContatto(tacitusId as TacitusId);
+    if (props.scope !== 'gruppo') rifiutaFileContatto(props.tacitusId);
   };
   const cancelTransfer = () => {
-    annullaFile(tacitusId);
-    if (scope === 'gruppo') annullaAlbumGruppo(tacitusId as GroupId);
-    else annullaAlbum(tacitusId as TacitusId);
+    annullaFile(props.tacitusId);
+    if (props.scope === 'gruppo') annullaAlbumGruppo(props.tacitusId);
+    else annullaAlbum(props.tacitusId);
   };
   if (!offer && !fileOffer && !progress) return null;
   return (

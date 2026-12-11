@@ -42,28 +42,18 @@ import {
   presenzaDispositivoAggiornata,
   statoDispositiviAggiornato,
 } from '../store/dispositiviSlice';
+import { applyLocalNicknameUpdate } from '../identity/applyLocalNicknameUpdate';
 import { erroreMostrato } from '../store/feedbackSlice';
-import {
-  membroGruppoNicknameAggiornato,
-  nicknameProprioInGruppiAggiornato,
-} from '../store/gruppiSlice';
-import {
-  identitaLocaleSostituitaDaAltraScheda,
-  nicknameLocaleAggiornato,
-} from '../store/identitaLocaleSlice';
+import { membroGruppoNicknameAggiornato } from '../store/gruppiSlice';
+import { identitaLocaleSostituitaDaAltraScheda } from '../store/identitaLocaleSlice';
 import {
   pushSincronizzazioneCompletata,
   pushSincronizzazioneFallita,
 } from '../store/notificheSlice';
 import { contattoNicknameAggiornato } from '../store/relazioniSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
-import {
-  leggiIdentitaLocale,
-  memorizzaIdentitaLocale,
-} from '../../infrastructure/identity/identitaLocaleCorrente';
-import { updateStoredIdentityNickname } from '../../infrastructure/identity/identityProvider';
+import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { startTabSessionGuard } from '../../infrastructure/layout/tabSessionGuard';
-import { saveIdentity } from '../../infrastructure/persistence/localPersistence';
 import { createRelayConnection } from '../../infrastructure/relay/relayConnection';
 import {
   registraRelay,
@@ -364,49 +354,14 @@ export const useRelayConnection = (): void => {
               }),
             );
             break;
-          case 'nickname-identita-aggiornato': {
-            const current = store.getState().identitaLocale;
-            const shouldApply =
-              current.stato === 'pronta' &&
-              (current.nicknameUpdatedAt === undefined ||
-                frame.aggiornatoIl > current.nicknameUpdatedAt);
-            if (current.stato === 'pronta') {
-              dispatch(
-                nicknameLocaleAggiornato({
-                  nickname: frame.nickname,
-                  aggiornatoIl: frame.aggiornatoIl,
-                }),
-              );
-              if (shouldApply) {
-                dispatch(
-                  nicknameProprioInGruppiAggiornato({
-                    tacitusId: current.identita.tacitusId,
-                    nickname: frame.nickname,
-                  }),
-                );
-              }
-            }
-            if (shouldApply || current.stato !== 'pronta') {
-              try {
-                const local = leggiIdentitaLocale();
-                if (local.nickname !== frame.nickname) {
-                  memorizzaIdentitaLocale({
-                    ...local,
-                    ...(local.identityNickname
-                      ? {}
-                      : { identityNickname: local.nickname }),
-                    nickname: frame.nickname,
-                  });
-                }
-              } catch {
-                // Ignore if local identity is absent.
-              }
-              void updateStoredIdentityNickname(frame.nickname).catch(
-                () => undefined,
-              );
-            }
+          case 'nickname-identita-aggiornato':
+            void applyLocalNicknameUpdate({
+              dispatch,
+              getState: store.getState,
+              nickname: frame.nickname,
+              aggiornatoIl: frame.aggiornatoIl,
+            });
             break;
-          }
           case 'nickname-contatto-aggiornato':
             dispatch(
               contattoNicknameAggiornato({
@@ -433,65 +388,13 @@ export const useRelayConnection = (): void => {
       onStateChanged: (state, meta) => {
         queueDrained = false;
         if (state === 'online' && (meta?.nickname || meta?.identityNickname)) {
-          const current = store.getState().identitaLocale;
-          const currentUpdatedAt =
-            current.stato === 'pronta' ? (current.nicknameUpdatedAt ?? 0) : 0;
-          const hasAuthoritativeTs = meta.nicknameUpdatedAt !== undefined;
-          const isNewerNickname =
-            meta.nickname !== undefined &&
-            (hasAuthoritativeTs
-              ? meta.nicknameUpdatedAt! > currentUpdatedAt
-              : current.stato === 'pronta' &&
-                current.identita.nickname !== meta.nickname);
-          if (current.stato === 'pronta' && meta.nickname && isNewerNickname) {
-            dispatch(
-              nicknameLocaleAggiornato(
-                hasAuthoritativeTs
-                  ? {
-                      nickname: meta.nickname,
-                      aggiornatoIl: meta.nicknameUpdatedAt,
-                    }
-                  : meta.nickname,
-              ),
-            );
-            if (current.identita.nickname !== meta.nickname) {
-              dispatch(
-                nicknameProprioInGruppiAggiornato({
-                  tacitusId: current.identita.tacitusId,
-                  nickname: meta.nickname,
-                }),
-              );
-            }
-          }
-          try {
-            const local = leggiIdentitaLocale();
-            const nextNickname =
-              isNewerNickname && meta.nickname ? meta.nickname : local.nickname;
-            const nextIdentityNickname =
-              meta.identityNickname ?? local.identityNickname;
-            if (
-              local.nickname !== nextNickname ||
-              local.identityNickname !== nextIdentityNickname
-            ) {
-              const updated = {
-                ...local,
-                nickname: nextNickname,
-                ...(nextIdentityNickname
-                  ? { identityNickname: nextIdentityNickname }
-                  : {}),
-              };
-              memorizzaIdentitaLocale(updated);
-              if (local.identityNickname !== nextIdentityNickname) {
-                void saveIdentity(updated).catch(() => undefined);
-              } else {
-                void updateStoredIdentityNickname(nextNickname).catch(
-                  () => undefined,
-                );
-              }
-            }
-          } catch {
-            // Ignore if identity changed mid-flight.
-          }
+          void applyLocalNicknameUpdate({
+            dispatch,
+            getState: store.getState,
+            nickname: meta.nickname,
+            aggiornatoIl: meta.nicknameUpdatedAt,
+            identityNickname: meta.identityNickname,
+          });
         }
         dispatch(
           state === 'online'

@@ -4,7 +4,7 @@ import {
   groupDissolvePayload,
   groupMemberPayload,
   groupRevokePayload,
-} from '../../generated/tacitus_protocol';
+} from '../../infrastructure/protocol/protocolAdapter';
 import {
   MAX_ACTIVE_GROUPS,
   MAX_GROUP_PENDING_INVITES,

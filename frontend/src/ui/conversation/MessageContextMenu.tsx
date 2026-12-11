@@ -21,6 +21,7 @@ import {
   registraEmojiReazione,
 } from '../../infrastructure/emoji/reactionFrequency';
 import { contactField } from '../contacts/contactField';
+import { formatMessageTime } from './formatMessageTime';
 import { EMOJI_DATA_SOURCE } from '../emoji/emoji';
 import { Button } from '../kit/Button';
 import EmojiPicker from '../kit/EmojiPicker';
@@ -353,11 +354,7 @@ const MessageContextMenu = ({
     );
   }
 
-  const formattedTime = new Date(message.creatoIl).toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
+  const formattedTime = formatMessageTime(message.creatoIl);
   const senderId = 'mittenteId' in message ? message.mittenteId : undefined;
 
   return createPortal(

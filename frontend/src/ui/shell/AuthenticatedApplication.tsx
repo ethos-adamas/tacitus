@@ -32,7 +32,7 @@ import SavedMessagesConversation from '../conversation/SavedMessagesConversation
 import ConversationList from '../contacts/ConversationList';
 import Feedback from '../feedback/Feedback';
 import GroupConversation from '../groups/GroupConversation';
-import { usePhotoDropProtection } from '../kit/PhotoDropzone';
+import { usePhotoDropProtection } from '../kit/photoDropHelpers';
 import AppHeader from './AppHeader';
 import {
   useMobileSwipeNavigation,

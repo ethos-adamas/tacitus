@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { initProtocolForTest } from '../../protocol/initProtocolForTest';
 import {
-  IdentityDocument,
-  initSync,
+  deriveIdentitySummary,
   verifyNicknameUpdate,
-} from '../../../generated/tacitus_protocol';
+} from '../../protocol/protocolAdapter';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../encoding/base64Url';
 import { loadIdentity, saveIdentity } from '../../persistence/localPersistence';
@@ -25,30 +25,9 @@ import {
   type BrowserIdentity,
 } from '../identityProvider';
 
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return new Uint8Array(fs.readFileSync(wasmPath));
-};
-
 describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-trust', () => {
   beforeAll(() => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
   });
 
   afterEach(() => {
@@ -120,14 +99,14 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
     expect(aliceB.identityNickname).toBe('alice');
     expect(aliceB.nickname).toBe('alice_nuovo');
     expect(canExportIdentityKey(aliceB)).toBe(true);
-    expect(
-      parseTacitusId(
-        new IdentityDocument(
-          identityDocument(aliceB).nickname,
-          aliceB.publicKey,
-        ).id,
-      ),
-    ).toBe(aliceA.tacitusId);
+    const aliceBDoc = identityDocument(aliceB);
+    try {
+      expect(
+        deriveIdentitySummary(aliceBDoc.nickname, aliceB.publicKey).tacitusId,
+      ).toBe(aliceA.tacitusId);
+    } finally {
+      aliceBDoc.free();
+    }
     const authSig = await authenticationSignature(
       aliceB,
       toBase64Url(new Uint8Array(32).fill(5)),

@@ -5,7 +5,7 @@ import { SettingsPopover } from '../SettingsPopover';
 
 afterEach(cleanup);
 
-it('apre il pannello impostazioni con vincoli di altezza e scroll verticale', () => {
+it('apre il pannello impostazioni con le classi semantiche di popover', () => {
   // Given
   render(
     <SettingsPopover trigger={<Button>Impostazioni</Button>}>
@@ -19,9 +19,7 @@ it('apre il pannello impostazioni con vincoli di altezza e scroll verticale', ()
   // Then
   const panel = screen.getByRole('dialog');
   expect(panel.classList.contains('settings-panel')).toBe(true);
-  expect(panel.className).toContain('overflow-y-auto');
-  expect(panel.className).toContain('overscroll-contain');
-  expect(panel.className).toContain('--radix-popover-content-available-height');
+  expect(panel.classList.contains('ui-popover-content')).toBe(true);
   expect(screen.getByText('Contenuto impostazioni')).toBeDefined();
 });
 

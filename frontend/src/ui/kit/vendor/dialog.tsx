@@ -14,10 +14,7 @@ export const DialogOverlay = forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Dialog.Overlay
     ref={ref}
-    className={cn(
-      'app-dialog-overlay fixed inset-0 z-50 bg-[var(--backdrop)]',
-      className,
-    )}
+    className={cn('app-dialog-overlay', className)}
     {...props}
   />
 ));
@@ -29,10 +26,7 @@ export const DialogContent = forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Dialog.Content
     ref={ref}
-    className={cn(
-      'app-modal-dialog fixed left-1/2 top-1/2 z-50 grid max-h-[calc(var(--viewport-height,100dvh)-env(safe-area-inset-top,0px)-2rem)] w-[min(500px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 content-start gap-4 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-4 text-card-foreground shadow-xl focus:outline-none sm:p-6',
-      className,
-    )}
+    className={cn('app-modal-dialog', className)}
     {...props}
   />
 ));

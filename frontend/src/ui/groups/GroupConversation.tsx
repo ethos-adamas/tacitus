@@ -6,15 +6,13 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowLeft, Ellipsis, PenLine, Search, Users } from 'lucide-react';
-import { useGruppi } from '../../application/hooks/useGruppi';
-import { useRicercaInChat } from '../../application/hooks/useRicercaMessaggi';
-import { useDispatch, useSelector } from '../../application/store/hooks';
-import { navigazioneMessaggioCompletata } from '../../application/store/navigazioneSlice';
+import { Ellipsis, Users } from 'lucide-react';
+import {
+  useAzioniGruppi,
+  useGruppoAttivo,
+} from '../../application/hooks/useGruppi';
+import { useSelector } from '../../application/store/hooks';
 import {
   selectBozzaGruppo,
   type GruppoAttivoView,
@@ -39,31 +37,15 @@ import {
   type Contatto,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
-import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
-import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
 import { contactField } from '../contacts/contactField';
-import { AlbumGallery } from '../conversation/Album';
-import ChatSearchBar from '../conversation/ChatSearchBar';
-import { FileAttachmentCard } from '../conversation/FileAttachment';
-import HighlightedText from '../conversation/HighlightedText';
-import { SharedContactCard } from '../conversation/SharedContactCard';
+import ConversationShell from '../conversation/ConversationShell';
+import MessageBubbleRow from '../conversation/MessageBubbleRow';
 import MessageComposer, {
   type MentionCandidate,
 } from '../conversation/MessageComposer';
-import MessageContextMenu from '../conversation/MessageContextMenu';
-import MessageReactions from '../conversation/MessageReactions';
-import NewMessagesButton from '../conversation/NewMessagesButton';
-import ReplyQuote from '../conversation/ReplyQuote';
-import UnreadReactionButton from '../conversation/UnreadReactionButton';
-import { useAlbumLightbox } from '../conversation/useAlbumLightbox';
-import { useMessageContextTrigger } from '../conversation/useMessageContextTrigger';
-import { useMessageJump } from '../conversation/useMessageJump';
-import { useScrollToBottomOnKeyboard } from '../conversation/useScrollToBottomOnKeyboard';
-import { useSmartConversationScroll } from '../conversation/useSmartConversationScroll';
-import { useWindowedMessages } from '../conversation/useWindowedMessages';
+import { useConversationTimeline } from '../conversation/useConversationTimeline';
 import { Button } from '../kit/Button';
 
-const PhotoViewer = lazy(() => import('../kit/PhotoViewer'));
 const GroupSettingsDialog = lazy(() => import('./GroupSettingsDialog'));
 
 type GroupMessageLookup = Readonly<{
@@ -187,260 +169,6 @@ const resolveGroupReplyBannerAuthor = (
   return quoteAuthor === 'Tu' ? 'te stesso' : quoteAuthor;
 };
 
-type GroupMessageProps = {
-  message: MessaggioGruppo;
-  groupId: GroupId;
-  ownId?: TacitusId;
-  senderName: string;
-  senderOriginalNickname?: string;
-  replyAuthor?: string;
-  showSender: boolean;
-  showTimestamp: boolean;
-  highlighted: boolean;
-  highlightRanges?: readonly SearchMatchRange[];
-  mentionNicknames: ReadonlySet<string>;
-  selfNickname?: string;
-  reactionsDisabled: boolean;
-  resolveReactionAuthorName: (tacitusId: TacitusId) => string;
-  onAlbumLoaded: (id: string, images: readonly string[]) => void;
-  onOpenPhoto: (albumId: string, index: number) => void;
-  onJumpToMessage: (messageId: string) => void;
-  onToggleReaction: (messageId: string, emoji: string) => void;
-  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
-  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
-};
-
-// Memoized: keystrokes in the composer must not re-render existing messages.
-const GroupMessage = memo(
-  ({
-    groupId,
-    highlighted,
-    highlightRanges,
-    mentionNicknames,
-    message,
-    onAlbumLoaded,
-    onContextMenu,
-    onJumpToMessage,
-    onOpenPhoto,
-    onPointerCancel,
-    onPointerDown,
-    onPointerMove,
-    onPointerUp,
-    onToggleReaction,
-    ownId,
-    reactionsDisabled,
-    replyAuthor,
-    resolveReactionAuthorName,
-    selfNickname,
-    senderName,
-    senderOriginalNickname,
-    showSender,
-    showTimestamp,
-  }: GroupMessageProps) => (
-    <article
-      data-message-id={message.id}
-      className={`message ${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}${highlighted ? ' message-highlighted' : ''}`}
-      onContextMenu={onContextMenu}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerCancel}>
-      {showSender && (
-        <span
-          className="group-message-sender"
-          data-field={contactField(message.mittenteId)}
-          title={
-            senderOriginalNickname
-              ? `${senderName} (originale: ${senderOriginalNickname})`
-              : undefined
-          }>
-          <span className="group-message-sender-name">{senderName}</span>
-          {senderOriginalNickname && (
-            <PenLine
-              size={11}
-              className="contact-renamed-icon"
-              aria-hidden="true"
-            />
-          )}
-        </span>
-      )}
-      {message.rispostaA && (
-        <ReplyQuote
-          replyTo={message.rispostaA}
-          authorName={replyAuthor ?? 'Membro'}
-          onJump={onJumpToMessage}
-        />
-      )}
-      {message.album ? (
-        <AlbumGallery
-          key={`${groupId}-${message.album.id}`}
-          tacitusId={groupId}
-          id={message.album.id}
-          onLoaded={onAlbumLoaded}
-          onOpen={onOpenPhoto}
-        />
-      ) : message.file ? (
-        <FileAttachmentCard scopeId={groupId} file={message.file} />
-      ) : message.contattoCondiviso ? (
-        <SharedContactCard contatto={message.contattoCondiviso} />
-      ) : (
-        <p>
-          <HighlightedText
-            text={message.testo}
-            ranges={highlightRanges}
-            mentionNicknames={mentionNicknames}
-            selfNickname={selfNickname}
-          />
-        </p>
-      )}
-      {showTimestamp && (
-        <time dateTime={new Date(message.creatoIl).toISOString()}>
-          {new Date(message.creatoIl).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-          })}
-        </time>
-      )}
-      <MessageReactions
-        messageId={message.id}
-        reactions={message.reazioni}
-        ownId={ownId}
-        disabled={reactionsDisabled}
-        resolveAuthorName={resolveReactionAuthorName}
-        onToggle={onToggleReaction}
-      />
-    </article>
-  ),
-);
-
-type GroupMessageHistoryProps = {
-  groupId: GroupId;
-  messages: readonly MessaggioGruppo[];
-  messageLookup: GroupMessageLookup;
-  previousBoundaryMessage?: MessaggioGruppo;
-  nextBoundaryMessage?: MessaggioGruppo;
-  members: Readonly<Record<TacitusId, MembroGruppo>>;
-  contatti: Readonly<Record<TacitusId, Contatto>>;
-  ownId?: TacitusId;
-  mentionNicknames: ReadonlySet<string>;
-  selfNickname?: string;
-  highlightedMessageId?: string;
-  rangesByMessageId?: ReadonlyMap<string, readonly SearchMatchRange[]>;
-  reactionsDisabled: boolean;
-  resolveReactionAuthorName: (tacitusId: TacitusId) => string;
-  onAlbumLoaded: (id: string, images: readonly string[]) => void;
-  onOpenPhoto: (albumId: string, index: number) => void;
-  onJumpToMessage: (messageId: string) => void;
-  onToggleReaction: (messageId: string, emoji: string) => void;
-  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
-  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
-};
-
-const GroupMessageHistory = memo(
-  ({
-    contatti,
-    groupId,
-    highlightedMessageId,
-    members,
-    mentionNicknames,
-    messageLookup,
-    messages,
-    nextBoundaryMessage,
-    onAlbumLoaded,
-    onContextMenu,
-    onJumpToMessage,
-    onOpenPhoto,
-    onPointerCancel,
-    onPointerDown,
-    onPointerMove,
-    onPointerUp,
-    onToggleReaction,
-    ownId,
-    previousBoundaryMessage,
-    rangesByMessageId,
-    reactionsDisabled,
-    resolveReactionAuthorName,
-    selfNickname,
-  }: GroupMessageHistoryProps) => {
-    const resolveReactionAuthorNameRef = useRef(resolveReactionAuthorName);
-    useEffect(() => {
-      resolveReactionAuthorNameRef.current = resolveReactionAuthorName;
-    }, [resolveReactionAuthorName]);
-    const stableResolveReactionAuthorName = useCallback(
-      (tacitusId: TacitusId) => resolveReactionAuthorNameRef.current(tacitusId),
-      [],
-    );
-
-    return messages.map((message, index) => {
-      const prev = index === 0 ? previousBoundaryMessage : messages[index - 1];
-      const next = messages[index + 1] ?? nextBoundaryMessage;
-      const showSender =
-        message.direzione === 'ricevuto' &&
-        (!prev ||
-          prev.direzione !== 'ricevuto' ||
-          prev.mittenteId !== message.mittenteId);
-      const showTimestamp =
-        next?.direzione !== message.direzione ||
-        next?.mittenteId !== message.mittenteId;
-      return (
-        <GroupMessage
-          key={message.id}
-          message={message}
-          groupId={groupId}
-          ownId={ownId}
-          senderName={resolveGroupSenderName(
-            message,
-            members,
-            contatti,
-            ownId,
-            selfNickname,
-          )}
-          senderOriginalNickname={
-            showSender && !(ownId && message.mittenteId === ownId)
-              ? resolveContactOriginalNickname(message.mittenteId, contatti)
-              : undefined
-          }
-          replyAuthor={
-            message.rispostaA
-              ? resolveGroupReplyQuoteAuthor(
-                  message.rispostaA,
-                  messageLookup,
-                  members,
-                  contatti,
-                  ownId,
-                )
-              : undefined
-          }
-          showSender={showSender}
-          showTimestamp={showTimestamp}
-          highlighted={highlightedMessageId === message.id}
-          highlightRanges={rangesByMessageId?.get(message.id)}
-          mentionNicknames={mentionNicknames}
-          selfNickname={selfNickname}
-          reactionsDisabled={reactionsDisabled}
-          resolveReactionAuthorName={stableResolveReactionAuthorName}
-          onAlbumLoaded={onAlbumLoaded}
-          onOpenPhoto={onOpenPhoto}
-          onJumpToMessage={onJumpToMessage}
-          onToggleReaction={onToggleReaction}
-          onContextMenu={onContextMenu}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerCancel}
-        />
-      );
-    });
-  },
-);
-
 type GroupConversationComposerProps = {
   groupId: GroupId;
   placeholder: string;
@@ -520,9 +248,7 @@ const groupStateClass = (
   connection: ConnessioneRelay,
 ): string => {
   if (stato !== 'attivo') return 'offline';
-  if (onlineCount === 0 && connection === 'offline') {
-    return 'offline';
-  }
+  if (onlineCount === 0 && connection === 'offline') return 'offline';
   if (onlineCount === 0) return 'negoziazione';
   if (onlineCount === 1) return 'solo';
   return 'sessione-sicura';
@@ -555,7 +281,6 @@ const GroupConversationContent = ({
   presences,
   ready,
 }: GroupConversationContentProps) => {
-  const dispatch = useDispatch();
   const connection = useSelector(state => state.connessioneRelay);
   const theme = useSelector(state => state.tema.effettivo);
   const contatti = useSelector(state => state.relazioni.contatti);
@@ -567,11 +292,6 @@ const GroupConversationContent = ({
   const ownNickname = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
       ? state.identitaLocale.identita.nickname
-      : undefined,
-  );
-  const pendingJump = useSelector(state =>
-    state.navigazione.messaggioDaRaggiungere?.scopeId === group.groupId
-      ? state.navigazione.messaggioDaRaggiungere
       : undefined,
   );
   const messageLookup = useMemo(
@@ -614,27 +334,6 @@ const GroupConversationContent = ({
       ),
     [group.membri],
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [focusSignal, setFocusSignal] = useState(0);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchIndex, setSearchIndex] = useState(0);
-  const [searchFocusTrigger, setSearchFocusTrigger] = useState(0);
-  const { hits: searchHits, rangesByMessageId } = useRicercaInChat(
-    group.groupId,
-    'gruppo',
-    group.nome,
-    group.messaggi,
-    searchQuery,
-    searchOpen,
-  );
-  const boundedSearchIndex =
-    searchHits.length > 0 ? Math.min(searchIndex, searchHits.length - 1) : 0;
-  const messagesRef = useRef<HTMLDivElement>(null);
-  const messageLookupRef = useRef(messageLookup);
-  useEffect(() => {
-    messageLookupRef.current = messageLookup;
-  }, [messageLookup]);
 
   const subtitle = groupStatusSubtitle(group.stato, onlineCount, connection);
   const stateClass = groupStateClass(group.stato, onlineCount, connection);
@@ -647,52 +346,16 @@ const GroupConversationContent = ({
     !composerDisabled && photosDisabled
       ? 'Le foto possono essere inviate quando la connessione è pronta'
       : undefined;
-  const {
-    hasNewer,
-    hasOlder,
-    isCompensatingScrollRef,
-    loadNewer,
-    loadOlder,
-    nextBoundaryMessage,
-    previousBoundaryMessage,
-    revealMessage,
-    snapToTail,
-    visibleMessages,
-  } = useWindowedMessages({
+
+  const timeline = useConversationTimeline({
+    scopeId: group.groupId,
+    kind: 'gruppo',
+    title: group.nome,
     messages: group.messaggi,
-    messagesRef,
-    scopeKey: group.groupId,
-    pendingJumpMessageId: pendingJump?.messageId,
+    ownId: effectiveOwnId,
+    contextDisabled: composerDisabled,
+    onReact,
   });
-
-  const { handleComposerFocus, scrollToBottom } =
-    useScrollToBottomOnKeyboard(messagesRef);
-  const { highlightedMessageId, jumpToMessage, jumpToNextUnreadReaction } =
-    useMessageJump(messagesRef, group.groupId, revealMessage);
-  const {
-    activeTarget,
-    closeMenu,
-    handleBackdropClick,
-    handleContextMenu,
-    handlePointerCancel,
-    handlePointerDown,
-    handlePointerMove,
-    handlePointerUp,
-  } = useMessageContextTrigger({
-    disabled: composerDisabled,
-    scopeKey: group.groupId,
-  });
-  const {
-    albums,
-    closePhoto,
-    openPhoto,
-    photos,
-    rememberAlbum,
-    selectedIndex,
-    showPhoto,
-  } = useAlbumLightbox(group.messaggi, visibleMessages, group.groupId);
-
-  const openSettings = useCallback(() => setSettingsOpen(true), []);
 
   const handleReplyFromMenu = useCallback(
     (message: Messaggio | MessaggioGruppo) => {
@@ -703,9 +366,9 @@ const GroupConversationContent = ({
         ...(senderId ? { senderId } : {}),
         excerpt: estrattoRisposta(message),
       });
-      setFocusSignal(count => count + 1);
+      timeline.bumpComposerFocus();
     },
-    [effectiveOwnId, onSetReply],
+    [effectiveOwnId, onSetReply, timeline],
   );
 
   const handleCancelReply = useCallback(
@@ -713,37 +376,12 @@ const GroupConversationContent = ({
     [onSetReply],
   );
 
-  const handleReactFromMenu = useCallback(
-    (messageId: string, emoji: string | null) => onReact(messageId, emoji),
-    [onReact],
-  );
-
-  const handleToggleReactionPill = useCallback(
-    (messageId: string, emoji: string) => {
-      const target = messageLookupRef.current.byId.get(messageId);
-      const currentOwnEmoji = effectiveOwnId
-        ? target?.reazioni?.[effectiveOwnId]
-        : undefined;
-      if (currentOwnEmoji === emoji) {
-        onReact(messageId, null);
-      } else {
-        registraEmojiReazione(emoji);
-        onReact(messageId, emoji);
-      }
-    },
-    [effectiveOwnId, onReact],
-  );
-
-  const handleJumpToMessage = useCallback(
-    (messageId: string) => {
-      jumpToMessage(messageId);
-    },
-    [jumpToMessage],
-  );
-
   const handleJumpUnreadReaction = useCallback(() => {
-    jumpToNextUnreadReaction(group.reazioniNonLette ?? [], onVisitReaction);
-  }, [group.reazioniNonLette, jumpToNextUnreadReaction, onVisitReaction]);
+    timeline.jumpToNextUnreadReaction(
+      group.reazioniNonLette ?? [],
+      onVisitReaction,
+    );
+  }, [group.reazioniNonLette, onVisitReaction, timeline]);
 
   const resolveReactionAuthorName = useCallback(
     (tacitusId: TacitusId): string => {
@@ -756,123 +394,36 @@ const GroupConversationContent = ({
     },
     [contatti, effectiveOwnId, group.membri, messageLookup],
   );
-
-  const {
-    cancelPendingRestore,
-    jumpToBottom,
-    newMessagesCount,
-    showScrollToBottom,
-  } = useSmartConversationScroll({
-    messagesRef,
-    messages: group.messaggi,
-    scopeKey: group.groupId,
-    scrollToBottom,
-    hasNewer,
-    onSnapToTail: snapToTail,
-    isAdjustingScrollRef: isCompensatingScrollRef,
-  });
-
-  const openSearch = useCallback(() => {
-    setSearchOpen(true);
-    setSearchFocusTrigger(count => count + 1);
-  }, []);
-
-  const closeSearch = useCallback(() => {
-    setSearchOpen(false);
-    setSearchQuery('');
-    setSearchIndex(0);
-  }, []);
-
-  const handleSearchQueryChange = useCallback((value: string) => {
-    setSearchQuery(value);
-    setSearchIndex(0);
-  }, []);
-
-  const handleSearchPrevious = useCallback(() => {
-    if (searchHits.length === 0) return;
-    const next = (boundedSearchIndex + 1) % searchHits.length;
-    setSearchIndex(next);
-    cancelPendingRestore();
-    jumpToMessage(searchHits[next].messageId);
-  }, [boundedSearchIndex, cancelPendingRestore, jumpToMessage, searchHits]);
-
-  const handleSearchNext = useCallback(() => {
-    if (searchHits.length === 0) return;
-    const next =
-      (boundedSearchIndex - 1 + searchHits.length) % searchHits.length;
-    setSearchIndex(next);
-    cancelPendingRestore();
-    jumpToMessage(searchHits[next].messageId);
-  }, [boundedSearchIndex, cancelPendingRestore, jumpToMessage, searchHits]);
-
+  const resolveReactionAuthorNameRef = useRef(resolveReactionAuthorName);
   useEffect(() => {
-    if (!searchOpen || searchHits.length === 0) return;
-    cancelPendingRestore();
-    jumpToMessage(searchHits[0].messageId);
-  }, [cancelPendingRestore, jumpToMessage, searchHits, searchOpen]);
-
-  useEffect(() => {
-    if (!pendingJump) return;
-    cancelPendingRestore();
-    jumpToMessage(pendingJump.messageId);
-    dispatch(navigazioneMessaggioCompletata());
-  }, [cancelPendingRestore, dispatch, jumpToMessage, pendingJump]);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        event.key.toLowerCase() === 'f'
-      ) {
-        event.preventDefault();
-        openSearch();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [openSearch]);
-
-  const handleJumpFromSettings = useCallback(
-    (messageId: string) => {
-      setSettingsOpen(false);
-      cancelPendingRestore();
-      jumpToMessage(messageId);
-    },
-    [cancelPendingRestore, jumpToMessage],
+    resolveReactionAuthorNameRef.current = resolveReactionAuthorName;
+  }, [resolveReactionAuthorName]);
+  const stableResolveReactionAuthorName = useCallback(
+    (tacitusId: TacitusId) => resolveReactionAuthorNameRef.current(tacitusId),
+    [],
   );
 
-  const focusedMessage = activeTarget
-    ? messageLookup.byId.get(activeTarget.messageId)
-    : undefined;
-  const focusedOwnReaction =
-    effectiveOwnId && focusedMessage?.reazioni
-      ? focusedMessage.reazioni[effectiveOwnId]
-      : undefined;
   const focusedSenderLabel =
-    focusedMessage && focusedMessage.direzione === 'ricevuto'
+    timeline.focusedMessage && timeline.focusedMessage.direzione === 'ricevuto'
       ? resolveGroupSenderName(
-          focusedMessage,
+          timeline.focusedMessage,
           group.membri,
           contatti,
           effectiveOwnId,
           ownNickname,
         )
       : undefined;
-  const focusedReplyQuote = focusedMessage?.rispostaA
+  const focusedReplyQuote = timeline.focusedMessage?.rispostaA
     ? {
-        replyTo: focusedMessage.rispostaA,
+        replyTo: timeline.focusedMessage.rispostaA,
         authorName: resolveGroupReplyQuoteAuthor(
-          focusedMessage.rispostaA,
+          timeline.focusedMessage.rispostaA,
           messageLookup,
           group.membri,
           contatti,
           effectiveOwnId,
         ),
       }
-    : undefined;
-  const focusedAlbumImages = focusedMessage?.album
-    ? albums[focusedMessage.album.id]
     : undefined;
   const replyAuthor = useMemo(
     () =>
@@ -893,176 +444,141 @@ const GroupConversationContent = ({
       messageLookup,
     ],
   );
-  const unreadReactionCount = group.reazioniNonLette?.length ?? 0;
 
   return (
-    <>
-      <div
-        className="conversation-title"
-        data-field={contactField(group.groupId)}>
-        <Button
-          variant="ghost"
-          className="back icon-button"
-          onClick={onBack}
-          aria-label="Torna alle conversazioni">
-          <ArrowLeft size={22} aria-hidden="true" />
-        </Button>
-        <span className="avatar" aria-hidden="true">
-          <Users size={20} />
-        </span>
-        <div className="conversation-heading">
-          <h2 className="group-title-heading">
-            <button
-              type="button"
-              className="group-title-trigger"
-              onClick={openSettings}
-              title="Impostazioni del gruppo">
-              {group.nome}
-            </button>
-          </h2>
-          <small className={`contact-state ${stateClass}`}>{subtitle}</small>
-        </div>
-        <Button
+    <ConversationShell
+      headerField={contactField(group.groupId)}
+      onBack={onBack}
+      avatar={<Users size={20} />}
+      titleTrigger={
+        <button
           type="button"
-          variant="ghost"
-          className="chat-search-trigger icon-button"
-          onClick={openSearch}
-          aria-label="Cerca nella conversazione"
-          title="Cerca nella conversazione (Ctrl+F)">
-          <Search size={20} aria-hidden="true" />
-        </Button>
+          className="group-title-trigger"
+          onClick={timeline.openSettings}
+          title="Impostazioni del gruppo">
+          {group.nome}
+        </button>
+      }
+      subtitle={
+        <small className={`contact-state ${stateClass}`}>{subtitle}</small>
+      }
+      settingsTrigger={
         <Button
           type="button"
           variant="ghost"
           className="contact-settings-trigger icon-button"
-          onClick={openSettings}
+          onClick={timeline.openSettings}
           aria-label="Impostazioni del gruppo"
           title={`Opzioni di ${group.nome}`}>
           <Ellipsis size={22} aria-hidden="true" />
         </Button>
-        {settingsOpen && (
+      }
+      settingsDialog={
+        timeline.settingsOpen ? (
           <Suspense fallback={null}>
             <GroupSettingsDialog
               key={group.groupId}
               group={group}
               presences={presences}
               isCreator={isCreator}
-              open={settingsOpen}
-              onOpenChange={setSettingsOpen}
-              onJumpToMessage={handleJumpFromSettings}
+              open={timeline.settingsOpen}
+              onOpenChange={timeline.setSettingsOpen}
+              onJumpToMessage={timeline.handleJumpFromSettings}
             />
           </Suspense>
-        )}
-      </div>
-
-      <div className="messages-area">
-        {searchOpen && (
-          <ChatSearchBar
-            query={searchQuery}
-            totalMatches={searchHits.length}
-            activeIndex={boundedSearchIndex}
-            focusTrigger={searchFocusTrigger}
-            onQueryChange={handleSearchQueryChange}
-            onPrevious={handleSearchPrevious}
-            onNext={handleSearchNext}
-            onClose={closeSearch}
-          />
-        )}
-        <div className="messages" ref={messagesRef}>
-          {group.messaggi.length === 0 && (
-            <p className="empty">La conversazione è vuota.</p>
-          )}
-          {hasOlder && (
-            <div className="history-window-control">
-              <Button type="button" variant="ghost" onClick={loadOlder}>
-                Carica messaggi precedenti
-              </Button>
-            </div>
-          )}
-          <GroupMessageHistory
-            groupId={group.groupId}
-            messages={visibleMessages}
-            messageLookup={messageLookup}
-            previousBoundaryMessage={previousBoundaryMessage}
-            nextBoundaryMessage={nextBoundaryMessage}
-            members={group.membri}
-            contatti={contatti}
+        ) : undefined
+      }
+      emptyText="La conversazione è vuota."
+      isEmpty={group.messaggi.length === 0}
+      timeline={timeline}
+      unreadReactionCount={group.reazioniNonLette?.length ?? 0}
+      onJumpUnreadReaction={handleJumpUnreadReaction}
+      history={timeline.visibleMessages.map((message, index) => {
+        const prev =
+          index === 0
+            ? timeline.previousBoundaryMessage
+            : timeline.visibleMessages[index - 1];
+        const next =
+          timeline.visibleMessages[index + 1] ?? timeline.nextBoundaryMessage;
+        const showSender =
+          message.direzione === 'ricevuto' &&
+          (!prev ||
+            prev.direzione !== 'ricevuto' ||
+            prev.mittenteId !== message.mittenteId);
+        const showTimestamp =
+          next?.direzione !== message.direzione ||
+          next?.mittenteId !== message.mittenteId;
+        return (
+          <MessageBubbleRow
+            key={message.id}
+            message={message}
+            scopeId={group.groupId}
             ownId={effectiveOwnId}
+            defaultReplyAuthor="Membro"
+            senderName={
+              showSender
+                ? resolveGroupSenderName(
+                    message,
+                    group.membri,
+                    contatti,
+                    effectiveOwnId,
+                    ownNickname,
+                  )
+                : undefined
+            }
+            senderField={
+              showSender ? contactField(message.mittenteId) : undefined
+            }
+            senderOriginalNickname={
+              showSender &&
+              !(effectiveOwnId && message.mittenteId === effectiveOwnId)
+                ? resolveContactOriginalNickname(message.mittenteId, contatti)
+                : undefined
+            }
+            replyAuthor={
+              message.rispostaA
+                ? resolveGroupReplyQuoteAuthor(
+                    message.rispostaA,
+                    messageLookup,
+                    group.membri,
+                    contatti,
+                    effectiveOwnId,
+                  )
+                : undefined
+            }
+            showTimestamp={showTimestamp}
+            highlighted={timeline.highlightedMessageId === message.id}
+            highlightRanges={timeline.rangesByMessageId?.get(message.id)}
             mentionNicknames={mentionNicknames}
             selfNickname={ownNickname}
-            highlightedMessageId={highlightedMessageId}
-            rangesByMessageId={rangesByMessageId}
             reactionsDisabled={composerDisabled}
-            resolveReactionAuthorName={resolveReactionAuthorName}
-            onAlbumLoaded={rememberAlbum}
-            onOpenPhoto={openPhoto}
-            onJumpToMessage={handleJumpToMessage}
-            onToggleReaction={handleToggleReactionPill}
-            onContextMenu={handleContextMenu}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerCancel}
+            resolveReactionAuthorName={stableResolveReactionAuthorName}
+            handlers={timeline.bubbleHandlers}
           />
-          {hasNewer && (
-            <div className="history-window-control">
-              <Button type="button" variant="ghost" onClick={loadNewer}>
-                Carica messaggi successivi
-              </Button>
-            </div>
-          )}
-        </div>
-        {(unreadReactionCount > 0 || showScrollToBottom) && (
-          <div className="chat-jump-stack">
-            <UnreadReactionButton
-              count={unreadReactionCount}
-              onClick={handleJumpUnreadReaction}
-            />
-            <NewMessagesButton
-              count={newMessagesCount}
-              visible={showScrollToBottom}
-              onClick={jumpToBottom}
-            />
-          </div>
-        )}
-      </div>
-
-      <MessageContextMenu
-        target={activeTarget}
-        message={focusedMessage}
-        senderLabel={focusedSenderLabel}
-        replyQuote={focusedReplyQuote}
-        albumImages={focusedAlbumImages}
-        ownReaction={focusedOwnReaction}
-        theme={theme}
-        onReact={handleReactFromMenu}
-        onReply={handleReplyFromMenu}
-        onClose={closeMenu}
-        onBackdropDismiss={handleBackdropClick}
-      />
-
-      {selectedIndex !== -1 && (
-        <Suspense fallback={null}>
-          <PhotoViewer
-            photos={photos}
-            index={selectedIndex}
-            onIndexChange={showPhoto}
-            onClose={closePhoto}
-          />
-        </Suspense>
-      )}
-
-      <div className="conversation-composer">
-        {group.stato === 'rimosso' && (
+        );
+      })}
+      contextMenu={{
+        message: timeline.focusedMessage,
+        senderLabel: focusedSenderLabel,
+        replyQuote: focusedReplyQuote,
+        albumImages: timeline.focusedAlbumImages,
+        ownReaction: timeline.focusedOwnReaction,
+        theme,
+        onReact,
+        onReply: handleReplyFromMenu,
+      }}
+      composerPrefix={
+        group.stato === 'rimosso' ? (
           <p role="status" className="group-readonly-banner">
             Sei stato rimosso dal gruppo: puoi solo leggere i messaggi.
           </p>
-        )}
-        {group.stato === 'eliminato' && (
+        ) : group.stato === 'eliminato' ? (
           <p role="status" className="group-readonly-banner">
             Il gruppo è stato eliminato: puoi solo leggere i messaggi.
           </p>
-        )}
+        ) : undefined
+      }
+      composer={
         <GroupConversationComposer
           key={group.groupId}
           groupId={group.groupId}
@@ -1075,26 +591,26 @@ const GroupConversationContent = ({
           replyAuthor={replyAuthor}
           mentionCandidates={mentionCandidates}
           onCancelReply={handleCancelReply}
-          onFocusInput={handleComposerFocus}
-          focusSignal={focusSignal}
+          onFocusInput={timeline.handleComposerFocus}
+          focusSignal={timeline.focusSignal}
           onChange={onDraftChange}
           onSend={onSend}
         />
-      </div>
-    </>
+      }
+    />
   );
 };
 
 const GroupConversation = () => {
+  const gruppoAttivo = useGruppoAttivo();
   const {
     aggiornaBozzaGruppo,
-    gruppoAttivo,
     impostaRispostaGruppo,
     inviaMessaggioGruppo,
     reagisciGruppo,
     selezionaGruppo,
     visitaReazioneGruppo,
-  } = useGruppi();
+  } = useAzioniGruppi();
 
   const activeGroupId = gruppoAttivo?.gruppo.groupId;
   const closeGroup = useCallback(

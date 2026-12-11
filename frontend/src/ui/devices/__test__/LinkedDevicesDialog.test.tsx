@@ -8,7 +8,7 @@ import {
 } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { creaCodiceAccoppiamento } from '../../../domain/sincronizzazioneDispositivi';
+import { creaCodiceAccoppiamento } from '../../../infrastructure/devices/pairingUri';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { albumReducer } from '../../../application/store/albumSlice';
 import { connessioneRelayReducer } from '../../../application/store/connessioneRelaySlice';

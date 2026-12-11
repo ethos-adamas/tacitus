@@ -15,7 +15,7 @@ import CreateGroupDialog from '../CreateGroupDialog';
 
 const { creaGruppo } = vi.hoisted(() => ({ creaGruppo: vi.fn() }));
 vi.mock('../../../application/hooks/useGruppi', () => ({
-  useGruppi: () => ({ creaGruppo }),
+  useAzioniGruppi: () => ({ creaGruppo }),
 }));
 
 const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');

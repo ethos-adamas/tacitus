@@ -63,7 +63,7 @@ class FakePeerSession {
   };
 }
 
-vi.mock('../../../generated/tacitus_protocol', () => ({
+vi.mock('../../protocol/protocolAdapter', () => ({
   PeerSession: FakePeerSession,
 }));
 vi.mock('../../identity/identityProvider', () => ({
@@ -329,36 +329,16 @@ describe('persistenza stati e recupero SIGMA-I', () => {
   });
 });
 
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return fs.readFileSync(wasmPath);
-};
-
 describe('allineamento message_id e cifraContenuto su WASM reale', () => {
   it('mantiene lo stesso message_id per testo e contenuto strutturato in una sessione 1-a-1', async () => {
     // Given
-    vi.doUnmock('../../../generated/tacitus_protocol');
+    vi.doUnmock('../../protocol/protocolAdapter');
     vi.doUnmock('../../identity/identityProvider');
     vi.resetModules();
 
-    const { initSync } = await import('../../../generated/tacitus_protocol');
-    initSync({ module: loadWasmBytes() });
+    const { initProtocolForTest } =
+      await import('../../protocol/initProtocolForTest');
+    initProtocolForTest();
 
     const { createIdentity } = await import('../../identity/identityProvider');
     const { createSessioniSicure, generaMessaggioId } =

@@ -1,13 +1,16 @@
 import { useEffect } from 'react';
-import { normalizeNickname } from '../../generated/tacitus_protocol';
 import type { GroupId, Gruppo } from '../../domain/gruppi';
-import { validaNickname } from '../../domain/identitaLocale';
+import {
+  normalizzaNickname,
+  validaNickname,
+} from '../../domain/identitaLocale';
 import { creaBundleMigrazione } from '../../domain/mergeIdentita';
 import type { TacitusId } from '../../domain/tacitusId';
 import { annullaAlbum } from '../album/trasferimentiAlbum';
 import { annullaAlbumGruppo } from '../album/trasferimentiAlbumGruppo';
 import { svuotaAnteprime } from '../album/anteprimeAlbum';
 import { annullaFile } from '../files/trasferimentiFile';
+import { applyLocalNicknameUpdate } from '../identity/applyLocalNicknameUpdate';
 import {
   buildPersistedState,
   flushPendingPersistence,
@@ -25,16 +28,12 @@ import {
   statoApplicazioneBloccato,
 } from '../store/eventi';
 import { avvisoMostrato, erroreMostrato } from '../store/feedbackSlice';
-import {
-  gruppiCaricati,
-  nicknameProprioInGruppiAggiornato,
-} from '../store/gruppiSlice';
+import { gruppiCaricati } from '../store/gruppiSlice';
 import {
   appLockStatoAggiornato,
   identitaLocaleAssente,
   identitaLocaleBloccata,
   identitaLocaleDisponibile,
-  nicknameLocaleAggiornato,
 } from '../store/identitaLocaleSlice';
 import { messaggiSalvatiCaricati } from '../store/messaggiSalvatiSlice';
 import { outboxCaricata, outboxSvuotata } from '../store/outboxSlice';
@@ -50,7 +49,6 @@ import {
   createIdentity,
   ensureIdentityDeviceMetadata,
   signNicknameUpdate,
-  updateStoredIdentityNickname,
   type BrowserIdentity,
   type LocalIdentity,
 } from '../../infrastructure/identity/identityProvider';
@@ -79,6 +77,7 @@ import {
   unlockAppLock,
   type AutoLockMinutes,
 } from '../../infrastructure/security/appLock';
+import { extractPeerIdFromCompositeKey } from '../../infrastructure/secure-session/compositePeerKey';
 import type { PersistedGroupSession } from '../../infrastructure/secure-session/sessioniGruppo';
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
@@ -119,10 +118,7 @@ const hydratePersistedState = async (
       const eligibleSecure: Record<string, string> = {};
       Object.entries(persisted.sessioniSicure).forEach(
         ([compositeKey, json]) => {
-          const sep = compositeKey.indexOf('::');
-          const tacitusId = (
-            sep >= 0 ? compositeKey.slice(0, sep) : compositeKey
-          ) as TacitusId;
+          const tacitusId = extractPeerIdFromCompositeKey(compositeKey);
           const rel = persisted.relazioni.relazioni[tacitusId];
           if (
             persisted.relazioni.contatti[tacitusId] &&
@@ -486,7 +482,7 @@ export const useGestioneIdentitaLocale = () => {
     if (validationError) {
       throw new Error(validationError);
     }
-    const normalized = normalizeNickname(nuovoNickname);
+    const normalized = normalizzaNickname(nuovoNickname);
     if (normalized === state.identitaLocale.identita.nickname) {
       return;
     }
@@ -523,27 +519,13 @@ export const useGestioneIdentitaLocale = () => {
       identita.tacitusId,
       Math.max(previousUpdatedAt, confirmed.updatedAt),
     );
-    await updateStoredIdentityNickname(confirmed.nickname);
-    const currentLocal = leggiIdentitaLocale();
-    memorizzaIdentitaLocale({
-      ...currentLocal,
-      ...(currentLocal.identityNickname
-        ? {}
-        : { identityNickname: currentLocal.nickname }),
+    await applyLocalNicknameUpdate({
+      dispatch,
+      getState: store.getState,
       nickname: confirmed.nickname,
+      aggiornatoIl: confirmed.updatedAt,
+      awaitPersistence: true,
     });
-    dispatch(
-      nicknameLocaleAggiornato({
-        nickname: confirmed.nickname,
-        aggiornatoIl: confirmed.updatedAt,
-      }),
-    );
-    dispatch(
-      nicknameProprioInGruppiAggiornato({
-        tacitusId: identita.tacitusId,
-        nickname: confirmed.nickname,
-      }),
-    );
     dispatch(avvisoMostrato('Nickname aggiornato.'));
   };
 

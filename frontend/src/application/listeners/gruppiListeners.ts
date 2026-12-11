@@ -1,10 +1,10 @@
 import { isAnyOf, type UnknownAction } from '@reduxjs/toolkit';
 import {
-  IdentityDocument,
-  verifyGroupDissolve,
-  verifyGroupMember,
-  verifyGroupRevoke,
-} from '../../generated/tacitus_protocol';
+  verifyGroupDissolveCertificate,
+  verifyGroupMemberCertificate,
+  verifyGroupRevocationCertificate,
+  withVerifiedCreatorIdentity,
+} from '../../infrastructure/protocol/protocolAdapter';
 import {
   estraiMenzioniGruppo,
   isUtenteMenzionato,
@@ -17,7 +17,7 @@ import {
   MAX_MESSAGE_LENGTH,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
-import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
+import type { TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url } from '../../infrastructure/encoding/base64Url';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import {
@@ -26,6 +26,8 @@ import {
 } from '../../infrastructure/messaging/contenutiMessaggio';
 import { riceviFrameAlbumGruppo } from '../album/trasferimentiAlbumGruppo';
 import { riceviFrameFileGruppo } from '../files/trasferimentiFile';
+import { isMessageVisibleInRealtime } from '../messaging/messageVisibility';
+import { createSerialKeyedQueue } from './serialKeyedQueue';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import type { RelayCommands } from '../../infrastructure/relay/relayConnection';
 import {
@@ -122,24 +124,6 @@ const isMembershipChangeEvent = isAnyOf(
   invitoGruppoAccettatoRicevuto,
 );
 
-const withCreatorDocument = <T>(
-  creatorId: TacitusId,
-  nickname: string,
-  publicKeyB64: string,
-  verify: (doc: IdentityDocument) => T,
-): T | undefined => {
-  let doc: IdentityDocument | undefined;
-  try {
-    doc = new IdentityDocument(nickname, fromBase64Url(publicKeyB64));
-    if (parseTacitusId(doc.id) !== creatorId) return undefined;
-    return verify(doc);
-  } catch {
-    return undefined;
-  } finally {
-    doc?.free();
-  }
-};
-
 export const registerGruppiListeners = (
   startListening: StartListening,
   sessioniGruppo: GestoreSessioniGruppo,
@@ -177,7 +161,7 @@ export const registerGruppiListeners = (
       previousEmoji: string | null;
     }
   >();
-  const pairwiseQueues = new Map<string, Promise<void>>();
+  const pairwiseQueue = createSerialKeyedQueue();
   const pendingPairwiseTasks = new Map<string, number>();
   const lastMissingKeyRepairAt = new Map<string, number>();
   const MISSING_KEY_REPAIR_COOLDOWN_MS = 10_000;
@@ -226,23 +210,13 @@ export const registerGruppiListeners = (
     task: () => Promise<void>,
   ) => {
     const key = `${groupId}:${peerId}:${fromDeviceId ?? LEGACY_DEVICE_ID}`;
-    const next = (pairwiseQueues.get(key) ?? Promise.resolve()).then(task);
-    const cleaned = next
-      .catch(() => undefined)
-      .finally(() => {
-        if (pairwiseQueues.get(key) === cleaned) {
-          pairwiseQueues.delete(key);
-        }
-      });
-    pairwiseQueues.set(key, cleaned);
-    return next;
+    return pairwiseQueue.enqueue(key, task);
   };
 
   const isActiveVerifiedPeer = (
     state: RootState,
     groupId: GroupId,
     peerId: TacitusId,
-    _excludeOwn = false,
     fromDeviceId?: string,
   ): { ok: true; nickname: string; isOwnSibling: boolean } | { ok: false } => {
     const gruppo = state.gruppi.perGruppo[groupId];
@@ -279,7 +253,6 @@ export const registerGruppiListeners = (
         state,
         payload.groupId,
         payload.fromId,
-        true,
         payload.fromDeviceId,
       ).ok
     ) {
@@ -340,7 +313,6 @@ export const registerGruppiListeners = (
         state,
         payload.groupId,
         payload.fromId,
-        false,
         payload.fromDeviceId,
       );
       if (!peer.ok) return;
@@ -475,34 +447,10 @@ export const registerGruppiListeners = (
           }
           const isActiveGroup =
             latestState.gruppi.idGruppoAttivo === payload.groupId;
-          const vistaInTempoReale = (() => {
-            if (
-              !isActiveGroup ||
-              typeof document === 'undefined' ||
-              document.visibilityState !== 'visible'
-            ) {
-              return false;
-            }
-            const container = document.querySelector<HTMLElement>('.messages');
-            if (!container) return true;
-            let target: HTMLElement | undefined;
-            for (const node of container.querySelectorAll<HTMLElement>(
-              '[data-message-id]',
-            )) {
-              if (node.dataset.messageId === contenuto.targetMessageId) {
-                target = node;
-                break;
-              }
-            }
-            if (!target) return false;
-            const containerRect = container.getBoundingClientRect();
-            if (containerRect.height <= 0) return true;
-            const nodeRect = target.getBoundingClientRect();
-            return (
-              nodeRect.bottom > containerRect.top &&
-              nodeRect.top < containerRect.bottom
-            );
-          })();
+          const vistaInTempoReale = isMessageVisibleInRealtime(
+            isActiveGroup,
+            contenuto.targetMessageId,
+          );
           dispatch(
             reazioneGruppoApplicata({
               groupId: payload.groupId,
@@ -597,7 +545,6 @@ export const registerGruppiListeners = (
           state,
           payload.groupId,
           payload.fromId,
-          true,
           payload.fromDeviceId,
         );
         if (!verifiedPeer.ok) return;
@@ -690,7 +637,7 @@ export const registerGruppiListeners = (
     token: SyncToken,
   ) => {
     const peerKey = `${groupId}:${peerId}:${deviceId ?? LEGACY_DEVICE_ID}`;
-    if (pairwiseQueues.has(peerKey)) {
+    if (pairwiseQueue.hasPending(peerKey)) {
       void enqueuePeerTask(groupId, peerId, deviceId, async () => {
         if (!isTokenCurrent(groupId, token)) return;
         const latestState = getState() as RootState;
@@ -701,8 +648,7 @@ export const registerGruppiListeners = (
           ]?.includes(devKey) ??
           latestState.gruppi.presenzePerGruppo[groupId]?.[peerId] === true;
         if (
-          isActiveVerifiedPeer(latestState, groupId, peerId, true, deviceId)
-            .ok &&
+          isActiveVerifiedPeer(latestState, groupId, peerId, deviceId).ok &&
           deviceOnline &&
           sessioniGruppo.riparaPairwise(
             leggiIdentitaLocale(),
@@ -1085,22 +1031,22 @@ export const registerGruppiListeners = (
       const ownRevoked = existing?.revoche[ownId];
       if (ownRevoked && ownRevoked.epoca >= payload.epoca) return;
 
-      const valid = withCreatorDocument(
-        payload.creatoreId,
-        payload.creatoreIdentityNickname ?? payload.creatoreNickname,
-        payload.creatorePublicKey,
-        creatorDoc => {
-          verifyGroupMember(
-            payload.groupId,
-            creatorDoc,
-            ownId,
-            BigInt(payload.epoca),
-            payload.nome,
-            fromBase64Url(payload.firma),
-          );
-          return true;
-        },
-      );
+      let valid = false;
+      try {
+        valid = verifyGroupMemberCertificate({
+          groupId: payload.groupId,
+          creatorId: payload.creatoreId,
+          creatorNickname:
+            payload.creatoreIdentityNickname ?? payload.creatoreNickname,
+          creatorPublicKey: fromBase64Url(payload.creatorePublicKey),
+          memberId: ownId,
+          epoch: payload.epoca,
+          groupName: payload.nome,
+          signature: fromBase64Url(payload.firma),
+        });
+      } catch {
+        valid = false;
+      }
       if (valid) {
         dispatch(invitoGruppoRicevuto(payload));
       }
@@ -1143,19 +1089,24 @@ export const registerGruppiListeners = (
           }
         : existing!.certificatoMembro;
 
-      const verifiedRevocations = withCreatorDocument(
+      let creatorPublicKeyBytes: Uint8Array;
+      try {
+        creatorPublicKeyBytes = fromBase64Url(cert.creatorePublicKey);
+      } catch {
+        return;
+      }
+      const verifiedRevocations = withVerifiedCreatorIdentity(
         expectedCreatorId,
         cert.creatoreIdentityNickname ?? cert.creatoreNickname,
-        cert.creatorePublicKey,
-        creatorDoc => {
+        creatorPublicKeyBytes,
+        verifier => {
           const valid: RevocaGruppo[] = [];
           for (const rev of payload.revoche) {
             try {
-              verifyGroupRevoke(
+              verifier.verifyRevoke(
                 payload.groupId,
-                creatorDoc,
                 rev.targetId,
-                BigInt(rev.epoca),
+                rev.epoca,
                 fromBase64Url(rev.firma),
               );
               valid.push(rev);
@@ -1341,22 +1292,24 @@ export const registerGruppiListeners = (
       const gruppo = state.gruppi.perGruppo[payload.groupId];
       if (!gruppo) return;
 
-      const valid = withCreatorDocument(
-        gruppo.creatoreId,
-        gruppo.certificatoMembro.creatoreIdentityNickname ??
-          gruppo.certificatoMembro.creatoreNickname,
-        gruppo.certificatoMembro.creatorePublicKey,
-        creatorDoc => {
-          verifyGroupRevoke(
-            payload.groupId,
-            creatorDoc,
-            payload.targetId,
-            BigInt(payload.epoca),
-            fromBase64Url(payload.firma),
-          );
-          return true;
-        },
-      );
+      let valid = false;
+      try {
+        valid = verifyGroupRevocationCertificate({
+          groupId: payload.groupId,
+          creatorId: gruppo.creatoreId,
+          creatorNickname:
+            gruppo.certificatoMembro.creatoreIdentityNickname ??
+            gruppo.certificatoMembro.creatoreNickname,
+          creatorPublicKey: fromBase64Url(
+            gruppo.certificatoMembro.creatorePublicKey,
+          ),
+          revokedMemberId: payload.targetId,
+          epoch: payload.epoca,
+          signature: fromBase64Url(payload.firma),
+        });
+      } catch {
+        valid = false;
+      }
       if (!valid) return;
 
       const ownId = ownIdFromState(state);
@@ -1396,20 +1349,22 @@ export const registerGruppiListeners = (
       const gruppo = state.gruppi.perGruppo[payload.groupId];
       if (!gruppo) return;
 
-      const valid = withCreatorDocument(
-        gruppo.creatoreId,
-        gruppo.certificatoMembro.creatoreIdentityNickname ??
-          gruppo.certificatoMembro.creatoreNickname,
-        gruppo.certificatoMembro.creatorePublicKey,
-        creatorDoc => {
-          verifyGroupDissolve(
-            payload.groupId,
-            creatorDoc,
-            fromBase64Url(payload.firma),
-          );
-          return true;
-        },
-      );
+      let valid = false;
+      try {
+        valid = verifyGroupDissolveCertificate({
+          groupId: payload.groupId,
+          creatorId: gruppo.creatoreId,
+          creatorNickname:
+            gruppo.certificatoMembro.creatoreIdentityNickname ??
+            gruppo.certificatoMembro.creatoreNickname,
+          creatorPublicKey: fromBase64Url(
+            gruppo.certificatoMembro.creatorePublicKey,
+          ),
+          signature: fromBase64Url(payload.firma),
+        });
+      } catch {
+        valid = false;
+      }
       if (!valid) return;
 
       clearGroupSyncState(payload.groupId);

@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react';
 import { loadChatScrollPosition } from '../../infrastructure/layout/chatScrollPositions';
+import { findMessageNode } from './findMessageNode';
 
 export const INITIAL_WINDOW_SIZE = 60;
 export const WINDOW_LOAD_STEP = 40;
@@ -137,17 +138,6 @@ const captureCompensationAnchor = (
     prevScrollHeight: container.scrollHeight,
     prevScrollTop: container.scrollTop,
   };
-};
-
-const findMessageElement = (
-  container: HTMLElement,
-  messageId: string,
-): HTMLElement | undefined => {
-  const nodes = container.querySelectorAll<HTMLElement>('[data-message-id]');
-  for (const node of nodes) {
-    if (node.dataset.messageId === messageId) return node;
-  }
-  return undefined;
 };
 
 type UseWindowedMessagesParams<T extends WindowedMessage> = {
@@ -312,7 +302,7 @@ export const useWindowedMessages = <T extends WindowedMessage>({
 
     const containerRect = container.getBoundingClientRect();
     const anchorNode = anchor.anchorId
-      ? findMessageElement(container, anchor.anchorId)
+      ? findMessageNode(container, anchor.anchorId)
       : undefined;
     const nodeRect = anchorNode?.getBoundingClientRect();
 

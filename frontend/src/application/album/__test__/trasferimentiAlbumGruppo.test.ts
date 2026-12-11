@@ -8,7 +8,8 @@ import {
   it,
   vi,
 } from 'vitest';
-import { generateGroupId, initSync } from '../../../generated/tacitus_protocol';
+import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
+import { generateGroupId } from '../../../infrastructure/protocol/protocolAdapter';
 import {
   parseGroupId,
   type GroupId,
@@ -68,27 +69,6 @@ import {
   registerAlbumGruppoListeners,
   riceviFrameAlbumGruppo,
 } from '../trasferimentiAlbumGruppo';
-
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return fs.readFileSync(wasmPath);
-};
 
 const makeValidWebP = (totalBytes = 26): Uint8Array => {
   const evenTotal = totalBytes % 2 === 0 ? totalBytes : totalBytes + 1;
@@ -241,7 +221,7 @@ describe('trasferimentiAlbumGruppo', () => {
   let activeRelay: RelayCommands | undefined;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     alice = await createIdentity('alicealbum');
     bob = await createIdentity('bobalbum');
   });

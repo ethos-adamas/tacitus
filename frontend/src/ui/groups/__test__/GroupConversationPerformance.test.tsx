@@ -91,7 +91,7 @@ describe('GroupConversation render isolation', () => {
 
   it('non ri-renderizza la cronologia del Gruppo né ricalcola i selector mentre si digita nel compositore', () => {
     // Given: un Gruppo attivo con 20 messaggi alternati in cronologia
-    const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    const timeSpy = vi.spyOn(Date.prototype, 'toISOString');
     const { store } = renderGroupWithHistory(20);
     expect(timeSpy).toHaveBeenCalledTimes(20);
 
@@ -115,7 +115,7 @@ describe('GroupConversation render isolation', () => {
 
   it('ri-renderizza soltanto il nuovo messaggio del Gruppo senza toccare quelli precedenti', () => {
     // Given: un Gruppo attivo con 20 messaggi alternati (l'ultimo è di alice)
-    const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    const timeSpy = vi.spyOn(Date.prototype, 'toISOString');
     const { store } = renderGroupWithHistory(20);
     expect(timeSpy).toHaveBeenCalledTimes(20);
     timeSpy.mockClear();

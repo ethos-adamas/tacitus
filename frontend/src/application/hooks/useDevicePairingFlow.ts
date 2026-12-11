@@ -1,0 +1,218 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { creaCodiceAccoppiamento } from '../../infrastructure/devices/pairingUri';
+import type { TacitusId } from '../../domain/tacitusId';
+import {
+  copyTextToClipboard,
+  extractTacitusIdInput,
+} from '../../infrastructure/contacts/contactLink';
+import { toBase64Url } from '../../infrastructure/encoding/base64Url';
+import {
+  createPendingDevicePairing,
+  type BrowserIdentity,
+  type PendingDevicePairing,
+} from '../../infrastructure/identity/identityProvider';
+import { probeLinkedDeviceAuthorization } from '../../infrastructure/relay/relayConnection';
+import { avvisoMostrato } from '../store/feedbackSlice';
+import { useDispatch } from '../store/hooks';
+
+const POLL_INTERVAL_MS = 2_500;
+
+export type UseDevicePairingFlowOptions = {
+  enabled?: boolean;
+  currentTacitusId?: TacitusId;
+  invalidTargetError: string;
+  sameIdError?: string;
+  generatedStatus: string;
+  generateFailureError: string;
+  probeFailureError: string;
+  copySuccessMessage: string;
+  onAuthorized: (identity: BrowserIdentity) => Promise<void>;
+};
+
+export const useDevicePairingFlow = ({
+  copySuccessMessage,
+  currentTacitusId,
+  enabled = true,
+  generateFailureError,
+  generatedStatus,
+  invalidTargetError,
+  onAuthorized,
+  probeFailureError,
+  sameIdError,
+}: UseDevicePairingFlowOptions) => {
+  const dispatch = useDispatch();
+  const [pendingDevice, setPendingDevice] = useState<PendingDevicePairing>();
+  const [pairingCode, setPairingCode] = useState<string>();
+  const [status, setStatus] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+
+  const inFlightRef = useRef(false);
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const clearError = useCallback(() => {
+    setError(undefined);
+  }, []);
+
+  const reset = useCallback(() => {
+    generationRef.current += 1;
+    inFlightRef.current = false;
+    setPendingDevice(undefined);
+    setPairingCode(undefined);
+    setStatus(undefined);
+    setError(undefined);
+    setBusy(false);
+  }, []);
+
+  const generate = useCallback(
+    async (targetIdInput: string, deviceLabel: string): Promise<boolean> => {
+      setError(undefined);
+      setStatus(undefined);
+      let parsedTargetId: TacitusId;
+      try {
+        parsedTargetId = extractTacitusIdInput(targetIdInput);
+      } catch {
+        setError(invalidTargetError);
+        return false;
+      }
+      if (currentTacitusId && parsedTargetId === currentTacitusId) {
+        setError(sameIdError ?? invalidTargetError);
+        return false;
+      }
+      const generation = ++generationRef.current;
+      setBusy(true);
+      try {
+        const pairing = await createPendingDevicePairing(
+          parsedTargetId,
+          deviceLabel.trim() || undefined,
+        );
+        if (!mountedRef.current || generationRef.current !== generation) {
+          return false;
+        }
+        const code = creaCodiceAccoppiamento({
+          v: 2,
+          deviceId: pairing.deviceId,
+          devicePublicKey: toBase64Url(pairing.devicePublicKey),
+          ephPublicKey: toBase64Url(pairing.ephPublicKey),
+          label: pairing.label,
+        });
+        setPendingDevice(pairing);
+        setPairingCode(code);
+        setStatus(generatedStatus);
+        return true;
+      } catch (reason) {
+        if (mountedRef.current && generationRef.current === generation) {
+          setError(
+            reason instanceof Error && reason.message
+              ? reason.message
+              : generateFailureError,
+          );
+        }
+        return false;
+      } finally {
+        if (mountedRef.current && generationRef.current === generation) {
+          setBusy(false);
+        }
+      }
+    },
+    [
+      currentTacitusId,
+      generateFailureError,
+      generatedStatus,
+      invalidTargetError,
+      sameIdError,
+    ],
+  );
+
+  const attemptConnection = useCallback(
+    async (silent: boolean): Promise<void> => {
+      if (!pendingDevice || inFlightRef.current) return;
+      const generation = generationRef.current;
+      inFlightRef.current = true;
+      if (!silent) {
+        setBusy(true);
+        setError(undefined);
+      }
+      try {
+        const result = await probeLinkedDeviceAuthorization(pendingDevice);
+        if (!mountedRef.current || generationRef.current !== generation) {
+          return;
+        }
+        if (result.authorized) {
+          await onAuthorized(result.identity);
+          if (mountedRef.current && generationRef.current === generation) {
+            setPendingDevice(undefined);
+            setPairingCode(undefined);
+            setStatus(undefined);
+          }
+          return;
+        }
+        if (!silent) {
+          setStatus(result.reason);
+        }
+      } catch (reason) {
+        if (
+          !silent &&
+          mountedRef.current &&
+          generationRef.current === generation
+        ) {
+          setError(
+            reason instanceof Error && reason.message
+              ? reason.message
+              : probeFailureError,
+          );
+        }
+      } finally {
+        if (generationRef.current === generation) {
+          inFlightRef.current = false;
+          if (!silent && mountedRef.current) {
+            setBusy(false);
+          }
+        }
+      }
+    },
+    [onAuthorized, pendingDevice, probeFailureError],
+  );
+
+  useEffect(() => {
+    if (!enabled || !pendingDevice) return undefined;
+    const timer = window.setInterval(() => {
+      void attemptConnection(true);
+    }, POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [attemptConnection, enabled, pendingDevice]);
+
+  const checkNow = useCallback(() => {
+    void attemptConnection(false);
+  }, [attemptConnection]);
+
+  const copyCode = useCallback(async (): Promise<void> => {
+    if (!pairingCode) return;
+    try {
+      await copyTextToClipboard(pairingCode);
+      dispatch(avvisoMostrato(copySuccessMessage));
+    } catch {
+      setError('Copia del codice non riuscita.');
+    }
+  }, [copySuccessMessage, dispatch, pairingCode]);
+
+  return {
+    busy,
+    checkNow,
+    clearError,
+    copyCode,
+    error,
+    generate,
+    pairingCode,
+    reset,
+    status,
+  };
+};

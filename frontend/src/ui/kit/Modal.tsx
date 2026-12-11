@@ -16,63 +16,85 @@ import { Button } from './Button';
 
 type ModalProps = {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange?: (open: boolean) => void;
   trigger?: ReactElement;
   title: string;
   description?: string;
   closeDisabled?: boolean;
+  dismissible?: boolean;
+  priority?: 'normal' | 'high';
   onCloseAutoFocus?: (event: Event) => void;
-  children: ReactNode;
+  children?: ReactNode;
   footer?: ReactNode;
+};
+
+const preventDismiss = (event: Event) => {
+  event.preventDefault();
 };
 
 export const Modal = ({
   children,
   closeDisabled = false,
   description,
+  dismissible = true,
   footer,
   onCloseAutoFocus,
   onOpenChange,
   open,
+  priority = 'normal',
   title,
   trigger,
 }: ModalProps) => {
+  const priorityClassName =
+    priority === 'high' ? 'modal-priority-top' : undefined;
+
   const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && closeDisabled) return;
-    onOpenChange(nextOpen);
+    if (!nextOpen && (closeDisabled || !dismissible)) return;
+    onOpenChange?.(nextOpen);
   };
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogPortal>
-        <DialogOverlay />
-        <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
+        <DialogOverlay className={priorityClassName} />
+        <DialogContent
+          className={priorityClassName}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onEscapeKeyDown={dismissible ? undefined : preventDismiss}
+          onPointerDownOutside={dismissible ? undefined : preventDismiss}
+          onInteractOutside={dismissible ? undefined : preventDismiss}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
-            <DialogClose asChild>
-              <Button
-                variant="ghost"
-                className="icon-button"
-                aria-label="Chiudi"
-                disabled={closeDisabled}>
-                <X size={22} aria-hidden="true" />
-              </Button>
-            </DialogClose>
+            {dismissible && (
+              <DialogClose asChild>
+                <Button
+                  variant="ghost"
+                  className="icon-button"
+                  aria-label="Chiudi"
+                  disabled={closeDisabled}>
+                  <X size={22} aria-hidden="true" />
+                </Button>
+              </DialogClose>
+            )}
           </DialogHeader>
           {description && (
             <DialogDescription className="modal-description">
               {description}
             </DialogDescription>
           )}
-          <div className="modal-body">{children}</div>
-          {footer ?? (
+          {children !== undefined && children !== null && (
+            <div className="modal-body">{children}</div>
+          )}
+          {footer !== undefined ? (
+            footer
+          ) : dismissible ? (
             <DialogFooter>
               <DialogClose asChild>
                 <Button disabled={closeDisabled}>Chiudi</Button>
               </DialogClose>
             </DialogFooter>
-          )}
+          ) : null}
         </DialogContent>
       </DialogPortal>
     </Dialog>

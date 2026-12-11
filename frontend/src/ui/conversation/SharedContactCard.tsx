@@ -175,19 +175,16 @@ const ShareContactRow = ({ contatto, onShare }: ShareContactRowProps) => {
   );
 };
 
-type ShareContactPickerProps = {
-  scope: 'contatto' | 'gruppo';
-  targetId: TacitusId | GroupId;
+type ShareContactPickerProps = (
+  | { scope: 'contatto'; targetId: TacitusId }
+  | { scope: 'gruppo'; targetId: GroupId }
+) & {
   disabled: boolean;
   title?: string;
 };
 
-export const ShareContactPicker = ({
-  disabled,
-  scope,
-  targetId,
-  title,
-}: ShareContactPickerProps) => {
+export const ShareContactPicker = (props: ShareContactPickerProps) => {
+  const { disabled, title } = props;
   const dispatch = useDispatch();
   const [open, setOpen] = useState(false);
   const contatti = useSelector(selectContatti);
@@ -196,23 +193,23 @@ export const ShareContactPicker = ({
   const shareableContacts = contatti.filter(
     contatto =>
       !blocchi[contatto.tacitusId] &&
-      (scope !== 'contatto' || contatto.tacitusId !== targetId),
+      (props.scope !== 'contatto' || contatto.tacitusId !== props.targetId),
   );
 
   const handleOpenChange = (nextOpen: boolean) => setOpen(nextOpen);
 
   const handleShare = (contatto: ContattoCondiviso) => {
-    if (scope === 'gruppo') {
+    if (props.scope === 'gruppo') {
       dispatch(
         invioContattoCondivisoGruppoRichiesto({
-          groupId: targetId as GroupId,
+          groupId: props.targetId,
           contatto,
         }),
       );
     } else {
       dispatch(
         invioContattoCondivisoRichiesto({
-          tacitusId: targetId as TacitusId,
+          tacitusId: props.targetId,
           contatto,
         }),
       );

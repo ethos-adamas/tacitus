@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { solveContactRequestPow } from '../../generated/tacitus_protocol';
+import { solveContactRequestPow } from '../../infrastructure/protocol/protocolAdapter';
 import { haNicknameLocale, parseNicknameLocale } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { extractTacitusIdInput } from '../../infrastructure/contacts/contactLink';

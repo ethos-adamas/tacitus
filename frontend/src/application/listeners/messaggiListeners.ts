@@ -1,10 +1,11 @@
 import {
-  IdentityDocument,
   reconnectReceiptPayload,
-  verifyReconnectReceipt,
-} from '../../generated/tacitus_protocol';
+  verifyReconnectReceiptSignature,
+} from '../../infrastructure/protocol/protocolAdapter';
 import { riceviAlbum } from '../album/trasferimentiAlbum';
 import { riceviFrameFileContatto } from '../files/trasferimentiFile';
+import { isMessageVisibleInRealtime } from '../messaging/messageVisibility';
+import { sendEncryptedPeerFrame } from '../transfers/sendEncryptedPeerFrame';
 import {
   codaDrenata,
   contattoAssociato,
@@ -40,7 +41,7 @@ import {
   type Contatto,
   type RicevutaRiconnessione,
 } from '../../domain/relazioni';
-import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
+import type { TacitusId } from '../../domain/tacitusId';
 import {
   fromBase64Url,
   toBase64Url,
@@ -62,7 +63,6 @@ import {
 } from '../store/outboxSlice';
 import type { RootState } from '../store/store';
 import {
-  LEGACY_DEVICE_ID,
   generaMessaggioId,
   type GestoreSessioniSicure,
 } from '../../infrastructure/secure-session/sessioniSicure';
@@ -120,27 +120,25 @@ const verificaRicevutaRiconnessione = (
     sessioni.nicknamePeer?.(tacitusId, fromDeviceId) ??
     contatto.ricevutaRiconnessione?.nickname ??
     contatto.nickname;
-  const signer = new IdentityDocument(signerNickname, peerPublicKey);
-  try {
-    if (parseTacitusId(signer.id) !== tacitusId) {
-      throw new Error('Ricevuta di riconnessione non valida.');
-    }
-    verifyReconnectReceipt(ownId, signer, signatureBytes);
-    const publicKey = toBase64Url(peerPublicKey);
-    if (
-      contatto.ricevutaRiconnessione?.publicKey === publicKey &&
-      contatto.ricevutaRiconnessione.nickname === signer.nickname
-    ) {
-      return undefined;
-    }
-    return {
-      nickname: signer.nickname,
-      publicKey,
-      signature,
-    };
-  } finally {
-    signer.free();
+  const verified = verifyReconnectReceiptSignature({
+    beneficiaryId: ownId,
+    signerId: tacitusId,
+    signerNickname,
+    signerPublicKey: peerPublicKey,
+    signature: signatureBytes,
+  });
+  const publicKey = toBase64Url(peerPublicKey);
+  if (
+    contatto.ricevutaRiconnessione?.publicKey === publicKey &&
+    contatto.ricevutaRiconnessione.nickname === verified.nickname
+  ) {
+    return undefined;
   }
+  return {
+    nickname: verified.nickname,
+    publicKey,
+    signature,
+  };
 };
 
 const peerSupportaRicevuta = (
@@ -157,48 +155,15 @@ const inviaFrameSuDispositivi = (
   sessioni: GestoreSessioniSicure,
   relayAttivo: () => RelayCommands,
   cifraPerDispositivo: (deviceId?: string) => string,
-): string[] => {
-  const readyDevices = sessioni.dispositiviPronti?.(tacitusId) ?? [];
-  if (
-    readyDevices.length === 0 ||
-    (readyDevices.length === 1 && readyDevices[0] === LEGACY_DEVICE_ID)
-  ) {
-    const body = cifraPerDispositivo();
-    const requestId = relayAttivo().inviaMessaggio(tacitusId, body);
-    return typeof requestId === 'string' ? [requestId] : [];
-  }
-  const peerOnline = state.presenzeContatti?.[tacitusId] === 'online';
-  const onlineDevices =
-    state.relazioni?.dispositiviOnlinePerContatto?.[tacitusId] ?? [];
-  const onlineReady =
-    peerOnline &&
-    onlineDevices.length > 0 &&
-    !(onlineDevices.length === 1 && onlineDevices[0] === LEGACY_DEVICE_ID)
-      ? readyDevices.filter(dev => onlineDevices.includes(dev))
-      : [];
-  const offlineCapable =
-    state.relazioni?.relazioni?.[tacitusId]?.offlineCapable === true;
-  const targets = offlineCapable
-    ? Array.from(new Set([...onlineReady, ...readyDevices]))
-    : onlineReady.length > 0
-      ? onlineReady
-      : readyDevices;
-  const requests: string[] = [];
-  for (const deviceId of targets) {
-    const body =
-      deviceId === LEGACY_DEVICE_ID
-        ? cifraPerDispositivo()
-        : cifraPerDispositivo(deviceId);
-    const requestId =
-      deviceId === LEGACY_DEVICE_ID
-        ? relayAttivo().inviaMessaggio(tacitusId, body)
-        : relayAttivo().inviaMessaggio(tacitusId, body, deviceId);
-    if (typeof requestId === 'string') {
-      requests.push(requestId);
-    }
-  }
-  return requests;
-};
+): string[] =>
+  sendEncryptedPeerFrame({
+    state,
+    peer: tacitusId,
+    sessioni,
+    relay: relayAttivo(),
+    encryptForDevice: cifraPerDispositivo,
+    includeOfflineCapableDevices: true,
+  });
 
 const inviaRicevutaRiconnessione = async (
   tacitusId: TacitusId,
@@ -283,37 +248,6 @@ const sincronizzaRiconnessioniSalvate = (
   } catch {
     return;
   }
-};
-
-const isReactionVisibleInRealtime = (
-  isActiveChat: boolean,
-  targetMessageId: string,
-): boolean => {
-  if (!isActiveChat) return false;
-  if (
-    typeof document === 'undefined' ||
-    document.visibilityState !== 'visible'
-  ) {
-    return false;
-  }
-  const container = document.querySelector<HTMLElement>('.messages');
-  if (!container) return true;
-  let target: HTMLElement | undefined;
-  for (const node of container.querySelectorAll<HTMLElement>(
-    '[data-message-id]',
-  )) {
-    if (node.dataset.messageId === targetMessageId) {
-      target = node;
-      break;
-    }
-  }
-  if (!target) return false;
-  const containerRect = container.getBoundingClientRect();
-  if (containerRect.height <= 0) return true;
-  const nodeRect = target.getBoundingClientRect();
-  return (
-    nodeRect.bottom > containerRect.top && nodeRect.top < containerRect.bottom
-  );
 };
 
 const ownIdFromState = (state: RootState): TacitusId =>
@@ -1046,7 +980,7 @@ export const registerMessaggiListeners = (
               dispatch(statoCrittograficoAggiornato());
               return;
             }
-            const vistaInTempoReale = isReactionVisibleInRealtime(
+            const vistaInTempoReale = isMessageVisibleInRealtime(
               currentState.conversazioni?.idConversazioneAttiva ===
                 payload.tacitusId,
               contenuto.targetMessageId,

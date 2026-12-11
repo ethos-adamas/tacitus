@@ -7,8 +7,6 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { Bookmark, PenLine, Search, Users, X } from 'lucide-react';
-import type { GroupId } from '../../domain/gruppi';
-import type { TacitusId } from '../../domain/tacitusId';
 import {
   useRicercaGlobale,
   type GlobalChatMatch,
@@ -20,6 +18,7 @@ import {
 } from '../../infrastructure/search/messageSearchIndex';
 import { contactField } from '../contacts/contactField';
 import { Button } from '../kit/Button';
+import { formatMessageTime, formatShortDate } from './formatMessageTime';
 import HighlightedText from './HighlightedText';
 
 type GlobalSearchPanelProps = {
@@ -45,16 +44,9 @@ const formatResultTimestamp = (timestamp: number): string => {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return date.toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
+    return formatMessageTime(timestamp);
   }
-  return date.toLocaleDateString([], {
-    day: '2-digit',
-    month: '2-digit',
-  });
+  return formatShortDate(timestamp);
 };
 
 type ChatResultRowProps = {
@@ -69,11 +61,11 @@ const ChatResultRow = ({ active, chat, onSelect }: ChatResultRowProps) => {
     <Button
       type="button"
       variant="ghost"
-      className={`!grid global-search-chat-row${active ? ' selected' : ''}`}
+      className={`global-search-chat-row${active ? ' selected' : ''}`}
       onClick={handleClick}>
       <span
         className="avatar"
-        data-field={contactField(chat.scopeId as TacitusId | GroupId)}
+        data-field={contactField(chat.scopeId)}
         aria-hidden="true">
         {chat.kind === 'gruppo' ? (
           <Users size={18} />
@@ -131,11 +123,11 @@ const MessageResultRow = ({ active, hit, onSelect }: MessageResultRowProps) => {
     <Button
       type="button"
       variant="ghost"
-      className={`!grid global-search-hit${active ? ' selected' : ''}`}
+      className={`global-search-hit${active ? ' selected' : ''}`}
       onClick={handleClick}>
       <span
         className="avatar"
-        data-field={contactField(hit.scopeId as TacitusId | GroupId)}
+        data-field={contactField(hit.scopeId)}
         aria-hidden="true">
         {hit.kind === 'gruppo' ? (
           <Users size={18} />

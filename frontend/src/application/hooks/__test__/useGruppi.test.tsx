@@ -10,13 +10,12 @@ import {
   it,
   vi,
 } from 'vitest';
+import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
 import {
-  IdentityDocument,
-  initSync,
-  verifyGroupDissolve,
-  verifyGroupMember,
-  verifyGroupRevoke,
-} from '../../../generated/tacitus_protocol';
+  verifyGroupDissolveCertificate,
+  verifyGroupMemberCertificate,
+  verifyGroupRevocationCertificate,
+} from '../../../infrastructure/protocol/protocolAdapter';
 import { fromBase64Url } from '../../../infrastructure/encoding/base64Url';
 import {
   memorizzaIdentitaLocale,
@@ -52,27 +51,6 @@ import {
   useGruppoAttivo,
 } from '../useGruppi';
 
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return fs.readFileSync(wasmPath);
-};
-
 const createMockRelay = (): RelayCommands => ({
   aggiungiContatto: vi.fn(),
   annullaIntento: vi.fn(),
@@ -105,7 +83,7 @@ describe('useGruppi hook', () => {
   let relay: RelayCommands;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     alice = await createIdentity('alice');
     bob = await createIdentity('bob');
     carol = await createIdentity('carol');
@@ -164,85 +142,92 @@ describe('useGruppi hook', () => {
     expect(relay.uniscitiAlGruppo).toHaveBeenCalledTimes(1);
     expect(relay.inviaInvitoGruppo).toHaveBeenCalledTimes(1);
     const joinArgs = vi.mocked(relay.uniscitiAlGruppo).mock.calls[0][0];
-    const aliceDoc = new IdentityDocument(alice.nickname, alice.publicKey);
-    try {
-      expect(() =>
-        verifyGroupMember(
-          groupId,
-          aliceDoc,
-          alice.tacitusId,
-          1n,
-          'Olivetti',
-          fromBase64Url(joinArgs.memberSignature),
-        ),
-      ).not.toThrow();
+    expect(
+      verifyGroupMemberCertificate({
+        groupId,
+        creatorId: alice.tacitusId,
+        creatorNickname: alice.nickname,
+        creatorPublicKey: alice.publicKey,
+        memberId: alice.tacitusId,
+        epoch: 1,
+        groupName: 'Olivetti',
+        signature: fromBase64Url(joinArgs.memberSignature),
+      }),
+    ).toBe(true);
 
-      // When: invita Carol poi annulla
-      await act(async () => {
-        await result.current.invitaContatto(groupId, carol.tacitusId);
-      });
-      expect(
-        store.getState().gruppi.perGruppo[groupId].invitatiInAttesa[
-          carol.tacitusId
-        ],
-      ).toBeDefined();
-      act(() => {
-        result.current.annullaInvito(groupId, carol.tacitusId);
-      });
-      expect(
-        store.getState().gruppi.perGruppo[groupId].invitatiInAttesa[
-          carol.tacitusId
-        ],
-      ).toBeUndefined();
+    // When: invita Carol poi annulla
+    await act(async () => {
+      await result.current.invitaContatto(groupId, carol.tacitusId);
+    });
+    expect(
+      store.getState().gruppi.perGruppo[groupId].invitatiInAttesa[
+        carol.tacitusId
+      ],
+    ).toBeDefined();
+    act(() => {
+      result.current.annullaInvito(groupId, carol.tacitusId);
+    });
+    expect(
+      store.getState().gruppi.perGruppo[groupId].invitatiInAttesa[
+        carol.tacitusId
+      ],
+    ).toBeUndefined();
 
-      // When: rimuove Bob -> firma revoca epoca 2 e poi lo re-invita con epoca 3
-      await act(async () => {
-        await result.current.rimuoviMembro(groupId, bob.tacitusId);
-      });
-      const removeArgs = vi.mocked(relay.rimuoviMembroGruppo).mock.calls[0][0];
-      expect(removeArgs.epoch).toBe(2);
-      expect(() =>
-        verifyGroupRevoke(
-          groupId,
-          aliceDoc,
-          bob.tacitusId,
-          2n,
-          fromBase64Url(removeArgs.revocationSignature),
-        ),
-      ).not.toThrow();
+    // When: rimuove Bob -> firma revoca epoca 2 e poi lo re-invita con epoca 3
+    await act(async () => {
+      await result.current.rimuoviMembro(groupId, bob.tacitusId);
+    });
+    const removeArgs = vi.mocked(relay.rimuoviMembroGruppo).mock.calls[0][0];
+    expect(removeArgs.epoch).toBe(2);
+    expect(
+      verifyGroupRevocationCertificate({
+        groupId,
+        creatorId: alice.tacitusId,
+        creatorNickname: alice.nickname,
+        creatorPublicKey: alice.publicKey,
+        revokedMemberId: bob.tacitusId,
+        epoch: 2,
+        signature: fromBase64Url(removeArgs.revocationSignature),
+      }),
+    ).toBe(true);
 
-      await act(async () => {
-        await result.current.invitaContatto(groupId, bob.tacitusId);
-      });
-      const reinviteArgs = vi.mocked(relay.inviaInvitoGruppo).mock.calls[2][0];
-      expect(reinviteArgs.memberEpoch).toBe(3);
-      expect(() =>
-        verifyGroupMember(
-          groupId,
-          aliceDoc,
-          bob.tacitusId,
-          3n,
-          'Olivetti',
-          fromBase64Url(reinviteArgs.memberSignature),
-        ),
-      ).not.toThrow();
+    await act(async () => {
+      await result.current.invitaContatto(groupId, bob.tacitusId);
+    });
+    const reinviteArgs = vi.mocked(relay.inviaInvitoGruppo).mock.calls[2][0];
+    expect(reinviteArgs.memberEpoch).toBe(3);
+    expect(
+      verifyGroupMemberCertificate({
+        groupId,
+        creatorId: alice.tacitusId,
+        creatorNickname: alice.nickname,
+        creatorPublicKey: alice.publicKey,
+        memberId: bob.tacitusId,
+        epoch: 3,
+        groupName: 'Olivetti',
+        signature: fromBase64Url(reinviteArgs.memberSignature),
+      }),
+    ).toBe(true);
 
-      // When: bozza e invio + scioglimento globale
-      act(() => {
-        result.current.aggiornaBozzaGruppo(groupId, 'bozza');
-        result.current.inviaMessaggioGruppo(groupId);
-      });
-      await act(async () => {
-        await result.current.eliminaGruppo(groupId);
-      });
-      const [, dissolveSig] = vi.mocked(relay.eliminaGruppo).mock.calls[0];
-      expect(() =>
-        verifyGroupDissolve(groupId, aliceDoc, fromBase64Url(dissolveSig)),
-      ).not.toThrow();
-      expect(store.getState().gruppi.perGruppo[groupId]).toBeUndefined();
-    } finally {
-      aliceDoc.free();
-    }
+    // When: bozza e invio + scioglimento globale
+    act(() => {
+      result.current.aggiornaBozzaGruppo(groupId, 'bozza');
+      result.current.inviaMessaggioGruppo(groupId);
+    });
+    await act(async () => {
+      await result.current.eliminaGruppo(groupId);
+    });
+    const [, dissolveSig] = vi.mocked(relay.eliminaGruppo).mock.calls[0];
+    expect(
+      verifyGroupDissolveCertificate({
+        groupId,
+        creatorId: alice.tacitusId,
+        creatorNickname: alice.nickname,
+        creatorPublicKey: alice.publicKey,
+        signature: fromBase64Url(dissolveSig),
+      }),
+    ).toBe(true);
+    expect(store.getState().gruppi.perGruppo[groupId]).toBeUndefined();
   });
 
   it('gestisce accetta, rifiuta, uscita dal gruppo ed eliminaCronologiaLocale lato Membro', async () => {

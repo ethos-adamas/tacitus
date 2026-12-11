@@ -75,14 +75,34 @@ type CommonMessageComposerProps = {
   onSend: () => void;
 };
 
+type TransferTarget =
+  | { scope: 'contatto'; tacitusId: TacitusId }
+  | { scope: 'gruppo'; tacitusId: GroupId };
+
 type MessageComposerProps = CommonMessageComposerProps &
   (
     | {
         allowPhotos?: true;
-        scope?: 'contatto' | 'gruppo';
-        tacitusId: TacitusId | GroupId;
+        scope?: 'contatto';
+        tacitusId: TacitusId;
         photosDisabled?: boolean;
         photosDisabledTitle?: string;
+      }
+    | {
+        allowPhotos?: true;
+        scope: 'gruppo';
+        tacitusId: GroupId;
+        photosDisabled?: boolean;
+        photosDisabledTitle?: string;
+      }
+    | {
+        allowPhotos: 'direct';
+        photosDisabled?: boolean;
+        photoTitle?: string;
+        fileTitle?: string;
+        onDirectPhotos: (files: File[]) => void;
+        onDirectFile: (file: File) => void;
+        onDirectAttachmentError: (reason: unknown) => void;
       }
     | {
         allowPhotos: false;
@@ -92,8 +112,7 @@ type MessageComposerProps = CommonMessageComposerProps &
   );
 
 type PhotoMessageComposerProps = CommonMessageComposerProps & {
-  scope: 'contatto' | 'gruppo';
-  tacitusId: TacitusId | GroupId;
+  target: TransferTarget;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   photosDisabled?: boolean;
   photosDisabledTitle?: string;
@@ -115,8 +134,7 @@ const PhotoMessageComposer = ({
   photosDisabledTitle,
   placeholder,
   replyBanner,
-  scope,
-  tacitusId,
+  target,
   theme,
   value,
 }: PhotoMessageComposerProps) => {
@@ -132,9 +150,9 @@ const PhotoMessageComposer = ({
     sendDisabled,
     sending,
   } = useAnteprimaAlbum(
-    tacitusId,
+    target.tacitusId,
     disabled || Boolean(forcePhotosDisabled),
-    scope,
+    target.scope,
   );
   const hasReadyAlbum = foto.length > 0 && !sendDisabled;
   const valueRef = useRef(value);
@@ -159,15 +177,17 @@ const PhotoMessageComposer = ({
         return;
       }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[role="dialog"], [role="alertdialog"]')) return;
+      const targetElement = event.target as HTMLElement | null;
+      if (targetElement?.closest('[role="dialog"], [role="alertdialog"]')) {
+        return;
+      }
       if (
-        target &&
-        (target.tagName === 'BUTTON' ||
-          target.tagName === 'A' ||
-          target.tagName === 'INPUT' ||
-          target.tagName === 'SELECT' ||
-          target.tagName === 'TEXTAREA')
+        targetElement &&
+        (targetElement.tagName === 'BUTTON' ||
+          targetElement.tagName === 'A' ||
+          targetElement.tagName === 'INPUT' ||
+          targetElement.tagName === 'SELECT' ||
+          targetElement.tagName === 'TEXTAREA')
       ) {
         return;
       }
@@ -182,10 +202,10 @@ const PhotoMessageComposer = ({
   }, [hasReadyAlbum, onSend, sendAlbum]);
 
   const handleSendFile = (file: File) => {
-    if (scope === 'gruppo') {
-      void inviaFileGruppo(tacitusId as GroupId, file);
+    if (target.scope === 'gruppo') {
+      void inviaFileGruppo(target.tacitusId, file);
     } else {
-      void inviaFileContatto(tacitusId as TacitusId, file);
+      void inviaFileContatto(target.tacitusId, file);
     }
   };
   const attachment: ReactNode = (
@@ -200,17 +220,29 @@ const PhotoMessageComposer = ({
         title={photosDisabledTitle ?? 'Allega file'}
         onFile={handleSendFile}
       />
-      <ShareContactPicker
-        scope={scope}
-        targetId={tacitusId}
-        disabled={disabled}
-      />
+      {target.scope === 'gruppo' ? (
+        <ShareContactPicker
+          scope="gruppo"
+          targetId={target.tacitusId}
+          disabled={disabled}
+        />
+      ) : (
+        <ShareContactPicker
+          scope="contatto"
+          targetId={target.tacitusId}
+          disabled={disabled}
+        />
+      )}
     </>
   );
 
   return (
     <div className="message-composer">
-      <AlbumTransferStatus tacitusId={tacitusId} scope={scope} />
+      {target.scope === 'gruppo' ? (
+        <AlbumTransferStatus scope="gruppo" tacitusId={target.tacitusId} />
+      ) : (
+        <AlbumTransferStatus scope="contatto" tacitusId={target.tacitusId} />
+      )}
       <AlbumPreview
         foto={foto}
         preparing={preparing}
@@ -349,10 +381,62 @@ const MessageComposer = (props: MessageComposerProps) => {
     );
   }
 
+  if (props.allowPhotos === 'direct') {
+    const directPhotosDisabled =
+      props.disabled || Boolean(props.photosDisabled);
+    const directAttachment: ReactNode = (
+      <>
+        <PhotoPicker
+          disabled={directPhotosDisabled}
+          title={props.photoTitle ?? 'Aggiungi foto'}
+          onFiles={props.onDirectPhotos}
+        />
+        <FilePicker
+          disabled={directPhotosDisabled}
+          title={props.fileTitle ?? 'Allega file'}
+          onFile={props.onDirectFile}
+        />
+      </>
+    );
+    return (
+      <div className="message-composer">
+        {replyBanner}
+        {mentionMenu}
+        <PhotoDropzone
+          disabled={directPhotosDisabled}
+          onFiles={props.onDirectPhotos}
+          onFile={props.onDirectFile}
+          onFilesError={props.onDirectAttachmentError}>
+          <EmojiComposer
+            value={props.value}
+            maxLength={props.maxLength}
+            placeholder={props.placeholder}
+            disabled={props.disabled}
+            theme={props.theme}
+            attachment={directAttachment}
+            inputRef={inputRef}
+            onFiles={directPhotosDisabled ? undefined : props.onDirectPhotos}
+            onFilesError={
+              directPhotosDisabled ? undefined : props.onDirectAttachmentError
+            }
+            onFocus={onFocusInput}
+            onEscapeWhenIdle={escapeCancelReply}
+            onChange={props.onChange}
+            onSend={props.onSend}
+          />
+        </PhotoDropzone>
+      </div>
+    );
+  }
+
+  const target: TransferTarget =
+    props.scope === 'gruppo'
+      ? { scope: 'gruppo', tacitusId: props.tacitusId }
+      : { scope: 'contatto', tacitusId: props.tacitusId };
+
   return (
     <PhotoMessageComposer
-      scope={props.scope ?? 'contatto'}
-      tacitusId={props.tacitusId}
+      target={target}
       value={props.value}
       theme={props.theme}
       disabled={props.disabled}

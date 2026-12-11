@@ -20,13 +20,9 @@ import type { RootState } from '../store/store';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import {
   LEGACY_DEVICE_ID,
-  type GestoreSessioniSicure,
-} from '../../infrastructure/secure-session/sessioniSicure';
-
-const peerIdFromCompositeKey = (key: string): TacitusId => {
-  const separator = key.indexOf('::');
-  return (separator >= 0 ? key.slice(0, separator) : key) as TacitusId;
-};
+  extractPeerIdFromCompositeKey,
+} from '../../infrastructure/secure-session/compositePeerKey';
+import type { GestoreSessioniSicure } from '../../infrastructure/secure-session/sessioniSicure';
 
 export const registerSessioniSicureListeners = (
   startListening: StartListening,
@@ -326,7 +322,7 @@ export const registerSessioniSicureListeners = (
       const ids = new Set<TacitusId>([
         ...(Object.keys(state.relazioni?.contatti ?? {}) as TacitusId[]),
         ...(Object.keys(state.sessioniSicure ?? {}) as TacitusId[]),
-        ...sessionKeys.map(peerIdFromCompositeKey),
+        ...sessionKeys.map(extractPeerIdFromCompositeKey),
       ]);
       ids.forEach(tacitusId => {
         const offlineCapable =

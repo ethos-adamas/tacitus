@@ -21,7 +21,10 @@ import {
   X,
 } from 'lucide-react';
 import { useElencoConversazioni } from '../../application/hooks/useElencoConversazioni';
-import { useGruppi } from '../../application/hooks/useGruppi';
+import {
+  useAzioniGruppi,
+  useElencoGruppi,
+} from '../../application/hooks/useGruppi';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
@@ -38,13 +41,17 @@ import {
   type VoceElencoConversazioni,
   type VoceElencoGruppo,
 } from '../../application/store/selectors';
-import type { GroupId, InvitoGruppoRicevuto } from '../../domain/gruppi';
+import {
+  parseGroupId,
+  type GroupId,
+  type InvitoGruppoRicevuto,
+} from '../../domain/gruppi';
 import {
   nomeVisualizzatoContatto,
   type RichiestaContattoRicevuta,
   type StatoContatto,
 } from '../../domain/relazioni';
-import type { TacitusId } from '../../domain/tacitusId';
+import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import {
   capturePendingContactLink,
   clearPendingContactLink,
@@ -123,7 +130,7 @@ const ConversationRow = memo(
       <Button
         type="button"
         variant="ghost"
-        className={`!grid contact ${stato} ${attiva ? 'selected' : ''}`}
+        className={`contact ${stato} ${attiva ? 'selected' : ''}`}
         aria-current={attiva ? 'true' : undefined}
         aria-label={`${accessibleName}, ${statusLabel[stato]}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
         title={`${accessibleName} · ${statusLabel[stato]}`}
@@ -200,7 +207,7 @@ const GroupInviteRow = memo(
         <Button
           type="button"
           variant="ghost"
-          className="!grid contact group-invite"
+          className="contact group-invite"
           aria-label={expandLabel}
           title={expandLabel}
           onClick={onExpand}>
@@ -277,7 +284,7 @@ const GroupRow = memo(
       <Button
         type="button"
         variant="ghost"
-        className={`!grid contact ${stateClass} ${attiva ? 'selected' : ''}`}
+        className={`contact ${stateClass} ${attiva ? 'selected' : ''}`}
         aria-current={attiva ? 'true' : undefined}
         aria-label={`${nome}, ${label}${silenziato ? ', silenziato' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
         title={`${nome} · ${label}${silenziato ? ' · silenziato' : ''}`}
@@ -382,7 +389,7 @@ const ContactRequestRow = memo(
         <Button
           type="button"
           variant="ghost"
-          className="!grid contact contact-request"
+          className="contact contact-request"
           aria-label={expandLabel}
           title={expandLabel}
           onClick={onExpand}>
@@ -424,13 +431,8 @@ const ConversationList = () => {
       : undefined,
   );
   const { seleziona, voci } = useElencoConversazioni();
-  const {
-    accettaInvito,
-    gruppi,
-    invitiRicevuti,
-    rifiutaInvito,
-    selezionaGruppo,
-  } = useGruppi();
+  const { gruppi, invitiRicevuti } = useElencoGruppi();
+  const { accettaInvito, rifiutaInvito, selezionaGruppo } = useAzioniGruppi();
   const { accettaRichiesta, bloccaRichiesta, rifiutaRichiesta } =
     useRelazioni();
   const richiesteRicevute = useSelector(selectRichiesteContattoRicevute);
@@ -476,31 +478,38 @@ const ConversationList = () => {
     setGlobalSearchOpen(false);
   }, []);
 
-  const handleGlobalSelectChat = useCallback(
+  const selectSearchScope = useCallback(
     (scopeId: string, kind: SearchChatKind) => {
       if (kind === 'salvati') {
         dispatch(messaggiSalvatiSelezionati(true));
       } else if (kind === 'gruppo') {
-        selezionaGruppo(scopeId as GroupId);
+        const matchedGroupId =
+          gruppi.find(gruppo => gruppo.groupId === scopeId)?.groupId ??
+          parseGroupId(scopeId);
+        selezionaGruppo(matchedGroupId);
       } else {
-        seleziona(scopeId as TacitusId);
+        const matchedContactId =
+          conversazioni.find(voce => voce.tacitusId === scopeId)?.tacitusId ??
+          parseTacitusId(scopeId);
+        seleziona(matchedContactId);
       }
     },
-    [dispatch, seleziona, selezionaGruppo],
+    [conversazioni, dispatch, gruppi, seleziona, selezionaGruppo],
+  );
+
+  const handleGlobalSelectChat = useCallback(
+    (scopeId: string, kind: SearchChatKind) => {
+      selectSearchScope(scopeId, kind);
+    },
+    [selectSearchScope],
   );
 
   const handleGlobalSelectMessage = useCallback(
     (scopeId: string, kind: SearchChatKind, messageId: string) => {
-      if (kind === 'salvati') {
-        dispatch(messaggiSalvatiSelezionati(true));
-      } else if (kind === 'gruppo') {
-        selezionaGruppo(scopeId as GroupId);
-      } else {
-        seleziona(scopeId as TacitusId);
-      }
+      selectSearchScope(scopeId, kind);
       dispatch(navigazioneMessaggioRichiesta({ scopeId, messageId }));
     },
-    [dispatch, seleziona, selezionaGruppo],
+    [dispatch, selectSearchScope],
   );
 
   useEffect(() => {

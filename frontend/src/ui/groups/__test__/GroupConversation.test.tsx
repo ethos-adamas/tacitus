@@ -66,7 +66,8 @@ const { loadAlbum, mockAlbumHook, mockUseGruppi } = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../application/hooks/useGruppi', () => ({
-  useGruppi: () => mockUseGruppi,
+  useGruppoAttivo: () => mockUseGruppi.gruppoAttivo,
+  useAzioniGruppi: () => mockUseGruppi,
 }));
 vi.mock('../../../application/hooks/useAnteprimaAlbum', () => ({
   useAnteprimaAlbum: (_scopeId: unknown, disabled: boolean) => ({

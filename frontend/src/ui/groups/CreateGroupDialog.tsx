@@ -5,7 +5,7 @@ import {
   type FormEvent,
   type ReactElement,
 } from 'react';
-import { useGruppi } from '../../application/hooks/useGruppi';
+import { useAzioniGruppi } from '../../application/hooks/useGruppi';
 import { useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
 import {
@@ -65,7 +65,7 @@ const CreateGroupDialogBody = ({
   onClose,
   trigger,
 }: CreateGroupDialogProps) => {
-  const { creaGruppo } = useGruppi();
+  const { creaGruppo } = useAzioniGruppi();
   const contatti = useSelector(selectContatti);
   const [nomeInserito, setNomeInserito] = useState('');
   const [selectedIds, setSelectedIds] = useState<

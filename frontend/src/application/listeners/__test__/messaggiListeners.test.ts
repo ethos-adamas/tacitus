@@ -8,12 +8,11 @@ import {
   it,
   vi,
 } from 'vitest';
+import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
 import {
-  IdentityDocument,
-  initSync,
   reconnectReceiptPayload,
-  verifyReconnectReceipt,
-} from '../../../generated/tacitus_protocol';
+  verifyReconnectReceiptSignature,
+} from '../../../infrastructure/protocol/protocolAdapter';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
   fromBase64Url,
@@ -223,34 +222,13 @@ describe('ricezione dei Messaggi cifrati', () => {
   });
 });
 
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return fs.readFileSync(wasmPath);
-};
-
 describe('ricevuta di riconnessione crittografica', () => {
   let ownIdentity: LocalIdentity;
   let aliceIdentity: LocalIdentity;
   let malloryIdentity: LocalIdentity;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     ownIdentity = await createIdentity('local');
     aliceIdentity = await createIdentity('alice');
     malloryIdentity = await createIdentity('mallory');
@@ -330,21 +308,15 @@ describe('ricevuta di riconnessione crittografica', () => {
     expect(sealedBody.startsWith('sealed:')).toBe(true);
     const frame = JSON.parse(sealedBody.slice('sealed:'.length));
     expect(frame.type).toBe('reconnect.receipt');
-    const ownDoc = new IdentityDocument(
-      ownIdentity.nickname,
-      ownIdentity.publicKey,
-    );
-    try {
-      expect(() =>
-        verifyReconnectReceipt(
-          aliceIdentity.tacitusId,
-          ownDoc,
-          fromBase64Url(frame.signature),
-        ),
-      ).not.toThrow();
-    } finally {
-      ownDoc.free();
-    }
+    expect(() =>
+      verifyReconnectReceiptSignature({
+        beneficiaryId: aliceIdentity.tacitusId,
+        signerId: ownIdentity.tacitusId,
+        signerNickname: ownIdentity.nickname,
+        signerPublicKey: ownIdentity.publicKey,
+        signature: fromBase64Url(frame.signature),
+      }),
+    ).not.toThrow();
   });
 
   it('non invia reconnect.receipt a un peer 1.4.0 privo della capability reconnect_receipt', async () => {
@@ -528,7 +500,7 @@ describe('consegna offline 1-a-1, persistenza ratchet e queue.drained', () => {
   let bob: LocalIdentity;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     const raw = await Promise.all([
       createIdentity('alice'),
       createIdentity('bob'),
@@ -1156,7 +1128,7 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
   let bob: LocalIdentity;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     const raw = await Promise.all([
       createIdentity('alicerr'),
       createIdentity('bobrr'),

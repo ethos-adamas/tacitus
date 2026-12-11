@@ -1,6 +1,5 @@
 import { useMemo, type ReactElement } from 'react';
 import { Copy, Link2, Share2 } from 'lucide-react';
-import { encode } from 'uqr';
 import {
   avvisoMostrato,
   erroreMostrato,
@@ -16,6 +15,7 @@ import {
 } from '../../infrastructure/contacts/contactLink';
 import { Button } from '../kit/Button';
 import { Modal } from '../kit/Modal';
+import { QrCode } from '../kit/QrCode';
 
 type ShareIdentityDialogProps = {
   open: boolean;
@@ -24,19 +24,6 @@ type ShareIdentityDialogProps = {
   trigger?: ReactElement;
   nickname: string;
   tacitusId: TacitusId;
-};
-
-const buildQrSvgPath = (matrix: boolean[][]): string => {
-  const segments: string[] = [];
-  for (let row = 0; row < matrix.length; row += 1) {
-    const line = matrix[row];
-    for (let col = 0; col < line.length; col += 1) {
-      if (line[col]) {
-        segments.push(`M${col},${row}h1v1h-1z`);
-      }
-    }
-  }
-  return segments.join('');
 };
 
 const ShareIdentityDialogBody = ({
@@ -49,13 +36,6 @@ const ShareIdentityDialogBody = ({
 }: ShareIdentityDialogProps) => {
   const dispatch = useDispatch();
   const contactLink = useMemo(() => buildContactLink(tacitusId), [tacitusId]);
-  const qr = useMemo(() => {
-    const encoded = encode(contactLink, { ecc: 'M', border: 2 });
-    return {
-      size: encoded.size,
-      path: buildQrSvgPath(encoded.data),
-    };
-  }, [contactLink]);
   const nativeShareAvailable = canNativeShare();
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -109,17 +89,11 @@ const ShareIdentityDialogBody = ({
         </div>
       }>
       <div className="share-identity-body">
-        <div className="share-qr-card">
-          <svg
-            className="share-qr-svg"
-            viewBox={`0 0 ${qr.size} ${qr.size}`}
-            shapeRendering="crispEdges"
-            role="img"
-            aria-label={`Codice QR per aggiungere ${nickname}`}>
-            <rect width={qr.size} height={qr.size} fill="#ffffff" />
-            <path d={qr.path} fill="#111111" />
-          </svg>
-        </div>
+        <QrCode
+          value={contactLink}
+          ecc="M"
+          label={`Codice QR per aggiungere ${nickname}`}
+        />
         <div className="share-identity-meta">
           <strong>{nickname}</strong>
           <code className="share-identity-code">{tacitusId}</code>

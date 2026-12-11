@@ -65,7 +65,7 @@ const SuggestionButton = ({
       role="option"
       aria-selected={selected}
       id={`emoji-suggestion-${index}`}
-      className={`!grid ${selected ? 'selected' : ''}`}
+      className={selected ? 'selected' : undefined}
       onClick={choose}>
       <span>{suggestion.unicode}</span>
       <span>

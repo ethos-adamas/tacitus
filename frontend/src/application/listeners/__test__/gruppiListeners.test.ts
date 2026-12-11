@@ -8,13 +8,13 @@ import {
   it,
   vi,
 } from 'vitest';
+import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
 import {
   generateGroupId,
   groupDissolvePayload,
   groupMemberPayload,
   groupRevokePayload,
-  initSync,
-} from '../../../generated/tacitus_protocol';
+} from '../../../infrastructure/protocol/protocolAdapter';
 import {
   parseGroupId,
   type GroupId,
@@ -117,27 +117,6 @@ vi.mock('../../../infrastructure/notifications/notifications', async () => {
   };
 });
 
-const loadWasmBytes = (): Uint8Array => {
-  const proc = (
-    globalThis as {
-      process?: {
-        cwd: () => string;
-        getBuiltinModule: (id: string) => {
-          existsSync: (path: string) => boolean;
-          readFileSync: (path: string) => Uint8Array;
-        };
-      };
-    }
-  ).process;
-  if (!proc) throw new Error('Node process unavailable in test.');
-  const fs = proc.getBuiltinModule('node:fs');
-  const localPath = `${proc.cwd()}/src/generated/tacitus_protocol_bg.wasm`;
-  const wasmPath = fs.existsSync(localPath)
-    ? localPath
-    : `${proc.cwd()}/frontend/src/generated/tacitus_protocol_bg.wasm`;
-  return fs.readFileSync(wasmPath);
-};
-
 const createMockRelay = (): RelayCommands => ({
   aggiungiContatto: vi.fn(),
   annullaIntento: vi.fn(),
@@ -171,7 +150,7 @@ describe('Listener dei Gruppi', () => {
   let mallory: LocalIdentity;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     const identities = await Promise.all([
       createIdentity('alice'),
       createIdentity('bob'),
@@ -2202,7 +2181,7 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
   let bob: LocalIdentity;
 
   beforeAll(async () => {
-    initSync({ module: loadWasmBytes() });
+    initProtocolForTest();
     const identities = await Promise.all([
       createIdentity('alicegrprr'),
       createIdentity('bobgrprr'),

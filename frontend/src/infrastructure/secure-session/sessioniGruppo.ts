@@ -2,7 +2,7 @@ import {
   GroupReceiverKey,
   GroupSenderKey,
   PeerSession,
-} from '../../generated/tacitus_protocol';
+} from '../protocol/protocolAdapter';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
@@ -13,30 +13,17 @@ import {
 } from '../identity/identityProvider';
 import {
   LEGACY_DEVICE_ID,
+  compositePeerPrefix,
+  formatCompositePeerKey,
+  formatPersistedPeerKey,
+  parseCompositePeerKey,
+} from './compositePeerKey';
+import {
   parseMessaggioDecifrato,
   type MessaggioDecifrato,
 } from './sessioniSicure';
 
 const MAX_RECEIVER_KEYS_PER_SENDER = 2;
-
-const peerDeviceKey = (peerId: TacitusId, deviceId?: string): string =>
-  `${peerId}::${deviceId || LEGACY_DEVICE_ID}`;
-
-const parsePeerDeviceKey = (
-  key: string,
-): { peerId: TacitusId; deviceId: string } => {
-  const separator = key.indexOf('::');
-  if (separator < 0) {
-    return { peerId: key as TacitusId, deviceId: LEGACY_DEVICE_ID };
-  }
-  return {
-    peerId: key.slice(0, separator) as TacitusId,
-    deviceId: key.slice(separator + 2) || LEGACY_DEVICE_ID,
-  };
-};
-
-const formatPersistedPeerKey = (peerId: TacitusId, deviceId: string): string =>
-  deviceId === LEGACY_DEVICE_ID ? peerId : `${peerId}::${deviceId}`;
 
 export class ChiaveRicezioneGruppoAssenteError extends Error {
   constructor() {
@@ -331,7 +318,8 @@ export const createSessioniGruppo = (
     for (const [key, distributedKeyId] of state.distributedKeyIds.entries()) {
       if (
         state.ownId &&
-        (key.startsWith(`${state.ownId}::`) || key === state.ownId)
+        (key.startsWith(compositePeerPrefix(state.ownId)) ||
+          key === state.ownId)
       ) {
         continue;
       }
@@ -343,7 +331,7 @@ export const createSessioniGruppo = (
   const eliminaPeerDevice = (state: GroupSessionState, targetKey: string) => {
     state.pairwise.get(targetKey)?.free();
     state.pairwise.delete(targetKey);
-    const parsed = parsePeerDeviceKey(targetKey);
+    const parsed = parseCompositePeerKey(targetKey);
     state.siblingPairwise.delete(parsed.deviceId);
     state.distributedKeyIds.delete(targetKey);
     state.receiverKeys.get(targetKey)?.forEach(key => key.free());
@@ -351,7 +339,7 @@ export const createSessioniGruppo = (
   };
 
   const eliminaPeer = (state: GroupSessionState, peerId: TacitusId) => {
-    const prefix = `${peerId}::`;
+    const prefix = compositePeerPrefix(peerId);
     for (const key of Array.from(state.pairwise.keys())) {
       if (key.startsWith(prefix)) {
         state.pairwise.get(key)?.free();
@@ -423,7 +411,10 @@ export const createSessioniGruppo = (
     identita: LocalIdentity,
     siblingDeviceId: string,
   ): Promise<void> => {
-    const targetKey = peerDeviceKey(identita.tacitusId, siblingDeviceId);
+    const targetKey = formatCompositePeerKey(
+      identita.tacitusId,
+      siblingDeviceId,
+    );
     const senderKey = state.senderKey;
     const sibling = state.siblingPairwise.get(siblingDeviceId);
     if (!senderKey || !sibling?.ready || !sibling.aesKey) return;
@@ -564,7 +555,10 @@ export const createSessioniGruppo = (
     body: string,
   ): Promise<{ prontaPairwise: boolean; pronto: boolean }> => {
     const localDeviceId = localDeviceIdOf(identita);
-    const senderCompositeKey = peerDeviceKey(identita.tacitusId, fromDeviceId);
+    const senderCompositeKey = formatCompositePeerKey(
+      identita.tacitusId,
+      fromDeviceId,
+    );
 
     if (kind === 'sender_key') {
       const sibling = state.siblingPairwise.get(fromDeviceId);
@@ -824,7 +818,7 @@ export const createSessioniGruppo = (
     peerId: TacitusId,
     deviceId: string,
   ) => {
-    const targetKey = peerDeviceKey(peerId, deviceId);
+    const targetKey = formatCompositePeerKey(peerId, deviceId);
     const senderKey = state.senderKey;
     const sessione = state.pairwise.get(targetKey);
     if (!senderKey || !sessione?.ready) return;
@@ -890,8 +884,8 @@ export const createSessioniGruppo = (
     peerId: TacitusId,
     deviceId: string,
   ): boolean =>
-    `${identita.tacitusId}::${localDeviceIdOf(identita)}` <
-    `${peerId}::${deviceId}`;
+    formatCompositePeerKey(identita.tacitusId, localDeviceIdOf(identita)) <
+    formatCompositePeerKey(peerId, deviceId);
 
   const sincronizzaMembri = (
     identita: LocalIdentity,
@@ -979,10 +973,10 @@ export const createSessioniGruppo = (
     const localHasDeviceId = localDevice !== LEGACY_DEVICE_ID;
     const targets: Array<{ peerId: TacitusId; deviceId: string }> = [];
     for (const peerId of nextPeerSet) {
-      const prefix = `${peerId}::`;
+      const prefix = compositePeerPrefix(peerId);
       const onlineDevices = onlineDevicesByMember?.[peerId] ?? [];
       if (onlineDevices.some(d => d !== LEGACY_DEVICE_ID)) {
-        const legacyKey = peerDeviceKey(peerId, LEGACY_DEVICE_ID);
+        const legacyKey = formatCompositePeerKey(peerId, LEGACY_DEVICE_ID);
         const existingLegacy = state.pairwise.get(legacyKey);
         if (existingLegacy && !existingLegacy.ready) {
           eliminaPeerDevice(state, legacyKey);
@@ -991,7 +985,7 @@ export const createSessioniGruppo = (
       const existingDevices: string[] = [];
       for (const existingKey of state.pairwise.keys()) {
         if (existingKey.startsWith(prefix)) {
-          existingDevices.push(parsePeerDeviceKey(existingKey).deviceId);
+          existingDevices.push(parseCompositePeerKey(existingKey).deviceId);
         }
       }
       let devices: string[];
@@ -1031,7 +1025,7 @@ export const createSessioniGruppo = (
         void distribuisciChiaveSibling(groupId, state, identita, deviceId);
         continue;
       }
-      const targetKey = peerDeviceKey(peerId, deviceId);
+      const targetKey = formatCompositePeerKey(peerId, deviceId);
       if (
         shouldInitiatePairwise(identita, peerId, deviceId) &&
         !state.pairwise.has(targetKey)
@@ -1071,7 +1065,7 @@ export const createSessioniGruppo = (
       throw new Error('Partecipante non autorizzato nel gruppo.');
     }
 
-    const senderCompositeKey = peerDeviceKey(fromId, fromDeviceId);
+    const senderCompositeKey = formatCompositePeerKey(fromId, fromDeviceId);
 
     if (isOwnSiblingDevice(identita, fromId, fromDeviceId)) {
       return riceviPairwiseSibling(
@@ -1189,12 +1183,13 @@ export const createSessioniGruppo = (
     if (!state) return false;
     if (deviceId !== undefined) {
       return (
-        state.pairwise.get(peerDeviceKey(peerId, deviceId))?.ready === true ||
+        state.pairwise.get(formatCompositePeerKey(peerId, deviceId))?.ready ===
+          true ||
         (!state.lastSyncedPeers.has(peerId) &&
           state.siblingPairwise.get(deviceId)?.ready === true)
       );
     }
-    const prefix = `${peerId}::`;
+    const prefix = compositePeerPrefix(peerId);
     for (const [key, sessione] of state.pairwise.entries()) {
       if (key.startsWith(prefix) && sessione.ready) return true;
     }
@@ -1220,7 +1215,7 @@ export const createSessioniGruppo = (
         isOwnSiblingDevice(identita, peerId, deviceId));
     if (!state || !allowed) return false;
     state.ownId = identita.tacitusId;
-    const targetKey = peerDeviceKey(peerId, deviceId);
+    const targetKey = formatCompositePeerKey(peerId, deviceId);
     if (isOwnSiblingDevice(identita, peerId, deviceId)) {
       if (state.siblingPairwise.has(deviceId)) {
         if (!force) return false;
@@ -1255,7 +1250,7 @@ export const createSessioniGruppo = (
       state.pairwise.forEach((sessione, compositeKey) => {
         if (!sessione.ready) return;
         try {
-          const { peerId, deviceId } = parsePeerDeviceKey(compositeKey);
+          const { peerId, deviceId } = parseCompositePeerKey(compositeKey);
           pairwise[formatPersistedPeerKey(peerId, deviceId)] =
             sessione.exportStateJson();
         } catch {
@@ -1275,7 +1270,7 @@ export const createSessioniGruppo = (
       if (activeKeyId) {
         state.distributedKeyIds.forEach((keyId, compositeKey) => {
           if (keyId === activeKeyId) {
-            const { peerId, deviceId } = parsePeerDeviceKey(compositeKey);
+            const { peerId, deviceId } = parseCompositePeerKey(compositeKey);
             distributedKeyIds[formatPersistedPeerKey(peerId, deviceId)] = keyId;
           }
         });
@@ -1291,7 +1286,7 @@ export const createSessioniGruppo = (
           }
         });
         if (Object.keys(exportedMap).length > 0) {
-          const { peerId, deviceId } = parsePeerDeviceKey(compositeKey);
+          const { peerId, deviceId } = parseCompositePeerKey(compositeKey);
           receiverKeys[formatPersistedPeerKey(peerId, deviceId)] = exportedMap;
         }
       });
@@ -1331,7 +1326,7 @@ export const createSessioniGruppo = (
         isOwnSiblingDevice(identita, peerId, deviceId);
 
       Object.entries(entry.pairwise).forEach(([rawKey, json]) => {
-        const { peerId, deviceId } = parsePeerDeviceKey(rawKey);
+        const { peerId, deviceId } = parseCompositePeerKey(rawKey);
         if (!isAllowedKey(peerId, deviceId)) return;
         try {
           const sessione = PeerSession.importStateJson(
@@ -1340,7 +1335,10 @@ export const createSessioniGruppo = (
             json,
           );
           if (sessione.ready) {
-            state.pairwise.set(peerDeviceKey(peerId, deviceId), sessione);
+            state.pairwise.set(
+              formatCompositePeerKey(peerId, deviceId),
+              sessione,
+            );
           } else {
             sessione.free();
           }
@@ -1362,20 +1360,23 @@ export const createSessioniGruppo = (
       const activeKeyId = state.senderKey?.keyId();
       if (activeKeyId) {
         Object.entries(entry.distributedKeyIds).forEach(([rawKey, keyId]) => {
-          const { peerId, deviceId } = parsePeerDeviceKey(rawKey);
+          const { peerId, deviceId } = parseCompositePeerKey(rawKey);
           if (
             peerId !== identita.tacitusId &&
             isAllowedKey(peerId, deviceId) &&
             keyId === activeKeyId
           ) {
-            state.distributedKeyIds.set(peerDeviceKey(peerId, deviceId), keyId);
+            state.distributedKeyIds.set(
+              formatCompositePeerKey(peerId, deviceId),
+              keyId,
+            );
           }
         });
       }
       Object.entries(entry.receiverKeys).forEach(([rawKey, keyMap]) => {
-        const { peerId, deviceId } = parsePeerDeviceKey(rawKey);
+        const { peerId, deviceId } = parseCompositePeerKey(rawKey);
         if (!isAllowedKey(peerId, deviceId)) return;
-        const compositeKey = peerDeviceKey(peerId, deviceId);
+        const compositeKey = formatCompositePeerKey(peerId, deviceId);
         Object.values(keyMap).forEach(json => {
           try {
             const receiverKey = GroupReceiverKey.importStateJson(
@@ -1441,7 +1442,7 @@ export const createSessioniGruppo = (
     const state = gruppi.get(groupId);
     const keyId = extractEnvelopeKeyId(body);
     const senderKeys = state?.receiverKeys.get(
-      peerDeviceKey(senderId, fromDeviceId),
+      formatCompositePeerKey(senderId, fromDeviceId),
     );
     const receiverKey = keyId ? senderKeys?.get(keyId) : undefined;
     if (!receiverKey) {

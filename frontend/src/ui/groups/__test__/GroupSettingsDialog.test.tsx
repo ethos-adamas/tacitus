@@ -33,7 +33,7 @@ const {
 }));
 
 vi.mock('../../../application/hooks/useGruppi', () => ({
-  useGruppi: () => ({
+  useAzioniGruppi: () => ({
     annullaInvito,
     eliminaCronologiaLocale,
     eliminaGruppo,

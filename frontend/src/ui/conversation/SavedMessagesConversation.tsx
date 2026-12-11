@@ -1,33 +1,10 @@
+import { memo, useCallback } from 'react';
+import { Bookmark, Ellipsis } from 'lucide-react';
 import {
-  lazy,
-  memo,
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-} from 'react';
-import { ArrowLeft, Bookmark, Ellipsis, Search } from 'lucide-react';
-import { salvaFileLocale } from '../../application/files/trasferimentiFile';
-import { useRicercaInChat } from '../../application/hooks/useRicercaMessaggi';
-import { messaggiSalvatiSelezionati } from '../../application/store/eventi';
-import { erroreMostrato } from '../../application/store/feedbackSlice';
-import {
-  useDispatch,
-  useSelector,
-  useStore,
-} from '../../application/store/hooks';
-import {
-  bozzaSalvatiAggiornata,
-  messaggioSalvatoAggiunto,
-  reazioneSalvataApplicata,
-  rispostaSalvatiImpostata,
-} from '../../application/store/messaggiSalvatiSlice';
-import { navigazioneMessaggioCompletata } from '../../application/store/navigazioneSlice';
+  useBozzaMessaggiSalvati,
+  useMessaggiSalvati,
+} from '../../application/hooks/useMessaggiSalvati';
+import { useSelector } from '../../application/store/hooks';
 import type { MessaggioGruppo } from '../../domain/gruppi';
 import {
   estrattoRisposta,
@@ -37,182 +14,20 @@ import {
 } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
 import type { TacitusId } from '../../domain/tacitusId';
-import { prepareImages } from '../../infrastructure/album/album';
-import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
-import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
-import { saveAlbum } from '../../infrastructure/persistence/localPersistence';
-import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
 import { contactField } from '../contacts/contactField';
-import EmojiComposer from '../emoji/EmojiComposer';
 import { Button } from '../kit/Button';
 import { Modal } from '../kit/Modal';
-import PhotoDropzone from '../kit/PhotoDropzone';
-import { AlbumGallery, PhotoPicker } from './Album';
 import ChatMediaSection from './ChatMediaSection';
-import ChatSearchBar from './ChatSearchBar';
-import { FileAttachmentCard, FilePicker } from './FileAttachment';
-import HighlightedText from './HighlightedText';
-import MessageContextMenu from './MessageContextMenu';
-import MessageReactions from './MessageReactions';
-import NewMessagesButton from './NewMessagesButton';
-import ReplyBanner from './ReplyBanner';
-import ReplyQuote from './ReplyQuote';
-import { useAlbumLightbox } from './useAlbumLightbox';
-import { useMessageContextTrigger } from './useMessageContextTrigger';
-import { useMessageJump } from './useMessageJump';
-import { useScrollToBottomOnKeyboard } from './useScrollToBottomOnKeyboard';
-import { useSmartConversationScroll } from './useSmartConversationScroll';
-import { useWindowedMessages } from './useWindowedMessages';
+import ConversationShell from './ConversationShell';
+import MessageBubbleRow from './MessageBubbleRow';
+import MessageComposer from './MessageComposer';
+import { useConversationTimeline } from './useConversationTimeline';
 
-const PhotoViewer = lazy(() => import('../kit/PhotoViewer'));
-
-type SavedMessageProps = {
-  message: Messaggio;
-  ownId: TacitusId;
-  showTimestamp: boolean;
-  highlighted: boolean;
-  highlightRanges?: readonly SearchMatchRange[];
-  onAlbumLoaded: (id: string, images: readonly string[]) => void;
-  onOpenPhoto: (albumId: string, index: number) => void;
-  onJumpToMessage: (messageId: string) => void;
-  onToggleReaction: (messageId: string, emoji: string) => void;
-  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
-  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
-};
-
-const SavedMessage = memo(
-  ({
-    highlighted,
-    highlightRanges,
-    message,
-    onAlbumLoaded,
-    onContextMenu,
-    onJumpToMessage,
-    onOpenPhoto,
-    onPointerCancel,
-    onPointerDown,
-    onPointerMove,
-    onPointerUp,
-    onToggleReaction,
-    ownId,
-    showTimestamp,
-  }: SavedMessageProps) => (
-    <article
-      data-message-id={message.id}
-      className={`message outgoing${highlighted ? ' message-highlighted' : ''}`}
-      onContextMenu={onContextMenu}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerCancel}>
-      {message.rispostaA && (
-        <ReplyQuote
-          replyTo={message.rispostaA}
-          authorName="Tu"
-          onJump={onJumpToMessage}
-        />
-      )}
-      {message.album ? (
-        <AlbumGallery
-          key={`${ownId}-${message.album.id}`}
-          tacitusId={ownId}
-          id={message.album.id}
-          onLoaded={onAlbumLoaded}
-          onOpen={onOpenPhoto}
-        />
-      ) : message.file ? (
-        <FileAttachmentCard scopeId={ownId} file={message.file} />
-      ) : (
-        <p>
-          <HighlightedText text={message.testo} ranges={highlightRanges} />
-        </p>
-      )}
-      {showTimestamp && (
-        <time dateTime={new Date(message.creatoIl).toISOString()}>
-          {new Date(message.creatoIl).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-          })}
-        </time>
-      )}
-      <MessageReactions
-        messageId={message.id}
-        reactions={message.reazioni}
-        ownId={ownId}
-        disabled={false}
-        onToggle={onToggleReaction}
-      />
-    </article>
-  ),
-);
-
-type SavedMessageHistoryProps = {
-  messages: readonly Messaggio[];
-  nextBoundaryMessage?: Messaggio;
-  ownId: TacitusId;
-  highlightedMessageId?: string;
-  rangesByMessageId?: ReadonlyMap<string, readonly SearchMatchRange[]>;
-  onAlbumLoaded: (id: string, images: readonly string[]) => void;
-  onOpenPhoto: (albumId: string, index: number) => void;
-  onJumpToMessage: (messageId: string) => void;
-  onToggleReaction: (messageId: string, emoji: string) => void;
-  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
-  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
-  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
-};
-
-const SavedMessageHistory = memo(
-  ({
-    highlightedMessageId,
-    messages,
-    nextBoundaryMessage,
-    onAlbumLoaded,
-    onContextMenu,
-    onJumpToMessage,
-    onOpenPhoto,
-    onPointerCancel,
-    onPointerDown,
-    onPointerMove,
-    onPointerUp,
-    onToggleReaction,
-    ownId,
-    rangesByMessageId,
-  }: SavedMessageHistoryProps) =>
-    messages.map((message, index) => {
-      const next = messages[index + 1] ?? nextBoundaryMessage;
-      return (
-        <SavedMessage
-          key={message.id}
-          message={message}
-          ownId={ownId}
-          showTimestamp={next?.direzione !== message.direzione}
-          highlighted={highlightedMessageId === message.id}
-          highlightRanges={rangesByMessageId?.get(message.id)}
-          onAlbumLoaded={onAlbumLoaded}
-          onOpenPhoto={onOpenPhoto}
-          onJumpToMessage={onJumpToMessage}
-          onToggleReaction={onToggleReaction}
-          onContextMenu={onContextMenu}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerCancel}
-        />
-      );
-    }),
-);
-
-type SavedComposerProps = {
-  ownId: TacitusId;
+type SavedConversationComposerProps = {
   theme: Tema;
   replyTo?: RiferimentoRisposta;
   focusSignal: number;
+  onChange: (value: string) => void;
   onCancelReply: () => void;
   onFocusInput: () => void;
   onSendText: () => void;
@@ -222,465 +37,129 @@ type SavedComposerProps = {
 };
 
 // Isolated draft subscriber: typing never re-renders SavedMessagesConversation or its history.
-const SavedComposer = memo(
+const SavedConversationComposer = memo(
   ({
     focusSignal,
     onAttachmentError,
     onCancelReply,
+    onChange,
     onFocusInput,
     onSendFile,
     onSendPhotos,
     onSendText,
     replyTo,
     theme,
-  }: SavedComposerProps) => {
-    const dispatch = useDispatch();
-    const draft = useSelector(state => state.messaggiSalvati.dati.bozza);
-    const inputRef = useRef<HTMLTextAreaElement | null>(null);
-
-    useEffect(() => {
-      if (!focusSignal) return;
-      inputRef.current?.focus({ preventScroll: true });
-    }, [focusSignal]);
-
-    const handleChange = useCallback(
-      (value: string) => dispatch(bozzaSalvatiAggiornata(value)),
-      [dispatch],
-    );
-
-    const attachment: ReactNode = (
-      <>
-        <PhotoPicker
-          disabled={false}
-          title="Salva foto"
-          onFiles={onSendPhotos}
-        />
-        <FilePicker disabled={false} title="Salva file" onFile={onSendFile} />
-      </>
-    );
-
+  }: SavedConversationComposerProps) => {
+    const draft = useBozzaMessaggiSalvati();
     return (
-      <div className="message-composer">
-        {replyTo && (
-          <ReplyBanner
-            replyTo={replyTo}
-            authorName="te stesso"
-            onCancel={onCancelReply}
-          />
-        )}
-        <PhotoDropzone
-          disabled={false}
-          onFiles={onSendPhotos}
-          onFile={onSendFile}
-          onFilesError={onAttachmentError}>
-          <EmojiComposer
-            value={draft}
-            maxLength={MAX_MESSAGE_LENGTH}
-            placeholder="Scrivi una nota salvata…"
-            disabled={false}
-            theme={theme}
-            attachment={attachment}
-            inputRef={inputRef}
-            onFiles={onSendPhotos}
-            onFilesError={onAttachmentError}
-            onFocus={onFocusInput}
-            onEscapeWhenIdle={replyTo ? onCancelReply : undefined}
-            onChange={handleChange}
-            onSend={onSendText}
-          />
-        </PhotoDropzone>
-      </div>
+      <MessageComposer
+        allowPhotos="direct"
+        value={draft}
+        maxLength={MAX_MESSAGE_LENGTH}
+        placeholder="Scrivi una nota salvata…"
+        disabled={false}
+        photoTitle="Salva foto"
+        fileTitle="Salva file"
+        theme={theme}
+        replyTo={replyTo}
+        replyAuthor="te stesso"
+        focusSignal={focusSignal}
+        onCancelReply={onCancelReply}
+        onFocusInput={onFocusInput}
+        onChange={onChange}
+        onSend={onSendText}
+        onDirectPhotos={onSendPhotos}
+        onDirectFile={onSendFile}
+        onDirectAttachmentError={onAttachmentError}
+      />
     );
   },
 );
 
-const SavedMessagesConversation = () => {
-  const dispatch = useDispatch();
-  const store = useStore();
-  const identitaState = useSelector(state => state.identitaLocale);
+type SavedMessagesContentProps = {
+  ownId: TacitusId;
+  messages: readonly Messaggio[];
+  replyTo?: RiferimentoRisposta;
+  onBack: () => void;
+  onDraftChange: (bozza: string) => void;
+  onSendText: () => void;
+  onSendPhotos: (files: File[]) => void;
+  onSendFile: (file: File) => void;
+  onAttachmentError: (reason: unknown) => void;
+  onSetReply: (rispostaA?: RiferimentoRisposta) => void;
+  onReact: (messageId: string, emoji: string | null) => void;
+};
+
+const SavedMessagesContent = ({
+  messages,
+  onAttachmentError,
+  onBack,
+  onDraftChange,
+  onReact,
+  onSendFile,
+  onSendPhotos,
+  onSendText,
+  onSetReply,
+  ownId,
+  replyTo,
+}: SavedMessagesContentProps) => {
   const theme = useSelector(state => state.tema.effettivo);
-  const messages = useSelector(state => state.messaggiSalvati.dati.messaggi);
-  const replyTo = useSelector(
-    state => state.messaggiSalvati.dati.rispostaInCorso,
-  );
-  const ownId =
-    identitaState.stato === 'pronta'
-      ? identitaState.identita.tacitusId
-      : undefined;
-  const pendingJump = useSelector(state =>
-    ownId && state.navigazione.messaggioDaRaggiungere?.scopeId === ownId
-      ? state.navigazione.messaggioDaRaggiungere
-      : undefined,
-  );
 
-  const messagesRef = useRef<HTMLDivElement>(null);
-
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [focusSignal, setFocusSignal] = useState(0);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchIndex, setSearchIndex] = useState(0);
-  const [searchFocusTrigger, setSearchFocusTrigger] = useState(0);
-
-  const scopeKey = ownId ?? 'saved-messages';
-  const { hits: searchHits, rangesByMessageId } = useRicercaInChat(
-    scopeKey,
-    'salvati',
-    'Messaggi salvati',
+  const timeline = useConversationTimeline({
+    scopeId: ownId,
+    kind: 'salvati',
+    title: 'Messaggi salvati',
     messages,
-    searchQuery,
-    searchOpen,
-  );
-  const boundedSearchIndex =
-    searchHits.length > 0 ? Math.min(searchIndex, searchHits.length - 1) : 0;
-
-  const messagesById = useMemo(() => {
-    const map = new Map<string, Messaggio>();
-    for (const item of messages) {
-      map.set(item.id, item);
-    }
-    return map;
-  }, [messages]);
-  const messagesByIdRef = useRef(messagesById);
-  useEffect(() => {
-    messagesByIdRef.current = messagesById;
-  }, [messagesById]);
-
-  const {
-    hasNewer,
-    hasOlder,
-    isCompensatingScrollRef,
-    loadNewer,
-    loadOlder,
-    nextBoundaryMessage,
-    revealMessage,
-    snapToTail,
-    visibleMessages,
-  } = useWindowedMessages({
-    messages,
-    messagesRef,
-    scopeKey,
-    pendingJumpMessageId: pendingJump?.messageId,
+    ownId,
+    contextDisabled: false,
+    onReact,
   });
-
-  const { handleComposerFocus, scrollToBottom } =
-    useScrollToBottomOnKeyboard(messagesRef);
-  const { highlightedMessageId, jumpToMessage } = useMessageJump(
-    messagesRef,
-    scopeKey,
-    revealMessage,
-  );
-  const {
-    activeTarget,
-    closeMenu,
-    handleBackdropClick,
-    handleContextMenu,
-    handlePointerCancel,
-    handlePointerDown,
-    handlePointerMove,
-    handlePointerUp,
-  } = useMessageContextTrigger({
-    disabled: false,
-    scopeKey,
-  });
-  const {
-    albums,
-    closePhoto,
-    openPhoto,
-    photos,
-    rememberAlbum,
-    selectedIndex,
-    showPhoto,
-  } = useAlbumLightbox(messages, visibleMessages, ownId);
-
-  const {
-    cancelPendingRestore,
-    jumpToBottom,
-    newMessagesCount,
-    showScrollToBottom,
-  } = useSmartConversationScroll({
-    messagesRef,
-    messages,
-    scopeKey,
-    scrollToBottom,
-    hasNewer,
-    onSnapToTail: snapToTail,
-    isAdjustingScrollRef: isCompensatingScrollRef,
-  });
-
-  const handleBack = useCallback(
-    () => dispatch(messaggiSalvatiSelezionati(false)),
-    [dispatch],
-  );
-  const openDetails = useCallback(() => setDetailsOpen(true), []);
-
-  const handleSendText = useCallback(() => {
-    if (!ownId) return;
-    const trimmed = store.getState().messaggiSalvati.dati.bozza.trim();
-    if (!trimmed) return;
-    dispatch(
-      messaggioSalvatoAggiunto({
-        id: crypto.randomUUID(),
-        direzione: 'inviato',
-        testo: trimmed,
-        creatoIl: Date.now(),
-        ...(replyTo ? { rispostaA: replyTo } : {}),
-      }),
-    );
-  }, [dispatch, ownId, replyTo, store]);
-
-  const handleAttachmentError = useCallback(
-    (reason: unknown) => {
-      dispatch(
-        erroreMostrato(
-          reason instanceof Error && reason.message
-            ? reason.message
-            : 'Salvataggio allegato non riuscito.',
-        ),
-      );
-    },
-    [dispatch],
-  );
-
-  const handleSendPhotos = useCallback(
-    (files: File[]) => {
-      if (!ownId) return;
-      void (async () => {
-        try {
-          const images = await prepareImages(files);
-          const id = crypto.randomUUID();
-          await saveAlbum(leggiIdentitaLocale(), ownId, id, images);
-          dispatch(
-            messaggioSalvatoAggiunto({
-              id,
-              direzione: 'inviato',
-              testo: '',
-              creatoIl: Date.now(),
-              album: { id, count: images.length },
-            }),
-          );
-        } catch (reason) {
-          handleAttachmentError(reason);
-        }
-      })();
-    },
-    [dispatch, handleAttachmentError, ownId],
-  );
-
-  const handleSendFile = useCallback(
-    (file: File) => {
-      if (!ownId) return;
-      void (async () => {
-        try {
-          const meta = await salvaFileLocale(ownId, file);
-          dispatch(
-            messaggioSalvatoAggiunto({
-              id: meta.id,
-              direzione: 'inviato',
-              testo: '',
-              creatoIl: Date.now(),
-              file: meta,
-            }),
-          );
-        } catch (reason) {
-          handleAttachmentError(reason);
-        }
-      })();
-    },
-    [dispatch, handleAttachmentError, ownId],
-  );
 
   const handleReplyFromMenu = useCallback(
     (message: Messaggio | MessaggioGruppo) => {
-      dispatch(
-        rispostaSalvatiImpostata({
-          messageId: message.id,
-          ...(ownId ? { senderId: ownId } : {}),
-          excerpt: estrattoRisposta(message),
-        }),
-      );
-      setFocusSignal(count => count + 1);
+      onSetReply({
+        messageId: message.id,
+        senderId: ownId,
+        excerpt: estrattoRisposta(message),
+      });
+      timeline.bumpComposerFocus();
     },
-    [dispatch, ownId],
+    [onSetReply, ownId, timeline],
   );
 
   const handleCancelReply = useCallback(
-    () => dispatch(rispostaSalvatiImpostata(undefined)),
-    [dispatch],
+    () => onSetReply(undefined),
+    [onSetReply],
   );
 
-  const handleReactFromMenu = useCallback(
-    (messageId: string, emoji: string | null) => {
-      if (!ownId) return;
-      if (emoji) registraEmojiReazione(emoji);
-      dispatch(
-        reazioneSalvataApplicata({
-          targetMessageId: messageId,
-          autoreId: ownId,
-          emoji,
-        }),
-      );
-    },
-    [dispatch, ownId],
-  );
-
-  const handleToggleReactionPill = useCallback(
-    (messageId: string, emoji: string) => {
-      if (!ownId) return;
-      const target = messagesByIdRef.current.get(messageId);
-      const currentOwnEmoji = target?.reazioni?.[ownId];
-      if (currentOwnEmoji === emoji) {
-        dispatch(
-          reazioneSalvataApplicata({
-            targetMessageId: messageId,
-            autoreId: ownId,
-            emoji: null,
-          }),
-        );
-      } else {
-        registraEmojiReazione(emoji);
-        dispatch(
-          reazioneSalvataApplicata({
-            targetMessageId: messageId,
-            autoreId: ownId,
-            emoji,
-          }),
-        );
-      }
-    },
-    [dispatch, ownId],
-  );
-
-  const handleJumpToMessage = useCallback(
-    (messageId: string) => {
-      jumpToMessage(messageId);
-    },
-    [jumpToMessage],
-  );
-
-  const openSearch = useCallback(() => {
-    setSearchOpen(true);
-    setSearchFocusTrigger(count => count + 1);
-  }, []);
-
-  const closeSearch = useCallback(() => {
-    setSearchOpen(false);
-    setSearchQuery('');
-    setSearchIndex(0);
-  }, []);
-
-  const handleSearchQueryChange = useCallback((value: string) => {
-    setSearchQuery(value);
-    setSearchIndex(0);
-  }, []);
-
-  const handleSearchPrevious = useCallback(() => {
-    if (searchHits.length === 0) return;
-    const next = (boundedSearchIndex + 1) % searchHits.length;
-    setSearchIndex(next);
-    cancelPendingRestore();
-    jumpToMessage(searchHits[next].messageId);
-  }, [boundedSearchIndex, cancelPendingRestore, jumpToMessage, searchHits]);
-
-  const handleSearchNext = useCallback(() => {
-    if (searchHits.length === 0) return;
-    const next =
-      (boundedSearchIndex - 1 + searchHits.length) % searchHits.length;
-    setSearchIndex(next);
-    cancelPendingRestore();
-    jumpToMessage(searchHits[next].messageId);
-  }, [boundedSearchIndex, cancelPendingRestore, jumpToMessage, searchHits]);
-
-  useEffect(() => {
-    if (!searchOpen || searchHits.length === 0) return;
-    cancelPendingRestore();
-    jumpToMessage(searchHits[0].messageId);
-  }, [cancelPendingRestore, jumpToMessage, searchHits, searchOpen]);
-
-  useEffect(() => {
-    if (!pendingJump) return;
-    cancelPendingRestore();
-    jumpToMessage(pendingJump.messageId);
-    dispatch(navigazioneMessaggioCompletata());
-  }, [cancelPendingRestore, dispatch, jumpToMessage, pendingJump]);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        event.key.toLowerCase() === 'f'
-      ) {
-        event.preventDefault();
-        openSearch();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [openSearch]);
-
-  const handleJumpFromDetails = useCallback(
-    (messageId: string) => {
-      setDetailsOpen(false);
-      cancelPendingRestore();
-      jumpToMessage(messageId);
-    },
-    [cancelPendingRestore, jumpToMessage],
-  );
-
-  if (!ownId) return null;
-
-  const focusedMessage = activeTarget
-    ? messagesById.get(activeTarget.messageId)
-    : undefined;
-  const focusedOwnReaction = focusedMessage?.reazioni?.[ownId];
-  const focusedReplyQuote = focusedMessage?.rispostaA
+  const focusedReplyQuote = timeline.focusedMessage?.rispostaA
     ? {
-        replyTo: focusedMessage.rispostaA,
+        replyTo: timeline.focusedMessage.rispostaA,
         authorName: 'Tu',
       }
     : undefined;
-  const focusedAlbumImages = focusedMessage?.album
-    ? albums[focusedMessage.album.id]
-    : undefined;
 
   return (
-    <section className="conversation">
-      <div className="conversation-title" data-field={contactField(ownId)}>
-        <Button
-          variant="ghost"
-          className="back icon-button"
-          onClick={handleBack}
-          aria-label="Torna alle conversazioni">
-          <ArrowLeft size={22} aria-hidden="true" />
-        </Button>
-        <span className="avatar" aria-hidden="true">
-          <Bookmark size={18} />
-        </span>
-        <div className="conversation-heading">
-          <h2 className="group-title-heading">
-            <button
-              type="button"
-              className="group-title-trigger"
-              onClick={openDetails}
-              title="Dettagli Messaggi salvati">
-              Messaggi salvati
-            </button>
-          </h2>
-          <small className="conversation-subtitle">Appunti personali</small>
-        </div>
-        <Button
+    <ConversationShell
+      headerField={contactField(ownId)}
+      onBack={onBack}
+      avatar={<Bookmark size={18} />}
+      titleTrigger={
+        <button
           type="button"
-          variant="ghost"
-          className="chat-search-trigger icon-button"
-          onClick={openSearch}
-          aria-label="Cerca nella conversazione"
-          title="Cerca nella conversazione (Ctrl+F)">
-          <Search size={20} aria-hidden="true" />
-        </Button>
+          className="group-title-trigger"
+          onClick={timeline.openSettings}
+          title="Dettagli Messaggi salvati">
+          Messaggi salvati
+        </button>
+      }
+      subtitle={
+        <small className="conversation-subtitle">Appunti personali</small>
+      }
+      settingsTrigger={
         <Modal
-          open={detailsOpen}
-          onOpenChange={setDetailsOpen}
+          open={timeline.settingsOpen}
+          onOpenChange={timeline.setSettingsOpen}
           trigger={
             <Button
               type="button"
@@ -692,7 +171,7 @@ const SavedMessagesConversation = () => {
             </Button>
           }
           title="Messaggi salvati">
-          {detailsOpen && (
+          {timeline.settingsOpen && (
             <>
               <p className="contact-settings-description">
                 Spazio personale per appunti, link, foto e file.
@@ -701,111 +180,95 @@ const SavedMessagesConversation = () => {
                 scopeId={ownId}
                 messages={messages}
                 contactName="Tu"
-                open={detailsOpen}
-                onJumpToMessage={handleJumpFromDetails}
+                open={timeline.settingsOpen}
+                onJumpToMessage={timeline.handleJumpFromSettings}
               />
             </>
           )}
         </Modal>
-      </div>
-
-      <div className="messages-area">
-        {searchOpen && (
-          <ChatSearchBar
-            query={searchQuery}
-            totalMatches={searchHits.length}
-            activeIndex={boundedSearchIndex}
-            focusTrigger={searchFocusTrigger}
-            onQueryChange={handleSearchQueryChange}
-            onPrevious={handleSearchPrevious}
-            onNext={handleSearchNext}
-            onClose={closeSearch}
-          />
-        )}
-        <div className="messages" ref={messagesRef}>
-          {messages.length === 0 && (
-            <p className="empty">Scrivi qui appunti, link, foto o file.</p>
-          )}
-          {hasOlder && (
-            <div className="history-window-control">
-              <Button type="button" variant="ghost" onClick={loadOlder}>
-                Carica messaggi precedenti
-              </Button>
-            </div>
-          )}
-          <SavedMessageHistory
-            messages={visibleMessages}
-            nextBoundaryMessage={nextBoundaryMessage}
+      }
+      emptyText="Scrivi qui appunti, link, foto o file."
+      isEmpty={messages.length === 0}
+      timeline={timeline}
+      history={timeline.visibleMessages.map((message, index) => {
+        const next =
+          timeline.visibleMessages[index + 1] ?? timeline.nextBoundaryMessage;
+        return (
+          <MessageBubbleRow
+            key={message.id}
+            message={message}
+            scopeId={ownId}
             ownId={ownId}
-            highlightedMessageId={highlightedMessageId}
-            rangesByMessageId={rangesByMessageId}
-            onAlbumLoaded={rememberAlbum}
-            onOpenPhoto={openPhoto}
-            onJumpToMessage={handleJumpToMessage}
-            onToggleReaction={handleToggleReactionPill}
-            onContextMenu={handleContextMenu}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerCancel}
+            defaultReplyAuthor="Tu"
+            replyAuthor={message.rispostaA ? 'Tu' : undefined}
+            showTimestamp={next?.direzione !== message.direzione}
+            highlighted={timeline.highlightedMessageId === message.id}
+            highlightRanges={timeline.rangesByMessageId?.get(message.id)}
+            reactionsDisabled={false}
+            handlers={timeline.bubbleHandlers}
           />
-          {hasNewer && (
-            <div className="history-window-control">
-              <Button type="button" variant="ghost" onClick={loadNewer}>
-                Carica messaggi successivi
-              </Button>
-            </div>
-          )}
-        </div>
-        {showScrollToBottom && (
-          <div className="chat-jump-stack">
-            <NewMessagesButton
-              count={newMessagesCount}
-              visible={showScrollToBottom}
-              onClick={jumpToBottom}
-            />
-          </div>
-        )}
-      </div>
-
-      <MessageContextMenu
-        target={activeTarget}
-        message={focusedMessage}
-        replyQuote={focusedReplyQuote}
-        albumImages={focusedAlbumImages}
-        ownReaction={focusedOwnReaction}
-        theme={theme}
-        onReact={handleReactFromMenu}
-        onReply={handleReplyFromMenu}
-        onClose={closeMenu}
-        onBackdropDismiss={handleBackdropClick}
-      />
-
-      {selectedIndex !== -1 && (
-        <Suspense fallback={null}>
-          <PhotoViewer
-            photos={photos}
-            index={selectedIndex}
-            onIndexChange={showPhoto}
-            onClose={closePhoto}
-          />
-        </Suspense>
-      )}
-
-      <div className="conversation-composer">
-        <SavedComposer
-          ownId={ownId}
+        );
+      })}
+      contextMenu={{
+        message: timeline.focusedMessage,
+        replyQuote: focusedReplyQuote,
+        albumImages: timeline.focusedAlbumImages,
+        ownReaction: timeline.focusedOwnReaction,
+        theme,
+        onReact,
+        onReply: handleReplyFromMenu,
+      }}
+      composer={
+        <SavedConversationComposer
           theme={theme}
           replyTo={replyTo}
-          focusSignal={focusSignal}
+          focusSignal={timeline.focusSignal}
+          onChange={onDraftChange}
           onCancelReply={handleCancelReply}
-          onFocusInput={handleComposerFocus}
-          onSendText={handleSendText}
-          onSendPhotos={handleSendPhotos}
-          onSendFile={handleSendFile}
-          onAttachmentError={handleAttachmentError}
+          onFocusInput={timeline.handleComposerFocus}
+          onSendText={onSendText}
+          onSendPhotos={onSendPhotos}
+          onSendFile={onSendFile}
+          onAttachmentError={onAttachmentError}
         />
-      </div>
+      }
+    />
+  );
+};
+
+const SavedMessagesConversation = () => {
+  const {
+    aggiornaBozza,
+    chiudi,
+    impostaRisposta,
+    inviaTesto,
+    messaggi,
+    ownId,
+    reagisci,
+    rispostaInCorso,
+    salvaFile,
+    salvaFoto,
+    segnalaErroreAllegato,
+  } = useMessaggiSalvati();
+
+  if (!ownId) return null;
+
+  return (
+    <section className="conversation">
+      <SavedMessagesContent
+        key={ownId}
+        ownId={ownId}
+        messages={messaggi}
+        replyTo={rispostaInCorso}
+        onBack={chiudi}
+        onDraftChange={aggiornaBozza}
+        onSendText={inviaTesto}
+        onSendPhotos={salvaFoto}
+        onSendFile={salvaFile}
+        onAttachmentError={segnalaErroreAllegato}
+        onSetReply={impostaRisposta}
+        onReact={reagisci}
+      />
     </section>
   );
 };

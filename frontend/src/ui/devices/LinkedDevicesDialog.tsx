@@ -1,33 +1,26 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from 'react';
 import { Copy } from 'lucide-react';
-import { encode } from 'uqr';
+import { useDevicePairingFlow } from '../../application/hooks/useDevicePairingFlow';
 import { useDispositivi } from '../../application/hooks/useDispositivi';
 import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
 import type { DispositivoCollegatoView } from '../../application/store/dispositiviSlice';
 import { avvisoMostrato } from '../../application/store/feedbackSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
-import { creaCodiceAccoppiamento } from '../../domain/sincronizzazioneDispositivi';
-import {
-  copyTextToClipboard,
-  extractTacitusIdInput,
-} from '../../infrastructure/contacts/contactLink';
-import { toBase64Url } from '../../infrastructure/encoding/base64Url';
-import {
-  createPendingDevicePairing,
-  type PendingDevicePairing,
-} from '../../infrastructure/identity/identityProvider';
-import { probeLinkedDeviceAuthorization } from '../../infrastructure/relay/relayConnection';
+import { copyTextToClipboard } from '../../infrastructure/contacts/contactLink';
+import type { BrowserIdentity } from '../../infrastructure/identity/identityProvider';
+import { formatTimeWithSeconds } from '../conversation/formatMessageTime';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { TextInput } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
+import { SegmentedTabs, type SegmentedTabOption } from '../kit/SegmentedTabs';
+import { PairingCodePanel } from './PairingCodePanel';
 
 type LinkedDevicesDialogProps = {
   open: boolean;
@@ -37,24 +30,16 @@ type LinkedDevicesDialogProps = {
 
 type MergeChoiceTab = 'keep' | 'switch';
 
+const MERGE_TAB_OPTIONS: readonly SegmentedTabOption<MergeChoiceTab>[] = [
+  { value: 'keep', label: 'Tieni questo ID' },
+  { value: 'switch', label: 'Passa a un altro ID' },
+];
+
 type DeviceRowProps = {
   device: DispositivoCollegatoView;
   isCurrent: boolean;
   busy: boolean;
   onRevoke: (deviceId: string) => Promise<void>;
-};
-
-const buildQrSvgPath = (matrix: boolean[][]): string => {
-  const segments: string[] = [];
-  for (let row = 0; row < matrix.length; row += 1) {
-    const line = matrix[row];
-    for (let col = 0; col < line.length; col += 1) {
-      if (line[col]) {
-        segments.push(`M${col},${row}h1v1h-1z`);
-      }
-    }
-  }
-  return segments.join('');
 };
 
 const DeviceRow = ({ busy, device, isCurrent, onRevoke }: DeviceRowProps) => {
@@ -127,26 +112,40 @@ const LinkedDevicesDialogBody = ({
   const [mergeTab, setMergeTab] = useState<MergeChoiceTab>('keep');
   const [targetTacitusIdInput, setTargetTacitusIdInput] = useState('');
   const [mergeDeviceLabel, setMergeDeviceLabel] = useState('');
-  const [pendingMergeDevice, setPendingMergeDevice] =
-    useState<PendingDevicePairing>();
-  const [mergePairingCode, setMergePairingCode] = useState<string>();
-  const [mergeStatus, setMergeStatus] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [localBusy, setLocalBusy] = useState(false);
+  const [localError, setLocalError] = useState<string>();
 
   const currentTacitusId =
     identitaState.stato === 'pronta'
       ? identitaState.identita.tacitusId
       : undefined;
 
-  const mergeQr = useMemo(() => {
-    if (!mergePairingCode) return undefined;
-    const encoded = encode(mergePairingCode, { ecc: 'L', border: 2 });
-    return {
-      size: encoded.size,
-      path: buildQrSvgPath(encoded.data),
-    };
-  }, [mergePairingCode]);
+  const handleMergeAuthorized = useCallback(
+    async (identity: BrowserIdentity) => {
+      await migraSuDispositivoCollegato(identity);
+      setTargetTacitusIdInput('');
+      onClose();
+    },
+    [migraSuDispositivoCollegato, onClose],
+  );
+
+  const mergePairing = useDevicePairingFlow({
+    enabled: open,
+    currentTacitusId,
+    invalidTargetError:
+      'Inserisci un Tacitus ID valido del dispositivo che vuoi mantenere.',
+    sameIdError:
+      'Questo è già il tuo Tacitus ID attuale. Inserisci il Tacitus ID dell’altro dispositivo.',
+    generatedStatus:
+      'Incolla e approva questo codice sull’altro dispositivo, poi completa l’unione.',
+    generateFailureError: 'Preparazione dell’unione non riuscita.',
+    probeFailureError: 'Unione non riuscita.',
+    copySuccessMessage: 'Codice copiato.',
+    onAuthorized: handleMergeAuthorized,
+  });
+
+  const busy = localBusy || mergePairing.busy;
+  const error = localError ?? mergePairing.error;
 
   useEffect(() => {
     if (open) {
@@ -154,75 +153,31 @@ const LinkedDevicesDialogBody = ({
     }
   }, [aggiornaDispositivi, open]);
 
-  const attemptCompleteMerge = useCallback(
-    async (silent: boolean) => {
-      if (!pendingMergeDevice) return;
-      if (!silent) {
-        setBusy(true);
-        setError(undefined);
-      }
-      try {
-        const result = await probeLinkedDeviceAuthorization(pendingMergeDevice);
-        if (result.authorized) {
-          await migraSuDispositivoCollegato(result.identity);
-          setPendingMergeDevice(undefined);
-          setMergePairingCode(undefined);
-          setMergeStatus(undefined);
-          setTargetTacitusIdInput('');
-          onClose();
-          return;
-        }
-        if (!silent) {
-          setMergeStatus(result.reason);
-        }
-      } catch (reason) {
-        if (!silent) {
-          setError(
-            reason instanceof Error ? reason.message : 'Unione non riuscita.',
-          );
-        }
-      } finally {
-        if (!silent) {
-          setBusy(false);
-        }
-      }
-    },
-    [migraSuDispositivoCollegato, onClose, pendingMergeDevice],
-  );
-
-  useEffect(() => {
-    if (!open || !pendingMergeDevice) return;
-    const timer = window.setInterval(() => {
-      void attemptCompleteMerge(true);
-    }, 2_500);
-    return () => window.clearInterval(timer);
-  }, [attemptCompleteMerge, open, pendingMergeDevice]);
+  const clearErrors = () => {
+    setLocalError(undefined);
+    mergePairing.clearError();
+  };
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
-      setError(undefined);
+      clearErrors();
       onClose();
     }
   };
 
   const handlePairingInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     setPairingCodeInput(event.target.value);
-    if (error) setError(undefined);
+    if (error) clearErrors();
   };
 
-  const handleSelectKeepTab = () => {
-    setMergeTab('keep');
-    setError(undefined);
-  };
-
-  const handleSelectSwitchTab = () => {
-    setMergeTab('switch');
-    setError(undefined);
+  const handleMergeTabChange = (nextTab: MergeChoiceTab) => {
+    setMergeTab(nextTab);
+    clearErrors();
   };
 
   const handleTargetIdChange = (event: ChangeEvent<HTMLInputElement>) => {
     setTargetTacitusIdInput(event.target.value);
-    if (error) setError(undefined);
+    if (error) clearErrors();
   };
 
   const handleMergeLabelChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -235,45 +190,45 @@ const LinkedDevicesDialogBody = ({
       await copyTextToClipboard(currentTacitusId);
       dispatch(avvisoMostrato('Tacitus ID copiato.'));
     } catch {
-      setError('Copia del Tacitus ID non riuscita.');
+      setLocalError('Copia del Tacitus ID non riuscita.');
     }
   };
 
   const handleAuthorizeSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!pairingCodeInput.trim()) {
-      setError('Incolla il codice generato dall’altro dispositivo.');
+      setLocalError('Incolla il codice generato dall’altro dispositivo.');
       return;
     }
-    setBusy(true);
-    setError(undefined);
+    setLocalBusy(true);
+    clearErrors();
     try {
       await autorizzaDispositivoDaCodice(pairingCodeInput);
       setPairingCodeInput('');
     } catch (reason) {
-      setError(
+      setLocalError(
         reason instanceof Error
           ? reason.message
           : 'Aggiunta dispositivo non riuscita.',
       );
     } finally {
-      setBusy(false);
+      setLocalBusy(false);
     }
   };
 
   const handleRevoke = async (deviceId: string) => {
-    setBusy(true);
-    setError(undefined);
+    setLocalBusy(true);
+    clearErrors();
     try {
       await revocaDispositivo(deviceId);
     } catch (reason) {
-      setError(
+      setLocalError(
         reason instanceof Error
           ? reason.message
           : 'Rimozione dispositivo non riuscita.',
       );
     } finally {
-      setBusy(false);
+      setLocalBusy(false);
     }
   };
 
@@ -281,71 +236,13 @@ const LinkedDevicesDialogBody = ({
     event: FormEvent<HTMLFormElement>,
   ) => {
     event.preventDefault();
-    setError(undefined);
-    setMergeStatus(undefined);
-    let parsedTargetId;
-    try {
-      parsedTargetId = extractTacitusIdInput(targetTacitusIdInput);
-    } catch {
-      setError(
-        'Inserisci un Tacitus ID valido del dispositivo che vuoi mantenere.',
-      );
-      return;
-    }
-    if (currentTacitusId && parsedTargetId === currentTacitusId) {
-      setError(
-        'Questo è già il tuo Tacitus ID attuale. Inserisci il Tacitus ID dell’altro dispositivo.',
-      );
-      return;
-    }
-    setBusy(true);
-    try {
-      const pairing = await createPendingDevicePairing(
-        parsedTargetId,
-        mergeDeviceLabel || undefined,
-      );
-      const code = creaCodiceAccoppiamento({
-        v: 2,
-        deviceId: pairing.deviceId,
-        devicePublicKey: toBase64Url(pairing.devicePublicKey),
-        ephPublicKey: toBase64Url(pairing.ephPublicKey),
-        label: pairing.label,
-      });
-      setPendingMergeDevice(pairing);
-      setMergePairingCode(code);
-      setMergeStatus(
-        'Incolla e approva questo codice sull’altro dispositivo, poi completa l’unione.',
-      );
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : 'Preparazione dell’unione non riuscita.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleCopyMergeCode = async () => {
-    if (!mergePairingCode) return;
-    try {
-      await copyTextToClipboard(mergePairingCode);
-      dispatch(avvisoMostrato('Codice copiato.'));
-    } catch {
-      setError('Copia del codice non riuscita.');
-    }
-  };
-
-  const handleCompleteMergeNow = () => {
-    void attemptCompleteMerge(false);
+    setLocalError(undefined);
+    await mergePairing.generate(targetTacitusIdInput, mergeDeviceLabel);
   };
 
   const handleCancelPendingMerge = () => {
-    setPendingMergeDevice(undefined);
-    setMergePairingCode(undefined);
-    setMergeStatus(undefined);
-    setError(undefined);
+    setLocalError(undefined);
+    mergePairing.reset();
   };
 
   return (
@@ -368,13 +265,7 @@ const LinkedDevicesDialogBody = ({
         </div>
         {ultimoSyncIl && (
           <p className="contact-settings-description">
-            Ultimo aggiornamento alle{' '}
-            {new Date(ultimoSyncIl).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-              second: '2-digit',
-              hour12: false,
-            })}
+            Ultimo aggiornamento alle {formatTimeWithSeconds(ultimoSyncIl)}
           </p>
         )}
         <div className="device-list">
@@ -435,27 +326,12 @@ const LinkedDevicesDialogBody = ({
           Se hai già delle chat su un altro dispositivo con un Tacitus ID
           diverso, puoi unirle senza perdere messaggi.
         </p>
-        <div
-          className="group-tabs"
-          role="tablist"
-          aria-label="Scelta Tacitus ID da mantenere">
-          <button
-            type="button"
-            role="tab"
-            className="group-tab"
-            aria-selected={mergeTab === 'keep'}
-            onClick={handleSelectKeepTab}>
-            Tieni questo ID
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="group-tab"
-            aria-selected={mergeTab === 'switch'}
-            onClick={handleSelectSwitchTab}>
-            Passa a un altro ID
-          </button>
-        </div>
+        <SegmentedTabs
+          ariaLabel="Scelta Tacitus ID da mantenere"
+          options={MERGE_TAB_OPTIONS}
+          value={mergeTab}
+          onChange={handleMergeTabChange}
+        />
 
         {mergeTab === 'keep' ? (
           <div className="device-pair-form">
@@ -479,7 +355,7 @@ const LinkedDevicesDialogBody = ({
               </div>
             )}
           </div>
-        ) : !mergePairingCode ? (
+        ) : !mergePairing.pairingCode ? (
           <form
             className="device-pair-form"
             onSubmit={handlePrepareMergeSubmit}>
@@ -525,57 +401,26 @@ const LinkedDevicesDialogBody = ({
             </Button>
           </form>
         ) : (
-          <div className="device-pair-form">
-            <p className="contact-settings-description">
-              1. Sull’altro dispositivo incolla questo codice in{' '}
-              <strong>Aggiungi un dispositivo</strong>:
-            </p>
-            {mergeQr && (
-              <div className="share-qr-card device-qr-card">
-                <svg
-                  className="share-qr-svg"
-                  viewBox={`0 0 ${mergeQr.size} ${mergeQr.size}`}
-                  role="img"
-                  aria-label="QR codice di unione dispositivo">
-                  <rect
-                    width={mergeQr.size}
-                    height={mergeQr.size}
-                    fill="#ffffff"
-                  />
-                  <path d={mergeQr.path} fill="#111111" />
-                </svg>
-              </div>
-            )}
-            <div className="device-generated-code">
-              <code data-testid="merge-pairing-code">{mergePairingCode}</code>
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={handleCopyMergeCode}
-                aria-label="Copia codice di unione">
-                <Copy size={16} aria-hidden="true" />
-              </Button>
-            </div>
-            {mergeStatus && (
-              <p className="contact-settings-description" role="status">
-                {mergeStatus}
-              </p>
-            )}
-            <Button
-              type="button"
-              variant="primary"
-              disabled={busy}
-              onClick={handleCompleteMergeNow}>
-              Completa unione
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={busy}
-              onClick={handleCancelPendingMerge}>
-              Annulla
-            </Button>
-          </div>
+          <PairingCodePanel
+            instruction={
+              <>
+                1. Sull’altro dispositivo incolla questo codice in{' '}
+                <strong>Aggiungi un dispositivo</strong>:
+              </>
+            }
+            instructionClassName="contact-settings-description"
+            pairingCode={mergePairing.pairingCode}
+            codeTestId="merge-pairing-code"
+            qrLabel="QR codice di unione dispositivo"
+            copyAriaLabel="Copia codice di unione"
+            status={mergePairing.status}
+            busy={busy}
+            confirmLabel="Completa unione"
+            cancelLabel="Annulla"
+            onCopy={mergePairing.copyCode}
+            onConfirm={mergePairing.checkNow}
+            onCancel={handleCancelPendingMerge}
+          />
         )}
       </section>
 

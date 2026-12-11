@@ -344,65 +344,10 @@ export const applicaDeltaIdempotente = (
   };
 };
 
-const encodeUtf8Base64Url = (value: string): string => {
-  const utf8 = new TextEncoder().encode(value);
-  let binary = '';
-  for (const byte of utf8) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary)
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-};
-
-const decodeUtf8Base64Url = (encoded: string): string => {
-  const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = normalized.padEnd(
-    normalized.length + ((4 - (normalized.length % 4)) % 4),
-    '=',
-  );
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new TextDecoder().decode(bytes);
-};
-
-export const creaCodiceAccoppiamento = (
-  payload: PayloadAccoppiamentoDispositivo,
-): string => {
-  const encoded = encodeUtf8Base64Url(JSON.stringify(payload));
-  if ('v' in payload && payload.v === 2) {
-    return `tacitus-pair://v2/${encoded}`;
-  }
-  return `tacitus-pair://v1/${encoded}`;
-};
-
-export const parseCodiceAccoppiamento = (
-  raw: string,
+export const validaPayloadAccoppiamento = (
+  version: 1 | 2,
+  parsed: unknown,
 ): PayloadAccoppiamentoDispositivo => {
-  const trimmed = raw.trim();
-  const v2Prefix = 'tacitus-pair://v2/';
-  const v1Prefix = 'tacitus-pair://v1/';
-  const version = trimmed.startsWith(v2Prefix)
-    ? 2
-    : trimmed.startsWith(v1Prefix)
-      ? 1
-      : 0;
-  if (version === 0) {
-    throw new Error('Codice di collegamento dispositivo non valido.');
-  }
-  const encoded = trimmed.slice(
-    version === 2 ? v2Prefix.length : v1Prefix.length,
-  );
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(decodeUtf8Base64Url(encoded));
-  } catch {
-    throw new Error('Codice di collegamento dispositivo corrotto.');
-  }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error('Codice di collegamento dispositivo non valido.');
   }

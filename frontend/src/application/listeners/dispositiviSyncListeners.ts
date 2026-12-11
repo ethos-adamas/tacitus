@@ -1,10 +1,8 @@
 import { isAnyOf } from '@reduxjs/toolkit';
 import {
-  IdentityDocument,
   solveContactRequestPow,
-  verifyGroupMember,
-  verifyGroupRevoke,
-} from '../../generated/tacitus_protocol';
+  withVerifiedCreatorIdentity,
+} from '../../infrastructure/protocol/protocolAdapter';
 import {
   normalizzaNickname,
   validaNickname,
@@ -53,14 +51,8 @@ import {
   fromBase64Url,
   toBase64Url,
 } from '../../infrastructure/encoding/base64Url';
-import {
-  leggiIdentitaLocale,
-  memorizzaIdentitaLocale,
-} from '../../infrastructure/identity/identitaLocaleCorrente';
-import {
-  updateStoredIdentityNickname,
-  type LocalIdentity,
-} from '../../infrastructure/identity/identityProvider';
+import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import type { LocalIdentity } from '../../infrastructure/identity/identityProvider';
 import {
   deletePendingMigration,
   loadPendingMigration,
@@ -119,6 +111,8 @@ import {
   syncDispositivoRicevuto,
 } from '../store/eventi';
 import { avvisoMostrato } from '../store/feedbackSlice';
+import { applyLocalNicknameUpdate } from '../identity/applyLocalNicknameUpdate';
+import { createSerialKeyedQueue } from './serialKeyedQueue';
 import {
   gruppoCreato,
   gruppoEliminatoLocalmente,
@@ -130,7 +124,6 @@ import {
   membroGruppoRimossoLocalmente,
   muteGruppoAggiornato,
   muteGruppoSincronizzatoApplicato,
-  nicknameProprioInGruppiAggiornato,
   reazioneGruppoSincronizzataApplicata,
 } from '../store/gruppiSlice';
 import { nicknameLocaleAggiornato } from '../store/identitaLocaleSlice';
@@ -1006,67 +999,66 @@ const verifyRecoveredGroupPayload = (params: {
   } catch {
     return undefined;
   }
-  let creatorDoc: IdentityDocument | undefined;
+  let creatorPublicKey: Uint8Array;
   try {
-    creatorDoc = new IdentityDocument(
-      params.cert.creatoreIdentityNickname ?? params.cert.creatoreNickname,
-      fromBase64Url(params.cert.creatorePublicKey),
-    );
-    if (parseTacitusId(creatorDoc.id) !== params.creatoreId) return undefined;
-    verifyGroupMember(
-      params.groupId,
-      creatorDoc,
-      params.ownId,
-      BigInt(params.cert.epoca),
-      validNome,
-      fromBase64Url(params.cert.firma),
-    );
-    const mergedRevoche: Record<TacitusId, RevocaGruppo> = {
-      ...params.existingRevoche,
-    };
-    if (params.incomingRevoche && isRecord(params.incomingRevoche)) {
-      for (const rev of Object.values(params.incomingRevoche)) {
-        if (
-          !isRecord(rev) ||
-          typeof rev.targetId !== 'string' ||
-          !Number.isSafeInteger(rev.epoca) ||
-          rev.epoca < 1 ||
-          !isBase64UrlWithLength(rev.firma, [64])
-        ) {
-          continue;
-        }
-        try {
-          const targetId = parseTacitusId(rev.targetId);
-          verifyGroupRevoke(
-            params.groupId,
-            creatorDoc,
-            targetId,
-            BigInt(rev.epoca),
-            fromBase64Url(rev.firma),
-          );
-          const prev = mergedRevoche[targetId];
-          if (!prev || rev.epoca > prev.epoca) {
-            mergedRevoche[targetId] = {
-              targetId,
-              epoca: rev.epoca,
-              firma: rev.firma,
-            };
-          }
-        } catch {
-          continue;
-        }
-      }
-    }
-    const ownRevoked = mergedRevoche[params.ownId];
-    if (ownRevoked && ownRevoked.epoca >= params.cert.epoca) {
-      return undefined;
-    }
-    return { nome: validNome, mergedRevoche };
+    creatorPublicKey = fromBase64Url(params.cert.creatorePublicKey);
   } catch {
     return undefined;
-  } finally {
-    creatorDoc?.free();
   }
+  return withVerifiedCreatorIdentity(
+    params.creatoreId,
+    params.cert.creatoreIdentityNickname ?? params.cert.creatoreNickname,
+    creatorPublicKey,
+    verifier => {
+      verifier.verifyMember(
+        params.groupId,
+        params.ownId,
+        params.cert.epoca,
+        validNome,
+        fromBase64Url(params.cert.firma),
+      );
+      const mergedRevoche: Record<TacitusId, RevocaGruppo> = {
+        ...params.existingRevoche,
+      };
+      if (params.incomingRevoche && isRecord(params.incomingRevoche)) {
+        for (const rev of Object.values(params.incomingRevoche)) {
+          if (
+            !isRecord(rev) ||
+            typeof rev.targetId !== 'string' ||
+            !Number.isSafeInteger(rev.epoca) ||
+            rev.epoca < 1 ||
+            !isBase64UrlWithLength(rev.firma, [64])
+          ) {
+            continue;
+          }
+          try {
+            const targetId = parseTacitusId(rev.targetId);
+            verifier.verifyRevoke(
+              params.groupId,
+              targetId,
+              rev.epoca,
+              fromBase64Url(rev.firma),
+            );
+            const prev = mergedRevoche[targetId];
+            if (!prev || rev.epoca > prev.epoca) {
+              mergedRevoche[targetId] = {
+                targetId,
+                epoca: rev.epoca,
+                firma: rev.firma,
+              };
+            }
+          } catch {
+            continue;
+          }
+        }
+      }
+      const ownRevoked = mergedRevoche[params.ownId];
+      if (ownRevoked && ownRevoked.epoca >= params.cert.epoca) {
+        return undefined;
+      }
+      return { nome: validNome, mergedRevoche };
+    },
+  );
 };
 
 const sanitizeRecoveredMembers = (
@@ -1391,7 +1383,7 @@ export const registerDispositiviSyncListeners = (
   const pendingHandshakes = new Map<string, SyncHandshakeMessage>();
   const migrationSendingToPeer = new Set<string>();
   const snapshotRequestedFromPeer = new Set<string>();
-  const peerQueues = new Map<string, Promise<void>>();
+  const peerQueue = createSerialKeyedQueue();
   const lastReadCursorByScope = new Map<string, number>();
   let applyingRemoteSync = false;
 
@@ -1401,54 +1393,19 @@ export const registerDispositiviSyncListeners = (
     rawNickname: string,
     aggiornatoIl: number,
   ) => {
-    const latest = getState() as RootState;
-    if (latest.identitaLocale.stato !== 'pronta') return;
-    if (!Number.isSafeInteger(aggiornatoIl) || aggiornatoIl < 1) return;
-    const currentUpdatedAt = latest.identitaLocale.nicknameUpdatedAt ?? 0;
-    if (aggiornatoIl <= currentUpdatedAt) return;
-    const normalized = normalizzaNickname(rawNickname);
-    if (validaNickname(normalized)) return;
-    dispatch(
-      nicknameLocaleAggiornato({
-        nickname: normalized,
-        aggiornatoIl,
-      }),
-    );
-    dispatch(
-      nicknameProprioInGruppiAggiornato({
-        tacitusId: latest.identitaLocale.identita.tacitusId,
-        nickname: normalized,
-      }),
-    );
-    try {
-      const local = leggiIdentitaLocale();
-      memorizzaIdentitaLocale({
-        ...local,
-        ...(local.identityNickname ? {} : { identityNickname: local.nickname }),
-        nickname: normalized,
-      });
-    } catch {
-      // Ignore if local identity is not mounted in unit test.
-    }
-    void updateStoredIdentityNickname(normalized).catch(() => undefined);
+    void applyLocalNicknameUpdate({
+      dispatch,
+      getState: () => getState() as RootState,
+      nickname: rawNickname,
+      aggiornatoIl,
+      validateRemote: true,
+    });
   };
 
   const enqueuePeerTask = (
     peerDeviceId: string,
     task: () => Promise<void>,
-  ): Promise<void> => {
-    const previous = peerQueues.get(peerDeviceId) ?? Promise.resolve();
-    const next = previous.then(task, task);
-    const cleaned = next
-      .catch(() => undefined)
-      .finally(() => {
-        if (peerQueues.get(peerDeviceId) === cleaned) {
-          peerQueues.delete(peerDeviceId);
-        }
-      });
-    peerQueues.set(peerDeviceId, cleaned);
-    return next;
-  };
+  ): Promise<void> => peerQueue.enqueue(peerDeviceId, task);
 
   const resetSyncSessionState = (preserveReplayHistory: boolean) => {
     handshakeSentToPeer.clear();
@@ -1456,7 +1413,7 @@ export const registerDispositiviSyncListeners = (
     pendingHandshakes.clear();
     migrationSendingToPeer.clear();
     snapshotRequestedFromPeer.clear();
-    peerQueues.clear();
+    peerQueue.clear();
     if (preserveReplayHistory) {
       resetDeviceSyncSession();
     } else {

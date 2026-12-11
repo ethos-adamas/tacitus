@@ -7,7 +7,7 @@ import {
   PopoverHeader,
   PopoverPortal,
   PopoverTrigger,
-} from '../kit/vendor/popover';
+} from '../kit/Popover';
 
 type GroupedReaction = {
   emoji: string;

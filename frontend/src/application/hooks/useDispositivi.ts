@@ -2,8 +2,8 @@ import { useCallback } from 'react';
 import {
   deviceCertificatePayload,
   deviceRevocationPayload,
-} from '../../generated/tacitus_protocol';
-import { parseCodiceAccoppiamento } from '../../domain/sincronizzazioneDispositivi';
+} from '../../infrastructure/protocol/protocolAdapter';
+import { parseCodiceAccoppiamento } from '../../infrastructure/devices/pairingUri';
 import {
   fromBase64Url,
   toBase64Url,
