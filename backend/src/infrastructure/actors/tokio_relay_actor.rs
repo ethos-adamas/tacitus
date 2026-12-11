@@ -1,4 +1,9 @@
-use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    future::Future,
+    sync::Arc,
+    time::Duration,
+};
 
 use tokio::{
     sync::{mpsc, oneshot},
@@ -22,6 +27,7 @@ use crate::{
         gruppi::{GroupId, TipoPayloadPairwiseGruppo},
         identita::TacitusId,
         relay::TipoPayload,
+        relazioni::Blocco,
         sessioni::SessionId,
     },
     infrastructure::{
@@ -48,6 +54,7 @@ enum MessaggioActor {
         tacitus_id: TacitusId,
         device_id: DeviceId,
         device_public_key: Vec<u8>,
+        blocchi: Vec<Blocco>,
         features: Vec<String>,
         sessione: SessionId,
         destinatario: Arc<dyn DestinatarioSessione>,
@@ -148,11 +155,13 @@ impl RelayHandle {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn registra_dispositivo_collegato(
         &self,
         tacitus_id: TacitusId,
         device_id: DeviceId,
         device_public_key: Vec<u8>,
+        blocchi: Vec<Blocco>,
         features: Vec<String>,
         sessione: SessionId,
         destinatario: Arc<dyn DestinatarioSessione>,
@@ -166,6 +175,7 @@ impl RelayHandle {
                 tacitus_id,
                 device_id,
                 device_public_key,
+                blocchi,
                 features,
                 sessione,
                 destinatario,
@@ -486,6 +496,7 @@ struct RelayActor {
     push_tx: Option<mpsc::Sender<TacitusId>>,
 }
 
+#[derive(Clone, Copy)]
 enum ModalitaConsegna<'a> {
     SoloSessione(&'a SessionId),
     MigliorSforzo,
@@ -520,6 +531,7 @@ impl RelayActor {
                             tacitus_id,
                             device_id,
                             device_public_key,
+                            blocchi,
                             features,
                             sessione,
                             destinatario,
@@ -529,6 +541,7 @@ impl RelayActor {
                                 tacitus_id,
                                 device_id,
                                 device_public_key,
+                                blocchi,
                                 features,
                                 sessione,
                                 destinatario,
@@ -609,8 +622,7 @@ impl RelayActor {
         inviti_scaduti: Vec<(GroupId, TacitusId)>,
     ) -> usize {
         self.relay.applica_inviti_scaduti(inviti_scaduti);
-        self.relay.pulisci_richieste_contatto_scadute(ora);
-        self.relay.pulisci_tombstone_blocchi_scaduti(ora);
+        self.relay.pulisci_scadenze_in_memoria(ora);
         if scaduti_coda > 0 {
             self.metriche
                 .registra_coda_offline(EsitoCodaOffline::Expired, scaduti_coda as u64);
@@ -713,24 +725,29 @@ impl RelayActor {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn registra_dispositivo(
         &mut self,
         tacitus_id: TacitusId,
         device_id: DeviceId,
         device_public_key: Vec<u8>,
+        blocchi: Vec<Blocco>,
         features: Vec<String>,
         sessione: SessionId,
         destinatario: Arc<dyn DestinatarioSessione>,
     ) -> Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore> {
         self.destinatari
             .insert(sessione.clone(), Arc::clone(&destinatario));
-        let eventi = match self.relay.registra_dispositivo_collegato_con_dettagli(
+        let (risultato, esito_coda) = self.relay.registra_dispositivo_collegato_con_dettagli(
             tacitus_id,
             device_id,
             device_public_key,
             sessione.clone(),
+            blocchi,
             features,
-        ) {
+        );
+        self.registra_esito_coda(esito_coda);
+        let eventi = match risultato {
             Ok(eventi) => eventi,
             Err(errore) => {
                 self.destinatari.remove(&sessione);
@@ -749,6 +766,16 @@ impl RelayActor {
                 } if target == sessione => {
                     iniziali.push(EventoSessioneAccodabile {
                         queue_id: None,
+                        evento,
+                    });
+                }
+                EventoRelay::ConsegnaAccodata {
+                    sessione: target,
+                    queue_id,
+                    evento,
+                } if target == sessione => {
+                    iniziali.push(EventoSessioneAccodabile {
+                        queue_id: Some(queue_id),
                         evento,
                     });
                 }
@@ -865,109 +892,33 @@ impl RelayActor {
         modalita: ModalitaConsegna<'_>,
     ) -> Result<(), ErroreRelay> {
         let mut da_confermare_diretto = Vec::new();
+        let mut coda_eviction = VecDeque::new();
         let mut errore_finale = None;
+        let mut sessione_rimossa = false;
+
         for evento in eventi {
-            match evento {
-                EventoRelay::Consegna { sessione, evento } => {
-                    if self.consegna(&sessione, evento).is_err() {
-                        self.sessione_non_disponibile(&sessione);
-                        let consegna_critica = match modalita {
-                            ModalitaConsegna::SoloSessione(critica) => &sessione == critica,
-                            ModalitaConsegna::MigliorSforzo => false,
-                        };
-                        if consegna_critica {
-                            errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
-                            break;
-                        }
-                    }
-                }
-                EventoRelay::ConsegnaAccodata {
-                    sessione,
-                    queue_id,
-                    evento,
-                } => match self.consegna_accodata(&sessione, queue_id, evento) {
-                    Ok(true) => {}
-                    Ok(false) => da_confermare_diretto.push(queue_id),
-                    Err(()) => {
-                        self.sessione_non_disponibile(&sessione);
-                        let consegna_critica = match modalita {
-                            ModalitaConsegna::SoloSessione(critica) => &sessione == critica,
-                            ModalitaConsegna::MigliorSforzo => false,
-                        };
-                        if consegna_critica {
-                            errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
-                            break;
-                        }
-                    }
-                },
-                EventoRelay::ElementoAccodatoOffline { destinatario } => {
-                    if let Some(push_tx) = &self.push_tx
-                        && let Err(errore) = push_tx.try_send(destinatario)
-                    {
-                        match errore {
-                            mpsc::error::TrySendError::Full(_) => {
-                                tracing::warn!(evento = "coda_notifiche_push_piena");
-                            }
-                            mpsc::error::TrySendError::Closed(_) => {
-                                tracing::warn!(evento = "canale_notifiche_push_chiuso");
-                            }
-                        }
-                    }
-                }
-                EventoRelay::Instradamento {
-                    mittente,
-                    destinatario,
-                    ricevuto,
-                    conferma,
-                } => {
-                    let meta = metadati_frame_instradato(&ricevuto);
-                    if self.consegna(&destinatario, ricevuto).is_err() {
-                        self.sessione_non_disponibile(&destinatario);
-                        errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
-                        break;
-                    }
-                    if self.consegna(&mittente, conferma).is_err() {
-                        self.sessione_non_disponibile(&mittente);
-                        errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
-                        break;
-                    }
-                    if let Some((tipo, byte)) = meta {
-                        self.metriche.registra_frame_instradato(tipo, byte);
-                    }
-                }
-                EventoRelay::InstradamentoMultiplo {
-                    mittente,
-                    destinatari,
-                    ricevuto,
-                    conferma,
-                } => {
-                    let meta = metadati_frame_instradato(&ricevuto);
-                    for destinatario in destinatari {
-                        if self.consegna(&destinatario, ricevuto.clone()).is_err() {
-                            self.sessione_non_disponibile(&destinatario);
-                        }
-                    }
-                    if self.consegna(&mittente, conferma).is_err() {
-                        self.sessione_non_disponibile(&mittente);
-                        errore_finale = Some(ErroreRelay::ContattoNonDisponibile);
-                        break;
-                    }
-                    if let Some((tipo, byte)) = meta {
-                        self.metriche.registra_frame_instradato(tipo, byte);
-                    }
-                }
-                EventoRelay::PianificaScadenza {
-                    identita,
-                    sessione,
-                    dopo,
-                } => self.pianifica_scadenza(identita, sessione, dopo),
-                EventoRelay::ChiudiSessione { sessione, motivo } => {
-                    if let Some(destinatario) = self.destinatari.remove(&sessione) {
-                        destinatario.chiudi(motivo);
-                    }
-                }
+            if let Err(errore) = self.esegui_singolo_evento(
+                evento,
+                modalita,
+                &mut da_confermare_diretto,
+                &mut coda_eviction,
+                &mut sessione_rimossa,
+            ) {
+                errore_finale = Some(errore);
+                break;
             }
         }
+
+        while let Some(evento) = coda_eviction.pop_front() {
+            let _ = self.esegui_singolo_evento(
+                evento,
+                ModalitaConsegna::MigliorSforzo,
+                &mut da_confermare_diretto,
+                &mut coda_eviction,
+                &mut sessione_rimossa,
+            );
+        }
+
         if !da_confermare_diretto.is_empty() {
             let rimossi = self.relay.conferma_consegne_coda(&da_confermare_diretto);
             if rimossi > 0 {
@@ -976,10 +927,123 @@ impl RelayActor {
                 self.aggiorna_metriche_coda_offline();
             }
         }
+        if sessione_rimossa {
+            self.aggiorna_metriche_stato();
+        }
         match errore_finale {
             Some(errore) => Err(errore),
             None => Ok(()),
         }
+    }
+
+    fn esegui_singolo_evento(
+        &mut self,
+        evento: EventoRelay,
+        modalita: ModalitaConsegna<'_>,
+        da_confermare_diretto: &mut Vec<i64>,
+        coda_eviction: &mut VecDeque<EventoRelay>,
+        sessione_rimossa: &mut bool,
+    ) -> Result<(), ErroreRelay> {
+        match evento {
+            EventoRelay::Consegna { sessione, evento } => {
+                if self.consegna(&sessione, evento).is_err() {
+                    self.accoda_eviction_sessione(&sessione, coda_eviction, sessione_rimossa);
+                    let consegna_critica = match modalita {
+                        ModalitaConsegna::SoloSessione(critica) => &sessione == critica,
+                        ModalitaConsegna::MigliorSforzo => false,
+                    };
+                    if consegna_critica {
+                        return Err(ErroreRelay::ContattoNonDisponibile);
+                    }
+                }
+            }
+            EventoRelay::ConsegnaAccodata {
+                sessione,
+                queue_id,
+                evento,
+            } => match self.consegna_accodata(&sessione, queue_id, evento) {
+                Ok(true) => {}
+                Ok(false) => da_confermare_diretto.push(queue_id),
+                Err(()) => {
+                    self.accoda_eviction_sessione(&sessione, coda_eviction, sessione_rimossa);
+                    let consegna_critica = match modalita {
+                        ModalitaConsegna::SoloSessione(critica) => &sessione == critica,
+                        ModalitaConsegna::MigliorSforzo => false,
+                    };
+                    if consegna_critica {
+                        return Err(ErroreRelay::ContattoNonDisponibile);
+                    }
+                }
+            },
+            EventoRelay::ElementoAccodatoOffline { destinatario } => {
+                if let Some(push_tx) = &self.push_tx
+                    && let Err(errore) = push_tx.try_send(destinatario)
+                {
+                    match errore {
+                        mpsc::error::TrySendError::Full(_) => {
+                            tracing::warn!(evento = "coda_notifiche_push_piena");
+                        }
+                        mpsc::error::TrySendError::Closed(_) => {
+                            tracing::warn!(evento = "canale_notifiche_push_chiuso");
+                        }
+                    }
+                }
+            }
+            EventoRelay::Instradamento {
+                mittente,
+                destinatario,
+                ricevuto,
+                conferma,
+            } => {
+                let meta = metadati_frame_instradato(&ricevuto);
+                if self.consegna(&destinatario, ricevuto).is_err() {
+                    self.accoda_eviction_sessione(&destinatario, coda_eviction, sessione_rimossa);
+                    return Err(ErroreRelay::ContattoNonDisponibile);
+                }
+                if self.consegna(&mittente, conferma).is_err() {
+                    self.accoda_eviction_sessione(&mittente, coda_eviction, sessione_rimossa);
+                    return Err(ErroreRelay::ContattoNonDisponibile);
+                }
+                if let Some((tipo, byte)) = meta {
+                    self.metriche.registra_frame_instradato(tipo, byte);
+                }
+            }
+            EventoRelay::InstradamentoMultiplo {
+                mittente,
+                destinatari,
+                ricevuto,
+                conferma,
+            } => {
+                let meta = metadati_frame_instradato(&ricevuto);
+                for destinatario in destinatari {
+                    if self.consegna(&destinatario, ricevuto.clone()).is_err() {
+                        self.accoda_eviction_sessione(
+                            &destinatario,
+                            coda_eviction,
+                            sessione_rimossa,
+                        );
+                    }
+                }
+                if self.consegna(&mittente, conferma).is_err() {
+                    self.accoda_eviction_sessione(&mittente, coda_eviction, sessione_rimossa);
+                    return Err(ErroreRelay::ContattoNonDisponibile);
+                }
+                if let Some((tipo, byte)) = meta {
+                    self.metriche.registra_frame_instradato(tipo, byte);
+                }
+            }
+            EventoRelay::PianificaScadenza {
+                identita,
+                sessione,
+                dopo,
+            } => self.pianifica_scadenza(identita, sessione, dopo),
+            EventoRelay::ChiudiSessione { sessione, motivo } => {
+                if let Some(destinatario) = self.destinatari.remove(&sessione) {
+                    destinatario.chiudi(motivo);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn consegna(&self, sessione: &SessionId, evento: EventoSessione) -> Result<(), ()> {
@@ -1015,33 +1079,40 @@ impl RelayActor {
         }
     }
 
-    fn sessione_non_disponibile(&mut self, sessione: &SessionId) {
+    fn accoda_eviction_sessione(
+        &mut self,
+        sessione: &SessionId,
+        coda_eviction: &mut VecDeque<EventoRelay>,
+        sessione_rimossa: &mut bool,
+    ) {
         if let Some(destinatario) = self.destinatari.remove(sessione) {
             destinatario.chiudi(MotivoChiusura::SessioneLenta);
+            *sessione_rimossa = true;
         }
-        let Ok(eventi) = self.relay.esegui(ComandoRelay::Disconnetti {
-            sessione: sessione.clone(),
-        }) else {
-            return;
-        };
-        for evento in eventi {
-            match evento {
-                EventoRelay::Consegna { sessione, evento } => {
-                    let _ = self.consegna(&sessione, evento);
-                }
-                EventoRelay::PianificaScadenza {
-                    identita,
-                    sessione,
-                    dopo,
-                } => self.pianifica_scadenza(identita, sessione, dopo),
-                EventoRelay::Instradamento { .. }
-                | EventoRelay::InstradamentoMultiplo { .. }
-                | EventoRelay::ConsegnaAccodata { .. }
-                | EventoRelay::ElementoAccodatoOffline { .. }
-                | EventoRelay::ChiudiSessione { .. } => {}
-            }
+        let (risultato, _, esito_coda) =
+            self.relay.esegui_con_dettagli(ComandoRelay::Disconnetti {
+                sessione: sessione.clone(),
+            });
+        self.registra_esito_coda(esito_coda);
+        if let Ok(eventi) = risultato {
+            *sessione_rimossa = true;
+            coda_eviction.extend(eventi);
         }
-        self.aggiorna_metriche_stato();
+    }
+
+    fn sessione_non_disponibile(&mut self, sessione: &SessionId) {
+        let mut coda_eviction = VecDeque::new();
+        let mut sessione_rimossa = false;
+        self.accoda_eviction_sessione(sessione, &mut coda_eviction, &mut sessione_rimossa);
+        if !coda_eviction.is_empty() {
+            let _ = self.processa_eventi(
+                coda_eviction.into_iter().collect(),
+                ModalitaConsegna::MigliorSforzo,
+            );
+        }
+        if sessione_rimossa {
+            self.aggiorna_metriche_stato();
+        }
     }
 
     fn pianifica_scadenza(&self, identita: TacitusId, sessione: SessionId, dopo: Duration) {

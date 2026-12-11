@@ -437,7 +437,9 @@ impl Relay {
             device_public_key,
             sessione,
             Vec::new(),
+            Vec::new(),
         )
+        .0
     }
 
     pub fn registra_dispositivo_collegato_con_dettagli(
@@ -446,21 +448,28 @@ impl Relay {
         device_id: DeviceId,
         device_public_key: Vec<u8>,
         sessione: SessionId,
+        blocchi: Vec<Blocco>,
         features: Vec<String>,
-    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+    ) -> (Result<Vec<EventoRelay>, ErroreRelay>, EsitoCodaRelay) {
+        let mut esito_coda = EsitoCodaRelay::default();
+        if let Err(errore) = self.valida_blocchi(&tacitus_id, &blocchi) {
+            return (Err(errore), esito_coda);
+        }
         if device_id.is_legacy() {
-            return Err(ErroreRelay::AutenticazioneFallita);
+            return (Err(ErroreRelay::AutenticazioneFallita), esito_coda);
         }
         if self.dispositivo_revocato(&tacitus_id, &device_id) {
-            return Err(ErroreRelay::DispositivoRevocato);
+            return (Err(ErroreRelay::DispositivoRevocato), esito_coda);
         }
-        let device = self
+        let Some(device) = self
             .dispositivi_per_identita
             .get(&tacitus_id)
             .and_then(|map| map.get(&device_id))
-            .ok_or(ErroreRelay::AutenticazioneFallita)?;
+        else {
+            return (Err(ErroreRelay::AutenticazioneFallita), esito_coda);
+        };
         if device.device_public_key != device_public_key {
-            return Err(ErroreRelay::AutenticazioneFallita);
+            return (Err(ErroreRelay::AutenticazioneFallita), esito_coda);
         }
         let device_label = device.label.clone();
 
@@ -468,13 +477,38 @@ impl Relay {
             && !esistente.connessioni.contains_key(&device_id)
             && esistente.connessioni.len() >= MAX_DISPOSITIVI_PER_IDENTITA
         {
-            return Err(ErroreRelay::CapacitaEsaurita);
+            return (Err(ErroreRelay::CapacitaEsaurita), esito_coda);
         }
         if !self.identita.contains_key(&tacitus_id) && self.identita.len() >= 1024 {
-            return Err(ErroreRelay::CapacitaEsaurita);
+            return (Err(ErroreRelay::CapacitaEsaurita), esito_coda);
         }
 
         let ora = Self::ora_unix_corrente();
+        self.pulisci_tombstone_blocchi_scaduti(ora);
+        let blocchi_effettivi: Vec<Blocco> = blocchi
+            .into_iter()
+            .filter(|b| !self.block_tombstones.contains_key(b))
+            .collect();
+        let existing_blocks_count = self
+            .blocchi
+            .iter()
+            .filter(|b| {
+                b.da == tacitus_id && !blocchi_effettivi.iter().any(|nb| nb.verso == b.verso)
+            })
+            .count();
+        if existing_blocks_count + blocchi_effettivi.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
+            return (Err(ErroreRelay::RichiestaNonValida), esito_coda);
+        }
+        if !blocchi_effettivi.is_empty()
+            && let Some(archivio) = self.archivio.as_ref()
+            && archivio
+                .unisci_blocchi_attivi(&tacitus_id, &blocchi_effettivi, ora)
+                .is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_registrazione_dispositivo_blocchi");
+            return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
+        }
+
         let key_bundle = self.consuma_pairing_key_bundle(&tacitus_id, &device_id, ora);
 
         if !self.identita.contains_key(&tacitus_id) {
@@ -502,13 +536,14 @@ impl Relay {
                     features.clone(),
                 ),
             };
-            let identita_auth = IdentitaAutenticata::con_identity_nickname(
+            let Ok(identita_auth) = IdentitaAutenticata::con_identity_nickname(
                 tacitus_id.clone(),
                 id_nick,
                 display_nick,
                 id_pk,
-            )
-            .map_err(|_| ErroreRelay::AutenticazioneFallita)?;
+            ) else {
+                return (Err(ErroreRelay::AutenticazioneFallita), esito_coda);
+            };
             self.identita.insert(
                 tacitus_id.clone(),
                 IdentitaRegistrata {
@@ -542,17 +577,17 @@ impl Relay {
         }
 
         let seq = self.alloc_seq();
-        let (nickname, identity_nickname, nickname_updated_at) = {
-            let runtime = self
-                .identita
-                .get_mut(&tacitus_id)
-                .ok_or(ErroreRelay::AutenticazioneFallita)?;
+        let (nickname, identity_nickname, nickname_updated_at, dev_ha_offline) = {
+            let Some(runtime) = self.identita.get_mut(&tacitus_id) else {
+                return (Err(ErroreRelay::AutenticazioneFallita), esito_coda);
+            };
             runtime.in_grazia = None;
             let eff_features = if features.is_empty() {
                 runtime.features.clone()
             } else {
                 features
             };
+            let dev_ha_offline = has_offline_delivery(&eff_features);
             runtime.connessioni.insert(
                 device_id.clone(),
                 SessioneDispositivoRuntime {
@@ -567,6 +602,7 @@ impl Relay {
                 runtime.identita.nickname().to_owned(),
                 runtime.identita.identity_nickname().to_owned(),
                 (runtime.nickname_updated_at > 0).then_some(runtime.nickname_updated_at),
+                dev_ha_offline,
             )
         };
         self.identita_per_sessione
@@ -587,6 +623,8 @@ impl Relay {
             }
         }
 
+        eventi.extend(self.sincronizza_blocchi(&tacitus_id, blocchi_effettivi, &mut esito_coda));
+
         let notify_peers = key_bundle.is_none();
         let blocked_ids = self.blocchi_attivi_identita(&tacitus_id);
         eventi.push(EventoRelay::Consegna {
@@ -596,18 +634,70 @@ impl Relay {
                 identity_nickname: Some(identity_nickname),
                 nickname_updated_at,
                 tacitus_id: tacitus_id.clone(),
-                device_id,
+                device_id: device_id.clone(),
                 key_bundle,
                 blocked_ids,
             },
         });
         eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione, notify_peers));
         eventi.extend(self.snapshot_richieste_contatto(&tacitus_id, &sessione, ora));
+
+        let mut inviti_gia_drenati = HashSet::new();
+        if dev_ha_offline
+            && notify_peers
+            && let Some(archivio) = self.archivio.as_ref()
+        {
+            match archivio.drena_coda_offline_dispositivo(&tacitus_id, Some(&device_id), ora) {
+                Ok((voci, scaduti)) => {
+                    if scaduti > 0 {
+                        esito_coda.expired += scaduti as u64;
+                        esito_coda.queue_changed = true;
+                    }
+                    for mut voce in voci {
+                        voce.evento = self.normalizza_evento_accodato(voce.evento);
+                        if let EventoSessione::InvitoGruppoRicevuto {
+                            ref group_id,
+                            epoca,
+                            ..
+                        } = voce.evento
+                        {
+                            inviti_gia_drenati.insert((group_id.clone(), epoca));
+                        }
+                        eventi.push(EventoRelay::ConsegnaAccodata {
+                            sessione: sessione.clone(),
+                            queue_id: voce.id,
+                            evento: voce.evento,
+                        });
+                    }
+                }
+                Err(_) => {
+                    tracing::warn!(evento = "errore_archivio_drena_coda");
+                    self.identita_per_sessione.remove(&sessione);
+                    self.sessione_dispositivo.remove(&sessione);
+                    let remove_identity = if let Some(runtime) = self.identita.get_mut(&tacitus_id)
+                    {
+                        runtime.connessioni.remove(&device_id);
+                        runtime.connessioni.is_empty()
+                    } else {
+                        false
+                    };
+                    if remove_identity {
+                        self.identita.remove(&tacitus_id);
+                    }
+                    return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
+                }
+            }
+        }
+        eventi.extend(self.snapshot_inviti_gruppo_escludendo(
+            &tacitus_id,
+            &sessione,
+            &inviti_gia_drenati,
+        ));
         eventi.push(EventoRelay::Consegna {
             sessione,
             evento: EventoSessione::CodaOfflineDrenata,
         });
-        Ok(eventi)
+        (Ok(eventi), esito_coda)
     }
 
     pub(super) fn aggiorna_nickname(

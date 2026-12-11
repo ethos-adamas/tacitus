@@ -122,15 +122,21 @@ impl Relay {
         }
 
         // Anti-spam sliding-window rate limit per sender.
-        let cronologia = self
-            .cronologia_richieste_contatto
-            .entry(mittente.clone())
-            .or_default();
         let cutoff = ora.saturating_sub(FINESTRA_RATE_LIMIT_RICHIESTE_SECS);
-        while cronologia.front().is_some_and(|&ts| ts <= cutoff) {
-            cronologia.pop_front();
-        }
-        if cronologia.len() >= MASSIME_RICHIESTE_CONTATTO_PER_FINESTRA {
+        let troppe_richieste =
+            if let Some(cronologia) = self.cronologia_richieste_contatto.get_mut(&mittente) {
+                while cronologia.front().is_some_and(|&ts| ts <= cutoff) {
+                    cronologia.pop_front();
+                }
+                let exceeded = cronologia.len() >= MASSIME_RICHIESTE_CONTATTO_PER_FINESTRA;
+                if cronologia.is_empty() {
+                    self.cronologia_richieste_contatto.remove(&mittente);
+                }
+                exceeded
+            } else {
+                false
+            };
+        if troppe_richieste {
             return Err(ErroreRelay::TroppeRichieste);
         }
 

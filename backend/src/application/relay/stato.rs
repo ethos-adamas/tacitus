@@ -361,6 +361,23 @@ impl Relay {
             .retain(|_, richiesta| richiesta.scade_il > ora);
     }
 
+    /// Removes expired timestamps and empty sender entries from contact-request rate-limit history.
+    pub fn pulisci_cronologia_richieste_scadute(&mut self, ora: i64) {
+        let cutoff =
+            ora.saturating_sub(crate::domain::relazioni::FINESTRA_RATE_LIMIT_RICHIESTE_SECS);
+        self.cronologia_richieste_contatto.retain(|_, cronologia| {
+            while cronologia.front().is_some_and(|&ts| ts <= cutoff) {
+                cronologia.pop_front();
+            }
+            !cronologia.is_empty()
+        });
+    }
+
+    /// Removes expired pairing key bundles from in-memory state.
+    pub fn pulisci_pairing_key_bundles_scaduti(&mut self, ora: i64) {
+        self.pairing_key_bundles.retain(|_, kb| kb.expires_at > ora);
+    }
+
     /// Removes expired unblock tombstones from in-memory state.
     pub fn pulisci_tombstone_blocchi_scaduti(&mut self, ora: i64) {
         let cutoff = ora
@@ -370,15 +387,21 @@ impl Relay {
             .retain(|_, unblocked_at| *unblocked_at > cutoff);
     }
 
+    /// Applies all in-memory TTL expiry sweeps consistently across direct and actor paths.
+    pub fn pulisci_scadenze_in_memoria(&mut self, ora: i64) {
+        self.pulisci_richieste_contatto_scadute(ora);
+        self.pulisci_cronologia_richieste_scadute(ora);
+        self.pulisci_tombstone_blocchi_scaduti(ora);
+        self.pulisci_pairing_key_bundles_scaduti(ora);
+    }
+
     pub(super) fn alloc_seq(&mut self) -> u64 {
         self.next_seq = self.next_seq.wrapping_add(1);
         self.next_seq
     }
 
     pub fn pulisci_scadenze_a(&mut self, ora: i64) -> usize {
-        self.pulisci_richieste_contatto_scadute(ora);
-        self.pulisci_tombstone_blocchi_scaduti(ora);
-        self.pairing_key_bundles.retain(|_, kb| kb.expires_at > ora);
+        self.pulisci_scadenze_in_memoria(ora);
         let Some(archivio) = self.archivio.as_ref() else {
             return 0;
         };
@@ -930,5 +953,112 @@ impl Relay {
             .and_then(|runtime| runtime.connessioni.get(device_id))
             .map(|s| &s.sessione)
             .ok_or(ErroreRelay::ContattoNonDisponibile)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+    use tacitus_protocol::{
+        CONTACT_REQUEST_POW_BITS, IdentityDocument, device_certificate_payload, generate_device_id,
+        parse_device_id, solve_contact_request_pow,
+    };
+
+    use super::*;
+    use crate::{
+        domain::{
+            dispositivi::CertificatoDispositivo, relay::RichiestaId,
+            relazioni::FINESTRA_RATE_LIMIT_RICHIESTE_SECS,
+        },
+        infrastructure::storage::PAIRING_KEY_BUNDLE_TTL_SECS,
+    };
+
+    #[test]
+    fn pulizia_periodica_rimuove_pairing_key_bundles_e_cronologia_richieste_scadute() {
+        // Given: an authenticated identity with a pending pairing key bundle and contact request rate-limit history
+        let mut relay = Relay::default();
+        let alice_sk = SigningKey::from_bytes((&[11_u8; 32]).into()).unwrap();
+        let alice_pk = alice_sk
+            .verifying_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
+        let alice_doc = IdentityDocument::new("alice", alice_pk.clone()).unwrap();
+        let alice_tid = TacitusId::from_bytes(*alice_doc.id());
+        let alice_id =
+            IdentitaAutenticata::new(alice_tid.clone(), "alice".to_owned(), alice_pk).unwrap();
+        let dev1 = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+        let session = SessionId::new("sess-alice").unwrap();
+        relay
+            .registra_con_dettagli_dispositivo(
+                alice_id,
+                session.clone(),
+                dev1,
+                Some("Desktop".to_owned()),
+                Vec::new(),
+                vec!["offline_delivery".to_owned()],
+            )
+            .0
+            .unwrap();
+
+        let dev2_str = generate_device_id().unwrap();
+        let dev2 = DeviceId::parse(&dev2_str).unwrap();
+        let dev2_bytes = parse_device_id(&dev2_str).unwrap();
+        let dev2_sk = SigningKey::from_bytes((&[12_u8; 32]).into()).unwrap();
+        let dev2_pk = dev2_sk
+            .verifying_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
+        let cert_sig: Signature = alice_sk.sign(
+            &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap(),
+        );
+        relay
+            .esegui(ComandoRelay::AutorizzaDispositivo {
+                sessione: session.clone(),
+                richiesta: RichiestaId::new("req-auth-dev2").unwrap(),
+                certificato: CertificatoDispositivo {
+                    device_id: dev2,
+                    label: "Phone".to_owned(),
+                    device_public_key: dev2_pk,
+                    epoch: 1,
+                    auth_kind: "direct".to_owned(),
+                    signature: cert_sig.to_bytes().to_vec(),
+                    authenticator_data: None,
+                    client_data_json: None,
+                },
+                key_bundle: Some("opaque-key-bundle".to_owned()),
+            })
+            .unwrap();
+
+        let bob_tid = TacitusId::from_bytes([22_u8; 16]);
+        let pow_nonce = u64::from(
+            solve_contact_request_pow(
+                &alice_tid.to_bytes(),
+                &bob_tid.to_bytes(),
+                CONTACT_REQUEST_POW_BITS,
+            )
+            .unwrap(),
+        );
+        relay
+            .esegui(ComandoRelay::InviaRichiestaContatto {
+                sessione: session,
+                richiesta: RichiestaId::new("req-contact").unwrap(),
+                destinatario: bob_tid,
+                pow_nonce,
+            })
+            .unwrap();
+        assert_eq!(relay.pairing_key_bundles.len(), 1);
+        assert_eq!(relay.cronologia_richieste_contatto.len(), 1);
+
+        // When: periodic expiry sweep runs after both TTL windows have elapsed
+        let futuro = Relay::ora_unix_corrente()
+            + PAIRING_KEY_BUNDLE_TTL_SECS.max(FINESTRA_RATE_LIMIT_RICHIESTE_SECS)
+            + 10;
+        relay.pulisci_scadenze_a(futuro);
+
+        // Then: both expired pairing_key_bundles and empty cronologia_richieste_contatto entries are evicted
+        assert!(relay.pairing_key_bundles.is_empty());
+        assert!(relay.cronologia_richieste_contatto.is_empty());
     }
 }

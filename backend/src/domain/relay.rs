@@ -4,10 +4,13 @@ const MAX_RELAY_BODY_BYTES: usize = 48 * 1024;
 pub struct RichiestaId(String);
 
 impl RichiestaId {
-    pub fn new(value: impl Into<String>) -> Result<Self, DatoRelayNonValido> {
+    pub fn new(value: impl Into<String>) -> Result<Self, ErroreDatoRelay> {
         let value = value.into();
-        if value.is_empty() || value.len() > 64 {
-            return Err(DatoRelayNonValido);
+        if value.is_empty() {
+            return Err(ErroreDatoRelay::Vuoto);
+        }
+        if value.len() > 64 {
+            return Err(ErroreDatoRelay::TroppoGrande);
         }
         Ok(Self(value))
     }
@@ -21,10 +24,13 @@ impl RichiestaId {
 pub struct CorpoCifrato(String);
 
 impl CorpoCifrato {
-    pub fn new(value: impl Into<String>) -> Result<Self, DatoRelayNonValido> {
+    pub fn new(value: impl Into<String>) -> Result<Self, ErroreDatoRelay> {
         let value = value.into();
-        if value.is_empty() || value.len() > MAX_RELAY_BODY_BYTES {
-            return Err(DatoRelayNonValido);
+        if value.is_empty() {
+            return Err(ErroreDatoRelay::Vuoto);
+        }
+        if value.len() > MAX_RELAY_BODY_BYTES {
+            return Err(ErroreDatoRelay::TroppoGrande);
         }
         Ok(Self(value))
     }
@@ -41,4 +47,7 @@ pub enum TipoPayload {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DatoRelayNonValido;
+pub enum ErroreDatoRelay {
+    Vuoto,
+    TroppoGrande,
+}

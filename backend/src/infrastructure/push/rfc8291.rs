@@ -4,7 +4,7 @@ use aes_gcm::{Aes128Gcm, KeyInit, Nonce, aead::Aead};
 use hkdf::Hkdf;
 use p256::{PublicKey, SecretKey, ecdh::diffie_hellman, elliptic_curve::sec1::ToSec1Point};
 use sha2::Sha256;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 pub const PAYLOAD_PUSH_GENERICO: &[u8] = br#"{"v":1,"event":"new_message"}"#;
 pub const RECORD_SIZE_AES128GCM: u32 = 4096;
@@ -73,41 +73,31 @@ pub fn encrypt_rfc8291_with_ephemeral(
     key_info.extend_from_slice(as_public_bytes);
 
     let hkdf_auth = Hkdf::<Sha256>::new(Some(auth_secret), shared_secret.raw_secret_bytes());
-    let mut ikm = [0_u8; 32];
+    let mut ikm = Zeroizing::new([0_u8; 32]);
     hkdf_auth
-        .expand(&key_info, &mut ikm)
+        .expand(&key_info, &mut *ikm)
         .map_err(|_| ErroreRfc8291::CrittografiaFallita)?;
 
-    let hkdf_content = Hkdf::<Sha256>::new(Some(&salt), &ikm);
-    let mut cek = [0_u8; 16];
-    let cek_res = hkdf_content.expand(b"Content-Encoding: aes128gcm\0", &mut cek);
-    let mut nonce = [0_u8; 12];
-    let nonce_res = hkdf_content.expand(b"Content-Encoding: nonce\0", &mut nonce);
-    ikm.zeroize();
-    if cek_res.is_err() || nonce_res.is_err() {
-        cek.zeroize();
-        nonce.zeroize();
-        return Err(ErroreRfc8291::CrittografiaFallita);
-    }
+    let hkdf_content = Hkdf::<Sha256>::new(Some(&salt), &*ikm);
+    let mut cek = Zeroizing::new([0_u8; 16]);
+    hkdf_content
+        .expand(b"Content-Encoding: aes128gcm\0", &mut *cek)
+        .map_err(|_| ErroreRfc8291::CrittografiaFallita)?;
+    let mut nonce = Zeroizing::new([0_u8; 12]);
+    hkdf_content
+        .expand(b"Content-Encoding: nonce\0", &mut *nonce)
+        .map_err(|_| ErroreRfc8291::CrittografiaFallita)?;
+    drop(ikm);
 
-    let mut padded = Vec::with_capacity(plaintext.len() + 1);
+    let mut padded = Zeroizing::new(Vec::with_capacity(plaintext.len() + 1));
     padded.extend_from_slice(plaintext);
     padded.push(0x02);
 
-    let cipher = Aes128Gcm::new_from_slice(&cek);
-    let ciphertext = match cipher {
-        Ok(cipher) => cipher.encrypt(Nonce::from_slice(&nonce), padded.as_slice()),
-        Err(_) => {
-            cek.zeroize();
-            nonce.zeroize();
-            padded.zeroize();
-            return Err(ErroreRfc8291::CrittografiaFallita);
-        }
-    };
-    cek.zeroize();
-    nonce.zeroize();
-    padded.zeroize();
-    let ciphertext = ciphertext.map_err(|_| ErroreRfc8291::CrittografiaFallita)?;
+    let cipher =
+        Aes128Gcm::new_from_slice(&*cek).map_err(|_| ErroreRfc8291::CrittografiaFallita)?;
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&*nonce), padded.as_slice())
+        .map_err(|_| ErroreRfc8291::CrittografiaFallita)?;
 
     let mut output = Vec::with_capacity(16 + 4 + 1 + 65 + ciphertext.len());
     output.extend_from_slice(&salt);
@@ -120,11 +110,9 @@ pub fn encrypt_rfc8291_with_ephemeral(
 
 fn genera_chiave_effimera_p256() -> SecretKey {
     loop {
-        let mut raw: [u8; 32] = rand::random();
-        if let Ok(secret) = SecretKey::from_slice(&raw) {
-            raw.zeroize();
+        let raw = Zeroizing::new(rand::random::<[u8; 32]>());
+        if let Ok(secret) = SecretKey::from_slice(&*raw) {
             return secret;
         }
-        raw.zeroize();
     }
 }

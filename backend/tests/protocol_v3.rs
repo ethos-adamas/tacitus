@@ -340,3 +340,66 @@ fn auth_ready_and_contact_unblocked_wire_formats_omit_or_include_optional_fields
     assert_eq!(sib_json["type"], "contact.unblocked");
     assert!(sib_json.get("request_id").is_none());
 }
+
+#[test]
+fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large() {
+    use tacitus_backend::infrastructure::osservabilita::CodiceErrore;
+
+    // Given: handshake.send and message.send frames with empty body and oversized (> 48 KiB) body
+    let peer_id = "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC";
+    let empty_message = serde_json::json!({
+        "v": 3,
+        "type": "message.send",
+        "request_id": "m-empty",
+        "to_id": peer_id,
+        "body": "",
+    })
+    .to_string();
+    let empty_handshake = serde_json::json!({
+        "v": 3,
+        "type": "handshake.send",
+        "request_id": "h-empty",
+        "to_id": peer_id,
+        "body": "",
+    })
+    .to_string();
+    let oversized_body = "x".repeat(48 * 1024 + 1);
+    let oversized_message = serde_json::json!({
+        "v": 3,
+        "type": "message.send",
+        "request_id": "m-big",
+        "to_id": peer_id,
+        "body": oversized_body,
+    })
+    .to_string();
+    let oversized_handshake = serde_json::json!({
+        "v": 3,
+        "type": "handshake.send",
+        "request_id": "h-big",
+        "to_id": peer_id,
+        "body": oversized_body,
+    })
+    .to_string();
+
+    // When
+    let err_empty_msg = parse_frame_client(&empty_message).unwrap_err();
+    let err_empty_hs = parse_frame_client(&empty_handshake).unwrap_err();
+    let err_big_msg = parse_frame_client(&oversized_message).unwrap_err();
+    let err_big_hs = parse_frame_client(&oversized_handshake).unwrap_err();
+
+    // Then: empty body maps to invalid_request, oversized body maps to payload_too_large
+    assert_eq!(err_empty_msg, ErroreFrame::NonValido);
+    assert_eq!(
+        CodiceErrore::from(err_empty_msg).as_str(),
+        "invalid_request"
+    );
+    assert_eq!(err_empty_hs, ErroreFrame::NonValido);
+    assert_eq!(CodiceErrore::from(err_empty_hs).as_str(), "invalid_request");
+    assert_eq!(err_big_msg, ErroreFrame::DatiTroppoGrandi);
+    assert_eq!(
+        CodiceErrore::from(err_big_msg).as_str(),
+        "payload_too_large"
+    );
+    assert_eq!(err_big_hs, ErroreFrame::DatiTroppoGrandi);
+    assert_eq!(CodiceErrore::from(err_big_hs).as_str(), "payload_too_large");
+}

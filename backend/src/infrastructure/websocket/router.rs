@@ -35,12 +35,16 @@ pub fn crea_router_con_metriche(
     configurazione: Configurazione,
     metriche: Metriche,
 ) -> Router {
+    let ingresso = super::limiti::Ingresso::default();
+    if tokio::runtime::Handle::try_current().is_ok() {
+        ingresso.avvia_pulizia_periodica();
+    }
     Router::new()
         .route("/health", get(health))
         .route("/ws", any(websocket))
         .with_state(StatoHttp {
             relay,
-            ingresso: super::limiti::Ingresso::default(),
+            ingresso,
             configurazione: Arc::new(configurazione),
             metriche,
         })

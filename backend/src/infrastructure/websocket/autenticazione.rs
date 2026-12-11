@@ -34,6 +34,7 @@ pub(super) enum EsitoAutenticazione {
         device_id: DeviceId,
         device_public_key: Vec<u8>,
         features: Vec<String>,
+        blocchi: Vec<TacitusId>,
     },
 }
 
@@ -110,7 +111,7 @@ pub(super) async fn autentica(
             return None;
         };
         let sincronizzazione = ricevi_frame(socket).await?;
-        let FrameClient::SincronizzaBlocchi { .. } = sincronizzazione else {
+        let FrameClient::SincronizzaBlocchi { blocchi } = sincronizzazione else {
             metriche.registra_errore(CodiceErrore::InvalidRequest);
             let _ = invia_errore(socket, None, CodiceErrore::InvalidRequest.as_str()).await;
             return None;
@@ -120,6 +121,7 @@ pub(super) async fn autentica(
             device_id,
             device_public_key,
             features,
+            blocchi,
         });
     }
 

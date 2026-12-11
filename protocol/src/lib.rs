@@ -25,7 +25,7 @@ use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use p256::{
     ecdsa::{Signature, VerifyingKey, signature::Verifier},
-    elliptic_curve::zeroize::Zeroize,
+    elliptic_curve::zeroize::{Zeroize, Zeroizing},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,7 +55,12 @@ const CONTACT_REQUEST_POW_DOMAIN: &[u8] = b"tacitus/contact-request-pow/v1\0";
 pub const CONTACT_REQUEST_POW_BITS: u8 = 16;
 const MAX_POW_BITS: u8 = 24;
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-type HandshakeKeys = ([u8; 32], [u8; 32], [u8; 32]);
+type HandshakeKeys = (
+    Zeroizing<[u8; 32]>,
+    Zeroizing<[u8; 32]>,
+    Zeroizing<[u8; 32]>,
+);
+type RatchetKeyPair = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtocolError(&'static str);
@@ -341,7 +346,7 @@ struct InitiatorWaiting {
     own: IdentityDocument,
     expected_peer: [u8; 16],
     session_id: [u8; 16],
-    ephemeral_secret: [u8; 32],
+    ephemeral_secret: Zeroizing<[u8; 32]>,
     ephemeral_public: [u8; 32],
 }
 
@@ -350,10 +355,10 @@ struct InitiatorSigning {
     peer: IdentityDocument,
     session_id: [u8; 16],
     transcript: Vec<u8>,
-    handshake_key: [u8; 32],
-    root: [u8; 32],
+    handshake_key: Zeroizing<[u8; 32]>,
+    root: Zeroizing<[u8; 32]>,
     peer_ephemeral: [u8; 32],
-    ratchet_secret: [u8; 32],
+    ratchet_secret: Zeroizing<[u8; 32]>,
     ratchet_public: [u8; 32],
 }
 
@@ -361,22 +366,22 @@ struct ResponderSigning {
     own: IdentityDocument,
     expected_peer: [u8; 16],
     session_id: [u8; 16],
-    ephemeral_secret: [u8; 32],
+    ephemeral_secret: Zeroizing<[u8; 32]>,
     ephemeral_public: [u8; 32],
     transcript: Vec<u8>,
-    response_key: [u8; 32],
-    confirm_key: [u8; 32],
-    root: [u8; 32],
+    response_key: Zeroizing<[u8; 32]>,
+    confirm_key: Zeroizing<[u8; 32]>,
+    root: Zeroizing<[u8; 32]>,
 }
 
 struct ResponderWaiting {
     own: IdentityDocument,
     expected_peer: [u8; 16],
     session_id: [u8; 16],
-    ephemeral_secret: [u8; 32],
+    ephemeral_secret: Zeroizing<[u8; 32]>,
     transcript: Vec<u8>,
-    confirm_key: [u8; 32],
-    root: [u8; 32],
+    confirm_key: Zeroizing<[u8; 32]>,
+    root: Zeroizing<[u8; 32]>,
 }
 
 #[derive(Clone)]
@@ -429,6 +434,7 @@ enum SessionState {
 
 #[wasm_bindgen]
 pub struct PeerSession {
+    own_id: [u8; 16],
     state: SessionState,
     outbound: Option<String>,
 }
@@ -436,18 +442,20 @@ pub struct PeerSession {
 impl PeerSession {
     pub fn initiator(own: IdentityDocument, expected_peer: &[u8]) -> Result<Self, ProtocolError> {
         let expected_peer = fixed::<16>(expected_peer, "invalid peer identity")?;
-        if own.id == expected_peer {
+        let own_id = *own.id();
+        if own_id == expected_peer {
             return Err(error("cannot connect identity to itself"));
         }
         let session_id = random_array()?;
-        let ephemeral_secret = random_array()?;
-        let ephemeral_public = x25519(ephemeral_secret, X25519_BASEPOINT_BYTES);
+        let ephemeral_secret = Zeroizing::new(random_array()?);
+        let ephemeral_public = x25519(*ephemeral_secret, X25519_BASEPOINT_BYTES);
         let outbound = serde_json::to_string(&HandshakeFrame::Offer {
             session_id: encode(&session_id),
             ephemeral_key: encode(&ephemeral_public),
         })
         .map_err(|_| error("cannot encode handshake"))?;
         Ok(Self {
+            own_id,
             state: SessionState::InitiatorWaiting(InitiatorWaiting {
                 own,
                 expected_peer,
@@ -465,6 +473,7 @@ impl PeerSession {
         offer: &str,
     ) -> Result<Self, ProtocolError> {
         let expected_peer = fixed::<16>(expected_peer, "invalid peer identity")?;
+        let own_id = *own.id();
         let HandshakeFrame::Offer {
             session_id,
             ephemeral_key,
@@ -474,8 +483,8 @@ impl PeerSession {
         };
         let session_id = decode_fixed::<16>(&session_id, "invalid session")?;
         let peer_ephemeral = decode_fixed::<32>(&ephemeral_key, "invalid ephemeral key")?;
-        let ephemeral_secret = random_array()?;
-        let ephemeral_public = x25519(ephemeral_secret, X25519_BASEPOINT_BYTES);
+        let ephemeral_secret = Zeroizing::new(random_array()?);
+        let ephemeral_public = x25519(*ephemeral_secret, X25519_BASEPOINT_BYTES);
         let transcript = transcript(
             &session_id,
             &expected_peer,
@@ -483,9 +492,10 @@ impl PeerSession {
             &peer_ephemeral,
             &ephemeral_public,
         );
-        let shared = checked_dh(ephemeral_secret, peer_ephemeral)?;
+        let shared = checked_dh(&ephemeral_secret, &peer_ephemeral)?;
         let (response_key, confirm_key, root) = handshake_keys(&shared, &transcript)?;
         Ok(Self {
+            own_id,
             state: SessionState::ResponderSigning(ResponderSigning {
                 own,
                 expected_peer,
@@ -502,14 +512,7 @@ impl PeerSession {
     }
 
     pub fn own_id(&self) -> &[u8; 16] {
-        match &self.state {
-            SessionState::InitiatorWaiting(state) => state.own.id(),
-            SessionState::InitiatorSigning(state) => state.own.id(),
-            SessionState::ResponderSigning(state) => state.own.id(),
-            SessionState::ResponderWaiting(state) => state.own.id(),
-            SessionState::Ready(state) => state.own.id(),
-            SessionState::Poisoned => unreachable!("poisoned session is not observable"),
-        }
+        &self.own_id
     }
 
     pub fn take_outbound(&mut self) -> Option<String> {
@@ -573,19 +576,17 @@ impl PeerSession {
                     })
                     .map_err(|_| error("cannot encode handshake"))?,
                 );
-                let (root, sending_chain) = ratchet_keys(
-                    &state.root,
-                    &checked_dh(state.ratchet_secret, state.peer_ephemeral)?,
-                )?;
+                let shared = checked_dh(&state.ratchet_secret, &state.peer_ephemeral)?;
+                let (root, sending_chain) = ratchet_keys(&state.root, &shared)?;
                 self.state = SessionState::Ready(Ratchet {
                     own: state.own,
                     peer: state.peer,
                     session_id: state.session_id,
-                    root,
-                    own_secret: state.ratchet_secret,
+                    root: *root,
+                    own_secret: *state.ratchet_secret,
                     own_public: state.ratchet_public,
                     peer_public: state.peer_ephemeral,
-                    sending_chain,
+                    sending_chain: *sending_chain,
                     receiving_chain: [0; 32],
                     sent: 0,
                     received: 0,
@@ -642,7 +643,7 @@ impl PeerSession {
             &state.ephemeral_public,
             &peer_ephemeral,
         );
-        let shared = checked_dh(state.ephemeral_secret, peer_ephemeral)?;
+        let shared = checked_dh(&state.ephemeral_secret, &peer_ephemeral)?;
         let (response_key, confirm_key, root) = handshake_keys(&shared, &transcript)?;
         let plaintext = open(
             &response_key,
@@ -659,8 +660,8 @@ impl PeerSession {
             &role_signature_payload(&transcript, b'R', None),
             &signature,
         )?;
-        let ratchet_secret = random_array()?;
-        let ratchet_public = x25519(ratchet_secret, X25519_BASEPOINT_BYTES);
+        let ratchet_secret = Zeroizing::new(random_array()?);
+        let ratchet_public = x25519(*ratchet_secret, X25519_BASEPOINT_BYTES);
         self.state = SessionState::InitiatorSigning(InitiatorSigning {
             own: state.own,
             peer,
@@ -709,23 +710,22 @@ impl PeerSession {
             &role_signature_payload(&state.transcript, b'I', Some(&peer_public)),
             &signature,
         )?;
-        let (root, receiving_chain) = ratchet_keys(
-            &state.root,
-            &checked_dh(state.ephemeral_secret, peer_public)?,
-        )?;
-        let own_secret = random_array()?;
-        let own_public = x25519(own_secret, X25519_BASEPOINT_BYTES);
-        let (root, sending_chain) = ratchet_keys(&root, &checked_dh(own_secret, peer_public)?)?;
+        let shared_recv = checked_dh(&state.ephemeral_secret, &peer_public)?;
+        let (root, receiving_chain) = ratchet_keys(&state.root, &shared_recv)?;
+        let own_secret = Zeroizing::new(random_array()?);
+        let own_public = x25519(*own_secret, X25519_BASEPOINT_BYTES);
+        let shared_send = checked_dh(&own_secret, &peer_public)?;
+        let (root, sending_chain) = ratchet_keys(&root, &shared_send)?;
         self.state = SessionState::Ready(Ratchet {
             own: state.own,
             peer,
             session_id: state.session_id,
-            root,
-            own_secret,
+            root: *root,
+            own_secret: *own_secret,
             own_public,
             peer_public,
-            sending_chain,
-            receiving_chain,
+            sending_chain: *sending_chain,
+            receiving_chain: *receiving_chain,
             sent: 0,
             received: 0,
             previous_sent: 0,
@@ -1068,7 +1068,9 @@ impl PeerSession {
                 message_key,
             });
         }
+        let own_id = *ratchet.own.id();
         Ok(Self {
+            own_id,
             state: SessionState::Ready(ratchet),
             outbound: None,
         })
@@ -1126,52 +1128,29 @@ impl Ratchet {
     }
 
     fn ratchet(&mut self, peer_public: [u8; 32]) -> Result<(), ProtocolError> {
-        let mut shared_recv = checked_dh(self.own_secret, peer_public)?;
-        let recv_derived = ratchet_keys(&self.root, &shared_recv);
-        shared_recv.zeroize();
-        let (mut next_root, receiving_chain) = recv_derived?;
+        let shared_recv = checked_dh(&self.own_secret, &peer_public)?;
+        let (next_root, receiving_chain) = ratchet_keys(&self.root, &shared_recv)?;
+        drop(shared_recv);
 
-        let mut next_own_secret = random_array()?;
-        let next_own_public = x25519(next_own_secret, X25519_BASEPOINT_BYTES);
-        let shared_send = match checked_dh(next_own_secret, peer_public) {
-            Ok(shared) => shared,
-            Err(err) => {
-                next_root.zeroize();
-                next_own_secret.zeroize();
-                let mut recv = receiving_chain;
-                recv.zeroize();
-                return Err(err);
-            }
-        };
-        let mut shared_send = shared_send;
-        let send_derived = ratchet_keys(&next_root, &shared_send);
-        shared_send.zeroize();
-        let (final_root, sending_chain) = match send_derived {
-            Ok(derived) => derived,
-            Err(err) => {
-                next_root.zeroize();
-                next_own_secret.zeroize();
-                let mut recv = receiving_chain;
-                recv.zeroize();
-                return Err(err);
-            }
-        };
+        let next_own_secret = Zeroizing::new(random_array()?);
+        let next_own_public = x25519(*next_own_secret, X25519_BASEPOINT_BYTES);
+        let shared_send = checked_dh(&next_own_secret, &peer_public)?;
+        let (final_root, sending_chain) = ratchet_keys(&next_root, &shared_send)?;
+        drop(shared_send);
 
         self.previous_sent = self.sent;
         self.sent = 0;
         self.received = 0;
         self.peer_public = peer_public;
         self.root.zeroize();
-        self.root = final_root;
-        next_root.zeroize();
+        self.root = *final_root;
         self.receiving_chain.zeroize();
-        self.receiving_chain = receiving_chain;
+        self.receiving_chain = *receiving_chain;
         self.own_secret.zeroize();
-        self.own_secret = next_own_secret;
-        next_own_secret.zeroize();
+        self.own_secret = *next_own_secret;
         self.own_public = next_own_public;
         self.sending_chain.zeroize();
-        self.sending_chain = sending_chain;
+        self.sending_chain = *sending_chain;
         Ok(())
     }
 }
@@ -1516,14 +1495,14 @@ fn handshake_keys(shared: &[u8; 32], transcript: &[u8]) -> Result<HandshakeKeys,
     ))
 }
 
-fn hkdf_key(hkdf: &Hkdf<Sha256>, label: &[u8]) -> Result<[u8; 32], ProtocolError> {
-    let mut key = [0_u8; 32];
-    hkdf.expand(label, &mut key)
+fn hkdf_key(hkdf: &Hkdf<Sha256>, label: &[u8]) -> Result<Zeroizing<[u8; 32]>, ProtocolError> {
+    let mut key = Zeroizing::new([0_u8; 32]);
+    hkdf.expand(label, &mut *key)
         .map_err(|_| error("key derivation failed"))?;
     Ok(key)
 }
 
-fn ratchet_keys(root: &[u8; 32], shared: &[u8; 32]) -> Result<([u8; 32], [u8; 32]), ProtocolError> {
+fn ratchet_keys(root: &[u8; 32], shared: &[u8; 32]) -> Result<RatchetKeyPair, ProtocolError> {
     let hkdf = Hkdf::<Sha256>::new(Some(root), shared);
     Ok((hkdf_key(&hkdf, b"root")?, hkdf_key(&hkdf, b"chain")?))
 }
@@ -1540,9 +1519,9 @@ fn chain_keys(chain: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     (next, message)
 }
 
-fn checked_dh(secret: [u8; 32], public: [u8; 32]) -> Result<[u8; 32], ProtocolError> {
-    let shared = x25519(secret, public);
-    if shared == [0; 32] {
+fn checked_dh(secret: &[u8; 32], public: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, ProtocolError> {
+    let shared = Zeroizing::new(x25519(*secret, *public));
+    if *shared == [0; 32] {
         return Err(error("invalid Diffie-Hellman key"));
     }
     Ok(shared)

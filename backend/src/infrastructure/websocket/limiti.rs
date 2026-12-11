@@ -71,7 +71,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Ingresso(Arc<Mutex<StatoIngresso>>);
 
 #[derive(Default)]
@@ -80,6 +80,18 @@ struct StatoIngresso {
     autenticazioni: usize,
     per_ip: HashMap<IpAddr, Origine>,
     tentativi: VecDeque<Instant>,
+}
+
+impl StatoIngresso {
+    fn pulisci_origini_scadute(&mut self, ora: Instant) {
+        self.per_ip.retain(|_, origine| {
+            origine.connessioni > 0
+                || origine
+                    .tentativi
+                    .back()
+                    .is_some_and(|istante| ora.duration_since(*istante) < Duration::from_secs(60))
+        });
+    }
 }
 
 #[derive(Default)]
@@ -95,10 +107,9 @@ pub(super) struct PermessoIngresso {
     in_autenticazione: bool,
 }
 
-impl Default for Ingresso {
-    fn default() -> Self {
-        let stato = Arc::new(Mutex::new(StatoIngresso::default()));
-        let debole = Arc::downgrade(&stato);
+impl Ingresso {
+    pub(super) fn avvia_pulizia_periodica(&self) {
+        let debole = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
@@ -107,28 +118,24 @@ impl Default for Ingresso {
                 };
                 stato
                     .lock()
-                    .expect("limiti ingresso")
-                    .per_ip
-                    .retain(|_, origine| {
-                        origine.connessioni > 0
-                            || origine
-                                .tentativi
-                                .back()
-                                .is_some_and(|ora| ora.elapsed() < Duration::from_secs(60))
-                    });
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .pulisci_origini_scadute(Instant::now());
             }
         });
-        Self(stato)
     }
-}
 
-impl Ingresso {
     pub(super) fn ammetti(&self, ip: IpAddr) -> Result<PermessoIngresso, StatusCode> {
-        let mut stato = self.0.lock().expect("limiti ingresso");
+        let mut stato = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if stato.connessioni >= 1088 || stato.autenticazioni >= 64 {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         let ora = Instant::now();
+        if !stato.per_ip.contains_key(&ip) && stato.per_ip.len() >= 4096 {
+            stato.pulisci_origini_scadute(ora);
+        }
         if !stato.per_ip.contains_key(&ip) && stato.per_ip.len() >= 4096 {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
@@ -157,24 +164,37 @@ impl PermessoIngresso {
         if !self.in_autenticazione {
             return;
         }
-        let mut stato = self.ingresso.0.lock().expect("limiti ingresso");
-        stato.autenticazioni -= 1;
-        stato
-            .per_ip
-            .get_mut(&self.ip)
-            .expect("origine presente")
-            .autenticazioni -= 1;
+        let mut stato = self
+            .ingresso
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stato.autenticazioni = stato.autenticazioni.saturating_sub(1);
+        if let Some(origine) = stato.per_ip.get_mut(&self.ip) {
+            origine.autenticazioni = origine.autenticazioni.saturating_sub(1);
+        }
         self.in_autenticazione = false;
     }
 }
 
 impl Drop for PermessoIngresso {
     fn drop(&mut self) {
-        self.autenticata();
-        let mut stato = self.ingresso.0.lock().expect("limiti ingresso");
-        stato.connessioni -= 1;
-        let counts = stato.per_ip.get_mut(&self.ip).expect("origine presente");
-        counts.connessioni -= 1;
+        let mut stato = self
+            .ingresso
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.in_autenticazione {
+            stato.autenticazioni = stato.autenticazioni.saturating_sub(1);
+            if let Some(origine) = stato.per_ip.get_mut(&self.ip) {
+                origine.autenticazioni = origine.autenticazioni.saturating_sub(1);
+            }
+            self.in_autenticazione = false;
+        }
+        stato.connessioni = stato.connessioni.saturating_sub(1);
+        if let Some(counts) = stato.per_ip.get_mut(&self.ip) {
+            counts.connessioni = counts.connessioni.saturating_sub(1);
+        }
     }
 }
 
@@ -202,5 +222,57 @@ mod trasferimenti_test {
             assert!(limiti.messaggio(dopo, 100).is_ok());
         }
         assert!(limiti.messaggio(dopo, 100).is_err());
+    }
+
+    #[test]
+    fn ingresso_default_funziona_sincronicamente_senza_runtime_tokio_e_rilascia_i_permessi() {
+        // Given: synchronous construction outside any Tokio runtime
+        let ingresso = Ingresso::default();
+        let ip = IpAddr::from([127, 0, 0, 1]);
+
+        // When: acquiring, authenticating, and dropping permits sequentially
+        let mut permesso_auth = ingresso.ammetti(ip).expect("primo permesso ammesso");
+        permesso_auth.autenticata();
+        drop(permesso_auth);
+
+        let permesso_non_auth = ingresso.ammetti(ip).expect("secondo permesso ammesso");
+        drop(permesso_non_auth);
+
+        // Then: all global and per-IP counters return cleanly to zero
+        let stato = ingresso
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(stato.connessioni, 0);
+        assert_eq!(stato.autenticazioni, 0);
+        let origine = stato.per_ip.get(&ip).expect("origine registrata");
+        assert_eq!(origine.connessioni, 0);
+        assert_eq!(origine.autenticazioni, 0);
+    }
+
+    #[test]
+    fn drop_del_permesso_non_va_in_panic_con_mutex_avvelenato_o_origine_mancante() {
+        // Given: a permit whose backing mutex gets poisoned and whose per-IP entry is missing
+        let ingresso = Ingresso::default();
+        let ip = IpAddr::from([127, 0, 0, 2]);
+        let permesso = ingresso.ammetti(ip).expect("permesso ammesso");
+        let stato_clone = Arc::clone(&ingresso.0);
+        let _ = std::thread::spawn(move || {
+            let mut guard = stato_clone.lock().unwrap();
+            guard.per_ip.remove(&ip);
+            panic!("avvelena mutex ingresso");
+        })
+        .join();
+
+        // When: dropping the permit after mutex poisoning and missing origin entry
+        drop(permesso);
+
+        // Then: drop completes cleanly without double-panic abort and counters stay bounded
+        let stato = ingresso
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(stato.connessioni, 0);
+        assert_eq!(stato.autenticazioni, 0);
     }
 }

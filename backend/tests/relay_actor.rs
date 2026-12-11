@@ -431,3 +431,408 @@ async fn errore_consegna_peer_in_sincronizza_riconnessioni_non_interrompe_il_bat
     relay.arresta().await.unwrap();
     actor.await.unwrap();
 }
+
+#[tokio::test]
+async fn pulizia_scadenze_actor_rimuove_pairing_key_bundle_e_cronologia_richieste_scadute() {
+    use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+    use tacitus_backend::{
+        domain::{
+            dispositivi::{CertificatoDispositivo, DeviceId},
+            relazioni::FINESTRA_RATE_LIMIT_RICHIESTE_SECS,
+        },
+        infrastructure::{
+            actors::avvia_relay_actor_con_persistenza,
+            osservabilita::Metriche,
+            storage::{PAIRING_KEY_BUNDLE_TTL_SECS, SqliteStore},
+        },
+    };
+    use tacitus_protocol::{
+        CONTACT_REQUEST_POW_BITS, IdentityDocument, device_certificate_payload, generate_device_id,
+        parse_device_id, solve_contact_request_pow,
+    };
+
+    // Given: an actor with Alice registered, a pending pairing key_bundle for dev2,
+    //        and Alice having exhausted the 10-request sliding-window contact request rate limit
+    let store = SqliteStore::open(None).unwrap();
+    let (relay, actor) = avvia_relay_actor_con_persistenza(64, Metriche::new(), store, None);
+
+    let alice_sk = SigningKey::from_bytes((&[31_u8; 32]).into()).unwrap();
+    let alice_pk = alice_sk
+        .verifying_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    let alice_doc = IdentityDocument::new("alice", alice_pk.clone()).unwrap();
+    let alice_tid = TacitusId::from_bytes(*alice_doc.id());
+    let alice_id =
+        IdentitaAutenticata::new(alice_tid.clone(), "alice".to_owned(), alice_pk).unwrap();
+    let dev1 = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let alice_s = sessione("alice-cleanup-s");
+    let (alice_dest, mut alice_eventi) = nuovo_canale_sessione(alice_s.clone(), 64);
+
+    relay
+        .registra_con_drenaggio_dispositivo(
+            RegistrazioneSessione {
+                identita: alice_id,
+                sessione: alice_s.clone(),
+                blocchi: vec![],
+                features: vec!["offline_delivery".to_owned()],
+                destinatario: alice_dest,
+            },
+            dev1,
+            Some("Desktop".to_owned()),
+        )
+        .await
+        .unwrap();
+
+    let dev2_str = generate_device_id().unwrap();
+    let dev2 = DeviceId::parse(&dev2_str).unwrap();
+    let dev2_bytes = parse_device_id(&dev2_str).unwrap();
+    let dev2_sk = SigningKey::from_bytes((&[32_u8; 32]).into()).unwrap();
+    let dev2_pk = dev2_sk
+        .verifying_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    let cert_sig: Signature = alice_sk.sign(
+        &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap(),
+    );
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("req-auth-dev2"),
+            certificato: CertificatoDispositivo {
+                device_id: dev2.clone(),
+                label: "Phone".to_owned(),
+                device_public_key: dev2_pk.clone(),
+                epoch: 1,
+                auth_kind: "direct".to_owned(),
+                signature: cert_sig.to_bytes().to_vec(),
+                authenticator_data: None,
+                client_data_json: None,
+            },
+            key_bundle: Some("expiring-key-bundle".to_owned()),
+        })
+        .await
+        .unwrap();
+    let _ = alice_eventi.eventi.recv().await.unwrap();
+
+    // Exhaust the 10-request rate-limit window (send 5, cancel 5, send 5, cancel 1)
+    let targets: Vec<TacitusId> = (1_u8..=11_u8)
+        .map(|b| TacitusId::from_bytes([100 + b; 16]))
+        .collect();
+    for (i, target) in targets.iter().enumerate().take(5) {
+        let nonce = u64::from(
+            solve_contact_request_pow(
+                &alice_tid.to_bytes(),
+                &target.to_bytes(),
+                CONTACT_REQUEST_POW_BITS,
+            )
+            .unwrap(),
+        );
+        relay
+            .esegui(ComandoRelay::InviaRichiestaContatto {
+                sessione: alice_s.clone(),
+                richiesta: richiesta(&format!("cr-{i}")),
+                destinatario: target.clone(),
+                pow_nonce: nonce,
+            })
+            .await
+            .unwrap();
+        let _ = alice_eventi.eventi.recv().await.unwrap();
+    }
+    for (i, target) in targets.iter().enumerate().take(5) {
+        relay
+            .esegui(ComandoRelay::AnnullaRichiestaContatto {
+                sessione: alice_s.clone(),
+                richiesta: richiesta(&format!("cancel-{i}")),
+                destinatario: target.clone(),
+            })
+            .await
+            .unwrap();
+        let _ = alice_eventi.eventi.recv().await.unwrap();
+    }
+    for (i, target) in targets.iter().enumerate().take(10).skip(5) {
+        let nonce = u64::from(
+            solve_contact_request_pow(
+                &alice_tid.to_bytes(),
+                &target.to_bytes(),
+                CONTACT_REQUEST_POW_BITS,
+            )
+            .unwrap(),
+        );
+        relay
+            .esegui(ComandoRelay::InviaRichiestaContatto {
+                sessione: alice_s.clone(),
+                richiesta: richiesta(&format!("cr-{i}")),
+                destinatario: target.clone(),
+                pow_nonce: nonce,
+            })
+            .await
+            .unwrap();
+        let _ = alice_eventi.eventi.recv().await.unwrap();
+    }
+    relay
+        .esegui(ComandoRelay::AnnullaRichiestaContatto {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("cancel-5"),
+            destinatario: targets[5].clone(),
+        })
+        .await
+        .unwrap();
+    let _ = alice_eventi.eventi.recv().await.unwrap();
+
+    let eleventh_nonce = u64::from(
+        solve_contact_request_pow(
+            &alice_tid.to_bytes(),
+            &targets[10].to_bytes(),
+            CONTACT_REQUEST_POW_BITS,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        relay
+            .esegui(ComandoRelay::InviaRichiestaContatto {
+                sessione: alice_s.clone(),
+                richiesta: richiesta("cr-11-blocked"),
+                destinatario: targets[10].clone(),
+                pow_nonce: eleventh_nonce,
+            })
+            .await,
+        Err(ErroreCoordinatore::Relay(ErroreRelay::TroppeRichieste))
+    );
+
+    // When: actor periodic expiry sweep runs at a future timestamp past both TTLs
+    let futuro = SqliteStore::now_unix_secs()
+        + PAIRING_KEY_BUNDLE_TTL_SECS.max(FINESTRA_RATE_LIMIT_RICHIESTE_SECS)
+        + 10;
+    relay.pulisci_scadenze_a(futuro).await.unwrap();
+
+    // Then: dev2 connecting receives key_bundle: None (pruned from in-memory map, not leaked)
+    let dev2_s = sessione("dev2-cleanup-s");
+    let (dev2_dest, _dev2_eventi) = nuovo_canale_sessione(dev2_s.clone(), 16);
+    let iniziali_dev2 = relay
+        .registra_dispositivo_collegato(
+            alice_tid,
+            dev2,
+            dev2_pk,
+            vec![],
+            vec!["offline_delivery".to_owned()],
+            dev2_s,
+            dev2_dest,
+        )
+        .await
+        .unwrap();
+    let ready = iniziali_dev2
+        .iter()
+        .find_map(|item| match &item.evento {
+            EventoSessione::AutenticazioneCompletata { key_bundle, .. } => Some(key_bundle),
+            _ => None,
+        })
+        .expect("auth.ready present");
+    assert_eq!(ready, &None);
+
+    // And: Alice's expired contact-request history was pruned, so the 11th request now succeeds
+    relay
+        .esegui(ComandoRelay::InviaRichiestaContatto {
+            sessione: alice_s,
+            richiesta: richiesta("cr-11-after-sweep"),
+            destinatario: targets[10].clone(),
+            pow_nonce: eleventh_nonce,
+        })
+        .await
+        .unwrap();
+
+    relay.arresta().await.unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+async fn eviction_sessione_lenta_propaga_presenza_e_eviction_a_cascata_tramite_handler_unificato() {
+    // Given: Alice, Bob, and Carol are mutually matched; both Bob and Carol have full 1-slot mailboxes
+    let (relay, actor) = avvia_relay_actor(32);
+    let alice = identita(61, "Alice");
+    let bob = identita(62, "Bob");
+    let carol = identita(63, "Carol");
+    let alice_id = alice.tacitus_id().clone();
+    let bob_id = bob.tacitus_id().clone();
+    let carol_id = carol.tacitus_id().clone();
+    let alice_s = sessione("alice-evict-s");
+    let bob_s = sessione("bob-evict-s");
+    let carol_s = sessione("carol-evict-s");
+    let (alice_dest, mut alice_eventi) = nuovo_canale_sessione(alice_s.clone(), 16);
+    let (bob_dest, mut bob_eventi) = nuovo_canale_sessione(bob_s.clone(), 1);
+    let (carol_dest, mut carol_eventi) = nuovo_canale_sessione(carol_s.clone(), 1);
+
+    for (id, sess, dest) in [
+        (alice, alice_s.clone(), alice_dest),
+        (bob, bob_s.clone(), bob_dest),
+        (carol, carol_s.clone(), carol_dest),
+    ] {
+        relay
+            .registra(RegistrazioneSessione {
+                identita: id,
+                sessione: sess,
+                blocchi: vec![],
+                features: vec![],
+                destinatario: dest,
+            })
+            .await
+            .unwrap();
+    }
+    let _ = alice_eventi.eventi.recv().await.unwrap();
+    let _ = bob_eventi.eventi.recv().await.unwrap();
+    let _ = carol_eventi.eventi.recv().await.unwrap();
+
+    // Establish triangle of relationships: Alice<->Bob, Alice<->Carol, Bob<->Carol
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("ab-1"),
+            destinatario: bob_id.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = alice_eventi.eventi.recv().await.unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: bob_s.clone(),
+            richiesta: richiesta("ab-2"),
+            destinatario: alice_id.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = alice_eventi.eventi.recv().await.unwrap();
+    let _ = bob_eventi.eventi.recv().await.unwrap();
+
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("ac-1"),
+            destinatario: carol_id.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = alice_eventi.eventi.recv().await.unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: carol_s.clone(),
+            richiesta: richiesta("ac-2"),
+            destinatario: alice_id.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = alice_eventi.eventi.recv().await.unwrap();
+    let _ = carol_eventi.eventi.recv().await.unwrap();
+
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: bob_s.clone(),
+            richiesta: richiesta("bc-1"),
+            destinatario: carol_id.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = bob_eventi.eventi.recv().await.unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: carol_s.clone(),
+            richiesta: richiesta("bc-2"),
+            destinatario: bob_id.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = bob_eventi.eventi.recv().await.unwrap();
+    let _ = carol_eventi.eventi.recv().await.unwrap();
+
+    // Fill Bob's and Carol's 1-slot mailboxes without draining them
+    relay
+        .esegui(ComandoRelay::Instrada {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("fill-bob"),
+            destinatario: bob_id.clone(),
+            destinatario_device_id: None,
+            tipo: TipoPayload::Messaggio,
+            corpo: CorpoCifrato::new("fill-bob").unwrap(),
+        })
+        .await
+        .unwrap();
+    let _ = alice_eventi.eventi.recv().await.unwrap();
+    relay
+        .esegui(ComandoRelay::Instrada {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("fill-carol"),
+            destinatario: carol_id.clone(),
+            destinatario_device_id: None,
+            tipo: TipoPayload::Messaggio,
+            corpo: CorpoCifrato::new("fill-carol").unwrap(),
+        })
+        .await
+        .unwrap();
+    let _ = alice_eventi.eventi.recv().await.unwrap();
+
+    // When: Alice routes another message to slow Bob, triggering Bob's eviction and presence delivery to slow Carol
+    let risultato = relay
+        .esegui(ComandoRelay::Instrada {
+            sessione: alice_s,
+            richiesta: richiesta("overflow-bob"),
+            destinatario: bob_id.clone(),
+            destinatario_device_id: None,
+            tipo: TipoPayload::Messaggio,
+            corpo: CorpoCifrato::new("overflow-bob").unwrap(),
+        })
+        .await;
+
+    // Then: routing fails cleanly, BOTH slow Bob and slow Carol are evicted with SessioneLenta,
+    //       Alice receives offline presence for BOTH, and neither ghost session remains authenticated
+    assert_eq!(
+        risultato,
+        Err(ErroreCoordinatore::Relay(
+            ErroreRelay::ContattoNonDisponibile
+        ))
+    );
+    assert_eq!(
+        *bob_eventi.chiusura.borrow(),
+        Some(MotivoChiusura::SessioneLenta)
+    );
+    assert_eq!(
+        *carol_eventi.chiusura.borrow(),
+        Some(MotivoChiusura::SessioneLenta)
+    );
+
+    let mut ricevuti_alice = Vec::new();
+    while let Ok(evento) = alice_eventi.eventi.try_recv() {
+        ricevuti_alice.push(evento);
+    }
+    assert!(ricevuti_alice.iter().any(|e| matches!(
+        e,
+        EventoSessione::PresenzaCambiata {
+            tacitus_id,
+            presenza: Presenza::Offline,
+            ..
+        } if tacitus_id == &bob_id
+    )));
+    assert!(ricevuti_alice.iter().any(|e| matches!(
+        e,
+        EventoSessione::PresenzaCambiata {
+            tacitus_id,
+            presenza: Presenza::Offline,
+            ..
+        } if tacitus_id == &carol_id
+    )));
+    assert_eq!(
+        relay
+            .esegui(ComandoRelay::CreaIntento {
+                sessione: carol_s,
+                richiesta: richiesta("carol-ghost"),
+                destinatario: alice_id,
+            })
+            .await,
+        Err(ErroreCoordinatore::Relay(
+            ErroreRelay::AutenticazioneFallita
+        ))
+    );
+
+    relay.arresta().await.unwrap();
+    actor.await.unwrap();
+}

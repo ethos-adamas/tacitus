@@ -2120,3 +2120,310 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
     ws_a2.close(None).await.unwrap();
     srv2.shutdown().await;
 }
+
+#[tokio::test]
+async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messages_and_group_invites_before_queue_drained()
+ {
+    // Given: Alice authorizes linked device dev_b (no key_bundle), matches with Bob and Carol,
+    //        then disconnects so Bob queues device-targeted messages and a pending group invite.
+    let db = TempDb::new("ws_linked_dev_drain_blocks");
+    let srv = WsTestServer::start(&db.path).await;
+
+    let (alice_sk, alice_pk) = keypair(101);
+    let alice_doc = IdentityDocument::new("alice", alice_pk).unwrap();
+    let alice_tid = format_tacitus_id(alice_doc.id());
+    let dev_a = generate_device_id().unwrap();
+
+    let (dev_b_sk, dev_b_pk) = keypair(102);
+    let dev_b = generate_device_id().unwrap();
+    let dev_b_bytes = parse_device_id(&dev_b).unwrap();
+
+    let (bob_sk, bob_pk) = keypair(103);
+    let bob_doc = IdentityDocument::new("bob", bob_pk.clone()).unwrap();
+    let bob_tid = format_tacitus_id(bob_doc.id());
+    let bob_dev = generate_device_id().unwrap();
+
+    let (carol_sk, carol_pk) = keypair(104);
+    let carol_doc = IdentityDocument::new("carol", carol_pk).unwrap();
+    let carol_tid = format_tacitus_id(carol_doc.id());
+    let carol_dev = generate_device_id().unwrap();
+
+    let (mut ws_alice_a, _, _) = ws_connect_symmetric_device(
+        srv.address,
+        &alice_sk,
+        &alice_doc,
+        "alice",
+        &dev_a,
+        "Desktop",
+        &[],
+    )
+    .await;
+    let cert_sig: Signature = alice_sk.sign(
+        &device_certificate_payload(alice_doc.id(), &dev_b_bytes, &dev_b_pk, "LinkedTablet", 1)
+            .unwrap(),
+    );
+    ws_send(
+        &mut ws_alice_a,
+        json!({
+            "v": 3,
+            "type": "device.authorize",
+            "request_id": "auth-linked-b",
+            "device_id": dev_b,
+            "label": "LinkedTablet",
+            "device_public_key": URL_SAFE_NO_PAD.encode(&dev_b_pk),
+            "epoch": 1,
+            "auth_kind": "direct",
+            "signature": URL_SAFE_NO_PAD.encode(cert_sig.to_bytes()),
+        }),
+    )
+    .await;
+    let _ = ws_wait_for_type(&mut ws_alice_a, "device.authorized").await;
+
+    let (mut ws_bob, _, _) = ws_connect_symmetric_device(
+        srv.address,
+        &bob_sk,
+        &bob_doc,
+        "bob",
+        &bob_dev,
+        "BobDev",
+        &[],
+    )
+    .await;
+    let (mut ws_carol, _, _) = ws_connect_symmetric_device(
+        srv.address,
+        &carol_sk,
+        &carol_doc,
+        "carol",
+        &carol_dev,
+        "CarolDev",
+        &[],
+    )
+    .await;
+
+    // Match Alice with Bob and Carol
+    ws_send(
+        &mut ws_alice_a,
+        json!({ "v": 3, "type": "contact.add", "request_id": "a-bob", "tacitus_id": bob_tid }),
+    )
+    .await;
+    ws_send(
+        &mut ws_bob,
+        json!({ "v": 3, "type": "contact.add", "request_id": "bob-a", "tacitus_id": alice_tid }),
+    )
+    .await;
+    let _ = ws_wait_for_type(&mut ws_alice_a, "contact.matched").await;
+    let _ = ws_wait_for_type(&mut ws_bob, "contact.matched").await;
+
+    ws_send(
+        &mut ws_alice_a,
+        json!({ "v": 3, "type": "contact.add", "request_id": "a-carol", "tacitus_id": carol_tid }),
+    )
+    .await;
+    ws_send(
+        &mut ws_carol,
+        json!({ "v": 3, "type": "contact.add", "request_id": "carol-a", "tacitus_id": alice_tid }),
+    )
+    .await;
+    let _ = ws_wait_for_type(&mut ws_alice_a, "contact.matched").await;
+    let _ = ws_wait_for_type(&mut ws_carol, "contact.matched").await;
+
+    // Alice goes completely offline
+    ws_alice_a.close(None).await.unwrap();
+    let _ = ws_wait_for_type(&mut ws_bob, "presence.changed").await;
+    let _ = ws_wait_for_type(&mut ws_carol, "presence.changed").await;
+
+    // Bob queues one message targeted specifically to dev_b, one targeted to dev_a,
+    // plus creates a group and invites offline Alice.
+    ws_send(
+        &mut ws_bob,
+        json!({
+            "v": 3,
+            "type": "message.send",
+            "request_id": "m-dev-b",
+            "to_id": alice_tid,
+            "to_device_id": dev_b,
+            "body": "secret-for-linked-dev-b",
+        }),
+    )
+    .await;
+    let ack_b = ws_wait_for_type(&mut ws_bob, "message.sent").await;
+    assert_eq!(ack_b["queued"], true);
+
+    ws_send(
+        &mut ws_bob,
+        json!({
+            "v": 3,
+            "type": "message.send",
+            "request_id": "m-dev-a",
+            "to_id": alice_tid,
+            "to_device_id": dev_a,
+            "body": "secret-for-dev-a",
+        }),
+    )
+    .await;
+    let ack_a = ws_wait_for_type(&mut ws_bob, "message.sent").await;
+    assert_eq!(ack_a["queued"], true);
+
+    let gid_str = generate_group_id().unwrap();
+    let gid_bytes = parse_group_id(&gid_str).unwrap();
+    let bob_join_sig: Signature = bob_sk.sign(
+        &group_member_payload(&gid_bytes, bob_doc.id(), bob_doc.id(), 1, "LinkedRoom").unwrap(),
+    );
+    let alice_inv_sig: Signature = bob_sk.sign(
+        &group_member_payload(&gid_bytes, bob_doc.id(), alice_doc.id(), 1, "LinkedRoom").unwrap(),
+    );
+    ws_send(
+        &mut ws_bob,
+        json!({
+            "v": 3,
+            "type": "group.join",
+            "request_id": "gj-bob",
+            "group_id": gid_str,
+            "group_name": "LinkedRoom",
+            "creator_id": bob_tid,
+            "creator_nickname": "bob",
+            "creator_identity_nickname": "bob",
+            "creator_public_key": URL_SAFE_NO_PAD.encode(&bob_pk),
+            "member_epoch": 1,
+            "member_signature": URL_SAFE_NO_PAD.encode(bob_join_sig.to_bytes()),
+            "revocations": [],
+        }),
+    )
+    .await;
+    let _ = ws_wait_for_type(&mut ws_bob, "group.state").await;
+
+    ws_send(
+        &mut ws_bob,
+        json!({
+            "v": 3,
+            "type": "group.invite.send",
+            "request_id": "gi-alice",
+            "group_id": gid_str,
+            "group_name": "LinkedRoom",
+            "target_id": alice_tid,
+            "creator_nickname": "bob",
+            "creator_identity_nickname": "bob",
+            "creator_public_key": URL_SAFE_NO_PAD.encode(&bob_pk),
+            "member_epoch": 1,
+            "member_signature": URL_SAFE_NO_PAD.encode(alice_inv_sig.to_bytes()),
+        }),
+    )
+    .await;
+    let _ = ws_wait_for_type(&mut ws_bob, "group.invite.sent").await;
+
+    // Helper to connect dev_b via DispositivoCollegato auth and collect all frames up to queue.drained
+    let connect_linked = |blocked_ids: Vec<String>| {
+        let addr = srv.address;
+        let alice_id_bytes = *alice_doc.id();
+        let alice_tid = alice_tid.clone();
+        let dev_b = dev_b.clone();
+        let dev_b_sk = dev_b_sk.clone();
+        let dev_b_pk = dev_b_pk.clone();
+        async move {
+            let mut sock = ws_open(addr).await;
+            let ch = ws_next_json(&mut sock).await;
+            let nonce_b64 = ch["nonce"].as_str().unwrap().to_owned();
+            let payload =
+                device_auth_payload(&alice_id_bytes, &dev_b_bytes, &dev_b_pk, &nonce_b64).unwrap();
+            let sig: Signature = dev_b_sk.sign(&payload);
+            ws_send(
+                &mut sock,
+                json!({
+                    "v": 3,
+                    "type": "auth.respond",
+                    "nickname": "alice",
+                    "public_key": URL_SAFE_NO_PAD.encode(&dev_b_pk),
+                    "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                    "features": ["offline_delivery", "groups"],
+                    "device_id": dev_b,
+                    "tacitus_id": alice_tid,
+                }),
+            )
+            .await;
+            ws_send(
+                &mut sock,
+                json!({
+                    "v": 3,
+                    "type": "contact.blocks.sync",
+                    "tacitus_ids": blocked_ids,
+                }),
+            )
+            .await;
+            let ready = ws_next_json(&mut sock).await;
+            assert_eq!(ready["type"], "auth.ready");
+            let mut initial = Vec::new();
+            loop {
+                let frame = ws_next_json(&mut sock).await;
+                let done = frame["type"] == "queue.drained";
+                initial.push(frame);
+                if done {
+                    break;
+                }
+            }
+            (sock, ready, initial)
+        }
+    };
+
+    // When: linked device dev_b reconnects with Carol in contact.blocks.sync
+    let (mut ws_linked, ready_linked, init_linked) = connect_linked(vec![carol_tid.clone()]).await;
+
+    // Then: 1) blocks from contact.blocks.sync were applied (not silently discarded)
+    assert_eq!(ready_linked["blocked_ids"], json!([carol_tid]));
+    let carol_terminated = ws_wait_for_type(&mut ws_carol, "contact.state").await;
+    assert_eq!(carol_terminated["tacitus_id"], alice_tid);
+    assert_eq!(carol_terminated["active"], false);
+
+    // 2) dev_b drained ONLY its own targeted offline message BEFORE queue.drained
+    assert_eq!(init_linked.last().unwrap()["type"], "queue.drained");
+    let drained_msgs: Vec<&Value> = init_linked
+        .iter()
+        .filter(|f| f["type"] == "message.received")
+        .collect();
+    assert_eq!(drained_msgs.len(), 1);
+    assert_eq!(drained_msgs[0]["body"], "secret-for-linked-dev-b");
+    assert_eq!(drained_msgs[0]["from_device_id"], bob_dev);
+
+    // 3) dev_b received the pending group invite BEFORE queue.drained (deduplicated)
+    let drained_invites: Vec<&Value> = init_linked
+        .iter()
+        .filter(|f| f["type"] == "group.invite.received")
+        .collect();
+    assert_eq!(drained_invites.len(), 1);
+    assert_eq!(drained_invites[0]["group_id"], gid_str);
+
+    // 4) Reconnecting dev_b again does NOT redeliver the already-drained message,
+    //    while still surfacing the still-pending group invite via snapshot_inviti_gruppo_escludendo
+    ws_linked.close(None).await.unwrap();
+    let (mut ws_linked2, _, init_linked2) = connect_linked(vec![]).await;
+    assert!(!init_linked2.iter().any(|f| f["type"] == "message.received"));
+    let snapshot_invites: Vec<&Value> = init_linked2
+        .iter()
+        .filter(|f| f["type"] == "group.invite.received")
+        .collect();
+    assert_eq!(snapshot_invites.len(), 1);
+    assert_eq!(snapshot_invites[0]["group_id"], gid_str);
+
+    // 5) dev_a reconnecting still drains its own untouched message
+    let (mut ws_alice_a2, _, init_a2) = ws_connect_symmetric_device(
+        srv.address,
+        &alice_sk,
+        &alice_doc,
+        "alice",
+        &dev_a,
+        "Desktop",
+        &[],
+    )
+    .await;
+    let drained_a_msgs: Vec<&Value> = init_a2
+        .iter()
+        .filter(|f| f["type"] == "message.received")
+        .collect();
+    assert_eq!(drained_a_msgs.len(), 1);
+    assert_eq!(drained_a_msgs[0]["body"], "secret-for-dev-a");
+
+    ws_alice_a2.close(None).await.unwrap();
+    ws_linked2.close(None).await.unwrap();
+    ws_bob.close(None).await.unwrap();
+    ws_carol.close(None).await.unwrap();
+    srv.shutdown().await;
+}

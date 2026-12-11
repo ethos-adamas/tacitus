@@ -107,12 +107,18 @@ pub(super) async fn gestisci_connessione(
             device_id,
             device_public_key,
             features,
+            blocchi,
         } => {
+            let blocchi = blocchi
+                .into_iter()
+                .map(|destinatario| Blocco::new(tacitus_id.clone(), destinatario))
+                .collect();
             let iniziali = match relay
                 .registra_dispositivo_collegato(
                     tacitus_id.clone(),
                     device_id,
                     device_public_key,
+                    blocchi,
                     features,
                     sessione.clone(),
                     destinatario,

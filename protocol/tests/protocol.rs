@@ -1155,3 +1155,26 @@ fn nickname_update_enforces_positive_js_max_safe_integer_timestamp_bounds() {
         assert_eq!(verified, "alice_ok");
     }
 }
+
+#[test]
+fn peer_session_own_id_remains_accessible_after_failed_handshake_poisoning() {
+    // Given: an initiator and responder session that fail during receive_handshake
+    let (_, alice) = identity("alice");
+    let (bob_key, bob) = identity("bob");
+    let expected_alice_id = *alice.id();
+    let expected_bob_id = *bob.id();
+    let mut initiator = PeerSession::initiator(alice, bob.id()).unwrap();
+    let offer = initiator.take_outbound().unwrap();
+    let mut responder = PeerSession::responder(bob, initiator.own_id(), &offer).unwrap();
+    sign(&mut responder, &bob_key);
+
+    // When: both sessions receive invalid handshake frames that transition them to Poisoned
+    assert!(initiator.receive_handshake("not-valid-json").is_err());
+    assert!(responder.receive_handshake("not-valid-json").is_err());
+
+    // Then: own_id() returns the valid identity ID without panicking and sessions remain not ready
+    assert_eq!(initiator.own_id(), &expected_alice_id);
+    assert_eq!(responder.own_id(), &expected_bob_id);
+    assert!(!initiator.is_ready());
+    assert!(!responder.is_ready());
+}

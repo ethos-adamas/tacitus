@@ -14,7 +14,7 @@ use crate::domain::{
         decodifica_chiave_pubblica, decodifica_firma,
     },
     identita::TacitusId,
-    relay::{CorpoCifrato, RichiestaId, TipoPayload},
+    relay::{CorpoCifrato, ErroreDatoRelay, RichiestaId, TipoPayload},
     relazioni::{
         MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE, RicevutaRiconnessione,
         RispostaRichiestaContatto,
@@ -1122,10 +1122,10 @@ fn parse_group_name(value: String) -> Result<NomeGruppo, ErroreFrame> {
 }
 
 fn parse_corpo(corpo: String) -> Result<CorpoCifrato, ErroreFrame> {
-    if corpo.is_empty() {
-        return Err(ErroreFrame::NonValido);
-    }
-    CorpoCifrato::new(corpo).map_err(|_| ErroreFrame::DatiTroppoGrandi)
+    CorpoCifrato::new(corpo).map_err(|errore| match errore {
+        ErroreDatoRelay::Vuoto => ErroreFrame::NonValido,
+        ErroreDatoRelay::TroppoGrande => ErroreFrame::DatiTroppoGrandi,
+    })
 }
 
 fn parse_payload(
@@ -1144,7 +1144,7 @@ fn parse_payload(
         destinatario: parse_tacitus_id(destinatario)?,
         destinatario_device_id,
         tipo,
-        corpo: CorpoCifrato::new(corpo).map_err(|_| ErroreFrame::DatiTroppoGrandi)?,
+        corpo: parse_corpo(corpo)?,
     })
 }
 
