@@ -835,3 +835,286 @@ async fn eviction_sessione_lenta_propaga_presenza_e_eviction_a_cascata_tramite_h
     relay.arresta().await.unwrap();
     actor.await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relay_actor_multi_thread_block_in_place_gestisce_carico_concorrente_senza_starvation() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+    use tacitus_backend::{
+        application::ports::archivio_relay::{ArchivioIdentita, ArchivioRelay},
+        domain::dispositivi::{CertificatoDispositivo, DeviceId, FirmaAutorizzazione},
+        infrastructure::{
+            actors::{RegistrazioneDispositivo, avvia_relay_actor_con_persistenza},
+            osservabilita::Metriche,
+            storage::SqliteStore,
+        },
+    };
+    use tacitus_protocol::{
+        IdentityDocument, device_certificate_payload, generate_device_id, parse_device_id,
+    };
+
+    struct TempDb(std::path::PathBuf);
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let mut wal = self.0.as_os_str().to_os_string();
+            wal.push("-wal");
+            let _ = std::fs::remove_file(&wal);
+            let mut shm = self.0.as_os_str().to_os_string();
+            shm.push("-shm");
+            let _ = std::fs::remove_file(&shm);
+        }
+    }
+
+    // Given: a file-backed WAL SqliteStore driving RelayActor on a 2-worker multi_thread runtime
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let db = TempDb(std::env::temp_dir().join(format!(
+        "tacitus_actor_mt_{}_{}.db",
+        std::process::id(),
+        nanos
+    )));
+    let store = SqliteStore::new(&db.0).unwrap();
+    let (relay, actor) =
+        avvia_relay_actor_con_persistenza(256, Metriche::new(), store.clone(), None);
+
+    let alice_sk = SigningKey::from_bytes((&[71_u8; 32]).into()).unwrap();
+    let alice_pk = alice_sk
+        .verifying_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    let alice_doc = IdentityDocument::new("alice", alice_pk.clone()).unwrap();
+    let alice_tid = TacitusId::from_bytes(*alice_doc.id());
+    let alice = IdentitaAutenticata::new(alice_tid.clone(), "alice".to_owned(), alice_pk).unwrap();
+
+    let bob_sk = SigningKey::from_bytes((&[72_u8; 32]).into()).unwrap();
+    let bob_pk = bob_sk
+        .verifying_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    let bob_doc = IdentityDocument::new("bob", bob_pk.clone()).unwrap();
+    let bob_tid = TacitusId::from_bytes(*bob_doc.id());
+    let bob = IdentitaAutenticata::new(bob_tid.clone(), "bob".to_owned(), bob_pk).unwrap();
+
+    let alice_dev1 = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let bob_dev1 = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let alice_s = sessione("mt-alice-1");
+    let bob_s = sessione("mt-bob-1");
+    let (alice_dest, mut alice_rx) = nuovo_canale_sessione(alice_s.clone(), 256);
+    let (bob_dest, mut bob_rx) = nuovo_canale_sessione(bob_s.clone(), 256);
+    let offline_features = vec!["offline_delivery".to_owned(), "groups".to_owned()];
+
+    relay
+        .registra_con_drenaggio_dispositivo(
+            RegistrazioneSessione {
+                identita: alice,
+                sessione: alice_s.clone(),
+                blocchi: vec![],
+                features: offline_features.clone(),
+                destinatario: alice_dest,
+            },
+            alice_dev1,
+            Some("Desktop".to_owned()),
+        )
+        .await
+        .unwrap();
+    relay
+        .registra_con_drenaggio_dispositivo(
+            RegistrazioneSessione {
+                identita: bob.clone(),
+                sessione: bob_s.clone(),
+                blocchi: vec![],
+                features: offline_features.clone(),
+                destinatario: bob_dest,
+            },
+            bob_dev1,
+            Some("Phone".to_owned()),
+        )
+        .await
+        .unwrap();
+
+    // Establish offline-capable relationship and authorize Alice's second device with a pairing bundle
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("mt-ab-1"),
+            destinatario: bob_tid.clone(),
+        })
+        .await
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::CreaIntento {
+            sessione: bob_s.clone(),
+            richiesta: richiesta("mt-ab-2"),
+            destinatario: alice_tid.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = alice_rx.eventi.recv().await.unwrap();
+    let _ = alice_rx.eventi.recv().await.unwrap();
+    let _ = bob_rx.eventi.recv().await.unwrap();
+
+    let dev2_str = generate_device_id().unwrap();
+    let dev2 = DeviceId::parse(&dev2_str).unwrap();
+    let dev2_bytes = parse_device_id(&dev2_str).unwrap();
+    let dev2_sk = SigningKey::from_bytes((&[73_u8; 32]).into()).unwrap();
+    let dev2_pk = dev2_sk
+        .verifying_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    let cert_sig: Signature = alice_sk.sign(
+        &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Tablet", 1).unwrap(),
+    );
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: alice_s.clone(),
+            richiesta: richiesta("mt-auth-dev2"),
+            certificato: CertificatoDispositivo {
+                device_id: dev2.clone(),
+                label: "Tablet".to_owned(),
+                device_public_key: dev2_pk.clone(),
+                epoch: 1,
+                autorizzazione: FirmaAutorizzazione::diretta(cert_sig.to_bytes().to_vec()).unwrap(),
+            },
+            key_bundle: Some("mt-pairing-bundle".to_owned()),
+        })
+        .await
+        .unwrap();
+    let _ = alice_rx.eventi.recv().await.unwrap();
+
+    // Disconnect Bob so Alice's concurrent bursts write into SQLite offline_queue via block_in_place
+    relay
+        .esegui(ComandoRelay::Disconnetti { sessione: bob_s })
+        .await
+        .unwrap();
+    let _ = alice_rx.eventi.recv().await.unwrap();
+
+    // When: concurrent tasks flood offline message routing, device registration, WAL reads, and async ticks
+    let total_messages = 30_usize;
+    let mut join_handles = Vec::new();
+
+    for worker in 0..3_usize {
+        let relay = relay.clone();
+        let alice_s = alice_s.clone();
+        let bob_tid = bob_tid.clone();
+        join_handles.push(tokio::spawn(async move {
+            for i in 0..10_usize {
+                let idx = worker * 10 + i;
+                relay
+                    .esegui(ComandoRelay::Instrada {
+                        sessione: alice_s.clone(),
+                        richiesta: richiesta(&format!("mt-msg-{idx}")),
+                        destinatario: bob_tid.clone(),
+                        destinatario_device_id: None,
+                        tipo: TipoPayload::Messaggio,
+                        corpo: CorpoCifrato::new(format!("cipher-{idx}")).unwrap(),
+                    })
+                    .await
+                    .unwrap();
+            }
+        }));
+    }
+
+    // Concurrent linked device login (exercises block_in_place on registra_dispositivo)
+    let dev2_handle = {
+        let relay = relay.clone();
+        let alice_tid = alice_tid.clone();
+        let features = offline_features.clone();
+        tokio::spawn(async move {
+            let dev2_s = sessione("mt-alice-dev2");
+            let (dev2_dest, _dev2_rx) = nuovo_canale_sessione(dev2_s.clone(), 64);
+            relay
+                .registra_dispositivo_collegato(RegistrazioneDispositivo {
+                    tacitus_id: alice_tid,
+                    device_id: dev2,
+                    device_public_key: dev2_pk,
+                    blocchi: vec![],
+                    features,
+                    sessione: dev2_s,
+                    destinatario: dev2_dest,
+                })
+                .await
+                .unwrap()
+        })
+    };
+
+    // Concurrent WAL reader + responsive async ticker verifying zero runtime starvation
+    let reader_handle = {
+        let store = store.clone();
+        let alice_tid = alice_tid.clone();
+        tokio::spawn(async move {
+            let mut reads = 0_usize;
+            for _ in 0..40 {
+                let meta = store.leggi_meta_identita(&alice_tid).unwrap();
+                assert!(meta.is_some());
+                let _ = store.conta_coda_offline().unwrap();
+                reads += 1;
+                tokio::task::yield_now().await;
+            }
+            reads
+        })
+    };
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for handle in join_handles {
+            handle.await.unwrap();
+        }
+        let dev2_init = dev2_handle.await.unwrap();
+        let bundle = dev2_init
+            .iter()
+            .find_map(|item| match &item.evento {
+                EventoSessione::AutenticazioneCompletata { key_bundle, .. } => key_bundle.clone(),
+                _ => None,
+            })
+            .expect("dev2 must receive one-time pairing key_bundle");
+        assert_eq!(bundle, "mt-pairing-bundle");
+        assert_eq!(reader_handle.await.unwrap(), 40);
+    })
+    .await
+    .expect("concurrent multi-thread actor workload must not stall or deadlock");
+
+    assert_eq!(store.conta_coda_offline().unwrap(), total_messages);
+    assert_eq!(store.cached_offline_queue_depth(), total_messages);
+
+    // When 2: Bob reconnects via `CoordinatoreRelay::registra` (separa_iniziali = false),
+    //         triggering block_in_place on both `registra` AND direct `conferma_consegne_coda`
+    let bob_s2 = sessione("mt-bob-2");
+    let (bob_dest2, mut bob_rx2) = nuovo_canale_sessione(bob_s2.clone(), 256);
+    relay
+        .registra(RegistrazioneSessione {
+            identita: bob,
+            sessione: bob_s2,
+            blocchi: vec![],
+            features: offline_features,
+            destinatario: bob_dest2,
+        })
+        .await
+        .unwrap();
+
+    // Then: all 30 queued messages are delivered to Bob and confirmed deleted from SQLite
+    let mut delivered_messages = 0_usize;
+    let mut saw_drained = false;
+    while let Ok(evento) = bob_rx2.eventi.try_recv() {
+        match evento {
+            EventoSessione::PayloadRicevuto {
+                tipo: TipoPayload::Messaggio,
+                ..
+            } => delivered_messages += 1,
+            EventoSessione::CodaOfflineDrenata => saw_drained = true,
+            _ => {}
+        }
+    }
+    assert_eq!(delivered_messages, total_messages);
+    assert!(saw_drained);
+    assert_eq!(store.conta_coda_offline().unwrap(), 0);
+    assert_eq!(store.cached_offline_queue_depth(), 0);
+
+    relay.arresta().await.unwrap();
+    actor.await.unwrap();
+}

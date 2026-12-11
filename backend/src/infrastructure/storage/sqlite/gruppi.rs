@@ -24,7 +24,7 @@ impl ArchivioGruppi for SqliteStore {
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_gruppo_completo", || {
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             let mut stmt = conn.prepare_cached(
                 "INSERT INTO group_rooms (
                      group_id, group_name, creator_id, creator_identity_nickname, created_at, updated_at
@@ -57,7 +57,7 @@ impl ArchivioGruppi for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_membro_gruppo", || {
             let epoca = i64::try_from(membro.epoca)?;
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             let mut stmt = conn.prepare_cached(
                 "INSERT INTO group_members (group_id, tacitus_id, nickname, member_epoch, member_signature, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -88,7 +88,7 @@ impl ArchivioGruppi for SqliteStore {
         tacitus_id: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("rimuovi_membro_gruppo", || {
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             let mut stmt = conn.prepare_cached(
                 "DELETE FROM group_members WHERE group_id = ?1 AND tacitus_id = ?2",
             )?;
@@ -105,7 +105,7 @@ impl ArchivioGruppi for SqliteStore {
         esegui_archivio("salva_invito_gruppo", || {
             let epoca = i64::try_from(invito.epoca)?;
             let expires_at = ora.saturating_add(GROUP_INVITE_TTL_SECS);
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             let mut stmt = conn.prepare_cached(
                 "INSERT INTO group_invites (
                      group_id, target_id, group_name, creator_id, creator_nickname,
@@ -146,7 +146,7 @@ impl ArchivioGruppi for SqliteStore {
         destinatario: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("rimuovi_invito_gruppo", || {
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             let mut stmt = conn.prepare_cached(
                 "DELETE FROM group_invites WHERE group_id = ?1 AND target_id = ?2",
             )?;
@@ -163,7 +163,7 @@ impl ArchivioGruppi for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_revoca_gruppo", || {
             let epoca = i64::try_from(revoca.epoca())?;
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             let mut stmt = conn.prepare_cached(
                 "INSERT INTO group_revocations (group_id, target_id, epoch, revocation_signature, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
@@ -186,7 +186,7 @@ impl ArchivioGruppi for SqliteStore {
 
     fn rimuovi_gruppo(&self, group_id: &GroupId) -> Result<(), ErroreArchivio> {
         esegui_archivio("rimuovi_gruppo", || {
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             let mut stmt = conn.prepare_cached("DELETE FROM group_rooms WHERE group_id = ?1")?;
             stmt.execute(params![group_id.as_str()])?;
             Ok(())
@@ -201,7 +201,7 @@ impl ArchivioGruppi for SqliteStore {
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_scioglimento_gruppo", || {
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             conn.execute(
                 "INSERT OR IGNORE INTO group_dissolutions (group_id, creator_id, dissolution_signature, created_at)
                  VALUES (?1, ?2, ?3, ?4)",
@@ -217,7 +217,7 @@ impl ArchivioGruppi for SqliteStore {
         creatore_id: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("rimuovi_scioglimento_gruppo", || {
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             conn.execute(
                 "DELETE FROM group_dissolutions WHERE group_id = ?1 AND creator_id = ?2",
                 params![group_id.as_str(), creatore_id.as_str()],

@@ -16,7 +16,7 @@ use super::{
     SessioneDispositivoRuntime, dispositivi::DispositivoCollegatoRuntime,
 };
 use crate::application::{
-    ports::archivio_relay::MetaIdentita,
+    ports::archivio_relay::{MetaIdentita, RegistrazioneIdentitaPersistenza},
     relay::{EventoSessione, MotivoChiusura},
 };
 
@@ -164,10 +164,14 @@ impl Relay {
         let nuovi_blocchi_verso: HashSet<&TacitusId> =
             blocchi_effettivi.iter().map(|nb| &nb.verso).collect();
         let existing_blocks_count = self
-            .blocchi
-            .iter()
-            .filter(|b| b.da == tacitus_id && !nuovi_blocchi_verso.contains(&b.verso))
-            .count();
+            .blocchi_per_autore
+            .get(&tacitus_id)
+            .map_or(0, |targets| {
+                targets
+                    .iter()
+                    .filter(|verso| !nuovi_blocchi_verso.contains(*verso))
+                    .count()
+            });
         if existing_blocks_count + blocchi_effettivi.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
             return (Err(ErroreRelay::RichiestaNonValida), esito_coda);
         }
@@ -184,48 +188,28 @@ impl Relay {
                 .and_then(|map| map.get(&device_id))
                 .is_none_or(|d| d.device_public_key.as_slice() != identita.documento_pubblico());
 
-        if let Some(archivio) = self.archivio.as_ref() {
-            if archivio
-                .salva_meta_identita_completa(
-                    &tacitus_id,
-                    identita.nickname(),
-                    identita.identity_nickname(),
-                    identita.documento_pubblico(),
-                    &features,
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio
+                .persisti_registrazione_identita(&RegistrazioneIdentitaPersistenza {
+                    tacitus_id: &tacitus_id,
+                    nickname: identita.nickname(),
+                    identity_nickname: identita.identity_nickname(),
+                    public_key: identita.documento_pubblico(),
+                    features: &features,
+                    blocchi_attivi: &blocchi_effettivi,
+                    aggiorna_dispositivo: needs_linked_device_key_sync.then_some(&device_id),
+                    declassa_relazioni_offline: !ha_offline,
+                    relazioni_da_rimuovere: if ha_offline {
+                        &[]
+                    } else {
+                        &relazioni_da_rimuovere_su_downgrade
+                    },
                     ora,
-                )
+                })
                 .is_err()
-                || archivio
-                    .unisci_blocchi_attivi(&tacitus_id, &blocchi_effettivi, ora)
-                    .is_err()
-                || (needs_linked_device_key_sync
-                    && archivio
-                        .aggiorna_chiave_pubblica_dispositivo(
-                            &tacitus_id,
-                            &device_id,
-                            identita.documento_pubblico(),
-                            ora,
-                        )
-                        .is_err())
-            {
-                tracing::warn!(evento = "errore_archivio_registrazione");
-                return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
-            }
-            if !ha_offline {
-                for altra in &relazioni_da_rimuovere_su_downgrade {
-                    if archivio.rimuovi_relazione(&tacitus_id, altra).is_err() {
-                        tracing::warn!(evento = "errore_archivio_rimuovi_relazione_downgrade");
-                        return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
-                    }
-                }
-                if archivio
-                    .declassa_relazioni_offline(&tacitus_id, ora)
-                    .is_err()
-                {
-                    tracing::warn!(evento = "errore_archivio_declassa_relazioni");
-                    return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
-                }
-            }
+        {
+            tracing::warn!(evento = "errore_archivio_registrazione");
+            return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
         }
         let cached_identity_nick = meta_sqlite
             .as_ref()
@@ -500,10 +484,14 @@ impl Relay {
         let nuovi_blocchi_verso: HashSet<&TacitusId> =
             blocchi_effettivi.iter().map(|nb| &nb.verso).collect();
         let existing_blocks_count = self
-            .blocchi
-            .iter()
-            .filter(|b| b.da == tacitus_id && !nuovi_blocchi_verso.contains(&b.verso))
-            .count();
+            .blocchi_per_autore
+            .get(&tacitus_id)
+            .map_or(0, |targets| {
+                targets
+                    .iter()
+                    .filter(|verso| !nuovi_blocchi_verso.contains(*verso))
+                    .count()
+            });
         if existing_blocks_count + blocchi_effettivi.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
             return (Err(ErroreRelay::RichiestaNonValida), esito_coda);
         }
@@ -904,7 +892,9 @@ impl Relay {
             .iter()
             .map(|blocco| blocco.verso.clone())
             .collect();
-        self.blocchi.extend(nuovi_blocchi);
+        for blocco in nuovi_blocchi {
+            self.inserisci_blocco_locale(blocco);
+        }
         for bloccata in &identita_bloccate {
             self.rimuovi_intenti_reciproci(identita, bloccata);
             self.richieste_contatto
@@ -920,19 +910,15 @@ impl Relay {
             }
         }
         if let Some(archivio) = self.archivio.as_ref() {
-            let coppie_bloccate: Vec<TacitusId> = self
-                .blocchi
-                .iter()
-                .filter_map(|b| {
-                    if &b.da == identita {
-                        Some(b.verso.clone())
-                    } else if &b.verso == identita {
-                        Some(b.da.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let mut coppie_bloccate = HashSet::new();
+            if let Some(targets) = self.blocchi_per_autore.get(identita) {
+                coppie_bloccate.extend(targets.iter().cloned());
+            }
+            for (autore, targets) in &self.blocchi_per_autore {
+                if targets.contains(identita) {
+                    coppie_bloccate.insert(autore.clone());
+                }
+            }
             for altra in coppie_bloccate {
                 match archivio.rimuovi_coda_per_blocco(identita, &altra) {
                     Ok(rimossi) if rimossi > 0 => esito_coda.queue_changed = true,

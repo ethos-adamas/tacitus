@@ -36,7 +36,7 @@ fn lazy_expiry_on_full_queue_returns_expired_cleaned_and_updates_cached_depth() 
             .unwrap();
     }
     {
-        let conn = store.lock_conn().unwrap();
+        let conn = store.lock_writer().unwrap();
         for j in 0..2 {
             conn.execute(
                 "INSERT INTO offline_queue (recipient_id, kind, payload_json, created_at, expires_at)
@@ -131,7 +131,7 @@ fn carica_stato_prunes_legacy_groups_and_expired_invite_only_rooms_from_sqlite()
 
     // Then: both groups and their SQLite room/member/invite rows are completely gone
     assert!(stato.gruppi.is_empty());
-    let conn = store.lock_conn().unwrap();
+    let conn = store.lock_writer().unwrap();
     let room_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM group_rooms", [], |r| r.get(0))
         .unwrap();
@@ -150,7 +150,7 @@ fn poisoned_sqlite_mutex_returns_lock_error_without_panicking() {
     let store = SqliteStore::in_memory().unwrap();
     let cloned = store.clone();
     let _ = std::thread::spawn(move || {
-        let _guard = cloned.conn.lock().unwrap();
+        let _guard = cloned.writer.lock().unwrap();
         panic!("intentional poison");
     })
     .join();
@@ -471,7 +471,7 @@ fn explain_plan_details(conn: &Connection, sql: &str) -> Vec<String> {
 fn fitness_hot_queries_use_indexes_without_full_table_scans() {
     // Given: an initialized SqliteStore with all schema migrations & indexes applied
     let store = SqliteStore::in_memory().unwrap();
-    let conn = store.lock_conn().unwrap();
+    let conn = store.lock_writer().unwrap();
 
     let queries = [
         (
@@ -533,6 +533,14 @@ fn fitness_hot_queries_use_indexes_without_full_table_scans() {
         (
             "aggiorna_nickname_group_invites",
             "UPDATE group_invites SET creator_identity_nickname = COALESCE(creator_identity_nickname, creator_nickname), creator_nickname = 'n' WHERE creator_id = 'A'",
+        ),
+        (
+            "leggi_meta_identita",
+            "SELECT nickname, COALESCE(identity_nickname, nickname), nickname_updated_at, public_key, features_json FROM identities_meta WHERE tacitus_id = 'A'",
+        ),
+        (
+            "list_push_subscriptions",
+            "SELECT id, tacitus_id, endpoint, p256dh, auth, updated_at FROM push_subscriptions WHERE tacitus_id = 'A' ORDER BY updated_at DESC, id DESC",
         ),
     ];
 
@@ -787,7 +795,7 @@ fn filtered_drain_by_device_and_group_and_null_sender_fallback_behave_accurately
 
     // Given: a manually inserted legacy row with sender_id = NULL from alice
     {
-        let conn = store.lock_conn().unwrap();
+        let conn = store.lock_writer().unwrap();
         let raw_dm = serde_json::to_string(&FrameServer::MessaggioRicevuto {
             v: 3,
             from_id: alice.to_string(),
@@ -818,7 +826,7 @@ fn errore_archivio_preserva_operazione_e_dettaglio_diagnostico_sqlite() {
     // Given: a SqliteStore whose `blocks` table has been dropped and another with a poisoned mutex
     let store = SqliteStore::in_memory().unwrap();
     {
-        let conn = store.lock_conn().unwrap();
+        let conn = store.lock_writer().unwrap();
         conn.execute_batch("DROP TABLE blocks;").unwrap();
     }
     let alice = TacitusId::from_bytes([0xF1; 16]);
@@ -828,7 +836,7 @@ fn errore_archivio_preserva_operazione_e_dettaglio_diagnostico_sqlite() {
     let poisoned = SqliteStore::in_memory().unwrap();
     let cloned = poisoned.clone();
     let _ = std::thread::spawn(move || {
-        let _guard = cloned.conn.lock().unwrap();
+        let _guard = cloned.writer.lock().unwrap();
         panic!("poison for diagnostic test");
     })
     .join();
@@ -972,4 +980,699 @@ fn tutti_gli_undici_eventi_offline_roundtrip_via_frame_server_e_archivio_push_po
             .unwrap(),
         (true, 0)
     );
+}
+
+struct TempSqliteFile {
+    path: std::path::PathBuf,
+}
+
+impl TempSqliteFile {
+    fn new(prefix: &str) -> Self {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "tacitus_{prefix}_{}_{}_{}.db",
+            std::process::id(),
+            nanos,
+            seq
+        ));
+        let _ = std::fs::remove_file(&path);
+        Self { path }
+    }
+}
+
+impl Drop for TempSqliteFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let mut wal = self.path.as_os_str().to_os_string();
+        wal.push("-wal");
+        let _ = std::fs::remove_file(&wal);
+        let mut shm = self.path.as_os_str().to_os_string();
+        shm.push("-shm");
+        let _ = std::fs::remove_file(&shm);
+    }
+}
+
+#[test]
+fn file_backed_store_separates_wal_reader_from_writer_for_nonblocking_snapshot_reads() {
+    // Given: a file-backed WAL SqliteStore seeded with committed metadata, push subscription, and offline queue item
+    let db = TempSqliteFile::new("wal_rw_sep");
+    let store = SqliteStore::new(&db.path).unwrap();
+    let in_mem = SqliteStore::in_memory().unwrap();
+    assert!(!Arc::ptr_eq(&store.writer, &store.reader));
+    assert!(Arc::ptr_eq(&in_mem.writer, &in_mem.reader));
+
+    {
+        let writer = store.lock_writer().unwrap();
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+    }
+    {
+        let reader = store.lock_reader().unwrap();
+        let query_only: i64 = reader
+            .query_row("PRAGMA query_only;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(query_only, 1);
+        assert!(
+            reader
+                .execute("INSERT INTO blocks (from_id, to_id) VALUES ('a', 'b')", [],)
+                .is_err(),
+            "reader connection must reject writes"
+        );
+    }
+
+    let alice = TacitusId::from_bytes([0x31; 16]);
+    let bob = TacitusId::from_bytes([0x32; 16]);
+    let now = 9_000_000_i64;
+    store
+        .salva_meta_identita_completa(
+            &alice,
+            "alice",
+            "alice",
+            &[1_u8; 65],
+            &["offline_delivery".to_owned()],
+            now,
+        )
+        .unwrap();
+    store
+        .upsert_push_subscription_at(&alice, "https://push.example/alice", "p256", "auth", now)
+        .unwrap();
+    store
+        .enqueue_offline_raw(&alice, QueueKind::Message, "committed-msg", now)
+        .unwrap();
+
+    // When: the writer holds an open uncommitted BEGIN IMMEDIATE transaction while a concurrent thread reads
+    let writer = store.lock_writer().unwrap();
+    let tx = writer.unchecked_transaction().unwrap();
+    tx.execute(
+        "INSERT INTO identities_meta (tacitus_id, nickname, identity_nickname, nickname_updated_at, public_key, features_json, updated_at)
+         VALUES (?1, 'bob', 'bob', 0, ?2, '[\"offline_delivery\"]', ?3)",
+        params![bob.as_str(), vec![2_u8; 65], now],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO push_subscriptions (tacitus_id, endpoint, p256dh, auth, updated_at)
+         VALUES (?1, 'https://push.example/bob', 'p256', 'auth', ?2)",
+        params![bob.as_str(), now],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO offline_queue (recipient_id, kind, payload_json, created_at, expires_at)
+         VALUES (?1, 'message', 'uncommitted-msg', ?2, ?3)",
+        params![bob.as_str(), now, now + OFFLINE_QUEUE_TTL_SECS],
+    )
+    .unwrap();
+
+    let store_reader = store.clone();
+    let alice_r = alice.clone();
+    let bob_r = bob.clone();
+    let reader_handle = std::thread::spawn(move || {
+        let alice_meta = store_reader.leggi_meta_identita(&alice_r).unwrap();
+        let bob_meta = store_reader.leggi_meta_identita(&bob_r).unwrap();
+        let push_subs = store_reader.list_push_subscriptions(&alice_r).unwrap();
+        let push_count = store_reader.conta_iscrizioni_push().unwrap();
+        let queue_count = store_reader.conta_coda_offline().unwrap();
+        (alice_meta, bob_meta, push_subs, push_count, queue_count)
+    });
+
+    // Then: reader thread finishes WITHOUT contending on writer mutex and observes committed WAL snapshot only
+    let (alice_meta, bob_meta, push_subs, push_count, queue_count) = reader_handle.join().unwrap();
+    assert_eq!(alice_meta.unwrap().nickname, "alice");
+    assert!(bob_meta.is_none());
+    assert_eq!(push_subs.len(), 1);
+    assert_eq!(push_count, 1);
+    assert_eq!(queue_count, 1);
+
+    // When: writer commits and releases lock
+    tx.commit().unwrap();
+    store.update_queue_depth(&writer, 1, 0);
+    drop(writer);
+
+    // Then: reader immediately observes committed rows and reopening DB preserves WAL reader functionality
+    assert_eq!(
+        store.leggi_meta_identita(&bob).unwrap().unwrap().nickname,
+        "bob"
+    );
+    assert_eq!(store.conta_iscrizioni_push().unwrap(), 2);
+    assert_eq!(store.conta_coda_offline().unwrap(), 2);
+
+    drop(store);
+    let reopened = SqliteStore::new(&db.path).unwrap();
+    assert_eq!(
+        reopened
+            .leggi_meta_identita(&bob)
+            .unwrap()
+            .unwrap()
+            .nickname,
+        "bob"
+    );
+    assert_eq!(reopened.conta_coda_offline().unwrap(), 2);
+}
+
+#[test]
+fn wal_concurrent_readers_and_heavy_writers_stay_consistent_without_errors() {
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    // Given: a real temp file-backed WAL database with seeded identities and push subscriptions
+    let db = TempSqliteFile::new("wal_concurrency");
+    let store = SqliteStore::new(&db.path).unwrap();
+    let sender = TacitusId::from_bytes([0x50; 16]);
+    let targets: Vec<TacitusId> = (1_u8..=8_u8)
+        .map(|b| TacitusId::from_bytes([0x50 + b; 16]))
+        .collect();
+    let base_now = 10_000_000_i64;
+
+    for (idx, tid) in targets.iter().enumerate() {
+        store
+            .salva_meta_identita_completa(
+                tid,
+                &format!("user_{idx}"),
+                &format!("user_{idx}"),
+                &[idx as u8 + 1; 65],
+                &["offline_delivery".to_owned(), "groups".to_owned()],
+                base_now,
+            )
+            .unwrap();
+        store
+            .salva_sottoscrizione_push(
+                tid,
+                &format!("https://push.example/u/{idx}"),
+                "p256",
+                "auth",
+                base_now,
+            )
+            .unwrap();
+    }
+
+    let barrier = Arc::new(Barrier::new(7));
+    let writers_done = Arc::new(AtomicBool::new(false));
+    let mut writer_handles = Vec::new();
+    let mut reader_handles = Vec::new();
+
+    // When: 3 heavy writer threads run concurrently with 4 reader threads
+    // Writer 1: batch offline enqueues
+    {
+        let store = store.clone();
+        let barrier = Arc::clone(&barrier);
+        let sender = sender.clone();
+        let targets = targets.clone();
+        writer_handles.push(std::thread::spawn(move || -> Result<usize, String> {
+            barrier.wait();
+            let mut total_enqueued = 0_usize;
+            let gid = GroupId::from_bytes([0x77; 16]);
+            for round in 0..25_i64 {
+                let recipients: Vec<(TacitusId, Option<DeviceId>)> = targets
+                    .iter()
+                    .take(4)
+                    .map(|tid| (tid.clone(), None))
+                    .collect();
+                let evento = EventoSessione::MessaggioGruppoRicevuto {
+                    group_id: gid.clone(),
+                    mittente: sender.clone(),
+                    mittente_device_id: None,
+                    corpo: CorpoCifrato::new(format!("batch-payload-{round}")).unwrap(),
+                };
+                let esiti = store
+                    .accoda_eventi_offline_batch(&recipients, &evento, base_now + round)
+                    .map_err(|e| e.to_string())?;
+                total_enqueued += esiti
+                    .iter()
+                    .filter(|e| matches!(e, EsitoAccodamentoOffline::Accodato { .. }))
+                    .count();
+            }
+            Ok(total_enqueued)
+        }));
+    }
+
+    // Writer 2: periodic expiry sweeps
+    {
+        let store = store.clone();
+        let barrier = Arc::clone(&barrier);
+        writer_handles.push(std::thread::spawn(move || -> Result<usize, String> {
+            barrier.wait();
+            let mut expired = 0_usize;
+            for step in 0..40_i64 {
+                let (removed, _) = store
+                    .pulisci_scadenze_dettagliato(base_now + step)
+                    .map_err(|e| e.to_string())?;
+                expired += removed;
+            }
+            Ok(expired)
+        }));
+    }
+
+    // Writer 3: identity metadata upserts
+    {
+        let store = store.clone();
+        let barrier = Arc::clone(&barrier);
+        let targets = targets.clone();
+        writer_handles.push(std::thread::spawn(move || -> Result<usize, String> {
+            barrier.wait();
+            for step in 0..40_usize {
+                let tid = &targets[step % targets.len()];
+                store
+                    .salva_meta_identita_completa(
+                        tid,
+                        &format!("user_{}", step % targets.len()),
+                        &format!("user_{}", step % targets.len()),
+                        &[(step % targets.len()) as u8 + 1; 65],
+                        &["offline_delivery".to_owned(), "groups".to_owned()],
+                        base_now + step as i64,
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(40)
+        }));
+    }
+
+    // 4 concurrent reader threads exercising list_push_subscriptions, leggi_meta_identita, conta_coda_offline, conta_iscrizioni_push
+    for reader_id in 0..4_usize {
+        let store = store.clone();
+        let barrier = Arc::clone(&barrier);
+        let writers_done = Arc::clone(&writers_done);
+        let targets = targets.clone();
+        reader_handles.push(std::thread::spawn(move || -> Result<usize, String> {
+            barrier.wait();
+            let mut ops = 0_usize;
+            while !writers_done.load(Ordering::Acquire) || ops < 60 {
+                let tid = &targets[(ops + reader_id) % targets.len()];
+                let subs = store
+                    .list_push_subscriptions(tid)
+                    .map_err(|e| e.to_string())?;
+                if subs.len() != 1 {
+                    return Err(format!("expected 1 push subscription, got {}", subs.len()));
+                }
+                let meta = store
+                    .leggi_meta_identita(tid)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "missing seeded identity metadata".to_owned())?;
+                if meta.tacitus_id != *tid {
+                    return Err("mismatched tacitus_id in reader".to_owned());
+                }
+                let _queue_len = store.conta_coda_offline().map_err(|e| e.to_string())?;
+                let push_total = store.conta_iscrizioni_push().map_err(|e| e.to_string())?;
+                if push_total != targets.len() {
+                    return Err(format!(
+                        "expected {} push subscriptions, got {}",
+                        targets.len(),
+                        push_total
+                    ));
+                }
+                ops += 1;
+                if ops >= 200 && writers_done.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            Ok(ops)
+        }));
+    }
+
+    let mut total_enqueued = 0_usize;
+    for (idx, handle) in writer_handles.into_iter().enumerate() {
+        let count = handle.join().unwrap().unwrap();
+        if idx == 0 {
+            total_enqueued = count;
+        }
+    }
+    writers_done.store(true, Ordering::Release);
+
+    for handle in reader_handles {
+        let ops = handle.join().unwrap().unwrap();
+        assert!(ops >= 60);
+    }
+
+    // Then: 0 errors across all threads and consistent committed state across reader & cached depth
+    assert_eq!(total_enqueued, 100);
+    assert_eq!(store.conta_coda_offline().unwrap(), 100);
+    assert_eq!(store.cached_offline_queue_depth(), 100);
+    assert_eq!(store.count_offline_queue().unwrap(), 100);
+    assert_eq!(store.conta_iscrizioni_push().unwrap(), targets.len());
+}
+
+#[test]
+fn salva_dispositivo_con_pairing_bundle_commits_or_rolls_back_atomically() {
+    // Given: a SqliteStore and two linked device certificates with pairing key bundles
+    let store = SqliteStore::in_memory().unwrap();
+    let alice = TacitusId::from_bytes([0x61; 16]);
+    let dev1 = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+    let dev2 = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+    let now = 11_000_000_i64;
+    let cert1 = CertificatoDispositivo {
+        device_id: dev1.clone(),
+        label: "Laptop".to_owned(),
+        device_public_key: vec![1_u8; 65],
+        epoch: 1,
+        autorizzazione: FirmaAutorizzazione::diretta(vec![11_u8; 64]).unwrap(),
+    };
+    let cert2 = CertificatoDispositivo {
+        device_id: dev2.clone(),
+        label: "Phone".to_owned(),
+        device_public_key: vec![2_u8; 65],
+        epoch: 1,
+        autorizzazione: FirmaAutorizzazione::diretta(vec![12_u8; 64]).unwrap(),
+    };
+
+    // When 1: happy path commits device and pairing key bundle in one transaction
+    store
+        .salva_dispositivo_con_pairing_bundle(
+            &alice,
+            &cert1,
+            Some(("opaque-bundle-1", now + 600)),
+            now,
+        )
+        .unwrap();
+
+    // Then 1: both linked_devices and pairing_key_bundles are persisted
+    let (reloaded, _) = store.carica_stato(now).unwrap();
+    assert_eq!(reloaded.dispositivi_collegati.len(), 1);
+    assert_eq!(reloaded.dispositivi_collegati[0].1.device_id, dev1);
+    assert_eq!(
+        store
+            .consuma_pairing_key_bundle(&alice, &dev1, now)
+            .unwrap(),
+        Some("opaque-bundle-1".to_owned())
+    );
+
+    // Given 2: an injected SQLite failure on the second table write (`pairing_key_bundles`)
+    {
+        let writer = store.lock_writer().unwrap();
+        writer
+            .execute_batch(
+                "CREATE TRIGGER fail_pairing_insert
+                 BEFORE INSERT ON pairing_key_bundles
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected_pairing_bundle_failure');
+                 END;",
+            )
+            .unwrap();
+    }
+
+    // When 2: attempting atomic device + pairing bundle persistence for dev2
+    let err = store
+        .salva_dispositivo_con_pairing_bundle(
+            &alice,
+            &cert2,
+            Some(("opaque-bundle-2", now + 600)),
+            now + 10,
+        )
+        .expect_err("must fail and roll back when second write fails");
+
+    // Then 2: structured error surfaced and ZERO partial `linked_devices` row exists for dev2
+    assert_eq!(err.operazione, "salva_dispositivo_con_pairing_bundle");
+    assert!(
+        err.dettaglio.contains("injected_pairing_bundle_failure"),
+        "unexpected error dettaglio: {}",
+        err.dettaglio
+    );
+    let (after_rollback, _) = store.carica_stato(now + 10).unwrap();
+    assert_eq!(after_rollback.dispositivi_collegati.len(), 1);
+    assert_eq!(after_rollback.dispositivi_collegati[0].1.device_id, dev1);
+    assert_eq!(
+        store
+            .consuma_pairing_key_bundle(&alice, &dev2, now + 10)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn persisti_registrazione_identita_commits_or_rolls_back_all_tables_atomically() {
+    use crate::application::ports::archivio_relay::RegistrazioneIdentitaPersistenza;
+
+    // Given: pre-seeded linked device, expired block tombstone, and two offline-capable relationships
+    let store = SqliteStore::in_memory().unwrap();
+    let alice = TacitusId::from_bytes([0x71; 16]);
+    let bob = TacitusId::from_bytes([0x72; 16]);
+    let carol = TacitusId::from_bytes([0x73; 16]);
+    let dave = TacitusId::from_bytes([0x74; 16]);
+    let eve = TacitusId::from_bytes([0x75; 16]);
+    let dev_a = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+    let old_pk = vec![4_u8; 65];
+    let new_pk = vec![9_u8; 65];
+    let t0 = 12_000_000_i64;
+    let now = t0 + BLOCK_TOMBSTONE_TTL_SECS + 100;
+
+    let cert = CertificatoDispositivo {
+        device_id: dev_a.clone(),
+        label: "Desktop".to_owned(),
+        device_public_key: old_pk.clone(),
+        epoch: 1,
+        autorizzazione: FirmaAutorizzazione::diretta(vec![7_u8; 64]).unwrap(),
+    };
+    store
+        .salva_dispositivo_collegato(&alice, &cert, t0)
+        .unwrap();
+    store
+        .rimuovi_blocco_con_tombstone(&Blocco::new(alice.clone(), dave.clone()), t0)
+        .unwrap();
+    store.salva_relazione(&alice, &bob, true, t0).unwrap();
+    store.salva_relazione(&alice, &carol, true, t0).unwrap();
+
+    // Inject failure on the final step (downgrading remaining verified_relationships)
+    {
+        let writer = store.lock_writer().unwrap();
+        writer
+            .execute_batch(
+                "CREATE TRIGGER fail_rel_downgrade
+                 BEFORE UPDATE ON verified_relationships
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected_downgrade_failure');
+                 END;",
+            )
+            .unwrap();
+    }
+
+    let features = vec!["groups".to_owned()];
+    let blocchi = vec![Blocco::new(alice.clone(), eve.clone())];
+    let da_rimuovere = vec![bob.clone()];
+    let dati = RegistrazioneIdentitaPersistenza {
+        tacitus_id: &alice,
+        nickname: "alice",
+        identity_nickname: "alice",
+        public_key: &new_pk,
+        features: &features,
+        blocchi_attivi: &blocchi,
+        aggiorna_dispositivo: Some(&dev_a),
+        declassa_relazioni_offline: true,
+        relazioni_da_rimuovere: &da_rimuovere,
+        ora: now,
+    };
+
+    // When 1: registration persistence fails on the last SQL statement in the Unit-of-Work
+    let err = store
+        .persisti_registrazione_identita(&dati)
+        .expect_err("must roll back entire registration transaction on error");
+
+    // Then 1: ZERO partial writes remain across identities_meta, blocks, block_tombstones, linked_devices, verified_relationships
+    assert_eq!(err.operazione, "persisti_registrazione_identita");
+    assert!(
+        err.dettaglio.contains("injected_downgrade_failure"),
+        "unexpected error dettaglio: {}",
+        err.dettaglio
+    );
+    assert!(store.leggi_meta_identita(&alice).unwrap().is_none());
+    {
+        let reader = store.lock_reader().unwrap();
+        let blocks_count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
+            .unwrap();
+        let tombstones_count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM block_tombstones", [], |r| r.get(0))
+            .unwrap();
+        let stored_pk: Vec<u8> = reader
+            .query_row(
+                "SELECT device_public_key FROM linked_devices WHERE tacitus_id = ?1 AND device_id = ?2",
+                params![alice.as_str(), dev_a.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let rel_count: i64 = reader
+            .query_row(
+                "SELECT COUNT(*) FROM verified_relationships WHERE offline_capable = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(blocks_count, 0, "blocks must be rolled back");
+        assert_eq!(
+            tombstones_count, 1,
+            "expired tombstone delete must be rolled back"
+        );
+        assert_eq!(
+            stored_pk, old_pk,
+            "linked_devices key update must be rolled back"
+        );
+        assert_eq!(
+            rel_count, 2,
+            "deleted/downgraded relationships must be rolled back"
+        );
+    }
+
+    // When 2: removing the injected trigger and re-running the exact same Unit-of-Work
+    {
+        let writer = store.lock_writer().unwrap();
+        writer
+            .execute_batch("DROP TRIGGER fail_rel_downgrade;")
+            .unwrap();
+    }
+    store.persisti_registrazione_identita(&dati).unwrap();
+
+    // Then 2: all 5 writes commit atomically together
+    let meta = store.leggi_meta_identita(&alice).unwrap().unwrap();
+    assert_eq!(meta.nickname, "alice");
+    assert_eq!(meta.public_key.as_deref(), Some(new_pk.as_slice()));
+    {
+        let reader = store.lock_reader().unwrap();
+        let blocks_count: i64 = reader
+            .query_row(
+                "SELECT COUNT(*) FROM blocks WHERE from_id = ?1 AND to_id = ?2",
+                params![alice.as_str(), eve.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tombstones_count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM block_tombstones", [], |r| r.get(0))
+            .unwrap();
+        let stored_pk: Vec<u8> = reader
+            .query_row(
+                "SELECT device_public_key FROM linked_devices WHERE tacitus_id = ?1 AND device_id = ?2",
+                params![alice.as_str(), dev_a.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let bob_rel: i64 = reader
+            .query_row(
+                "SELECT COUNT(*) FROM verified_relationships WHERE id_a = ?1 OR id_b = ?1",
+                params![bob.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let carol_cap: i64 = reader
+            .query_row(
+                "SELECT offline_capable FROM verified_relationships WHERE id_a = ?1 OR id_b = ?1",
+                params![carol.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(blocks_count, 1);
+        assert_eq!(tombstones_count, 0);
+        assert_eq!(stored_pk, new_pk);
+        assert_eq!(bob_rel, 0);
+        assert_eq!(carol_cap, 0);
+    }
+}
+
+#[test]
+fn relay_autorizza_dispositivo_rollback_impedisce_split_brain_tra_ram_e_sqlite() {
+    use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+    use tacitus_protocol::{
+        IdentityDocument, device_certificate_payload, generate_device_id, parse_device_id,
+    };
+
+    use crate::{
+        application::relay::{ComandoRelay, ErroreRelay, Relay},
+        domain::{identita::IdentitaAutenticata, relay::RichiestaId, sessioni::SessionId},
+    };
+
+    // Given: a Relay backed by SqliteStore with Alice authenticated and a failing trigger on pairing_key_bundles
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let (mut relay, _) = Relay::con_archivio(store.clone()).unwrap();
+    let alice_sk = SigningKey::from_bytes((&[0x88; 32]).into()).unwrap();
+    let alice_pk = alice_sk
+        .verifying_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    let alice_doc = IdentityDocument::new("alice", alice_pk.clone()).unwrap();
+    let alice_tid = TacitusId::from_bytes(*alice_doc.id());
+    let alice = IdentitaAutenticata::new(alice_tid.clone(), "alice".to_owned(), alice_pk).unwrap();
+    let dev1 = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let session = SessionId::new("sess-uow-alice").unwrap();
+    relay
+        .registra_con_dettagli_dispositivo(
+            alice,
+            session.clone(),
+            dev1,
+            Some("Desktop".to_owned()),
+            vec![],
+            vec!["offline_delivery".to_owned()],
+        )
+        .0
+        .unwrap();
+
+    {
+        let writer = store.lock_writer().unwrap();
+        writer
+            .execute_batch(
+                "CREATE TRIGGER fail_uow_pairing
+                 BEFORE INSERT ON pairing_key_bundles
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated_uow_abort');
+                 END;",
+            )
+            .unwrap();
+    }
+
+    let dev2_str = generate_device_id().unwrap();
+    let dev2 = DeviceId::parse(&dev2_str).unwrap();
+    let dev2_bytes = parse_device_id(&dev2_str).unwrap();
+    let dev2_sk = SigningKey::from_bytes((&[0x89; 32]).into()).unwrap();
+    let dev2_pk = dev2_sk
+        .verifying_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    let sig: Signature = alice_sk.sign(
+        &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap(),
+    );
+
+    // When: AutorizzaDispositivo fails inside the atomic SQLite transaction
+    let err = relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: session.clone(),
+            richiesta: RichiestaId::new("req-uow-fail").unwrap(),
+            certificato: CertificatoDispositivo {
+                device_id: dev2.clone(),
+                label: "Phone".to_owned(),
+                device_public_key: dev2_pk,
+                epoch: 1,
+                autorizzazione: FirmaAutorizzazione::diretta(sig.to_bytes().to_vec()).unwrap(),
+            },
+            key_bundle: Some("bundle-that-fails".to_owned()),
+        })
+        .expect_err("must return ServizioNonDisponibile");
+
+    // Then: neither SQLite linked_devices nor Relay in-memory device list contains dev2 (zero split-brain)
+    assert_eq!(err, ErroreRelay::ServizioNonDisponibile);
+    let (reloaded, _) = store.carica_stato(SqliteStore::now_unix_secs()).unwrap();
+    assert!(
+        reloaded
+            .dispositivi_collegati
+            .iter()
+            .all(|(_, cert)| cert.device_id != dev2),
+        "SQLite must not contain rolled-back device"
+    );
+    let list_events = relay
+        .esegui(ComandoRelay::ElencaDispositivi {
+            sessione: session,
+            richiesta: RichiestaId::new("req-list").unwrap(),
+        })
+        .unwrap();
+    let found_dev2 = list_events.iter().any(|ev| match ev {
+        crate::application::relay::EventoRelay::Consegna {
+            evento: EventoSessione::StatoDispositivi { dispositivi, .. },
+            ..
+        } => dispositivi.iter().any(|d| d.device_id == dev2),
+        _ => false,
+    });
+    assert!(!found_dev2, "Relay RAM must not contain rolled-back device");
 }

@@ -21,10 +21,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 
 use crate::{
-    application::ports::archivio_relay::{ArchivioRelay, ErroreArchivio, StatoPersistitoRelay},
+    application::ports::archivio_relay::{
+        ArchivioRelay, ErroreArchivio, RegistrazioneIdentitaPersistenza, StatoPersistitoRelay,
+    },
     domain::{gruppi::GroupId, identita::TacitusId, relazioni::BLOCK_TOMBSTONE_TTL_SECS},
 };
 
@@ -36,7 +38,12 @@ pub use gruppi::GROUP_INVITE_TTL_SECS;
 pub use push::MAX_PUSH_SUBSCRIPTIONS_PER_IDENTITY;
 
 use self::{
+    dispositivi::aggiorna_chiave_pubblica_dispositivo_conn,
     hydration::{carica_identita_offline_tx, carica_stato_conn, prune_room_if_inactive_tx},
+    identita::salva_meta_identita_conn,
+    relazioni::{
+        declassa_relazioni_offline_conn, rimuovi_relazione_conn, unisci_blocchi_attivi_conn,
+    },
     schema::{SCHEMA_SQL, migra_schema_conn},
 };
 
@@ -157,49 +164,79 @@ pub(super) fn esegui_archivio<T>(
 /// Thread-safe SQLite store backing offline delivery, persistent relationships, groups, blocks, and push subscriptions.
 #[derive(Clone)]
 pub struct SqliteStore {
-    pub(super) conn: Arc<Mutex<Connection>>,
+    pub(super) writer: Arc<Mutex<Connection>>,
+    pub(super) reader: Arc<Mutex<Connection>>,
     queue_depth: Arc<AtomicUsize>,
 }
 
 impl SqliteStore {
+    /// Opens an on-disk WAL-mode SQLite database with dedicated writer and read-only reader connections.
+    pub fn new(path: impl AsRef<Path>) -> Result<Self, ErroreStorage> {
+        Self::open(Some(path.as_ref()))
+    }
+
     /// Opens an on-disk WAL-mode SQLite database when `path` is `Some`, or an in-memory database when `None`.
     pub fn open(path: Option<&Path>) -> Result<Self, ErroreStorage> {
-        let mut conn = match path {
+        match path {
             Some(path) => {
                 if let Some(parent) = path.parent()
                     && !parent.as_os_str().is_empty()
                 {
                     std::fs::create_dir_all(parent)?;
                 }
-                let conn = Connection::open(path)?;
-                conn.execute_batch(
+                let mut writer_conn = Connection::open(path)?;
+                writer_conn.execute_batch(
                     "PRAGMA journal_mode = WAL;
                      PRAGMA synchronous = NORMAL;
                      PRAGMA temp_store = MEMORY;
                      PRAGMA busy_timeout = 5000;
                      PRAGMA foreign_keys = ON;",
                 )?;
-                conn
+                writer_conn.set_prepared_statement_cache_capacity(64);
+                writer_conn.execute_batch(SCHEMA_SQL)?;
+                migra_schema_conn(&mut writer_conn)?;
+                let initial_depth: i64 =
+                    writer_conn
+                        .query_row("SELECT COUNT(*) FROM offline_queue", [], |row| row.get(0))?;
+
+                let reader_conn = Connection::open_with_flags(
+                    path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?;
+                reader_conn.execute_batch(
+                    "PRAGMA query_only = ON;
+                     PRAGMA temp_store = MEMORY;
+                     PRAGMA busy_timeout = 5000;",
+                )?;
+                reader_conn.set_prepared_statement_cache_capacity(64);
+
+                Ok(Self {
+                    writer: Arc::new(Mutex::new(writer_conn)),
+                    reader: Arc::new(Mutex::new(reader_conn)),
+                    queue_depth: Arc::new(AtomicUsize::new(initial_depth.max(0) as usize)),
+                })
             }
             None => {
-                let conn = Connection::open_in_memory()?;
+                let mut conn = Connection::open_in_memory()?;
                 conn.execute_batch(
                     "PRAGMA temp_store = MEMORY;
                      PRAGMA busy_timeout = 5000;
                      PRAGMA foreign_keys = ON;",
                 )?;
-                conn
+                conn.set_prepared_statement_cache_capacity(64);
+                conn.execute_batch(SCHEMA_SQL)?;
+                migra_schema_conn(&mut conn)?;
+                let initial_depth: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM offline_queue", [], |row| row.get(0))?;
+                let writer = Arc::new(Mutex::new(conn));
+                let reader = Arc::clone(&writer);
+                Ok(Self {
+                    writer,
+                    reader,
+                    queue_depth: Arc::new(AtomicUsize::new(initial_depth.max(0) as usize)),
+                })
             }
-        };
-        conn.set_prepared_statement_cache_capacity(64);
-        conn.execute_batch(SCHEMA_SQL)?;
-        migra_schema_conn(&mut conn)?;
-        let initial_depth: i64 =
-            conn.query_row("SELECT COUNT(*) FROM offline_queue", [], |row| row.get(0))?;
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-            queue_depth: Arc::new(AtomicUsize::new(initial_depth.max(0) as usize)),
-        })
+        }
     }
 
     /// Opens an in-memory SQLite store (convenience alias for `SqliteStore::open(None)`).
@@ -214,8 +251,16 @@ impl SqliteStore {
             .as_secs() as i64
     }
 
-    pub(super) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, ErroreStorage> {
-        self.conn.lock().map_err(|_| ErroreStorage::LockAvvelenato)
+    pub(super) fn lock_writer(&self) -> Result<MutexGuard<'_, Connection>, ErroreStorage> {
+        self.writer
+            .lock()
+            .map_err(|_| ErroreStorage::LockAvvelenato)
+    }
+
+    pub(super) fn lock_reader(&self) -> Result<MutexGuard<'_, Connection>, ErroreStorage> {
+        self.reader
+            .lock()
+            .map_err(|_| ErroreStorage::LockAvvelenato)
     }
 
     pub(super) fn update_queue_depth(
@@ -240,7 +285,7 @@ impl SqliteStore {
         &self,
         now: i64,
     ) -> Result<(usize, Vec<(GroupId, TacitusId)>), ErroreStorage> {
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_writer()?;
         let tx = conn.transaction()?;
         let expired_queue = tx.execute(
             "DELETE FROM offline_queue WHERE expires_at <= ?1",
@@ -307,7 +352,7 @@ impl ArchivioRelay for SqliteStore {
     fn carica_stato(&self, ora: i64) -> Result<(StatoPersistitoRelay, usize), ErroreArchivio> {
         esegui_archivio("carica_stato", || {
             let (expired_queue, _) = self.purge_expired_detailed(ora)?;
-            let mut conn = self.lock_conn()?;
+            let mut conn = self.lock_writer()?;
             let stato = carica_stato_conn(&mut conn, ora)?;
             Ok((stato, expired_queue))
         })
@@ -323,6 +368,44 @@ impl ArchivioRelay for SqliteStore {
     }
 
     fn conta_coda_offline(&self) -> Result<usize, ErroreArchivio> {
-        Ok(self.cached_offline_queue_depth())
+        esegui_archivio("conta_coda_offline", || Ok(self.count_offline_queue()?))
+    }
+
+    fn persisti_registrazione_identita(
+        &self,
+        dati: &RegistrazioneIdentitaPersistenza<'_>,
+    ) -> Result<(), ErroreArchivio> {
+        esegui_archivio("persisti_registrazione_identita", || {
+            let features_json = serde_json::to_string(dati.features)?;
+            let conn = self.lock_writer()?;
+            let tx = conn.unchecked_transaction()?;
+            salva_meta_identita_conn(
+                &tx,
+                dati.tacitus_id,
+                dati.nickname,
+                dati.identity_nickname,
+                dati.public_key,
+                &features_json,
+                dati.ora,
+            )?;
+            unisci_blocchi_attivi_conn(&tx, dati.tacitus_id, dati.blocchi_attivi, dati.ora)?;
+            if let Some(device_id) = dati.aggiorna_dispositivo {
+                aggiorna_chiave_pubblica_dispositivo_conn(
+                    &tx,
+                    dati.tacitus_id,
+                    device_id,
+                    dati.public_key,
+                    dati.ora,
+                )?;
+            }
+            for altra in dati.relazioni_da_rimuovere {
+                rimuovi_relazione_conn(&tx, dati.tacitus_id, altra)?;
+            }
+            if dati.declassa_relazioni_offline {
+                declassa_relazioni_offline_conn(&tx, dati.tacitus_id, dati.ora)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 }

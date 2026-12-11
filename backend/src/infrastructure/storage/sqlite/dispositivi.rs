@@ -1,4 +1,4 @@
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     application::ports::archivio_relay::{ArchivioDispositivi, ErroreArchivio},
@@ -8,7 +8,91 @@ use crate::{
     },
 };
 
-use super::{SqliteStore, esegui_archivio};
+use super::{ErroreOp, SqliteStore, esegui_archivio};
+
+pub(super) fn salva_dispositivo_collegato_conn(
+    conn: &Connection,
+    tacitus_id: &TacitusId,
+    certificato: &CertificatoDispositivo,
+    ora: i64,
+) -> Result<(), ErroreOp> {
+    let epoch = i64::try_from(certificato.epoch)?;
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO linked_devices (
+             tacitus_id, device_id, label, device_public_key, epoch, auth_kind,
+             signature, authenticator_data, client_data_json, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
+             label = excluded.label,
+             device_public_key = excluded.device_public_key,
+             epoch = excluded.epoch,
+             auth_kind = excluded.auth_kind,
+             signature = excluded.signature,
+             authenticator_data = excluded.authenticator_data,
+             client_data_json = excluded.client_data_json,
+             updated_at = excluded.updated_at",
+    )?;
+    stmt.execute(params![
+        tacitus_id.as_str(),
+        certificato.device_id.as_str(),
+        &certificato.label,
+        &certificato.device_public_key,
+        epoch,
+        certificato.autorizzazione.auth_kind(),
+        certificato.autorizzazione.firma(),
+        certificato.autorizzazione.authenticator_data(),
+        certificato.autorizzazione.client_data_json(),
+        ora
+    ])?;
+    Ok(())
+}
+
+pub(super) fn aggiorna_chiave_pubblica_dispositivo_conn(
+    conn: &Connection,
+    tacitus_id: &TacitusId,
+    device_id: &DeviceId,
+    device_public_key: &[u8],
+    ora: i64,
+) -> Result<(), ErroreOp> {
+    let mut stmt = conn.prepare_cached(
+        "UPDATE linked_devices
+         SET device_public_key = ?3, updated_at = ?4
+         WHERE tacitus_id = ?1 AND device_id = ?2 AND device_public_key != ?3",
+    )?;
+    stmt.execute(params![
+        tacitus_id.as_str(),
+        device_id.as_str(),
+        device_public_key,
+        ora
+    ])?;
+    Ok(())
+}
+
+pub(super) fn salva_pairing_key_bundle_conn(
+    conn: &Connection,
+    tacitus_id: &TacitusId,
+    device_id: &DeviceId,
+    key_bundle: &str,
+    created_at: i64,
+    expires_at: i64,
+) -> Result<(), ErroreOp> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO pairing_key_bundles (tacitus_id, device_id, key_bundle, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
+             key_bundle = excluded.key_bundle,
+             created_at = excluded.created_at,
+             expires_at = excluded.expires_at",
+    )?;
+    stmt.execute(params![
+        tacitus_id.as_str(),
+        device_id.as_str(),
+        key_bundle,
+        created_at,
+        expires_at
+    ])?;
+    Ok(())
+}
 
 impl ArchivioDispositivi for SqliteStore {
     fn salva_passkey(
@@ -18,7 +102,7 @@ impl ArchivioDispositivi for SqliteStore {
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_passkey", || {
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             conn.execute(
                 "INSERT INTO identity_passkeys (tacitus_id, credential_id, public_key, rp_id, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
@@ -46,35 +130,33 @@ impl ArchivioDispositivi for SqliteStore {
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_dispositivo_collegato", || {
-            let epoch = i64::try_from(certificato.epoch)?;
-            let conn = self.lock_conn()?;
-            conn.execute(
-                "INSERT INTO linked_devices (
-                     tacitus_id, device_id, label, device_public_key, epoch, auth_kind,
-                     signature, authenticator_data, client_data_json, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
-                     label = excluded.label,
-                     device_public_key = excluded.device_public_key,
-                     epoch = excluded.epoch,
-                     auth_kind = excluded.auth_kind,
-                     signature = excluded.signature,
-                     authenticator_data = excluded.authenticator_data,
-                     client_data_json = excluded.client_data_json,
-                     updated_at = excluded.updated_at",
-                params![
-                    tacitus_id.as_str(),
-                    certificato.device_id.as_str(),
-                    &certificato.label,
-                    &certificato.device_public_key,
-                    epoch,
-                    certificato.autorizzazione.auth_kind(),
-                    certificato.autorizzazione.firma(),
-                    certificato.autorizzazione.authenticator_data(),
-                    certificato.autorizzazione.client_data_json(),
-                    ora
-                ],
-            )?;
+            let conn = self.lock_writer()?;
+            salva_dispositivo_collegato_conn(&conn, tacitus_id, certificato, ora)
+        })
+    }
+
+    fn salva_dispositivo_con_pairing_bundle(
+        &self,
+        tacitus_id: &TacitusId,
+        certificato: &CertificatoDispositivo,
+        pairing_key_bundle: Option<(&str, i64)>,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        esegui_archivio("salva_dispositivo_con_pairing_bundle", || {
+            let conn = self.lock_writer()?;
+            let tx = conn.unchecked_transaction()?;
+            salva_dispositivo_collegato_conn(&tx, tacitus_id, certificato, ora)?;
+            if let Some((key_bundle, expires_at)) = pairing_key_bundle {
+                salva_pairing_key_bundle_conn(
+                    &tx,
+                    tacitus_id,
+                    &certificato.device_id,
+                    key_bundle,
+                    ora,
+                    expires_at,
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
     }
@@ -87,19 +169,14 @@ impl ArchivioDispositivi for SqliteStore {
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("aggiorna_chiave_pubblica_dispositivo", || {
-            let conn = self.lock_conn()?;
-            conn.execute(
-                "UPDATE linked_devices
-                 SET device_public_key = ?3, updated_at = ?4
-                 WHERE tacitus_id = ?1 AND device_id = ?2 AND device_public_key != ?3",
-                params![
-                    tacitus_id.as_str(),
-                    device_id.as_str(),
-                    device_public_key,
-                    ora
-                ],
-            )?;
-            Ok(())
+            let conn = self.lock_writer()?;
+            aggiorna_chiave_pubblica_dispositivo_conn(
+                &conn,
+                tacitus_id,
+                device_id,
+                device_public_key,
+                ora,
+            )
         })
     }
 
@@ -111,7 +188,7 @@ impl ArchivioDispositivi for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_revoca_dispositivo", || {
             let epoch = i64::try_from(revoca.epoch)?;
-            let mut conn = self.lock_conn()?;
+            let mut conn = self.lock_writer()?;
             let tx = conn.transaction()?;
             tx.execute(
                 "DELETE FROM linked_devices WHERE tacitus_id = ?1 AND device_id = ?2",
@@ -158,23 +235,8 @@ impl ArchivioDispositivi for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_pairing_key_bundle", || {
             let now = Self::now_unix_secs();
-            let conn = self.lock_conn()?;
-            conn.execute(
-                "INSERT INTO pairing_key_bundles (tacitus_id, device_id, key_bundle, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
-                     key_bundle = excluded.key_bundle,
-                     created_at = excluded.created_at,
-                     expires_at = excluded.expires_at",
-                params![
-                    tacitus_id.as_str(),
-                    device_id.as_str(),
-                    key_bundle,
-                    now,
-                    expires_at
-                ],
-            )?;
-            Ok(())
+            let conn = self.lock_writer()?;
+            salva_pairing_key_bundle_conn(&conn, tacitus_id, device_id, key_bundle, now, expires_at)
         })
     }
 
@@ -185,7 +247,7 @@ impl ArchivioDispositivi for SqliteStore {
         ora: i64,
     ) -> Result<Option<String>, ErroreArchivio> {
         esegui_archivio("consuma_pairing_key_bundle", || {
-            let mut conn = self.lock_conn()?;
+            let mut conn = self.lock_writer()?;
             let tx = conn.transaction()?;
             let row = tx
                 .query_row(

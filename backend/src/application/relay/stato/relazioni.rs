@@ -618,10 +618,15 @@ impl Relay {
             return Err(ErroreRelay::RichiestaNonValida);
         }
         let blocco = Blocco::new(mittente.clone(), destinatario.clone());
-        if !self.blocchi.contains(&blocco)
-            && self.blocchi.iter().filter(|b| b.da == mittente).count()
-                >= MASSIMO_BLOCCHI_PER_IDENTITA
-        {
+        let gia_bloccato = self
+            .blocchi_per_autore
+            .get(&mittente)
+            .is_some_and(|targets| targets.contains(&destinatario));
+        let conteggio_blocchi = self
+            .blocchi_per_autore
+            .get(&mittente)
+            .map_or(0, HashSet::len);
+        if !gia_bloccato && conteggio_blocchi >= MASSIMO_BLOCCHI_PER_IDENTITA {
             return Err(ErroreRelay::CapacitaEsaurita);
         }
         if let Some(archivio) = self.archivio.as_ref() {
@@ -643,7 +648,7 @@ impl Relay {
             }
         }
         self.block_tombstones.remove(&blocco);
-        self.blocchi.insert(blocco);
+        self.inserisci_blocco_locale(blocco);
         self.rimuovi_relazione_locale(&mittente, &destinatario);
         let richiesta_da_mittente = self
             .richieste_contatto
@@ -707,7 +712,7 @@ impl Relay {
             tracing::warn!(evento = "errore_archivio_sblocco");
             return Err(ErroreRelay::ServizioNonDisponibile);
         }
-        self.blocchi.remove(&blocco);
+        self.rimuovi_blocco_locale(&mittente, &destinatario);
         self.block_tombstones.insert(blocco, ora);
         let mut eventi = vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
@@ -731,7 +736,7 @@ impl Relay {
     }
 
     pub(super) fn instrada(
-        &self,
+        &mut self,
         comando: ComandoInstradamento,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {

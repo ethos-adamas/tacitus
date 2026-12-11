@@ -19,7 +19,7 @@ use super::{
 
 impl Relay {
     pub(in crate::application::relay::stato) fn instrada_pairwise_gruppo(
-        &self,
+        &mut self,
         comando: ComandoInstradamentoPairwiseGruppo,
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
@@ -122,7 +122,7 @@ impl Relay {
     }
 
     pub(in crate::application::relay::stato) fn instrada_messaggio_gruppo(
-        &self,
+        &mut self,
         sessione: SessionId,
         richiesta: RichiestaId,
         group_id: GroupId,

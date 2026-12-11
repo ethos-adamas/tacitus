@@ -197,7 +197,7 @@ pub struct Relay {
     relazioni: HashSet<Relazione>,
     relazioni_offline_capable: HashSet<Relazione>,
     relazioni_per_identita: HashMap<TacitusId, HashSet<TacitusId>>,
-    blocchi: HashSet<Blocco>,
+    blocchi_per_autore: HashMap<TacitusId, HashSet<TacitusId>>,
     block_tombstones: HashMap<Blocco, i64>,
     gruppi: HashMap<GroupId, GruppoAttivo>,
     gruppi_per_identita: HashMap<TacitusId, HashSet<GroupId>>,
@@ -234,7 +234,7 @@ impl Relay {
             relazioni: HashSet::new(),
             relazioni_offline_capable: HashSet::new(),
             relazioni_per_identita: HashMap::new(),
-            blocchi: HashSet::new(),
+            blocchi_per_autore: HashMap::new(),
             block_tombstones: HashMap::new(),
             gruppi: HashMap::new(),
             gruppi_per_identita: HashMap::new(),
@@ -267,7 +267,7 @@ impl Relay {
                 .insert(meta.tacitus_id.clone(), meta);
         }
         for blocco in stato.blocchi {
-            relay.blocchi.insert(blocco);
+            relay.inserisci_blocco_locale(blocco);
         }
         for (blocco, unblocked_at) in stato.block_tombstones {
             relay.block_tombstones.insert(blocco, unblocked_at);
@@ -694,7 +694,7 @@ impl Relay {
     }
 
     pub(super) fn accoda_evento_offline(
-        &self,
+        &mut self,
         richiesta: RichiestaAccodamentoOffline<'_>,
         eventi: &mut Vec<EventoRelay>,
         esito_coda: &mut EsitoCodaRelay,
@@ -1131,21 +1131,51 @@ impl Relay {
             .retain(|intento| &intento.da != identita);
     }
 
+    pub(super) fn inserisci_blocco_locale(&mut self, blocco: Blocco) {
+        self.blocchi_per_autore
+            .entry(blocco.da)
+            .or_default()
+            .insert(blocco.verso);
+    }
+
+    pub(super) fn rimuovi_blocco_locale(&mut self, da: &TacitusId, verso: &TacitusId) -> bool {
+        let Some(targets) = self.blocchi_per_autore.get_mut(da) else {
+            return false;
+        };
+        let removed = targets.remove(verso);
+        if targets.is_empty() {
+            self.blocchi_per_autore.remove(da);
+        }
+        removed
+    }
+
+    pub(super) fn rimuovi_blocchi_autore(&mut self, autore: &TacitusId) {
+        self.blocchi_per_autore.remove(autore);
+    }
+
+    pub(super) fn esiste_blocco_in_mappa(
+        blocchi_per_autore: &HashMap<TacitusId, HashSet<TacitusId>>,
+        prima: &TacitusId,
+        seconda: &TacitusId,
+    ) -> bool {
+        blocchi_per_autore
+            .get(prima)
+            .is_some_and(|targets| targets.contains(seconda))
+            || blocchi_per_autore
+                .get(seconda)
+                .is_some_and(|targets| targets.contains(prima))
+    }
+
     fn esiste_blocco(&self, prima: &TacitusId, seconda: &TacitusId) -> bool {
-        self.blocchi
-            .contains(&Blocco::new(prima.clone(), seconda.clone()))
-            || self
-                .blocchi
-                .contains(&Blocco::new(seconda.clone(), prima.clone()))
+        Self::esiste_blocco_in_mappa(&self.blocchi_per_autore, prima, seconda)
     }
 
     pub(super) fn blocchi_attivi_identita(&self, identita: &TacitusId) -> Vec<TacitusId> {
         let mut ids: Vec<TacitusId> = self
-            .blocchi
-            .iter()
-            .filter(|b| &b.da == identita)
-            .map(|b| b.verso.clone())
-            .collect();
+            .blocchi_per_autore
+            .get(identita)
+            .map(|targets| targets.iter().cloned().collect())
+            .unwrap_or_default();
         ids.sort();
         ids
     }
@@ -1493,6 +1523,13 @@ mod tests {
                 .all(|groups| !groups.is_empty()),
             "gruppi_per_identita must not keep empty sets"
         );
+        assert!(
+            relay
+                .blocchi_per_autore
+                .values()
+                .all(|targets| !targets.is_empty()),
+            "blocchi_per_autore must not keep empty sets"
+        );
     }
 
     #[derive(Default)]
@@ -1713,6 +1750,16 @@ mod tests {
             &self,
             _tacitus_id: &TacitusId,
             _certificato: &CertificatoDispositivo,
+            _ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            Ok(())
+        }
+
+        fn salva_dispositivo_con_pairing_bundle(
+            &self,
+            _tacitus_id: &TacitusId,
+            _certificato: &CertificatoDispositivo,
+            _pairing_key_bundle: Option<(&str, i64)>,
             _ora: i64,
         ) -> Result<(), ErroreArchivio> {
             Ok(())
@@ -2080,6 +2127,30 @@ mod tests {
         fn conta_coda_offline(&self) -> Result<usize, ErroreArchivio> {
             Ok(0)
         }
+
+        fn persisti_registrazione_identita(
+            &self,
+            dati: &crate::application::ports::archivio_relay::RegistrazioneIdentitaPersistenza<'_>,
+        ) -> Result<(), ErroreArchivio> {
+            use crate::application::ports::archivio_relay::{ArchivioIdentita, ArchivioRelazioni};
+
+            self.salva_meta_identita_completa(
+                dati.tacitus_id,
+                dati.nickname,
+                dati.identity_nickname,
+                dati.public_key,
+                dati.features,
+                dati.ora,
+            )?;
+            self.unisci_blocchi_attivi(dati.tacitus_id, dati.blocchi_attivi, dati.ora)?;
+            for altra in dati.relazioni_da_rimuovere {
+                self.rimuovi_relazione(dati.tacitus_id, altra)?;
+            }
+            if dati.declassa_relazioni_offline {
+                self.declassa_relazioni_offline(dati.tacitus_id, dati.ora)?;
+            }
+            Ok(())
+        }
     }
 
     fn make_identity(seed: u8, nick: &str) -> (SigningKey, IdentityDocument, IdentitaAutenticata) {
@@ -2333,5 +2404,91 @@ mod tests {
         verifica_invarianti_indici(&relay);
         assert!(relay.gruppi_per_identita.is_empty());
         assert!(relay.relazioni_per_identita.is_empty());
+    }
+
+    #[test]
+    fn esiste_blocco_zero_alloc_verifica_entrambe_direzioni_e_pulisce_indice() {
+        // Given: an in-memory Relay with Alice, Bob, and Carol registered
+        let mut relay = Relay::default();
+        let (_, _, alice_id) = make_identity(91, "alice");
+        let (_, _, bob_id) = make_identity(92, "bob");
+        let (_, _, carol_id) = make_identity(93, "carol");
+        let alice_tid = alice_id.tacitus_id().clone();
+        let bob_tid = bob_id.tacitus_id().clone();
+        let carol_tid = carol_id.tacitus_id().clone();
+        let s_alice = SessionId::new("s-blk-alice").unwrap();
+        let s_bob = SessionId::new("s-blk-bob").unwrap();
+        let s_carol = SessionId::new("s-blk-carol").unwrap();
+
+        relay
+            .registra(alice_id, s_alice.clone(), vec![], vec![])
+            .unwrap();
+        relay
+            .registra(bob_id, s_bob.clone(), vec![], vec![])
+            .unwrap();
+        relay.registra(carol_id, s_carol, vec![], vec![]).unwrap();
+
+        assert!(!relay.esiste_blocco(&alice_tid, &bob_tid));
+        assert!(!relay.esiste_blocco(&bob_tid, &alice_tid));
+
+        // When 1: Alice blocks Bob
+        relay
+            .esegui(ComandoRelay::Blocca {
+                sessione: s_alice.clone(),
+                richiesta: RichiestaId::new("blk-a-b").unwrap(),
+                destinatario: bob_tid.clone(),
+            })
+            .unwrap();
+
+        // Then 1: both (alice, bob) and (bob, alice) report blocked, unrelated pair is unblocked
+        assert!(relay.esiste_blocco(&alice_tid, &bob_tid));
+        assert!(relay.esiste_blocco(&bob_tid, &alice_tid));
+        assert!(!relay.esiste_blocco(&alice_tid, &carol_tid));
+        assert!(!relay.esiste_blocco(&carol_tid, &alice_tid));
+        assert_eq!(
+            relay.blocchi_attivi_identita(&alice_tid),
+            vec![bob_tid.clone()]
+        );
+        assert!(relay.blocchi_attivi_identita(&bob_tid).is_empty());
+
+        // When 2: Bob also blocks Alice (mutual block), then Alice unblocks Bob
+        relay
+            .esegui(ComandoRelay::Blocca {
+                sessione: s_bob.clone(),
+                richiesta: RichiestaId::new("blk-b-a").unwrap(),
+                destinatario: alice_tid.clone(),
+            })
+            .unwrap();
+        relay
+            .esegui(ComandoRelay::Sblocca {
+                sessione: s_alice,
+                richiesta: RichiestaId::new("unblk-a-b").unwrap(),
+                destinatario: bob_tid.clone(),
+            })
+            .unwrap();
+
+        // Then 2: block still holds in both directions due to Bob's block, and Alice's empty set is pruned
+        assert!(relay.esiste_blocco(&alice_tid, &bob_tid));
+        assert!(relay.esiste_blocco(&bob_tid, &alice_tid));
+        assert!(relay.blocchi_attivi_identita(&alice_tid).is_empty());
+        assert_eq!(
+            relay.blocchi_attivi_identita(&bob_tid),
+            vec![alice_tid.clone()]
+        );
+        assert!(!relay.blocchi_per_autore.contains_key(&alice_tid));
+
+        // When 3: Bob unblocks Alice
+        relay
+            .esegui(ComandoRelay::Sblocca {
+                sessione: s_bob,
+                richiesta: RichiestaId::new("unblk-b-a").unwrap(),
+                destinatario: alice_tid.clone(),
+            })
+            .unwrap();
+
+        // Then 3: neither direction is blocked and blocchi_per_autore is completely empty
+        assert!(!relay.esiste_blocco(&alice_tid, &bob_tid));
+        assert!(!relay.esiste_blocco(&bob_tid, &alice_tid));
+        assert!(relay.blocchi_per_autore.is_empty());
     }
 }

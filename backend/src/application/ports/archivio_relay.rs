@@ -135,6 +135,20 @@ pub struct StatoPersistitoRelay {
     pub pairing_key_bundles: Vec<PairingKeyBundlePersistito>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RegistrazioneIdentitaPersistenza<'a> {
+    pub tacitus_id: &'a TacitusId,
+    pub nickname: &'a str,
+    pub identity_nickname: &'a str,
+    pub public_key: &'a [u8],
+    pub features: &'a [String],
+    pub blocchi_attivi: &'a [Blocco],
+    pub aggiorna_dispositivo: Option<&'a DeviceId>,
+    pub declassa_relazioni_offline: bool,
+    pub relazioni_da_rimuovere: &'a [TacitusId],
+    pub ora: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VoceCodaOffline {
     pub id: i64,
@@ -305,6 +319,14 @@ pub trait ArchivioDispositivi: Send + Sync {
         ora: i64,
     ) -> Result<(), ErroreArchivio>;
 
+    fn salva_dispositivo_con_pairing_bundle(
+        &self,
+        tacitus_id: &TacitusId,
+        certificato: &CertificatoDispositivo,
+        pairing_key_bundle: Option<(&str, i64)>,
+        ora: i64,
+    ) -> Result<(), ErroreArchivio>;
+
     fn aggiorna_chiave_pubblica_dispositivo(
         &self,
         tacitus_id: &TacitusId,
@@ -435,4 +457,9 @@ pub trait ArchivioRelay:
     ) -> Result<(usize, Vec<(GroupId, TacitusId)>), ErroreArchivio>;
 
     fn conta_coda_offline(&self) -> Result<usize, ErroreArchivio>;
+
+    fn persisti_registrazione_identita(
+        &self,
+        dati: &RegistrazioneIdentitaPersistenza<'_>,
+    ) -> Result<(), ErroreArchivio>;
 }

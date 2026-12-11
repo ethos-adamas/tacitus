@@ -138,7 +138,7 @@ impl Relay {
             self.rimuovi_membro_non_offline_da_gruppi(identita);
         }
         if self.archivio.is_none() {
-            self.blocchi.retain(|blocco| blocco.da != *identita);
+            self.rimuovi_blocchi_autore(identita);
         }
         self.identita.remove(identita);
         self.pulisci_gruppi_dopo_scadenza();

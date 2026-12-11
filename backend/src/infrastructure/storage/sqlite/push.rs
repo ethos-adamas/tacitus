@@ -31,7 +31,7 @@ impl SqliteStore {
         auth: &str,
         now: i64,
     ) -> Result<usize, ErroreStorage> {
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_writer()?;
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO push_subscriptions (tacitus_id, endpoint, p256dh, auth, updated_at)
@@ -69,7 +69,7 @@ impl SqliteStore {
         tacitus_id: &TacitusId,
         endpoint: &str,
     ) -> Result<(bool, usize), ErroreStorage> {
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_writer()?;
         let tx = conn.transaction()?;
         let deleted = tx.execute(
             "DELETE FROM push_subscriptions WHERE tacitus_id = ?1 AND endpoint = ?2",
@@ -87,7 +87,7 @@ impl SqliteStore {
         &self,
         endpoint: &str,
     ) -> Result<(bool, usize), ErroreStorage> {
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_writer()?;
         let tx = conn.transaction()?;
         let deleted = tx.execute(
             "DELETE FROM push_subscriptions WHERE endpoint = ?1",
@@ -104,7 +104,7 @@ impl SqliteStore {
         &self,
         tacitus_id: &TacitusId,
     ) -> Result<Vec<PushSubscriptionRecord>, ErroreStorage> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_reader()?;
         let mut stmt = conn.prepare_cached(
             "SELECT id, tacitus_id, endpoint, p256dh, auth, updated_at
              FROM push_subscriptions
@@ -138,7 +138,7 @@ impl SqliteStore {
     }
 
     pub fn count_push_subscriptions(&self) -> Result<usize, ErroreStorage> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_reader()?;
         let total: i64 = conn.query_row("SELECT COUNT(*) FROM push_subscriptions", [], |row| {
             row.get(0)
         })?;

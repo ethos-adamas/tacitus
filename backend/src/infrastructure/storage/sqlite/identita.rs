@@ -1,11 +1,46 @@
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
     application::ports::archivio_relay::{ArchivioIdentita, ErroreArchivio, MetaIdentita},
     domain::identita::TacitusId,
 };
 
-use super::{SqliteStore, esegui_archivio};
+use super::{ErroreOp, SqliteStore, esegui_archivio};
+
+pub(super) fn salva_meta_identita_conn(
+    conn: &Connection,
+    tacitus_id: &TacitusId,
+    nickname: &str,
+    identity_nickname: &str,
+    public_key: &[u8],
+    features_json: &str,
+    ora: i64,
+) -> Result<(), ErroreOp> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO identities_meta (
+             tacitus_id, nickname, identity_nickname, nickname_updated_at, public_key, features_json, updated_at
+         )
+         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)
+         ON CONFLICT(tacitus_id) DO UPDATE SET
+             nickname = CASE
+                 WHEN identities_meta.nickname_updated_at > 0 THEN identities_meta.nickname
+                 ELSE excluded.nickname
+             END,
+             identity_nickname = COALESCE(identities_meta.identity_nickname, excluded.identity_nickname),
+             public_key = COALESCE(excluded.public_key, identities_meta.public_key),
+             features_json = excluded.features_json,
+             updated_at = excluded.updated_at",
+    )?;
+    stmt.execute(params![
+        tacitus_id.as_str(),
+        nickname,
+        identity_nickname,
+        public_key,
+        features_json,
+        ora
+    ])?;
+    Ok(())
+}
 
 impl ArchivioIdentita for SqliteStore {
     fn salva_meta_identita_completa(
@@ -19,31 +54,16 @@ impl ArchivioIdentita for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_meta_identita_completa", || {
             let features_json = serde_json::to_string(features)?;
-            let conn = self.lock_conn()?;
-            let mut stmt = conn.prepare_cached(
-                "INSERT INTO identities_meta (
-                     tacitus_id, nickname, identity_nickname, nickname_updated_at, public_key, features_json, updated_at
-                 )
-                 VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)
-                 ON CONFLICT(tacitus_id) DO UPDATE SET
-                     nickname = CASE
-                         WHEN identities_meta.nickname_updated_at > 0 THEN identities_meta.nickname
-                         ELSE excluded.nickname
-                     END,
-                     identity_nickname = COALESCE(identities_meta.identity_nickname, excluded.identity_nickname),
-                     public_key = COALESCE(excluded.public_key, identities_meta.public_key),
-                     features_json = excluded.features_json,
-                     updated_at = excluded.updated_at",
-            )?;
-            stmt.execute(params![
-                tacitus_id.as_str(),
+            let conn = self.lock_writer()?;
+            salva_meta_identita_conn(
+                &conn,
+                tacitus_id,
                 nickname,
                 identity_nickname,
                 public_key,
-                features_json,
-                ora
-            ])?;
-            Ok(())
+                &features_json,
+                ora,
+            )
         })
     }
 
@@ -56,7 +76,7 @@ impl ArchivioIdentita for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("aggiorna_nickname_identita", || {
             let updated_at_i64 = i64::try_from(updated_at)?;
-            let mut conn = self.lock_conn()?;
+            let mut conn = self.lock_writer()?;
             let tx = conn.transaction()?;
             {
                 let mut stmt = tx.prepare_cached(
@@ -97,7 +117,7 @@ impl ArchivioIdentita for SqliteStore {
         tacitus_id: &TacitusId,
     ) -> Result<Option<MetaIdentita>, ErroreArchivio> {
         esegui_archivio("leggi_meta_identita", || {
-            let conn = self.lock_conn()?;
+            let conn = self.lock_reader()?;
             let mut stmt = conn.prepare_cached(
                 "SELECT nickname, COALESCE(identity_nickname, nickname), nickname_updated_at, public_key, features_json
                  FROM identities_meta

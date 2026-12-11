@@ -108,7 +108,7 @@ impl Relay {
     }
 
     pub(self) fn consegna_o_accoda_gruppo(
-        &self,
+        &mut self,
         mittente: &TacitusId,
         destinatario: &TacitusId,
         evento: EventoSessione,
@@ -140,7 +140,7 @@ impl Relay {
     }
 
     pub(self) fn rimuovi_invito_accodato_con_esito(
-        &self,
+        &mut self,
         destinatario: &TacitusId,
         group_id: &GroupId,
         esito_coda: &mut EsitoCodaRelay,
@@ -165,7 +165,7 @@ impl Relay {
     /// Consegna l'annullamento di un invito a tutte le sessioni online del destinatario oppure
     /// elimina l'invito ancora in coda offline (accodando `group.invite.cancelled` se l'invito era già stato drenato).
     pub(self) fn notifica_annullamento_invito(
-        &self,
+        &mut self,
         creatore: &TacitusId,
         target_id: &TacitusId,
         group_id: &GroupId,

@@ -620,7 +620,8 @@ impl RelayActor {
             | ComandoRelay::InstradaMessaggioGruppo { .. }
             | ComandoRelay::InstradaSyncDispositivo { .. } => None,
         };
-        let (risultato, esito_riconnessioni, esito_coda) = self.relay.esegui_con_dettagli(comando);
+        let (risultato, esito_riconnessioni, esito_coda) =
+            esegui_con_offload_io(|| self.relay.esegui_con_dettagli(comando));
         if let Some(esito) = esito_riconnessioni {
             self.metriche
                 .registra_riconnessioni(esito.associate, esito.accodate, esito.rifiutate);
@@ -669,14 +670,16 @@ impl RelayActor {
         } = registrazione;
         self.destinatari
             .insert(sessione.clone(), Arc::clone(&destinatario));
-        let (risultato, esito_coda) = self.relay.registra_dispositivo_collegato_con_dettagli(
-            tacitus_id,
-            device_id,
-            device_public_key,
-            sessione.clone(),
-            blocchi,
-            features,
-        );
+        let (risultato, esito_coda) = esegui_con_offload_io(|| {
+            self.relay.registra_dispositivo_collegato_con_dettagli(
+                tacitus_id,
+                device_id,
+                device_public_key,
+                sessione.clone(),
+                blocchi,
+                features,
+            )
+        });
         self.registra_esito_coda(esito_coda);
         let eventi = match risultato {
             Ok(eventi) => eventi,
@@ -735,14 +738,16 @@ impl RelayActor {
         } = registrazione;
         self.destinatari
             .insert(sessione.clone(), Arc::clone(&destinatario));
-        let (risultato, esito_coda) = self.relay.registra_con_dettagli_dispositivo(
-            identita,
-            sessione.clone(),
-            device_id.unwrap_or_else(DeviceId::legacy),
-            label,
-            blocchi,
-            features,
-        );
+        let (risultato, esito_coda) = esegui_con_offload_io(|| {
+            self.relay.registra_con_dettagli_dispositivo(
+                identita,
+                sessione.clone(),
+                device_id.unwrap_or_else(DeviceId::legacy),
+                label,
+                blocchi,
+                features,
+            )
+        });
         self.registra_esito_coda(esito_coda);
         let eventi = match risultato {
             Ok(eventi) => eventi,
@@ -851,7 +856,8 @@ impl RelayActor {
         }
 
         if !da_confermare_diretto.is_empty() {
-            let rimossi = self.relay.conferma_consegne_coda(&da_confermare_diretto);
+            let rimossi =
+                esegui_con_offload_io(|| self.relay.conferma_consegne_coda(&da_confermare_diretto));
             if rimossi > 0 {
                 self.metriche
                     .registra_coda_offline(EsitoCodaOffline::Delivered, rimossi as u64);
@@ -1070,6 +1076,21 @@ impl RelayActor {
     }
 }
 
+/// Runs synchronous `Relay` persistence work inside `tokio::task::block_in_place` on multi-thread
+/// runtimes so Axum WebSocket tasks and background workers are never starved by SQLite I/O, while
+/// falling back cleanly to direct execution on single-threaded `CurrentThread` test runtimes.
+fn esegui_con_offload_io<F, R>(operazione: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(operazione)
+        }
+        _ => operazione(),
+    }
+}
+
 fn metadati_frame_instradato(evento: &EventoSessione) -> Option<(TipoFrameInstradato, usize)> {
     match evento {
         EventoSessione::PayloadRicevuto { tipo, corpo, .. } => {
@@ -1090,5 +1111,43 @@ fn metadati_frame_instradato(evento: &EventoSessione) -> Option<(TipoFrameInstra
             Some((TipoFrameInstradato::GroupMessage, corpo.as_str().len()))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn offload_io_su_multithread_non_blocca_sibling_task_tokio() {
+        // Given: a 1-worker multi_thread runtime where blocking without block_in_place would deadlock
+        let barrier = Arc::new(Barrier::new(2));
+        let sibling_barrier = Arc::clone(&barrier);
+        let sibling = tokio::spawn(async move {
+            sibling_barrier.wait();
+            42_u32
+        });
+
+        // When: executing blocking sync work through `esegui_con_offload_io`
+        let result = esegui_con_offload_io(|| {
+            barrier.wait();
+            "unblocked"
+        });
+
+        // Then: Tokio handed off the worker core so sibling ran without starvation
+        assert_eq!(result, "unblocked");
+        assert_eq!(sibling.await.unwrap(), 42);
+    }
+
+    #[tokio::test]
+    async fn offload_io_su_current_thread_esegue_fallback_diretto_senza_panic() {
+        // Given: default CurrentThread test runtime
+        // When: calling esegui_con_offload_io
+        let value = esegui_con_offload_io(|| 7_u32 * 6_u32);
+
+        // Then: executes directly without panicking
+        assert_eq!(value, 42);
     }
 }

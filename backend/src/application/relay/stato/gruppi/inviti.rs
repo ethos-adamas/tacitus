@@ -13,7 +13,6 @@ use crate::{
         },
         identita::TacitusId,
         relay::RichiestaId,
-        relazioni::Blocco,
         sessioni::SessionId,
     },
 };
@@ -633,11 +632,7 @@ impl Relay {
             .get(identita)
             .map(|set| set.iter().cloned().collect())
             .unwrap_or_default();
-        let blocchi = &self.blocchi;
-        let esiste_blocco = |a: &TacitusId, b: &TacitusId| {
-            blocchi.contains(&Blocco::new(a.clone(), b.clone()))
-                || blocchi.contains(&Blocco::new(b.clone(), a.clone()))
-        };
+        let blocchi_per_autore = &self.blocchi_per_autore;
         let mut annullati_per_target = Vec::new();
         let mut gruppi_toccati = Vec::new();
         let mut target_rimossi = Vec::new();
@@ -649,7 +644,7 @@ impl Relay {
             let mut da_rimuovere = Vec::new();
             for target_id in gruppo.inviti_pendenti.keys() {
                 if (&creatore == identita || target_id == identita)
-                    && esiste_blocco(&creatore, target_id)
+                    && Self::esiste_blocco_in_mappa(blocchi_per_autore, &creatore, target_id)
                 {
                     da_rimuovere.push(target_id.clone());
                 }

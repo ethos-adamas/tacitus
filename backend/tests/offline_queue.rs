@@ -2602,6 +2602,23 @@ impl ArchivioDispositivi for FailingArchivio {
         Ok(())
     }
 
+    fn salva_dispositivo_con_pairing_bundle(
+        &self,
+        _tacitus_id: &TacitusId,
+        _certificato: &tacitus_backend::domain::dispositivi::CertificatoDispositivo,
+        _pairing_key_bundle: Option<(&str, i64)>,
+        _ora: i64,
+    ) -> Result<(), ErroreArchivio> {
+        if self.fail_writes.load(Ordering::Relaxed) {
+            Err(ErroreArchivio::new(
+                "salva_dispositivo_con_pairing_bundle",
+                "injected write failure",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     fn aggiorna_chiave_pubblica_dispositivo(
         &self,
         _tacitus_id: &TacitusId,
@@ -2855,6 +2872,20 @@ impl ArchivioRelay for FailingArchivio {
 
     fn conta_coda_offline(&self) -> Result<usize, ErroreArchivio> {
         Ok(0)
+    }
+
+    fn persisti_registrazione_identita(
+        &self,
+        _dati: &tacitus_backend::application::ports::archivio_relay::RegistrazioneIdentitaPersistenza<'_>,
+    ) -> Result<(), ErroreArchivio> {
+        if self.fail_writes.load(Ordering::Relaxed) {
+            Err(ErroreArchivio::new(
+                "persisti_registrazione_identita",
+                "injected write failure",
+            ))
+        } else {
+            Ok(())
+        }
     }
 }
 

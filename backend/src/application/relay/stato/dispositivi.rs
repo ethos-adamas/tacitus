@@ -175,22 +175,18 @@ impl Relay {
 
         let ora = self.ora_unix_corrente();
         let expires_at = ora.saturating_add(PAIRING_KEY_BUNDLE_TTL_SECS);
-        if let Some(archivio) = self.archivio.as_ref() {
-            if archivio
-                .salva_dispositivo_collegato(&identita, &certificato, ora)
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio
+                .salva_dispositivo_con_pairing_bundle(
+                    &identita,
+                    &certificato,
+                    key_bundle.as_deref().map(|kb| (kb, expires_at)),
+                    ora,
+                )
                 .is_err()
-            {
-                tracing::warn!(evento = "errore_archivio_salva_dispositivo");
-                return Err(ErroreRelay::ServizioNonDisponibile);
-            }
-            if let Some(ref kb) = key_bundle
-                && archivio
-                    .salva_pairing_key_bundle(&identita, &certificato.device_id, kb, expires_at)
-                    .is_err()
-            {
-                tracing::warn!(evento = "errore_archivio_salva_key_bundle");
-                return Err(ErroreRelay::ServizioNonDisponibile);
-            }
+        {
+            tracing::warn!(evento = "errore_archivio_salva_dispositivo");
+            return Err(ErroreRelay::ServizioNonDisponibile);
         }
 
         if let Some(kb) = key_bundle {

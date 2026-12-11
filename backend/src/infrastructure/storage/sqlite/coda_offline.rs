@@ -105,7 +105,7 @@ fn classifica_evento_offline(evento: &EventoSessione) -> Option<(QueueKind, Fram
 
 impl SqliteStore {
     pub fn count_offline_queue(&self) -> Result<usize, ErroreStorage> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_reader()?;
         let count: i64 =
             conn.query_row("SELECT COUNT(*) FROM offline_queue", [], |row| row.get(0))?;
         Ok(count.max(0) as usize)
@@ -117,7 +117,7 @@ impl SqliteStore {
         kind: QueueKind,
         now: i64,
     ) -> Result<usize, ErroreStorage> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_reader()?;
         let mut stmt = conn.prepare_cached(
             "SELECT COUNT(*) FROM offline_queue WHERE recipient_id = ?1 AND kind = ?2 AND expires_at > ?3",
         )?;
@@ -135,7 +135,7 @@ impl SqliteStore {
         kind: QueueKind,
         now: i64,
     ) -> Result<usize, ErroreStorage> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_reader()?;
         let count: i64 = match target_device_id {
             Some(dev) => {
                 let mut stmt = conn.prepare_cached(
@@ -206,7 +206,7 @@ impl SqliteStore {
         if voce.payload_json.len() > MAX_OFFLINE_PAYLOAD_BYTES {
             return Err(ErroreStorage::PayloadTooLarge);
         }
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_writer()?;
         let tx = conn.transaction()?;
         match enqueue_offline_with_meta_tx(&tx, voce) {
             Ok((row_id, expired_cleaned)) => {
@@ -228,7 +228,7 @@ impl SqliteStore {
         recipient_id: &TacitusId,
         now: i64,
     ) -> Result<Vec<OfflineQueueEntry>, ErroreStorage> {
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_writer()?;
         let tx = conn.transaction()?;
         let scaduti = {
             let mut stmt = tx.prepare_cached(
@@ -277,7 +277,7 @@ impl SqliteStore {
         if ids.is_empty() {
             return Ok((0, self.cached_offline_queue_depth()));
         }
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_writer()?;
         let tx = conn.transaction()?;
         let mut deleted = 0_usize;
         for chunk in ids.chunks(DELETE_BATCH_CHUNK_SIZE) {
@@ -417,7 +417,7 @@ impl CodaOffline for SqliteStore {
                     destinatari.len()
                 ]);
             }
-            let mut conn = self.lock_conn()?;
+            let mut conn = self.lock_writer()?;
             let tx = conn.transaction()?;
             let mut esiti = Vec::with_capacity(destinatari.len());
             let mut total_added = 0_usize;
@@ -505,7 +505,7 @@ impl CodaOffline for SqliteStore {
         seconda: &TacitusId,
     ) -> Result<usize, ErroreArchivio> {
         esegui_archivio("rimuovi_coda_per_blocco", || {
-            let mut conn = self.lock_conn()?;
+            let mut conn = self.lock_writer()?;
             let tx = conn.transaction()?;
             let mut rimossi = 0_usize;
             {
@@ -554,7 +554,7 @@ impl CodaOffline for SqliteStore {
 
     fn rimuovi_coda_destinatario(&self, destinatario: &TacitusId) -> Result<usize, ErroreArchivio> {
         esegui_archivio("rimuovi_coda_destinatario", || {
-            let conn = self.lock_conn()?;
+            let conn = self.lock_writer()?;
             let mut stmt =
                 conn.prepare_cached("DELETE FROM offline_queue WHERE recipient_id = ?1")?;
             let rimossi = stmt.execute(params![destinatario.as_str()])?;
@@ -569,7 +569,7 @@ impl CodaOffline for SqliteStore {
         group_id: &GroupId,
     ) -> Result<usize, ErroreArchivio> {
         esegui_archivio("rimuovi_invito_accodato", || {
-            let mut conn = self.lock_conn()?;
+            let mut conn = self.lock_writer()?;
             let tx = conn.transaction()?;
             let rimossi = {
                 let mut stmt = tx.prepare_cached(
@@ -597,7 +597,7 @@ fn drena_filtrato(
     ora: i64,
 ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
     esegui_archivio(operazione, || {
-        let mut conn = store.lock_conn()?;
+        let mut conn = store.lock_writer()?;
         let tx = conn.transaction()?;
         let scaduti = {
             let mut stmt = tx.prepare_cached(
