@@ -12,9 +12,9 @@ The default five-label triage vocabulary is used. See `docs/agents/triage-labels
 
 This repo uses a multi-context layout. See `docs/agents/domain.md`.
 
-### Changelog
+### Release
 
-Every new release MUST update root `CHANGELOG.md` in plain, user-facing Italian without software or architectural details, because the app displays `CHANGELOG.md` directly to end users.
+Every completed feature or bug fix requires a SemVer bump, plain user-facing Italian `CHANGELOG.md` entry, annotated git tag, and published GitHub Release (with verified GHCR package workflows). Follow `.agents/skills/release/SKILL.md`.
 
 ### Frontend code
 
