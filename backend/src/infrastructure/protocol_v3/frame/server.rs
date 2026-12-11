@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Serialize;
 
@@ -7,6 +9,13 @@ use crate::domain::relay::TipoPayload;
 use crate::infrastructure::osservabilita::CodiceErrore;
 
 use super::VERSIONE_PROTOCOLLO;
+
+fn serialize_arc_str<S: serde::Serializer>(
+    value: &Arc<str>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(value)
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MembroGruppoWire {
@@ -156,7 +165,8 @@ pub enum FrameServer {
         from_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         from_device_id: Option<String>,
-        body: String,
+        #[serde(serialize_with = "serialize_arc_str")]
+        body: Arc<str>,
     },
     #[serde(rename = "message.sent")]
     MessaggioInviato {
@@ -171,7 +181,8 @@ pub enum FrameServer {
         from_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         from_device_id: Option<String>,
-        body: String,
+        #[serde(serialize_with = "serialize_arc_str")]
+        body: Arc<str>,
     },
     #[serde(rename = "group.state")]
     StatoGruppo {
@@ -288,7 +299,8 @@ pub enum FrameServer {
         #[serde(skip_serializing_if = "Option::is_none")]
         from_device_id: Option<String>,
         kind: &'static str,
-        body: String,
+        #[serde(serialize_with = "serialize_arc_str")]
+        body: Arc<str>,
     },
     #[serde(rename = "group.message.sent")]
     MessaggioGruppoInviato {
@@ -305,7 +317,8 @@ pub enum FrameServer {
         from_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         from_device_id: Option<String>,
-        body: String,
+        #[serde(serialize_with = "serialize_arc_str")]
+        body: Arc<str>,
     },
     #[serde(rename = "group.left")]
     GruppoAbbandonato {
@@ -371,7 +384,8 @@ pub enum FrameServer {
         v: u8,
         from_device_id: String,
         sync_kind: &'static str,
-        body: String,
+        #[serde(serialize_with = "serialize_arc_str")]
+        body: Arc<str>,
     },
     #[serde(rename = "identity.nickname.updated")]
     NicknameIdentitaAggiornato {
@@ -552,18 +566,19 @@ impl From<EventoSessione> for FrameServer {
                 corpo,
             } => {
                 let from_device_id = mittente_device_id.map(|d| d.as_str().to_owned());
+                let body = corpo.into_arc_str();
                 match tipo {
                     TipoPayload::Handshake => Self::HandshakeRicevuto {
                         v: VERSIONE_PROTOCOLLO,
                         from_id: mittente.to_string(),
                         from_device_id,
-                        body: corpo.as_str().to_owned(),
+                        body,
                     },
                     TipoPayload::Messaggio => Self::MessaggioRicevuto {
                         v: VERSIONE_PROTOCOLLO,
                         from_id: mittente.to_string(),
                         from_device_id,
-                        body: corpo.as_str().to_owned(),
+                        body,
                     },
                 }
             }
@@ -736,7 +751,7 @@ impl From<EventoSessione> for FrameServer {
                 from_id: mittente.to_string(),
                 from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
                 kind: kind_pairwise_wire(tipo),
-                body: corpo.as_str().to_owned(),
+                body: corpo.into_arc_str(),
             },
             EventoSessione::MessaggioGruppoInviato {
                 richiesta,
@@ -758,7 +773,7 @@ impl From<EventoSessione> for FrameServer {
                 group_id: group_id.to_string(),
                 from_id: mittente.to_string(),
                 from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
-                body: corpo.as_str().to_owned(),
+                body: corpo.into_arc_str(),
             },
             EventoSessione::GruppoAbbandonato {
                 richiesta,
@@ -870,7 +885,7 @@ impl From<EventoSessione> for FrameServer {
                 v: VERSIONE_PROTOCOLLO,
                 from_device_id: mittente_device_id.to_string(),
                 sync_kind: tipo.as_str(),
-                body: corpo.as_str().to_owned(),
+                body: corpo.into_arc_str(),
             },
             EventoSessione::NicknameIdentitaAggiornato {
                 richiesta,

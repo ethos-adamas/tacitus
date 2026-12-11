@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS verified_relationships (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (id_a, id_b)
 );
+CREATE INDEX IF NOT EXISTS idx_verified_relationships_id_b ON verified_relationships (id_b);
 
 CREATE TABLE IF NOT EXISTS contact_requests (
     from_id TEXT NOT NULL,
@@ -113,6 +114,7 @@ CREATE TABLE IF NOT EXISTS group_members (
     PRIMARY KEY (group_id, tacitus_id),
     FOREIGN KEY (group_id) REFERENCES group_rooms(group_id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_group_members_tacitus_id ON group_members (tacitus_id);
 
 CREATE TABLE IF NOT EXISTS group_invites (
     group_id TEXT NOT NULL,
@@ -131,6 +133,7 @@ CREATE TABLE IF NOT EXISTS group_invites (
 );
 CREATE INDEX IF NOT EXISTS idx_group_invites_target ON group_invites (target_id, group_id);
 CREATE INDEX IF NOT EXISTS idx_group_invites_expires ON group_invites (expires_at);
+CREATE INDEX IF NOT EXISTS idx_group_invites_creator_id ON group_invites (creator_id);
 
 CREATE TABLE IF NOT EXISTS group_revocations (
     group_id TEXT NOT NULL,
@@ -156,10 +159,13 @@ CREATE TABLE IF NOT EXISTS offline_queue (
     target_device_id TEXT,
     kind TEXT NOT NULL CHECK (kind IN ('message', 'control')),
     payload_json TEXT NOT NULL,
+    sender_id TEXT,
+    group_id TEXT,
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient ON offline_queue (recipient_id, id);
+CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient_expires ON offline_queue (recipient_id, expires_at);
 CREATE INDEX IF NOT EXISTS idx_offline_queue_expires ON offline_queue (expires_at);
 
 CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -331,7 +337,7 @@ pub struct SqliteStore {
 impl SqliteStore {
     /// Opens an on-disk WAL-mode SQLite database when `path` is `Some`, or an in-memory database when `None`.
     pub fn open(path: Option<&Path>) -> Result<Self, ErroreStorage> {
-        let conn = match path {
+        let mut conn = match path {
             Some(path) => {
                 if let Some(parent) = path.parent()
                     && !parent.as_os_str().is_empty()
@@ -358,8 +364,9 @@ impl SqliteStore {
                 conn
             }
         };
+        conn.set_prepared_statement_cache_capacity(64);
         conn.execute_batch(SCHEMA_SQL)?;
-        migra_schema_conn(&conn)?;
+        migra_schema_conn(&mut conn)?;
         let initial_depth: i64 =
             conn.query_row("SELECT COUNT(*) FROM offline_queue", [], |row| row.get(0))?;
         Ok(Self {
@@ -405,11 +412,13 @@ impl SqliteStore {
         now: i64,
     ) -> Result<usize, ErroreStorage> {
         let conn = self.lock_conn()?;
-        let count: i64 = conn.query_row(
+        let mut stmt = conn.prepare_cached(
             "SELECT COUNT(*) FROM offline_queue WHERE recipient_id = ?1 AND kind = ?2 AND expires_at > ?3",
-            params![recipient_id.as_str(), kind.as_str(), now],
-            |row| row.get(0),
         )?;
+        let count: i64 = stmt
+            .query_row(params![recipient_id.as_str(), kind.as_str(), now], |row| {
+                row.get(0)
+            })?;
         Ok(count.max(0) as usize)
     }
 
@@ -421,13 +430,27 @@ impl SqliteStore {
         now: i64,
     ) -> Result<usize, ErroreStorage> {
         let conn = self.lock_conn()?;
-        let target_scope = target_device_id.map_or("", DeviceId::as_str);
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM offline_queue
-             WHERE recipient_id = ?1 AND COALESCE(target_device_id, '') = ?2 AND kind = ?3 AND expires_at > ?4",
-            params![recipient_id.as_str(), target_scope, kind.as_str(), now],
-            |row| row.get(0),
-        )?;
+        let count: i64 = match target_device_id {
+            Some(dev) => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT COUNT(*) FROM offline_queue
+                     WHERE recipient_id = ?1 AND target_device_id = ?2 AND kind = ?3 AND expires_at > ?4",
+                )?;
+                stmt.query_row(
+                    params![recipient_id.as_str(), dev.as_str(), kind.as_str(), now],
+                    |row| row.get(0),
+                )?
+            }
+            None => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT COUNT(*) FROM offline_queue
+                     WHERE recipient_id = ?1 AND target_device_id IS NULL AND kind = ?2 AND expires_at > ?3",
+                )?;
+                stmt.query_row(params![recipient_id.as_str(), kind.as_str(), now], |row| {
+                    row.get(0)
+                })?
+            }
+        };
         Ok(count.max(0) as usize)
     }
 
@@ -449,44 +472,61 @@ impl SqliteStore {
         payload_json: &str,
         now: i64,
     ) -> Result<(i64, usize), ErroreStorage> {
+        let parsed_wire = payload_json
+            .starts_with('{')
+            .then(|| serde_json::from_str::<OfflinePayloadWire>(payload_json).ok())
+            .flatten();
+        let sender_id = parsed_wire.as_ref().and_then(OfflinePayloadWire::sender_id);
+        let group_id = parsed_wire.as_ref().and_then(OfflinePayloadWire::group_id);
+        self.enqueue_offline_for_device_with_meta(
+            recipient_id,
+            target_device_id,
+            kind,
+            payload_json,
+            sender_id,
+            group_id,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_offline_for_device_with_meta(
+        &self,
+        recipient_id: &TacitusId,
+        target_device_id: Option<&DeviceId>,
+        kind: QueueKind,
+        payload_json: &str,
+        sender_id: Option<&str>,
+        group_id: Option<&str>,
+        now: i64,
+    ) -> Result<(i64, usize), ErroreStorage> {
         if payload_json.len() > MAX_OFFLINE_PAYLOAD_BYTES {
             return Err(ErroreStorage::PayloadTooLarge);
         }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
-        let expired_cleaned = tx.execute(
-            "DELETE FROM offline_queue WHERE recipient_id = ?1 AND expires_at <= ?2",
-            params![recipient_id.as_str(), now],
-        )?;
-        let target_scope = target_device_id.map_or("", DeviceId::as_str);
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM offline_queue
-             WHERE recipient_id = ?1 AND COALESCE(target_device_id, '') = ?2 AND kind = ?3",
-            params![recipient_id.as_str(), target_scope, kind.as_str()],
-            |row| row.get(0),
-        )?;
-        if count.max(0) as usize >= kind.cap() {
-            tx.commit()?;
-            self.update_queue_depth(&conn, 0, expired_cleaned);
-            return Err(ErroreStorage::QueueFull { expired_cleaned });
+        match enqueue_offline_with_meta_tx(
+            &tx,
+            recipient_id,
+            target_device_id,
+            kind,
+            payload_json,
+            sender_id,
+            group_id,
+            now,
+        ) {
+            Ok((row_id, expired_cleaned)) => {
+                tx.commit()?;
+                self.update_queue_depth(&conn, 1, expired_cleaned);
+                Ok((row_id, expired_cleaned))
+            }
+            Err(ErroreStorage::QueueFull { expired_cleaned }) => {
+                tx.commit()?;
+                self.update_queue_depth(&conn, 0, expired_cleaned);
+                Err(ErroreStorage::QueueFull { expired_cleaned })
+            }
+            Err(err) => Err(err),
         }
-        let expires_at = now.saturating_add(OFFLINE_QUEUE_TTL_SECS);
-        tx.execute(
-            "INSERT INTO offline_queue (recipient_id, target_device_id, kind, payload_json, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                recipient_id.as_str(),
-                target_device_id.map(DeviceId::as_str),
-                kind.as_str(),
-                payload_json,
-                now,
-                expires_at
-            ],
-        )?;
-        let row_id = tx.last_insert_rowid();
-        tx.commit()?;
-        self.update_queue_depth(&conn, 1, expired_cleaned);
-        Ok((row_id, expired_cleaned))
     }
 
     pub fn list_offline_queue_for_recipient(
@@ -496,12 +536,14 @@ impl SqliteStore {
     ) -> Result<Vec<OfflineQueueEntry>, ErroreStorage> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
-        let scaduti = tx.execute(
-            "DELETE FROM offline_queue WHERE recipient_id = ?1 AND expires_at <= ?2",
-            params![recipient_id.as_str(), now],
-        )?;
+        let scaduti = {
+            let mut stmt = tx.prepare_cached(
+                "DELETE FROM offline_queue WHERE recipient_id = ?1 AND expires_at <= ?2",
+            )?;
+            stmt.execute(params![recipient_id.as_str(), now])?
+        };
         let entries = {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare_cached(
                 "SELECT id, recipient_id, kind, payload_json, created_at, expires_at
                  FROM offline_queue
                  WHERE recipient_id = ?1
@@ -723,7 +765,7 @@ impl SqliteStore {
         tacitus_id: &TacitusId,
     ) -> Result<Vec<PushSubscriptionRecord>, ErroreStorage> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, tacitus_id, endpoint, p256dh, auth, updated_at
              FROM push_subscriptions
              WHERE tacitus_id = ?1
@@ -764,34 +806,126 @@ impl SqliteStore {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn enqueue_offline_with_meta_tx(
+    tx: &rusqlite::Transaction<'_>,
+    recipient_id: &TacitusId,
+    target_device_id: Option<&DeviceId>,
+    kind: QueueKind,
+    payload_json: &str,
+    sender_id: Option<&str>,
+    group_id: Option<&str>,
+    now: i64,
+) -> Result<(i64, usize), ErroreStorage> {
+    let expired_cleaned = {
+        let mut stmt = tx.prepare_cached(
+            "DELETE FROM offline_queue WHERE recipient_id = ?1 AND expires_at <= ?2",
+        )?;
+        stmt.execute(params![recipient_id.as_str(), now])?
+    };
+    let count: i64 = match target_device_id {
+        Some(dev) => {
+            let mut stmt = tx.prepare_cached(
+                "SELECT COUNT(*) FROM offline_queue
+                 WHERE recipient_id = ?1 AND target_device_id = ?2 AND kind = ?3",
+            )?;
+            stmt.query_row(
+                params![recipient_id.as_str(), dev.as_str(), kind.as_str()],
+                |row| row.get(0),
+            )?
+        }
+        None => {
+            let mut stmt = tx.prepare_cached(
+                "SELECT COUNT(*) FROM offline_queue
+                 WHERE recipient_id = ?1 AND target_device_id IS NULL AND kind = ?2",
+            )?;
+            stmt.query_row(params![recipient_id.as_str(), kind.as_str()], |row| {
+                row.get(0)
+            })?
+        }
+    };
+    if count.max(0) as usize >= kind.cap() {
+        return Err(ErroreStorage::QueueFull { expired_cleaned });
+    }
+    let expires_at = now.saturating_add(OFFLINE_QUEUE_TTL_SECS);
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO offline_queue (
+                 recipient_id, target_device_id, kind, payload_json, sender_id, group_id, created_at, expires_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        stmt.execute(params![
+            recipient_id.as_str(),
+            target_device_id.map(DeviceId::as_str),
+            kind.as_str(),
+            payload_json,
+            sender_id,
+            group_id,
+            now,
+            expires_at
+        ])?;
+    }
+    Ok((tx.last_insert_rowid(), expired_cleaned))
+}
+
+struct IdentitaCaricate {
+    offline_capable: HashSet<TacitusId>,
+    non_offline: HashSet<TacitusId>,
+    meta_identita: Vec<MetaIdentita>,
+}
+
 fn carica_identita_offline_tx(
     tx: &rusqlite::Transaction<'_>,
 ) -> Result<HashSet<TacitusId>, ErroreStorage> {
-    Ok(carica_mappa_identita_tx(tx)?.0)
+    Ok(carica_mappa_identita_tx(tx)?.offline_capable)
 }
 
 fn carica_mappa_identita_tx(
     tx: &rusqlite::Transaction<'_>,
-) -> Result<(HashSet<TacitusId>, HashSet<TacitusId>), ErroreStorage> {
+) -> Result<IdentitaCaricate, ErroreStorage> {
     let mut offline_capable = HashSet::new();
     let mut non_offline = HashSet::new();
-    let mut stmt = tx.prepare("SELECT tacitus_id, features_json FROM identities_meta")?;
+    let mut meta_identita = Vec::new();
+    let mut stmt = tx.prepare(
+        "SELECT tacitus_id, nickname, COALESCE(identity_nickname, nickname), nickname_updated_at, public_key, features_json
+         FROM identities_meta",
+    )?;
     let rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, Option<Vec<u8>>>(4)?,
+            row.get::<_, String>(5)?,
+        ))
     })?;
     for row in rows {
-        let (tid_raw, features_json) = row?;
+        let (tid_raw, nickname, identity_nickname, updated_at_raw, public_key, features_json) =
+            row?;
         let Ok(tid) = TacitusId::from_str(&tid_raw) else {
             continue;
         };
         let features: Vec<String> = serde_json::from_str(&features_json).unwrap_or_default();
         if has_offline_delivery(&features) {
-            offline_capable.insert(tid);
+            offline_capable.insert(tid.clone());
         } else {
-            non_offline.insert(tid);
+            non_offline.insert(tid.clone());
         }
+        meta_identita.push(MetaIdentita {
+            tacitus_id: tid,
+            nickname,
+            identity_nickname,
+            nickname_updated_at: u64::try_from(updated_at_raw.max(0)).unwrap_or(0),
+            public_key,
+            features,
+        });
     }
-    Ok((offline_capable, non_offline))
+    Ok(IdentitaCaricate {
+        offline_capable,
+        non_offline,
+        meta_identita,
+    })
 }
 
 fn prune_room_if_inactive_tx(
@@ -848,7 +982,7 @@ fn ensure_column(
     table: &str,
     column: &str,
     definition: &str,
-) -> Result<(), ErroreStorage> {
+) -> Result<bool, ErroreStorage> {
     let mut exists = false;
     {
         let pragma = format!("PRAGMA table_info({table})");
@@ -864,11 +998,51 @@ fn ensure_column(
     if !exists {
         let alter = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}");
         conn.execute(&alter, [])?;
+        return Ok(true);
     }
+    Ok(false)
+}
+
+fn backfill_offline_queue_metadata(conn: &mut Connection) -> Result<(), ErroreStorage> {
+    let tx = conn.transaction()?;
+    let rows_to_update: Vec<(i64, Option<String>, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, payload_json
+             FROM offline_queue
+             WHERE sender_id IS NULL OR group_id IS NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut updates = Vec::new();
+        for row in rows {
+            let (id, payload_json) = row?;
+            if let Ok(wire) = serde_json::from_str::<OfflinePayloadWire>(&payload_json) {
+                let sender = wire.sender_id().map(str::to_owned);
+                let group = wire.group_id().map(str::to_owned);
+                if sender.is_some() || group.is_some() {
+                    updates.push((id, sender, group));
+                }
+            }
+        }
+        updates
+    };
+    if !rows_to_update.is_empty() {
+        let mut update_stmt = tx.prepare(
+            "UPDATE offline_queue
+             SET sender_id = COALESCE(sender_id, ?2),
+                 group_id = COALESCE(group_id, ?3)
+             WHERE id = ?1",
+        )?;
+        for (id, sender, group) in rows_to_update {
+            update_stmt.execute(params![id, sender, group])?;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
-fn migra_schema_conn(conn: &Connection) -> Result<(), ErroreStorage> {
+fn migra_schema_conn(conn: &mut Connection) -> Result<(), ErroreStorage> {
     ensure_column(conn, "identities_meta", "identity_nickname", "TEXT")?;
     ensure_column(
         conn,
@@ -880,9 +1054,26 @@ fn migra_schema_conn(conn: &Connection) -> Result<(), ErroreStorage> {
     ensure_column(conn, "group_rooms", "creator_identity_nickname", "TEXT")?;
     ensure_column(conn, "group_invites", "creator_identity_nickname", "TEXT")?;
     ensure_column(conn, "offline_queue", "target_device_id", "TEXT")?;
+    let added_sender = ensure_column(conn, "offline_queue", "sender_id", "TEXT")?;
+    let added_group = ensure_column(conn, "offline_queue", "group_id", "TEXT")?;
+    if added_sender || added_group {
+        backfill_offline_queue_metadata(conn)?;
+    }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient_device
-            ON offline_queue (recipient_id, target_device_id, id);",
+            ON offline_queue (recipient_id, target_device_id, id);
+         CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient_sender
+            ON offline_queue (recipient_id, sender_id);
+         CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient_group
+            ON offline_queue (recipient_id, group_id);
+         CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient_expires
+            ON offline_queue (recipient_id, expires_at);
+         CREATE INDEX IF NOT EXISTS idx_verified_relationships_id_b
+            ON verified_relationships (id_b);
+         CREATE INDEX IF NOT EXISTS idx_group_members_tacitus_id
+            ON group_members (tacitus_id);
+         CREATE INDEX IF NOT EXISTS idx_group_invites_creator_id
+            ON group_invites (creator_id);",
     )?;
     Ok(())
 }
@@ -1331,13 +1522,6 @@ impl OfflinePayloadWire {
             | Self::GruppoSciolto { group_id, .. } => Some(group_id),
         }
     }
-
-    fn is_invite_for_group(&self, target_group_id: &str) -> bool {
-        matches!(
-            self,
-            Self::InvitoGruppoRicevuto { group_id, .. } if group_id == target_group_id
-        )
-    }
 }
 
 fn canonical_pair<'a>(prima: &'a TacitusId, seconda: &'a TacitusId) -> (&'a str, &'a str) {
@@ -1362,10 +1546,16 @@ impl ArchivioRelay for SqliteStore {
         )
         .map_err(|_| ErroreArchivio)?;
 
-        let (offline_capable_ids, non_offline_ids) =
-            carica_mappa_identita_tx(&tx).map_err(|_| ErroreArchivio)?;
+        let IdentitaCaricate {
+            offline_capable: offline_capable_ids,
+            non_offline: non_offline_ids,
+            meta_identita,
+        } = carica_mappa_identita_tx(&tx).map_err(|_| ErroreArchivio)?;
 
-        let mut stato = StatoPersistitoRelay::default();
+        let mut stato = StatoPersistitoRelay {
+            meta_identita,
+            ..StatoPersistitoRelay::default()
+        };
 
         {
             let mut stmt = tx
@@ -2084,22 +2274,24 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         let features_json = serde_json::to_string(features).map_err(|_| ErroreArchivio)?;
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO identities_meta (
-                 tacitus_id, nickname, identity_nickname, nickname_updated_at, features_json, updated_at
-             )
-             VALUES (?1, ?2, ?2, 0, ?3, ?4)
-             ON CONFLICT(tacitus_id) DO UPDATE SET
-                 nickname = CASE
-                     WHEN identities_meta.nickname_updated_at > 0 THEN identities_meta.nickname
-                     ELSE excluded.nickname
-                 END,
-                 identity_nickname = COALESCE(identities_meta.identity_nickname, excluded.identity_nickname),
-                 features_json = excluded.features_json,
-                 updated_at = excluded.updated_at",
-            params![tacitus_id.as_str(), nickname, features_json, ora],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO identities_meta (
+                     tacitus_id, nickname, identity_nickname, nickname_updated_at, features_json, updated_at
+                 )
+                 VALUES (?1, ?2, ?2, 0, ?3, ?4)
+                 ON CONFLICT(tacitus_id) DO UPDATE SET
+                     nickname = CASE
+                         WHEN identities_meta.nickname_updated_at > 0 THEN identities_meta.nickname
+                         ELSE excluded.nickname
+                     END,
+                     identity_nickname = COALESCE(identities_meta.identity_nickname, excluded.identity_nickname),
+                     features_json = excluded.features_json,
+                     updated_at = excluded.updated_at",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![tacitus_id.as_str(), nickname, features_json, ora])
+            .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -2114,29 +2306,31 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         let features_json = serde_json::to_string(features).map_err(|_| ErroreArchivio)?;
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO identities_meta (
-                 tacitus_id, nickname, identity_nickname, nickname_updated_at, public_key, features_json, updated_at
-             )
-             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)
-             ON CONFLICT(tacitus_id) DO UPDATE SET
-                 nickname = CASE
-                     WHEN identities_meta.nickname_updated_at > 0 THEN identities_meta.nickname
-                     ELSE excluded.nickname
-                 END,
-                 identity_nickname = COALESCE(identities_meta.identity_nickname, excluded.identity_nickname),
-                 public_key = COALESCE(excluded.public_key, identities_meta.public_key),
-                 features_json = excluded.features_json,
-                 updated_at = excluded.updated_at",
-            params![
-                tacitus_id.as_str(),
-                nickname,
-                identity_nickname,
-                public_key,
-                features_json,
-                ora
-            ],
-        )
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO identities_meta (
+                     tacitus_id, nickname, identity_nickname, nickname_updated_at, public_key, features_json, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)
+                 ON CONFLICT(tacitus_id) DO UPDATE SET
+                     nickname = CASE
+                         WHEN identities_meta.nickname_updated_at > 0 THEN identities_meta.nickname
+                         ELSE excluded.nickname
+                     END,
+                     identity_nickname = COALESCE(identities_meta.identity_nickname, excluded.identity_nickname),
+                     public_key = COALESCE(excluded.public_key, identities_meta.public_key),
+                     features_json = excluded.features_json,
+                     updated_at = excluded.updated_at",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![
+            tacitus_id.as_str(),
+            nickname,
+            identity_nickname,
+            public_key,
+            features_json,
+            ora
+        ])
         .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
@@ -2151,31 +2345,45 @@ impl ArchivioRelay for SqliteStore {
         let updated_at_i64 = i64::try_from(updated_at).map_err(|_| ErroreArchivio)?;
         let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
         let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "UPDATE identities_meta
-             SET nickname = ?2, nickname_updated_at = ?3, updated_at = ?4
-             WHERE tacitus_id = ?1",
-            params![tacitus_id.as_str(), nickname, updated_at_i64, ora],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "UPDATE contact_requests SET from_nickname = ?2 WHERE from_id = ?1",
-            params![tacitus_id.as_str(), nickname],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "UPDATE group_members SET nickname = ?2, updated_at = ?3 WHERE tacitus_id = ?1",
-            params![tacitus_id.as_str(), nickname, ora],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "UPDATE group_invites
-             SET creator_identity_nickname = COALESCE(creator_identity_nickname, creator_nickname),
-                 creator_nickname = ?2
-             WHERE creator_id = ?1",
-            params![tacitus_id.as_str(), nickname],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE identities_meta
+                     SET nickname = ?2, nickname_updated_at = ?3, updated_at = ?4
+                     WHERE tacitus_id = ?1",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            stmt.execute(params![tacitus_id.as_str(), nickname, updated_at_i64, ora])
+                .map_err(|_| ErroreArchivio)?;
+        }
+        {
+            let mut stmt = tx
+                .prepare_cached("UPDATE contact_requests SET from_nickname = ?2 WHERE from_id = ?1")
+                .map_err(|_| ErroreArchivio)?;
+            stmt.execute(params![tacitus_id.as_str(), nickname])
+                .map_err(|_| ErroreArchivio)?;
+        }
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE group_members SET nickname = ?2, updated_at = ?3 WHERE tacitus_id = ?1",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            stmt.execute(params![tacitus_id.as_str(), nickname, ora])
+                .map_err(|_| ErroreArchivio)?;
+        }
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE group_invites
+                     SET creator_identity_nickname = COALESCE(creator_identity_nickname, creator_nickname),
+                         creator_nickname = ?2
+                     WHERE creator_id = ?1",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            stmt.execute(params![tacitus_id.as_str(), nickname])
+                .map_err(|_| ErroreArchivio)?;
+        }
         tx.commit().map_err(|_| ErroreArchivio)?;
         Ok(())
     }
@@ -2185,22 +2393,23 @@ impl ArchivioRelay for SqliteStore {
         tacitus_id: &TacitusId,
     ) -> Result<Option<MetaIdentita>, ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let row = conn
-            .query_row(
+        let mut stmt = conn
+            .prepare_cached(
                 "SELECT nickname, COALESCE(identity_nickname, nickname), nickname_updated_at, public_key, features_json
                  FROM identities_meta
                  WHERE tacitus_id = ?1",
-                params![tacitus_id.as_str()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, Option<Vec<u8>>>(3)?,
-                        row.get::<_, String>(4)?,
-                    ))
-                },
             )
+            .map_err(|_| ErroreArchivio)?;
+        let row = stmt
+            .query_row(params![tacitus_id.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<Vec<u8>>>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
             .optional()
             .map_err(|_| ErroreArchivio)?;
         let Some((nickname, identity_nickname, updated_at_raw, public_key, features_json)) = row
@@ -2311,16 +2520,22 @@ impl ArchivioRelay for SqliteStore {
     fn aggiungi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio> {
         let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
         let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO blocks (from_id, to_id) VALUES (?1, ?2)",
-            params![blocco.da.as_str(), blocco.verso.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "DELETE FROM block_tombstones WHERE blocker_id = ?1 AND blocked_id = ?2",
-            params![blocco.da.as_str(), blocco.verso.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        {
+            let mut stmt = tx
+                .prepare_cached("INSERT OR IGNORE INTO blocks (from_id, to_id) VALUES (?1, ?2)")
+                .map_err(|_| ErroreArchivio)?;
+            stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
+                .map_err(|_| ErroreArchivio)?;
+        }
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "DELETE FROM block_tombstones WHERE blocker_id = ?1 AND blocked_id = ?2",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
+                .map_err(|_| ErroreArchivio)?;
+        }
         tx.commit().map_err(|_| ErroreArchivio)?;
         Ok(())
     }
@@ -2336,18 +2551,24 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
         let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "DELETE FROM blocks WHERE from_id = ?1 AND to_id = ?2",
-            params![blocco.da.as_str(), blocco.verso.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
-        tx.execute(
-            "INSERT INTO block_tombstones (blocker_id, blocked_id, unblocked_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(blocker_id, blocked_id) DO UPDATE SET unblocked_at = excluded.unblocked_at",
-            params![blocco.da.as_str(), blocco.verso.as_str(), ora],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        {
+            let mut stmt = tx
+                .prepare_cached("DELETE FROM blocks WHERE from_id = ?1 AND to_id = ?2")
+                .map_err(|_| ErroreArchivio)?;
+            stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str()])
+                .map_err(|_| ErroreArchivio)?;
+        }
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO block_tombstones (blocker_id, blocked_id, unblocked_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(blocker_id, blocked_id) DO UPDATE SET unblocked_at = excluded.unblocked_at",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            stmt.execute(params![blocco.da.as_str(), blocco.verso.as_str(), ora])
+                .map_err(|_| ErroreArchivio)?;
+        }
         tx.commit().map_err(|_| ErroreArchivio)?;
         Ok(())
     }
@@ -2361,15 +2582,17 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         let (id_a, id_b) = canonical_pair(prima, seconda);
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO verified_relationships (id_a, id_b, offline_capable, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id_a, id_b) DO UPDATE SET
-                 offline_capable = excluded.offline_capable,
-                 updated_at = excluded.updated_at",
-            params![id_a, id_b, i64::from(offline_capable), ora],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO verified_relationships (id_a, id_b, offline_capable, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id_a, id_b) DO UPDATE SET
+                     offline_capable = excluded.offline_capable,
+                     updated_at = excluded.updated_at",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![id_a, id_b, i64::from(offline_capable), ora])
+            .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -2379,13 +2602,15 @@ impl ArchivioRelay for SqliteStore {
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "UPDATE verified_relationships
-             SET offline_capable = 0, updated_at = ?2
-             WHERE id_a = ?1 OR id_b = ?1",
-            params![identita.as_str(), ora],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        let mut stmt = conn
+            .prepare_cached(
+                "UPDATE verified_relationships
+                 SET offline_capable = 0, updated_at = ?2
+                 WHERE id_a = ?1 OR id_b = ?1",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![identita.as_str(), ora])
+            .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -2396,11 +2621,11 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         let (id_a, id_b) = canonical_pair(prima, seconda);
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "DELETE FROM verified_relationships WHERE id_a = ?1 AND id_b = ?2",
-            params![id_a, id_b],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM verified_relationships WHERE id_a = ?1 AND id_b = ?2")
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![id_a, id_b])
+            .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -2413,20 +2638,22 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         let expires_at = ora.saturating_add(CONTACT_REQUEST_TTL_SECS);
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO contact_requests (from_id, to_id, from_nickname, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(from_id, to_id) DO UPDATE SET
-                 from_nickname = excluded.from_nickname,
-                 expires_at = excluded.expires_at",
-            params![
-                mittente.as_str(),
-                destinatario.as_str(),
-                mittente_nickname,
-                ora,
-                expires_at
-            ],
-        )
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO contact_requests (from_id, to_id, from_nickname, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(from_id, to_id) DO UPDATE SET
+                     from_nickname = excluded.from_nickname,
+                     expires_at = excluded.expires_at",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![
+            mittente.as_str(),
+            destinatario.as_str(),
+            mittente_nickname,
+            ora,
+            expires_at
+        ])
         .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
@@ -2437,11 +2664,11 @@ impl ArchivioRelay for SqliteStore {
         destinatario: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "DELETE FROM contact_requests WHERE from_id = ?1 AND to_id = ?2",
-            params![mittente.as_str(), destinatario.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM contact_requests WHERE from_id = ?1 AND to_id = ?2")
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![mittente.as_str(), destinatario.as_str()])
+            .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -2451,12 +2678,14 @@ impl ArchivioRelay for SqliteStore {
         seconda: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "DELETE FROM contact_requests
-             WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)",
-            params![prima.as_str(), seconda.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        let mut stmt = conn
+            .prepare_cached(
+                "DELETE FROM contact_requests
+                 WHERE (from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![prima.as_str(), seconda.as_str()])
+            .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -2479,26 +2708,28 @@ impl ArchivioRelay for SqliteStore {
         ora: i64,
     ) -> Result<(), ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO group_rooms (
-                 group_id, group_name, creator_id, creator_identity_nickname, created_at, updated_at
-             )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-             ON CONFLICT(group_id) DO UPDATE SET
-                 group_name = excluded.group_name,
-                 creator_identity_nickname = COALESCE(
-                     group_rooms.creator_identity_nickname,
-                     excluded.creator_identity_nickname
-                 ),
-                 updated_at = excluded.updated_at",
-            params![
-                group_id.as_str(),
-                nome.as_str(),
-                creatore_id.as_str(),
-                creatore_identity_nickname,
-                ora
-            ],
-        )
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO group_rooms (
+                     group_id, group_name, creator_id, creator_identity_nickname, created_at, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT(group_id) DO UPDATE SET
+                     group_name = excluded.group_name,
+                     creator_identity_nickname = COALESCE(
+                         group_rooms.creator_identity_nickname,
+                         excluded.creator_identity_nickname
+                     ),
+                     updated_at = excluded.updated_at",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![
+            group_id.as_str(),
+            nome.as_str(),
+            creatore_id.as_str(),
+            creatore_identity_nickname,
+            ora
+        ])
         .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
@@ -2511,26 +2742,28 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         let epoca = i64::try_from(membro.epoca).map_err(|_| ErroreArchivio)?;
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO group_members (group_id, tacitus_id, nickname, member_epoch, member_signature, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(group_id, tacitus_id) DO UPDATE SET
-                 nickname = excluded.nickname,
-                 member_epoch = MAX(group_members.member_epoch, excluded.member_epoch),
-                 member_signature = CASE
-                     WHEN excluded.member_epoch >= group_members.member_epoch THEN excluded.member_signature
-                     ELSE group_members.member_signature
-                 END,
-                 updated_at = excluded.updated_at",
-            params![
-                group_id.as_str(),
-                membro.tacitus_id.as_str(),
-                membro.nickname,
-                epoca,
-                membro.firma,
-                ora
-            ],
-        )
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO group_members (group_id, tacitus_id, nickname, member_epoch, member_signature, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(group_id, tacitus_id) DO UPDATE SET
+                     nickname = excluded.nickname,
+                     member_epoch = MAX(group_members.member_epoch, excluded.member_epoch),
+                     member_signature = CASE
+                         WHEN excluded.member_epoch >= group_members.member_epoch THEN excluded.member_signature
+                         ELSE group_members.member_signature
+                     END,
+                     updated_at = excluded.updated_at",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![
+            group_id.as_str(),
+            membro.tacitus_id.as_str(),
+            membro.nickname,
+            epoca,
+            membro.firma,
+            ora
+        ])
         .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
@@ -2541,11 +2774,11 @@ impl ArchivioRelay for SqliteStore {
         tacitus_id: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "DELETE FROM group_members WHERE group_id = ?1 AND tacitus_id = ?2",
-            params![group_id.as_str(), tacitus_id.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM group_members WHERE group_id = ?1 AND tacitus_id = ?2")
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![group_id.as_str(), tacitus_id.as_str()])
+            .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -2557,36 +2790,38 @@ impl ArchivioRelay for SqliteStore {
         let epoca = i64::try_from(invito.epoca).map_err(|_| ErroreArchivio)?;
         let expires_at = ora.saturating_add(GROUP_INVITE_TTL_SECS);
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO group_invites (
-                 group_id, target_id, group_name, creator_id, creator_nickname,
-                 creator_identity_nickname, creator_public_key, member_epoch, member_signature,
-                 created_at, expires_at
-             )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(group_id, target_id) DO UPDATE SET
-                 group_name = excluded.group_name,
-                 creator_nickname = excluded.creator_nickname,
-                 creator_identity_nickname = excluded.creator_identity_nickname,
-                 creator_public_key = excluded.creator_public_key,
-                 member_epoch = excluded.member_epoch,
-                 member_signature = excluded.member_signature,
-                 created_at = excluded.created_at,
-                 expires_at = excluded.expires_at",
-            params![
-                invito.group_id.as_str(),
-                invito.destinatario.as_str(),
-                invito.nome.as_str(),
-                invito.creatore_id.as_str(),
-                invito.creatore_nickname,
-                invito.creatore_identity_nickname,
-                invito.creatore_chiave_pubblica,
-                epoca,
-                invito.firma,
-                ora,
-                expires_at
-            ],
-        )
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO group_invites (
+                     group_id, target_id, group_name, creator_id, creator_nickname,
+                     creator_identity_nickname, creator_public_key, member_epoch, member_signature,
+                     created_at, expires_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(group_id, target_id) DO UPDATE SET
+                     group_name = excluded.group_name,
+                     creator_nickname = excluded.creator_nickname,
+                     creator_identity_nickname = excluded.creator_identity_nickname,
+                     creator_public_key = excluded.creator_public_key,
+                     member_epoch = excluded.member_epoch,
+                     member_signature = excluded.member_signature,
+                     created_at = excluded.created_at,
+                     expires_at = excluded.expires_at",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![
+            invito.group_id.as_str(),
+            invito.destinatario.as_str(),
+            invito.nome.as_str(),
+            invito.creatore_id.as_str(),
+            invito.creatore_nickname,
+            invito.creatore_identity_nickname,
+            invito.creatore_chiave_pubblica,
+            epoca,
+            invito.firma,
+            ora,
+            expires_at
+        ])
         .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
@@ -2597,11 +2832,11 @@ impl ArchivioRelay for SqliteStore {
         destinatario: &TacitusId,
     ) -> Result<(), ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "DELETE FROM group_invites WHERE group_id = ?1 AND target_id = ?2",
-            params![group_id.as_str(), destinatario.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM group_invites WHERE group_id = ?1 AND target_id = ?2")
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![group_id.as_str(), destinatario.as_str()])
+            .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -2613,33 +2848,35 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         let epoca = i64::try_from(revoca.epoca).map_err(|_| ErroreArchivio)?;
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "INSERT INTO group_revocations (group_id, target_id, epoch, revocation_signature, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(group_id, target_id) DO UPDATE SET
-                 epoch = excluded.epoch,
-                 revocation_signature = excluded.revocation_signature,
-                 updated_at = excluded.updated_at
-             WHERE excluded.epoch > group_revocations.epoch",
-            params![
-                group_id.as_str(),
-                revoca.destinatario.as_str(),
-                epoca,
-                revoca.firma,
-                ora
-            ],
-        )
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO group_revocations (group_id, target_id, epoch, revocation_signature, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(group_id, target_id) DO UPDATE SET
+                     epoch = excluded.epoch,
+                     revocation_signature = excluded.revocation_signature,
+                     updated_at = excluded.updated_at
+                 WHERE excluded.epoch > group_revocations.epoch",
+            )
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![
+            group_id.as_str(),
+            revoca.destinatario.as_str(),
+            epoca,
+            revoca.firma,
+            ora
+        ])
         .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
     fn rimuovi_stanza_gruppo(&self, group_id: &GroupId) -> Result<(), ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        conn.execute(
-            "DELETE FROM group_rooms WHERE group_id = ?1",
-            params![group_id.as_str()],
-        )
-        .map_err(|_| ErroreArchivio)?;
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM group_rooms WHERE group_id = ?1")
+            .map_err(|_| ErroreArchivio)?;
+        stmt.execute(params![group_id.as_str()])
+            .map_err(|_| ErroreArchivio)?;
         Ok(())
     }
 
@@ -2691,12 +2928,16 @@ impl ArchivioRelay for SqliteStore {
         ora: i64,
     ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
         let (kind, wire) = OfflinePayloadWire::from_evento(evento).ok_or(ErroreArchivio)?;
+        let sender_id = wire.sender_id();
+        let group_id = wire.group_id();
         let payload_json = serde_json::to_string(&wire).map_err(|_| ErroreArchivio)?;
-        match self.enqueue_offline_for_device_raw(
+        match self.enqueue_offline_for_device_with_meta(
             destinatario,
             target_device_id,
             kind,
             &payload_json,
+            sender_id,
+            group_id,
             ora,
         ) {
             Ok((id, scaduti_rimossi)) => Ok(EsitoAccodamentoOffline::Accodato {
@@ -2716,6 +2957,71 @@ impl ArchivioRelay for SqliteStore {
                 | ErroreStorage::LockAvvelenato,
             ) => Err(ErroreArchivio),
         }
+    }
+
+    fn accoda_eventi_offline_batch(
+        &self,
+        destinatari: &[(TacitusId, Option<DeviceId>)],
+        evento: &EventoSessione,
+        ora: i64,
+    ) -> Result<Vec<EsitoAccodamentoOffline>, ErroreArchivio> {
+        if destinatari.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (kind, wire) = OfflinePayloadWire::from_evento(evento).ok_or(ErroreArchivio)?;
+        let sender_id = wire.sender_id();
+        let group_id = wire.group_id();
+        let payload_json = serde_json::to_string(&wire).map_err(|_| ErroreArchivio)?;
+        if payload_json.len() > MAX_OFFLINE_PAYLOAD_BYTES {
+            return Ok(vec![
+                EsitoAccodamentoOffline::PayloadTroppoGrande;
+                destinatari.len()
+            ]);
+        }
+        let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
+        let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
+        let mut esiti = Vec::with_capacity(destinatari.len());
+        let mut total_added = 0_usize;
+        let mut total_removed = 0_usize;
+        for (destinatario, target_device_id) in destinatari {
+            match enqueue_offline_with_meta_tx(
+                &tx,
+                destinatario,
+                target_device_id.as_ref(),
+                kind,
+                &payload_json,
+                sender_id,
+                group_id,
+                ora,
+            ) {
+                Ok((id, scaduti_rimossi)) => {
+                    total_added += 1;
+                    total_removed += scaduti_rimossi;
+                    esiti.push(EsitoAccodamentoOffline::Accodato {
+                        id,
+                        scaduti_rimossi,
+                    });
+                }
+                Err(ErroreStorage::QueueFull { expired_cleaned }) => {
+                    total_removed += expired_cleaned;
+                    esiti.push(EsitoAccodamentoOffline::CodaPiena {
+                        scaduti_rimossi: expired_cleaned,
+                    });
+                }
+                Err(ErroreStorage::PayloadTooLarge) => {
+                    esiti.push(EsitoAccodamentoOffline::PayloadTroppoGrande);
+                }
+                Err(
+                    ErroreStorage::Sqlite(_)
+                    | ErroreStorage::Io(_)
+                    | ErroreStorage::InvalidData
+                    | ErroreStorage::LockAvvelenato,
+                ) => return Err(ErroreArchivio),
+            }
+        }
+        tx.commit().map_err(|_| ErroreArchivio)?;
+        self.update_queue_depth(&conn, total_added, total_removed);
+        Ok(esiti)
     }
 
     fn drena_coda_offline(
@@ -2767,42 +3073,56 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<usize, ErroreArchivio> {
         let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
         let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        let da_rimuovere = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT id, recipient_id, payload_json
-                     FROM offline_queue
-                     WHERE recipient_id IN (?1, ?2)",
+        let mut rimossi = 0_usize;
+        {
+            let mut del_stmt = tx
+                .prepare_cached(
+                    "DELETE FROM offline_queue WHERE recipient_id = ?1 AND sender_id = ?2",
                 )
                 .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map(params![prima.as_str(), seconda.as_str()], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })
+            rimossi += del_stmt
+                .execute(params![prima.as_str(), seconda.as_str()])
                 .map_err(|_| ErroreArchivio)?;
-            let mut ids = Vec::new();
-            for row in rows {
-                let (id, rec, payload_json) = row.map_err(|_| ErroreArchivio)?;
-                if let Ok(wire) = serde_json::from_str::<OfflinePayloadWire>(&payload_json) {
-                    let sender = wire.sender_id();
-                    if (rec == prima.as_str() && sender == Some(seconda.as_str()))
-                        || (rec == seconda.as_str() && sender == Some(prima.as_str()))
+            rimossi += del_stmt
+                .execute(params![seconda.as_str(), prima.as_str()])
+                .map_err(|_| ErroreArchivio)?;
+        }
+        // Fallback only for legacy rows whose sender_id column is NULL.
+        let mut legacy_ids = Vec::new();
+        {
+            let mut null_stmt = tx
+                .prepare_cached(
+                    "SELECT id, payload_json
+                     FROM offline_queue
+                     WHERE recipient_id = ?1 AND sender_id IS NULL",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            for (recipient, expected_sender) in [
+                (prima.as_str(), seconda.as_str()),
+                (seconda.as_str(), prima.as_str()),
+            ] {
+                let rows = null_stmt
+                    .query_map(params![recipient], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|_| ErroreArchivio)?;
+                for row in rows {
+                    let (id, payload_json) = row.map_err(|_| ErroreArchivio)?;
+                    if let Ok(wire) = serde_json::from_str::<OfflinePayloadWire>(&payload_json)
+                        && wire.sender_id() == Some(expected_sender)
                     {
-                        ids.push(id);
+                        legacy_ids.push(id);
                     }
                 }
             }
-            ids
-        };
-        let mut rimossi = 0;
-        for id in da_rimuovere {
-            rimossi += tx
-                .execute("DELETE FROM offline_queue WHERE id = ?1", params![id])
+        }
+        if !legacy_ids.is_empty() {
+            let mut del_id = tx
+                .prepare_cached("DELETE FROM offline_queue WHERE id = ?1")
                 .map_err(|_| ErroreArchivio)?;
+            for id in legacy_ids {
+                rimossi += del_id.execute(params![id]).map_err(|_| ErroreArchivio)?;
+            }
         }
         tx.commit().map_err(|_| ErroreArchivio)?;
         self.update_queue_depth(&conn, 0, rimossi);
@@ -2811,11 +3131,11 @@ impl ArchivioRelay for SqliteStore {
 
     fn rimuovi_coda_destinatario(&self, destinatario: &TacitusId) -> Result<usize, ErroreArchivio> {
         let conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
-        let rimossi = conn
-            .execute(
-                "DELETE FROM offline_queue WHERE recipient_id = ?1",
-                params![destinatario.as_str()],
-            )
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM offline_queue WHERE recipient_id = ?1")
+            .map_err(|_| ErroreArchivio)?;
+        let rimossi = stmt
+            .execute(params![destinatario.as_str()])
             .map_err(|_| ErroreArchivio)?;
         self.update_queue_depth(&conn, 0, rimossi);
         Ok(rimossi)
@@ -2828,34 +3148,19 @@ impl ArchivioRelay for SqliteStore {
     ) -> Result<usize, ErroreArchivio> {
         let mut conn = self.lock_conn().map_err(|_| ErroreArchivio)?;
         let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-        let da_rimuovere = {
+        let rimossi = {
             let mut stmt = tx
-                .prepare(
-                    "SELECT id, payload_json FROM offline_queue WHERE recipient_id = ?1 AND kind = 'control'",
+                .prepare_cached(
+                    "DELETE FROM offline_queue
+                     WHERE recipient_id = ?1
+                       AND group_id = ?2
+                       AND kind = 'control'
+                       AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.type') END = 'group.invite.received'",
                 )
                 .map_err(|_| ErroreArchivio)?;
-            let rows = stmt
-                .query_map(params![destinatario.as_str()], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|_| ErroreArchivio)?;
-            let mut ids = Vec::new();
-            for row in rows {
-                let (id, payload_json) = row.map_err(|_| ErroreArchivio)?;
-                if let Ok(wire) = serde_json::from_str::<OfflinePayloadWire>(&payload_json)
-                    && wire.is_invite_for_group(group_id.as_str())
-                {
-                    ids.push(id);
-                }
-            }
-            ids
+            stmt.execute(params![destinatario.as_str(), group_id.as_str()])
+                .map_err(|_| ErroreArchivio)?
         };
-        let mut rimossi = 0;
-        for id in da_rimuovere {
-            rimossi += tx
-                .execute("DELETE FROM offline_queue WHERE id = ?1", params![id])
-                .map_err(|_| ErroreArchivio)?;
-        }
         tx.commit().map_err(|_| ErroreArchivio)?;
         self.update_queue_depth(&conn, 0, rimossi);
         Ok(rimossi)
@@ -2882,60 +3187,110 @@ fn drena_filtrato(
 ) -> Result<(Vec<VoceCodaOffline>, usize), ErroreArchivio> {
     let mut conn = store.lock_conn().map_err(|_| ErroreArchivio)?;
     let tx = conn.transaction().map_err(|_| ErroreArchivio)?;
-    let scaduti = tx
-        .execute(
-            "DELETE FROM offline_queue WHERE recipient_id = ?1 AND expires_at <= ?2",
-            params![destinatario.as_str(), ora],
-        )
-        .map_err(|_| ErroreArchivio)?;
-    let mut voci = Vec::new();
-    let mut corrotti = Vec::new();
-    {
+    let scaduti = {
         let mut stmt = tx
-            .prepare(
-                "SELECT id, target_device_id, payload_json FROM offline_queue WHERE recipient_id = ?1 ORDER BY id ASC",
+            .prepare_cached(
+                "DELETE FROM offline_queue WHERE recipient_id = ?1 AND expires_at <= ?2",
             )
             .map_err(|_| ErroreArchivio)?;
-        let rows = stmt
-            .query_map(params![destinatario.as_str()], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(|_| ErroreArchivio)?;
-        for row in rows {
-            let (id, target_dev, payload_json) = row.map_err(|_| ErroreArchivio)?;
-            if let Some(filter_dev) = solo_dispositivo
-                && target_dev
-                    .as_deref()
-                    .is_some_and(|raw| raw != filter_dev.as_str())
-            {
-                continue;
-            }
-            match serde_json::from_str::<OfflinePayloadWire>(&payload_json) {
-                Ok(wire) => {
-                    if let Some(gid_filter) = solo_gruppo
-                        && wire.group_id() != Some(gid_filter)
-                    {
-                        continue;
-                    }
-                    if let Some(evento) = wire.into_evento() {
-                        voci.push(VoceCodaOffline { id, evento });
-                    } else {
-                        corrotti.push(id);
-                    }
+        stmt.execute(params![destinatario.as_str(), ora])
+            .map_err(|_| ErroreArchivio)?
+    };
+    let mut voci = Vec::new();
+    let mut corrotti = Vec::new();
+    let raw_rows: Vec<(i64, String)> = match (solo_dispositivo, solo_gruppo) {
+        (None, None) => {
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT id, payload_json
+                     FROM offline_queue
+                     WHERE recipient_id = ?1
+                     ORDER BY id ASC",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map(params![destinatario.as_str()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|_| ErroreArchivio)?
+        }
+        (Some(dev), None) => {
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT id, payload_json
+                     FROM offline_queue
+                     WHERE recipient_id = ?1
+                       AND (target_device_id IS NULL OR target_device_id = ?2)
+                     ORDER BY id ASC",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map(params![destinatario.as_str(), dev.as_str()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|_| ErroreArchivio)?
+        }
+        (None, Some(gid)) => {
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT id, payload_json
+                     FROM offline_queue
+                     WHERE recipient_id = ?1 AND group_id = ?2
+                     ORDER BY id ASC",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map(params![destinatario.as_str(), gid], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|_| ErroreArchivio)?
+        }
+        (Some(dev), Some(gid)) => {
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT id, payload_json
+                     FROM offline_queue
+                     WHERE recipient_id = ?1
+                       AND group_id = ?2
+                       AND (target_device_id IS NULL OR target_device_id = ?3)
+                     ORDER BY id ASC",
+                )
+                .map_err(|_| ErroreArchivio)?;
+            let rows = stmt
+                .query_map(params![destinatario.as_str(), gid, dev.as_str()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|_| ErroreArchivio)?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|_| ErroreArchivio)?
+        }
+    };
+    for (id, payload_json) in raw_rows {
+        match serde_json::from_str::<OfflinePayloadWire>(&payload_json) {
+            Ok(wire) => {
+                if let Some(evento) = wire.into_evento() {
+                    voci.push(VoceCodaOffline { id, evento });
+                } else {
+                    corrotti.push(id);
                 }
-                Err(_) => corrotti.push(id),
             }
+            Err(_) => corrotti.push(id),
         }
     }
     let mut rimossi_corrotti = 0;
-    for id in corrotti {
-        rimossi_corrotti += tx
-            .execute("DELETE FROM offline_queue WHERE id = ?1", params![id])
+    if !corrotti.is_empty() {
+        let mut del_stmt = tx
+            .prepare_cached("DELETE FROM offline_queue WHERE id = ?1")
             .map_err(|_| ErroreArchivio)?;
+        for id in corrotti {
+            rimossi_corrotti += del_stmt.execute(params![id]).map_err(|_| ErroreArchivio)?;
+        }
     }
     tx.commit().map_err(|_| ErroreArchivio)?;
     store.update_queue_depth(&conn, 0, scaduti + rimossi_corrotti);
@@ -3369,5 +3724,351 @@ mod tests {
             reloaded.dispositivi_collegati[0].1.device_public_key,
             identity_pk
         );
+    }
+
+    fn explain_plan_details(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn fitness_hot_queries_use_indexes_without_full_table_scans() {
+        // Given: an initialized SqliteStore with all schema migrations & indexes applied
+        let store = SqliteStore::open(None).unwrap();
+        let conn = store.lock_conn().unwrap();
+
+        let queries = [
+            (
+                "enqueue_expiry_cleanup",
+                "DELETE FROM offline_queue WHERE recipient_id = 'A' AND expires_at <= 100",
+            ),
+            (
+                "enqueue_count_with_device",
+                "SELECT COUNT(*) FROM offline_queue WHERE recipient_id = 'A' AND target_device_id = 'D' AND kind = 'message'",
+            ),
+            (
+                "enqueue_count_without_device",
+                "SELECT COUNT(*) FROM offline_queue WHERE recipient_id = 'A' AND target_device_id IS NULL AND kind = 'message'",
+            ),
+            (
+                "rimuovi_coda_per_blocco_indexed",
+                "DELETE FROM offline_queue WHERE recipient_id = 'A' AND sender_id = 'B'",
+            ),
+            (
+                "rimuovi_coda_per_blocco_null_fallback",
+                "SELECT id, payload_json FROM offline_queue WHERE recipient_id = 'A' AND sender_id IS NULL",
+            ),
+            (
+                "rimuovi_invito_accodato",
+                "DELETE FROM offline_queue WHERE recipient_id = 'A' AND group_id = 'G' AND kind = 'control' AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.type') END = 'group.invite.received'",
+            ),
+            (
+                "drena_filtrato_all",
+                "SELECT id, payload_json FROM offline_queue WHERE recipient_id = 'A' ORDER BY id ASC",
+            ),
+            (
+                "drena_filtrato_device",
+                "SELECT id, payload_json FROM offline_queue WHERE recipient_id = 'A' AND (target_device_id IS NULL OR target_device_id = 'D') ORDER BY id ASC",
+            ),
+            (
+                "drena_filtrato_group",
+                "SELECT id, payload_json FROM offline_queue WHERE recipient_id = 'A' AND group_id = 'G' ORDER BY id ASC",
+            ),
+            (
+                "drena_filtrato_device_and_group",
+                "SELECT id, payload_json FROM offline_queue WHERE recipient_id = 'A' AND group_id = 'G' AND (target_device_id IS NULL OR target_device_id = 'D') ORDER BY id ASC",
+            ),
+            (
+                "declassa_relazioni_offline",
+                "UPDATE verified_relationships SET offline_capable = 0, updated_at = 100 WHERE id_a = 'A' OR id_b = 'A'",
+            ),
+            (
+                "aggiorna_nickname_identities_meta",
+                "UPDATE identities_meta SET nickname = 'n', nickname_updated_at = 2, updated_at = 100 WHERE tacitus_id = 'A'",
+            ),
+            (
+                "aggiorna_nickname_contact_requests",
+                "UPDATE contact_requests SET from_nickname = 'n' WHERE from_id = 'A'",
+            ),
+            (
+                "aggiorna_nickname_group_members",
+                "UPDATE group_members SET nickname = 'n', updated_at = 100 WHERE tacitus_id = 'A'",
+            ),
+            (
+                "aggiorna_nickname_group_invites",
+                "UPDATE group_invites SET creator_identity_nickname = COALESCE(creator_identity_nickname, creator_nickname), creator_nickname = 'n' WHERE creator_id = 'A'",
+            ),
+        ];
+
+        // When / Then: every hot query MUST use an index / primary key and NEVER do a full SCAN
+        for (name, sql) in queries {
+            let plan = explain_plan_details(&conn, sql);
+            let joined = plan.join(" | ");
+            assert!(
+                !joined.contains("SCAN "),
+                "query `{name}` performed a full table SCAN: {joined}"
+            );
+            assert!(
+                joined.contains("USING INDEX")
+                    || joined.contains("USING COVERING INDEX")
+                    || joined.contains("USING PRIMARY KEY"),
+                "query `{name}` did not use an index or primary key: {joined}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_migration_backfills_sender_and_group_columns_and_indexed_deletes_work() {
+        // Given: a legacy SQLite DB without sender_id / group_id columns on offline_queue
+        let path = std::env::temp_dir().join(format!(
+            "tacitus_backfill_test_{}.db",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let alice = TacitusId::from_bytes([0x91; 16]);
+        let bob = TacitusId::from_bytes([0x92; 16]);
+        let carol = TacitusId::from_bytes([0x93; 16]);
+        let gid1 = GroupId::from_bytes([0xA1; 16]);
+        let gid2 = GroupId::from_bytes([0xA2; 16]);
+        let now = 5_000_000_i64;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE offline_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    recipient_id TEXT NOT NULL,
+                    target_device_id TEXT,
+                    kind TEXT NOT NULL CHECK (kind IN ('message', 'control')),
+                    payload_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+            let dm_alice_bob = serde_json::to_string(&OfflinePayloadWire::MessaggioRicevuto {
+                v: PROTOCOL_VERSION,
+                from_id: alice.to_string(),
+                from_device_id: None,
+                body: "dm-from-alice".to_owned(),
+            })
+            .unwrap();
+            let grp_msg_carol =
+                serde_json::to_string(&OfflinePayloadWire::MessaggioGruppoRicevuto {
+                    v: PROTOCOL_VERSION,
+                    group_id: gid1.to_string(),
+                    from_id: carol.to_string(),
+                    from_device_id: None,
+                    body: "grp1-from-carol".to_owned(),
+                })
+                .unwrap();
+            let grp_inv_gid1 = serde_json::to_string(&OfflinePayloadWire::InvitoGruppoRicevuto {
+                v: PROTOCOL_VERSION,
+                group_id: gid1.to_string(),
+                group_name: "GruppoUno".to_owned(),
+                creator_id: alice.to_string(),
+                creator_nickname: "alice".to_owned(),
+                creator_identity_nickname: Some("alice".to_owned()),
+                creator_public_key: URL_SAFE_NO_PAD.encode([1_u8; 65]),
+                member_epoch: 1,
+                member_signature: URL_SAFE_NO_PAD.encode([2_u8; 64]),
+            })
+            .unwrap();
+            let grp_msg_gid2 =
+                serde_json::to_string(&OfflinePayloadWire::MessaggioGruppoRicevuto {
+                    v: PROTOCOL_VERSION,
+                    group_id: gid2.to_string(),
+                    from_id: carol.to_string(),
+                    from_device_id: None,
+                    body: "grp2-from-carol".to_owned(),
+                })
+                .unwrap();
+            for (kind, json) in [
+                ("message", dm_alice_bob),
+                ("message", grp_msg_carol),
+                ("control", grp_inv_gid1),
+                ("message", grp_msg_gid2),
+            ] {
+                conn.execute(
+                    "INSERT INTO offline_queue (recipient_id, kind, payload_json, created_at, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![bob.as_str(), kind, json, now, now + OFFLINE_QUEUE_TTL_SECS],
+                )
+                .unwrap();
+            }
+        }
+
+        // When: opening SqliteStore migrates and backfills sender_id & group_id
+        let store = SqliteStore::open(Some(&path)).unwrap();
+
+        // Then: filtered SQL group drain returns only gid1 rows
+        let (gid1_rows, _) = store.drena_coda_gruppo(&bob, &gid1, now).unwrap();
+        assert_eq!(gid1_rows.len(), 2);
+
+        // Removing queued invite for gid1 deletes only the invite control row (leaves gid1 group message intact)
+        let removed_invites = store.rimuovi_invito_accodato(&bob, &gid1).unwrap();
+        assert_eq!(removed_invites, 1);
+        let (gid1_after_inv, _) = store.drena_coda_gruppo(&bob, &gid1, now).unwrap();
+        assert_eq!(gid1_after_inv.len(), 1);
+
+        // Blocking alice removes the backfilled DM from alice while preserving carol's group messages
+        let removed_block = store.rimuovi_coda_per_blocco(&bob, &alice).unwrap();
+        assert_eq!(removed_block, 1);
+        let (remaining, _) = store.drena_coda_offline(&bob, now).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(store.cached_offline_queue_depth(), 2);
+
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn batch_offline_enqueue_handles_mixed_queue_full_in_single_transaction() {
+        // Given: bob's queue is full (200 messages) while carol and dave have empty queues
+        let store = SqliteStore::open(None).unwrap();
+        let alice = TacitusId::from_bytes([0xB1; 16]);
+        let bob = TacitusId::from_bytes([0xB2; 16]);
+        let carol = TacitusId::from_bytes([0xB3; 16]);
+        let dave = TacitusId::from_bytes([0xB4; 16]);
+        let gid = GroupId::from_bytes([0xC1; 16]);
+        let now = 6_000_000_i64;
+
+        for i in 0..MAX_OFFLINE_MESSAGES_PER_RECIPIENT {
+            store
+                .enqueue_offline_raw(&bob, QueueKind::Message, &format!("fill-{i}"), now)
+                .unwrap();
+        }
+        let evento = EventoSessione::MessaggioGruppoRicevuto {
+            group_id: gid.clone(),
+            mittente: alice,
+            mittente_device_id: None,
+            corpo: CorpoCifrato::new("group-fanout-cipher").unwrap(),
+        };
+
+        // When: enqueuing one group message across bob, carol, and dave in a single batch transaction
+        let esiti = store
+            .accoda_eventi_offline_batch(
+                &[
+                    (bob.clone(), None),
+                    (carol.clone(), None),
+                    (dave.clone(), None),
+                ],
+                &evento,
+                now,
+            )
+            .unwrap();
+
+        // Then: bob reports CodaPiena, carol & dave succeed, cached depth matches SQLite count
+        assert_eq!(esiti.len(), 3);
+        assert!(matches!(
+            esiti[0],
+            EsitoAccodamentoOffline::CodaPiena { .. }
+        ));
+        assert!(matches!(esiti[1], EsitoAccodamentoOffline::Accodato { .. }));
+        assert!(matches!(esiti[2], EsitoAccodamentoOffline::Accodato { .. }));
+        assert_eq!(
+            store.cached_offline_queue_depth(),
+            MAX_OFFLINE_MESSAGES_PER_RECIPIENT + 2
+        );
+        assert_eq!(
+            store.count_offline_queue().unwrap(),
+            MAX_OFFLINE_MESSAGES_PER_RECIPIENT + 2
+        );
+        let (carol_rows, _) = store.drena_coda_gruppo(&carol, &gid, now).unwrap();
+        let (dave_rows, _) = store.drena_coda_gruppo(&dave, &gid, now).unwrap();
+        assert_eq!(carol_rows.len(), 1);
+        assert_eq!(dave_rows.len(), 1);
+    }
+
+    #[test]
+    fn filtered_drain_by_device_and_group_and_null_sender_fallback_behave_accurately() {
+        // Given: queued rows across 2 groups and 2 devices plus a legacy row with NULL sender_id
+        let store = SqliteStore::open(None).unwrap();
+        let alice = TacitusId::from_bytes([0xD1; 16]);
+        let bob = TacitusId::from_bytes([0xD2; 16]);
+        let dev_a = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+        let dev_b = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+        let gid1 = GroupId::from_bytes([0xE1; 16]);
+        let gid2 = GroupId::from_bytes([0xE2; 16]);
+        let now = 7_000_000_i64;
+
+        let ev_gid1_untargeted = EventoSessione::MessaggioGruppoRicevuto {
+            group_id: gid1.clone(),
+            mittente: alice.clone(),
+            mittente_device_id: None,
+            corpo: CorpoCifrato::new("g1-all").unwrap(),
+        };
+        let ev_gid1_dev_a = EventoSessione::PayloadPairwiseGruppoRicevuto {
+            group_id: gid1.clone(),
+            mittente: alice.clone(),
+            mittente_device_id: None,
+            tipo: TipoPayloadPairwiseGruppo::SenderKey,
+            corpo: CorpoCifrato::new("g1-dev-a").unwrap(),
+        };
+        let ev_gid1_dev_b = EventoSessione::PayloadPairwiseGruppoRicevuto {
+            group_id: gid1.clone(),
+            mittente: alice.clone(),
+            mittente_device_id: None,
+            tipo: TipoPayloadPairwiseGruppo::SenderKey,
+            corpo: CorpoCifrato::new("g1-dev-b").unwrap(),
+        };
+        let ev_gid2_dev_a = EventoSessione::MessaggioGruppoRicevuto {
+            group_id: gid2.clone(),
+            mittente: alice.clone(),
+            mittente_device_id: None,
+            corpo: CorpoCifrato::new("g2-dev-a").unwrap(),
+        };
+        store
+            .accoda_offline_dispositivo(&bob, None, &ev_gid1_untargeted, now)
+            .unwrap();
+        store
+            .accoda_offline_dispositivo(&bob, Some(&dev_a), &ev_gid1_dev_a, now)
+            .unwrap();
+        store
+            .accoda_offline_dispositivo(&bob, Some(&dev_b), &ev_gid1_dev_b, now)
+            .unwrap();
+        store
+            .accoda_offline_dispositivo(&bob, Some(&dev_a), &ev_gid2_dev_a, now)
+            .unwrap();
+
+        // When: draining gid1 for dev_a
+        let (gid1_for_a, _) = store
+            .drena_coda_gruppo_dispositivo(&bob, Some(&dev_a), &gid1, now)
+            .unwrap();
+
+        // Then: only untargeted gid1 + dev_a gid1 rows are returned (dev_b & gid2 excluded in SQL)
+        assert_eq!(gid1_for_a.len(), 2);
+
+        // Given: a manually inserted legacy row with sender_id = NULL from alice
+        {
+            let conn = store.lock_conn().unwrap();
+            let raw_dm = serde_json::to_string(&OfflinePayloadWire::MessaggioRicevuto {
+                v: PROTOCOL_VERSION,
+                from_id: alice.to_string(),
+                from_device_id: None,
+                body: "null-sender-dm".to_owned(),
+            })
+            .unwrap();
+            conn.execute(
+                "INSERT INTO offline_queue (recipient_id, kind, payload_json, sender_id, group_id, created_at, expires_at)
+                 VALUES (?1, 'message', ?2, NULL, NULL, ?3, ?4)",
+                params![bob.as_str(), raw_dm, now, now + OFFLINE_QUEUE_TTL_SECS],
+            )
+            .unwrap();
+            store.update_queue_depth(&conn, 1, 0);
+        }
+
+        // When: blocking alice removes both indexed sender_id rows and the NULL sender_id fallback row
+        let removed = store.rimuovi_coda_per_blocco(&bob, &alice).unwrap();
+
+        // Then: all 5 rows from alice are removed and cached depth reaches 0
+        assert_eq!(removed, 5);
+        assert_eq!(store.cached_offline_queue_depth(), 0);
+        assert_eq!(store.count_offline_queue().unwrap(), 0);
     }
 }

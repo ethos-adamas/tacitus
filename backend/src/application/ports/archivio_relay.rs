@@ -96,6 +96,7 @@ pub struct PairingKeyBundlePersistito {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatoPersistitoRelay {
+    pub meta_identita: Vec<MetaIdentita>,
     pub blocchi: Vec<Blocco>,
     pub block_tombstones: Vec<(Blocco, i64)>,
     pub relazioni: Vec<RelazionePersistita>,
@@ -377,6 +378,24 @@ pub trait ArchivioRelay: Send + Sync + 'static {
         ora: i64,
     ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
         self.accoda_offline(destinatario, evento, ora)
+    }
+
+    fn accoda_eventi_offline_batch(
+        &self,
+        destinatari: &[(TacitusId, Option<DeviceId>)],
+        evento: &EventoSessione,
+        ora: i64,
+    ) -> Result<Vec<EsitoAccodamentoOffline>, ErroreArchivio> {
+        let mut esiti = Vec::with_capacity(destinatari.len());
+        for (destinatario, target_device_id) in destinatari {
+            esiti.push(self.accoda_offline_dispositivo(
+                destinatario,
+                target_device_id.as_ref(),
+                evento,
+                ora,
+            )?);
+        }
+        Ok(esiti)
     }
 
     fn drena_coda_offline(

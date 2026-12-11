@@ -2,11 +2,14 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+#[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::{
-    ProtocolError, error, fixed, format_tacitus_id, js_error, parse_tacitus_id, random_array,
-};
+#[cfg(feature = "wasm")]
+use crate::js_error;
+#[cfg(feature = "client-crypto")]
+use crate::random_array;
+use crate::{ProtocolError, error, fixed, format_tacitus_id, parse_tacitus_id};
 
 const MIN_DEVICE_LABEL_CHARS: usize = 1;
 const MAX_DEVICE_LABEL_CHARS: usize = 32;
@@ -22,6 +25,7 @@ struct WebAuthnClientData {
 }
 
 /// Generates a random 128-bit Device ID formatted in Crockford Base32 (`5-5-5-5-6`).
+#[cfg(feature = "client-crypto")]
 pub fn generate_device_id() -> Result<String, ProtocolError> {
     let id = random_array::<16>()?;
     Ok(format_device_id(&id))
@@ -262,11 +266,13 @@ pub fn verify_device_revocation(
     }
 }
 
+#[cfg(all(feature = "wasm", feature = "client-crypto"))]
 #[wasm_bindgen(js_name = generateDeviceId)]
 pub fn wasm_generate_device_id() -> Result<String, JsValue> {
     generate_device_id().map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = deviceCertificatePayload)]
 pub fn wasm_device_certificate_payload(
     tacitus_id: &str,
@@ -280,6 +286,7 @@ pub fn wasm_device_certificate_payload(
     device_certificate_payload(&tid, &did, device_public_key, label, epoch).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = deviceRevocationPayload)]
 pub fn wasm_device_revocation_payload(
     tacitus_id: &str,
@@ -291,6 +298,7 @@ pub fn wasm_device_revocation_payload(
     device_revocation_payload(&tid, &did, epoch).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = deviceAuthPayload)]
 pub fn wasm_device_auth_payload(
     tacitus_id: &str,
@@ -303,6 +311,7 @@ pub fn wasm_device_auth_payload(
     device_auth_payload(&tid, &did, device_public_key, nonce).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyDeviceCertificate)]
 #[allow(clippy::too_many_arguments)]
 pub fn wasm_verify_device_certificate(
@@ -334,6 +343,7 @@ pub fn wasm_verify_device_certificate(
     .map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyDeviceRevocation)]
 #[allow(clippy::too_many_arguments)]
 pub fn wasm_verify_device_revocation(
@@ -376,7 +386,10 @@ mod tests {
 
     #[test]
     fn device_id_and_label_validation_works() {
+        #[cfg(feature = "client-crypto")]
         let id = generate_device_id().unwrap();
+        #[cfg(not(feature = "client-crypto"))]
+        let id = format_device_id(&[0x42_u8; 16]);
         let parsed = parse_device_id(&id).unwrap();
         assert_eq!(format_device_id(&parsed), id);
         assert_eq!(

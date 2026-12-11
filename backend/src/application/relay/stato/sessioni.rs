@@ -101,21 +101,19 @@ impl Relay {
             return Vec::new();
         }
         let ha_offline = runtime.ha_offline_delivery();
-        let relazioni: Vec<_> = self
-            .relazioni
-            .iter()
-            .filter(|relazione| relazione.contiene(identita))
-            .cloned()
-            .collect();
+        let peers: Vec<TacitusId> = self
+            .relazioni_per_identita
+            .get(identita)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
         let mut eventi = Vec::new();
-        for relazione in relazioni {
+        for altra in peers {
+            let relazione =
+                crate::domain::relazioni::Relazione::new(identita.clone(), altra.clone());
             if self.relazioni_offline_capable.contains(&relazione) {
                 continue;
             }
-            let Some(altra) = relazione.altra(identita).cloned() else {
-                continue;
-            };
-            self.relazioni.remove(&relazione);
+            self.rimuovi_relazione_locale(identita, &altra);
             if let Some(archivio) = self.archivio.as_ref()
                 && archivio.rimuovi_relazione(identita, &altra).is_err()
             {
@@ -154,10 +152,10 @@ impl Relay {
         devices: Vec<DeviceId>,
     ) -> Vec<EventoRelay> {
         let mut eventi = Vec::new();
-        for relazione in &self.relazioni {
-            let Some(altra) = relazione.altra(identita) else {
-                continue;
-            };
+        let Some(peers) = self.relazioni_per_identita.get(identita) else {
+            return eventi;
+        };
+        for altra in peers {
             for sessione in self.tutte_sessioni_attive_identita(altra) {
                 eventi.push(EventoRelay::Consegna {
                     sessione,

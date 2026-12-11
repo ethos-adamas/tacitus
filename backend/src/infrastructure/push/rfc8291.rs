@@ -2,9 +2,12 @@ use std::fmt;
 
 use aes_gcm::{Aes128Gcm, KeyInit, Nonce, aead::Aead};
 use hkdf::Hkdf;
-use p256::{PublicKey, SecretKey, ecdh::diffie_hellman, elliptic_curve::sec1::ToSec1Point};
+use p256::{
+    PublicKey, SecretKey,
+    ecdh::diffie_hellman,
+    elliptic_curve::{Generate, common::getrandom, sec1::ToSec1Point, zeroize::Zeroizing},
+};
 use sha2::Sha256;
-use zeroize::Zeroizing;
 
 pub const PAYLOAD_PUSH_GENERICO: &[u8] = br#"{"v":1,"event":"new_message"}"#;
 pub const RECORD_SIZE_AES128GCM: u32 = 4096;
@@ -37,8 +40,9 @@ pub fn encrypt_rfc8291(
     auth_secret: &[u8; 16],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, ErroreRfc8291> {
-    let as_secret = genera_chiave_effimera_p256();
-    let salt: [u8; 16] = rand::random();
+    let as_secret = SecretKey::generate();
+    let mut salt = [0_u8; 16];
+    getrandom::fill(&mut salt).map_err(|_| ErroreRfc8291::CrittografiaFallita)?;
     encrypt_rfc8291_with_ephemeral(ua_public_bytes, auth_secret, &as_secret, salt, plaintext)
 }
 
@@ -106,13 +110,4 @@ pub fn encrypt_rfc8291_with_ephemeral(
     output.extend_from_slice(as_public_bytes);
     output.extend_from_slice(&ciphertext);
     Ok(output)
-}
-
-fn genera_chiave_effimera_p256() -> SecretKey {
-    loop {
-        let raw = Zeroizing::new(rand::random::<[u8; 32]>());
-        if let Ok(secret) = SecretKey::from_slice(&*raw) {
-            return secret;
-        }
-    }
 }

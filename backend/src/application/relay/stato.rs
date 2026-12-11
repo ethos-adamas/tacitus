@@ -5,13 +5,16 @@ mod relazioni;
 mod sessioni;
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
-    application::ports::archivio_relay::{ArchivioRelay, ErroreArchivio, EsitoAccodamentoOffline},
+    application::ports::archivio_relay::{
+        ArchivioRelay, ErroreArchivio, EsitoAccodamentoOffline, MetaIdentita,
+    },
     domain::{
         dispositivi::{DeviceId, PasskeyIdentita, RevocaDispositivo},
         gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo},
@@ -179,12 +182,15 @@ pub struct Relay {
     cronologia_richieste_contatto: HashMap<TacitusId, VecDeque<i64>>,
     relazioni: HashSet<Relazione>,
     relazioni_offline_capable: HashSet<Relazione>,
+    relazioni_per_identita: HashMap<TacitusId, HashSet<TacitusId>>,
     blocchi: HashSet<Blocco>,
     block_tombstones: HashMap<Blocco, i64>,
     gruppi: HashMap<GroupId, StanzaGruppo>,
+    gruppi_per_identita: HashMap<TacitusId, HashSet<GroupId>>,
     gruppi_sciolti: HashMap<(GroupId, TacitusId), GruppoScioltoTombstone>,
     ordine_gruppi_sciolti: VecDeque<(GroupId, TacitusId)>,
     ordine_tombstone_per_identita: HashMap<TacitusId, VecDeque<GroupId>>,
+    meta_identita_cache: RefCell<HashMap<TacitusId, MetaIdentita>>,
     archivio: Option<Arc<dyn ArchivioRelay>>,
 }
 
@@ -196,6 +202,12 @@ impl Relay {
             archivio: Some(archivio),
             ..Self::default()
         };
+        for meta in stato.meta_identita {
+            relay
+                .meta_identita_cache
+                .get_mut()
+                .insert(meta.tacitus_id.clone(), meta);
+        }
         for blocco in stato.blocchi {
             relay.blocchi.insert(blocco);
         }
@@ -203,11 +215,7 @@ impl Relay {
             relay.block_tombstones.insert(blocco, unblocked_at);
         }
         for rel in stato.relazioni {
-            let relazione = Relazione::new(rel.id_a, rel.id_b);
-            relay.relazioni.insert(relazione.clone());
-            if rel.offline_capable {
-                relay.relazioni_offline_capable.insert(relazione);
-            }
+            relay.inserisci_relazione_locale(rel.id_a, rel.id_b, rel.offline_capable);
         }
         for req in stato.richieste_contatto {
             if !relay.esiste_blocco(&req.mittente, &req.destinatario)
@@ -257,19 +265,16 @@ impl Relay {
             for revoca in stanza.revoche {
                 revoche.insert(revoca.destinatario.clone(), revoca);
             }
-            relay.gruppi.insert(
-                stanza.group_id.clone(),
-                StanzaGruppo {
-                    group_id: stanza.group_id,
-                    nome: stanza.nome,
-                    creatore_id: stanza.creatore_id,
-                    creatore_identity_nickname: stanza.creatore_identity_nickname,
-                    sessioni_online: HashMap::new(),
-                    membri_verificati,
-                    inviti_pendenti,
-                    revoche,
-                },
-            );
+            relay.inserisci_stanza_indicizzata(StanzaGruppo {
+                group_id: stanza.group_id,
+                nome: stanza.nome,
+                creatore_id: stanza.creatore_id,
+                creatore_identity_nickname: stanza.creatore_identity_nickname,
+                sessioni_online: HashMap::new(),
+                membri_verificati,
+                inviti_pendenti,
+                revoche,
+            });
         }
         for scioglimento in stato.scioglimenti {
             relay.registra_tombstone_locale(
@@ -351,6 +356,7 @@ impl Relay {
             if let Some(stanza) = self.gruppi.get_mut(&gid) {
                 stanza.inviti_pendenti.remove(&target_id);
             }
+            self.sincronizza_indice_gruppo_per_identita(&target_id, &gid);
             self.rimuovi_stanza_se_inattiva(&gid);
         }
     }
@@ -424,16 +430,25 @@ impl Relay {
             .unwrap_or(0)
     }
 
-    pub(super) fn meta_identita(&self, identita: &TacitusId) -> Option<(String, Vec<String>)> {
-        if let Some(runtime) = self.identita.get(identita) {
-            return Some((
-                runtime.identita.nickname().to_owned(),
-                runtime.features.clone(),
-            ));
+    pub(super) fn aggiorna_cache_meta_identita(&self, meta: MetaIdentita) {
+        self.meta_identita_cache
+            .borrow_mut()
+            .insert(meta.tacitus_id.clone(), meta);
+    }
+
+    pub(super) fn leggi_meta_identita_cached(&self, identita: &TacitusId) -> Option<MetaIdentita> {
+        if let Some(cached) = self.meta_identita_cache.borrow().get(identita) {
+            return Some(cached.clone());
         }
         let archivio = self.archivio.as_ref()?;
         match archivio.leggi_meta_identita(identita) {
-            Ok(meta) => meta.map(|m| (m.nickname, m.features)),
+            Ok(Some(meta)) => {
+                self.meta_identita_cache
+                    .borrow_mut()
+                    .insert(identita.clone(), meta.clone());
+                Some(meta)
+            }
+            Ok(None) => None,
             Err(_) => {
                 tracing::warn!(evento = "errore_archivio_leggi_meta_identita");
                 None
@@ -441,9 +456,156 @@ impl Relay {
         }
     }
 
+    pub(super) fn meta_identita(&self, identita: &TacitusId) -> Option<(String, Vec<String>)> {
+        if let Some(runtime) = self.identita.get(identita) {
+            return Some((
+                runtime.identita.nickname().to_owned(),
+                runtime.features.clone(),
+            ));
+        }
+        if let Some(cached) = self.meta_identita_cache.borrow().get(identita) {
+            return Some((cached.nickname.clone(), cached.features.clone()));
+        }
+        let meta = self.leggi_meta_identita_cached(identita)?;
+        Some((meta.nickname, meta.features))
+    }
+
     pub(super) fn identita_ha_offline_delivery(&self, identita: &TacitusId) -> bool {
-        self.meta_identita(identita)
-            .is_some_and(|(_, features)| has_offline_delivery(&features))
+        if let Some(runtime) = self.identita.get(identita) {
+            return has_offline_delivery(&runtime.features);
+        }
+        if let Some(cached) = self.meta_identita_cache.borrow().get(identita) {
+            return has_offline_delivery(&cached.features);
+        }
+        self.leggi_meta_identita_cached(identita)
+            .is_some_and(|meta| has_offline_delivery(&meta.features))
+    }
+
+    pub(super) fn inserisci_relazione_locale(
+        &mut self,
+        prima: TacitusId,
+        seconda: TacitusId,
+        offline_capable: bool,
+    ) {
+        let relazione = Relazione::new(prima.clone(), seconda.clone());
+        self.relazioni.insert(relazione.clone());
+        if offline_capable {
+            self.relazioni_offline_capable.insert(relazione);
+        } else {
+            self.relazioni_offline_capable.remove(&relazione);
+        }
+        self.relazioni_per_identita
+            .entry(prima.clone())
+            .or_default()
+            .insert(seconda.clone());
+        self.relazioni_per_identita
+            .entry(seconda)
+            .or_default()
+            .insert(prima);
+    }
+
+    pub(super) fn rimuovi_relazione_locale(&mut self, prima: &TacitusId, seconda: &TacitusId) {
+        let relazione = Relazione::new(prima.clone(), seconda.clone());
+        self.relazioni.remove(&relazione);
+        self.relazioni_offline_capable.remove(&relazione);
+        if let Some(peers) = self.relazioni_per_identita.get_mut(prima) {
+            peers.remove(seconda);
+            if peers.is_empty() {
+                self.relazioni_per_identita.remove(prima);
+            }
+        }
+        if let Some(peers) = self.relazioni_per_identita.get_mut(seconda) {
+            peers.remove(prima);
+            if peers.is_empty() {
+                self.relazioni_per_identita.remove(seconda);
+            }
+        }
+    }
+
+    pub(super) fn declassa_relazioni_offline_locali(&mut self, identita: &TacitusId) {
+        let peers: Vec<TacitusId> = self
+            .relazioni_per_identita
+            .get(identita)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
+        for peer in peers {
+            self.relazioni_offline_capable
+                .remove(&Relazione::new(identita.clone(), peer));
+        }
+    }
+
+    fn stanza_associa_identita(stanza: &StanzaGruppo, identita: &TacitusId) -> bool {
+        stanza.creatore_id == *identita
+            || stanza.membri_verificati.contains_key(identita)
+            || stanza.sessioni_online.contains_key(identita)
+            || stanza.inviti_pendenti.contains_key(identita)
+    }
+
+    fn inserisci_stanza_indicizzata(&mut self, stanza: StanzaGruppo) {
+        let gid = stanza.group_id.clone();
+        self.gruppi_per_identita
+            .entry(stanza.creatore_id.clone())
+            .or_default()
+            .insert(gid.clone());
+        for member_id in stanza.membri_verificati.keys() {
+            self.gruppi_per_identita
+                .entry(member_id.clone())
+                .or_default()
+                .insert(gid.clone());
+        }
+        for online_id in stanza.sessioni_online.keys() {
+            self.gruppi_per_identita
+                .entry(online_id.clone())
+                .or_default()
+                .insert(gid.clone());
+        }
+        for invitee_id in stanza.inviti_pendenti.keys() {
+            self.gruppi_per_identita
+                .entry(invitee_id.clone())
+                .or_default()
+                .insert(gid.clone());
+        }
+        self.gruppi.insert(gid, stanza);
+    }
+
+    pub(super) fn sincronizza_indice_gruppo_per_identita(
+        &mut self,
+        identita: &TacitusId,
+        group_id: &GroupId,
+    ) {
+        let associata = self
+            .gruppi
+            .get(group_id)
+            .is_some_and(|stanza| Self::stanza_associa_identita(stanza, identita));
+        if associata {
+            self.gruppi_per_identita
+                .entry(identita.clone())
+                .or_default()
+                .insert(group_id.clone());
+        } else if let Some(gruppi) = self.gruppi_per_identita.get_mut(identita) {
+            gruppi.remove(group_id);
+            if gruppi.is_empty() {
+                self.gruppi_per_identita.remove(identita);
+            }
+        }
+    }
+
+    fn rimuovi_stanza_e_indici(&mut self, group_id: &GroupId) -> Option<StanzaGruppo> {
+        let stanza = self.gruppi.remove(group_id)?;
+        let mut identita_toccate = HashSet::new();
+        identita_toccate.insert(stanza.creatore_id.clone());
+        identita_toccate.extend(stanza.membri_verificati.keys().cloned());
+        identita_toccate.extend(stanza.sessioni_online.keys().cloned());
+        identita_toccate.extend(stanza.inviti_pendenti.keys().cloned());
+        for id in identita_toccate {
+            if let Some(gruppi) = self.gruppi_per_identita.get_mut(&id) {
+                gruppi.remove(group_id);
+                if gruppi.is_empty() {
+                    self.gruppi_per_identita.remove(&id);
+                }
+            }
+        }
+        Some(stanza)
     }
 
     pub(super) fn puo_accodare_tra(&self, mittente: &TacitusId, destinatario: &TacitusId) -> bool {
@@ -464,8 +626,14 @@ impl Relay {
         {
             return false;
         }
-        match self.meta_identita(destinatario) {
-            Some((_, features)) => has_offline_delivery(&features),
+        if let Some(runtime) = self.identita.get(destinatario) {
+            return has_offline_delivery(&runtime.features);
+        }
+        if let Some(cached) = self.meta_identita_cache.borrow().get(destinatario) {
+            return has_offline_delivery(&cached.features);
+        }
+        match self.leggi_meta_identita_cached(destinatario) {
+            Some(meta) => has_offline_delivery(&meta.features),
             None => true,
         }
     }
@@ -884,12 +1052,12 @@ impl Relay {
     }
 
     fn rimuovi_intenti_reciproci(&mut self, prima: &TacitusId, seconda: &TacitusId) {
-        let conserva = |intento: &IntentoDiContatto| {
-            !((&intento.da == prima && &intento.verso == seconda)
-                || (&intento.da == seconda && &intento.verso == prima))
-        };
-        self.intenti.retain(conserva);
-        self.intenti_riconnessione.retain(conserva);
+        let ab = IntentoDiContatto::new(prima.clone(), seconda.clone());
+        let ba = IntentoDiContatto::new(seconda.clone(), prima.clone());
+        self.intenti.remove(&ab);
+        self.intenti.remove(&ba);
+        self.intenti_riconnessione.remove(&ab);
+        self.intenti_riconnessione.remove(&ba);
     }
 
     pub(super) fn rimuovi_intenti_uscenti(&mut self, identita: &TacitusId) {
@@ -1060,5 +1228,657 @@ mod tests {
         // Then: both expired pairing_key_bundles and empty cronologia_richieste_contatto entries are evicted
         assert!(relay.pairing_key_bundles.is_empty());
         assert!(relay.cronologia_richieste_contatto.is_empty());
+    }
+
+    fn verifica_invarianti_indici(relay: &Relay) {
+        let mut attese_relazioni: HashMap<TacitusId, HashSet<TacitusId>> = HashMap::new();
+        for rel in &relay.relazioni {
+            let mut ids: Vec<&TacitusId> = relay
+                .relazioni_per_identita
+                .keys()
+                .filter(|id| rel.contiene(id))
+                .collect();
+            ids.sort();
+            assert_eq!(
+                ids.len(),
+                2,
+                "every relationship must be indexed for both endpoints"
+            );
+            let a = ids[0].clone();
+            let b = ids[1].clone();
+            attese_relazioni
+                .entry(a.clone())
+                .or_default()
+                .insert(b.clone());
+            attese_relazioni.entry(b).or_default().insert(a);
+        }
+        assert_eq!(
+            relay.relazioni_per_identita, attese_relazioni,
+            "relazioni_per_identita diverged from relazioni"
+        );
+        assert!(
+            relay
+                .relazioni_per_identita
+                .values()
+                .all(|peers| !peers.is_empty()),
+            "relazioni_per_identita must not keep empty sets"
+        );
+
+        let mut attesi_gruppi: HashMap<TacitusId, HashSet<GroupId>> = HashMap::new();
+        for (gid, stanza) in &relay.gruppi {
+            attesi_gruppi
+                .entry(stanza.creatore_id.clone())
+                .or_default()
+                .insert(gid.clone());
+            for id in stanza.membri_verificati.keys() {
+                attesi_gruppi
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(gid.clone());
+            }
+            for id in stanza.sessioni_online.keys() {
+                attesi_gruppi
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(gid.clone());
+            }
+            for id in stanza.inviti_pendenti.keys() {
+                attesi_gruppi
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(gid.clone());
+            }
+        }
+        assert_eq!(
+            relay.gruppi_per_identita, attesi_gruppi,
+            "gruppi_per_identita diverged from gruppi"
+        );
+        assert!(
+            relay
+                .gruppi_per_identita
+                .values()
+                .all(|groups| !groups.is_empty()),
+            "gruppi_per_identita must not keep empty sets"
+        );
+    }
+
+    struct CountingArchivio {
+        inner: crate::infrastructure::storage::SqliteStore,
+        meta_reads: std::sync::atomic::AtomicUsize,
+        single_enqueues: std::sync::atomic::AtomicUsize,
+        batch_enqueues: std::sync::atomic::AtomicUsize,
+        batch_recipients: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingArchivio {
+        fn new(inner: crate::infrastructure::storage::SqliteStore) -> Self {
+            Self {
+                inner,
+                meta_reads: std::sync::atomic::AtomicUsize::new(0),
+                single_enqueues: std::sync::atomic::AtomicUsize::new(0),
+                batch_enqueues: std::sync::atomic::AtomicUsize::new(0),
+                batch_recipients: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl ArchivioRelay for CountingArchivio {
+        fn carica_stato(
+            &self,
+            ora: i64,
+        ) -> Result<
+            (
+                crate::application::ports::archivio_relay::StatoPersistitoRelay,
+                usize,
+            ),
+            ErroreArchivio,
+        > {
+            self.inner.carica_stato(ora)
+        }
+        fn salva_meta_identita(
+            &self,
+            tacitus_id: &TacitusId,
+            nickname: &str,
+            features: &[String],
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner
+                .salva_meta_identita(tacitus_id, nickname, features, ora)
+        }
+        fn salva_meta_identita_completa(
+            &self,
+            tacitus_id: &TacitusId,
+            nickname: &str,
+            identity_nickname: &str,
+            public_key: &[u8],
+            features: &[String],
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.salva_meta_identita_completa(
+                tacitus_id,
+                nickname,
+                identity_nickname,
+                public_key,
+                features,
+                ora,
+            )
+        }
+        fn aggiorna_nickname_identita(
+            &self,
+            tacitus_id: &TacitusId,
+            nickname: &str,
+            updated_at: u64,
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner
+                .aggiorna_nickname_identita(tacitus_id, nickname, updated_at, ora)
+        }
+        fn leggi_meta_identita(
+            &self,
+            tacitus_id: &TacitusId,
+        ) -> Result<Option<MetaIdentita>, ErroreArchivio> {
+            self.meta_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.leggi_meta_identita(tacitus_id)
+        }
+        fn sostituisci_blocchi(
+            &self,
+            da: &TacitusId,
+            blocchi: &[Blocco],
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.sostituisci_blocchi(da, blocchi)
+        }
+        fn aggiungi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio> {
+            self.inner.aggiungi_blocco(blocco)
+        }
+        fn rimuovi_blocco(&self, blocco: &Blocco) -> Result<(), ErroreArchivio> {
+            self.inner.rimuovi_blocco(blocco)
+        }
+        fn salva_relazione(
+            &self,
+            prima: &TacitusId,
+            seconda: &TacitusId,
+            offline_capable: bool,
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner
+                .salva_relazione(prima, seconda, offline_capable, ora)
+        }
+        fn declassa_relazioni_offline(
+            &self,
+            identita: &TacitusId,
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.declassa_relazioni_offline(identita, ora)
+        }
+        fn rimuovi_relazione(
+            &self,
+            prima: &TacitusId,
+            seconda: &TacitusId,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.rimuovi_relazione(prima, seconda)
+        }
+        fn salva_stanza_gruppo(
+            &self,
+            group_id: &GroupId,
+            nome: &NomeGruppo,
+            creatore_id: &TacitusId,
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner
+                .salva_stanza_gruppo(group_id, nome, creatore_id, ora)
+        }
+        fn salva_stanza_gruppo_completa(
+            &self,
+            group_id: &GroupId,
+            nome: &NomeGruppo,
+            creatore_id: &TacitusId,
+            creatore_identity_nickname: Option<&str>,
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.salva_stanza_gruppo_completa(
+                group_id,
+                nome,
+                creatore_id,
+                creatore_identity_nickname,
+                ora,
+            )
+        }
+        fn salva_membro_gruppo(
+            &self,
+            group_id: &GroupId,
+            membro: &crate::application::ports::archivio_relay::MembroGruppoPersistito,
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.salva_membro_gruppo(group_id, membro, ora)
+        }
+        fn rimuovi_membro_gruppo(
+            &self,
+            group_id: &GroupId,
+            tacitus_id: &TacitusId,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.rimuovi_membro_gruppo(group_id, tacitus_id)
+        }
+        fn salva_invito_gruppo(
+            &self,
+            invito: &crate::application::ports::archivio_relay::InvitoGruppoPersistito,
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.salva_invito_gruppo(invito, ora)
+        }
+        fn rimuovi_invito_gruppo(
+            &self,
+            group_id: &GroupId,
+            destinatario: &TacitusId,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.rimuovi_invito_gruppo(group_id, destinatario)
+        }
+        fn salva_revoca_gruppo(
+            &self,
+            group_id: &GroupId,
+            revoca: &RevocaGruppo,
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner.salva_revoca_gruppo(group_id, revoca, ora)
+        }
+        fn rimuovi_stanza_gruppo(&self, group_id: &GroupId) -> Result<(), ErroreArchivio> {
+            self.inner.rimuovi_stanza_gruppo(group_id)
+        }
+        fn salva_scioglimento_gruppo(
+            &self,
+            group_id: &GroupId,
+            creatore_id: &TacitusId,
+            firma: &[u8],
+            ora: i64,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner
+                .salva_scioglimento_gruppo(group_id, creatore_id, firma, ora)
+        }
+        fn rimuovi_scioglimento_gruppo(
+            &self,
+            group_id: &GroupId,
+            creatore_id: &TacitusId,
+        ) -> Result<(), ErroreArchivio> {
+            self.inner
+                .rimuovi_scioglimento_gruppo(group_id, creatore_id)
+        }
+        fn accoda_offline(
+            &self,
+            destinatario: &TacitusId,
+            evento: &EventoSessione,
+            ora: i64,
+        ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
+            self.single_enqueues
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.accoda_offline(destinatario, evento, ora)
+        }
+        fn accoda_offline_dispositivo(
+            &self,
+            destinatario: &TacitusId,
+            target_device_id: Option<&DeviceId>,
+            evento: &EventoSessione,
+            ora: i64,
+        ) -> Result<EsitoAccodamentoOffline, ErroreArchivio> {
+            self.single_enqueues
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner
+                .accoda_offline_dispositivo(destinatario, target_device_id, evento, ora)
+        }
+        fn accoda_eventi_offline_batch(
+            &self,
+            destinatari: &[(TacitusId, Option<DeviceId>)],
+            evento: &EventoSessione,
+            ora: i64,
+        ) -> Result<Vec<EsitoAccodamentoOffline>, ErroreArchivio> {
+            self.batch_enqueues
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.batch_recipients
+                .fetch_add(destinatari.len(), std::sync::atomic::Ordering::SeqCst);
+            self.inner
+                .accoda_eventi_offline_batch(destinatari, evento, ora)
+        }
+        fn drena_coda_offline(
+            &self,
+            destinatario: &TacitusId,
+            ora: i64,
+        ) -> Result<
+            (
+                Vec<crate::application::ports::archivio_relay::VoceCodaOffline>,
+                usize,
+            ),
+            ErroreArchivio,
+        > {
+            self.inner.drena_coda_offline(destinatario, ora)
+        }
+        fn drena_coda_offline_dispositivo(
+            &self,
+            destinatario: &TacitusId,
+            device_id: Option<&DeviceId>,
+            ora: i64,
+        ) -> Result<
+            (
+                Vec<crate::application::ports::archivio_relay::VoceCodaOffline>,
+                usize,
+            ),
+            ErroreArchivio,
+        > {
+            self.inner
+                .drena_coda_offline_dispositivo(destinatario, device_id, ora)
+        }
+        fn drena_coda_gruppo(
+            &self,
+            destinatario: &TacitusId,
+            group_id: &GroupId,
+            ora: i64,
+        ) -> Result<
+            (
+                Vec<crate::application::ports::archivio_relay::VoceCodaOffline>,
+                usize,
+            ),
+            ErroreArchivio,
+        > {
+            self.inner.drena_coda_gruppo(destinatario, group_id, ora)
+        }
+        fn drena_coda_gruppo_dispositivo(
+            &self,
+            destinatario: &TacitusId,
+            device_id: Option<&DeviceId>,
+            group_id: &GroupId,
+            ora: i64,
+        ) -> Result<
+            (
+                Vec<crate::application::ports::archivio_relay::VoceCodaOffline>,
+                usize,
+            ),
+            ErroreArchivio,
+        > {
+            self.inner
+                .drena_coda_gruppo_dispositivo(destinatario, device_id, group_id, ora)
+        }
+        fn conferma_consegne_coda(&self, ids: &[i64]) -> Result<usize, ErroreArchivio> {
+            self.inner.conferma_consegne_coda(ids)
+        }
+        fn rimuovi_coda_per_blocco(
+            &self,
+            prima: &TacitusId,
+            seconda: &TacitusId,
+        ) -> Result<usize, ErroreArchivio> {
+            self.inner.rimuovi_coda_per_blocco(prima, seconda)
+        }
+        fn rimuovi_coda_destinatario(
+            &self,
+            destinatario: &TacitusId,
+        ) -> Result<usize, ErroreArchivio> {
+            self.inner.rimuovi_coda_destinatario(destinatario)
+        }
+        fn rimuovi_invito_accodato(
+            &self,
+            destinatario: &TacitusId,
+            group_id: &GroupId,
+        ) -> Result<usize, ErroreArchivio> {
+            self.inner.rimuovi_invito_accodato(destinatario, group_id)
+        }
+        fn pulisci_scadenze(
+            &self,
+            ora: i64,
+        ) -> Result<(usize, Vec<(GroupId, TacitusId)>), ErroreArchivio> {
+            self.inner.pulisci_scadenze(ora)
+        }
+        fn conteggio_coda_offline(&self) -> Result<usize, ErroreArchivio> {
+            self.inner.conteggio_coda_offline()
+        }
+    }
+
+    fn make_identity(seed: u8, nick: &str) -> (SigningKey, IdentityDocument, IdentitaAutenticata) {
+        let sk = SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
+        let pk = sk.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+        let doc = IdentityDocument::new(nick, pk.clone()).unwrap();
+        let tid = TacitusId::from_bytes(*doc.id());
+        let id = IdentitaAutenticata::new(tid, nick.to_owned(), pk).unwrap();
+        (sk, doc, id)
+    }
+
+    #[test]
+    fn reverse_indexes_meta_cache_and_batch_group_enqueue_stay_consistent() {
+        use std::sync::atomic::Ordering;
+        use tacitus_protocol::{
+            generate_group_id, group_dissolve_payload, group_member_payload,
+            nickname_update_payload, parse_group_id,
+        };
+
+        // Given: a persistent SqliteStore wrapped in CountingArchivio with Alice + 3 peers
+        let store = crate::infrastructure::storage::SqliteStore::open(None).unwrap();
+        let spy = Arc::new(CountingArchivio::new(store.clone()));
+        let (mut relay, _) = Relay::con_archivio(spy.clone()).unwrap();
+        let offline_features = vec!["groups".to_owned(), "offline_delivery".to_owned()];
+
+        let (alice_sk, alice_doc, alice_id) = make_identity(41, "alice");
+        let (_bob_sk, bob_doc, bob_id) = make_identity(42, "bob");
+        let (_carol_sk, carol_doc, carol_id) = make_identity(43, "carol");
+        let (_dave_sk, dave_doc, dave_id) = make_identity(44, "dave");
+
+        let s_alice = SessionId::new("s-alice").unwrap();
+        let s_bob = SessionId::new("s-bob").unwrap();
+        let s_carol = SessionId::new("s-carol").unwrap();
+        let s_dave = SessionId::new("s-dave").unwrap();
+
+        relay
+            .registra(
+                alice_id.clone(),
+                s_alice.clone(),
+                vec![],
+                offline_features.clone(),
+            )
+            .unwrap();
+        relay
+            .registra(
+                bob_id.clone(),
+                s_bob.clone(),
+                vec![],
+                offline_features.clone(),
+            )
+            .unwrap();
+        relay
+            .registra(
+                carol_id.clone(),
+                s_carol.clone(),
+                vec![],
+                offline_features.clone(),
+            )
+            .unwrap();
+        relay
+            .registra(
+                dave_id.clone(),
+                s_dave.clone(),
+                vec![],
+                offline_features.clone(),
+            )
+            .unwrap();
+
+        // Match Alice <-> Bob and verify reverse relationship index
+        relay
+            .esegui(ComandoRelay::CreaIntento {
+                sessione: s_alice.clone(),
+                richiesta: RichiestaId::new("r1").unwrap(),
+                destinatario: bob_id.tacitus_id().clone(),
+            })
+            .unwrap();
+        relay
+            .esegui(ComandoRelay::CreaIntento {
+                sessione: s_bob.clone(),
+                richiesta: RichiestaId::new("r2").unwrap(),
+                destinatario: alice_id.tacitus_id().clone(),
+            })
+            .unwrap();
+        verifica_invarianti_indici(&relay);
+
+        // Create group, invite Bob/Carol/Dave, have all 3 accept, then disconnect all 3
+        let gid_str = generate_group_id().unwrap();
+        let gid_bytes = parse_group_id(&gid_str).unwrap();
+        let gid = GroupId::from_bytes(gid_bytes);
+        let nome = NomeGruppo::parse("PerfTeam").unwrap();
+        let alice_sig: Signature = alice_sk.sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "PerfTeam")
+                .unwrap(),
+        );
+        relay
+            .esegui(ComandoRelay::UniscitiAlGruppo {
+                sessione: s_alice.clone(),
+                richiesta: RichiestaId::new("j-a").unwrap(),
+                group_id: gid.clone(),
+                nome: nome.clone(),
+                creatore_id: alice_id.tacitus_id().clone(),
+                creatore_nickname: "alice".to_owned(),
+                creatore_identity_nickname: Some("alice".to_owned()),
+                creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+                epoca: 1,
+                firma: alice_sig.to_bytes().to_vec(),
+                revoche: vec![],
+            })
+            .unwrap();
+        verifica_invarianti_indici(&relay);
+
+        for (idx, (doc, id, sess)) in [
+            (&bob_doc, &bob_id, &s_bob),
+            (&carol_doc, &carol_id, &s_carol),
+            (&dave_doc, &dave_id, &s_dave),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let inv_sig: Signature = alice_sk.sign(
+                &group_member_payload(&gid_bytes, alice_doc.id(), doc.id(), 1, "PerfTeam").unwrap(),
+            );
+            relay
+                .esegui(ComandoRelay::InviaInvitoGruppo {
+                    sessione: s_alice.clone(),
+                    richiesta: RichiestaId::new(format!("inv-{idx}")).unwrap(),
+                    group_id: gid.clone(),
+                    nome: nome.clone(),
+                    destinatario: id.tacitus_id().clone(),
+                    creatore_nickname: "alice".to_owned(),
+                    creatore_identity_nickname: Some("alice".to_owned()),
+                    creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+                    epoca: 1,
+                    firma: inv_sig.to_bytes().to_vec(),
+                })
+                .unwrap();
+            verifica_invarianti_indici(&relay);
+            relay
+                .esegui(ComandoRelay::RispondiInvitoGruppo {
+                    sessione: sess.clone(),
+                    richiesta: RichiestaId::new(format!("acc-{idx}")).unwrap(),
+                    group_id: gid.clone(),
+                    accettato: true,
+                })
+                .unwrap();
+            verifica_invarianti_indici(&relay);
+            relay
+                .esegui(ComandoRelay::Disconnetti {
+                    sessione: sess.clone(),
+                })
+                .unwrap();
+            verifica_invarianti_indici(&relay);
+        }
+
+        // Restart relay from SQLite so meta_identita_cache is hydrated from carica_stato
+        let spy_restarted = Arc::new(CountingArchivio::new(store));
+        let (mut relay, _) = Relay::con_archivio(spy_restarted.clone()).unwrap();
+        verifica_invarianti_indici(&relay);
+
+        let s_alice_2 = SessionId::new("s-alice-2").unwrap();
+        relay
+            .registra(
+                alice_id.clone(),
+                s_alice_2.clone(),
+                vec![],
+                offline_features,
+            )
+            .unwrap();
+        relay
+            .esegui(ComandoRelay::UniscitiAlGruppo {
+                sessione: s_alice_2.clone(),
+                richiesta: RichiestaId::new("j-a-2").unwrap(),
+                group_id: gid.clone(),
+                nome,
+                creatore_id: alice_id.tacitus_id().clone(),
+                creatore_nickname: "alice".to_owned(),
+                creatore_identity_nickname: Some("alice".to_owned()),
+                creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
+                epoca: 1,
+                firma: alice_sig.to_bytes().to_vec(),
+                revoche: vec![],
+            })
+            .unwrap();
+
+        // When: Alice sends a group message while all 3 peers are offline
+        let body = crate::domain::relay::CorpoCifrato::new("zero-copy-group-body").unwrap();
+        let body_clone = body.clone();
+        assert!(Arc::ptr_eq(&body.to_arc_str(), &body_clone.to_arc_str()));
+        let frame_events = relay
+            .esegui(ComandoRelay::InstradaMessaggioGruppo {
+                sessione: s_alice_2.clone(),
+                richiesta: RichiestaId::new("gmsg-1").unwrap(),
+                group_id: gid.clone(),
+                corpo: body,
+            })
+            .unwrap();
+
+        // Then: ZERO SQLite meta reads (all served from RAM cache) and ONE single batch enqueue for all 3 peers
+        assert_eq!(spy_restarted.meta_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(spy_restarted.single_enqueues.load(Ordering::SeqCst), 0);
+        assert_eq!(spy_restarted.batch_enqueues.load(Ordering::SeqCst), 1);
+        assert_eq!(spy_restarted.batch_recipients.load(Ordering::SeqCst), 3);
+        assert!(frame_events.iter().any(|ev| matches!(
+            ev,
+            EventoRelay::InstradamentoMultiplo {
+                conferma: EventoSessione::MessaggioGruppoInviato { accodati: 3, .. },
+                ..
+            }
+        )));
+
+        // When: Alice updates nickname, blocks Bob, and dissolves the group
+        let nick_sig: Signature =
+            alice_sk.sign(&nickname_update_payload(alice_doc.id(), "alice_fast", 100).unwrap());
+        relay
+            .esegui(ComandoRelay::AggiornaNickname {
+                sessione: s_alice_2.clone(),
+                richiesta: Some(RichiestaId::new("nick-1").unwrap()),
+                nickname: "alice_fast".to_owned(),
+                updated_at: 100,
+                firma: nick_sig.to_bytes().to_vec(),
+            })
+            .unwrap();
+        assert_eq!(
+            relay
+                .leggi_meta_identita_cached(alice_id.tacitus_id())
+                .unwrap()
+                .nickname,
+            "alice_fast"
+        );
+        assert_eq!(spy_restarted.meta_reads.load(Ordering::SeqCst), 0);
+
+        relay
+            .esegui(ComandoRelay::Blocca {
+                sessione: s_alice_2.clone(),
+                richiesta: RichiestaId::new("blk-b").unwrap(),
+                destinatario: bob_id.tacitus_id().clone(),
+            })
+            .unwrap();
+        verifica_invarianti_indici(&relay);
+
+        let diss_sig: Signature =
+            alice_sk.sign(&group_dissolve_payload(&gid_bytes, alice_doc.id()).unwrap());
+        relay
+            .esegui(ComandoRelay::EliminaGruppo {
+                sessione: s_alice_2,
+                richiesta: RichiestaId::new("del-g").unwrap(),
+                group_id: gid,
+                firma: diss_sig.to_bytes().to_vec(),
+            })
+            .unwrap();
+        verifica_invarianti_indici(&relay);
+        assert!(relay.gruppi_per_identita.is_empty());
+        assert!(relay.relazioni_per_identita.is_empty());
     }
 }

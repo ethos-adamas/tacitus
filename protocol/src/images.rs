@@ -1,6 +1,9 @@
+#[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::{ProtocolError, error, js_error};
+#[cfg(feature = "wasm")]
+use crate::js_error;
+use crate::{ProtocolError, error};
 
 pub fn encode_webp(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ProtocolError> {
     if width == 0
@@ -21,6 +24,7 @@ pub fn encode_webp(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Prot
     Ok(encoded)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = encodeWebP)]
 pub fn encode_webp_js(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, JsValue> {
     encode_webp(rgba, width, height).map_err(js_error)

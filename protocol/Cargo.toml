@@ -6,21 +6,35 @@ edition = "2024"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["wasm", "client-crypto", "images"]
+wasm = ["dep:wasm-bindgen"]
+client-crypto = ["dep:aes-gcm-siv", "dep:hkdf", "dep:hmac", "dep:x25519-dalek", "dep:getrandom"]
+images = ["dep:image-webp"]
+
 [dependencies]
-aes-gcm-siv = "0.11"
+aes-gcm-siv = { version = "0.11", optional = true }
 base64 = "0.22"
-getrandom = { version = "0.3", features = ["wasm_js"] }
-getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
-getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
-hkdf = "0.12"
-hmac = "0.12"
-image-webp = "0.2.4"
+hkdf = { version = "0.12", optional = true }
+hmac = { version = "0.12", optional = true }
+image-webp = { version = "0.2.4", optional = true }
 p256 = { version = "0.14", features = ["ecdsa"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-wasm-bindgen = "0.2"
-x25519-dalek = { version = "3", features = ["static_secrets"] }
+wasm-bindgen = { version = "0.2", optional = true }
+x25519-dalek = { version = "3", features = ["static_secrets"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = { version = "0.4", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
 
 [dev-dependencies]
 p256 = { version = "0.14", features = ["ecdsa", "getrandom"] }
+
+[[test]]
+name = "protocol"
+required-features = ["client-crypto", "images"]

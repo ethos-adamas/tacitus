@@ -1,7 +1,9 @@
+#[cfg(feature = "client-crypto")]
 use aes_gcm_siv::{
     Aes256GcmSiv, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
+#[cfg(feature = "client-crypto")]
 use p256::{
     ecdsa::{
         Signature, SigningKey, VerifyingKey,
@@ -9,28 +11,40 @@ use p256::{
     },
     elliptic_curve::zeroize::Zeroize,
 };
+#[cfg(feature = "client-crypto")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "client-crypto")]
 use std::collections::BTreeMap;
+#[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+#[cfg(feature = "wasm")]
+use crate::js_error;
+#[cfg(feature = "client-crypto")]
 use crate::{
-    CONTENT_VERSION, DecryptedMessage, IdentityDocument, PADDING_BUCKETS, ProtocolError, VERSION,
-    chain_keys, decode, decode_fixed, decode_padded_plaintext, decode_secret_fixed, encode, error,
-    fixed, format_tacitus_id, js_error, padded_plaintext, padded_plaintext_with_id,
-    parse_tacitus_id, random_array, validate_message_content, validate_message_text,
+    CONTENT_VERSION, DecryptedMessage, PADDING_BUCKETS, VERSION, chain_keys, decode, decode_fixed,
+    decode_padded_plaintext, decode_secret_fixed, encode, padded_plaintext,
+    padded_plaintext_with_id, random_array, validate_message_content, validate_message_text,
+};
+use crate::{
+    IdentityDocument, ProtocolError, error, fixed, format_tacitus_id, parse_tacitus_id,
     verify_signature,
 };
 
 const MIN_GROUP_NAME_CHARS: usize = 3;
 const MAX_GROUP_NAME_CHARS: usize = 32;
+#[cfg(feature = "client-crypto")]
 const STATE_VERSION: u8 = 1;
+#[cfg(feature = "client-crypto")]
 const MAX_SKIP: u32 = 64;
 const GROUP_MEMBER_DOMAIN: &[u8] = b"tacitus/group-member/v1\0";
 const GROUP_REVOKE_DOMAIN: &[u8] = b"tacitus/group-revoke/v1\0";
 const GROUP_DISSOLVE_DOMAIN: &[u8] = b"tacitus/group-dissolve/v1\0";
+#[cfg(feature = "client-crypto")]
 const GROUP_MSG_DOMAIN: &[u8] = b"tacitus/group-msg/v1\0";
 
 /// Generates a random 128-bit Group ID formatted in Crockford Base32 (`5-5-5-5-6`).
+#[cfg(feature = "client-crypto")]
 pub fn generate_group_id() -> Result<String, ProtocolError> {
     let id = random_array::<16>()?;
     Ok(format_group_id(&id))
@@ -160,7 +174,8 @@ pub fn verify_group_dissolve(
 }
 
 /// Per-group sending chain state and ephemeral P-256 signing key for Sender Keys.
-#[wasm_bindgen]
+#[cfg(feature = "client-crypto")]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub struct GroupSenderKey {
     group_id: [u8; 16],
     sender_id: [u8; 16],
@@ -170,12 +185,14 @@ pub struct GroupSenderKey {
     signing_key: SigningKey,
 }
 
+#[cfg(feature = "client-crypto")]
 impl Drop for GroupSenderKey {
     fn drop(&mut self) {
         self.chain_key.zeroize();
     }
 }
 
+#[cfg(feature = "client-crypto")]
 impl GroupSenderKey {
     /// Creates a fresh Sender Key with random `key_id`, `chain_key`, `iteration = 0`, and ephemeral P-256 signing key.
     pub fn new(group_id: &[u8], sender_id: &[u8]) -> Result<Self, ProtocolError> {
@@ -423,7 +440,8 @@ impl GroupSenderKey {
 }
 
 /// Per-sender receiving chain state for verifying and decrypting Sender Key group messages.
-#[wasm_bindgen]
+#[cfg(feature = "client-crypto")]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub struct GroupReceiverKey {
     group_id: [u8; 16],
     sender_id: [u8; 16],
@@ -434,6 +452,7 @@ pub struct GroupReceiverKey {
     skipped_keys: BTreeMap<u32, [u8; 32]>,
 }
 
+#[cfg(feature = "client-crypto")]
 impl Drop for GroupReceiverKey {
     fn drop(&mut self) {
         self.chain_key.zeroize();
@@ -443,6 +462,7 @@ impl Drop for GroupReceiverKey {
     }
 }
 
+#[cfg(feature = "client-crypto")]
 impl GroupReceiverKey {
     /// Initializes a receiver key from a pairwise-authenticated sender key distribution packet.
     pub fn from_distribution_json(
@@ -656,17 +676,20 @@ impl GroupReceiverKey {
     }
 }
 
+#[cfg(all(feature = "wasm", feature = "client-crypto"))]
 #[wasm_bindgen(js_name = generateGroupId)]
 pub fn wasm_generate_group_id() -> Result<String, JsValue> {
     generate_group_id().map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = formatGroupId)]
 pub fn wasm_format_group_id(id: &[u8]) -> Result<String, JsValue> {
     let id = fixed::<16>(id, "invalid Group ID").map_err(js_error)?;
     Ok(format_group_id(&id))
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = parseGroupId)]
 pub fn wasm_parse_group_id(value: &str) -> Result<Vec<u8>, JsValue> {
     parse_group_id(value)
@@ -674,11 +697,13 @@ pub fn wasm_parse_group_id(value: &str) -> Result<Vec<u8>, JsValue> {
         .map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = normalizeGroupName)]
 pub fn wasm_normalize_group_name(name: &str) -> Result<String, JsValue> {
     normalize_group_name(name).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = groupMemberPayload)]
 pub fn wasm_group_member_payload(
     group_id: &str,
@@ -693,6 +718,7 @@ pub fn wasm_group_member_payload(
     group_member_payload(&group_id, &creator_id, &member_id, epoch, group_name).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyGroupMember)]
 pub fn wasm_verify_group_member(
     group_id: &str,
@@ -708,6 +734,7 @@ pub fn wasm_verify_group_member(
         .map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = groupRevokePayload)]
 pub fn wasm_group_revoke_payload(
     group_id: &str,
@@ -721,6 +748,7 @@ pub fn wasm_group_revoke_payload(
     group_revoke_payload(&group_id, &creator_id, &revoked_member_id, epoch).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyGroupRevoke)]
 pub fn wasm_verify_group_revoke(
     group_id: &str,
@@ -734,6 +762,7 @@ pub fn wasm_verify_group_revoke(
     verify_group_revoke(&group_id, creator, &revoked_member_id, epoch, signature).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = groupDissolvePayload)]
 pub fn wasm_group_dissolve_payload(group_id: &str, creator_id: &str) -> Result<Vec<u8>, JsValue> {
     let group_id = parse_group_id(group_id).map_err(js_error)?;
@@ -741,6 +770,7 @@ pub fn wasm_group_dissolve_payload(group_id: &str, creator_id: &str) -> Result<V
     group_dissolve_payload(&group_id, &creator_id).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyGroupDissolve)]
 pub fn wasm_verify_group_dissolve(
     group_id: &str,
@@ -751,6 +781,7 @@ pub fn wasm_verify_group_dissolve(
     verify_group_dissolve(&group_id, creator, signature).map_err(js_error)
 }
 
+#[cfg(all(feature = "wasm", feature = "client-crypto"))]
 #[wasm_bindgen]
 impl GroupSenderKey {
     #[wasm_bindgen(constructor)]
@@ -838,6 +869,7 @@ impl GroupSenderKey {
     }
 }
 
+#[cfg(all(feature = "wasm", feature = "client-crypto"))]
 #[wasm_bindgen]
 impl GroupReceiverKey {
     #[wasm_bindgen(js_name = fromDistributionJson)]
@@ -894,6 +926,7 @@ impl GroupReceiverKey {
     }
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SenderKeyDistribution {
@@ -905,6 +938,7 @@ struct SenderKeyDistribution {
     signing_public: String,
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupSenderKeySnapshot {
@@ -917,6 +951,7 @@ struct GroupSenderKeySnapshot {
     signing_secret: String,
 }
 
+#[cfg(feature = "client-crypto")]
 impl Drop for GroupSenderKeySnapshot {
     fn drop(&mut self) {
         self.chain_key.zeroize();
@@ -924,6 +959,7 @@ impl Drop for GroupSenderKeySnapshot {
     }
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupSkippedKeySnapshot {
@@ -931,6 +967,7 @@ struct GroupSkippedKeySnapshot {
     message_key: String,
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupReceiverKeySnapshot {
@@ -944,6 +981,7 @@ struct GroupReceiverKeySnapshot {
     skipped_keys: Vec<GroupSkippedKeySnapshot>,
 }
 
+#[cfg(feature = "client-crypto")]
 impl Drop for GroupReceiverKeySnapshot {
     fn drop(&mut self) {
         self.chain_key.zeroize();
@@ -953,6 +991,7 @@ impl Drop for GroupReceiverKeySnapshot {
     }
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupMessageHeader {
@@ -964,6 +1003,7 @@ struct GroupMessageHeader {
     nonce: String,
 }
 
+#[cfg(feature = "client-crypto")]
 impl GroupMessageHeader {
     fn associated_data(&self) -> Result<Vec<u8>, ProtocolError> {
         let mut data = Vec::with_capacity(GROUP_MSG_DOMAIN.len() + 16 + 16 + 16 + 4 + 4 + 12);
@@ -978,6 +1018,7 @@ impl GroupMessageHeader {
     }
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupMessageEnvelope {
@@ -986,6 +1027,7 @@ struct GroupMessageEnvelope {
     signature: String,
 }
 
+#[cfg(feature = "client-crypto")]
 fn decode_signing_public(encoded: &str) -> Result<VerifyingKey, ProtocolError> {
     let signing_bytes = decode(encoded, "invalid sender signing key")?;
     if signing_bytes.len() != 65 || signing_bytes[0] != 0x04 {
@@ -1001,6 +1043,7 @@ fn check_epoch(epoch: u64) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+#[cfg(feature = "client-crypto")]
 fn generate_ephemeral_signing_key() -> Result<SigningKey, ProtocolError> {
     for _ in 0..32 {
         let mut bytes = random_array::<32>()?;
@@ -1013,6 +1056,7 @@ fn generate_ephemeral_signing_key() -> Result<SigningKey, ProtocolError> {
     Err(error("random generator unavailable"))
 }
 
+#[cfg(feature = "client-crypto")]
 fn decrypt_group_payload(
     message_key: &[u8; 32],
     nonce: &[u8; 12],
@@ -1035,7 +1079,7 @@ fn decrypt_group_payload(
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "client-crypto"))]
 mod tests {
     use super::*;
     use p256::{ecdsa::SigningKey, elliptic_curve::Generate};

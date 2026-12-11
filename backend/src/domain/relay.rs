@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 const MAX_RELAY_BODY_BYTES: usize = 48 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,7 +23,7 @@ impl RichiestaId {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CorpoCifrato(String);
+pub struct CorpoCifrato(Arc<str>);
 
 impl CorpoCifrato {
     pub fn new(value: impl Into<String>) -> Result<Self, ErroreDatoRelay> {
@@ -32,11 +34,19 @@ impl CorpoCifrato {
         if value.len() > MAX_RELAY_BODY_BYTES {
             return Err(ErroreDatoRelay::TroppoGrande);
         }
-        Ok(Self(value))
+        Ok(Self(Arc::<str>::from(value)))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn to_arc_str(&self) -> Arc<str> {
+        Arc::clone(&self.0)
+    }
+
+    pub fn into_arc_str(self) -> Arc<str> {
+        self.0
     }
 }
 

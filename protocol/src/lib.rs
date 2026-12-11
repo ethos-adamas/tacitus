@@ -2,64 +2,108 @@
 
 mod devices;
 mod groups;
+#[cfg(feature = "images")]
 mod images;
+#[cfg(feature = "client-crypto")]
+pub use devices::generate_device_id;
 pub use devices::{
     device_auth_payload, device_certificate_payload, device_revocation_payload, format_device_id,
-    generate_device_id, normalize_device_label, parse_device_id, verify_device_certificate,
-    verify_device_revocation, verify_direct_p256_signature, verify_webauthn_p256_signature,
-    webauthn_challenge_for_payload,
+    normalize_device_label, parse_device_id, verify_device_certificate, verify_device_revocation,
+    verify_direct_p256_signature, verify_webauthn_p256_signature, webauthn_challenge_for_payload,
 };
+#[cfg(feature = "client-crypto")]
+pub use groups::{GroupReceiverKey, GroupSenderKey, generate_group_id};
 pub use groups::{
-    GroupReceiverKey, GroupSenderKey, format_group_id, generate_group_id, group_dissolve_payload,
-    group_member_payload, group_revoke_payload, normalize_group_name, parse_group_id,
-    verify_group_dissolve, verify_group_member, verify_group_revoke,
+    format_group_id, group_dissolve_payload, group_member_payload, group_revoke_payload,
+    normalize_group_name, parse_group_id, verify_group_dissolve, verify_group_member,
+    verify_group_revoke,
 };
+#[cfg(feature = "images")]
 pub use images::encode_webp;
 
+#[cfg(feature = "client-crypto")]
 use aes_gcm_siv::{
     Aes256GcmSiv, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
+#[cfg(any(feature = "client-crypto", feature = "wasm"))]
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+#[cfg(feature = "client-crypto")]
 use hkdf::Hkdf;
+#[cfg(feature = "client-crypto")]
 use hmac::{Hmac, Mac};
-use p256::{
-    ecdsa::{Signature, VerifyingKey, signature::Verifier},
-    elliptic_curve::zeroize::{Zeroize, Zeroizing},
-};
+use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+#[cfg(feature = "client-crypto")]
+use p256::elliptic_curve::zeroize::{Zeroize, Zeroizing};
+#[cfg(feature = "client-crypto")]
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fmt, mem};
+use std::fmt;
+#[cfg(feature = "client-crypto")]
+use std::mem;
+#[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
+#[cfg(feature = "client-crypto")]
 use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
 
 const VERSION: u8 = 2;
+#[cfg(feature = "client-crypto")]
 const SESSION_STATE_VERSION: u8 = 1;
+#[cfg(feature = "client-crypto")]
 const MAX_SKIP: usize = 64;
 const MAX_NICKNAME_BYTES: usize = 24;
+#[cfg(feature = "client-crypto")]
 const MAX_TEXT_CHARACTERS: usize = 4_000;
+#[cfg(feature = "client-crypto")]
 const MAX_TEXT_BYTES: usize = 16_000;
+#[cfg(feature = "client-crypto")]
 const MAX_TIMESTAMP_MS: u64 = 8_640_000_000_000_000;
 /// Maximum timestamp representable losslessly in JavaScript (`Number.MAX_SAFE_INTEGER`) and SQLite `i64`.
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+#[cfg(feature = "client-crypto")]
 const CONTENT_VERSION: u8 = 3;
+#[cfg(feature = "client-crypto")]
 const MAX_CONTENT_BYTES: usize = 32_000;
+#[cfg(feature = "client-crypto")]
 const PADDING_BUCKETS: [usize; 8] = [256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768];
 const ID_DOMAIN: &[u8] = b"tacitus/id/v2\0";
 const AUTH_DOMAIN: &[u8] = b"tacitus/auth/v2\0";
 const RECONNECT_DOMAIN: &[u8] = b"tacitus/reconnect/v1\0";
 const NICKNAME_UPDATE_DOMAIN: &[u8] = b"tacitus/nickname/v1\0";
+#[cfg(feature = "client-crypto")]
 const HANDSHAKE_DOMAIN: &[u8] = b"tacitus/handshake/v2\0";
+#[cfg(feature = "client-crypto")]
 const MESSAGE_DOMAIN: &[u8] = b"tacitus/message/v2\0";
 const CONTACT_REQUEST_POW_DOMAIN: &[u8] = b"tacitus/contact-request-pow/v1\0";
 pub const CONTACT_REQUEST_POW_BITS: u8 = 16;
 const MAX_POW_BITS: u8 = 24;
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CROCKFORD_DECODE: [u8; 128] = {
+    let mut table = [0xFF_u8; 128];
+    let mut i = 0;
+    while i < CROCKFORD.len() {
+        let upper = CROCKFORD[i];
+        table[upper as usize] = i as u8;
+        if upper >= b'A' && upper <= b'Z' {
+            table[(upper + 32) as usize] = i as u8;
+        }
+        i += 1;
+    }
+    table[b'O' as usize] = 0;
+    table[b'o' as usize] = 0;
+    table[b'I' as usize] = 1;
+    table[b'i' as usize] = 1;
+    table[b'L' as usize] = 1;
+    table[b'l' as usize] = 1;
+    table
+};
+#[cfg(feature = "client-crypto")]
 type HandshakeKeys = (
     Zeroizing<[u8; 32]>,
     Zeroizing<[u8; 32]>,
     Zeroizing<[u8; 32]>,
 );
+#[cfg(feature = "client-crypto")]
 type RatchetKeyPair = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +121,7 @@ fn error(message: &'static str) -> ProtocolError {
     ProtocolError(message)
 }
 
-#[wasm_bindgen]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 #[derive(Clone, Debug)]
 pub struct IdentityDocument {
     nickname: String,
@@ -116,6 +160,7 @@ impl IdentityDocument {
         encode_identity_fields(&self.nickname, &self.public_key)
     }
 
+    #[cfg(feature = "client-crypto")]
     fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
         if bytes.len() < 3 || bytes[0] != VERSION {
             return Err(error("invalid identity document"));
@@ -135,6 +180,7 @@ impl IdentityDocument {
     }
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen]
 impl IdentityDocument {
     #[wasm_bindgen(constructor)]
@@ -187,45 +233,45 @@ pub fn format_tacitus_id(id: &[u8; 16]) -> String {
         *character = CROCKFORD[(value & 31) as usize];
         value >>= 5;
     }
-    let raw = String::from_utf8(code.to_vec()).expect("Crockford alphabet is UTF-8");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &raw[0..5],
-        &raw[5..10],
-        &raw[10..15],
-        &raw[15..20],
-        &raw[20..26]
-    )
+    let raw = std::str::from_utf8(&code).expect("Crockford alphabet is UTF-8");
+    let mut out = String::with_capacity(30);
+    out.push_str(&raw[0..5]);
+    out.push('-');
+    out.push_str(&raw[5..10]);
+    out.push('-');
+    out.push_str(&raw[10..15]);
+    out.push('-');
+    out.push_str(&raw[15..20]);
+    out.push('-');
+    out.push_str(&raw[20..26]);
+    out
 }
 
 pub fn parse_tacitus_id(value: &str) -> Result<[u8; 16], ProtocolError> {
-    let normalized: Vec<u8> = value
-        .bytes()
-        .filter(|byte| *byte != b'-' && !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_uppercase())
-        .collect();
-    if normalized.len() != 26 {
-        return Err(error("invalid Tacitus ID"));
-    }
-    let mut value = 0_u128;
-    for (index, byte) in normalized.into_iter().enumerate() {
-        let digit = match byte {
-            b'O' => 0,
-            b'I' | b'L' => 1,
-            _ => CROCKFORD
-                .iter()
-                .position(|candidate| *candidate == byte)
-                .ok_or_else(|| error("invalid Tacitus ID"))? as u8,
-        };
-        if index == 0 && digit > 7 {
+    let mut digits = [0_u8; 26];
+    let mut len = 0_usize;
+    for byte in value.bytes() {
+        if byte == b'-' || byte.is_ascii_whitespace() {
+            continue;
+        }
+        if len >= 26 || byte >= 128 {
             return Err(error("invalid Tacitus ID"));
         }
-        value = value
-            .checked_mul(32)
-            .and_then(|current| current.checked_add(u128::from(digit)))
-            .ok_or_else(|| error("invalid Tacitus ID"))?;
+        let digit = CROCKFORD_DECODE[usize::from(byte)];
+        if digit == 0xFF {
+            return Err(error("invalid Tacitus ID"));
+        }
+        digits[len] = digit;
+        len += 1;
     }
-    Ok(value.to_be_bytes())
+    if len != 26 || digits[0] > 7 {
+        return Err(error("invalid Tacitus ID"));
+    }
+    let mut acc = 0_u128;
+    for digit in digits {
+        acc = (acc << 5) | u128::from(digit);
+    }
+    Ok(acc.to_be_bytes())
 }
 
 pub fn authentication_payload(
@@ -321,6 +367,7 @@ pub fn verify_nickname_update(
     Ok(normalized)
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum HandshakeFrame {
@@ -342,6 +389,7 @@ enum HandshakeFrame {
     },
 }
 
+#[cfg(feature = "client-crypto")]
 struct InitiatorWaiting {
     own: IdentityDocument,
     expected_peer: [u8; 16],
@@ -350,6 +398,7 @@ struct InitiatorWaiting {
     ephemeral_public: [u8; 32],
 }
 
+#[cfg(feature = "client-crypto")]
 struct InitiatorSigning {
     own: IdentityDocument,
     peer: IdentityDocument,
@@ -362,6 +411,7 @@ struct InitiatorSigning {
     ratchet_public: [u8; 32],
 }
 
+#[cfg(feature = "client-crypto")]
 struct ResponderSigning {
     own: IdentityDocument,
     expected_peer: [u8; 16],
@@ -374,6 +424,7 @@ struct ResponderSigning {
     root: Zeroizing<[u8; 32]>,
 }
 
+#[cfg(feature = "client-crypto")]
 struct ResponderWaiting {
     own: IdentityDocument,
     expected_peer: [u8; 16],
@@ -384,6 +435,7 @@ struct ResponderWaiting {
     root: Zeroizing<[u8; 32]>,
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Clone)]
 struct SkippedKey {
     ratchet_key: [u8; 32],
@@ -391,12 +443,14 @@ struct SkippedKey {
     message_key: [u8; 32],
 }
 
+#[cfg(feature = "client-crypto")]
 impl Drop for SkippedKey {
     fn drop(&mut self) {
         self.message_key.zeroize();
     }
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Clone)]
 struct Ratchet {
     own: IdentityDocument,
@@ -414,6 +468,7 @@ struct Ratchet {
     skipped_keys: Vec<SkippedKey>,
 }
 
+#[cfg(feature = "client-crypto")]
 impl Drop for Ratchet {
     fn drop(&mut self) {
         self.root.zeroize();
@@ -423,6 +478,7 @@ impl Drop for Ratchet {
     }
 }
 
+#[cfg(feature = "client-crypto")]
 enum SessionState {
     InitiatorWaiting(InitiatorWaiting),
     InitiatorSigning(InitiatorSigning),
@@ -432,13 +488,15 @@ enum SessionState {
     Poisoned,
 }
 
-#[wasm_bindgen]
+#[cfg(feature = "client-crypto")]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub struct PeerSession {
     own_id: [u8; 16],
     state: SessionState,
     outbound: Option<String>,
 }
 
+#[cfg(feature = "client-crypto")]
 impl PeerSession {
     pub fn initiator(own: IdentityDocument, expected_peer: &[u8]) -> Result<Self, ProtocolError> {
         let expected_peer = fixed::<16>(expected_peer, "invalid peer identity")?;
@@ -912,13 +970,84 @@ impl PeerSession {
             return Ok(message);
         }
 
-        let mut candidate = ratchet.clone();
-        if peer_public != candidate.peer_public {
-            if envelope.header.previous_chain_length > candidate.received {
-                candidate.skip_receiving_keys(envelope.header.previous_chain_length)?;
+        // Fast path: same receiving ratchet chain avoids cloning Ratchet + up to 64 SkippedKeys.
+        if peer_public == ratchet.peer_public {
+            if envelope.header.message_number < ratchet.received {
+                return Err(error("out-of-order or replayed message"));
             }
-            candidate.ratchet(peer_public)?;
+            let skip = envelope.header.message_number - ratchet.received;
+            if skip as usize > MAX_SKIP {
+                return Err(error("excessive skipped messages"));
+            }
+            let next_received = envelope
+                .header
+                .message_number
+                .checked_add(1)
+                .ok_or_else(|| error("message counter exhausted"))?;
+
+            if skip == 0 {
+                let (mut next_chain, mut message_key) = chain_keys(&ratchet.receiving_chain);
+                let decrypted =
+                    decrypt_ratchet_payload(&message_key, &nonce, &associated_data, &ciphertext);
+                message_key.zeroize();
+                let message = match decrypted {
+                    Ok(message) => message,
+                    Err(err) => {
+                        next_chain.zeroize();
+                        return Err(err);
+                    }
+                };
+                ratchet.receiving_chain.zeroize();
+                ratchet.receiving_chain = next_chain;
+                next_chain.zeroize();
+                ratchet.received = next_received;
+                return Ok(message);
+            }
+
+            let mut candidate_chain = ratchet.receiving_chain;
+            let mut newly_skipped = Vec::with_capacity(skip as usize);
+            let mut msg_num = ratchet.received;
+            while msg_num < envelope.header.message_number {
+                let (mut next_chain, msg_key) = chain_keys(&candidate_chain);
+                candidate_chain.zeroize();
+                candidate_chain = next_chain;
+                next_chain.zeroize();
+                newly_skipped.push(SkippedKey {
+                    ratchet_key: peer_public,
+                    message_number: msg_num,
+                    message_key: msg_key,
+                });
+                msg_num += 1;
+            }
+            let (mut next_chain, mut message_key) = chain_keys(&candidate_chain);
+            candidate_chain.zeroize();
+            let decrypted =
+                decrypt_ratchet_payload(&message_key, &nonce, &associated_data, &ciphertext);
+            message_key.zeroize();
+            let message = match decrypted {
+                Ok(message) => message,
+                Err(err) => {
+                    next_chain.zeroize();
+                    drop(newly_skipped);
+                    return Err(err);
+                }
+            };
+            ratchet.receiving_chain.zeroize();
+            ratchet.receiving_chain = next_chain;
+            next_chain.zeroize();
+            ratchet.received = next_received;
+            for skipped in newly_skipped {
+                let key = skipped.message_key;
+                ratchet.store_skipped_key(skipped.ratchet_key, skipped.message_number, key);
+            }
+            return Ok(message);
         }
+
+        let mut candidate = ratchet.clone();
+        if envelope.header.previous_chain_length > candidate.received {
+            candidate.skip_receiving_keys(envelope.header.previous_chain_length)?;
+        }
+        candidate.ratchet(peer_public)?;
         if envelope.header.message_number < candidate.received {
             return Err(error("out-of-order or replayed message"));
         }
@@ -1083,6 +1212,7 @@ impl PeerSession {
     }
 }
 
+#[cfg(feature = "client-crypto")]
 impl Ratchet {
     fn skip_receiving_keys(&mut self, until: u32) -> Result<(), ProtocolError> {
         let skip = until
@@ -1155,6 +1285,7 @@ impl Ratchet {
     }
 }
 
+#[cfg(all(feature = "wasm", feature = "client-crypto"))]
 #[wasm_bindgen]
 impl PeerSession {
     #[wasm_bindgen(js_name = start)]
@@ -1269,6 +1400,7 @@ impl PeerSession {
     }
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = authenticationPayload)]
 pub fn wasm_authentication_payload(
     nickname: &str,
@@ -1280,6 +1412,7 @@ pub fn wasm_authentication_payload(
     authentication_payload(&identity, &nonce).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = reconnectReceiptPayload)]
 pub fn wasm_reconnect_receipt_payload(
     beneficiary_id: &str,
@@ -1290,6 +1423,7 @@ pub fn wasm_reconnect_receipt_payload(
     reconnect_receipt_payload(&beneficiary, &signer).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyReconnectReceipt)]
 pub fn wasm_verify_reconnect_receipt(
     beneficiary_id: &str,
@@ -1300,11 +1434,13 @@ pub fn wasm_verify_reconnect_receipt(
     verify_reconnect_receipt(&beneficiary, signer, signature).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = normalizeNickname)]
 pub fn wasm_normalize_nickname(nickname: &str) -> Result<String, JsValue> {
     normalize_nickname(nickname).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = nicknameUpdatePayload)]
 pub fn wasm_nickname_update_payload(
     tacitus_id: &str,
@@ -1315,6 +1451,7 @@ pub fn wasm_nickname_update_payload(
     nickname_update_payload(&tid, new_nickname, updated_at).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyNicknameUpdate)]
 pub fn wasm_verify_nickname_update(
     tacitus_id: &str,
@@ -1387,6 +1524,7 @@ pub fn solve_contact_request_pow(
     Err(error("proof-of-work solution not found"))
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = solveContactRequestPow)]
 pub fn wasm_solve_contact_request_pow(from_id: &str, to_id: &str) -> Result<u32, JsValue> {
     let from = parse_tacitus_id(from_id).map_err(js_error)?;
@@ -1394,6 +1532,7 @@ pub fn wasm_solve_contact_request_pow(from_id: &str, to_id: &str) -> Result<u32,
     solve_contact_request_pow(&from, &to, CONTACT_REQUEST_POW_BITS).map_err(js_error)
 }
 
+#[cfg(feature = "wasm")]
 #[wasm_bindgen(js_name = verifyContactRequestPow)]
 pub fn wasm_verify_contact_request_pow(
     from_id: &str,
@@ -1410,6 +1549,7 @@ pub fn wasm_verify_contact_request_pow(
     ))
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Clone, Serialize, Deserialize)]
 struct MessageHeader {
     session_id: String,
@@ -1422,6 +1562,7 @@ struct MessageHeader {
     nonce: String,
 }
 
+#[cfg(feature = "client-crypto")]
 impl MessageHeader {
     fn associated_data(&self) -> Result<Vec<u8>, ProtocolError> {
         let mut data = Vec::with_capacity(160);
@@ -1441,6 +1582,7 @@ impl MessageHeader {
     }
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessageEnvelope {
@@ -1448,6 +1590,7 @@ struct MessageEnvelope {
     ciphertext: String,
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DecryptedMessage {
     pub message_id: String,
@@ -1457,6 +1600,7 @@ pub struct DecryptedMessage {
     pub content: Option<String>,
 }
 
+#[cfg(feature = "client-crypto")]
 fn transcript(
     session_id: &[u8; 16],
     initiator_id: &[u8; 16],
@@ -1475,6 +1619,7 @@ fn transcript(
     .concat()
 }
 
+#[cfg(feature = "client-crypto")]
 fn role_signature_payload(transcript: &[u8], role: u8, ratchet_key: Option<&[u8; 32]>) -> Vec<u8> {
     let mut payload = Vec::with_capacity(transcript.len() + 33);
     payload.extend_from_slice(transcript);
@@ -1485,6 +1630,7 @@ fn role_signature_payload(transcript: &[u8], role: u8, ratchet_key: Option<&[u8;
     payload
 }
 
+#[cfg(feature = "client-crypto")]
 fn handshake_keys(shared: &[u8; 32], transcript: &[u8]) -> Result<HandshakeKeys, ProtocolError> {
     let salt = Sha256::digest(transcript);
     let hkdf = Hkdf::<Sha256>::new(Some(&salt), shared);
@@ -1495,6 +1641,7 @@ fn handshake_keys(shared: &[u8; 32], transcript: &[u8]) -> Result<HandshakeKeys,
     ))
 }
 
+#[cfg(feature = "client-crypto")]
 fn hkdf_key(hkdf: &Hkdf<Sha256>, label: &[u8]) -> Result<Zeroizing<[u8; 32]>, ProtocolError> {
     let mut key = Zeroizing::new([0_u8; 32]);
     hkdf.expand(label, &mut *key)
@@ -1502,11 +1649,13 @@ fn hkdf_key(hkdf: &Hkdf<Sha256>, label: &[u8]) -> Result<Zeroizing<[u8; 32]>, Pr
     Ok(key)
 }
 
+#[cfg(feature = "client-crypto")]
 fn ratchet_keys(root: &[u8; 32], shared: &[u8; 32]) -> Result<RatchetKeyPair, ProtocolError> {
     let hkdf = Hkdf::<Sha256>::new(Some(root), shared);
     Ok((hkdf_key(&hkdf, b"root")?, hkdf_key(&hkdf, b"chain")?))
 }
 
+#[cfg(feature = "client-crypto")]
 fn chain_keys(chain: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     type HmacSha256 = Hmac<Sha256>;
     let mut next = <HmacSha256 as Mac>::new_from_slice(chain).expect("HMAC accepts any key size");
@@ -1519,6 +1668,7 @@ fn chain_keys(chain: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     (next, message)
 }
 
+#[cfg(feature = "client-crypto")]
 fn checked_dh(secret: &[u8; 32], public: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, ProtocolError> {
     let shared = Zeroizing::new(x25519(*secret, *public));
     if *shared == [0; 32] {
@@ -1540,6 +1690,7 @@ fn verify_signature(
         .map_err(|_| error("identity signature verification failed"))
 }
 
+#[cfg(feature = "client-crypto")]
 fn encode_signed_identity(
     identity: &IdentityDocument,
     signature: &[u8],
@@ -1551,6 +1702,7 @@ fn encode_signed_identity(
     Ok(bytes)
 }
 
+#[cfg(feature = "client-crypto")]
 fn decode_signed_identity(bytes: &[u8]) -> Result<(IdentityDocument, Vec<u8>), ProtocolError> {
     let (document, remaining) = take_bytes(bytes)?;
     let (signature, trailing) = take_bytes(remaining)?;
@@ -1560,6 +1712,7 @@ fn decode_signed_identity(bytes: &[u8]) -> Result<(IdentityDocument, Vec<u8>), P
     Ok((IdentityDocument::decode(document)?, signature.to_vec()))
 }
 
+#[cfg(feature = "client-crypto")]
 pub(crate) fn validate_message_text(text: &str, created_at: u64) -> Result<(), ProtocolError> {
     if text.chars().count() > MAX_TEXT_CHARACTERS
         || text.len() > MAX_TEXT_BYTES
@@ -1571,6 +1724,7 @@ pub(crate) fn validate_message_text(text: &str, created_at: u64) -> Result<(), P
     Ok(())
 }
 
+#[cfg(feature = "client-crypto")]
 pub(crate) fn validate_message_content(
     content: &str,
     created_at: u64,
@@ -1581,10 +1735,12 @@ pub(crate) fn validate_message_content(
     Ok(())
 }
 
+#[cfg(feature = "client-crypto")]
 fn padded_plaintext(text: &str, created_at: u64, version: u8) -> Result<Vec<u8>, ProtocolError> {
     padded_plaintext_with_id(text, created_at, version, random_array::<16>()?)
 }
 
+#[cfg(feature = "client-crypto")]
 pub(crate) fn padded_plaintext_with_id(
     text: &str,
     created_at: u64,
@@ -1609,6 +1765,7 @@ pub(crate) fn padded_plaintext_with_id(
     Ok(plaintext)
 }
 
+#[cfg(feature = "client-crypto")]
 fn decode_padded_plaintext(bytes: &[u8]) -> Result<DecryptedMessage, ProtocolError> {
     if !PADDING_BUCKETS.contains(&bytes.len())
         || bytes.len() < 27
@@ -1640,18 +1797,20 @@ fn decode_padded_plaintext(bytes: &[u8]) -> Result<DecryptedMessage, ProtocolErr
     if (!is_content && text.chars().count() > MAX_TEXT_CHARACTERS) || text.is_empty() {
         return Err(error("invalid message length"));
     }
+    let (text, content) = if is_content {
+        (String::new(), Some(text))
+    } else {
+        (text, None)
+    };
     Ok(DecryptedMessage {
         message_id,
         created_at,
-        text: if is_content {
-            String::new()
-        } else {
-            text.clone()
-        },
-        content: is_content.then_some(text),
+        text,
+        content,
     })
 }
 
+#[cfg(feature = "client-crypto")]
 fn seal(
     key: &[u8; 32],
     associated_data: &[u8],
@@ -1671,6 +1830,7 @@ fn seal(
     Ok((nonce, ciphertext))
 }
 
+#[cfg(feature = "client-crypto")]
 fn open(
     key: &[u8; 32],
     associated_data: &[u8],
@@ -1696,6 +1856,7 @@ fn put_bytes(target: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+#[cfg(feature = "client-crypto")]
 fn take_bytes(bytes: &[u8]) -> Result<(&[u8], &[u8]), ProtocolError> {
     if bytes.len() < 2 {
         return Err(error("truncated field"));
@@ -1707,18 +1868,22 @@ fn take_bytes(bytes: &[u8]) -> Result<(&[u8], &[u8]), ProtocolError> {
     Ok((&bytes[2..2 + length], &bytes[2 + length..]))
 }
 
+#[cfg(feature = "client-crypto")]
 fn decode_handshake(frame: &str) -> Result<HandshakeFrame, ProtocolError> {
     serde_json::from_str(frame).map_err(|_| error("invalid handshake frame"))
 }
 
+#[cfg(feature = "client-crypto")]
 fn encode(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
+#[cfg(any(feature = "client-crypto", feature = "wasm"))]
 fn decode(value: &str, message: &'static str) -> Result<Vec<u8>, ProtocolError> {
     URL_SAFE_NO_PAD.decode(value).map_err(|_| error(message))
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdentitySnapshot {
@@ -1726,6 +1891,7 @@ struct IdentitySnapshot {
     public_key: String,
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PeerSkippedKeySnapshot {
@@ -1734,6 +1900,7 @@ struct PeerSkippedKeySnapshot {
     message_key: String,
 }
 
+#[cfg(feature = "client-crypto")]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PeerSessionSnapshot {
@@ -1753,6 +1920,7 @@ struct PeerSessionSnapshot {
     skipped_keys: Vec<PeerSkippedKeySnapshot>,
 }
 
+#[cfg(feature = "client-crypto")]
 impl Drop for PeerSessionSnapshot {
     fn drop(&mut self) {
         self.root.zeroize();
@@ -1765,6 +1933,7 @@ impl Drop for PeerSessionSnapshot {
     }
 }
 
+#[cfg(feature = "client-crypto")]
 fn decrypt_ratchet_payload(
     message_key: &[u8; 32],
     nonce: &[u8; 12],
@@ -1787,6 +1956,7 @@ fn decrypt_ratchet_payload(
     result
 }
 
+#[cfg(any(feature = "client-crypto", feature = "wasm"))]
 fn decode_fixed<const N: usize>(
     value: &str,
     message: &'static str,
@@ -1794,6 +1964,7 @@ fn decode_fixed<const N: usize>(
     fixed(&decode(value, message)?, message)
 }
 
+#[cfg(feature = "client-crypto")]
 pub(crate) fn decode_secret_fixed<const N: usize>(
     value: &str,
     message: &'static str,
@@ -1808,12 +1979,14 @@ fn fixed<const N: usize>(bytes: &[u8], message: &'static str) -> Result<[u8; N],
     bytes.try_into().map_err(|_| error(message))
 }
 
+#[cfg(feature = "client-crypto")]
 fn random_array<const N: usize>() -> Result<[u8; N], ProtocolError> {
     let mut bytes = [0_u8; N];
     getrandom::fill(&mut bytes).map_err(|_| error("random generator unavailable"))?;
     Ok(bytes)
 }
 
+#[cfg(feature = "wasm")]
 fn js_error(error: ProtocolError) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
@@ -1821,86 +1994,235 @@ fn js_error(error: ProtocolError) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p256::{
-        ecdsa::{Signature, SigningKey, signature::Signer},
-        elliptic_curve::Generate,
-    };
 
-    fn test_identity(nickname: &str) -> (SigningKey, IdentityDocument) {
-        let key = SigningKey::generate();
-        let public_key = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
-        (key, IdentityDocument::new(nickname, public_key).unwrap())
-    }
+    #[test]
+    fn parse_tacitus_id_lookup_table_handles_roundtrip_aliases_case_whitespace_and_rejects_invalid()
+    {
+        // Given: boundary 128-bit IDs (zero, max, mixed pattern)
+        let samples = [
+            [0x00_u8; 16],
+            [0xFF_u8; 16],
+            [
+                0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54,
+                0x32, 0x10,
+            ],
+        ];
 
-    fn sign_handshake(session: &mut PeerSession, key: &SigningKey) {
-        let signature: Signature = key.sign(&session.signature_payload().unwrap());
-        session
-            .complete_signature(signature.to_bytes().as_slice())
-            .unwrap();
-    }
+        // When / Then: roundtrip, lowercase, hyphens/whitespace, and Crockford aliases (O->0, I/L->1) all match
+        for raw in samples {
+            let formatted = format_tacitus_id(&raw);
+            assert_eq!(parse_tacitus_id(&formatted).unwrap(), raw);
+            assert_eq!(
+                parse_tacitus_id(&format!("  {} \n", formatted.to_ascii_lowercase())).unwrap(),
+                raw
+            );
+            let aliased = formatted
+                .replace('0', "o")
+                .replace('1', "l")
+                .replace('-', " ");
+            assert_eq!(parse_tacitus_id(&aliased).unwrap(), raw);
+            let aliased_i = formatted.replace('1', "I");
+            assert_eq!(parse_tacitus_id(&aliased_i).unwrap(), raw);
+        }
 
-    fn connected_sessions() -> (PeerSession, PeerSession) {
-        let (alice_key, alice) = test_identity("alice");
-        let (bob_key, bob) = test_identity("bob");
-        let mut alice_session = PeerSession::initiator(alice, bob.id()).unwrap();
-        let offer = alice_session.take_outbound().unwrap();
-        let mut bob_session = PeerSession::responder(bob, alice_session.own_id(), &offer).unwrap();
-        sign_handshake(&mut bob_session, &bob_key);
-        alice_session
-            .receive_handshake(&bob_session.take_outbound().unwrap())
-            .unwrap();
-        sign_handshake(&mut alice_session, &alice_key);
-        bob_session
-            .receive_handshake(&alice_session.take_outbound().unwrap())
-            .unwrap();
-        (alice_session, bob_session)
+        // Invalid inputs: first digit > 7 (130-bit overflow), forbidden 'U', wrong length, non-ASCII
+        assert!(parse_tacitus_id("80000-00000-00000-00000-000000").is_err());
+        assert!(parse_tacitus_id("00000-00000-00000-00000-00000U").is_err());
+        assert!(parse_tacitus_id("00000-00000-00000-00000-00000").is_err());
+        assert!(parse_tacitus_id("00000-00000-00000-00000-0000000").is_err());
+        assert!(parse_tacitus_id("00000-00000-00000-00000-00000é").is_err());
     }
 
     #[test]
-    fn peer_session_encrypt_with_id_preserves_exact_message_id_and_rejects_invalid_ids() {
-        let (mut alice, mut bob) = connected_sessions();
-        let expected_id = encode(&[0x42_u8; 16]);
-        let content_id = encode(&[0x99_u8; 16]);
-        let content_payload = r#"{"type":"chat.reply","replyTo":"abc","text":"risposta"}"#;
+    fn core_backend_protocol_surface_works_without_default_features() {
+        use p256::{
+            ecdsa::{Signature, SigningKey, signature::Signer},
+            elliptic_curve::Generate,
+        };
 
-        let text_envelope = alice
-            .encrypt_with_id("ciao con id", 1_777_000_000_000, &expected_id)
-            .unwrap();
-        let text_decrypted = bob.decrypt(&text_envelope).unwrap();
-        assert_eq!(text_decrypted.message_id, expected_id);
-        assert_eq!(text_decrypted.text, "ciao con id");
-        assert_eq!(text_decrypted.content, None);
+        // Given: an identity keypair and nonce (no wasm/client-crypto/images features needed)
+        let sk = SigningKey::generate();
+        let pk = sk.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+        let doc = IdentityDocument::new("alice", pk.clone()).unwrap();
+        let peer_sk = SigningKey::generate();
+        let peer_pk = peer_sk
+            .verifying_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
+        let peer_doc = IdentityDocument::new("bob", peer_pk).unwrap();
 
-        let content_envelope = alice
-            .encrypt_content_with_id(content_payload, 1_777_000_000_001, &content_id)
-            .unwrap();
-        let content_decrypted = bob.decrypt(&content_envelope).unwrap();
-        assert_eq!(content_decrypted.message_id, content_id);
-        assert_eq!(content_decrypted.text, "");
-        assert_eq!(content_decrypted.content.as_deref(), Some(content_payload));
+        // When / Then: auth, reconnect receipt, nickname update, group cert, and PoW all verify
+        let auth_sig: Signature = sk.sign(&authentication_payload(&doc, &[5_u8; 32]).unwrap());
+        verify_authentication(&doc, &[5_u8; 32], auth_sig.to_bytes().as_slice()).unwrap();
 
-        let short_id = encode(&[1_u8; 15]);
-        let long_id = encode(&[1_u8; 17]);
-        assert!(alice.encrypt_with_id("ciao", 1, &short_id).is_err());
-        assert!(alice.encrypt_with_id("ciao", 1, &long_id).is_err());
-        assert!(alice.encrypt_with_id("ciao", 1, "not!base64url==").is_err());
-        assert!(
-            alice
-                .encrypt_content_with_id(content_payload, 1, &short_id)
-                .is_err()
-        );
-        assert!(
-            alice
-                .encrypt_content_with_id(content_payload, 1, &long_id)
-                .is_err()
-        );
-        assert!(
-            alice
-                .encrypt_content_with_id(content_payload, 1, "")
-                .is_err()
+        let rr_sig: Signature =
+            sk.sign(&reconnect_receipt_payload(peer_doc.id(), doc.id()).unwrap());
+        verify_reconnect_receipt(peer_doc.id(), &doc, rr_sig.to_bytes().as_slice()).unwrap();
+
+        let nick_sig: Signature =
+            sk.sign(&nickname_update_payload(doc.id(), "alice_v2", 123).unwrap());
+        assert_eq!(
+            verify_nickname_update(
+                doc.id(),
+                "alice_v2",
+                123,
+                &pk,
+                nick_sig.to_bytes().as_slice()
+            )
+            .unwrap(),
+            "alice_v2"
         );
 
-        let after_error = alice.encrypt("dopo errore", 1_777_000_000_002).unwrap();
-        assert_eq!(bob.decrypt(&after_error).unwrap().text, "dopo errore");
+        let gid = [0x5A_u8; 16];
+        let gm_sig: Signature =
+            sk.sign(&group_member_payload(&gid, doc.id(), peer_doc.id(), 1, "CoreRoom").unwrap());
+        verify_group_member(
+            &gid,
+            &doc,
+            peer_doc.id(),
+            1,
+            "CoreRoom",
+            gm_sig.to_bytes().as_slice(),
+        )
+        .unwrap();
+
+        let pow_nonce = solve_contact_request_pow(doc.id(), peer_doc.id(), 8).unwrap();
+        assert!(verify_contact_request_pow(
+            doc.id(),
+            peer_doc.id(),
+            u64::from(pow_nonce),
+            8
+        ));
+    }
+
+    #[cfg(feature = "client-crypto")]
+    mod client_crypto_tests {
+        use super::*;
+        use p256::{
+            ecdsa::{Signature, SigningKey, signature::Signer},
+            elliptic_curve::Generate,
+        };
+
+        fn test_identity(nickname: &str) -> (SigningKey, IdentityDocument) {
+            let key = SigningKey::generate();
+            let public_key = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+            (key, IdentityDocument::new(nickname, public_key).unwrap())
+        }
+
+        fn sign_handshake(session: &mut PeerSession, key: &SigningKey) {
+            let signature: Signature = key.sign(&session.signature_payload().unwrap());
+            session
+                .complete_signature(signature.to_bytes().as_slice())
+                .unwrap();
+        }
+
+        fn connected_sessions() -> (PeerSession, PeerSession) {
+            let (alice_key, alice) = test_identity("alice");
+            let (bob_key, bob) = test_identity("bob");
+            let mut alice_session = PeerSession::initiator(alice, bob.id()).unwrap();
+            let offer = alice_session.take_outbound().unwrap();
+            let mut bob_session =
+                PeerSession::responder(bob, alice_session.own_id(), &offer).unwrap();
+            sign_handshake(&mut bob_session, &bob_key);
+            alice_session
+                .receive_handshake(&bob_session.take_outbound().unwrap())
+                .unwrap();
+            sign_handshake(&mut alice_session, &alice_key);
+            bob_session
+                .receive_handshake(&alice_session.take_outbound().unwrap())
+                .unwrap();
+            (alice_session, bob_session)
+        }
+
+        #[test]
+        fn peer_session_encrypt_with_id_preserves_exact_message_id_and_rejects_invalid_ids() {
+            let (mut alice, mut bob) = connected_sessions();
+            let expected_id = encode(&[0x42_u8; 16]);
+            let content_id = encode(&[0x99_u8; 16]);
+            let content_payload = r#"{"type":"chat.reply","replyTo":"abc","text":"risposta"}"#;
+
+            let text_envelope = alice
+                .encrypt_with_id("ciao con id", 1_777_000_000_000, &expected_id)
+                .unwrap();
+            let text_decrypted = bob.decrypt(&text_envelope).unwrap();
+            assert_eq!(text_decrypted.message_id, expected_id);
+            assert_eq!(text_decrypted.text, "ciao con id");
+            assert_eq!(text_decrypted.content, None);
+
+            let content_envelope = alice
+                .encrypt_content_with_id(content_payload, 1_777_000_000_001, &content_id)
+                .unwrap();
+            let content_decrypted = bob.decrypt(&content_envelope).unwrap();
+            assert_eq!(content_decrypted.message_id, content_id);
+            assert_eq!(content_decrypted.text, "");
+            assert_eq!(content_decrypted.content.as_deref(), Some(content_payload));
+
+            let short_id = encode(&[1_u8; 15]);
+            let long_id = encode(&[1_u8; 17]);
+            assert!(alice.encrypt_with_id("ciao", 1, &short_id).is_err());
+            assert!(alice.encrypt_with_id("ciao", 1, &long_id).is_err());
+            assert!(alice.encrypt_with_id("ciao", 1, "not!base64url==").is_err());
+            assert!(
+                alice
+                    .encrypt_content_with_id(content_payload, 1, &short_id)
+                    .is_err()
+            );
+            assert!(
+                alice
+                    .encrypt_content_with_id(content_payload, 1, &long_id)
+                    .is_err()
+            );
+            assert!(
+                alice
+                    .encrypt_content_with_id(content_payload, 1, "")
+                    .is_err()
+            );
+
+            let after_error = alice.encrypt("dopo errore", 1_777_000_000_002).unwrap();
+            assert_eq!(bob.decrypt(&after_error).unwrap().text, "dopo errore");
+        }
+
+        #[test]
+        fn peer_session_decrypt_fast_path_preserves_atomicity_out_of_order_and_dh_ratchet() {
+            // Given: a ready session with a burst of in-order messages, tampered frames, out-of-order skips, and DH turns
+            let (mut alice, mut bob) = connected_sessions();
+
+            // When: decrypting an in-order burst and injecting a tampered ciphertext mid-stream
+            let m0 = alice.encrypt("msg-0", 1_777_000_000_000).unwrap();
+            let m1 = alice.encrypt("msg-1", 1_777_000_000_001).unwrap();
+            let m2 = alice.encrypt("msg-2", 1_777_000_000_002).unwrap();
+            let m3 = alice.encrypt("msg-3", 1_777_000_000_003).unwrap();
+
+            assert_eq!(bob.decrypt(&m0).unwrap().text, "msg-0");
+
+            // Tamper ciphertext of m1 on the in-order fast path
+            let mut tampered: serde_json::Value = serde_json::from_str(&m1).unwrap();
+            let mut raw_ct = decode(tampered["ciphertext"].as_str().unwrap(), "ct").unwrap();
+            raw_ct[0] ^= 0xFF;
+            tampered["ciphertext"] = serde_json::Value::String(encode(&raw_ct));
+            assert!(bob.decrypt(&tampered.to_string()).is_err());
+
+            // Then: ratchet state was NOT corrupted by failed fast-path decryption; genuine m1 still decrypts
+            assert_eq!(bob.decrypt(&m1).unwrap().text, "msg-1");
+            // Replay of m1 is rejected on the fast path
+            assert!(bob.decrypt(&m1).is_err());
+
+            // Out-of-order delivery on same chain (m3 before m2) + tampered m3 check + DH ratchet turn
+            let mut tampered_m3: serde_json::Value = serde_json::from_str(&m3).unwrap();
+            let mut raw_ct3 = decode(tampered_m3["ciphertext"].as_str().unwrap(), "ct").unwrap();
+            raw_ct3[0] ^= 0x01;
+            tampered_m3["ciphertext"] = serde_json::Value::String(encode(&raw_ct3));
+            assert!(bob.decrypt(&tampered_m3.to_string()).is_err());
+
+            assert_eq!(bob.decrypt(&m3).unwrap().text, "msg-3");
+            assert_eq!(bob.decrypt(&m2).unwrap().text, "msg-2");
+
+            // DH ratchet turn (Bob replies -> Alice decrypts -> Alice replies -> Bob decrypts)
+            let b0 = bob.encrypt("bob-reply", 1_777_000_000_010).unwrap();
+            assert_eq!(alice.decrypt(&b0).unwrap().text, "bob-reply");
+            let a_after = alice.encrypt("alice-turn-2", 1_777_000_000_011).unwrap();
+            assert_eq!(bob.decrypt(&a_after).unwrap().text, "alice-turn-2");
+        }
     }
 }

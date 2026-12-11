@@ -146,7 +146,7 @@ pub(super) async fn gestisci_connessione(
         metriche: metriche.clone(),
         inizio: Instant::now(),
     };
-    if invia_iniziali(&mut socket, &relay, &iniziali, vapid_public_key.as_deref()).await {
+    if invia_iniziali(&mut socket, &relay, iniziali, vapid_public_key.as_deref()).await {
         esegui_actor_sessione(
             socket,
             relay.clone(),
@@ -169,7 +169,7 @@ pub(super) async fn gestisci_connessione(
 async fn invia_iniziali(
     socket: &mut WebSocket,
     relay: &RelayHandle,
-    iniziali: &[EventoSessioneAccodabile],
+    iniziali: Vec<EventoSessioneAccodabile>,
     vapid_public_key: Option<&str>,
 ) -> bool {
     let mut consegnati = Vec::new();
@@ -180,7 +180,7 @@ async fn invia_iniziali(
                 .conferma_consegne_coda(std::mem::take(&mut consegnati))
                 .await;
         }
-        let frame = match item.evento.clone() {
+        let frame = match item.evento {
             EventoSessione::AutenticazioneCompletata {
                 nickname,
                 identity_nickname,
@@ -822,7 +822,10 @@ async fn chiudi_socket(socket: &mut WebSocket, motivo: MotivoChiusura) -> Result
 }
 
 fn nuova_sessione() -> SessionId {
-    SessionId::new(URL_SAFE_NO_PAD.encode::<[u8; 16]>(rand::random()))
+    let mut bytes = [0_u8; 16];
+    p256::elliptic_curve::common::getrandom::fill(&mut bytes)
+        .expect("generatore casuale OS non disponibile");
+    SessionId::new(URL_SAFE_NO_PAD.encode(bytes))
         .expect("un identificativo casuale è sempre valido")
 }
 

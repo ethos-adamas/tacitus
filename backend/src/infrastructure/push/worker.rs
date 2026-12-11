@@ -10,7 +10,11 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use p256::ecdsa::VerifyingKey;
-use reqwest::{StatusCode, header, redirect};
+use reqwest::{
+    StatusCode,
+    dns::{Addrs, Name, Resolve, Resolving},
+    header, redirect,
+};
 use tokio::{
     sync::{Semaphore, mpsc},
     task::{JoinHandle, JoinSet},
@@ -250,9 +254,144 @@ pub trait PushTransport: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = EsitoHttpPush> + Send + 'a>>;
 }
 
-/// Production anti-SSRF HTTP transport: DNS resolution check + IP pinning + zero redirects + pure-Rust TLS.
+type DnsLookupFn = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Validates that a DNS resolution yielded at least one address and that every IP is globally routable.
+pub fn validate_resolved_addrs(
+    addrs: Vec<SocketAddr>,
+) -> Result<Vec<SocketAddr>, ErroreValidazionePush> {
+    if addrs.is_empty() || !addrs.iter().all(|addr| is_globally_routable_ip(addr.ip())) {
+        return Err(ErroreValidazionePush::EndpointNonValido);
+    }
+    Ok(addrs)
+}
+
+/// Custom `reqwest::dns::Resolve` implementation that resolves hosts via `tokio::net::lookup_host`
+/// and rejects any non-globally-routable IP (preventing DNS rebinding and SSRF) while allowing a
+/// single shared `reqwest::Client` to reuse TLS sessions and HTTP/2 connections.
 #[derive(Clone, Default)]
-pub struct ReqwestPushTransport;
+pub struct AntiSsrfDnsResolver {
+    lookup: Option<DnsLookupFn>,
+}
+
+impl AntiSsrfDnsResolver {
+    pub fn new() -> Self {
+        Self { lookup: None }
+    }
+
+    /// Creates a resolver backed by a custom lookup function (for deterministic anti-SSRF testing).
+    pub fn with_lookup<F, Fut>(lookup: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'static,
+    {
+        Self {
+            lookup: Some(Arc::new(move |host| Box::pin(lookup(host)))),
+        }
+    }
+}
+
+impl Resolve for AntiSsrfDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        let custom_lookup = self.lookup.clone();
+        Box::pin(async move {
+            let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+            if let Ok(ip) = trimmed.parse::<IpAddr>() {
+                if is_globally_routable_ip(ip) {
+                    let addrs: Addrs = Box::new(std::iter::once(SocketAddr::new(ip, 0)));
+                    return Ok(addrs);
+                }
+                tracing::warn!(evento = "web_push_ssrf_bloccato");
+                return Err(Box::new(ErroreValidazionePush::EndpointNonValido)
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+
+            let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+            if normalized.is_empty()
+                || !normalized.contains('.')
+                || normalized == "localhost"
+                || normalized == "localdomain"
+                || FORBIDDEN_HOST_SUFFIXES
+                    .iter()
+                    .any(|suffix| normalized.ends_with(suffix))
+            {
+                tracing::warn!(evento = "web_push_ssrf_bloccato");
+                return Err(Box::new(ErroreValidazionePush::EndpointNonValido)
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+
+            let resolved: Vec<SocketAddr> = if let Some(lookup) = custom_lookup {
+                match tokio::time::timeout(PUSH_HTTP_TIMEOUT, lookup(host)).await {
+                    Ok(Ok(addrs)) => addrs,
+                    _ => {
+                        tracing::warn!(evento = "web_push_dns_fallito");
+                        return Err(Box::new(ErroreValidazionePush::EndpointNonValido)
+                            as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                }
+            } else {
+                match tokio::time::timeout(
+                    PUSH_HTTP_TIMEOUT,
+                    tokio::net::lookup_host((host.as_str(), 0)),
+                )
+                .await
+                {
+                    Ok(Ok(addrs)) => addrs.collect(),
+                    _ => {
+                        tracing::warn!(evento = "web_push_dns_fallito");
+                        return Err(Box::new(ErroreValidazionePush::EndpointNonValido)
+                            as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                }
+            };
+
+            let validated = match validate_resolved_addrs(resolved) {
+                Ok(addrs) => addrs,
+                Err(err) => {
+                    tracing::warn!(evento = "web_push_ssrf_bloccato");
+                    return Err(Box::new(err) as Box<dyn std::error::Error + Send + Sync>);
+                }
+            };
+            let addrs: Addrs = Box::new(validated.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+/// Production anti-SSRF HTTP transport: single shared `reqwest::Client` with custom anti-SSRF DNS
+/// resolver, zero redirects, 5s timeout, and pooled TLS/HTTP2 connections.
+#[derive(Clone)]
+pub struct ReqwestPushTransport {
+    client: reqwest::Client,
+}
+
+impl Default for ReqwestPushTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReqwestPushTransport {
+    pub fn new() -> Self {
+        Self::with_resolver(Arc::new(AntiSsrfDnsResolver::new()))
+    }
+
+    pub fn with_resolver<R: Resolve + 'static>(resolver: Arc<R>) -> Self {
+        let client = reqwest::Client::builder()
+            .dns_resolver(resolver)
+            .redirect(redirect::Policy::none())
+            .timeout(PUSH_HTTP_TIMEOUT)
+            .connect_timeout(PUSH_HTTP_TIMEOUT)
+            .build()
+            .expect("inizializzazione client HTTP Web Push");
+        Self { client }
+    }
+}
 
 /// Verifies every resolved address is globally routable and builds a `reqwest::Client` pinned to `addrs`.
 pub fn prepare_pinned_client_with_addrs(
@@ -317,56 +456,10 @@ impl PushTransport for ReqwestPushTransport {
     ) -> Pin<Box<dyn Future<Output = EsitoHttpPush> + Send + 'a>> {
         Box::pin(async move {
             let Ok(url) = valida_endpoint_push(endpoint) else {
+                tracing::warn!(evento = "web_push_ssrf_bloccato");
                 return EsitoHttpPush::Failed;
             };
-            let port = url.port_or_known_default().unwrap_or(443);
-
-            let client = match url.host() {
-                Some(Host::Ipv4(v4)) if is_globally_routable_ip(IpAddr::V4(v4)) => {
-                    match reqwest::Client::builder()
-                        .redirect(redirect::Policy::none())
-                        .timeout(PUSH_HTTP_TIMEOUT)
-                        .connect_timeout(PUSH_HTTP_TIMEOUT)
-                        .build()
-                    {
-                        Ok(client) => client,
-                        Err(_) => return EsitoHttpPush::Failed,
-                    }
-                }
-                Some(Host::Ipv6(v6)) if is_globally_routable_ip(IpAddr::V6(v6)) => {
-                    match reqwest::Client::builder()
-                        .redirect(redirect::Policy::none())
-                        .timeout(PUSH_HTTP_TIMEOUT)
-                        .connect_timeout(PUSH_HTTP_TIMEOUT)
-                        .build()
-                    {
-                        Ok(client) => client,
-                        Err(_) => return EsitoHttpPush::Failed,
-                    }
-                }
-                Some(Host::Domain(domain)) => {
-                    let lookup = tokio::time::timeout(
-                        PUSH_HTTP_TIMEOUT,
-                        tokio::net::lookup_host((domain, port)),
-                    )
-                    .await;
-                    let Ok(Ok(resolved)) = lookup else {
-                        tracing::warn!(evento = "web_push_dns_fallito");
-                        return EsitoHttpPush::Failed;
-                    };
-                    let addrs: Vec<SocketAddr> = resolved.collect();
-                    let Ok(client) = prepare_pinned_client_with_addrs(domain, &addrs) else {
-                        tracing::warn!(evento = "web_push_ssrf_bloccato");
-                        return EsitoHttpPush::Failed;
-                    };
-                    client
-                }
-                _ => {
-                    tracing::warn!(evento = "web_push_ssrf_bloccato");
-                    return EsitoHttpPush::Failed;
-                }
-            };
-            invia_http_push_con_client(&client, url.as_str(), authorization, body).await
+            invia_http_push_con_client(&self.client, url.as_str(), authorization, body).await
         })
     }
 }
@@ -383,7 +476,7 @@ pub fn avvia_web_push_worker(
         store,
         metriche,
         vapid,
-        Arc::new(ReqwestPushTransport),
+        Arc::new(ReqwestPushTransport::new()),
         DEFAULT_COALESCE_WINDOW,
     )
 }
@@ -547,4 +640,106 @@ async fn invia_a_sottoscrizioni(
         });
     }
     while dispatches.join_next().await.is_some() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn anti_ssrf_dns_resolver_blocks_private_loopback_link_local_and_allows_global() {
+        // Given: resolvers returning loopback, RFC1918 private, link-local, mixed, and global IPs
+        let cases_blocked: &[(&str, Vec<SocketAddr>)] = &[
+            ("loopback-v4", vec!["127.0.0.1:0".parse().unwrap()]),
+            ("loopback-v6", vec!["[::1]:0".parse().unwrap()]),
+            ("private-10", vec!["10.0.0.5:0".parse().unwrap()]),
+            ("private-172", vec!["172.16.10.1:0".parse().unwrap()]),
+            ("private-192", vec!["192.168.1.42:0".parse().unwrap()]),
+            (
+                "link-local-metadata",
+                vec!["169.254.169.254:0".parse().unwrap()],
+            ),
+            ("link-local-v6", vec!["[fe80::1]:0".parse().unwrap()]),
+            (
+                "mixed-global-and-loopback",
+                vec!["8.8.8.8:0".parse().unwrap(), "127.0.0.1:0".parse().unwrap()],
+            ),
+            ("empty-result", vec![]),
+        ];
+
+        // When / Then: every non-global or mixed DNS answer is rejected
+        for (label, addrs) in cases_blocked {
+            let addrs_owned = addrs.clone();
+            let resolver = AntiSsrfDnsResolver::with_lookup(move |_| {
+                let ret = addrs_owned.clone();
+                async move { Ok(ret) }
+            });
+            let name = Name::from_str("push.example.com").unwrap();
+            let res = resolver.resolve(name).await;
+            assert!(
+                res.is_err(),
+                "expected AntiSsrfDnsResolver to reject case `{label}`"
+            );
+        }
+
+        // Also directly blocks loopback/private literal hostnames and .localhost without DNS I/O
+        let prod_resolver = AntiSsrfDnsResolver::new();
+        for forbidden in [
+            "localhost",
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "::1",
+        ] {
+            let name = Name::from_str(forbidden).unwrap();
+            assert!(
+                prod_resolver.resolve(name).await.is_err(),
+                "expected literal/forbidden host `{forbidden}` to be rejected"
+            );
+        }
+
+        // Given: a resolver returning only globally routable unicast IPs
+        let global_addrs: Vec<SocketAddr> = vec![
+            "8.8.8.8:0".parse().unwrap(),
+            "[2001:4860:4860::8888]:0".parse().unwrap(),
+        ];
+        let expected = global_addrs.clone();
+        let allow_resolver = AntiSsrfDnsResolver::with_lookup(move |_| {
+            let ret = global_addrs.clone();
+            async move { Ok(ret) }
+        });
+
+        // When: resolving a valid public push domain
+        let resolved: Vec<SocketAddr> = allow_resolver
+            .resolve(Name::from_str("fcm.googleapis.com").unwrap())
+            .await
+            .expect("global IPs must be accepted")
+            .collect();
+
+        // Then: all validated pinned SocketAddrs are returned in order
+        assert_eq!(resolved, expected);
+    }
+
+    #[tokio::test]
+    async fn reqwest_push_transport_shared_client_blocks_ssrf_dns_rebinding() {
+        // Given: a ReqwestPushTransport whose DNS resolver returns loopback (DNS rebinding attack)
+        let rebinding_resolver = AntiSsrfDnsResolver::with_lookup(|_| async {
+            Ok(vec!["127.0.0.1:0".parse().unwrap()])
+        });
+        let transport = ReqwestPushTransport::with_resolver(Arc::new(rebinding_resolver));
+
+        // When: sending to an otherwise syntactically valid public HTTPS push domain
+        let outcome = transport
+            .send(
+                "https://rebinding.example.com/push",
+                "vapid t=test, k=key",
+                vec![1, 2, 3],
+            )
+            .await;
+
+        // Then: the shared client's AntiSsrfDnsResolver rejects the connection cleanly
+        assert_eq!(outcome, EsitoHttpPush::Failed);
+    }
 }

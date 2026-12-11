@@ -555,9 +555,7 @@ impl Relay {
             tracing::warn!(evento = "errore_archivio_rimuovi_relazione");
             return Err(ErroreRelay::ServizioNonDisponibile);
         }
-        let relazione = Relazione::new(mittente.clone(), destinatario.clone());
-        self.relazioni.remove(&relazione);
-        self.relazioni_offline_capable.remove(&relazione);
+        self.rimuovi_relazione_locale(&mittente, &destinatario);
         self.richieste_contatto
             .remove(&(mittente.clone(), destinatario.clone()));
         self.richieste_contatto
@@ -629,9 +627,7 @@ impl Relay {
         }
         self.block_tombstones.remove(&blocco);
         self.blocchi.insert(blocco);
-        let relazione = Relazione::new(mittente.clone(), destinatario.clone());
-        self.relazioni.remove(&relazione);
-        self.relazioni_offline_capable.remove(&relazione);
+        self.rimuovi_relazione_locale(&mittente, &destinatario);
         let richiesta_da_mittente = self
             .richieste_contatto
             .remove(&(mittente.clone(), destinatario.clone()))
@@ -929,13 +925,7 @@ impl Relay {
             return Err(ErroreRelay::ServizioNonDisponibile);
         }
 
-        let relazione = Relazione::new(accettante.clone(), altro.clone());
-        self.relazioni.insert(relazione.clone());
-        if offline_capable {
-            self.relazioni_offline_capable.insert(relazione);
-        } else {
-            self.relazioni_offline_capable.remove(&relazione);
-        }
+        self.inserisci_relazione_locale(accettante.clone(), altro.clone(), offline_capable);
         self.richieste_contatto
             .remove(&(accettante.clone(), altro.clone()));
         self.richieste_contatto
@@ -1015,13 +1005,7 @@ impl Relay {
             tracing::warn!(evento = "errore_archivio_salva_relazione");
             return Err(ErroreRelay::ServizioNonDisponibile);
         }
-        let relazione = Relazione::new(mittente.clone(), destinatario.clone());
-        self.relazioni.insert(relazione.clone());
-        if offline_capable {
-            self.relazioni_offline_capable.insert(relazione);
-        } else {
-            self.relazioni_offline_capable.remove(&relazione);
-        }
+        self.inserisci_relazione_locale(mittente.clone(), destinatario.clone(), offline_capable);
         self.rimuovi_intenti_reciproci(mittente, destinatario);
         let mut eventi = Vec::new();
         for mittente_sessione in mittente_sessioni {

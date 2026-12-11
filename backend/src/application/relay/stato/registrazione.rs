@@ -15,7 +15,10 @@ use super::{
     ErroreRelay, EsitoCodaRelay, EventoRelay, IdentitaRegistrata, Relay,
     SessioneDispositivoRuntime, dispositivi::DispositivoCollegatoRuntime,
 };
-use crate::application::relay::{EventoSessione, MotivoChiusura};
+use crate::application::{
+    ports::archivio_relay::MetaIdentita,
+    relay::{EventoSessione, MotivoChiusura},
+};
 
 impl Relay {
     pub(super) fn normalizza_evento_accodato(&self, mut evento: EventoSessione) -> EventoSessione {
@@ -92,15 +95,7 @@ impl Relay {
             }
         }
 
-        let meta_sqlite = self.archivio.as_ref().and_then(|archivio| {
-            match archivio.leggi_meta_identita(&tacitus_id) {
-                Ok(meta) => meta,
-                Err(_) => {
-                    tracing::warn!(evento = "errore_archivio_leggi_meta_registrazione");
-                    None
-                }
-            }
-        });
+        let meta_sqlite = self.leggi_meta_identita_cached(&tacitus_id);
         if !self.identita.contains_key(&tacitus_id)
             && let Some(ref meta) = meta_sqlite
             && meta.public_key.as_ref().is_some_and(|pk| {
@@ -151,24 +146,26 @@ impl Relay {
         let ha_offline = dev_ha_offline || altri_hanno_offline;
 
         let relazioni_da_rimuovere_su_downgrade: Vec<TacitusId> = if !ha_offline {
-            self.relazioni
-                .iter()
-                .filter_map(|rel| {
-                    rel.altra(&tacitus_id)
+            self.relazioni_per_identita
+                .get(&tacitus_id)
+                .map(|peers| {
+                    peers
+                        .iter()
                         .filter(|altra| !self.identita_online(altra))
                         .cloned()
+                        .collect()
                 })
-                .collect()
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
 
+        let nuovi_blocchi_verso: HashSet<&TacitusId> =
+            blocchi_effettivi.iter().map(|nb| &nb.verso).collect();
         let existing_blocks_count = self
             .blocchi
             .iter()
-            .filter(|b| {
-                b.da == tacitus_id && !blocchi_effettivi.iter().any(|nb| nb.verso == b.verso)
-            })
+            .filter(|b| b.da == tacitus_id && !nuovi_blocchi_verso.contains(&b.verso))
             .count();
         if existing_blocks_count + blocchi_effettivi.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
             return (Err(ErroreRelay::RichiestaNonValida), esito_coda);
@@ -229,6 +226,18 @@ impl Relay {
                 }
             }
         }
+        let cached_identity_nick = meta_sqlite
+            .as_ref()
+            .map(|m| m.identity_nickname.clone())
+            .unwrap_or_else(|| identita.identity_nickname().to_owned());
+        self.aggiorna_cache_meta_identita(MetaIdentita {
+            tacitus_id: tacitus_id.clone(),
+            nickname: identita.nickname().to_owned(),
+            identity_nickname: cached_identity_nick,
+            nickname_updated_at,
+            public_key: Some(identita.documento_pubblico().to_vec()),
+            features: features.clone(),
+        });
 
         if !device_id.is_legacy() {
             let map = self
@@ -286,11 +295,9 @@ impl Relay {
         }
 
         if !ha_offline {
-            self.relazioni_offline_capable
-                .retain(|rel| !rel.contiene(&tacitus_id));
+            self.declassa_relazioni_offline_locali(&tacitus_id);
             for altra in relazioni_da_rimuovere_su_downgrade {
-                self.relazioni
-                    .remove(&Relazione::new(tacitus_id.clone(), altra));
+                self.rimuovi_relazione_locale(&tacitus_id, &altra);
             }
         }
 
@@ -489,12 +496,12 @@ impl Relay {
             .into_iter()
             .filter(|b| !self.block_tombstones.contains_key(b))
             .collect();
+        let nuovi_blocchi_verso: HashSet<&TacitusId> =
+            blocchi_effettivi.iter().map(|nb| &nb.verso).collect();
         let existing_blocks_count = self
             .blocchi
             .iter()
-            .filter(|b| {
-                b.da == tacitus_id && !blocchi_effettivi.iter().any(|nb| nb.verso == b.verso)
-            })
+            .filter(|b| b.da == tacitus_id && !nuovi_blocchi_verso.contains(&b.verso))
             .count();
         if existing_blocks_count + blocchi_effettivi.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
             return (Err(ErroreRelay::RichiestaNonValida), esito_coda);
@@ -512,10 +519,7 @@ impl Relay {
         let key_bundle = self.consuma_pairing_key_bundle(&tacitus_id, &device_id, ora);
 
         if !self.identita.contains_key(&tacitus_id) {
-            let meta = self
-                .archivio
-                .as_ref()
-                .and_then(|a| a.leggi_meta_identita(&tacitus_id).ok().flatten());
+            let meta = self.leggi_meta_identita_cached(&tacitus_id);
             let (display_nick, id_nick, nick_ts, id_pk, stored_features) = match meta {
                 Some(m) => (
                     m.nickname,
@@ -741,16 +745,27 @@ impl Relay {
             return Err(ErroreRelay::ServizioNonDisponibile);
         }
 
-        if let Some(runtime) = self.identita.get_mut(&mittente) {
+        let meta_aggiornata = self.identita.get_mut(&mittente).map(|runtime| {
             runtime.identita.imposta_nickname(normalized.clone());
             runtime.nickname_updated_at = updated_at;
+            MetaIdentita {
+                tacitus_id: mittente.clone(),
+                nickname: normalized.clone(),
+                identity_nickname: runtime.identita.identity_nickname().to_owned(),
+                nickname_updated_at: updated_at,
+                public_key: Some(runtime.identita.documento_pubblico().to_vec()),
+                features: runtime.features.clone(),
+            }
+        });
+        if let Some(meta) = meta_aggiornata {
+            self.aggiorna_cache_meta_identita(meta);
         }
 
         let mut peer_targets: HashSet<TacitusId> = self
-            .relazioni
-            .iter()
-            .filter_map(|rel| rel.altra(&mittente).cloned())
-            .collect();
+            .relazioni_per_identita
+            .get(&mittente)
+            .cloned()
+            .unwrap_or_default();
 
         for ((da, verso), req) in &mut self.richieste_contatto {
             if da == &mittente {
@@ -760,7 +775,15 @@ impl Relay {
         }
 
         let mut group_notifications: Vec<(GroupId, Vec<TacitusId>)> = Vec::new();
-        for (group_id, stanza) in &mut self.gruppi {
+        let gruppi_candidati: Vec<GroupId> = self
+            .gruppi_per_identita
+            .get(&mittente)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
+        for group_id in gruppi_candidati {
+            let Some(stanza) = self.gruppi.get_mut(&group_id) else {
+                continue;
+            };
             let mut touched_group = false;
             if let Some(member) = stanza.membri_verificati.get_mut(&mittente) {
                 member.nickname = normalized.clone();
@@ -794,7 +817,7 @@ impl Relay {
                 peers_set.extend(touched_invite_targets);
                 let mut peers: Vec<TacitusId> = peers_set.into_iter().collect();
                 peers.sort();
-                group_notifications.push((group_id.clone(), peers));
+                group_notifications.push((group_id, peers));
             }
         }
         group_notifications.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -915,24 +938,21 @@ impl Relay {
                 }
             }
         }
-        let da_rimuovere: Vec<_> = self
-            .relazioni
-            .iter()
-            .filter(|relazione| {
-                relazione
-                    .altra(identita)
-                    .is_some_and(|altra| self.esiste_blocco(identita, altra))
+        let da_rimuovere: Vec<TacitusId> = self
+            .relazioni_per_identita
+            .get(identita)
+            .map(|peers| {
+                peers
+                    .iter()
+                    .filter(|altra| self.esiste_blocco(identita, altra))
+                    .cloned()
+                    .collect()
             })
-            .cloned()
-            .collect();
+            .unwrap_or_default();
         let mut eventi = Vec::new();
         eventi.extend(self.rimuovi_inviti_gruppo_bloccati_per_identita(identita, esito_coda));
-        for relazione in da_rimuovere {
-            let Some(altra) = relazione.altra(identita).cloned() else {
-                continue;
-            };
-            self.relazioni.remove(&relazione);
-            self.relazioni_offline_capable.remove(&relazione);
+        for altra in da_rimuovere {
+            self.rimuovi_relazione_locale(identita, &altra);
             if let Some(archivio) = self.archivio.as_ref()
                 && archivio.rimuovi_relazione(identita, &altra).is_err()
             {
@@ -958,10 +978,10 @@ impl Relay {
         notifica_presenza_peer: bool,
     ) -> Vec<EventoRelay> {
         let mut peers: Vec<&TacitusId> = self
-            .relazioni
-            .iter()
-            .filter_map(|relazione| relazione.altra(identita))
-            .collect();
+            .relazioni_per_identita
+            .get(identita)
+            .map(|set| set.iter().collect())
+            .unwrap_or_default();
         peers.sort();
         let own_devices = self.dispositivi_online_identita(identita);
         let mut eventi = Vec::new();

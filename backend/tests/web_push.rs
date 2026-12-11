@@ -1137,7 +1137,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     .unwrap();
 
     // Production ReqwestPushTransport blocks unsafe destinations directly before any network I/O
-    let prod_transport = ReqwestPushTransport;
+    let prod_transport = ReqwestPushTransport::new();
     assert_eq!(
         prod_transport
             .send(
