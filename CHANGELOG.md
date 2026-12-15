@@ -2,6 +2,14 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.6.0
+
+Tacitus 3.6.0 porta subito in cima le conversazioni più recenti, permette di fissare e riordinare a mano le chat preferite e corregge la sovrapposizione dei nomi nelle impostazioni dei gruppi.
+
+- **Chat ordinate per ultimo messaggio**: contatti e gruppi vengono ora ordinati automaticamente in base al messaggio più recente, portando subito in cima le conversazioni in cui hai appena scritto o ricevuto risposta.
+- **Chat fissate in cima e riordinabili**: puoi fissare qualsiasi chat singola o di gruppo dal menu contestuale (clic destro su computer o pressione prolungata su smartphone) oppure dalle impostazioni del contatto o del gruppo, e trascinare le chat fissate con un'animazione fluida per disporle nell'ordine che preferisci; l'ordine scelto si sincronizza anche tra i tuoi dispositivi collegati.
+- **Elenco membri leggibile nelle impostazioni dei gruppi**: risolta la sovrapposizione verticale dei nomi quando più partecipanti hanno un nickname locale, mantenendo l'elenco scorrevole e leggibile su tutti i temi.
+
 ## 3.5.0
 
 Tacitus 3.5.0 rende l'app sensibilmente più leggera all'avvio, più reattiva durante la scrittura, lo scorrimento e l'invio di foto e file, e ancora più affidabile nella sincronizzazione tra dispositivi e al rientro dopo una disconnessione.
