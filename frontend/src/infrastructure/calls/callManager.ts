@@ -22,6 +22,8 @@ import {
   motivoFineChiamataLabel,
   shouldInitiateCallOffer,
   TIMEOUT_SQUILLO_CHIAMATA_MS,
+  type DiagnosticaChiamata,
+  type DiagnosticaPeerChiamata,
   type ModalitaE2eeMedia,
   type MotivoFineChiamata,
   type PartecipanteGruppoOnlineChiamata,
@@ -34,6 +36,7 @@ import type {
   GroupCallSignalKind,
   RelayCommands,
 } from '../relay/relayConnection';
+import { resumeSharedAudioContext } from './callAudioMixer';
 import {
   createCallRingtone,
   type CallRingtoneController,
@@ -46,7 +49,10 @@ import {
 } from './sframeCodec';
 import {
   canonicalSdpDtlsFingerprint,
+  compressTextDeflateB64,
   createBrowserWebRtcAdapter,
+  decompressTextDeflateB64,
+  mapDisplayMediaErrorMessage,
   mapMediaErrorMessage,
   verifySdpDtlsFingerprint,
   type AvailableMediaDevices,
@@ -99,6 +105,11 @@ export type CallManagerDeps = {
   generateRandomBytes?: (length: number) => Uint8Array;
   ringTimeoutMs?: number;
   hasOtherOnlineSiblingDevices?: () => boolean;
+  onRequestPairwiseRepair?: (
+    groupId: GroupId,
+    peerId: TacitusId,
+    deviceId?: string,
+  ) => void;
 };
 
 export type IncomingCallFrameInput = {
@@ -196,10 +207,15 @@ export type CallManager = {
   ) => Promise<void>;
   alternaMicrofono: () => Promise<void>;
   alternaWebcam: () => Promise<void>;
+  alternaCondivisioneSchermo: () => Promise<void>;
+  supportsDisplayMedia: () => boolean;
   cambiaDispositivoAudio: (deviceId: string) => Promise<void>;
   cambiaDispositivoVideo: (deviceId: string) => Promise<void>;
   elencaDispositivi: () => Promise<AvailableMediaDevices>;
   impostaVistaEspansaMobile: (expanded: boolean) => void;
+  notificaSessioneCrittograficaPronta: () => void;
+  gestisciRiconnessioneGruppo: (groupId: GroupId) => void;
+  ottieniDiagnosticaChiamata: () => Promise<DiagnosticaChiamata | undefined>;
   terminaChiamata: (reason?: MotivoFineChiamata) => void;
   subscribeStreams: (listener: () => void) => () => void;
   getStreamsVersion: () => number;
@@ -215,6 +231,7 @@ type CallOfferSignal = {
   sframeKey: string;
   keyId: number;
   video: boolean;
+  screenShare?: boolean;
   sframeSupported?: boolean;
 };
 
@@ -225,6 +242,7 @@ type CallAnswerSignal = {
   sframeKey: string;
   keyId: number;
   video: boolean;
+  screenShare?: boolean;
   sframeSupported?: boolean;
 };
 
@@ -236,6 +254,7 @@ type CallIceSignal = {
 type CallMediaStateSignal = {
   kind: 'call.media_state';
   video: boolean;
+  screenShare?: boolean;
   audioMuto: boolean;
   renegotiateOfferSdp?: string;
   renegotiateAnswerSdp?: string;
@@ -249,6 +268,7 @@ type GroupOfferOrAnswerSignal = {
   sframeKey: string;
   keyId: number;
   video: boolean;
+  screenShare?: boolean;
   audioMuto: boolean;
   sframeSupported?: boolean;
 };
@@ -267,6 +287,7 @@ type GroupMediaKeySignal = {
 type GroupMediaStateSignal = {
   kind: 'media_state';
   video: boolean;
+  screenShare?: boolean;
   audioMuto: boolean;
 };
 
@@ -277,18 +298,84 @@ type PeerSession = {
   pc: WebRtcPeerConnectionPort;
   sframe?: SFrameTransformHandle;
   sframeActive: boolean;
+  attachedSFrameSenders: WeakSet<RTCRtpSender>;
+  attachedSFrameReceivers: WeakSet<RTCRtpReceiver>;
+  boundRemoteTracks: WeakSet<MediaStreamTrack>;
+  trackCleanups: Map<MediaStreamTrack, () => void>;
+  videoSender?: RTCRtpSender;
+  localTracksAttached: boolean;
   installedSenderEpochCounter?: number;
   acceptInProgress?: boolean;
+  makingOffer: boolean;
+  needsPostRollbackRenegotiation: boolean;
+  pendingLocalRenegotiation: boolean;
+  needsVideoSyncAfterConnect: boolean;
+  iceRestartCount: number;
+  iceDisconnectTimer?: ReturnType<typeof setTimeout>;
+  handshakeWatchdogTimer?: ReturnType<typeof setTimeout>;
+  handshakeWatchdogAttempts: number;
   remoteStream: MediaStream;
   remoteDescriptionSet: boolean;
   pendingRemoteIce: RTCIceCandidateInit[];
   pendingOutboundIce: RTCIceCandidateInit[];
+  pendingEarly1to1MediaStates: CallMediaStateFrameInput[];
   inviteSent: boolean;
   pinnedDtlsFingerprint?: string;
   stopSpeakingMonitor?: () => void;
 };
 
+type PendingGroupPeerEntry = {
+  groupId: GroupId;
+  participant: PartecipanteGruppoOnlineChiamata;
+  attempts: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+type PendingGroupMediaKeyRetry = {
+  groupId: GroupId;
+  tacitusId: TacitusId;
+  deviceId?: string;
+  attempts: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+type PendingIncomingGroupSignal = {
+  frame: GroupCallSignalFrameInput;
+  expiresAt: number;
+  attempts: number;
+};
+
+type BufferedGroupMediaKey = {
+  secret: Uint8Array;
+  keyId: number;
+  expiresAt: number;
+};
+
 const MAX_QUEUED_ICE_CANDIDATES = 64;
+const MAX_PENDING_EARLY_1TO1_MEDIA_STATES = 8;
+const MAX_PENDING_INCOMING_GROUP_SIGNALS = 32;
+const PENDING_INCOMING_GROUP_SIGNAL_TTL_MS = 8_000;
+const PENDING_INCOMING_RETRY_MS = 300;
+const PENDING_GROUP_MEDIA_KEY_TTL_MS = 15_000;
+const GROUP_PEER_RETRY_DELAYS_MS = [500, 1_500, 3_000, 6_000, 6_000] as const;
+const MAX_GROUP_PEER_RETRY_ATTEMPTS = GROUP_PEER_RETRY_DELAYS_MS.length;
+const PAIRWISE_REPAIR_COOLDOWN_MS = 1_500;
+const ICE_DISCONNECTED_RESTART_DELAY_MS = 4_000;
+const MAX_ICE_RESTARTS_PER_PEER = 3;
+const GROUP_IMPOLITE_OFFER_WATCHDOG_MS = 2_000;
+const GROUP_HANDSHAKE_WATCHDOG_MS = 3_500;
+const MAX_GROUP_HANDSHAKE_WATCHDOG_ATTEMPTS = 2;
+const ONE_TO_ONE_PEER_QUEUE_KEY = '__1to1__';
+
+const DEFAULT_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 1280, max: 1280 },
+  height: { ideal: 720, max: 720 },
+  frameRate: { ideal: 24, max: 30 },
+  facingMode: 'user',
+};
+
+const VIDEO_CODEC_RTPMAP_PATTERN =
+  /^a=rtpmap:(\d+)\s+(H264|VP8|VP9|AV1)\/90000(?:\s|$|\/)/i;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -298,6 +385,16 @@ const isValidKeyId = (value: unknown): value is number =>
   Number.isInteger(value) &&
   value >= 0 &&
   value <= 7;
+
+const toFiniteNumber = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : 0;
+
+const extractErrorName = (reason: unknown): string =>
+  reason instanceof Error
+    ? reason.name
+    : isRecord(reason) && typeof reason.name === 'string'
+      ? reason.name
+      : '';
 
 const decodeValidSFrameSecret = (encoded: unknown): Uint8Array | undefined => {
   if (typeof encoded !== 'string' || !encoded.trim()) return undefined;
@@ -329,6 +426,74 @@ const parseJsonRecord = (raw: string): Record<string, unknown> | undefined => {
   }
 };
 
+const extractPrimaryVideoCodecFromSdp = (sdp?: string): string | undefined => {
+  if (!sdp) return undefined;
+  let inVideoSection = false;
+  let preferredPayloadTypes: string[] = [];
+  const rtpmapByPt = new Map<string, string>();
+  const rtpmapOrder: string[] = [];
+
+  const finalizeSection = (): string | undefined => {
+    for (const pt of preferredPayloadTypes) {
+      const codec = rtpmapByPt.get(pt);
+      if (codec) return codec;
+    }
+    return rtpmapOrder[0];
+  };
+
+  for (const rawLine of sdp.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith('m=')) {
+      if (inVideoSection) {
+        const found = finalizeSection();
+        if (found) return found;
+      }
+      if (line.startsWith('m=video ')) {
+        const parts = line.split(/\s+/);
+        const port = Number(parts[1]);
+        if (Number.isFinite(port) && port > 0) {
+          inVideoSection = true;
+          preferredPayloadTypes = parts.slice(3);
+          rtpmapByPt.clear();
+          rtpmapOrder.length = 0;
+        } else {
+          inVideoSection = false;
+        }
+      } else {
+        inVideoSection = false;
+      }
+      continue;
+    }
+    if (!inVideoSection) continue;
+    const match = VIDEO_CODEC_RTPMAP_PATTERN.exec(line);
+    if (match) {
+      const pt = match[1];
+      const codec = match[2].toUpperCase();
+      rtpmapByPt.set(pt, codec);
+      rtpmapOrder.push(codec);
+    }
+  }
+  if (inVideoSection) {
+    return finalizeSection();
+  }
+  return undefined;
+};
+
+const sdpHasActiveVideoSection = (sdp?: string): boolean => {
+  if (!sdp) return false;
+  for (const rawLine of sdp.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith('m=video ')) {
+      const parts = line.split(/\s+/);
+      const port = Number(parts[1]);
+      if (Number.isFinite(port) && port > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
 const parse1to1SessionSignal = <K extends 'call.offer' | 'call.answer'>(
   raw: string,
   expectedKind: K,
@@ -344,6 +509,8 @@ const parse1to1SessionSignal = <K extends 'call.offer' | 'call.answer'>(
     typeof record.sframeKey !== 'string' ||
     !isValidKeyId(record.keyId) ||
     typeof record.video !== 'boolean' ||
+    (record.screenShare !== undefined &&
+      typeof record.screenShare !== 'boolean') ||
     (record.sframeSupported !== undefined &&
       typeof record.sframeSupported !== 'boolean')
   ) {
@@ -357,6 +524,9 @@ const parse1to1SessionSignal = <K extends 'call.offer' | 'call.answer'>(
     sframeKey: record.sframeKey,
     keyId: record.keyId,
     video: record.video,
+    ...(record.screenShare !== undefined
+      ? { screenShare: record.screenShare }
+      : {}),
     sframeSupported: record.sframeSupported === true,
   } as K extends 'call.offer' ? CallOfferSignal : CallAnswerSignal;
 };
@@ -381,7 +551,9 @@ const parse1to1MediaStateSignal = (
   if (!record || record.kind !== 'call.media_state') return undefined;
   if (
     typeof record.video !== 'boolean' ||
-    typeof record.audioMuto !== 'boolean'
+    typeof record.audioMuto !== 'boolean' ||
+    (record.screenShare !== undefined &&
+      typeof record.screenShare !== 'boolean')
   ) {
     return undefined;
   }
@@ -400,6 +572,9 @@ const parse1to1MediaStateSignal = (
   return {
     kind: 'call.media_state',
     video: record.video,
+    ...(record.screenShare !== undefined
+      ? { screenShare: record.screenShare }
+      : {}),
     audioMuto: record.audioMuto,
     ...(renegotiateOfferSdp !== undefined ? { renegotiateOfferSdp } : {}),
     ...(renegotiateAnswerSdp !== undefined ? { renegotiateAnswerSdp } : {}),
@@ -422,6 +597,8 @@ const parseGroupOfferOrAnswerSignal = (
     !isValidKeyId(record.keyId) ||
     typeof record.video !== 'boolean' ||
     typeof record.audioMuto !== 'boolean' ||
+    (record.screenShare !== undefined &&
+      typeof record.screenShare !== 'boolean') ||
     (record.sframeSupported !== undefined &&
       typeof record.sframeSupported !== 'boolean')
   ) {
@@ -435,6 +612,9 @@ const parseGroupOfferOrAnswerSignal = (
     sframeKey: record.sframeKey,
     keyId: record.keyId,
     video: record.video,
+    ...(record.screenShare !== undefined
+      ? { screenShare: record.screenShare }
+      : {}),
     audioMuto: record.audioMuto,
     sframeSupported: record.sframeSupported === true,
   };
@@ -463,13 +643,18 @@ const parseGroupMediaStateSignal = (
   if (!record || record.kind !== 'media_state') return undefined;
   if (
     typeof record.video !== 'boolean' ||
-    typeof record.audioMuto !== 'boolean'
+    typeof record.audioMuto !== 'boolean' ||
+    (record.screenShare !== undefined &&
+      typeof record.screenShare !== 'boolean')
   ) {
     return undefined;
   }
   return {
     kind: 'media_state',
     video: record.video,
+    ...(record.screenShare !== undefined
+      ? { screenShare: record.screenShare }
+      : {}),
     audioMuto: record.audioMuto,
   };
 };
@@ -513,6 +698,18 @@ const defaultRandomBytes = (length: number): Uint8Array => {
   return bytes;
 };
 
+const buildVideoConstraints = (deviceId?: string): MediaTrackConstraints => {
+  if (deviceId) {
+    return {
+      width: DEFAULT_VIDEO_CONSTRAINTS.width,
+      height: DEFAULT_VIDEO_CONSTRAINTS.height,
+      frameRate: DEFAULT_VIDEO_CONSTRAINTS.frameRate,
+      deviceId: { exact: deviceId },
+    };
+  }
+  return { ...DEFAULT_VIDEO_CONSTRAINTS };
+};
+
 export const createCallManager = (deps: CallManagerDeps): CallManager => {
   const webrtc = deps.webrtc ?? createBrowserWebRtcAdapter();
   const ringtone = deps.ringtone ?? createCallRingtone();
@@ -521,6 +718,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
   const ringTimeoutMs = deps.ringTimeoutMs ?? TIMEOUT_SQUILLO_CHIAMATA_MS;
 
   let localStream: MediaStream | undefined;
+  let activeScreenTrack: MediaStreamTrack | undefined;
   let localSFrameSender: SFrameSenderState | undefined;
   let localEpochSecret: Uint8Array | undefined;
   let localKeyId = 0;
@@ -530,16 +728,29 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
   let selectedVideoDeviceId: string | undefined;
   let ringTimeout: ReturnType<typeof setTimeout> | undefined;
   let incomingTimeout: ReturnType<typeof setTimeout> | undefined;
+  let pendingIncomingRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let streamsVersion = 0;
   let callGeneration = 0;
   let groupEpochQueue: Promise<void> = Promise.resolve();
+  let mediaToggleQueue: Promise<void> = Promise.resolve();
+  let drainingCryptoReady = false;
+  let rerunCryptoReadyDrain = false;
 
   const peers = new Map<string, PeerSession>();
+  const peerSignalQueues = new Map<string, Promise<void>>();
   const earlyIncomingIce = new Map<
     string,
     Array<{ fromId: TacitusId; fromDeviceId?: string; body: string }>
   >();
   const cachedIncomingOffers = new Map<string, CallOfferSignal>();
+  const pendingGroupPeers = new Map<string, PendingGroupPeerEntry>();
+  const pendingGroupMediaKeyRetries = new Map<
+    string,
+    PendingGroupMediaKeyRetry
+  >();
+  const pendingIncomingGroupSignals: PendingIncomingGroupSignal[] = [];
+  const pendingGroupMediaKeys = new Map<string, BufferedGroupMediaKey>();
+  const lastPairwiseRepairRequestedAt = new Map<string, number>();
   const streamSubscribers = new Set<() => void>();
 
   const enqueueGroupEpochOp = <T>(
@@ -556,6 +767,54 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     );
     return run;
   };
+
+  const enqueueMediaToggleOp = <T>(
+    op: (generation: number) => Promise<T>,
+  ): Promise<T | undefined> => {
+    const generation = callGeneration;
+    const run = mediaToggleQueue.then(() => {
+      if (generation !== callGeneration) return undefined;
+      return op(generation);
+    });
+    mediaToggleQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
+  const enqueuePeerTask = <T>(
+    queueKey: string,
+    op: (generation: number) => Promise<T>,
+  ): Promise<T | undefined> => {
+    const generation = callGeneration;
+    const previous = peerSignalQueues.get(queueKey);
+    const runTask = (): Promise<T | undefined> => {
+      if (generation !== callGeneration) return Promise.resolve(undefined);
+      try {
+        return op(generation);
+      } catch (reason) {
+        return Promise.reject(reason);
+      }
+    };
+    let marker!: Promise<void>;
+    const next = (previous ? previous.then(runTask) : runTask()).finally(() => {
+      if (peerSignalQueues.get(queueKey) === marker) {
+        peerSignalQueues.delete(queueKey);
+      }
+    });
+    marker = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    peerSignalQueues.set(queueKey, marker);
+    return next;
+  };
+
+  const peerQueueKey = (
+    scopeKind: 'contatto' | 'gruppo',
+    peerKey: string,
+  ): string => (scopeKind === 'contatto' ? ONE_TO_ONE_PEER_QUEUE_KEY : peerKey);
 
   const hasOtherOnlineSiblingDevice = (): boolean => {
     if (deps.hasOtherOnlineSiblingDevices) {
@@ -603,6 +862,45 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     syncActiveModalitaE2ee();
   };
 
+  const hintPeerVideoCodecFromSdp = (peer: PeerSession, sdp?: string) => {
+    const codec = extractPrimaryVideoCodecFromSdp(sdp);
+    if (codec) {
+      peer.sframe?.setVideoCodec?.(codec);
+    }
+  };
+
+  const attachSFrameToSender = (
+    peer: PeerSession,
+    sender: RTCRtpSender,
+  ): boolean => {
+    if (!peer.sframe || !peer.sframeActive) return true;
+    if (peer.attachedSFrameSenders.has(sender)) {
+      peer.sframe.attachToSender(sender);
+      return true;
+    }
+    const attached = peer.sframe.attachToSender(sender);
+    if (attached) {
+      peer.attachedSFrameSenders.add(sender);
+    }
+    return attached;
+  };
+
+  const attachSFrameToReceiver = (
+    peer: PeerSession,
+    receiver: RTCRtpReceiver,
+  ): boolean => {
+    if (!peer.sframe || !peer.sframeActive) return true;
+    if (peer.attachedSFrameReceivers.has(receiver)) {
+      peer.sframe.attachToReceiver(receiver);
+      return true;
+    }
+    const attached = peer.sframe.attachToReceiver(receiver);
+    if (attached) {
+      peer.attachedSFrameReceivers.add(receiver);
+    }
+    return attached;
+  };
+
   const notifyStreamsChanged = () => {
     streamsVersion += 1;
     streamSubscribers.forEach(listener => listener());
@@ -622,7 +920,115 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     }
   };
 
+  const clearPendingIncomingRetryTimer = () => {
+    if (pendingIncomingRetryTimer !== undefined) {
+      clearTimeout(pendingIncomingRetryTimer);
+      pendingIncomingRetryTimer = undefined;
+    }
+  };
+
+  const clearPendingGroupPeerEntry = (remoteKey: string) => {
+    const entry = pendingGroupPeers.get(remoteKey);
+    if (entry?.timer !== undefined) {
+      clearTimeout(entry.timer);
+    }
+    pendingGroupPeers.delete(remoteKey);
+  };
+
+  const clearPendingGroupMediaKeyRetry = (remoteKey: string) => {
+    const entry = pendingGroupMediaKeyRetries.get(remoteKey);
+    if (entry?.timer !== undefined) {
+      clearTimeout(entry.timer);
+    }
+    pendingGroupMediaKeyRetries.delete(remoteKey);
+  };
+
+  const clearBufferedGroupMediaKey = (remoteKey: string) => {
+    const entry = pendingGroupMediaKeys.get(remoteKey);
+    if (entry) {
+      entry.secret.fill(0);
+      pendingGroupMediaKeys.delete(remoteKey);
+    }
+  };
+
+  const clearAllPendingGroupState = () => {
+    clearPendingIncomingRetryTimer();
+    for (const key of Array.from(pendingGroupPeers.keys())) {
+      clearPendingGroupPeerEntry(key);
+    }
+    for (const key of Array.from(pendingGroupMediaKeyRetries.keys())) {
+      clearPendingGroupMediaKeyRetry(key);
+    }
+    pendingIncomingGroupSignals.length = 0;
+    for (const key of Array.from(pendingGroupMediaKeys.keys())) {
+      clearBufferedGroupMediaKey(key);
+    }
+    lastPairwiseRepairRequestedAt.clear();
+  };
+
+  const requestPairwiseRepairRateLimited = (
+    groupId: GroupId,
+    peerId: TacitusId,
+    deviceId?: string,
+  ) => {
+    if (!deps.onRequestPairwiseRepair) return;
+    const repairKey = `${groupId}:${chiavePartecipanteChiamata(peerId, deviceId)}`;
+    const now = clock();
+    const lastRequested = lastPairwiseRepairRequestedAt.get(repairKey);
+    if (
+      lastRequested !== undefined &&
+      now - lastRequested < PAIRWISE_REPAIR_COOLDOWN_MS
+    ) {
+      return;
+    }
+    lastPairwiseRepairRequestedAt.set(repairKey, now);
+    try {
+      deps.onRequestPairwiseRepair(groupId, peerId, deviceId);
+    } catch {
+      // Isolate external pairwise repair failures.
+    }
+  };
+
+  const clearActiveScreenTrack = () => {
+    if (!activeScreenTrack) return;
+    const track = activeScreenTrack;
+    activeScreenTrack = undefined;
+    try {
+      track.onended = null;
+    } catch {
+      // Ignore read-only onended shims.
+    }
+    if (localStream) {
+      try {
+        localStream.removeTrack(track);
+      } catch {
+        // Ignore if track already removed.
+      }
+    }
+    try {
+      track.stop();
+    } catch {
+      // Ignore already-stopped track.
+    }
+  };
+
+  const clearPeerHandshakeWatchdog = (peer: PeerSession) => {
+    if (peer.handshakeWatchdogTimer !== undefined) {
+      clearTimeout(peer.handshakeWatchdogTimer);
+      peer.handshakeWatchdogTimer = undefined;
+    }
+  };
+
   const closePeerSession = (peer: PeerSession) => {
+    clearPeerHandshakeWatchdog(peer);
+    if (peer.iceDisconnectTimer !== undefined) {
+      clearTimeout(peer.iceDisconnectTimer);
+      peer.iceDisconnectTimer = undefined;
+    }
+    for (const cleanup of peer.trackCleanups.values()) {
+      cleanup();
+    }
+    peer.trackCleanups.clear();
     peer.stopSpeakingMonitor?.();
     peer.stopSpeakingMonitor = undefined;
     stopStreamTracks(peer.remoteStream);
@@ -633,7 +1039,10 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
   const cleanupActiveCallResources = () => {
     callGeneration += 1;
     groupEpochQueue = Promise.resolve();
+    mediaToggleQueue = Promise.resolve();
+    peerSignalQueues.clear();
     clearRingTimeout();
+    clearAllPendingGroupState();
     ringtone.stop();
 
     stopLocalSpeakingMonitor?.();
@@ -644,6 +1053,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     }
     peers.clear();
 
+    clearActiveScreenTrack();
     stopStreamTracks(localStream);
     localStream = undefined;
 
@@ -663,6 +1073,36 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     const identity = deps.getIdentity();
     if (!identity) return undefined;
     return chiavePartecipanteChiamata(identity.tacitusId, identity.deviceId);
+  };
+
+  const isPolitePeer = (remoteKey: string): boolean => {
+    const localKey = getLocalKey();
+    if (!localKey) return false;
+    return !shouldInitiateCallOffer(localKey, remoteKey);
+  };
+
+  const acquireUserMediaWithFallback = async (
+    audioConstraint: boolean | MediaTrackConstraints,
+    videoRequested: boolean,
+    videoDeviceId?: string,
+  ): Promise<MediaStream> => {
+    if (!videoRequested) {
+      return webrtc.getUserMedia({ audio: audioConstraint, video: false });
+    }
+    try {
+      return await webrtc.getUserMedia({
+        audio: audioConstraint,
+        video: buildVideoConstraints(videoDeviceId),
+      });
+    } catch (reason) {
+      if (extractErrorName(reason) === 'OverconstrainedError') {
+        return webrtc.getUserMedia({
+          audio: audioConstraint,
+          video: true,
+        });
+      }
+      throw reason;
+    }
   };
 
   const startLocalSpeakingDetector = (stream: MediaStream) => {
@@ -698,20 +1138,78 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     return { secret, keyId: 0 };
   };
 
-  const attachLocalTracksToPeer = (peer: PeerSession) => {
-    if (!localStream) return;
+  const isActiveTransceiver = (t: RTCRtpTransceiver): boolean =>
+    t.direction !== 'stopped' && t.currentDirection !== 'stopped';
+
+  const findActiveVideoTransceiver = (
+    transceivers: readonly RTCRtpTransceiver[],
+    peer: PeerSession,
+  ): RTCRtpTransceiver | undefined => {
+    const active = transceivers.filter(isActiveTransceiver);
+    return (
+      active.find(
+        t =>
+          t.mid !== null &&
+          (t.receiver?.track?.kind === 'video' ||
+            t.sender?.track?.kind === 'video'),
+      ) ??
+      active.find(
+        t =>
+          t.receiver?.track?.kind === 'video' ||
+          t.sender?.track?.kind === 'video' ||
+          (peer.videoSender !== undefined && t.sender === peer.videoSender),
+      )
+    );
+  };
+
+  const attachLocalTracksToPeer = async (
+    peer: PeerSession,
+    options?: { skipVideo?: boolean },
+  ): Promise<void> => {
+    if (!localStream || peer.localTracksAttached) return;
+    peer.localTracksAttached = true;
+    const transceivers = peer.pc
+      .getTransceivers?.()
+      .filter(isActiveTransceiver);
     let attachedCount = 0;
     let failedAny = false;
+
     for (const track of localStream.getTracks()) {
-      const sender = peer.pc.addTrack(track, localStream);
+      if (options?.skipVideo && track.kind === 'video') {
+        continue;
+      }
+      let sender: RTCRtpSender;
+      const matchingTransceiver = transceivers?.find(
+        t =>
+          (t.receiver?.track?.kind === track.kind ||
+            t.sender?.track?.kind === track.kind) &&
+          t.sender.track === null,
+      );
+      if (matchingTransceiver) {
+        if (
+          matchingTransceiver.direction === 'recvonly' ||
+          matchingTransceiver.direction === 'inactive'
+        ) {
+          matchingTransceiver.direction = 'sendrecv';
+        }
+        await matchingTransceiver.sender.replaceTrack(track);
+        sender = matchingTransceiver.sender;
+      } else {
+        sender = peer.pc.addTrack(track, localStream);
+      }
+
+      if (track.kind === 'video') {
+        peer.videoSender = sender;
+      }
       if (peer.sframe && peer.sframeActive) {
-        if (peer.sframe.attachToSender(sender)) {
+        if (attachSFrameToSender(peer, sender)) {
           attachedCount += 1;
         } else {
           failedAny = true;
         }
       }
     }
+
     if (peer.sframe && failedAny) {
       if (attachedCount === 0) {
         peer.sframe.close();
@@ -720,6 +1218,104 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         peer.sframe.setPassthrough(true);
       }
       peer.sframeActive = false;
+      syncActiveModalitaE2ee();
+    }
+  };
+
+  const attachOrReplaceVideoTrackOnPeer = async (
+    peer: PeerSession,
+    videoTrack: MediaStreamTrack,
+    stream: MediaStream,
+  ): Promise<boolean> => {
+    if (typeof peer.pc.getTransceivers === 'function') {
+      const transceivers = peer.pc.getTransceivers();
+      const videoTransceiver = findActiveVideoTransceiver(transceivers, peer);
+      if (videoTransceiver) {
+        if (
+          videoTransceiver.direction === 'recvonly' ||
+          videoTransceiver.direction === 'inactive'
+        ) {
+          videoTransceiver.direction = 'sendrecv';
+        }
+        await videoTransceiver.sender.replaceTrack(videoTrack);
+        peer.videoSender = videoTransceiver.sender;
+        if (peer.sframe && peer.sframeActive) {
+          if (!attachSFrameToSender(peer, videoTransceiver.sender)) {
+            downgradePeerToDtlsOnly(peer);
+          }
+        }
+        return (
+          videoTransceiver.currentDirection !== 'sendrecv' &&
+          videoTransceiver.currentDirection !== 'sendonly'
+        );
+      }
+
+      const sender =
+        typeof peer.pc.addTransceiver === 'function'
+          ? peer.pc.addTransceiver(videoTrack, {
+              direction: 'sendrecv',
+              streams: [stream],
+            }).sender
+          : peer.pc.addTrack(videoTrack, stream);
+      peer.videoSender = sender;
+      if (peer.sframe && peer.sframeActive) {
+        if (!attachSFrameToSender(peer, sender)) {
+          downgradePeerToDtlsOnly(peer);
+        }
+      }
+      return true;
+    }
+
+    const existingVideoSender = peer.pc
+      .getSenders()
+      .find(
+        sender =>
+          sender.track?.kind === 'video' ||
+          (peer.videoSender !== undefined && sender === peer.videoSender),
+      );
+    if (existingVideoSender && existingVideoSender.track?.kind !== 'audio') {
+      await existingVideoSender.replaceTrack(videoTrack);
+      peer.videoSender = existingVideoSender;
+      if (peer.sframe && peer.sframeActive) {
+        if (!attachSFrameToSender(peer, existingVideoSender)) {
+          downgradePeerToDtlsOnly(peer);
+        }
+      }
+      return false;
+    }
+
+    const sender = peer.pc.addTrack(videoTrack, stream);
+    peer.videoSender = sender;
+    if (peer.sframe && peer.sframeActive) {
+      if (!attachSFrameToSender(peer, sender)) {
+        downgradePeerToDtlsOnly(peer);
+      }
+    }
+    return true;
+  };
+
+  const clearVideoTrackOnPeer = async (peer: PeerSession): Promise<void> => {
+    let videoSender: RTCRtpSender | undefined;
+    if (typeof peer.pc.getTransceivers === 'function') {
+      const videoTransceiver = findActiveVideoTransceiver(
+        peer.pc.getTransceivers(),
+        peer,
+      );
+      videoSender = videoTransceiver?.sender;
+    } else {
+      videoSender = peer.pc
+        .getSenders()
+        .find(
+          sender =>
+            sender.track?.kind === 'video' ||
+            (peer.videoSender !== undefined && sender === peer.videoSender),
+        );
+    }
+    if (!videoSender) return;
+    try {
+      await videoSender.replaceTrack(null);
+    } catch {
+      peer.pc.removeTrack(videoSender);
     }
   };
 
@@ -795,135 +1391,74 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     });
   };
 
-  const createPeerSession = (params: {
-    tacitusId: TacitusId;
-    deviceId?: string;
-    scopeKind: 'contatto' | 'gruppo';
-    scopeId: TacitusId | GroupId;
-    callId: string;
-    inviteSent: boolean;
-    allowSFrame?: boolean;
-  }): PeerSession => {
-    const key = chiavePartecipanteChiamata(params.tacitusId, params.deviceId);
-    const iceServers = deps.getState().chiamate.iceServers;
-    const pc = webrtc.createPeerConnection(iceServers);
-    const sframe =
-      params.allowSFrame !== false && webrtc.supportsSFrame()
-        ? webrtc.createSFrameTransform()
-        : undefined;
-    // In 1:1 calls there is a single peer, so the epoch secret can be installed directly.
-    // In group calls every peer MUST receive its own HKDF-derived secret via prepareGroupPeerEpochMaterial.
-    let installedSenderEpochCounter: number | undefined;
-    if (params.scopeKind === 'contatto' && sframe && localEpochSecret) {
-      sframe.setSenderKey(localEpochSecret, localKeyId);
-      installedSenderEpochCounter = localEpochCounter;
-    }
-
-    const remoteStream = createEmptyMediaStream();
-    const session: PeerSession = {
-      key,
-      tacitusId: params.tacitusId,
-      ...(params.deviceId ? { deviceId: params.deviceId } : {}),
-      pc,
-      ...(sframe ? { sframe } : {}),
-      sframeActive: Boolean(sframe),
-      ...(installedSenderEpochCounter !== undefined
-        ? { installedSenderEpochCounter }
-        : {}),
-      remoteStream,
-      remoteDescriptionSet: false,
-      pendingRemoteIce: [],
-      pendingOutboundIce: [],
-      inviteSent: params.inviteSent,
-    };
-
-    pc.onTrack((track, _streams, receiver) => {
-      if (receiver && session.sframe && session.sframeActive) {
-        if (!session.sframe.attachToReceiver(receiver)) {
-          session.sframeActive = false;
-          syncActiveModalitaE2ee();
-        }
-      }
-      session.remoteStream.addTrack(track);
-      notifyStreamsChanged();
-
-      if (track.kind === 'audio') {
-        session.stopSpeakingMonitor?.();
-        session.stopSpeakingMonitor = webrtc.createSpeakingMonitor(
-          session.remoteStream,
-          speaking => {
-            const currentActive = deps.getState().chiamate.chiamataAttiva;
-            if (!currentActive) return;
-            const participant = currentActive.partecipanti[session.key];
-            if (!participant || participant.parlando === speaking) return;
-            deps.dispatch(
-              partecipanteChiamataAggiornato({
-                chiave: session.key,
-                tacitusId: session.tacitusId,
-                parlando: speaking,
-              }),
-            );
-          },
-        );
-      }
-    });
-
-    pc.onIceCandidate(candidate => {
-      if (params.scopeKind === 'contatto') {
-        if (!session.inviteSent) {
-          if (session.pendingOutboundIce.length < MAX_QUEUED_ICE_CANDIDATES) {
-            session.pendingOutboundIce.push(candidate);
-          }
-          return;
-        }
-        void send1to1Ice(session, params.callId, candidate);
+  const flushPendingOutboundIce = (
+    peer: PeerSession,
+    scopeKind: 'contatto' | 'gruppo',
+    scopeId: TacitusId | GroupId,
+    callId: string,
+  ) => {
+    peer.inviteSent = true;
+    const outboundIce = peer.pendingOutboundIce.splice(0);
+    for (const candidate of outboundIce) {
+      if (scopeKind === 'contatto') {
+        void send1to1Ice(peer, callId, candidate);
       } else {
         void sendGroupSignalEncrypted(
-          params.scopeId as GroupId,
-          session.tacitusId,
-          session.deviceId,
+          scopeId as GroupId,
+          peer.tacitusId,
+          peer.deviceId,
           'ice',
           { kind: 'ice', candidate },
         ).catch(() => {});
       }
-    });
+    }
+  };
 
-    pc.onConnectionStateChange(state => {
-      const currentActive = deps.getState().chiamate.chiamataAttiva;
-      if (!currentActive || currentActive.callId !== params.callId) return;
-      if (state === 'connected') {
-        deps.dispatch(
-          partecipanteChiamataAggiornato({
-            chiave: session.key,
-            tacitusId: session.tacitusId,
-            ...(session.deviceId ? { deviceId: session.deviceId } : {}),
-            connesso: true,
-          }),
-        );
-        if (currentActive.stato !== 'attiva') {
-          deps.dispatch(
-            statoChiamataAggiornato({
-              callId: currentActive.callId,
-              stato: 'attiva',
-              connessaIl: clock(),
-            }),
-          );
-        }
-      } else if (state === 'disconnected' || state === 'failed') {
-        deps.dispatch(
-          partecipanteChiamataAggiornato({
-            chiave: session.key,
-            tacitusId: session.tacitusId,
-            connesso: false,
-            parlando: false,
-          }),
-        );
+  const applyPendingGroupMediaKey = (peer: PeerSession) => {
+    const buffered = pendingGroupMediaKeys.get(peer.key);
+    if (!buffered) return;
+    pendingGroupMediaKeys.delete(peer.key);
+    try {
+      if (clock() <= buffered.expiresAt && peer.sframe && peer.sframeActive) {
+        peer.sframe.setReceiverKey(buffered.secret, buffered.keyId);
       }
-    });
+    } finally {
+      buffered.secret.fill(0);
+    }
+  };
 
-    attachLocalTracksToPeer(session);
-    peers.set(key, session);
-    return session;
+  const bindRemoteTrackListeners = (
+    session: PeerSession,
+    track: MediaStreamTrack,
+  ) => {
+    if (session.boundRemoteTracks.has(track)) return;
+    session.boundRemoteTracks.add(track);
+    const handleTrackEvent = () => {
+      if (peers.get(session.key) !== session) return;
+      notifyStreamsChanged();
+    };
+    const prevOnUnmute = track.onunmute;
+    const prevOnEnded = track.onended;
+    try {
+      track.onunmute = event => {
+        prevOnUnmute?.call(track, event);
+        handleTrackEvent();
+      };
+      track.onended = event => {
+        prevOnEnded?.call(track, event);
+        handleTrackEvent();
+      };
+      session.trackCleanups.set(track, () => {
+        try {
+          track.onunmute = prevOnUnmute;
+          track.onended = prevOnEnded;
+        } catch {
+          // Ignore read-only track handlers during teardown.
+        }
+      });
+    } catch {
+      // Ignore synthetic tracks with frozen handler properties.
+    }
   };
 
   const broadcast1to1MediaState = async (extra?: {
@@ -936,11 +1471,30 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     const peer = peers.values().next().value;
     const relay = deps.getRelay();
     if (!peer || !relay.inviaStatoMediaChiamata) return;
+
+    const compressedOffer =
+      extra?.renegotiateOfferSdp !== undefined
+        ? await compressTextDeflateB64(extra.renegotiateOfferSdp)
+        : undefined;
+    const compressedAnswer =
+      extra?.renegotiateAnswerSdp !== undefined
+        ? await compressTextDeflateB64(extra.renegotiateAnswerSdp)
+        : undefined;
+
     const payload: CallMediaStateSignal = {
       kind: 'call.media_state',
       video: active.videoLocale,
+      screenShare: active.condivisioneSchermoLocale === true,
       audioMuto: active.audioMuto,
-      ...(extra ?? {}),
+      ...(compressedOffer !== undefined
+        ? { renegotiateOfferSdp: compressedOffer }
+        : {}),
+      ...(compressedAnswer !== undefined
+        ? { renegotiateAnswerSdp: compressedAnswer }
+        : {}),
+      ...(extra?.dtlsFingerprint !== undefined
+        ? { dtlsFingerprint: extra.dtlsFingerprint }
+        : {}),
     };
     try {
       const body = await deps.crypto.encrypt1to1(
@@ -956,6 +1510,45 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       });
     } catch {
       // Ignore media state broadcast failures when peer disconnects.
+    }
+  };
+
+  const send1to1RenegotiationOfferInternal = async (
+    peer: PeerSession,
+    options?: { iceRestart?: boolean },
+  ): Promise<boolean> => {
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (
+      !active ||
+      active.scopeKind !== 'contatto' ||
+      peers.get(peer.key) !== peer
+    ) {
+      return false;
+    }
+    if (active.stato === 'in-uscita' || !peer.remoteDescriptionSet) {
+      peer.needsVideoSyncAfterConnect = true;
+      return false;
+    }
+    if (peer.pc.getSignalingState() !== 'stable' || peer.makingOffer) {
+      peer.pendingLocalRenegotiation = true;
+      return false;
+    }
+
+    peer.makingOffer = true;
+    try {
+      const offer = await peer.pc.createOffer(
+        options?.iceRestart ? { iceRestart: true } : undefined,
+      );
+      await peer.pc.setLocalDescription(offer);
+      const sdp = offer.sdp ?? '';
+      hintPeerVideoCodecFromSdp(peer, sdp);
+      const fp = canonicalSdpDtlsFingerprint(sdp);
+      await broadcast1to1MediaState({
+        ...(sdp && fp ? { renegotiateOfferSdp: sdp, dtlsFingerprint: fp } : {}),
+      });
+      return true;
+    } finally {
+      peer.makingOffer = false;
     }
   };
 
@@ -1003,6 +1596,118 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       }
     });
 
+  const deliverGroupMediaKeyToPeer = async (
+    groupId: GroupId,
+    peer: PeerSession,
+    epochSecretSnapshot: Uint8Array,
+    epochCounterSnapshot: number,
+    keyIdSnapshot: number,
+    generation: number,
+  ): Promise<boolean> => {
+    const peerSecret = await derivePerPeerEpochSecret(
+      epochSecretSnapshot,
+      peer.key,
+    );
+    try {
+      if (
+        generation !== callGeneration ||
+        peers.get(peer.key) !== peer ||
+        localEpochCounter !== epochCounterSnapshot
+      ) {
+        return false;
+      }
+      const encodedPeerSecret = toBase64Url(peerSecret);
+      await sendGroupSignalEncrypted(
+        groupId,
+        peer.tacitusId,
+        peer.deviceId,
+        'media_key',
+        {
+          kind: 'media_key',
+          sframeKey: encodedPeerSecret,
+          keyId: keyIdSnapshot,
+        },
+      );
+      if (
+        generation === callGeneration &&
+        peers.get(peer.key) === peer &&
+        localEpochCounter === epochCounterSnapshot
+      ) {
+        peer.sframe?.setSenderKey(peerSecret, keyIdSnapshot);
+        peer.installedSenderEpochCounter = epochCounterSnapshot;
+        clearPendingGroupMediaKeyRetry(peer.key);
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      peerSecret.fill(0);
+    }
+  };
+
+  const scheduleGroupMediaKeyRetry = (
+    groupId: GroupId,
+    peer: PeerSession,
+    previousAttempts = 0,
+  ) => {
+    clearPendingGroupMediaKeyRetry(peer.key);
+    requestPairwiseRepairRateLimited(groupId, peer.tacitusId, peer.deviceId);
+    if (previousAttempts >= MAX_GROUP_PEER_RETRY_ATTEMPTS) return;
+    const delay =
+      GROUP_PEER_RETRY_DELAYS_MS[previousAttempts] ??
+      GROUP_PEER_RETRY_DELAYS_MS[GROUP_PEER_RETRY_DELAYS_MS.length - 1];
+    const generation = callGeneration;
+    const entry: PendingGroupMediaKeyRetry = {
+      groupId,
+      tacitusId: peer.tacitusId,
+      ...(peer.deviceId ? { deviceId: peer.deviceId } : {}),
+      attempts: previousAttempts + 1,
+    };
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      if (generation !== callGeneration) return;
+      void retryPendingGroupMediaKey(peer.key);
+    }, delay);
+    pendingGroupMediaKeyRetries.set(peer.key, entry);
+  };
+
+  const retryPendingGroupMediaKey = async (peerKey: string): Promise<void> => {
+    const entry = pendingGroupMediaKeyRetries.get(peerKey);
+    if (!entry) return;
+    if (entry.timer !== undefined) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
+    }
+    const peer = peers.get(peerKey);
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (
+      !peer ||
+      !active ||
+      active.scopeKind !== 'gruppo' ||
+      active.scopeId !== entry.groupId ||
+      !localEpochSecret
+    ) {
+      clearPendingGroupMediaKeyRetry(peerKey);
+      return;
+    }
+    const generation = callGeneration;
+    const delivered = await deliverGroupMediaKeyToPeer(
+      entry.groupId,
+      peer,
+      localEpochSecret,
+      localEpochCounter,
+      localKeyId,
+      generation,
+    );
+    if (
+      !delivered &&
+      generation === callGeneration &&
+      peers.get(peerKey) === peer
+    ) {
+      scheduleGroupMediaKeyRetry(entry.groupId, peer, entry.attempts);
+    }
+  };
+
   const ratchetGroupSenderKeyAndDistribute = async (
     groupId: GroupId,
   ): Promise<void> => {
@@ -1031,101 +1736,543 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
 
       deps.dispatch(epocaChiaveAggiornata({ epocaChiave: localEpochCounter }));
 
+      const epochSecretSnapshot = localEpochSecret;
+      const epochCounterSnapshot = localEpochCounter;
+      const keyIdSnapshot = localKeyId;
       const currentPeers = Array.from(peers.values());
-      const deliveries: Promise<void>[] = [];
-      for (const peer of currentPeers) {
-        if (
-          generation !== callGeneration ||
-          !localEpochSecret ||
-          peers.get(peer.key) !== peer
-        ) {
-          continue;
-        }
-        const peerSecret = await derivePerPeerEpochSecret(
-          localEpochSecret,
-          peer.key,
-        );
-        try {
-          if (generation !== callGeneration || peers.get(peer.key) !== peer) {
-            continue;
+
+      await Promise.all(
+        currentPeers.map(async peer => {
+          if (
+            generation !== callGeneration ||
+            peers.get(peer.key) !== peer ||
+            localEpochCounter !== epochCounterSnapshot
+          ) {
+            return;
           }
-          if (peer.installedSenderEpochCounter !== localEpochCounter) {
-            peer.sframe?.setSenderKey(peerSecret, localKeyId);
-            peer.installedSenderEpochCounter = localEpochCounter;
-          }
-          const encodedPeerSecret = toBase64Url(peerSecret);
-          deliveries.push(
-            sendGroupSignalEncrypted(
-              groupId,
-              peer.tacitusId,
-              peer.deviceId,
-              'media_key',
-              {
-                kind: 'media_key',
-                sframeKey: encodedPeerSecret,
-                keyId: localKeyId,
-              },
-            ).catch(() => {}),
+          const ok = await deliverGroupMediaKeyToPeer(
+            groupId,
+            peer,
+            epochSecretSnapshot,
+            epochCounterSnapshot,
+            keyIdSnapshot,
+            generation,
           );
-        } finally {
-          peerSecret.fill(0);
-        }
-      }
-      await Promise.all(deliveries);
+          if (
+            !ok &&
+            generation === callGeneration &&
+            peers.get(peer.key) === peer
+          ) {
+            scheduleGroupMediaKeyRetry(groupId, peer, 0);
+          }
+        }),
+      );
     });
   };
 
-  const initiateGroupOfferToPeer = async (
+  const initiateGroupOfferToPeerInternal = async (
     groupId: GroupId,
     peer: PeerSession,
-  ) => {
+    options?: { iceRestart?: boolean; allowRetryHaveLocalOffer?: boolean },
+  ): Promise<boolean> => {
     const active = deps.getState().chiamate.chiamataAttiva;
     if (
       !active ||
       active.scopeKind !== 'gruppo' ||
       active.scopeId !== groupId ||
-      !localEpochSecret
+      !localEpochSecret ||
+      peers.get(peer.key) !== peer
     ) {
-      return;
+      return false;
     }
-    const offer = await peer.pc.createOffer();
-    await peer.pc.setLocalDescription(offer);
-    const sdp = offer.sdp ?? '';
-    const dtlsFingerprint = canonicalSdpDtlsFingerprint(sdp);
-    if (!dtlsFingerprint) {
-      throw new Error('Impronta DTLS locale assente nell’offerta SDP.');
-    }
-    const epochMaterial = await prepareGroupPeerEpochMaterial(groupId, peer);
-    if (!epochMaterial) return;
-    const latestActive = deps.getState().chiamate.chiamataAttiva;
+    const signalingState = peer.pc.getSignalingState();
+    const canRetryInitialOffer =
+      options?.allowRetryHaveLocalOffer === true &&
+      !peer.remoteDescriptionSet &&
+      signalingState === 'have-local-offer';
     if (
-      !latestActive ||
-      latestActive.scopeKind !== 'gruppo' ||
-      latestActive.scopeId !== groupId
+      (signalingState !== 'stable' && !canRetryInitialOffer) ||
+      peer.makingOffer
+    ) {
+      peer.pendingLocalRenegotiation = true;
+      return false;
+    }
+
+    if (!peer.localTracksAttached) {
+      await attachLocalTracksToPeer(peer);
+    }
+
+    // RC-7: install per-peer sender key BEFORE setLocalDescription so no early frames leak/drop.
+    const epochMaterial = await prepareGroupPeerEpochMaterial(groupId, peer);
+    if (!epochMaterial || peers.get(peer.key) !== peer) return false;
+
+    peer.makingOffer = true;
+    try {
+      const offer = await peer.pc.createOffer(
+        options?.iceRestart ? { iceRestart: true } : undefined,
+      );
+      await peer.pc.setLocalDescription(offer);
+      const sdp = offer.sdp ?? '';
+      hintPeerVideoCodecFromSdp(peer, sdp);
+      const dtlsFingerprint = canonicalSdpDtlsFingerprint(sdp);
+      if (!dtlsFingerprint) {
+        throw new Error('Impronta DTLS locale assente nell’offerta SDP.');
+      }
+      const latestActive = deps.getState().chiamate.chiamataAttiva;
+      if (
+        !latestActive ||
+        latestActive.scopeKind !== 'gruppo' ||
+        latestActive.scopeId !== groupId ||
+        peers.get(peer.key) !== peer
+      ) {
+        return false;
+      }
+      const compressedSdp = await compressTextDeflateB64(sdp);
+      await sendGroupSignalEncrypted(
+        groupId,
+        peer.tacitusId,
+        peer.deviceId,
+        'offer',
+        {
+          kind: 'offer',
+          sdp: compressedSdp,
+          dtlsFingerprint,
+          sframeKey: epochMaterial.sframeKey,
+          keyId: epochMaterial.keyId,
+          video: latestActive.videoLocale,
+          screenShare: latestActive.condivisioneSchermoLocale === true,
+          audioMuto: latestActive.audioMuto,
+          sframeSupported: peer.sframeActive,
+        },
+      );
+      flushPendingOutboundIce(peer, 'gruppo', groupId, latestActive.callId);
+      return true;
+    } finally {
+      peer.makingOffer = false;
+    }
+  };
+
+  const triggerIceRestartForPeer = async (
+    peer: PeerSession,
+    scopeKind: 'contatto' | 'gruppo',
+    scopeId: TacitusId | GroupId,
+  ): Promise<void> => {
+    if (peers.get(peer.key) !== peer) return;
+    if (isPolitePeer(peer.key)) return;
+    if (!peer.remoteDescriptionSet) return;
+    if (peer.iceRestartCount >= MAX_ICE_RESTARTS_PER_PEER) return;
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (
+      !active ||
+      active.scopeKind !== scopeKind ||
+      active.scopeId !== scopeId
     ) {
       return;
     }
-    await sendGroupSignalEncrypted(
-      groupId,
-      peer.tacitusId,
-      peer.deviceId,
-      'offer',
-      {
-        kind: 'offer',
-        sdp,
-        dtlsFingerprint,
-        sframeKey: epochMaterial.sframeKey,
-        keyId: epochMaterial.keyId,
-        video: latestActive.videoLocale,
-        audioMuto: latestActive.audioMuto,
-        sframeSupported: peer.sframeActive,
-      },
+    peer.iceRestartCount += 1;
+
+    await enqueuePeerTask(peerQueueKey(scopeKind, peer.key), async () => {
+      if (peers.get(peer.key) !== peer) return;
+      if (peer.pc.getSignalingState() !== 'stable') return;
+      peer.pc.restartIce?.();
+      try {
+        if (scopeKind === 'contatto') {
+          await send1to1RenegotiationOfferInternal(peer, { iceRestart: true });
+        } else {
+          await initiateGroupOfferToPeerInternal(scopeId as GroupId, peer, {
+            iceRestart: true,
+          });
+        }
+      } catch {
+        // Ignore ICE restart signaling error; subsequent state changes or reconnect handle recovery.
+      }
+    });
+  };
+
+  const createPeerSession = (params: {
+    tacitusId: TacitusId;
+    deviceId?: string;
+    scopeKind: 'contatto' | 'gruppo';
+    scopeId: TacitusId | GroupId;
+    callId: string;
+    inviteSent: boolean;
+    allowSFrame?: boolean;
+    deferLocalTracks?: boolean;
+    skipPendingMediaKeyFlush?: boolean;
+  }): PeerSession => {
+    const key = chiavePartecipanteChiamata(params.tacitusId, params.deviceId);
+    const iceServers = deps.getState().chiamate.iceServers;
+    const pc = webrtc.createPeerConnection(iceServers);
+    const sframe =
+      params.allowSFrame !== false && webrtc.supportsSFrame()
+        ? webrtc.createSFrameTransform()
+        : undefined;
+    // In 1:1 calls there is a single peer, so the epoch secret can be installed directly.
+    // In group calls every peer MUST receive its own HKDF-derived secret via prepareGroupPeerEpochMaterial.
+    let installedSenderEpochCounter: number | undefined;
+    if (params.scopeKind === 'contatto' && sframe && localEpochSecret) {
+      sframe.setSenderKey(localEpochSecret, localKeyId);
+      installedSenderEpochCounter = localEpochCounter;
+    }
+
+    const remoteStream = createEmptyMediaStream();
+    const session: PeerSession = {
+      key,
+      tacitusId: params.tacitusId,
+      ...(params.deviceId ? { deviceId: params.deviceId } : {}),
+      pc,
+      ...(sframe ? { sframe } : {}),
+      sframeActive: Boolean(sframe),
+      attachedSFrameSenders: new WeakSet<RTCRtpSender>(),
+      attachedSFrameReceivers: new WeakSet<RTCRtpReceiver>(),
+      boundRemoteTracks: new WeakSet<MediaStreamTrack>(),
+      trackCleanups: new Map<MediaStreamTrack, () => void>(),
+      localTracksAttached: false,
+      ...(installedSenderEpochCounter !== undefined
+        ? { installedSenderEpochCounter }
+        : {}),
+      makingOffer: false,
+      needsPostRollbackRenegotiation: false,
+      pendingLocalRenegotiation: false,
+      needsVideoSyncAfterConnect: false,
+      iceRestartCount: 0,
+      handshakeWatchdogAttempts: 0,
+      remoteStream,
+      remoteDescriptionSet: false,
+      pendingRemoteIce: [],
+      pendingOutboundIce: [],
+      pendingEarly1to1MediaStates: [],
+      inviteSent: params.inviteSent,
+    };
+
+    pc.onTrack((track, _streams, receiver) => {
+      if (receiver && session.sframe && session.sframeActive) {
+        if (!attachSFrameToReceiver(session, receiver)) {
+          downgradePeerToDtlsOnly(session);
+        }
+      }
+
+      // RC-10: prune stale tracks of the same kind before adding the replacement track.
+      for (const existing of session.remoteStream.getTracks()) {
+        if (existing.kind === track.kind && existing.id !== track.id) {
+          session.remoteStream.removeTrack(existing);
+          const cleanup = session.trackCleanups.get(existing);
+          if (cleanup) {
+            cleanup();
+            session.trackCleanups.delete(existing);
+          }
+        }
+      }
+      const alreadyPresent = session.remoteStream
+        .getTracks()
+        .some(existing => existing.id === track.id);
+      if (!alreadyPresent) {
+        session.remoteStream.addTrack(track);
+      }
+      bindRemoteTrackListeners(session, track);
+      notifyStreamsChanged();
+
+      if (track.kind === 'audio') {
+        session.stopSpeakingMonitor?.();
+        session.stopSpeakingMonitor = webrtc.createSpeakingMonitor(
+          session.remoteStream,
+          speaking => {
+            const currentActive = deps.getState().chiamate.chiamataAttiva;
+            if (!currentActive) return;
+            const participant = currentActive.partecipanti[session.key];
+            if (!participant || participant.parlando === speaking) return;
+            deps.dispatch(
+              partecipanteChiamataAggiornato({
+                chiave: session.key,
+                tacitusId: session.tacitusId,
+                parlando: speaking,
+              }),
+            );
+          },
+        );
+      }
+    });
+
+    pc.onIceCandidate(candidate => {
+      if (!session.inviteSent) {
+        if (session.pendingOutboundIce.length < MAX_QUEUED_ICE_CANDIDATES) {
+          session.pendingOutboundIce.push(candidate);
+        }
+        return;
+      }
+      if (params.scopeKind === 'contatto') {
+        void send1to1Ice(session, params.callId, candidate);
+      } else {
+        void sendGroupSignalEncrypted(
+          params.scopeId as GroupId,
+          session.tacitusId,
+          session.deviceId,
+          'ice',
+          { kind: 'ice', candidate },
+        ).catch(() => {});
+      }
+    });
+
+    pc.onConnectionStateChange(state => {
+      const currentActive = deps.getState().chiamate.chiamataAttiva;
+      if (!currentActive || currentActive.callId !== params.callId) return;
+      if (state === 'connected') {
+        if (session.iceDisconnectTimer !== undefined) {
+          clearTimeout(session.iceDisconnectTimer);
+          session.iceDisconnectTimer = undefined;
+        }
+        session.iceRestartCount = 0;
+        deps.dispatch(
+          partecipanteChiamataAggiornato({
+            chiave: session.key,
+            tacitusId: session.tacitusId,
+            ...(session.deviceId ? { deviceId: session.deviceId } : {}),
+            connesso: true,
+          }),
+        );
+        if (currentActive.stato !== 'attiva') {
+          deps.dispatch(
+            statoChiamataAggiornato({
+              callId: currentActive.callId,
+              stato: 'attiva',
+              connessaIl: clock(),
+            }),
+          );
+        }
+      } else if (state === 'failed') {
+        if (session.iceDisconnectTimer !== undefined) {
+          clearTimeout(session.iceDisconnectTimer);
+          session.iceDisconnectTimer = undefined;
+        }
+        deps.dispatch(
+          partecipanteChiamataAggiornato({
+            chiave: session.key,
+            tacitusId: session.tacitusId,
+            connesso: false,
+            parlando: false,
+          }),
+        );
+        void triggerIceRestartForPeer(
+          session,
+          params.scopeKind,
+          params.scopeId,
+        );
+      } else if (state === 'disconnected') {
+        deps.dispatch(
+          partecipanteChiamataAggiornato({
+            chiave: session.key,
+            tacitusId: session.tacitusId,
+            connesso: false,
+            parlando: false,
+          }),
+        );
+        if (session.iceDisconnectTimer === undefined) {
+          const generation = callGeneration;
+          session.iceDisconnectTimer = setTimeout(() => {
+            session.iceDisconnectTimer = undefined;
+            if (
+              generation !== callGeneration ||
+              peers.get(session.key) !== session
+            ) {
+              return;
+            }
+            const latest = session.pc.getConnectionState();
+            if (latest === 'disconnected' || latest === 'failed') {
+              void triggerIceRestartForPeer(
+                session,
+                params.scopeKind,
+                params.scopeId,
+              );
+            }
+          }, ICE_DISCONNECTED_RESTART_DELAY_MS);
+        }
+      }
+    });
+
+    if (!params.deferLocalTracks) {
+      // Synchronous attachment path for offerers: addTrack executes before any await.
+      if (localStream) {
+        session.localTracksAttached = true;
+        let attachedCount = 0;
+        let failedAny = false;
+        for (const track of localStream.getTracks()) {
+          const sender = session.pc.addTrack(track, localStream);
+          if (track.kind === 'video') {
+            session.videoSender = sender;
+          }
+          if (session.sframe && session.sframeActive) {
+            if (attachSFrameToSender(session, sender)) {
+              attachedCount += 1;
+            } else {
+              failedAny = true;
+            }
+          }
+        }
+        if (session.sframe && failedAny) {
+          if (attachedCount === 0) {
+            session.sframe.close();
+            session.sframe = undefined;
+          } else {
+            session.sframe.setPassthrough(true);
+          }
+          session.sframeActive = false;
+        }
+      }
+    }
+
+    if (params.scopeKind === 'gruppo' && !params.skipPendingMediaKeyFlush) {
+      applyPendingGroupMediaKey(session);
+    }
+
+    peers.set(key, session);
+    return session;
+  };
+
+  const schedulePendingGroupPeerRetry = (
+    groupId: GroupId,
+    participant: PartecipanteGruppoOnlineChiamata,
+    previousAttempts = 0,
+  ) => {
+    const remoteKey = chiavePartecipanteChiamata(
+      participant.tacitusId,
+      participant.deviceId,
     );
+    clearPendingGroupPeerEntry(remoteKey);
+    requestPairwiseRepairRateLimited(
+      groupId,
+      participant.tacitusId,
+      participant.deviceId,
+    );
+    if (previousAttempts >= MAX_GROUP_PEER_RETRY_ATTEMPTS) return;
+
+    const delay =
+      GROUP_PEER_RETRY_DELAYS_MS[previousAttempts] ??
+      GROUP_PEER_RETRY_DELAYS_MS[GROUP_PEER_RETRY_DELAYS_MS.length - 1];
+    const generation = callGeneration;
+    const entry: PendingGroupPeerEntry = {
+      groupId,
+      participant,
+      attempts: previousAttempts + 1,
+    };
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      if (generation !== callGeneration) return;
+      void retryPendingGroupPeer(remoteKey);
+    }, delay);
+    pendingGroupPeers.set(remoteKey, entry);
+  };
+
+  const retryPendingGroupPeer = async (remoteKey: string): Promise<void> => {
+    const entry = pendingGroupPeers.get(remoteKey);
+    if (!entry) return;
+    if (entry.timer !== undefined) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
+    }
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (
+      !active ||
+      active.scopeKind !== 'gruppo' ||
+      active.scopeId !== entry.groupId
+    ) {
+      clearPendingGroupPeerEntry(remoteKey);
+      return;
+    }
+    if (peers.has(remoteKey)) {
+      clearPendingGroupPeerEntry(remoteKey);
+      return;
+    }
+    const { groupId, participant, attempts } = entry;
+    pendingGroupPeers.delete(remoteKey);
+    const connected = await ensureGroupPeerConnection(
+      groupId,
+      participant,
+      attempts,
+    );
+    if (connected) {
+      clearPendingGroupPeerEntry(remoteKey);
+    }
+  };
+
+  const scheduleGroupHandshakeWatchdog = (
+    groupId: GroupId,
+    peer: PeerSession,
+  ): void => {
+    if (peer.remoteDescriptionSet) return;
+    if (
+      peer.handshakeWatchdogAttempts >= MAX_GROUP_HANDSHAKE_WATCHDOG_ATTEMPTS
+    ) {
+      return;
+    }
+    const localKey = getLocalKey();
+    if (!localKey) return;
+    clearPeerHandshakeWatchdog(peer);
+    const isImpolite = shouldInitiateCallOffer(localKey, peer.key);
+    const delayMs = isImpolite
+      ? GROUP_IMPOLITE_OFFER_WATCHDOG_MS
+      : GROUP_HANDSHAKE_WATCHDOG_MS;
+    const generation = callGeneration;
+
+    peer.handshakeWatchdogTimer = setTimeout(() => {
+      peer.handshakeWatchdogTimer = undefined;
+      if (generation !== callGeneration || peers.get(peer.key) !== peer) {
+        return;
+      }
+      if (peer.remoteDescriptionSet) return;
+      const active = deps.getState().chiamate.chiamataAttiva;
+      if (
+        !active ||
+        active.scopeKind !== 'gruppo' ||
+        active.scopeId !== groupId
+      ) {
+        return;
+      }
+      peer.handshakeWatchdogAttempts += 1;
+      void enqueuePeerTask(peer.key, async () => {
+        if (
+          generation !== callGeneration ||
+          peers.get(peer.key) !== peer ||
+          peer.remoteDescriptionSet ||
+          peer.makingOffer
+        ) {
+          return;
+        }
+        const signalingState = peer.pc.getSignalingState();
+        if (isImpolite) {
+          if (
+            signalingState === 'stable' ||
+            signalingState === 'have-local-offer'
+          ) {
+            await initiateGroupOfferToPeerInternal(groupId, peer, {
+              allowRetryHaveLocalOffer: true,
+            });
+          }
+        } else if (signalingState === 'stable') {
+          await initiateGroupOfferToPeerInternal(groupId, peer);
+        }
+        if (
+          generation === callGeneration &&
+          peers.get(peer.key) === peer &&
+          !peer.remoteDescriptionSet
+        ) {
+          scheduleGroupHandshakeWatchdog(groupId, peer);
+        }
+      }).catch(() => {
+        if (
+          generation === callGeneration &&
+          peers.get(peer.key) === peer &&
+          !peer.remoteDescriptionSet
+        ) {
+          scheduleGroupHandshakeWatchdog(groupId, peer);
+        }
+      });
+    }, delayMs);
   };
 
   const ensureGroupPeerConnection = async (
     groupId: GroupId,
     participant: PartecipanteGruppoOnlineChiamata,
+    previousRetryAttempts = 0,
   ): Promise<boolean> => {
     const localKey = getLocalKey();
     const active = deps.getState().chiamate.chiamataAttiva;
@@ -1145,6 +2292,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
 
     const existing = peers.get(remoteKey);
     if (existing) {
+      clearPendingGroupPeerEntry(remoteKey);
       deps.dispatch(
         partecipanteChiamataAggiornato({
           chiave: remoteKey,
@@ -1156,13 +2304,16 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       return false;
     }
 
+    const willInitiateOffer = shouldInitiateCallOffer(localKey, remoteKey);
     const peer = createPeerSession({
       tacitusId: participant.tacitusId,
       deviceId: participant.deviceId,
       scopeKind: 'gruppo',
       scopeId: groupId,
       callId: active.callId,
-      inviteSent: true,
+      inviteSent: false,
+      deferLocalTracks: !willInitiateOffer,
+      skipPendingMediaKeyFlush: true,
     });
     syncActiveModalitaE2ee();
 
@@ -1178,11 +2329,34 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       }),
     );
 
-    if (shouldInitiateCallOffer(localKey, remoteKey)) {
-      await initiateGroupOfferToPeer(groupId, peer);
-    } else {
-      await prepareGroupPeerEpochMaterial(groupId, peer);
+    if (willInitiateOffer) {
+      try {
+        await enqueuePeerTask(remoteKey, async () => {
+          if (peers.get(remoteKey) !== peer) return;
+          await initiateGroupOfferToPeerInternal(groupId, peer);
+        });
+        clearPendingGroupPeerEntry(remoteKey);
+        scheduleGroupHandshakeWatchdog(groupId, peer);
+        return true;
+      } catch {
+        // RC-3: never leave a poisoned have-local-offer peer; clean up, request pairwise repair & retry.
+        if (peers.get(remoteKey) === peer) {
+          closePeerSession(peer);
+          peers.delete(remoteKey);
+          syncActiveModalitaE2ee();
+        }
+        schedulePendingGroupPeerRetry(
+          groupId,
+          participant,
+          previousRetryAttempts,
+        );
+        return false;
+      }
     }
+
+    await prepareGroupPeerEpochMaterial(groupId, peer);
+    clearPendingGroupPeerEntry(remoteKey);
+    scheduleGroupHandshakeWatchdog(groupId, peer);
     return true;
   };
 
@@ -1213,6 +2387,8 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     peerId: TacitusId,
     options: { video: boolean },
   ): Promise<boolean> => {
+    void resumeSharedAudioContext();
+
     if (deps.getState().chiamate.chiamataAttiva) {
       deps.dispatch(erroreChiamataImpostato('Hai già una chiamata attiva.'));
       return false;
@@ -1234,16 +2410,13 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
 
     let stream: MediaStream;
     try {
-      stream = await webrtc.getUserMedia({
-        audio: selectedAudioDeviceId
+      stream = await acquireUserMediaWithFallback(
+        selectedAudioDeviceId
           ? { deviceId: { exact: selectedAudioDeviceId } }
           : true,
-        video: options.video
-          ? selectedVideoDeviceId
-            ? { deviceId: { exact: selectedVideoDeviceId } }
-            : true
-          : false,
-      });
+        options.video,
+        selectedVideoDeviceId,
+      );
     } catch (reason) {
       deps.dispatch(
         erroreChiamataImpostato(mapMediaErrorMessage(reason, options.video)),
@@ -1260,6 +2433,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       let sdp: string;
       let dtlsFingerprint: string;
       try {
+        // RC-11: keep inviteSent = false until call.accepted reveals the winning peer.deviceId.
         peer = createPeerSession({
           tacitusId: peerId,
           scopeKind: 'contatto',
@@ -1271,6 +2445,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         const offer = await peer.pc.createOffer();
         await peer.pc.setLocalDescription(offer);
         sdp = offer.sdp ?? '';
+        hintPeerVideoCodecFromSdp(peer, sdp);
         const computedFp = canonicalSdpDtlsFingerprint(sdp);
         if (!computedFp) {
           throw new Error('Impronta DTLS locale assente nell’offerta SDP.');
@@ -1285,13 +2460,15 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         ? 'sframe-dtls'
         : 'dtls-verified';
 
+      const compressedSdp = await compressTextDeflateB64(sdp);
       const signalPayload: CallOfferSignal = {
         kind: 'call.offer',
-        sdp,
+        sdp: compressedSdp,
         dtlsFingerprint,
         sframeKey: encodedSecret,
         keyId,
         video: options.video,
+        screenShare: false,
         sframeSupported: peer.sframeActive,
       };
       const encryptedBody = await deps.crypto.encrypt1to1(
@@ -1306,6 +2483,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
           scopeId: peerId,
           stato: 'in-uscita',
           videoLocale: options.video,
+          condivisioneSchermoLocale: false,
           audioMuto: false,
           parlandoLocale: false,
           modalitaE2ee,
@@ -1316,6 +2494,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
               chiave: peer.key,
               tacitusId: peerId,
               video: false,
+              condivisioneSchermo: false,
               audioMuto: false,
               parlando: false,
               connesso: false,
@@ -1331,12 +2510,6 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         video: options.video,
         body: encryptedBody,
       });
-
-      peer.inviteSent = true;
-      const outboundIce = peer.pendingOutboundIce.splice(0);
-      for (const candidate of outboundIce) {
-        void send1to1Ice(peer, callId, candidate);
-      }
 
       startLocalSpeakingDetector(stream);
       notifyStreamsChanged();
@@ -1438,6 +2611,8 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
   const accettaChiamataInArrivo = async (options: {
     video: boolean;
   }): Promise<boolean> => {
+    void resumeSharedAudioContext();
+
     const incoming = deps.getState().chiamate.chiamataInArrivo;
     if (!incoming) return false;
 
@@ -1445,16 +2620,13 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     // never consume the Double Ratchet state and the user can cleanly retry Accept.
     let stream: MediaStream;
     try {
-      stream = await webrtc.getUserMedia({
-        audio: selectedAudioDeviceId
+      stream = await acquireUserMediaWithFallback(
+        selectedAudioDeviceId
           ? { deviceId: { exact: selectedAudioDeviceId } }
           : true,
-        video: options.video
-          ? selectedVideoDeviceId
-            ? { deviceId: { exact: selectedVideoDeviceId } }
-            : true
-          : false,
-      });
+        options.video,
+        selectedVideoDeviceId,
+      );
     } catch (reason) {
       deps.dispatch(
         erroreChiamataImpostato(mapMediaErrorMessage(reason, options.video)),
@@ -1478,8 +2650,10 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
           incoming.body,
           incoming.fromDeviceId,
         );
-        offer = parse1to1SessionSignal(decrypted, 'call.offer');
-        if (offer) {
+        const parsed = parse1to1SessionSignal(decrypted, 'call.offer');
+        if (parsed) {
+          const decompressedSdp = await decompressTextDeflateB64(parsed.sdp);
+          offer = { ...parsed, sdp: decompressedSdp };
           cachedIncomingOffers.set(incoming.callId, offer);
         }
       } catch {
@@ -1525,6 +2699,9 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       return false;
     }
 
+    const offerHasVideo = offer.video || sdpHasActiveVideoSection(offer.sdp);
+    const needsFollowUpVideoRenegotiation = options.video && !offerHasVideo;
+
     try {
       localStream = stream;
       const { secret, keyId } = await initLocalSFrame();
@@ -1533,14 +2710,16 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       let answerSdp: string;
       let answerFingerprint: string;
       try {
+        // RC-5: start callee with inviteSent: false so initial ICE candidates buffer until call.accept is sent.
         peer = createPeerSession({
           tacitusId: incoming.fromId,
           deviceId: incoming.fromDeviceId,
           scopeKind: 'contatto',
           scopeId: incoming.fromId,
           callId: incoming.callId,
-          inviteSent: true,
+          inviteSent: false,
           allowSFrame: offer.sframeSupported === true,
+          deferLocalTracks: true,
         });
         peer.pinnedDtlsFingerprint = offer.dtlsFingerprint;
         if (peer.sframe && peer.sframeActive) {
@@ -1548,12 +2727,19 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         }
         remoteSFrameKey.fill(0);
 
+        hintPeerVideoCodecFromSdp(peer, offer.sdp);
         await peer.pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
         peer.remoteDescriptionSet = true;
+
+        // RC-2: attach audio (and video only if offer had video m-line) before RFC-3264 createAnswer.
+        await attachLocalTracksToPeer(peer, {
+          skipVideo: needsFollowUpVideoRenegotiation,
+        });
 
         const answer = await peer.pc.createAnswer();
         await peer.pc.setLocalDescription(answer);
         answerSdp = answer.sdp ?? '';
+        hintPeerVideoCodecFromSdp(peer, answerSdp);
         const computedFp = canonicalSdpDtlsFingerprint(answerSdp);
         if (!computedFp) {
           throw new Error('Impronta DTLS locale assente nella risposta SDP.');
@@ -1568,13 +2754,15 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         ? 'sframe-dtls'
         : 'dtls-verified';
 
+      const compressedAnswerSdp = await compressTextDeflateB64(answerSdp);
       const answerPayload: CallAnswerSignal = {
         kind: 'call.answer',
-        sdp: answerSdp,
+        sdp: compressedAnswerSdp,
         dtlsFingerprint: answerFingerprint,
         sframeKey: encodedSecret,
         keyId,
         video: options.video,
+        screenShare: false,
         sframeSupported: peer.sframeActive,
       };
       const encryptedAnswer = await deps.crypto.encrypt1to1(
@@ -1596,6 +2784,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
             : {}),
           stato: 'attiva',
           videoLocale: options.video,
+          condivisioneSchermoLocale: false,
           audioMuto: false,
           parlandoLocale: false,
           modalitaE2ee,
@@ -1610,6 +2799,9 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
                 ? { deviceId: incoming.fromDeviceId }
                 : {}),
               video: offer.video,
+              condivisioneSchermo: offer.video
+                ? offer.screenShare === true
+                : false,
               audioMuto: false,
               parlando: false,
               connesso: peer.pc.getConnectionState() === 'connected',
@@ -1626,6 +2818,14 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         video: options.video,
         body: encryptedAnswer,
       });
+
+      // RC-5: flush buffered callee ICE candidates now that call.accept & Redux state are live.
+      flushPendingOutboundIce(
+        peer,
+        'contatto',
+        incoming.fromId,
+        incoming.callId,
+      );
 
       startLocalSpeakingDetector(stream);
       notifyStreamsChanged();
@@ -1649,6 +2849,24 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       }
       await flushPendingRemoteIce(peer);
 
+      // RC-2: audio-only call accepted WITH video -> follow up with a clean 1:1 video renegotiation offer.
+      if (needsFollowUpVideoRenegotiation) {
+        const localVideoTrack = localStream.getVideoTracks()[0];
+        if (localVideoTrack) {
+          await enqueuePeerTask(ONE_TO_ONE_PEER_QUEUE_KEY, async () => {
+            if (peers.get(peer.key) !== peer || !localStream) return;
+            const needsReneg = await attachOrReplaceVideoTrackOnPeer(
+              peer,
+              localVideoTrack,
+              localStream,
+            );
+            if (needsReneg) {
+              await send1to1RenegotiationOfferInternal(peer);
+            }
+          });
+        }
+      }
+
       return true;
     } catch (reason) {
       cachedIncomingOffers.delete(incoming.callId);
@@ -1664,6 +2882,150 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       return false;
     } finally {
       remoteSFrameKey.fill(0);
+    }
+  };
+
+  const process1to1MediaStateInternal = async (
+    frame: CallMediaStateFrameInput,
+  ): Promise<void> => {
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (
+      !active ||
+      active.scopeKind !== 'contatto' ||
+      active.callId !== frame.callId ||
+      active.scopeId !== frame.fromId
+    ) {
+      return;
+    }
+    const peer = peers.values().next().value;
+    if (!peer) return;
+
+    if (!peer.remoteDescriptionSet) {
+      if (
+        peer.pendingEarly1to1MediaStates.length <
+        MAX_PENDING_EARLY_1TO1_MEDIA_STATES
+      ) {
+        peer.pendingEarly1to1MediaStates.push(frame);
+      }
+      return;
+    }
+
+    let signal: CallMediaStateSignal | undefined;
+    try {
+      const decrypted = await deps.crypto.decrypt1to1(
+        frame.fromId,
+        frame.body,
+        frame.fromDeviceId ?? peer.deviceId,
+      );
+      signal = parse1to1MediaStateSignal(decrypted);
+    } catch {
+      return;
+    }
+    if (!signal) return;
+
+    deps.dispatch(
+      partecipanteChiamataAggiornato({
+        chiave: peer.key,
+        tacitusId: frame.fromId,
+        ...(peer.deviceId ? { deviceId: peer.deviceId } : {}),
+        video: signal.video,
+        condivisioneSchermo: signal.video ? signal.screenShare === true : false,
+        audioMuto: signal.audioMuto,
+      }),
+    );
+
+    if (signal.renegotiateOfferSdp) {
+      let offerSdp: string;
+      try {
+        offerSdp = await decompressTextDeflateB64(signal.renegotiateOfferSdp);
+      } catch {
+        return;
+      }
+      const expectedFp = peer.pinnedDtlsFingerprint ?? signal.dtlsFingerprint;
+      if (!expectedFp || !verifySdpDtlsFingerprint(offerSdp, expectedFp)) {
+        return;
+      }
+
+      const offerCollision =
+        peer.makingOffer || peer.pc.getSignalingState() !== 'stable';
+      if (offerCollision) {
+        if (!isPolitePeer(peer.key)) {
+          // Impolite peer ignores colliding remote offer.
+          return;
+        }
+        const hasLocalVideo =
+          localStream
+            ?.getVideoTracks()
+            .some(track => track.readyState !== 'ended') ?? false;
+        if (hasLocalVideo || peer.pendingLocalRenegotiation) {
+          peer.needsPostRollbackRenegotiation = true;
+        }
+        try {
+          await peer.pc.setLocalDescription({ type: 'rollback' });
+        } catch {
+          // Guard compatibility if rollback is unsupported by a peer connection shim.
+        }
+      }
+
+      hintPeerVideoCodecFromSdp(peer, offerSdp);
+      await peer.pc.setRemoteDescription({
+        type: 'offer',
+        sdp: offerSdp,
+      });
+      peer.remoteDescriptionSet = true;
+      await flushPendingRemoteIce(peer);
+
+      const answer = await peer.pc.createAnswer();
+      await peer.pc.setLocalDescription(answer);
+      const answerSdp = answer.sdp ?? '';
+      hintPeerVideoCodecFromSdp(peer, answerSdp);
+      const localFp = canonicalSdpDtlsFingerprint(answerSdp);
+      if (localFp) {
+        await broadcast1to1MediaState({
+          renegotiateAnswerSdp: answerSdp,
+          dtlsFingerprint: localFp,
+        });
+      }
+
+      if (peer.needsPostRollbackRenegotiation) {
+        peer.needsPostRollbackRenegotiation = false;
+        const liveVideoTrack = localStream
+          ?.getVideoTracks()
+          .find(track => track.readyState !== 'ended');
+        if (liveVideoTrack && localStream) {
+          await attachOrReplaceVideoTrackOnPeer(
+            peer,
+            liveVideoTrack,
+            localStream,
+          );
+        }
+        await send1to1RenegotiationOfferInternal(peer);
+      }
+    } else if (signal.renegotiateAnswerSdp) {
+      if (peer.pc.getSignalingState() !== 'have-local-offer') {
+        return;
+      }
+      let answerSdp: string;
+      try {
+        answerSdp = await decompressTextDeflateB64(signal.renegotiateAnswerSdp);
+      } catch {
+        return;
+      }
+      const expectedFp = peer.pinnedDtlsFingerprint ?? signal.dtlsFingerprint;
+      if (!expectedFp || !verifySdpDtlsFingerprint(answerSdp, expectedFp)) {
+        return;
+      }
+      hintPeerVideoCodecFromSdp(peer, answerSdp);
+      await peer.pc.setRemoteDescription({
+        type: 'answer',
+        sdp: answerSdp,
+      });
+      await flushPendingRemoteIce(peer);
+
+      if (peer.pendingLocalRenegotiation) {
+        peer.pendingLocalRenegotiation = false;
+        await send1to1RenegotiationOfferInternal(peer);
+      }
     }
   };
 
@@ -1706,108 +3068,149 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     }
 
     peer.acceptInProgress = true;
-    try {
-      clearRingTimeout();
-      ringtone.stop();
-
-      let answer: CallAnswerSignal | undefined;
+    await enqueuePeerTask(ONE_TO_ONE_PEER_QUEUE_KEY, async () => {
       try {
-        const decrypted = await deps.crypto.decrypt1to1(
-          frame.fromId,
-          frame.body,
-          frame.fromDeviceId,
-        );
-        answer = parse1to1SessionSignal(decrypted, 'call.answer');
-      } catch {
-        answer = undefined;
-      }
+        clearRingTimeout();
+        ringtone.stop();
 
-      const currentActive = deps.getState().chiamate.chiamataAttiva;
-      if (
-        !currentActive ||
-        currentActive.callId !== frame.callId ||
-        peers.get(peer.key) !== peer ||
-        peer.remoteDescriptionSet
-      ) {
-        return;
-      }
-
-      if (
-        !answer ||
-        !verifySdpDtlsFingerprint(answer.sdp, answer.dtlsFingerprint)
-      ) {
-        terminaChiamata('decline');
-        deps.dispatch(
-          erroreChiamataImpostato(
-            'Impronta crittografica del contatto non valida.',
-          ),
-        );
-        return;
-      }
-
-      const remoteKeyBytes = decodeValidSFrameSecret(answer.sframeKey);
-      if (!remoteKeyBytes) {
-        terminaChiamata('decline');
-        return;
-      }
-
-      try {
-        const previousKey = peer.key;
-        const nextKey = chiavePartecipanteChiamata(
-          frame.fromId,
-          frame.fromDeviceId,
-        );
-        if (nextKey !== previousKey) {
-          peers.delete(previousKey);
-          peer.key = nextKey;
-          peer.deviceId = frame.fromDeviceId;
-          peers.set(nextKey, peer);
-          deps.dispatch(partecipanteChiamataRimosso(previousKey));
-          notifyStreamsChanged();
+        let answer: CallAnswerSignal | undefined;
+        try {
+          const decrypted = await deps.crypto.decrypt1to1(
+            frame.fromId,
+            frame.body,
+            frame.fromDeviceId,
+          );
+          const parsed = parse1to1SessionSignal(decrypted, 'call.answer');
+          if (parsed) {
+            const decompressedSdp = await decompressTextDeflateB64(parsed.sdp);
+            answer = { ...parsed, sdp: decompressedSdp };
+          }
+        } catch {
+          answer = undefined;
         }
 
-        peer.pinnedDtlsFingerprint = answer.dtlsFingerprint;
-        if (peer.sframe && peer.sframeActive) {
-          if (answer.sframeSupported === true) {
-            peer.sframe.setReceiverKey(remoteKeyBytes, answer.keyId);
+        const currentActive = deps.getState().chiamate.chiamataAttiva;
+        if (
+          !currentActive ||
+          currentActive.callId !== frame.callId ||
+          peers.get(peer.key) !== peer ||
+          peer.remoteDescriptionSet
+        ) {
+          return;
+        }
+
+        if (
+          !answer ||
+          !verifySdpDtlsFingerprint(answer.sdp, answer.dtlsFingerprint)
+        ) {
+          terminaChiamata('decline');
+          deps.dispatch(
+            erroreChiamataImpostato(
+              'Impronta crittografica del contatto non valida.',
+            ),
+          );
+          return;
+        }
+
+        const remoteKeyBytes = decodeValidSFrameSecret(answer.sframeKey);
+        if (!remoteKeyBytes) {
+          terminaChiamata('decline');
+          return;
+        }
+
+        try {
+          const previousKey = peer.key;
+          const nextKey = chiavePartecipanteChiamata(
+            frame.fromId,
+            frame.fromDeviceId,
+          );
+          if (nextKey !== previousKey) {
+            peers.delete(previousKey);
+            peer.key = nextKey;
+            peer.deviceId = frame.fromDeviceId;
+            peers.set(nextKey, peer);
+            deps.dispatch(partecipanteChiamataRimosso(previousKey));
+            notifyStreamsChanged();
+          }
+
+          peer.pinnedDtlsFingerprint = answer.dtlsFingerprint;
+          if (peer.sframe && peer.sframeActive) {
+            if (answer.sframeSupported === true) {
+              peer.sframe.setReceiverKey(remoteKeyBytes, answer.keyId);
+            } else {
+              peer.sframe.setPassthrough(true);
+              peer.sframeActive = false;
+            }
+          }
+        } finally {
+          remoteKeyBytes.fill(0);
+        }
+
+        hintPeerVideoCodecFromSdp(peer, answer.sdp);
+        await peer.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+        peer.remoteDescriptionSet = true;
+        await flushPendingRemoteIce(peer);
+
+        const modalitaE2ee: ModalitaE2eeMedia = peer.sframeActive
+          ? 'sframe-dtls'
+          : 'dtls-verified';
+
+        deps.dispatch(
+          statoChiamataAggiornato({
+            callId: frame.callId,
+            stato: 'attiva',
+            connessaIl: clock(),
+            modalitaE2ee,
+            ...(frame.fromDeviceId ? { peerDeviceId: frame.fromDeviceId } : {}),
+          }),
+        );
+        deps.dispatch(
+          partecipanteChiamataAggiornato({
+            chiave: peer.key,
+            tacitusId: frame.fromId,
+            ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
+            video: answer.video,
+            condivisioneSchermo: answer.video
+              ? answer.screenShare === true
+              : false,
+            connesso: peer.pc.getConnectionState() === 'connected',
+          }),
+        );
+
+        // RC-11: flush caller ICE candidates ONLY to the winning callee deviceId.
+        flushPendingOutboundIce(peer, 'contatto', frame.fromId, frame.callId);
+
+        // Replay any early media_state frames that arrived before call.accepted settled.
+        const queuedMediaStates = peer.pendingEarly1to1MediaStates.splice(0);
+        for (const earlyFrame of queuedMediaStates) {
+          await process1to1MediaStateInternal(earlyFrame);
+        }
+
+        // RC-2: if caller toggled webcam/screen share while ringing, negotiate now that call is stable.
+        if (peer.needsVideoSyncAfterConnect) {
+          peer.needsVideoSyncAfterConnect = false;
+          const liveVideoTrack = localStream
+            ?.getVideoTracks()
+            .find(track => track.readyState !== 'ended');
+          if (liveVideoTrack && localStream) {
+            const needsReneg = await attachOrReplaceVideoTrackOnPeer(
+              peer,
+              liveVideoTrack,
+              localStream,
+            );
+            if (needsReneg) {
+              await send1to1RenegotiationOfferInternal(peer);
+            } else {
+              await broadcast1to1MediaState();
+            }
           } else {
-            peer.sframe.setPassthrough(true);
-            peer.sframeActive = false;
+            await broadcast1to1MediaState();
           }
         }
       } finally {
-        remoteKeyBytes.fill(0);
+        peer.acceptInProgress = false;
       }
-
-      await peer.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-      peer.remoteDescriptionSet = true;
-      await flushPendingRemoteIce(peer);
-
-      const modalitaE2ee: ModalitaE2eeMedia = peer.sframeActive
-        ? 'sframe-dtls'
-        : 'dtls-verified';
-
-      deps.dispatch(
-        statoChiamataAggiornato({
-          callId: frame.callId,
-          stato: 'attiva',
-          connessaIl: clock(),
-          modalitaE2ee,
-          ...(frame.fromDeviceId ? { peerDeviceId: frame.fromDeviceId } : {}),
-        }),
-      );
-      deps.dispatch(
-        partecipanteChiamataAggiornato({
-          chiave: peer.key,
-          tacitusId: frame.fromId,
-          ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
-          video: answer.video,
-          connesso: peer.pc.getConnectionState() === 'connected',
-        }),
-      );
-    } finally {
-      peer.acceptInProgress = false;
-    }
+    });
   };
 
   const gestisciIceRicevuto = async (
@@ -1840,25 +3243,37 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     ) {
       return;
     }
-    const peer = peers.values().next().value;
-    if (!peer) return;
 
-    try {
-      const decrypted = await deps.crypto.decrypt1to1(
-        frame.fromId,
-        frame.body,
-        frame.fromDeviceId ?? peer.deviceId,
-      );
-      const parsed = parseIceSignal(decrypted, 'call.ice');
-      if (!parsed) return;
-      if (peer.remoteDescriptionSet) {
-        await peer.pc.addIceCandidate(parsed.candidate);
-      } else if (peer.pendingRemoteIce.length < MAX_QUEUED_ICE_CANDIDATES) {
-        peer.pendingRemoteIce.push(parsed.candidate);
+    await enqueuePeerTask(ONE_TO_ONE_PEER_QUEUE_KEY, async () => {
+      const currentActive = deps.getState().chiamate.chiamataAttiva;
+      if (
+        !currentActive ||
+        currentActive.scopeKind !== 'contatto' ||
+        currentActive.callId !== frame.callId ||
+        currentActive.scopeId !== frame.fromId
+      ) {
+        return;
       }
-    } catch {
-      // Ignore malformed or undecryptable ICE frames.
-    }
+      const peer = peers.values().next().value;
+      if (!peer) return;
+
+      try {
+        const decrypted = await deps.crypto.decrypt1to1(
+          frame.fromId,
+          frame.body,
+          frame.fromDeviceId ?? peer.deviceId,
+        );
+        const parsed = parseIceSignal(decrypted, 'call.ice');
+        if (!parsed) return;
+        if (peer.remoteDescriptionSet) {
+          await peer.pc.addIceCandidate(parsed.candidate);
+        } else if (peer.pendingRemoteIce.length < MAX_QUEUED_ICE_CANDIDATES) {
+          peer.pendingRemoteIce.push(parsed.candidate);
+        }
+      } catch {
+        // Ignore malformed or undecryptable ICE frames.
+      }
+    });
   };
 
   const gestisciStatoMediaRicevuto = async (
@@ -1873,67 +3288,9 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     ) {
       return;
     }
-    const peer = peers.values().next().value;
-    if (!peer) return;
-
-    let signal: CallMediaStateSignal | undefined;
-    try {
-      const decrypted = await deps.crypto.decrypt1to1(
-        frame.fromId,
-        frame.body,
-        frame.fromDeviceId ?? peer.deviceId,
-      );
-      signal = parse1to1MediaStateSignal(decrypted);
-    } catch {
-      return;
-    }
-    if (!signal) return;
-
-    deps.dispatch(
-      partecipanteChiamataAggiornato({
-        chiave: peer.key,
-        tacitusId: frame.fromId,
-        ...(peer.deviceId ? { deviceId: peer.deviceId } : {}),
-        video: signal.video,
-        audioMuto: signal.audioMuto,
-      }),
-    );
-
-    if (signal.renegotiateOfferSdp) {
-      const expectedFp = peer.pinnedDtlsFingerprint ?? signal.dtlsFingerprint;
-      if (
-        !expectedFp ||
-        !verifySdpDtlsFingerprint(signal.renegotiateOfferSdp, expectedFp)
-      ) {
-        return;
-      }
-      await peer.pc.setRemoteDescription({
-        type: 'offer',
-        sdp: signal.renegotiateOfferSdp,
-      });
-      const answer = await peer.pc.createAnswer();
-      await peer.pc.setLocalDescription(answer);
-      const answerSdp = answer.sdp ?? '';
-      const localFp = canonicalSdpDtlsFingerprint(answerSdp);
-      if (localFp) {
-        await broadcast1to1MediaState({
-          renegotiateAnswerSdp: answerSdp,
-          dtlsFingerprint: localFp,
-        });
-      }
-    } else if (signal.renegotiateAnswerSdp) {
-      const expectedFp = peer.pinnedDtlsFingerprint ?? signal.dtlsFingerprint;
-      if (
-        !expectedFp ||
-        !verifySdpDtlsFingerprint(signal.renegotiateAnswerSdp, expectedFp)
-      ) {
-        return;
-      }
-      await peer.pc.setRemoteDescription({
-        type: 'answer',
-        sdp: signal.renegotiateAnswerSdp,
-      });
-    }
+    await enqueuePeerTask(ONE_TO_ONE_PEER_QUEUE_KEY, async () => {
+      await process1to1MediaStateInternal(frame);
+    });
   };
 
   const gestisciChiamataTerminata = (frame: CallEndedFrameInput): void => {
@@ -1970,6 +3327,8 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     groupId: GroupId,
     options: { video: boolean },
   ): Promise<boolean> => {
+    void resumeSharedAudioContext();
+
     const existingActive = deps.getState().chiamate.chiamataAttiva;
     if (existingActive) {
       if (
@@ -1998,16 +3357,13 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
 
     let stream: MediaStream;
     try {
-      stream = await webrtc.getUserMedia({
-        audio: selectedAudioDeviceId
+      stream = await acquireUserMediaWithFallback(
+        selectedAudioDeviceId
           ? { deviceId: { exact: selectedAudioDeviceId } }
           : true,
-        video: options.video
-          ? selectedVideoDeviceId
-            ? { deviceId: { exact: selectedVideoDeviceId } }
-            : true
-          : false,
-      });
+        options.video,
+        selectedVideoDeviceId,
+      );
     } catch (reason) {
       deps.dispatch(
         erroreChiamataImpostato(mapMediaErrorMessage(reason, options.video)),
@@ -2030,6 +3386,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
           scopeId: groupId,
           stato: 'attiva',
           videoLocale: options.video,
+          condivisioneSchermoLocale: false,
           audioMuto: false,
           parlandoLocale: false,
           modalitaE2ee,
@@ -2091,8 +3448,16 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       if (!incomingKeys.has(key)) {
         closePeerSession(peer);
         peers.delete(key);
+        clearPendingGroupPeerEntry(key);
+        clearPendingGroupMediaKeyRetry(key);
+        clearBufferedGroupMediaKey(key);
         deps.dispatch(partecipanteChiamataRimosso(key));
         removedAny = true;
+      }
+    }
+    for (const key of Array.from(pendingGroupPeers.keys())) {
+      if (!incomingKeys.has(key)) {
+        clearPendingGroupPeerEntry(key);
       }
     }
     if (removedAny) {
@@ -2109,7 +3474,11 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         participant.deviceId,
       );
       if (key === localKey) continue;
-      await ensureGroupPeerConnection(frame.groupId, participant);
+      try {
+        await ensureGroupPeerConnection(frame.groupId, participant);
+      } catch {
+        // RC-3: isolate individual peer failures so remaining N-1 peers connect immediately.
+      }
     }
   };
 
@@ -2160,7 +3529,11 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
 
     // Rotate local epoch key on membership change before connecting the new peer
     await ratchetGroupSenderKeyAndDistribute(frame.groupId);
-    await ensureGroupPeerConnection(frame.groupId, participant);
+    try {
+      await ensureGroupPeerConnection(frame.groupId, participant);
+    } catch {
+      // RC-3: isolate failure on new participant without corrupting existing mesh.
+    }
   };
 
   const gestisciPartecipanteGruppoUscito = async (
@@ -2187,6 +3560,20 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       frame.tacitusId,
       frame.deviceId,
     );
+    clearPendingGroupPeerEntry(remoteKey);
+    clearPendingGroupMediaKeyRetry(remoteKey);
+    clearBufferedGroupMediaKey(remoteKey);
+    for (let i = pendingIncomingGroupSignals.length - 1; i >= 0; i -= 1) {
+      const candidate = pendingIncomingGroupSignals[i].frame;
+      if (
+        candidate.groupId === frame.groupId &&
+        chiavePartecipanteChiamata(candidate.fromId, candidate.fromDeviceId) ===
+          remoteKey
+      ) {
+        pendingIncomingGroupSignals.splice(i, 1);
+      }
+    }
+
     const peer = peers.get(remoteKey);
     if (peer) {
       closePeerSession(peer);
@@ -2200,8 +3587,38 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     await ratchetGroupSenderKeyAndDistribute(frame.groupId);
   };
 
-  const gestisciSegnaleChiamataGruppo = async (
+  const schedulePendingIncomingGroupSignalsDrain = () => {
+    if (pendingIncomingRetryTimer !== undefined) return;
+    if (pendingIncomingGroupSignals.length === 0) return;
+    const generation = callGeneration;
+    pendingIncomingRetryTimer = setTimeout(() => {
+      pendingIncomingRetryTimer = undefined;
+      if (generation !== callGeneration) return;
+      void drainPendingIncomingGroupSignals();
+    }, PENDING_INCOMING_RETRY_MS);
+  };
+
+  const bufferIncomingGroupSignal = (
     frame: GroupCallSignalFrameInput,
+    attempts = 0,
+  ) => {
+    if (
+      pendingIncomingGroupSignals.length >= MAX_PENDING_INCOMING_GROUP_SIGNALS
+    ) {
+      pendingIncomingGroupSignals.shift();
+    }
+    pendingIncomingGroupSignals.push({
+      frame,
+      expiresAt: clock() + PENDING_INCOMING_GROUP_SIGNAL_TTL_MS,
+      attempts,
+    });
+    schedulePendingIncomingGroupSignalsDrain();
+  };
+
+  const processDecryptedGroupSignalInternal = async (
+    frame: GroupCallSignalFrameInput,
+    decrypted: string,
+    remoteKey: string,
   ): Promise<void> => {
     const active = deps.getState().chiamate.chiamataAttiva;
     const localKey = getLocalKey();
@@ -2214,33 +3631,22 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       return;
     }
 
-    const remoteKey = chiavePartecipanteChiamata(
-      frame.fromId,
-      frame.fromDeviceId,
-    );
-    if (remoteKey === localKey) return;
-
-    let decrypted: string;
-    try {
-      decrypted = await deps.crypto.decryptGroupSignal(
-        frame.groupId,
-        frame.fromId,
-        frame.fromDeviceId,
-        frame.body,
-      );
-    } catch {
-      return;
-    }
-
     if (frame.signalKind === 'offer') {
-      const offer = parseGroupOfferOrAnswerSignal(decrypted, 'offer');
-      if (
-        !offer ||
-        !verifySdpDtlsFingerprint(offer.sdp, offer.dtlsFingerprint)
-      ) {
+      const parsedOffer = parseGroupOfferOrAnswerSignal(decrypted, 'offer');
+      if (!parsedOffer) return;
+      let offerSdp: string;
+      try {
+        offerSdp = await decompressTextDeflateB64(parsedOffer.sdp);
+      } catch {
         return;
       }
+      if (!verifySdpDtlsFingerprint(offerSdp, parsedOffer.dtlsFingerprint)) {
+        return;
+      }
+      const offer = { ...parsedOffer, sdp: offerSdp };
+
       let peer = peers.get(remoteKey);
+      const createdFresh = !peer;
       if (!peer) {
         peer = createPeerSession({
           tacitusId: frame.fromId,
@@ -2248,9 +3654,12 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
           scopeKind: 'gruppo',
           scopeId: frame.groupId,
           callId: active.callId,
-          inviteSent: true,
+          inviteSent: false,
           allowSFrame: offer.sframeSupported === true,
+          deferLocalTracks: true,
+          skipPendingMediaKeyFlush: true,
         });
+        clearPendingGroupPeerEntry(remoteKey);
         syncActiveModalitaE2ee();
         deps.dispatch(
           partecipanteChiamataAggiornato({
@@ -2267,14 +3676,27 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       ) {
         return;
       }
-      if (peer.pc.getSignalingState() === 'have-local-offer') {
+
+      const offerCollision =
+        peer.makingOffer || peer.pc.getSignalingState() !== 'stable';
+      if (offerCollision) {
         if (shouldInitiateCallOffer(localKey, remoteKey)) {
           // Deterministic glare resolution (impolite peer): our offer takes precedence.
           return;
         }
+        const hasLocalVideo =
+          localStream
+            ?.getVideoTracks()
+            .some(track => track.readyState !== 'ended') ?? false;
+        if (hasLocalVideo || peer.pendingLocalRenegotiation) {
+          peer.needsPostRollbackRenegotiation = true;
+        }
         // Polite peer: rollback pending local offer before applying remote offer.
         try {
           await peer.pc.setLocalDescription({ type: 'rollback' });
+          if (!peer.remoteDescriptionSet) {
+            peer.localTracksAttached = false;
+          }
         } catch {
           // Guard compatibility if rollback is unsupported by a peer connection shim.
         }
@@ -2297,46 +3719,92 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         remoteSecret.fill(0);
       }
 
+      // RC-7: apply any out-of-order media_key buffered before peer existed (layered after offer's key).
+      applyPendingGroupMediaKey(peer);
+
+      const offerHasVideo = offer.video || sdpHasActiveVideoSection(offer.sdp);
+      const localHasLiveVideo =
+        localStream
+          ?.getVideoTracks()
+          .some(track => track.readyState !== 'ended') ?? false;
+      const needsFollowUpVideoReneg =
+        !peer.localTracksAttached && localHasLiveVideo && !offerHasVideo;
+
+      hintPeerVideoCodecFromSdp(peer, offer.sdp);
       await peer.pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
       peer.remoteDescriptionSet = true;
+      clearPeerHandshakeWatchdog(peer);
       await flushPendingRemoteIce(peer);
 
-      const answer = await peer.pc.createAnswer();
-      await peer.pc.setLocalDescription(answer);
-      const answerSdp = answer.sdp ?? '';
-      const answerFp = canonicalSdpDtlsFingerprint(answerSdp);
-      if (!answerFp) return;
+      if (!peer.localTracksAttached) {
+        await attachLocalTracksToPeer(peer, {
+          skipVideo: needsFollowUpVideoReneg,
+        });
+      }
 
+      // RC-7: prepare sender key material BEFORE setLocalDescription(answer).
       const epochMaterial = await prepareGroupPeerEpochMaterial(
         frame.groupId,
         peer,
       );
-      if (!epochMaterial) return;
+      if (!epochMaterial || peers.get(remoteKey) !== peer) return;
+
+      const answer = await peer.pc.createAnswer();
+      await peer.pc.setLocalDescription(answer);
+      const answerSdp = answer.sdp ?? '';
+      hintPeerVideoCodecFromSdp(peer, answerSdp);
+      const answerFp = canonicalSdpDtlsFingerprint(answerSdp);
+      if (!answerFp) return;
 
       const latestActive = deps.getState().chiamate.chiamataAttiva;
       if (
         !latestActive ||
         latestActive.scopeKind !== 'gruppo' ||
-        latestActive.scopeId !== frame.groupId
+        latestActive.scopeId !== frame.groupId ||
+        peers.get(remoteKey) !== peer
       ) {
         return;
       }
 
-      await sendGroupSignalEncrypted(
+      const compressedAnswerSdp = await compressTextDeflateB64(answerSdp);
+      try {
+        await sendGroupSignalEncrypted(
+          frame.groupId,
+          frame.fromId,
+          frame.fromDeviceId,
+          'answer',
+          {
+            kind: 'answer',
+            sdp: compressedAnswerSdp,
+            dtlsFingerprint: answerFp,
+            sframeKey: epochMaterial.sframeKey,
+            keyId: epochMaterial.keyId,
+            video: latestActive.videoLocale,
+            screenShare: latestActive.condivisioneSchermoLocale === true,
+            audioMuto: latestActive.audioMuto,
+            sframeSupported: peer.sframeActive,
+          },
+        );
+      } catch {
+        // Pairwise wasn't ready to encrypt answer; roll back fresh peer & request repair so offer can retry.
+        if (createdFresh && peers.get(remoteKey) === peer) {
+          closePeerSession(peer);
+          peers.delete(remoteKey);
+          syncActiveModalitaE2ee();
+        }
+        requestPairwiseRepairRateLimited(
+          frame.groupId,
+          frame.fromId,
+          frame.fromDeviceId,
+        );
+        return;
+      }
+
+      flushPendingOutboundIce(
+        peer,
+        'gruppo',
         frame.groupId,
-        frame.fromId,
-        frame.fromDeviceId,
-        'answer',
-        {
-          kind: 'answer',
-          sdp: answerSdp,
-          dtlsFingerprint: answerFp,
-          sframeKey: epochMaterial.sframeKey,
-          keyId: epochMaterial.keyId,
-          video: latestActive.videoLocale,
-          audioMuto: latestActive.audioMuto,
-          sframeSupported: peer.sframeActive,
-        },
+        latestActive.callId,
       );
 
       syncActiveModalitaE2ee();
@@ -2346,86 +3814,28 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
           tacitusId: frame.fromId,
           ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
           video: offer.video,
+          condivisioneSchermo: offer.video ? offer.screenShare === true : false,
           audioMuto: offer.audioMuto,
         }),
       );
-      return;
-    }
 
-    let peer = peers.get(remoteKey);
-    if (!peer && frame.signalKind === 'ice') {
-      peer = createPeerSession({
-        tacitusId: frame.fromId,
-        deviceId: frame.fromDeviceId,
-        scopeKind: 'gruppo',
-        scopeId: frame.groupId,
-        callId: active.callId,
-        inviteSent: true,
-      });
-      syncActiveModalitaE2ee();
-      deps.dispatch(
-        partecipanteChiamataAggiornato({
-          chiave: remoteKey,
-          tacitusId: frame.fromId,
-          ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
-          connesso: false,
-        }),
-      );
-    }
-    if (!peer) return;
-
-    if (frame.signalKind === 'answer') {
-      const answer = parseGroupOfferOrAnswerSignal(decrypted, 'answer');
-      if (
-        !answer ||
-        !verifySdpDtlsFingerprint(answer.sdp, answer.dtlsFingerprint)
-      ) {
-        return;
-      }
-      if (
-        peer.pinnedDtlsFingerprint &&
-        !verifySdpDtlsFingerprint(answer.sdp, peer.pinnedDtlsFingerprint)
-      ) {
-        return;
-      }
-      const remoteSecret = decodeValidSFrameSecret(answer.sframeKey);
-      if (!remoteSecret) return;
-
-      try {
-        peer.pinnedDtlsFingerprint = answer.dtlsFingerprint;
-        if (answer.sframeSupported !== true) {
-          downgradePeerToDtlsOnly(peer);
-        } else if (peer.sframe && peer.sframeActive) {
-          peer.sframe.setReceiverKey(remoteSecret, answer.keyId);
+      if (needsFollowUpVideoReneg || peer.needsPostRollbackRenegotiation) {
+        peer.needsPostRollbackRenegotiation = false;
+        const liveVideoTrack = localStream
+          ?.getVideoTracks()
+          .find(track => track.readyState !== 'ended');
+        if (liveVideoTrack && localStream) {
+          const needsReneg = await attachOrReplaceVideoTrackOnPeer(
+            peer,
+            liveVideoTrack,
+            localStream,
+          );
+          if (needsReneg || !offerHasVideo) {
+            await initiateGroupOfferToPeerInternal(frame.groupId, peer);
+          }
+        } else {
+          await initiateGroupOfferToPeerInternal(frame.groupId, peer);
         }
-      } finally {
-        remoteSecret.fill(0);
-      }
-
-      await peer.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-      peer.remoteDescriptionSet = true;
-      await flushPendingRemoteIce(peer);
-
-      syncActiveModalitaE2ee();
-      deps.dispatch(
-        partecipanteChiamataAggiornato({
-          chiave: remoteKey,
-          tacitusId: frame.fromId,
-          ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
-          video: answer.video,
-          audioMuto: answer.audioMuto,
-        }),
-      );
-      return;
-    }
-
-    if (frame.signalKind === 'ice') {
-      const ice = parseIceSignal(decrypted, 'ice');
-      if (!ice) return;
-      if (peer.remoteDescriptionSet) {
-        await peer.pc.addIceCandidate(ice.candidate);
-      } else if (peer.pendingRemoteIce.length < MAX_QUEUED_ICE_CANDIDATES) {
-        peer.pendingRemoteIce.push(ice.candidate);
       }
       return;
     }
@@ -2435,9 +3845,20 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
       if (!mediaKey) return;
       const keyBytes = decodeValidSFrameSecret(mediaKey.sframeKey);
       if (!keyBytes) return;
+      const existingPeer = peers.get(remoteKey);
+      if (!existingPeer || !existingPeer.remoteDescriptionSet) {
+        // RC-7: buffer out-of-order media_key arriving before initial offer/answer; zeroize on consume/expire/teardown.
+        clearBufferedGroupMediaKey(remoteKey);
+        pendingGroupMediaKeys.set(remoteKey, {
+          secret: keyBytes,
+          keyId: mediaKey.keyId,
+          expiresAt: clock() + PENDING_GROUP_MEDIA_KEY_TTL_MS,
+        });
+        return;
+      }
       try {
-        if (peer.sframe && peer.sframeActive) {
-          peer.sframe.setReceiverKey(keyBytes, mediaKey.keyId);
+        if (existingPeer.sframe && existingPeer.sframeActive) {
+          existingPeer.sframe.setReceiverKey(keyBytes, mediaKey.keyId);
         }
       } finally {
         keyBytes.fill(0);
@@ -2454,9 +3875,315 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
           tacitusId: frame.fromId,
           ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
           video: mediaState.video,
+          condivisioneSchermo: mediaState.video
+            ? mediaState.screenShare === true
+            : false,
           audioMuto: mediaState.audioMuto,
         }),
       );
+      return;
+    }
+
+    let peer = peers.get(remoteKey);
+    if (!peer && frame.signalKind === 'ice') {
+      const willInitiateOffer = shouldInitiateCallOffer(localKey, remoteKey);
+      peer = createPeerSession({
+        tacitusId: frame.fromId,
+        deviceId: frame.fromDeviceId,
+        scopeKind: 'gruppo',
+        scopeId: frame.groupId,
+        callId: active.callId,
+        inviteSent: false,
+        deferLocalTracks: !willInitiateOffer,
+        skipPendingMediaKeyFlush: true,
+      });
+      syncActiveModalitaE2ee();
+      deps.dispatch(
+        partecipanteChiamataAggiornato({
+          chiave: remoteKey,
+          tacitusId: frame.fromId,
+          ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
+          connesso: false,
+        }),
+      );
+      scheduleGroupHandshakeWatchdog(frame.groupId, peer);
+    }
+    if (!peer) return;
+
+    if (frame.signalKind === 'answer') {
+      if (peer.pc.getSignalingState() !== 'have-local-offer') {
+        return;
+      }
+      const parsedAnswer = parseGroupOfferOrAnswerSignal(decrypted, 'answer');
+      if (!parsedAnswer) return;
+      let answerSdp: string;
+      try {
+        answerSdp = await decompressTextDeflateB64(parsedAnswer.sdp);
+      } catch {
+        return;
+      }
+      if (!verifySdpDtlsFingerprint(answerSdp, parsedAnswer.dtlsFingerprint)) {
+        return;
+      }
+      if (
+        peer.pinnedDtlsFingerprint &&
+        !verifySdpDtlsFingerprint(answerSdp, peer.pinnedDtlsFingerprint)
+      ) {
+        return;
+      }
+      const remoteSecret = decodeValidSFrameSecret(parsedAnswer.sframeKey);
+      if (!remoteSecret) return;
+
+      try {
+        peer.pinnedDtlsFingerprint = parsedAnswer.dtlsFingerprint;
+        if (parsedAnswer.sframeSupported !== true) {
+          downgradePeerToDtlsOnly(peer);
+        } else if (peer.sframe && peer.sframeActive) {
+          peer.sframe.setReceiverKey(remoteSecret, parsedAnswer.keyId);
+        }
+      } finally {
+        remoteSecret.fill(0);
+      }
+
+      // RC-7: layer any buffered out-of-order media_key on top of the answer's initial epoch key.
+      applyPendingGroupMediaKey(peer);
+
+      hintPeerVideoCodecFromSdp(peer, answerSdp);
+      await peer.pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+      peer.remoteDescriptionSet = true;
+      clearPeerHandshakeWatchdog(peer);
+      await flushPendingRemoteIce(peer);
+
+      syncActiveModalitaE2ee();
+      deps.dispatch(
+        partecipanteChiamataAggiornato({
+          chiave: remoteKey,
+          tacitusId: frame.fromId,
+          ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
+          video: parsedAnswer.video,
+          condivisioneSchermo: parsedAnswer.video
+            ? parsedAnswer.screenShare === true
+            : false,
+          audioMuto: parsedAnswer.audioMuto,
+        }),
+      );
+
+      if (peer.pendingLocalRenegotiation) {
+        peer.pendingLocalRenegotiation = false;
+        await initiateGroupOfferToPeerInternal(frame.groupId, peer);
+      }
+      return;
+    }
+
+    if (frame.signalKind === 'ice') {
+      const ice = parseIceSignal(decrypted, 'ice');
+      if (!ice) return;
+      if (peer.remoteDescriptionSet) {
+        await peer.pc.addIceCandidate(ice.candidate);
+      } else if (peer.pendingRemoteIce.length < MAX_QUEUED_ICE_CANDIDATES) {
+        peer.pendingRemoteIce.push(ice.candidate);
+      }
+    }
+  };
+
+  const gestisciSegnaleChiamataGruppo = async (
+    frame: GroupCallSignalFrameInput,
+  ): Promise<void> => {
+    const active = deps.getState().chiamate.chiamataAttiva;
+    const localKey = getLocalKey();
+    if (
+      !active ||
+      !localKey ||
+      active.scopeKind !== 'gruppo' ||
+      active.scopeId !== frame.groupId
+    ) {
+      return;
+    }
+
+    const remoteKey = chiavePartecipanteChiamata(
+      frame.fromId,
+      frame.fromDeviceId,
+    );
+    if (remoteKey === localKey) return;
+
+    await enqueuePeerTask(remoteKey, async () => {
+      const latestActive = deps.getState().chiamate.chiamataAttiva;
+      if (
+        !latestActive ||
+        latestActive.scopeKind !== 'gruppo' ||
+        latestActive.scopeId !== frame.groupId
+      ) {
+        return;
+      }
+      let decrypted: string;
+      try {
+        decrypted = await deps.crypto.decryptGroupSignal(
+          frame.groupId,
+          frame.fromId,
+          frame.fromDeviceId,
+          frame.body,
+        );
+      } catch {
+        // RC-3: buffer incoming group signal while pairwise handshake Confirm completes.
+        requestPairwiseRepairRateLimited(
+          frame.groupId,
+          frame.fromId,
+          frame.fromDeviceId,
+        );
+        bufferIncomingGroupSignal(frame, 0);
+        return;
+      }
+
+      await processDecryptedGroupSignalInternal(frame, decrypted, remoteKey);
+    });
+  };
+
+  const drainPendingIncomingGroupSignals = async (): Promise<void> => {
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (!active || active.scopeKind !== 'gruppo') {
+      pendingIncomingGroupSignals.length = 0;
+      clearPendingIncomingRetryTimer();
+      return;
+    }
+
+    const now = clock();
+    const snapshot = pendingIncomingGroupSignals.splice(0);
+    const stillPending: PendingIncomingGroupSignal[] = [];
+
+    for (const entry of snapshot) {
+      if (entry.frame.groupId !== active.scopeId) continue;
+      if (now > entry.expiresAt) continue;
+
+      const remoteKey = chiavePartecipanteChiamata(
+        entry.frame.fromId,
+        entry.frame.fromDeviceId,
+      );
+      let decryptedOk = false;
+      await enqueuePeerTask(remoteKey, async () => {
+        const latestActive = deps.getState().chiamate.chiamataAttiva;
+        if (
+          !latestActive ||
+          latestActive.scopeKind !== 'gruppo' ||
+          latestActive.scopeId !== entry.frame.groupId
+        ) {
+          return;
+        }
+        let decrypted: string;
+        try {
+          decrypted = await deps.crypto.decryptGroupSignal(
+            entry.frame.groupId,
+            entry.frame.fromId,
+            entry.frame.fromDeviceId,
+            entry.frame.body,
+          );
+        } catch {
+          return;
+        }
+        decryptedOk = true;
+        await processDecryptedGroupSignalInternal(
+          entry.frame,
+          decrypted,
+          remoteKey,
+        );
+      });
+
+      if (!decryptedOk && clock() <= entry.expiresAt) {
+        stillPending.push({
+          ...entry,
+          attempts: entry.attempts + 1,
+        });
+      }
+    }
+
+    for (const entry of stillPending) {
+      if (
+        pendingIncomingGroupSignals.length < MAX_PENDING_INCOMING_GROUP_SIGNALS
+      ) {
+        pendingIncomingGroupSignals.push(entry);
+      }
+    }
+    if (pendingIncomingGroupSignals.length > 0) {
+      schedulePendingIncomingGroupSignalsDrain();
+    }
+  };
+
+  const notificaSessioneCrittograficaPronta = (): void => {
+    if (drainingCryptoReady) {
+      rerunCryptoReadyDrain = true;
+      return;
+    }
+    if (
+      pendingGroupPeers.size === 0 &&
+      pendingIncomingGroupSignals.length === 0 &&
+      pendingGroupMediaKeyRetries.size === 0
+    ) {
+      return;
+    }
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (!active || active.scopeKind !== 'gruppo') return;
+
+    drainingCryptoReady = true;
+    const generation = callGeneration;
+    void (async () => {
+      try {
+        clearPendingIncomingRetryTimer();
+        await drainPendingIncomingGroupSignals();
+
+        if (generation !== callGeneration) return;
+        const peerKeys = Array.from(pendingGroupPeers.keys());
+        for (const key of peerKeys) {
+          if (generation !== callGeneration) return;
+          await retryPendingGroupPeer(key);
+        }
+
+        if (generation !== callGeneration) return;
+        const mediaKeyPeerKeys = Array.from(pendingGroupMediaKeyRetries.keys());
+        for (const key of mediaKeyPeerKeys) {
+          if (generation !== callGeneration) return;
+          await retryPendingGroupMediaKey(key);
+        }
+      } finally {
+        drainingCryptoReady = false;
+        if (rerunCryptoReadyDrain) {
+          rerunCryptoReadyDrain = false;
+          if (
+            generation === callGeneration &&
+            (pendingGroupPeers.size > 0 ||
+              pendingIncomingGroupSignals.length > 0 ||
+              pendingGroupMediaKeyRetries.size > 0)
+          ) {
+            notificaSessioneCrittograficaPronta();
+          }
+        }
+      }
+    })();
+  };
+
+  const gestisciRiconnessioneGruppo = (groupId: GroupId): void => {
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (
+      !active ||
+      active.scopeKind !== 'gruppo' ||
+      active.scopeId !== groupId
+    ) {
+      return;
+    }
+
+    // RC-9: tear down stale remote peer PCs while keeping local stream & call session intact, then rejoin.
+    clearAllPendingGroupState();
+    for (const [key, peer] of Array.from(peers.entries())) {
+      closePeerSession(peer);
+      peers.delete(key);
+      peerSignalQueues.delete(key);
+      deps.dispatch(partecipanteChiamataRimosso(key));
+    }
+    notifyStreamsChanged();
+    syncActiveModalitaE2ee();
+
+    try {
+      deps.getRelay().entraChiamataGruppo?.(groupId, active.videoLocale);
+    } catch {
+      // Ignore transient relay error; next reconnect cycle will retry.
     }
   };
 
@@ -2464,6 +4191,7 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     groupId: GroupId,
     video: boolean,
     audioMuto: boolean,
+    screenShare = false,
   ) => {
     const tasks: Promise<void>[] = [];
     for (const peer of peers.values()) {
@@ -2476,12 +4204,146 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
           {
             kind: 'media_state',
             video,
+            screenShare,
             audioMuto,
           },
         ).catch(() => {}),
       );
     }
     await Promise.all(tasks);
+  };
+
+  const attachNewVideoTrackToAllPeers = async (
+    videoTrack: MediaStreamTrack,
+    screenShare: boolean,
+  ): Promise<void> => {
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (!active || !localStream) return;
+    const streamSnapshot = localStream;
+
+    if (active.scopeKind === 'contatto' && active.stato === 'in-uscita') {
+      const peer = peers.values().next().value;
+      if (peer) {
+        peer.needsVideoSyncAfterConnect = true;
+      }
+      return;
+    }
+
+    let renegotiated1to1 = false;
+    for (const peer of Array.from(peers.values())) {
+      try {
+        await enqueuePeerTask(
+          peerQueueKey(active.scopeKind, peer.key),
+          async () => {
+            if (peers.get(peer.key) !== peer || !localStream) return;
+            // Polite group peers that haven't received an initial offer yet will attach localStream on offer.
+            if (
+              active.scopeKind === 'gruppo' &&
+              !peer.localTracksAttached &&
+              !peer.remoteDescriptionSet
+            ) {
+              return;
+            }
+            const needsRenegotiation = await attachOrReplaceVideoTrackOnPeer(
+              peer,
+              videoTrack,
+              streamSnapshot,
+            );
+            if (needsRenegotiation) {
+              if (active.scopeKind === 'contatto') {
+                renegotiated1to1 =
+                  await send1to1RenegotiationOfferInternal(peer);
+              } else {
+                await initiateGroupOfferToPeerInternal(
+                  active.scopeId as GroupId,
+                  peer,
+                );
+              }
+            }
+          },
+        );
+      } catch {
+        // Isolate 1 unreachable/closed peer so the remaining N-1 peers still receive video.
+      }
+    }
+
+    const latestActive = deps.getState().chiamate.chiamataAttiva;
+    if (!latestActive) return;
+
+    if (latestActive.scopeKind === 'contatto') {
+      if (!renegotiated1to1) {
+        await broadcast1to1MediaState();
+      }
+    } else {
+      const groupId = latestActive.scopeId as GroupId;
+      try {
+        deps.getRelay().entraChiamataGruppo?.(groupId, true);
+      } catch {
+        // Ignore offline update error.
+      }
+      await broadcastGroupMediaState(
+        groupId,
+        true,
+        latestActive.audioMuto,
+        screenShare,
+      );
+    }
+  };
+
+  const disableLocalVideoOnAllPeers = async (): Promise<void> => {
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (!active || !localStream) return;
+
+    clearActiveScreenTrack();
+    for (const track of localStream.getVideoTracks()) {
+      localStream.removeTrack(track);
+      try {
+        track.stop();
+      } catch {
+        // Ignore already-stopped video tracks.
+      }
+    }
+
+    for (const peer of Array.from(peers.values())) {
+      try {
+        await clearVideoTrackOnPeer(peer);
+      } catch {
+        // Isolate per-peer video track removal failure.
+      }
+    }
+
+    deps.dispatch(
+      mediaLocaleAggiornato({
+        videoLocale: false,
+        condivisioneSchermoLocale: false,
+      }),
+    );
+    notifyStreamsChanged();
+
+    const latestActive = deps.getState().chiamate.chiamataAttiva;
+    if (!latestActive) return;
+
+    if (latestActive.scopeKind === 'contatto') {
+      if (latestActive.stato === 'in-uscita') {
+        const peer = peers.values().next().value;
+        if (peer) peer.needsVideoSyncAfterConnect = true;
+      } else {
+        await broadcast1to1MediaState();
+      }
+    } else {
+      const groupId = latestActive.scopeId as GroupId;
+      try {
+        deps.getRelay().entraChiamataGruppo?.(groupId, false);
+      } catch {
+        // Ignore offline update error.
+      }
+      await broadcastGroupMediaState(
+        groupId,
+        false,
+        latestActive.audioMuto,
+        false,
+      );
+    }
   };
 
   const alternaMicrofono = async (): Promise<void> => {
@@ -2507,124 +4369,175 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
         active.scopeId as GroupId,
         active.videoLocale,
         nextMuted,
+        active.condivisioneSchermoLocale === true,
       );
     }
   };
 
   const alternaWebcam = async (): Promise<void> => {
-    const active = deps.getState().chiamate.chiamataAttiva;
-    if (!active || !localStream) return;
+    await enqueueMediaToggleOp(async generation => {
+      const active = deps.getState().chiamate.chiamataAttiva;
+      if (!active || !localStream || generation !== callGeneration) return;
 
-    const nextVideo = !active.videoLocale;
-    if (!nextVideo) {
-      for (const track of localStream.getVideoTracks()) {
-        localStream.removeTrack(track);
-        track.stop();
+      const isScreenSharing = active.condivisioneSchermoLocale === true;
+
+      // Turn camera OFF when camera is currently active (and NOT screen sharing).
+      if (active.videoLocale && !isScreenSharing) {
+        await disableLocalVideoOnAllPeers();
+        return;
       }
-      for (const peer of peers.values()) {
-        const videoSender = peer.pc
-          .getSenders()
-          .find(sender => sender.track?.kind === 'video');
-        if (videoSender) {
-          try {
-            await videoSender.replaceTrack(null);
-          } catch {
-            peer.pc.removeTrack(videoSender);
-          }
+
+      // Turn camera ON (or switch cleanly from active screen share to camera).
+      let videoStream: MediaStream;
+      try {
+        videoStream = await acquireUserMediaWithFallback(
+          false,
+          true,
+          selectedVideoDeviceId,
+        );
+      } catch (reason) {
+        deps.dispatch(
+          erroreChiamataImpostato(mapMediaErrorMessage(reason, true)),
+        );
+        return;
+      }
+
+      if (generation !== callGeneration || !localStream) {
+        stopStreamTracks(videoStream);
+        return;
+      }
+
+      const videoTrack = videoStream.getVideoTracks()[0];
+      if (!videoTrack) {
+        stopStreamTracks(videoStream);
+        deps.dispatch(
+          erroreChiamataImpostato('Nessuna fotocamera disponibile.'),
+        );
+        return;
+      }
+
+      clearActiveScreenTrack();
+      for (const existingVideo of localStream.getVideoTracks()) {
+        localStream.removeTrack(existingVideo);
+        try {
+          existingVideo.stop();
+        } catch {
+          // Ignore already-stopped tracks.
         }
       }
-      deps.dispatch(mediaLocaleAggiornato({ videoLocale: false }));
+
+      localStream.addTrack(videoTrack);
+      deps.dispatch(
+        mediaLocaleAggiornato({
+          videoLocale: true,
+          condivisioneSchermoLocale: false,
+        }),
+      );
       notifyStreamsChanged();
 
-      if (active.scopeKind === 'contatto') {
-        await broadcast1to1MediaState();
-      } else {
-        const groupId = active.scopeId as GroupId;
-        try {
-          deps.getRelay().entraChiamataGruppo?.(groupId, false);
-        } catch {
-          // Ignore offline update error.
-        }
-        await broadcastGroupMediaState(groupId, false, active.audioMuto);
+      await attachNewVideoTrackToAllPeers(videoTrack, false);
+    });
+  };
+
+  const supportsDisplayMedia = (): boolean => {
+    if (webrtc.supportsDisplayMedia) {
+      return webrtc.supportsDisplayMedia();
+    }
+    return typeof webrtc.getDisplayMedia === 'function';
+  };
+
+  const alternaCondivisioneSchermo = async (): Promise<void> => {
+    await enqueueMediaToggleOp(async generation => {
+      const active = deps.getState().chiamate.chiamataAttiva;
+      if (!active || !localStream || generation !== callGeneration) return;
+
+      if (active.condivisioneSchermoLocale === true || activeScreenTrack) {
+        await disableLocalVideoOnAllPeers();
+        return;
       }
-      return;
-    }
 
-    let videoStream: MediaStream;
-    try {
-      videoStream = await webrtc.getUserMedia({
-        audio: false,
-        video: selectedVideoDeviceId
-          ? { deviceId: { exact: selectedVideoDeviceId } }
-          : true,
-      });
-    } catch (reason) {
-      deps.dispatch(
-        erroreChiamataImpostato(mapMediaErrorMessage(reason, true)),
-      );
-      return;
-    }
-
-    const videoTrack = videoStream.getVideoTracks()[0];
-    if (!videoTrack) {
-      stopStreamTracks(videoStream);
-      deps.dispatch(erroreChiamataImpostato('Nessuna fotocamera disponibile.'));
-      return;
-    }
-
-    localStream.addTrack(videoTrack);
-    deps.dispatch(mediaLocaleAggiornato({ videoLocale: true }));
-    notifyStreamsChanged();
-
-    let renegotiated1to1 = false;
-    for (const peer of peers.values()) {
-      const existingVideoSender = peer.pc
-        .getSenders()
-        .find(
-          sender =>
-            sender.track?.kind === 'video' ||
-            (sender.track === null &&
-              peer.pc.getSenders().some(s => s !== sender)),
+      if (!supportsDisplayMedia() || !webrtc.getDisplayMedia) {
+        deps.dispatch(
+          erroreChiamataImpostato(
+            'Condivisione schermo non supportata in questo browser.',
+          ),
         );
-      if (existingVideoSender && existingVideoSender.track?.kind !== 'audio') {
-        await existingVideoSender.replaceTrack(videoTrack);
-      } else {
-        const sender = peer.pc.addTrack(videoTrack, localStream);
-        if (peer.sframe && peer.sframeActive) {
-          if (!peer.sframe.attachToSender(sender)) {
-            downgradePeerToDtlsOnly(peer);
-          }
-        }
-        if (active.scopeKind === 'contatto') {
-          const offer = await peer.pc.createOffer();
-          await peer.pc.setLocalDescription(offer);
-          const sdp = offer.sdp ?? '';
-          const fp = canonicalSdpDtlsFingerprint(sdp);
-          await broadcast1to1MediaState({
-            ...(sdp && fp
-              ? { renegotiateOfferSdp: sdp, dtlsFingerprint: fp }
-              : {}),
-          });
-          renegotiated1to1 = true;
-        } else {
-          await initiateGroupOfferToPeer(active.scopeId as GroupId, peer);
-        }
+        return;
       }
-    }
 
-    if (active.scopeKind === 'contatto') {
-      if (!renegotiated1to1) {
-        await broadcast1to1MediaState();
-      }
-    } else {
-      const groupId = active.scopeId as GroupId;
+      let displayStream: MediaStream;
       try {
-        deps.getRelay().entraChiamataGruppo?.(groupId, true);
-      } catch {
-        // Ignore offline update error.
+        displayStream = await webrtc.getDisplayMedia({
+          video: { frameRate: { ideal: 30 } },
+          audio: false,
+        });
+      } catch (reason) {
+        deps.dispatch(
+          erroreChiamataImpostato(mapDisplayMediaErrorMessage(reason)),
+        );
+        return;
       }
-      await broadcastGroupMediaState(groupId, true, active.audioMuto);
-    }
+
+      if (generation !== callGeneration || !localStream) {
+        stopStreamTracks(displayStream);
+        return;
+      }
+
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack) {
+        stopStreamTracks(displayStream);
+        deps.dispatch(
+          erroreChiamataImpostato(
+            'Nessuno schermo o finestra disponibile per la condivisione.',
+          ),
+        );
+        return;
+      }
+
+      try {
+        screenTrack.contentHint = 'detail';
+      } catch {
+        // Ignore read-only contentHint shims.
+      }
+
+      clearActiveScreenTrack();
+      for (const existingVideo of localStream.getVideoTracks()) {
+        localStream.removeTrack(existingVideo);
+        try {
+          existingVideo.stop();
+        } catch {
+          // Ignore already-stopped camera tracks.
+        }
+      }
+
+      activeScreenTrack = screenTrack;
+      try {
+        screenTrack.onended = () => {
+          void enqueueMediaToggleOp(async innerGeneration => {
+            if (
+              innerGeneration !== callGeneration ||
+              activeScreenTrack !== screenTrack
+            ) {
+              return;
+            }
+            await disableLocalVideoOnAllPeers();
+          });
+        };
+      } catch {
+        // Ignore read-only onended shims.
+      }
+
+      localStream.addTrack(screenTrack);
+      deps.dispatch(
+        mediaLocaleAggiornato({
+          videoLocale: true,
+          condivisioneSchermoLocale: true,
+        }),
+      );
+      notifyStreamsChanged();
+
+      await attachNewVideoTrackToAllPeers(screenTrack, true);
+    });
   };
 
   const cambiaDispositivoAudio = async (deviceId: string): Promise<void> => {
@@ -2654,11 +4567,15 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
 
     const previousTracks = localStream.getAudioTracks();
     for (const peer of peers.values()) {
-      const audioSender = peer.pc
-        .getSenders()
-        .find(sender => sender.track?.kind === 'audio');
-      if (audioSender) {
-        await audioSender.replaceTrack(nextTrack);
+      try {
+        const audioSender = peer.pc
+          .getSenders()
+          .find(sender => sender.track?.kind === 'audio');
+        if (audioSender) {
+          await audioSender.replaceTrack(nextTrack);
+        }
+      } catch {
+        // Isolate per-peer audio track replacement failures.
       }
     }
     for (const oldTrack of previousTracks) {
@@ -2672,43 +4589,190 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
 
   const cambiaDispositivoVideo = async (deviceId: string): Promise<void> => {
     selectedVideoDeviceId = deviceId;
-    const active = deps.getState().chiamate.chiamataAttiva;
-    if (!active || !localStream || !active.videoLocale) return;
-
-    let replacementStream: MediaStream;
-    try {
-      replacementStream = await webrtc.getUserMedia({
-        audio: false,
-        video: { deviceId: { exact: deviceId } },
-      });
-    } catch (reason) {
-      deps.dispatch(
-        erroreChiamataImpostato(mapMediaErrorMessage(reason, true)),
-      );
-      return;
-    }
-
-    const nextTrack = replacementStream.getVideoTracks()[0];
-    if (!nextTrack) {
-      stopStreamTracks(replacementStream);
-      return;
-    }
-
-    const previousTracks = localStream.getVideoTracks();
-    for (const peer of peers.values()) {
-      const videoSender = peer.pc
-        .getSenders()
-        .find(sender => sender.track?.kind === 'video');
-      if (videoSender) {
-        await videoSender.replaceTrack(nextTrack);
+    await enqueueMediaToggleOp(async generation => {
+      const active = deps.getState().chiamate.chiamataAttiva;
+      if (
+        !active ||
+        !localStream ||
+        !active.videoLocale ||
+        active.condivisioneSchermoLocale === true ||
+        generation !== callGeneration
+      ) {
+        return;
       }
-    }
-    for (const oldTrack of previousTracks) {
-      localStream.removeTrack(oldTrack);
-      oldTrack.stop();
-    }
-    localStream.addTrack(nextTrack);
-    notifyStreamsChanged();
+
+      // RC-2 mobile camera lock fix: stop previous camera tracks BEFORE calling getUserMedia.
+      const previousTracks = localStream.getVideoTracks();
+      for (const oldTrack of previousTracks) {
+        localStream.removeTrack(oldTrack);
+        try {
+          oldTrack.stop();
+        } catch {
+          // Ignore already-stopped video tracks.
+        }
+      }
+
+      let replacementStream: MediaStream;
+      try {
+        replacementStream = await acquireUserMediaWithFallback(
+          false,
+          true,
+          deviceId,
+        );
+      } catch (reason) {
+        await disableLocalVideoOnAllPeers();
+        deps.dispatch(
+          erroreChiamataImpostato(mapMediaErrorMessage(reason, true)),
+        );
+        return;
+      }
+
+      if (generation !== callGeneration || !localStream) {
+        stopStreamTracks(replacementStream);
+        return;
+      }
+
+      const nextTrack = replacementStream.getVideoTracks()[0];
+      if (!nextTrack) {
+        stopStreamTracks(replacementStream);
+        await disableLocalVideoOnAllPeers();
+        return;
+      }
+
+      localStream.addTrack(nextTrack);
+      for (const peer of Array.from(peers.values())) {
+        try {
+          const needsReneg = await attachOrReplaceVideoTrackOnPeer(
+            peer,
+            nextTrack,
+            localStream,
+          );
+          if (needsReneg) {
+            if (active.scopeKind === 'contatto') {
+              await enqueuePeerTask(ONE_TO_ONE_PEER_QUEUE_KEY, async () => {
+                await send1to1RenegotiationOfferInternal(peer);
+              });
+            } else {
+              await enqueuePeerTask(peer.key, async () => {
+                await initiateGroupOfferToPeerInternal(
+                  active.scopeId as GroupId,
+                  peer,
+                );
+              });
+            }
+          }
+        } catch {
+          // Isolate per-peer camera switch failures.
+        }
+      }
+      notifyStreamsChanged();
+    });
+  };
+
+  const ottieniDiagnosticaChiamata = async (): Promise<
+    DiagnosticaChiamata | undefined
+  > => {
+    const active = deps.getState().chiamate.chiamataAttiva;
+    if (!active) return undefined;
+
+    const peerList = Array.from(peers.values());
+    const peerDiagnostics: DiagnosticaPeerChiamata[] = await Promise.all(
+      peerList.map(async peer => {
+        const signalingState = peer.pc.getSignalingState();
+        const connectionState = peer.pc.getConnectionState();
+        let iceConnectionState: string = connectionState;
+        let audioBytesReceived = 0;
+        let audioPacketsReceived = 0;
+        let videoFramesDecoded = 0;
+        let videoFrameWidth = 0;
+        let videoFrameHeight = 0;
+        let videoBytesSent = 0;
+        let audioBytesSent = 0;
+
+        if (typeof peer.pc.getStats === 'function') {
+          try {
+            const report = await peer.pc.getStats();
+            report.forEach((rawStat: unknown) => {
+              if (!isRecord(rawStat)) return;
+              const statType = rawStat.type;
+              const kind =
+                typeof rawStat.kind === 'string'
+                  ? rawStat.kind
+                  : typeof rawStat.mediaType === 'string'
+                    ? rawStat.mediaType
+                    : undefined;
+              if (statType === 'inbound-rtp') {
+                if (kind === 'audio') {
+                  audioBytesReceived += toFiniteNumber(rawStat.bytesReceived);
+                  audioPacketsReceived += toFiniteNumber(
+                    rawStat.packetsReceived,
+                  );
+                } else if (kind === 'video') {
+                  videoFramesDecoded += toFiniteNumber(rawStat.framesDecoded);
+                  videoFrameWidth = Math.max(
+                    videoFrameWidth,
+                    toFiniteNumber(rawStat.frameWidth),
+                  );
+                  videoFrameHeight = Math.max(
+                    videoFrameHeight,
+                    toFiniteNumber(rawStat.frameHeight),
+                  );
+                }
+              } else if (statType === 'outbound-rtp') {
+                if (kind === 'audio') {
+                  audioBytesSent += toFiniteNumber(rawStat.bytesSent);
+                } else if (kind === 'video') {
+                  videoBytesSent += toFiniteNumber(rawStat.bytesSent);
+                }
+              } else if (statType === 'candidate-pair') {
+                if (
+                  rawStat.selected === true ||
+                  rawStat.nominated === true ||
+                  rawStat.state === 'succeeded'
+                ) {
+                  if (rawStat.state === 'succeeded') {
+                    iceConnectionState = 'connected';
+                  } else if (rawStat.state === 'in-progress') {
+                    iceConnectionState = 'checking';
+                  } else if (rawStat.state === 'failed') {
+                    iceConnectionState = 'failed';
+                  }
+                }
+              }
+            });
+          } catch {
+            // Return basic peer diagnostics if getStats rejects on a closing PC.
+          }
+        }
+
+        return {
+          chiave: peer.key,
+          tacitusId: peer.tacitusId,
+          ...(peer.deviceId ? { deviceId: peer.deviceId } : {}),
+          signalingState,
+          iceConnectionState,
+          connectionState,
+          sframeActive: peer.sframeActive,
+          audioBytesReceived,
+          audioPacketsReceived,
+          videoFramesDecoded,
+          videoFrameWidth,
+          videoFrameHeight,
+          videoBytesSent,
+          audioBytesSent,
+        };
+      }),
+    );
+
+    return {
+      callId: active.callId,
+      scopeKind: active.scopeKind,
+      scopeId: active.scopeId,
+      stato: active.stato,
+      videoLocale: active.videoLocale,
+      condivisioneSchermoLocale: active.condivisioneSchermoLocale === true,
+      peers: peerDiagnostics,
+    };
   };
 
   const elencaDispositivi = (): Promise<AvailableMediaDevices> =>
@@ -2742,10 +4806,15 @@ export const createCallManager = (deps: CallManagerDeps): CallManager => {
     gestisciSegnaleChiamataGruppo,
     alternaMicrofono,
     alternaWebcam,
+    alternaCondivisioneSchermo,
+    supportsDisplayMedia,
     cambiaDispositivoAudio,
     cambiaDispositivoVideo,
     elencaDispositivi,
     impostaVistaEspansaMobile,
+    notificaSessioneCrittograficaPronta,
+    gestisciRiconnessioneGruppo,
+    ottieniDiagnosticaChiamata,
     terminaChiamata,
     subscribeStreams: listener => {
       streamSubscribers.add(listener);

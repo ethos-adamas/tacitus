@@ -1,6 +1,7 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import {
   chiavePartecipanteChiamata,
+  clampVolumePartecipante,
   type ChiamataAttiva,
   type ChiamataInArrivo,
   type IceServerChiamata,
@@ -18,6 +19,7 @@ export type ChiamateState = {
   chiamataInArrivo?: ChiamataInArrivo;
   chiamateGruppoAttive: Record<GroupId, PartecipanteGruppoOnlineChiamata[]>;
   iceServers: IceServerChiamata[];
+  volumiPartecipanti: Record<string, number>;
   erroreChiamata?: string;
 };
 
@@ -27,6 +29,7 @@ export const INITIAL_CHIAMATE_STATE: ChiamateState = {
     PartecipanteGruppoOnlineChiamata[]
   >,
   iceServers: [],
+  volumiPartecipanti: {},
 };
 
 const deduplicateGroupParticipants = (
@@ -53,7 +56,13 @@ const chiamateSlice = createSlice({
   initialState: INITIAL_CHIAMATE_STATE,
   reducers: {
     chiamataAvviata: (state, { payload }: PayloadAction<ChiamataAttiva>) => {
-      state.chiamataAttiva = payload;
+      if (state.chiamataAttiva?.callId !== payload.callId) {
+        state.volumiPartecipanti = {};
+      }
+      state.chiamataAttiva = {
+        ...payload,
+        condivisioneSchermoLocale: payload.condivisioneSchermoLocale ?? false,
+      };
       state.erroreChiamata = undefined;
       if (state.chiamataInArrivo?.callId === payload.callId) {
         state.chiamataInArrivo = undefined;
@@ -97,6 +106,7 @@ const chiamateSlice = createSlice({
         payload,
       }: PayloadAction<{
         videoLocale?: boolean;
+        condivisioneSchermoLocale?: boolean;
         audioMuto?: boolean;
         parlandoLocale?: boolean;
       }>,
@@ -105,6 +115,9 @@ const chiamateSlice = createSlice({
       if (!active) return;
       if (payload.videoLocale !== undefined) {
         active.videoLocale = payload.videoLocale;
+      }
+      if (payload.condivisioneSchermoLocale !== undefined) {
+        active.condivisioneSchermoLocale = payload.condivisioneSchermoLocale;
       }
       if (payload.audioMuto !== undefined) {
         active.audioMuto = payload.audioMuto;
@@ -148,6 +161,8 @@ const chiamateSlice = createSlice({
         tacitusId: payload.tacitusId,
         deviceId: payload.deviceId ?? existing?.deviceId,
         video: payload.video ?? existing?.video ?? false,
+        condivisioneSchermo:
+          payload.condivisioneSchermo ?? existing?.condivisioneSchermo ?? false,
         audioMuto: payload.audioMuto ?? existing?.audioMuto ?? false,
         parlando: payload.parlando ?? existing?.parlando ?? false,
         connesso: payload.connesso ?? existing?.connesso ?? false,
@@ -160,6 +175,14 @@ const chiamateSlice = createSlice({
       const active = state.chiamataAttiva;
       if (!active) return;
       delete active.partecipanti[payload];
+    },
+    volumePartecipanteImpostato: (
+      state,
+      { payload }: PayloadAction<{ chiave: string; volume: number }>,
+    ) => {
+      state.volumiPartecipanti[payload.chiave] = clampVolumePartecipante(
+        payload.volume,
+      );
     },
     vistaEspansaMobileImpostata: (
       state,
@@ -175,6 +198,7 @@ const chiamateSlice = createSlice({
     ) => {
       if (payload === undefined || state.chiamataAttiva?.callId === payload) {
         state.chiamataAttiva = undefined;
+        state.volumiPartecipanti = {};
       }
       if (payload !== undefined && state.chiamataInArrivo?.callId === payload) {
         state.chiamataInArrivo = undefined;
@@ -275,6 +299,7 @@ const chiamateSlice = createSlice({
         GroupId,
         PartecipanteGruppoOnlineChiamata[]
       >;
+      state.volumiPartecipanti = {};
       state.erroreChiamata = undefined;
     },
   },
@@ -306,6 +331,7 @@ export const {
   statoChiamataGruppoImpostato,
   statoChiamateAzzerato,
   vistaEspansaMobileImpostata,
+  volumePartecipanteImpostato,
 } = chiamateSlice.actions;
 
 export const chiamateReducer = chiamateSlice.reducer;

@@ -9,13 +9,20 @@ import {
   useSelector as useReduxSelector,
 } from 'react-redux';
 import type { GroupId } from '../../domain/gruppi';
-import type { MotivoFineChiamata } from '../../domain/chiamate';
+import type {
+  DiagnosticaChiamata,
+  MotivoFineChiamata,
+} from '../../domain/chiamate';
 import type { TacitusId } from '../../domain/tacitusId';
+import { resumeSharedAudioContext } from '../../infrastructure/calls/callAudioMixer';
 import type {
   CallCryptoPort,
   CallManager,
 } from '../../infrastructure/calls/callManager';
-import type { AvailableMediaDevices } from '../../infrastructure/calls/webrtcAdapter';
+import {
+  isDisplayMediaSupported,
+  type AvailableMediaDevices,
+} from '../../infrastructure/calls/webrtcAdapter';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { LEGACY_DEVICE_ID } from '../../infrastructure/secure-session/compositePeerKey';
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
@@ -24,6 +31,7 @@ import {
   erroreChiamataImpostato,
   INITIAL_CHIAMATE_STATE,
   vistaEspansaMobileImpostata,
+  volumePartecipanteImpostato,
   type ChiamateState,
 } from '../store/chiamateSlice';
 
@@ -279,6 +287,7 @@ export const useChiamate = (managerOverride?: CallManager) => {
       peerId: TacitusId,
       options: { video: boolean },
     ): Promise<boolean> => {
+      void resumeSharedAudioContext();
       if (!manager) return false;
       return manager.avviaChiamataContatto(peerId, options);
     },
@@ -287,6 +296,7 @@ export const useChiamate = (managerOverride?: CallManager) => {
 
   const accettaChiamataInArrivo = useCallback(
     async (options: { video: boolean }): Promise<boolean> => {
+      void resumeSharedAudioContext();
       if (!manager) return false;
       return manager.accettaChiamataInArrivo(options);
     },
@@ -299,6 +309,7 @@ export const useChiamate = (managerOverride?: CallManager) => {
 
   const entraChiamataGruppo = useCallback(
     async (groupId: GroupId, options: { video: boolean }): Promise<boolean> => {
+      void resumeSharedAudioContext();
       if (!manager) return false;
       return manager.entraChiamataGruppo(groupId, options);
     },
@@ -311,6 +322,24 @@ export const useChiamate = (managerOverride?: CallManager) => {
 
   const alternaWebcam = useCallback(async (): Promise<void> => {
     await manager?.alternaWebcam();
+  }, [manager]);
+
+  const alternaCondivisioneSchermo = useCallback(async (): Promise<void> => {
+    await manager?.alternaCondivisioneSchermo?.();
+  }, [manager]);
+
+  const impostaVolumePartecipante = useCallback(
+    (chiave: string, volume: number): void => {
+      dispatch(volumePartecipanteImpostato({ chiave, volume }));
+    },
+    [dispatch],
+  );
+
+  const ottieniDiagnosticaChiamata = useCallback(async (): Promise<
+    DiagnosticaChiamata | undefined
+  > => {
+    if (!manager?.ottieniDiagnosticaChiamata) return undefined;
+    return manager.ottieniDiagnosticaChiamata();
   }, [manager]);
 
   const cambiaDispositivoAudio = useCallback(
@@ -362,15 +391,21 @@ export const useChiamate = (managerOverride?: CallManager) => {
   );
 
   const localStream = manager?.getLocalStream();
+  const supportsScreenShare =
+    typeof manager?.supportsDisplayMedia === 'function'
+      ? manager.supportsDisplayMedia()
+      : isDisplayMediaSupported();
 
   return {
     chiamataAttiva: chiamate.chiamataAttiva,
     chiamataInArrivo: chiamate.chiamataInArrivo,
     chiamateGruppoAttive: chiamate.chiamateGruppoAttive,
     iceServers: chiamate.iceServers,
+    volumiPartecipanti: chiamate.volumiPartecipanti,
     erroreChiamata: chiamate.erroreChiamata,
     streamsVersion,
     localStream,
+    supportsScreenShare,
     getRemoteStream,
     avviaChiamataContatto,
     accettaChiamataInArrivo,
@@ -378,6 +413,9 @@ export const useChiamate = (managerOverride?: CallManager) => {
     entraChiamataGruppo,
     alternaMicrofono,
     alternaWebcam,
+    alternaCondivisioneSchermo,
+    impostaVolumePartecipante,
+    ottieniDiagnosticaChiamata,
     cambiaDispositivoAudio,
     cambiaDispositivoVideo,
     elencaDispositivi,

@@ -1442,5 +1442,19 @@ describe('Conversation messaggi vocali e chiamate E2EE 1:1', () => {
     expect(impostaVistaEspansaMobile).toHaveBeenCalledWith(true);
     expect(cambiaDispositivoAudio).toHaveBeenCalledWith('mic-usb');
     expect(terminaChiamata).toHaveBeenCalledWith('hangup');
+
+    // When: regola il volume di Roberto Studio dal controllo sul riquadro remoto
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Regola volume di Roberto Studio (100%)',
+      }),
+    );
+    fireEvent.change(
+      screen.getByRole('slider', { name: 'Volume di Roberto Studio' }),
+      { target: { value: '145' } },
+    );
+
+    // Then: aggiorna volumiPartecipanti nello store Redux
+    expect(store.getState().chiamate.volumiPartecipanti[bobKey]).toBe(145);
   });
 });

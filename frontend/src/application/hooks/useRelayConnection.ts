@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   codaDrenata,
@@ -57,6 +58,7 @@ import {
 } from '../store/notificheSlice';
 import { contattoNicknameAggiornato } from '../store/relazioniSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
+import { listenerMiddleware } from '../store/listenerMiddleware';
 import { createCallManager } from '../../infrastructure/calls/callManager';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { startTabSessionGuard } from '../../infrastructure/layout/tabSessionGuard';
@@ -92,6 +94,9 @@ export const useRelayConnection = (): void => {
     if (!activeTacitusId) return;
     let queueDrained = false;
     let superseded = false;
+    let disposed = false;
+    let isInternalCallCryptoDispatch = false;
+    let disconnectedGroupCallId: GroupId | undefined;
     let relay: ReturnType<typeof createRelayConnection> | undefined;
     const readCurrentIdentity = () => {
       try {
@@ -100,19 +105,69 @@ export const useRelayConnection = (): void => {
         return undefined;
       }
     };
+    const dispatchInternalCallCryptoMutated = () => {
+      isInternalCallCryptoDispatch = true;
+      try {
+        store.dispatch(statoCrittograficoAggiornato());
+      } finally {
+        isInternalCallCryptoDispatch = false;
+      }
+    };
     const callManager = createCallManager({
       dispatch: store.dispatch,
       getState: store.getState,
       getIdentity: readCurrentIdentity,
       getRelay: leggiRelay,
       crypto: createDefaultCallCryptoPort({
-        onCryptoStateMutated: () => {
-          store.dispatch(statoCrittograficoAggiornato());
-        },
+        onCryptoStateMutated: dispatchInternalCallCryptoMutated,
       }),
+      onRequestPairwiseRepair: (groupId, peerId, deviceId) => {
+        const identity = readCurrentIdentity();
+        if (!identity) return;
+        try {
+          if (
+            sessioniGruppoAttive.riparaPairwise(
+              identity,
+              groupId,
+              peerId,
+              deviceId,
+              true,
+            )
+          ) {
+            dispatchInternalCallCryptoMutated();
+          }
+        } catch {
+          // Ignore repair failures when group or relay state is unavailable.
+        }
+      },
     });
     registerCallManager(callManager);
+    const unsubscribeCryptoListener = listenerMiddleware.startListening({
+      actionCreator: statoCrittograficoAggiornato,
+      effect: () => {
+        if (!disposed && !isInternalCallCryptoDispatch) {
+          callManager.notificaSessioneCrittograficaPronta();
+        }
+      },
+    });
+    let previousProntiPerGruppo = store.getState().gruppi.prontiPerGruppo;
+    const unsubscribeStore = store.subscribe(() => {
+      if (disposed) return;
+      const state = store.getState();
+      const nextPronti = state.gruppi.prontiPerGruppo;
+      if (nextPronti !== previousProntiPerGruppo) {
+        previousProntiPerGruppo = nextPronti;
+        const activeCall = state.chiamate.chiamataAttiva;
+        if (activeCall?.scopeKind === 'gruppo') {
+          callManager.notificaSessioneCrittograficaPronta();
+        }
+      }
+    });
     const teardownCallRuntime = () => {
+      disposed = true;
+      disconnectedGroupCallId = undefined;
+      unsubscribeStore();
+      unsubscribeCryptoListener();
       azzeraMediaToken();
       callManager.terminaChiamata('hangup');
       callManager.dispose();
@@ -183,6 +238,10 @@ export const useRelayConnection = (): void => {
       onDisconnected: () => {
         queueDrained = false;
         azzeraMediaToken();
+        const activeCall = store.getState().chiamate.chiamataAttiva;
+        if (activeCall?.scopeKind === 'gruppo') {
+          disconnectedGroupCallId = activeCall.scopeId as GroupId;
+        }
         const incoming = store.getState().chiamate.chiamataInArrivo;
         if (incoming) {
           callManager.gestisciChiamataTerminata({
@@ -282,6 +341,15 @@ export const useRelayConnection = (): void => {
                 revoche: frame.revoche,
               }),
             );
+            if (disconnectedGroupCallId === frame.groupId) {
+              disconnectedGroupCallId = undefined;
+              callManager.gestisciRiconnessioneGruppo(frame.groupId);
+            }
+            queueMicrotask(() => {
+              if (!disposed) {
+                callManager.notificaSessioneCrittograficaPronta();
+              }
+            });
             break;
           case 'membro-gruppo-online':
             dispatch(
@@ -395,6 +463,11 @@ export const useRelayConnection = (): void => {
                 body: frame.body,
               }),
             );
+            queueMicrotask(() => {
+              if (!disposed) {
+                callManager.notificaSessioneCrittograficaPronta();
+              }
+            });
             break;
           case 'messaggio-gruppo-ricevuto':
             dispatch(

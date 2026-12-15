@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   chiavePartecipanteChiamata,
+  clampVolumePartecipante,
   contaPartecipantiChiamata,
   creaCallId,
+  DEFAULT_VOLUME_PARTECIPANTE,
   DISPOSITIVO_CHIAMATA_LEGACY,
   formatDurataChiamata,
   isMotivoFineChiamata,
+  MAX_VOLUME_PARTECIPANTE,
+  MIN_VOLUME_PARTECIPANTE,
   motivoFineChiamataLabel,
   shouldInitiateCallOffer,
 } from '../chiamate';
@@ -105,5 +109,23 @@ describe('domain/chiamate', () => {
         },
       }),
     ).toBe(2);
+  });
+
+  it('clampa il volume partecipante nell intervallo intero 0..200 con fallback 100 per valori non finiti', () => {
+    // Given: limiti di dominio del volume partecipante (0..200, default 100)
+    expect(MIN_VOLUME_PARTECIPANTE).toBe(0);
+    expect(DEFAULT_VOLUME_PARTECIPANTE).toBe(100);
+    expect(MAX_VOLUME_PARTECIPANTE).toBe(200);
+
+    // When / Then: valori validi, decimali, fuori soglia e non finiti vengono normalizzati
+    expect(clampVolumePartecipante(-10)).toBe(0);
+    expect(clampVolumePartecipante(0)).toBe(0);
+    expect(clampVolumePartecipante(100)).toBe(100);
+    expect(clampVolumePartecipante(155.4)).toBe(155);
+    expect(clampVolumePartecipante(155.6)).toBe(156);
+    expect(clampVolumePartecipante(250)).toBe(200);
+    expect(clampVolumePartecipante(Number.NaN)).toBe(100);
+    expect(clampVolumePartecipante(Number.POSITIVE_INFINITY)).toBe(100);
+    expect(clampVolumePartecipante(Number.NEGATIVE_INFINITY)).toBe(100);
   });
 });

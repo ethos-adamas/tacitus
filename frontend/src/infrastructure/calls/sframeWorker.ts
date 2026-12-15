@@ -2,13 +2,22 @@ import { fromBase64Url } from '../encoding/base64Url';
 import {
   createSFrameReceiver,
   createSFrameSender,
+  decryptH264AnnexBFrame,
+  decryptVp8Frame,
+  deriveMediaKindEpochSecret,
+  detectVideoCodecKind,
+  encryptH264AnnexBFrame,
+  encryptVp8Frame,
   SFRAME_SECRET_LEN,
+  SFrameError,
+  type SFrameMediaKind,
   type SFrameReceiverState,
   type SFrameSenderState,
 } from './sframeCodec';
 
 export type EncodedRtcFrameLike = {
   data: ArrayBuffer;
+  type?: 'key' | 'delta' | 'empty';
 };
 
 export type RtcTransformOperation = 'encrypt' | 'decrypt';
@@ -18,7 +27,10 @@ export type RtcTransformTransformerLike = {
   writable: WritableStream<EncodedRtcFrameLike>;
   options?: {
     operation?: RtcTransformOperation;
+    kind?: SFrameMediaKind;
   };
+  generateKeyFrame?: (rid?: string) => Promise<number> | Promise<void> | void;
+  sendKeyFrameRequest?: () => Promise<void> | void;
 };
 
 export type RtcTransformEventLike = Event & {
@@ -41,8 +53,16 @@ export type SFrameWorkerControlMessage =
       enabled: boolean;
     }
   | {
+      type: 'set-video-codec';
+      codec: string;
+    }
+  | {
       type: 'clear-keys';
     };
+
+export type SFrameWorkerRuntimeOptions = {
+  now?: () => number;
+};
 
 export type SFrameWorkerRuntime = {
   handleMessage: (message: unknown) => Promise<void>;
@@ -53,15 +73,21 @@ export type SFrameWorkerRuntime = {
 };
 
 type StoredReceiverEpochKey = {
-  epochSecret: Uint8Array<ArrayBuffer>;
+  rawSecret: Uint8Array<ArrayBuffer>;
+  audioSecret: Uint8Array<ArrayBuffer>;
+  videoSecret: Uint8Array<ArrayBuffer>;
   keyId: number;
 };
 
 type DecryptStreamSlot = {
-  receiver?: SFrameReceiverState;
+  transformer: RtcTransformTransformerLike;
+  kind?: SFrameMediaKind;
+  receivers: Partial<Record<SFrameMediaKind, SFrameReceiverState>>;
+  lastKeyFrameRequestAt?: number;
 };
 
 const KEY_ID_MASK = 0x07;
+const KEYFRAME_REQUEST_MIN_INTERVAL_MS = 1000;
 
 const constantTimeEqual = (a: Uint8Array, b: Uint8Array): boolean => {
   if (a.byteLength !== b.byteLength) return false;
@@ -70,6 +96,68 @@ const constantTimeEqual = (a: Uint8Array, b: Uint8Array): boolean => {
     diff |= a[i] ^ b[i];
   }
   return diff === 0;
+};
+
+const getGlobalFrameCtor = (
+  name: 'RTCEncodedAudioFrame' | 'RTCEncodedVideoFrame',
+): (new (...args: never[]) => unknown) | undefined => {
+  const ctor = (globalThis as Record<string, unknown>)[name];
+  return typeof ctor === 'function'
+    ? (ctor as new (...args: never[]) => unknown)
+    : undefined;
+};
+
+const resolveFrameMediaKind = (
+  frame: EncodedRtcFrameLike,
+  optionKind?: SFrameMediaKind,
+): SFrameMediaKind => {
+  if (
+    frame.type === 'key' ||
+    frame.type === 'delta' ||
+    frame.type === 'empty'
+  ) {
+    return 'video';
+  }
+  const VideoCtor = getGlobalFrameCtor('RTCEncodedVideoFrame');
+  if (VideoCtor && frame instanceof VideoCtor) {
+    return 'video';
+  }
+  const AudioCtor = getGlobalFrameCtor('RTCEncodedAudioFrame');
+  if (AudioCtor && frame instanceof AudioCtor) {
+    return 'audio';
+  }
+  if (optionKind === 'video' || optionKind === 'audio') {
+    return optionKind;
+  }
+  return 'audio';
+};
+
+const triggerGenerateKeyFrame = (
+  transformer: RtcTransformTransformerLike,
+): void => {
+  if (typeof transformer.generateKeyFrame !== 'function') return;
+  try {
+    const result = transformer.generateKeyFrame();
+    if (result && typeof (result as Promise<unknown>).catch === 'function') {
+      void (result as Promise<unknown>).catch(() => {});
+    }
+  } catch {
+    // Ignore generateKeyFrame errors on closing or unsupported transformers.
+  }
+};
+
+const triggerSendKeyFrameRequest = (
+  transformer: RtcTransformTransformerLike,
+): void => {
+  if (typeof transformer.sendKeyFrameRequest !== 'function') return;
+  try {
+    const result = transformer.sendKeyFrameRequest();
+    if (result && typeof (result as Promise<unknown>).catch === 'function') {
+      void (result as Promise<unknown>).catch(() => {});
+    }
+  } catch {
+    // Ignore sendKeyFrameRequest errors on closing or unsupported transformers.
+  }
 };
 
 const isControlMessage = (
@@ -84,6 +172,9 @@ const isControlMessage = (
   ) {
     return true;
   }
+  if (record.type === 'set-video-codec' && typeof record.codec === 'string') {
+    return true;
+  }
   if (
     (record.type === 'set-sender-key' || record.type === 'set-receiver-key') &&
     typeof record.epochSecretB64 === 'string' &&
@@ -95,67 +186,113 @@ const isControlMessage = (
   return false;
 };
 
-export const createSFrameWorkerRuntime = (): SFrameWorkerRuntime => {
-  let sender: SFrameSenderState | undefined;
+const zeroStoredKey = (entry: StoredReceiverEpochKey): void => {
+  entry.rawSecret.fill(0);
+  entry.audioSecret.fill(0);
+  entry.videoSecret.fill(0);
+};
+
+const secretForKind = (
+  entry: StoredReceiverEpochKey,
+  kind: SFrameMediaKind,
+): Uint8Array<ArrayBuffer> =>
+  kind === 'video' ? entry.videoSecret : entry.audioSecret;
+
+export const createSFrameWorkerRuntime = (
+  options?: SFrameWorkerRuntimeOptions,
+): SFrameWorkerRuntime => {
+  const now = options?.now ?? Date.now;
+  let audioSender: SFrameSenderState | undefined;
+  let videoSender: SFrameSenderState | undefined;
   let passthrough = false;
+  let hintedVideoCodec: string | undefined;
   let disposed = false;
   let receiverKeyHistory: StoredReceiverEpochKey[] = [];
   const decryptStreams = new Set<DecryptStreamSlot>();
+  const videoEncryptTransformers = new Set<RtcTransformTransformerLike>();
+  const videoDecryptSlots = new Set<DecryptStreamSlot>();
   let keyUpdateQueue: Promise<void> = Promise.resolve();
 
   const clearReceiverKeyHistory = () => {
     for (const entry of receiverKeyHistory) {
-      entry.epochSecret.fill(0);
+      zeroStoredKey(entry);
     }
     receiverKeyHistory = [];
   };
 
+  const disposeSlotReceivers = (slot: DecryptStreamSlot) => {
+    slot.receivers.audio?.dispose();
+    slot.receivers.audio = undefined;
+    slot.receivers.video?.dispose();
+    slot.receivers.video = undefined;
+  };
+
   const clearAllDecryptReceivers = () => {
     for (const slot of decryptStreams) {
-      slot.receiver?.dispose();
-      slot.receiver = undefined;
+      disposeSlotReceivers(slot);
     }
   };
 
-  const recordReceiverEpochKey = (
-    secret: Uint8Array,
-    keyId: number,
-  ): boolean => {
-    const maskedId = keyId & KEY_ID_MASK;
-    const latest = receiverKeyHistory.at(-1);
+  const requestKeyFrameRateLimited = (slot: DecryptStreamSlot): void => {
+    const currentNow = now();
     if (
-      latest &&
-      latest.keyId === maskedId &&
-      constantTimeEqual(latest.epochSecret, secret)
+      slot.lastKeyFrameRequestAt !== undefined &&
+      currentNow - slot.lastKeyFrameRequestAt < KEYFRAME_REQUEST_MIN_INTERVAL_MS
     ) {
-      return false;
+      return;
     }
-    const secretCopy = new Uint8Array(secret.byteLength);
-    secretCopy.set(secret);
-    if (!latest || latest.keyId === maskedId) {
-      latest?.epochSecret.fill(0);
+    slot.lastKeyFrameRequestAt = currentNow;
+    triggerSendKeyFrameRequest(slot.transformer);
+  };
+
+  const isLatestReceiverKeySame = (
+    secret: Uint8Array,
+    maskedId: number,
+  ): boolean => {
+    const latest = receiverKeyHistory.at(-1);
+    return (
+      latest !== undefined &&
+      latest.keyId === maskedId &&
+      constantTimeEqual(latest.rawSecret, secret)
+    );
+  };
+
+  const recordReceiverEpochKey = (entry: StoredReceiverEpochKey): void => {
+    const latest = receiverKeyHistory.at(-1);
+    if (!latest || latest.keyId === entry.keyId) {
       if (latest) {
-        receiverKeyHistory[receiverKeyHistory.length - 1] = {
-          epochSecret: secretCopy,
-          keyId: maskedId,
-        };
+        zeroStoredKey(latest);
+        receiverKeyHistory[receiverKeyHistory.length - 1] = entry;
       } else {
-        receiverKeyHistory.push({
-          epochSecret: secretCopy,
-          keyId: maskedId,
-        });
+        receiverKeyHistory.push(entry);
       }
-      return true;
+      return;
     }
     if (receiverKeyHistory.length >= 2) {
-      receiverKeyHistory[0].epochSecret.fill(0);
+      zeroStoredKey(receiverKeyHistory[0]);
       receiverKeyHistory.shift();
     }
-    receiverKeyHistory.push({
-      epochSecret: secretCopy,
-      keyId: maskedId,
-    });
-    return true;
+    receiverKeyHistory.push(entry);
+  };
+
+  const buildReceiverFromHistory = async (
+    kind: SFrameMediaKind,
+  ): Promise<SFrameReceiverState | undefined> => {
+    if (receiverKeyHistory.length === 0 || disposed) return undefined;
+    const rx = await createSFrameReceiver();
+    try {
+      for (const entry of receiverKeyHistory) {
+        await rx.setEpochKey(secretForKind(entry, kind), entry.keyId);
+      }
+      if (disposed) {
+        rx.dispose();
+        return undefined;
+      }
+      return rx;
+    } catch {
+      rx.dispose();
+      return undefined;
+    }
   };
 
   const enqueueControl = (op: () => Promise<void>): Promise<void> => {
@@ -169,8 +306,11 @@ export const createSFrameWorkerRuntime = (): SFrameWorkerRuntime => {
     if (disposed) return;
     if (message.type === 'clear-keys') {
       passthrough = false;
-      sender?.dispose();
-      sender = undefined;
+      hintedVideoCodec = undefined;
+      audioSender?.dispose();
+      audioSender = undefined;
+      videoSender?.dispose();
+      videoSender = undefined;
       clearReceiverKeyHistory();
       clearAllDecryptReceivers();
       return;
@@ -179,38 +319,99 @@ export const createSFrameWorkerRuntime = (): SFrameWorkerRuntime => {
       passthrough = message.enabled;
       return;
     }
+    if (message.type === 'set-video-codec') {
+      hintedVideoCodec = message.codec.trim() || undefined;
+      return;
+    }
+
     const secret = fromBase64Url(message.epochSecretB64);
     try {
       if (secret.byteLength !== SFRAME_SECRET_LEN) {
         return;
       }
       if (message.type === 'set-sender-key') {
-        const nextSender = await createSFrameSender(secret, message.keyId);
-        if (disposed) {
-          nextSender.dispose();
-          return;
+        const [audioSecret, videoSecret] = await Promise.all([
+          deriveMediaKindEpochSecret(secret, 'audio'),
+          deriveMediaKindEpochSecret(secret, 'video'),
+        ]);
+        try {
+          const [nextAudioSender, nextVideoSender] = await Promise.all([
+            createSFrameSender(audioSecret, message.keyId),
+            createSFrameSender(videoSecret, message.keyId),
+          ]);
+          if (disposed) {
+            nextAudioSender.dispose();
+            nextVideoSender.dispose();
+            return;
+          }
+          audioSender?.dispose();
+          videoSender?.dispose();
+          audioSender = nextAudioSender;
+          videoSender = nextVideoSender;
+          for (const transformer of videoEncryptTransformers) {
+            triggerGenerateKeyFrame(transformer);
+          }
+        } finally {
+          audioSecret.fill(0);
+          videoSecret.fill(0);
         }
-        sender?.dispose();
-        sender = nextSender;
-      } else {
-        const changed = recordReceiverEpochKey(secret, message.keyId);
-        if (!changed) return;
-        const targets = Array.from(decryptStreams);
-        await Promise.all(
-          targets.map(async slot => {
-            if (!decryptStreams.has(slot) || disposed) return;
-            if (slot.receiver) {
-              await slot.receiver.setEpochKey(secret, message.keyId);
+        return;
+      }
+
+      const maskedId = message.keyId & KEY_ID_MASK;
+      if (isLatestReceiverKeySame(secret, maskedId)) {
+        return;
+      }
+      const [audioSecret, videoSecret] = await Promise.all([
+        deriveMediaKindEpochSecret(secret, 'audio'),
+        deriveMediaKindEpochSecret(secret, 'video'),
+      ]);
+      if (disposed) {
+        audioSecret.fill(0);
+        videoSecret.fill(0);
+        return;
+      }
+      const rawSecretCopy = new Uint8Array(secret.byteLength);
+      rawSecretCopy.set(secret);
+      const entry: StoredReceiverEpochKey = {
+        rawSecret: rawSecretCopy,
+        audioSecret,
+        videoSecret,
+        keyId: maskedId,
+      };
+      recordReceiverEpochKey(entry);
+
+      const targets = Array.from(decryptStreams);
+      await Promise.all(
+        targets.map(async slot => {
+          if (!decryptStreams.has(slot) || disposed) return;
+          const kindsToUpdate = new Set<SFrameMediaKind>();
+          if (slot.kind) kindsToUpdate.add(slot.kind);
+          if (slot.receivers.audio) kindsToUpdate.add('audio');
+          if (slot.receivers.video) kindsToUpdate.add('video');
+
+          for (const kind of kindsToUpdate) {
+            const existing = slot.receivers[kind];
+            const kindSecret = secretForKind(entry, kind);
+            if (existing) {
+              await existing.setEpochKey(kindSecret, maskedId);
             } else {
-              const created = await createSFrameReceiver(secret, message.keyId);
+              const created = await buildReceiverFromHistory(kind);
+              if (!created) continue;
               if (!decryptStreams.has(slot) || disposed) {
                 created.dispose();
                 return;
               }
-              slot.receiver = created;
+              slot.receivers[kind] = created;
             }
-          }),
-        );
+          }
+        }),
+      );
+
+      for (const slot of videoDecryptSlots) {
+        if (decryptStreams.has(slot) && !disposed) {
+          requestKeyFrameRateLimited(slot);
+        }
       }
     } finally {
       secret.fill(0);
@@ -222,6 +423,27 @@ export const createSFrameWorkerRuntime = (): SFrameWorkerRuntime => {
     return enqueueControl(() => applyMessage(raw));
   };
 
+  const ensureSlotReceiver = async (
+    slot: DecryptStreamSlot,
+    kind: SFrameMediaKind,
+  ): Promise<SFrameReceiverState | undefined> => {
+    const existing = slot.receivers[kind];
+    if (existing) return existing;
+    if (receiverKeyHistory.length === 0) return undefined;
+    await enqueueControl(async () => {
+      if (disposed || !decryptStreams.has(slot) || slot.receivers[kind]) return;
+      const created = await buildReceiverFromHistory(kind);
+      if (created) {
+        if (disposed || !decryptStreams.has(slot) || slot.receivers[kind]) {
+          created.dispose();
+          return;
+        }
+        slot.receivers[kind] = created;
+      }
+    });
+    return slot.receivers[kind];
+  };
+
   const handleRtcTransform = async (
     transformer: RtcTransformTransformerLike,
   ): Promise<void> => {
@@ -230,29 +452,37 @@ export const createSFrameWorkerRuntime = (): SFrameWorkerRuntime => {
       return;
     }
 
+    const optionKind = transformer.options?.kind;
+    if (operation === 'encrypt' && optionKind === 'video') {
+      videoEncryptTransformers.add(transformer);
+    }
+
     const decryptSlot: DecryptStreamSlot | undefined =
-      operation === 'decrypt' ? {} : undefined;
+      operation === 'decrypt'
+        ? {
+            transformer,
+            kind: optionKind,
+            receivers: {},
+          }
+        : undefined;
 
     if (decryptSlot) {
+      if (optionKind === 'video') {
+        videoDecryptSlots.add(decryptSlot);
+      }
       await enqueueControl(async () => {
         if (disposed) return;
-        if (receiverKeyHistory.length > 0) {
-          const rx = await createSFrameReceiver();
-          try {
-            for (const entry of receiverKeyHistory) {
-              await rx.setEpochKey(entry.epochSecret, entry.keyId);
-            }
-            if (disposed) {
+        decryptStreams.add(decryptSlot);
+        if (optionKind && receiverKeyHistory.length > 0) {
+          const rx = await buildReceiverFromHistory(optionKind);
+          if (rx) {
+            if (disposed || !decryptStreams.has(decryptSlot)) {
               rx.dispose();
               return;
             }
-            decryptSlot.receiver = rx;
-          } catch {
-            rx.dispose();
-            return;
+            decryptSlot.receivers[optionKind] = rx;
           }
         }
-        decryptStreams.add(decryptSlot);
       });
     }
 
@@ -261,20 +491,48 @@ export const createSFrameWorkerRuntime = (): SFrameWorkerRuntime => {
       EncodedRtcFrameLike
     >({
       transform: async (frame, controller) => {
+        const frameKind = resolveFrameMediaKind(frame, optionKind);
+
+        if (operation === 'encrypt' && frameKind === 'video') {
+          videoEncryptTransformers.add(transformer);
+        }
+        if (decryptSlot) {
+          decryptSlot.kind = frameKind;
+          if (frameKind === 'video') {
+            videoDecryptSlots.add(decryptSlot);
+          }
+        }
+
         if (passthrough) {
           controller.enqueue(frame);
           return;
         }
+
         if (operation === 'encrypt') {
-          const activeSender = sender;
+          const activeSender =
+            frameKind === 'video' ? videoSender : audioSender;
           if (!activeSender) {
             // Never forward unencrypted frames before a sender key is installed.
             return;
           }
           try {
-            const encrypted = await activeSender.encryptFrame(
-              new Uint8Array(frame.data),
-            );
+            const raw = new Uint8Array(frame.data);
+            let encrypted: Uint8Array<ArrayBuffer>;
+            if (frameKind === 'video') {
+              const codecKind = detectVideoCodecKind(raw, hintedVideoCodec);
+              if (codecKind === 'h264') {
+                encrypted = await encryptH264AnnexBFrame(activeSender, raw);
+              } else if (codecKind === 'vp8') {
+                const isKey =
+                  frame.type !== undefined ? frame.type === 'key' : undefined;
+                encrypted = await encryptVp8Frame(activeSender, raw, isKey);
+              } else {
+                controller.enqueue(frame);
+                return;
+              }
+            } else {
+              encrypted = await activeSender.encryptFrame(raw);
+            }
             frame.data = encrypted.buffer.slice(
               encrypted.byteOffset,
               encrypted.byteOffset + encrypted.byteLength,
@@ -286,21 +544,43 @@ export const createSFrameWorkerRuntime = (): SFrameWorkerRuntime => {
           return;
         }
 
-        const activeReceiver = decryptSlot?.receiver;
+        if (!decryptSlot) return;
+        const activeReceiver = await ensureSlotReceiver(decryptSlot, frameKind);
         if (!activeReceiver) {
           // Drop unauthenticated frames until a receiver key is installed.
           return;
         }
         try {
-          const decrypted = await activeReceiver.decryptFrame(
-            new Uint8Array(frame.data),
-          );
+          const raw = new Uint8Array(frame.data);
+          let decrypted: Uint8Array<ArrayBuffer>;
+          if (frameKind === 'video') {
+            const codecKind = detectVideoCodecKind(raw, hintedVideoCodec);
+            if (codecKind === 'h264') {
+              decrypted = await decryptH264AnnexBFrame(activeReceiver, raw);
+            } else if (codecKind === 'vp8') {
+              const isKey =
+                frame.type !== undefined ? frame.type === 'key' : undefined;
+              decrypted = await decryptVp8Frame(activeReceiver, raw, isKey);
+            } else {
+              controller.enqueue(frame);
+              return;
+            }
+          } else {
+            decrypted = await activeReceiver.decryptFrame(raw);
+          }
           frame.data = decrypted.buffer.slice(
             decrypted.byteOffset,
             decrypted.byteOffset + decrypted.byteLength,
           );
           controller.enqueue(frame);
-        } catch {
+        } catch (err) {
+          if (
+            frameKind === 'video' &&
+            err instanceof SFrameError &&
+            (err.code === 'UnknownKeyId' || err.code === 'DecryptionFailed')
+          ) {
+            requestKeyFrameRateLimited(decryptSlot);
+          }
           // Drop tampered, replayed, or unknown-epoch frames without breaking stream.
         }
       },
@@ -313,10 +593,11 @@ export const createSFrameWorkerRuntime = (): SFrameWorkerRuntime => {
     } catch {
       // Stream closed when peer connection or track ends.
     } finally {
+      videoEncryptTransformers.delete(transformer);
       if (decryptSlot) {
+        videoDecryptSlots.delete(decryptSlot);
         decryptStreams.delete(decryptSlot);
-        decryptSlot.receiver?.dispose();
-        decryptSlot.receiver = undefined;
+        disposeSlotReceivers(decryptSlot);
       }
     }
   };
@@ -325,11 +606,16 @@ export const createSFrameWorkerRuntime = (): SFrameWorkerRuntime => {
     if (disposed) return;
     disposed = true;
     passthrough = false;
-    sender?.dispose();
-    sender = undefined;
+    hintedVideoCodec = undefined;
+    audioSender?.dispose();
+    audioSender = undefined;
+    videoSender?.dispose();
+    videoSender = undefined;
     clearReceiverKeyHistory();
     clearAllDecryptReceivers();
     decryptStreams.clear();
+    videoEncryptTransformers.clear();
+    videoDecryptSlots.clear();
   };
 
   return {

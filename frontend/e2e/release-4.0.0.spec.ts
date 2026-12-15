@@ -1132,7 +1132,7 @@ test.describe('Tacitus 4.0.0 — E2E Release Verification (Desktop & Mobile)', (
     await closePersonas(alice, bob);
   });
 
-  test('Scenario 6a — Real E2EE 1:1 Video Call (CallStage, E2EE badge, Expand, Mute/Camera, MiniCallBar, Hangup)', async ({
+  test('Scenario 6a — Real E2EE 1:1 Video Call (CallStage, Expand, Mute/Camera, MiniCallBar, Hangup)', async ({
     browser,
   }) => {
     test.setTimeout(120_000);
@@ -1158,19 +1158,22 @@ test.describe('Tacitus 4.0.0 — E2E Release Verification (Desktop & Mobile)', (
     await expect(startVideoBtn).toBeEnabled({ timeout: 15_000 });
     await startVideoBtn.click();
 
-    // Then: Bob sees IncomingCallBanner and accepts with Video
+    // Then: Bob sees IncomingCallBanner (primary "Accetta videochiamata", secondary "Solo audio") and accepts with Video
     const incomingBanner = bob.page.locator('.incoming-call-banner');
     await expect(incomingBanner).toBeVisible({ timeout: 15_000 });
     await expect(incomingBanner).toContainText(alice.nickname);
-    await incomingBanner.getByRole('button', { name: 'Video' }).click();
+    await expect(
+      incomingBanner.getByRole('button', { name: 'Solo audio', exact: true }),
+    ).toBeVisible();
+    await incomingBanner
+      .getByRole('button', { name: 'Accetta videochiamata', exact: true })
+      .click();
 
-    // Then: Both Alice and Bob see docked CallStage with E2EE badge & live local video track
+    // Then: Both Alice and Bob see docked CallStage without E2EE badge & with live local video track
     for (const page of [alice.page, bob.page]) {
       const stage = page.locator('.call-stage');
       await expect(stage).toBeVisible({ timeout: 20_000 });
-      await expect(stage.locator('.call-e2ee-badge')).toContainText(
-        'Crittografata E2E',
-      );
+      await expect(stage.locator('.call-e2ee-badge')).toHaveCount(0);
       await expect(stage.locator('.call-tile')).toHaveCount(2, {
         timeout: 20_000,
       });

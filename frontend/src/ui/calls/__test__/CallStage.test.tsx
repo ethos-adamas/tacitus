@@ -1,5 +1,6 @@
 import { configureStore } from '@reduxjs/toolkit';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -26,25 +27,103 @@ import CallStage from '../CallStage';
 
 const ALICE_ID = parseTacitusId('01234-56789-ABCDE-FGHJK-MNPQR0');
 const BOB_ID = parseTacitusId('11234-56789-ABCDE-FGHJK-MNPQR1');
+const CAROL_ID = parseTacitusId('21234-56789-ABCDE-FGHJK-MNPQR2');
+const DAVE_ID = parseTacitusId('31234-56789-ABCDE-FGHJK-MNPQR3');
+const EVE_ID = parseTacitusId('41234-56789-ABCDE-FGHJK-MNPQR4');
 const BOB_KEY = chiavePartecipanteChiamata(BOB_ID, 'dev-bob');
+const CAROL_KEY = chiavePartecipanteChiamata(CAROL_ID, 'dev-carol');
+const DAVE_KEY = chiavePartecipanteChiamata(DAVE_ID, 'dev-dave');
+const EVE_KEY = chiavePartecipanteChiamata(EVE_ID, 'dev-eve');
+
+type FakeTrack = {
+  id: string;
+  kind: 'audio' | 'video';
+  readyState: 'live' | 'ended';
+  enabled: boolean;
+  muted: boolean;
+  addEventListener: (type: string, listener: () => void) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+  emit: (type: string) => void;
+};
+
+const makeFakeTrack = (
+  kind: 'audio' | 'video',
+  id: string,
+  overrides: Partial<Pick<FakeTrack, 'readyState' | 'enabled' | 'muted'>> = {},
+): FakeTrack => {
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    id,
+    kind,
+    readyState: overrides.readyState ?? 'live',
+    enabled: overrides.enabled ?? true,
+    muted: overrides.muted ?? false,
+    addEventListener: (type, listener) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+    },
+    removeEventListener: (type, listener) => {
+      listeners.get(type)?.delete(listener);
+    },
+    emit: type => {
+      for (const listener of Array.from(listeners.get(type) ?? [])) {
+        listener();
+      }
+    },
+  };
+};
+
+type FakeStreamController = {
+  stream: MediaStream;
+  audioTrack: FakeTrack;
+  videoTrack?: FakeTrack;
+  addVideoTrack: (track: FakeTrack) => void;
+};
+
+const makeFakeStreamController = (
+  withVideo: boolean,
+  idPrefix = 'stream',
+): FakeStreamController => {
+  const listeners = new Map<string, Set<() => void>>();
+  const audioTrack = makeFakeTrack('audio', `${idPrefix}-audio`);
+  const videoTracks: FakeTrack[] = withVideo
+    ? [makeFakeTrack('video', `${idPrefix}-video`)]
+    : [];
+
+  const stream = {
+    id: withVideo ? `${idPrefix}-video` : `${idPrefix}-audio`,
+    active: true,
+    getTracks: () => [audioTrack, ...videoTracks],
+    getAudioTracks: () => [audioTrack],
+    getVideoTracks: () => [...videoTracks],
+    addEventListener: (type: string, listener: () => void) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+    },
+    removeEventListener: (type: string, listener: () => void) => {
+      listeners.get(type)?.delete(listener);
+    },
+  } as unknown as MediaStream;
+
+  return {
+    stream,
+    audioTrack,
+    get videoTrack() {
+      return videoTracks.at(-1);
+    },
+    addVideoTrack: track => {
+      videoTracks.push(track);
+      for (const listener of Array.from(listeners.get('addtrack') ?? [])) {
+        listener();
+      }
+    },
+  };
+};
 
 const makeFakeStream = (withVideo: boolean): MediaStream =>
-  ({
-    id: withVideo ? 'stream-video' : 'stream-audio',
-    active: true,
-    getTracks: () =>
-      withVideo
-        ? [
-            { kind: 'audio', readyState: 'live', enabled: true },
-            { kind: 'video', readyState: 'live', enabled: true },
-          ]
-        : [{ kind: 'audio', readyState: 'live', enabled: true }],
-    getAudioTracks: () => [
-      { kind: 'audio', readyState: 'live', enabled: true },
-    ],
-    getVideoTracks: () =>
-      withVideo ? [{ kind: 'video', readyState: 'live', enabled: true }] : [],
-  }) as unknown as MediaStream;
+  makeFakeStreamController(withVideo).stream;
 
 const buildCall = (
   overrides: Partial<ChiamataAttiva> = {},
@@ -54,6 +133,7 @@ const buildCall = (
   scopeId: BOB_ID,
   stato: 'attiva',
   videoLocale: false,
+  condivisioneSchermoLocale: false,
   audioMuto: false,
   parlandoLocale: false,
   modalitaE2ee: 'sframe-dtls',
@@ -66,6 +146,7 @@ const buildCall = (
       tacitusId: BOB_ID,
       deviceId: 'dev-bob',
       video: false,
+      condivisioneSchermo: false,
       audioMuto: true,
       parlando: true,
       connesso: true,
@@ -78,9 +159,10 @@ const buildCall = (
 describe('CallStage & useChiamate', () => {
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
-  it('mostra badge E2EE, durata, conteggio partecipanti, avatar audio, anello speaking e icona muto', () => {
+  it('rimuove il badge Crittografata E2E e mostra durata, conteggio, avatar, speaking, muto, resizer e controlli', () => {
     // Given: una chiamata vocale attiva con Bob che parla ma ha audioMuto segnalato
     const chiamata = buildCall();
     const remoteAudioStream = makeFakeStream(false);
@@ -109,26 +191,33 @@ describe('CallStage & useChiamate', () => {
       />,
     );
 
-    // Then: badge E2EE, durata 01:24, 2 partecipanti, audio remoto non mutato e controlli collegati
-    expect(screen.getByText('Crittografata E2E')).toBeTruthy();
+    // Then: il badge E2EE è completamente assente; durata 01:24, 2 partecipanti e controlli restano puliti
+    expect(container.querySelector('.call-e2ee-badge')).toBeNull();
+    expect(screen.queryByText(/Crittografata E2E/i)).toBeNull();
     expect(screen.getByText('01:24')).toBeTruthy();
     expect(screen.getByLabelText('2 partecipanti')).toBeTruthy();
     expect(screen.getByText('Alice (Tu)')).toBeTruthy();
     expect(screen.getByText('Bob')).toBeTruthy();
 
-    const bobTile = screen.getByRole('button', {
+    const bobTrigger = screen.getByRole('button', {
       name: 'Metti in evidenza Bob',
     });
+    const bobTile = bobTrigger.closest('.call-tile') as HTMLElement;
+    expect(bobTile.tagName).toBe('DIV');
     expect(bobTile.className).toContain('speaking');
     expect(
       within(bobTile).getByLabelText('Microfono disattivato'),
     ).toBeTruthy();
 
-    // Then: nessun <audio> remoto duplicato dentro CallStage (gestito da CallAudioHost) e griglia racchiusa in .call-grid-scroll
+    // Then: nessun <audio> remoto duplicato dentro CallStage, griglia in .call-grid-scroll e resizer presente in modalità docked
     expect(container.querySelector('audio.call-remote-audio')).toBeNull();
     expect(
       container.querySelector('.call-grid-scroll > .call-grid'),
     ).not.toBeNull();
+    const resizer = screen.getByRole('separator', {
+      name: 'Ridimensiona finestra video',
+    });
+    expect(resizer.getAttribute('aria-orientation')).toBe('horizontal');
 
     // When: clicca su Mute, Webcam, Espandi e Termina
     fireEvent.click(
@@ -147,10 +236,119 @@ describe('CallStage & useChiamate', () => {
     expect(onHangUp).toHaveBeenCalledTimes(1);
   });
 
-  it('mostra video specchiato per il feed locale, video remoto e consente di attivare/disattivare lo spotlight', () => {
-    // Given: chiamata video con stream locale e remoto attivi
-    const localVideoStream = makeFakeStream(true);
-    const remoteVideoStream = makeFakeStream(true);
+  it('usa layout spotlight a 2 zone (.call-spotlight-main + .call-spotlight-strip) con tutti i partecipanti visibili e commutabili', () => {
+    // Given: chiamata di gruppo con 5 partecipanti (Alice locale + Bob, Carol, Dave, Eve)
+    const names: Record<string, string> = {
+      [BOB_ID]: 'Bob',
+      [CAROL_ID]: 'Carol',
+      [DAVE_ID]: 'Dave',
+      [EVE_ID]: 'Eve',
+    };
+    const chiamata = buildCall({
+      scopeKind: 'gruppo',
+      partecipanti: {
+        [BOB_KEY]: {
+          chiave: BOB_KEY,
+          tacitusId: BOB_ID,
+          deviceId: 'dev-bob',
+          video: false,
+          audioMuto: false,
+          parlando: false,
+          connesso: true,
+        },
+        [CAROL_KEY]: {
+          chiave: CAROL_KEY,
+          tacitusId: CAROL_ID,
+          deviceId: 'dev-carol',
+          video: false,
+          audioMuto: false,
+          parlando: false,
+          connesso: true,
+        },
+        [DAVE_KEY]: {
+          chiave: DAVE_KEY,
+          tacitusId: DAVE_ID,
+          deviceId: 'dev-dave',
+          video: false,
+          audioMuto: false,
+          parlando: false,
+          connesso: true,
+        },
+        [EVE_KEY]: {
+          chiave: EVE_KEY,
+          tacitusId: EVE_ID,
+          deviceId: 'dev-eve',
+          video: false,
+          audioMuto: false,
+          parlando: false,
+          connesso: true,
+        },
+      },
+    });
+
+    // When: renderizza CallStage e clicca su Bob per metterlo in evidenza
+    const { container } = render(
+      <CallStage
+        chiamata={chiamata}
+        titolo="Gruppo Test"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        resolveParticipantName={id => names[id] ?? id}
+        getRemoteStream={() => undefined}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={11_000}
+      />,
+    );
+
+    const grid = container.querySelector('.call-grid');
+    expect(grid?.getAttribute('data-count')).toBe('5');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Metti in evidenza Bob' }),
+    );
+
+    // Then: entra in .call-spotlight-layout con Bob in .call-spotlight-main e tutti gli altri 4 nella strip
+    const main = container.querySelector('.call-spotlight-main') as HTMLElement;
+    const strip = container.querySelector(
+      '.call-spotlight-strip',
+    ) as HTMLElement;
+    expect(main).not.toBeNull();
+    expect(strip).not.toBeNull();
+    expect(main.querySelectorAll('.call-tile')).toHaveLength(1);
+    expect(strip.querySelectorAll('.call-tile')).toHaveLength(4);
+    expect(
+      within(main).getByRole('button', { name: 'Riduci riquadro di Bob' }),
+    ).toBeTruthy();
+    expect(
+      within(strip).getByRole('button', { name: 'Metti in evidenza Eve' }),
+    ).toBeTruthy();
+
+    // When: clicca su Eve nella strip -> Eve passa nel riquadro principale e Bob nella strip
+    fireEvent.click(
+      within(strip).getByRole('button', { name: 'Metti in evidenza Eve' }),
+    );
+    expect(
+      within(main).getByRole('button', { name: 'Riduci riquadro di Eve' }),
+    ).toBeTruthy();
+    expect(
+      within(strip).getByRole('button', { name: 'Metti in evidenza Bob' }),
+    ).toBeTruthy();
+
+    // When: clicca nuovamente sul riquadro principale -> esce dallo spotlight e torna a .call-grid
+    fireEvent.click(
+      within(main).getByRole('button', { name: 'Riduci riquadro di Eve' }),
+    );
+    expect(container.querySelector('.call-spotlight-layout')).toBeNull();
+    expect(container.querySelector('.call-grid')).not.toBeNull();
+  });
+
+  it('mostra avatar fallback sotto <video> finché il primo frame non è pronto, gestisce mute/streamsVersion e indica Connessione…', () => {
+    // Given: chiamata video con stream locale e remoto (inizialmente senza videoWidth né connesso)
+    const localCtrl = makeFakeStreamController(true, 'local');
+    const remoteCtrl = makeFakeStreamController(false, 'remote');
     const chiamata = buildCall({
       videoLocale: true,
       partecipanti: {
@@ -161,22 +359,22 @@ describe('CallStage & useChiamate', () => {
           video: true,
           audioMuto: false,
           parlando: false,
-          connesso: true,
+          connesso: false,
         },
       },
     });
 
-    // When: renderizza CallStage
-    const { container } = render(
+    const { container, rerender } = render(
       <CallStage
         chiamata={chiamata}
         titolo="Bob"
         localTacitusId={ALICE_ID}
         localNome="Alice"
-        localStream={localVideoStream}
+        localStream={localCtrl.stream}
+        streamsVersion={1}
         resolveParticipantName={() => 'Bob'}
         getRemoteStream={key =>
-          key === BOB_KEY ? remoteVideoStream : undefined
+          key === BOB_KEY ? remoteCtrl.stream : undefined
         }
         onToggleMute={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -186,24 +384,469 @@ describe('CallStage & useChiamate', () => {
       />,
     );
 
-    // Then: il video locale ha la classe local-mirror ed è mutato, quello remoto è presente
+    // Then: solo il video locale è montato (con local-mirror, muted e .is-loading) mentre Bob mostra "Connessione…"
+    expect(screen.getByText('Connessione…')).toBeTruthy();
+    const initialVideos = container.querySelectorAll('video.call-video');
+    expect(initialVideos).toHaveLength(1);
+    expect(initialVideos[0].className).toContain('local-mirror');
+    expect(initialVideos[0].className).toContain('is-loading');
+    expect((initialVideos[0] as HTMLVideoElement).muted).toBe(true);
+    expect(
+      container.querySelectorAll('.call-tile-avatar-fallback'),
+    ).toHaveLength(2);
+
+    // When: arriva la traccia video remota e streamsVersion avanza
+    const remoteVideoTrack = makeFakeTrack('video', 'remote-video-1');
+    act(() => {
+      remoteCtrl.addVideoTrack(remoteVideoTrack);
+    });
+    rerender(
+      <CallStage
+        chiamata={buildCall({
+          videoLocale: true,
+          partecipanti: {
+            [BOB_KEY]: {
+              chiave: BOB_KEY,
+              tacitusId: BOB_ID,
+              deviceId: 'dev-bob',
+              video: true,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+          },
+        })}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        localStream={localCtrl.stream}
+        streamsVersion={2}
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={key =>
+          key === BOB_KEY ? remoteCtrl.stream : undefined
+        }
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={12_000}
+      />,
+    );
+
+    // Then: ora ci sono 2 <video>, Bob non mostra più "Connessione…" e il video remoto è in caricamento
+    expect(screen.queryByText('Connessione…')).toBeNull();
     const videos = container.querySelectorAll('video.call-video');
     expect(videos).toHaveLength(2);
-    expect(videos[0].className).toContain('local-mirror');
-    expect((videos[0] as HTMLVideoElement).muted).toBe(true);
-    expect(videos[1].className).not.toContain('local-mirror');
+    const remoteVideo = videos[1] as HTMLVideoElement;
+    expect(remoteVideo.className).not.toContain('local-mirror');
+    expect(remoteVideo.className).toContain('is-loading');
 
-    // When: clicca sul riquadro di Bob per metterlo in evidenza (spotlight)
-    const bobTile = screen.getByRole('button', {
-      name: 'Metti in evidenza Bob',
+    // When: il decoder produce un frame valido (videoWidth/Height > 0 + loadeddata)
+    Object.defineProperty(remoteVideo, 'videoWidth', {
+      configurable: true,
+      value: 1280,
     });
-    fireEvent.click(bobTile);
+    Object.defineProperty(remoteVideo, 'videoHeight', {
+      configurable: true,
+      value: 720,
+    });
+    fireEvent(remoteVideo, new Event('loadeddata'));
 
-    // Then: il riquadro diventa spotlight e il secondo clic lo riporta normale
-    expect(bobTile.className).toContain('spotlight');
-    expect(bobTile.getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(bobTile);
-    expect(bobTile.className).not.toContain('spotlight');
+    // Then: la classe is-loading viene rimossa
+    expect(remoteVideo.className).not.toContain('is-loading');
+
+    // When: la traccia video remota va in mute (stallo rete) -> ripristina is-loading mostrando l'avatar
+    act(() => {
+      remoteVideoTrack.muted = true;
+      remoteVideoTrack.emit('mute');
+    });
+    expect(remoteVideo.className).toContain('is-loading');
+  });
+
+  it('esce dallo schermo intero con Escape (rispettando i popover aperti) e non attiva Escape in modalità docked', () => {
+    // Given: chiamata espansa con menu dispositivi e controllo volume disponibili
+    const onToggleExpand = vi.fn();
+    const { rerender } = render(
+      <CallStage
+        chiamata={buildCall({ vistaEspansaMobile: false })}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={() => undefined}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={onToggleExpand}
+        nowMs={5_000}
+      />,
+    );
+
+    // When: preme Escape mentre è docked -> nessuna azione
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onToggleExpand).not.toHaveBeenCalled();
+
+    // When: espande la chiamata e apre il popover dispositivi
+    rerender(
+      <CallStage
+        chiamata={buildCall({ vistaEspansaMobile: true })}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={() => undefined}
+        availableDevices={{
+          audioInputs: [
+            { deviceId: 'mic-1', label: 'Mic Integrato', kind: 'audioinput' },
+          ],
+          videoInputs: [],
+        }}
+        onRequestDevices={vi.fn()}
+        onSelectAudioDevice={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={onToggleExpand}
+        nowMs={5_000}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Dispositivi audio e video' }),
+    );
+    expect(screen.getByText('Dispositivi')).toBeTruthy();
+
+    // When: 1° Escape con popover aperto -> Radix chiude il popover senza ridurre la schermata
+    fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
+    expect(onToggleExpand).not.toHaveBeenCalled();
+
+    // When: 2° Escape a popover chiuso -> chiude lo schermo intero
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onToggleExpand).toHaveBeenCalledTimes(1);
+
+    // When: apre il popover volume in fullscreen -> 1° Escape chiude il popover, 2° Escape riduce
+    rerender(
+      <CallStage
+        chiamata={buildCall({ vistaEspansaMobile: true })}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={() => undefined}
+        volumiPartecipanti={{ [BOB_KEY]: 100 }}
+        onChangeParticipantVolume={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={onToggleExpand}
+        nowMs={5_000}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Regola volume di Bob (100%)' }),
+    );
+    expect(screen.getByRole('slider', { name: 'Volume di Bob' })).toBeTruthy();
+
+    fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
+    expect(onToggleExpand).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onToggleExpand).toHaveBeenCalledTimes(2);
+  });
+
+  it('ridimensiona la finestra video docked tramite maniglia separatore con frecce tastiera e doppio clic', () => {
+    // Given: CallStage docked dentro un contenitore .messages-area
+    const { container } = render(
+      <div className="messages-area">
+        <CallStage
+          chiamata={buildCall({ vistaEspansaMobile: false })}
+          titolo="Bob"
+          localTacitusId={ALICE_ID}
+          localNome="Alice"
+          resolveParticipantName={() => 'Bob'}
+          getRemoteStream={() => undefined}
+          onToggleMute={vi.fn()}
+          onToggleVideo={vi.fn()}
+          onHangUp={vi.fn()}
+          onToggleExpand={vi.fn()}
+          nowMs={5_000}
+        />
+      </div>,
+    );
+    const stage = container.querySelector('.call-stage') as HTMLElement;
+    const resizer = screen.getByRole('separator', {
+      name: 'Ridimensiona finestra video',
+    });
+    const initialHeight = Number(resizer.getAttribute('aria-valuenow'));
+
+    // When: preme ArrowDown sulla maniglia
+    fireEvent.keyDown(resizer, { key: 'ArrowDown' });
+
+    // Then: --call-grid-height e aria-valuenow aumentano di 16px
+    expect(Number(resizer.getAttribute('aria-valuenow'))).toBe(
+      initialHeight + 16,
+    );
+    expect(stage.style.getPropertyValue('--call-grid-height')).toBe(
+      `${initialHeight + 16}px`,
+    );
+
+    // When: doppio clic ripristina l'altezza predefinita
+    fireEvent.doubleClick(resizer);
+    expect(stage.style.getPropertyValue('--call-grid-height')).toBe(
+      `${initialHeight}px`,
+    );
+  });
+
+  it('garantisce le invarianti CSS di calls.css e glass.css (assenza E2EE badge, z-index 75 popover, spotlight 2-zone, video assoluto e screen-share contain)', async () => {
+    // Given: i fogli di stile calls.css e glass.css
+    const fsSpecifier = 'node:fs';
+    const pathSpecifier = 'node:path';
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      existsSync: (filePath: string) => boolean;
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const path = (await import(/* @vite-ignore */ pathSpecifier)) as {
+      resolve: (...segments: string[]) => string;
+    };
+    const cwd = (
+      globalThis as unknown as { process: { cwd: () => string } }
+    ).process.cwd();
+    const readCss = (rel: string) => {
+      const candidate = [
+        path.resolve(cwd, rel),
+        path.resolve(cwd, 'frontend', rel),
+      ].find(p => fs.existsSync(p));
+      if (!candidate) throw new Error(`Missing ${rel}`);
+      return fs.readFileSync(candidate, 'utf8');
+    };
+
+    const callsCss = readCss('src/styles/calls.css');
+    const glassCss = readCss('src/styles/glass.css');
+
+    // Then: nessuna regola .call-e2ee-badge, popover a z-index 75 su entrambi i fogli
+    expect(callsCss).not.toContain('.call-e2ee-badge');
+    expect(callsCss).toMatch(
+      /\.call-device-popover,\s*\.call-volume-popover\s*\{[^}]*z-index:\s*75\s*;/,
+    );
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.call-device-popover,\s*:root\[data-surface='glass'\]\s+\.call-volume-popover\s*\{[^}]*z-index:\s*75\s*;/,
+    );
+
+    // Then: spotlight a 2 zone, video assoluto anti-esplosione, screen-share contain e griglia deterministica 1..8
+    expect(callsCss).toMatch(/\.call-spotlight-layout\s*\{/);
+    expect(callsCss).toMatch(/\.call-spotlight-main\s*\{/);
+    expect(callsCss).toMatch(/\.call-spotlight-strip\s*\{/);
+    expect(callsCss).toMatch(
+      /\.call-video\s*\{[^}]*position:\s*absolute\s*;[^}]*inset:\s*0\s*;/,
+    );
+    expect(callsCss).toMatch(
+      /\.call-video\.screen-share\s*\{[^}]*object-fit:\s*contain\s*;/,
+    );
+    expect(callsCss).toMatch(
+      /\.call-grid\[data-count='7'\],\s*\.call-grid\[data-count='8'\]/,
+    );
+  });
+
+  it('controlla il volume per partecipante remoto (0%-200%), silenzia/riattiva e ripristina al 100% senza attivare lo spotlight', () => {
+    // Given: chiamata attiva con volume iniziale al 100% e callback onChangeParticipantVolume
+    const onChangeVolume = vi.fn();
+    const { container, rerender } = render(
+      <CallStage
+        chiamata={buildCall()}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={() => undefined}
+        volumiPartecipanti={{ [BOB_KEY]: 100 }}
+        onChangeParticipantVolume={onChangeVolume}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={5_000}
+      />,
+    );
+
+    // Then: il trigger volume esiste solo su Bob (non sul riquadro locale) e non ha pulsanti annidati
+    const volumeTrigger = screen.getByRole('button', {
+      name: 'Regola volume di Bob (100%)',
+    });
+    expect(volumeTrigger.closest('button')).toBe(volumeTrigger);
+    expect(
+      screen.queryByRole('button', { name: /Regola volume di Alice/ }),
+    ).toBeNull();
+
+    // When: apre il popover volume di Bob -> non attiva lo spotlight
+    fireEvent.click(volumeTrigger);
+    expect(container.querySelector('.call-spotlight-layout')).toBeNull();
+
+    const slider = screen.getByRole('slider', {
+      name: 'Volume di Bob',
+    }) as HTMLInputElement;
+    expect(slider.min).toBe('0');
+    expect(slider.max).toBe('200');
+    expect(slider.value).toBe('100');
+
+    // When: porta lo slider a 150%
+    fireEvent.change(slider, { target: { value: '150' } });
+    expect(onChangeVolume).toHaveBeenCalledWith(BOB_KEY, 150);
+
+    // Rerender con volume aggiornato a 150% -> mostra badge % e clicca Silenzia
+    rerender(
+      <CallStage
+        chiamata={buildCall()}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={() => undefined}
+        volumiPartecipanti={{ [BOB_KEY]: 150 }}
+        onChangeParticipantVolume={onChangeVolume}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={5_000}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: 'Regola volume di Bob (150%)' })
+        .textContent,
+    ).toContain('150%');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Silenzia' }));
+    expect(onChangeVolume).toHaveBeenCalledWith(BOB_KEY, 0);
+
+    // Rerender a 0% -> Riattiva audio ripristina 150% e Ripristina 100% porta a 100%
+    rerender(
+      <CallStage
+        chiamata={buildCall()}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={() => undefined}
+        volumiPartecipanti={{ [BOB_KEY]: 0 }}
+        onChangeParticipantVolume={onChangeVolume}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={5_000}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Riattiva audio' }));
+    expect(onChangeVolume).toHaveBeenCalledWith(BOB_KEY, 150);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ripristina 100%' }));
+    expect(onChangeVolume).toHaveBeenCalledWith(BOB_KEY, 100);
+  });
+
+  it('supporta il pulsante condivisione schermo, non specchia lo schermo locale e auto-evidenzia una volta chi condivide da remoto', () => {
+    // Given: chiamata con supportsScreenShare abilitato e condivisione schermo locale attiva
+    const onToggleScreenShare = vi.fn();
+    const localVideoStream = makeFakeStream(true);
+    const remoteVideoStream = makeFakeStream(true);
+
+    const { container, rerender } = render(
+      <CallStage
+        chiamata={buildCall({
+          videoLocale: true,
+          condivisioneSchermoLocale: true,
+          partecipanti: {
+            [BOB_KEY]: {
+              chiave: BOB_KEY,
+              tacitusId: BOB_ID,
+              deviceId: 'dev-bob',
+              video: true,
+              condivisioneSchermo: false,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+          },
+        })}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        localStream={localVideoStream}
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={key =>
+          key === BOB_KEY ? remoteVideoStream : undefined
+        }
+        supportsScreenShare
+        onToggleScreenShare={onToggleScreenShare}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={11_000}
+      />,
+    );
+
+    // Then: il pulsante è attivo e il video locale in screen-share NON è specchiato
+    const screenBtn = screen.getByRole('button', {
+      name: 'Interrompi condivisione schermo',
+    });
+    expect(screenBtn.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screenBtn);
+    expect(onToggleScreenShare).toHaveBeenCalledTimes(1);
+
+    const videos = container.querySelectorAll('video.call-video');
+    expect(videos[0].className).toContain('screen-share');
+    expect(videos[0].className).not.toContain('local-mirror');
+
+    // When: Bob avvia la condivisione schermo (transizione false -> true)
+    rerender(
+      <CallStage
+        chiamata={buildCall({
+          videoLocale: false,
+          condivisioneSchermoLocale: false,
+          partecipanti: {
+            [BOB_KEY]: {
+              chiave: BOB_KEY,
+              tacitusId: BOB_ID,
+              deviceId: 'dev-bob',
+              video: true,
+              condivisioneSchermo: true,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+          },
+        })}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        localStream={localVideoStream}
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={key =>
+          key === BOB_KEY ? remoteVideoStream : undefined
+        }
+        supportsScreenShare
+        onToggleScreenShare={onToggleScreenShare}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={12_000}
+      />,
+    );
+
+    // Then: Bob viene messo automaticamente in spotlight con classe screen-share e l'utente può comunque uscire dallo spotlight
+    const main = container.querySelector('.call-spotlight-main') as HTMLElement;
+    expect(main).not.toBeNull();
+    const mainVideo = main.querySelector(
+      'video.call-video',
+    ) as HTMLVideoElement;
+    expect(mainVideo.className).toContain('screen-share');
+    expect(mainVideo.className).not.toContain('local-mirror');
+
+    fireEvent.click(
+      within(main).getByRole('button', { name: 'Riduci riquadro di Bob' }),
+    );
+    expect(container.querySelector('.call-spotlight-layout')).toBeNull();
   });
 
   it('apre il selettore dispositivi e applica il cambio microfono e fotocamera', () => {
@@ -252,7 +895,7 @@ describe('CallStage & useChiamate', () => {
     expect(onSelectAudioDevice).toHaveBeenCalledWith('mic-2');
   });
 
-  it('monta .call-stage.expanded tramite portal su document.body per superare lo stacking context Liquid Glass', () => {
+  it('monta .call-stage.expanded tramite portal su document.body senza resizer docked', () => {
     // Given: chiamata attiva con vista espansa attiva dentro un contenitore .messages-area
     const chiamata = buildCall({ vistaEspansaMobile: true });
 
@@ -275,12 +918,15 @@ describe('CallStage & useChiamate', () => {
       </div>,
     );
 
-    // Then: la vista espansa è portaled in document.body (fuori da .messages-area) e non dentro container
+    // Then: la vista espansa è portaled in document.body senza il separatore di resize
     expect(container.querySelector('.call-stage.expanded')).toBeNull();
     const portaledStage = document.body.querySelector(
       'body > section.call-stage.expanded',
     );
     expect(portaledStage).not.toBeNull();
+    expect(
+      screen.queryByRole('separator', { name: 'Ridimensiona finestra video' }),
+    ).toBeNull();
     expect(
       screen.getByRole('button', { name: 'Riduci schermata chiamata' }),
     ).toBeTruthy();

@@ -2,6 +2,18 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 4.1.0
+
+Tacitus 4.1.0 rende le chiamate vocali e video molto più stabili su computer e smartphone, introduce la **condivisione dello schermo**, il **volume regolabile per singolo partecipante** e il **riquadro chiamata ridimensionabile**, e risolve i problemi di fotocamera, audio nei gruppi e vista in primo piano.
+
+- **Webcam affidabile nelle chiamate singole, di gruppo e da smartphone**: risolta l'attivazione della fotocamera sia nelle chiamate 1:1 che nei gruppi, anche quando la accendi a chiamata già iniziata, cambi fotocamera durante la conversazione o rispondi con il video a una chiamata solo vocale, eliminando i riquadri neri.
+- **Audio completo e riconnessione fluida nei gruppi**: risolti i casi in cui alcuni partecipanti di una chiamata di gruppo non riuscivano a sentirsi tra loro; se la connessione sullo smartphone cade brevemente, Tacitus ti riporta automaticamente dentro la chiamata appena torni online.
+- **Condivisione dello schermo durante le chiamate**: su computer puoi condividere lo schermo o una singola finestra sia nelle chiamate 1:1 che nei gruppi, e per chi guarda la schermata condivisa si mette subito in primo piano in modo leggibile.
+- **Volume individuale per ogni partecipante**: direttamente sul riquadro di ogni persona in chiamata puoi regolare il suo volume sul tuo dispositivo (da `0%` a `200%`), silenziarla al volo o ripristinare il `100%` senza cambiare il volume degli altri.
+- **Riquadro della chiamata ridimensionabile**: quando la chiamata è integrata sopra la chat puoi trascinare la maniglia inferiore (oppure usare le frecce da tastiera) per ingrandire o ridurre liberamente l'altezza del video, con doppio clic per tornare alla misura predefinita.
+- **Vista in primo piano e tasto `Esc` a schermo intero**: cliccare su un partecipante ora lo ingrandisce correttamente lasciando sempre visibili e selezionabili tutti gli altri partecipanti nella fascia accanto; nella vista a schermo intero i menu restano sempre cliccabili sopra il video e premere `Esc` ti fa uscire subito dalla modalità schermo intero.
+- **Riquadro video più pulito**: rimossa l'etichetta *Crittografata E2E* sopra il riquadro della chiamata per lasciare più spazio ai partecipanti.
+
 ## 4.0.0
 
 Tacitus 4.0.0 introduce i **messaggi vocali** e le **chiamate vocali e video crittografate** sia nelle chat singole che nei gruppi, aggiunge i **messaggi fissati a catena**, il doppio clic per rispondere, la copia diretta delle immagini e risolve l'errore all'apertura su più dispositivi. Aggiorna tutti i tuoi dispositivi per continuare a comunicare con i contatti.

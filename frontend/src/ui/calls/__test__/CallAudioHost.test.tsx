@@ -1,5 +1,12 @@
 import { configureStore } from '@reduxjs/toolkit';
-import { act, cleanup, render } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CallManagerContext } from '../../../application/hooks/useChiamate';
@@ -7,12 +14,14 @@ import {
   chiamataAvviata,
   chiamataTerminata,
   chiamateReducer,
+  volumePartecipanteImpostato,
 } from '../../../application/store/chiamateSlice';
 import {
   chiavePartecipanteChiamata,
   type ChiamataAttiva,
 } from '../../../domain/chiamate';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import { disposeSharedCallAudioMixer } from '../../../infrastructure/calls/callAudioMixer';
 import type { CallManager } from '../../../infrastructure/calls/callManager';
 import CallAudioHost from '../CallAudioHost';
 
@@ -25,9 +34,11 @@ const makeFakeAudioStream = (id: string): MediaStream =>
   ({
     id,
     active: true,
-    getTracks: () => [{ kind: 'audio', readyState: 'live', enabled: true }],
+    getTracks: () => [
+      { id: `${id}-a1`, kind: 'audio', readyState: 'live', enabled: true },
+    ],
     getAudioTracks: () => [
-      { kind: 'audio', readyState: 'live', enabled: true },
+      { id: `${id}-a1`, kind: 'audio', readyState: 'live', enabled: true },
     ],
     getVideoTracks: () => [],
   }) as unknown as MediaStream;
@@ -64,6 +75,8 @@ const buildActiveCall = (
 describe('CallAudioHost', () => {
   afterEach(() => {
     cleanup();
+    disposeSharedCallAudioMixer();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -170,5 +183,295 @@ describe('CallAudioHost', () => {
       0,
     );
     expect(bobAudio.srcObject).toBeNull();
+  });
+
+  it('isola uno stream solo-audio dedicato su MediaStream e collega il GainNode 0%-200% sicuro per crbug.com/933677', async () => {
+    // Given: ambiente browser con MediaStream e AudioContext (inizialmente suspended, poi running su gesto)
+    const stateListeners = new Set<() => void>();
+    let gainConnectedToDestination = false;
+    let currentGainValue = 1;
+    const setTargetAtTime = vi.fn((value: number) => {
+      currentGainValue = value;
+    });
+    const fakeDestination = { kind: 'destination' };
+
+    class FakeMediaStream {
+      private tracks: MediaStreamTrack[];
+      constructor(tracks: MediaStreamTrack[] = []) {
+        this.tracks = [...tracks];
+      }
+      getTracks() {
+        return [...this.tracks];
+      }
+      getAudioTracks() {
+        return this.tracks.filter(t => t.kind === 'audio');
+      }
+      getVideoTracks() {
+        return this.tracks.filter(t => t.kind === 'video');
+      }
+    }
+
+    class FakeAudioContext {
+      state: AudioContextState = 'suspended';
+      currentTime = 0;
+      destination = fakeDestination;
+      addEventListener(type: string, listener: () => void) {
+        if (type === 'statechange') stateListeners.add(listener);
+      }
+      removeEventListener(type: string, listener: () => void) {
+        if (type === 'statechange') stateListeners.delete(listener);
+      }
+      resume = vi.fn(async () => {
+        // Resta sospeso finché non arriva un gesto utente esplicito.
+      });
+      close = vi.fn(async () => {
+        this.state = 'closed';
+      });
+      createMediaStreamSource = vi.fn(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      createGain = vi.fn(() => ({
+        gain: {
+          get value() {
+            return currentGainValue;
+          },
+          set value(v: number) {
+            currentGainValue = v;
+          },
+          setTargetAtTime,
+        },
+        connect: vi.fn((dest: unknown) => {
+          if (dest === fakeDestination) gainConnectedToDestination = true;
+        }),
+        disconnect: vi.fn((dest?: unknown) => {
+          if (dest === undefined || dest === fakeDestination) {
+            gainConnectedToDestination = false;
+          }
+        }),
+      }));
+    }
+
+    let createdContext: FakeAudioContext | undefined;
+    const AudioContextSpy = vi.fn(function FakeAudioContextCtor() {
+      createdContext = new FakeAudioContext();
+      return createdContext;
+    });
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    vi.stubGlobal('AudioContext', AudioContextSpy);
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+
+    const mixedStream = new FakeMediaStream([
+      {
+        id: 'bob-audio-track',
+        kind: 'audio',
+        readyState: 'live',
+        enabled: true,
+        muted: false,
+      } as unknown as MediaStreamTrack,
+      {
+        id: 'bob-video-track',
+        kind: 'video',
+        readyState: 'live',
+        enabled: true,
+        muted: false,
+      } as unknown as MediaStreamTrack,
+    ]) as unknown as MediaStream;
+
+    const store = configureStore({
+      reducer: { chiamate: chiamateReducer },
+    });
+    store.dispatch(chiamataAvviata(buildActiveCall()));
+    store.dispatch(
+      volumePartecipanteImpostato({ chiave: BOB_KEY, volume: 60 }),
+    );
+
+    const mockManager = {
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 1,
+      getLocalStream: () => undefined,
+      getRemoteStream: (key: string) =>
+        key === BOB_KEY ? mixedStream : undefined,
+    } as unknown as CallManager;
+
+    // When: monta CallAudioHost mentre AudioContext è sospeso
+    const { container } = render(
+      <Provider store={store}>
+        <CallManagerContext.Provider value={mockManager}>
+          <CallAudioHost />
+        </CallManagerContext.Provider>
+      </Provider>,
+    );
+
+    // Then: srcObject contiene SOLO la traccia audio; in stato suspended usa <audio> senza GainNode connesso
+    const audioEl = container.querySelector(
+      'audio.call-remote-audio',
+    ) as HTMLAudioElement;
+    const boundStream = audioEl.srcObject as unknown as FakeMediaStream;
+    expect(boundStream).toBeInstanceOf(FakeMediaStream);
+    expect(boundStream.getAudioTracks()).toHaveLength(1);
+    expect(boundStream.getVideoTracks()).toHaveLength(0);
+    expect(gainConnectedToDestination).toBe(false);
+    expect(audioEl.muted).toBe(false);
+    expect(audioEl.volume).toBeCloseTo(0.6);
+
+    // When: AudioContext passa a running e il volume sale a 180% (boost)
+    act(() => {
+      if (createdContext) {
+        createdContext.state = 'running';
+      }
+      for (const listener of stateListeners) listener();
+    });
+    act(() => {
+      store.dispatch(
+        volumePartecipanteImpostato({ chiave: BOB_KEY, volume: 180 }),
+      );
+    });
+
+    // Then: <audio> resta mutato (anti doppio-audio) e GainNode è connesso a 1.8x (boost reale)
+    expect(audioEl.muted).toBe(true);
+    expect(gainConnectedToDestination).toBe(true);
+    expect(currentGainValue).toBeCloseTo(1.8);
+  });
+
+  it('mostra il pulsante compatto Attiva audio chiamata su NotAllowedError e lo rimuove dopo lo sblocco', async () => {
+    // Given: chiamata attiva in cui HTMLAudioElement.play() viene bloccato da NotAllowedError
+    const store = configureStore({
+      reducer: { chiamate: chiamateReducer },
+    });
+    store.dispatch(chiamataAvviata(buildActiveCall()));
+
+    const bobStream = makeFakeAudioStream('stream-bob-blocked');
+    const notAllowed = Object.assign(new Error('Autoplay blocked'), {
+      name: 'NotAllowedError',
+    });
+    let allowPlayback = false;
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockImplementation(() =>
+        allowPlayback ? Promise.resolve() : Promise.reject(notAllowed),
+      );
+
+    const mockManager = {
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 1,
+      getLocalStream: () => undefined,
+      getRemoteStream: (key: string) =>
+        key === BOB_KEY ? bobStream : undefined,
+    } as unknown as CallManager;
+
+    // When: monta CallAudioHost
+    render(
+      <Provider store={store}>
+        <CallManagerContext.Provider value={mockManager}>
+          <CallAudioHost />
+        </CallManagerContext.Provider>
+      </Provider>,
+    );
+
+    // Then: appare il pulsante di sblocco compatto
+    const unlockBtn = await screen.findByRole('button', {
+      name: 'Attiva audio chiamata',
+    });
+    expect(unlockBtn).toBeTruthy();
+
+    // When: l'utente clicca Attiva audio chiamata -> play() riesce e il pulsante scompare
+    allowPlayback = true;
+    fireEvent.click(unlockBtn);
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: 'Attiva audio chiamata' }),
+      ).toBeNull();
+    });
+    expect(playSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('non lega uno stream vuoto privo di tracce audio, si collega all arrivo tardivo di addtrack e sblocca su gesto globale pointerdown', async () => {
+    // Given: uno stream remoto inizialmente senza tracce audio e autoplay bloccato fino al gesto globale
+    const store = configureStore({
+      reducer: { chiamate: chiamateReducer },
+    });
+    store.dispatch(chiamataAvviata(buildActiveCall()));
+
+    const listeners = new Map<string, Set<() => void>>();
+    const audioTracks: MediaStreamTrack[] = [];
+    const lateStream = {
+      id: 'late-audio-stream',
+      active: true,
+      getTracks: () => [...audioTracks],
+      getAudioTracks: () => [...audioTracks],
+      getVideoTracks: () => [],
+      addEventListener: (type: string, listener: () => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(listener);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, listener: () => void) => {
+        listeners.get(type)?.delete(listener);
+      },
+    } as unknown as MediaStream;
+
+    const notAllowed = Object.assign(new Error('Autoplay blocked'), {
+      name: 'NotAllowedError',
+    });
+    let allowPlayback = false;
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() =>
+      allowPlayback ? Promise.resolve() : Promise.reject(notAllowed),
+    );
+
+    const mockManager = {
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 1,
+      getLocalStream: () => undefined,
+      getRemoteStream: (key: string) =>
+        key === BOB_KEY ? lateStream : undefined,
+    } as unknown as CallManager;
+
+    // When: monta CallAudioHost con stream ancora vuoto
+    const { container } = render(
+      <Provider store={store}>
+        <CallManagerContext.Provider value={mockManager}>
+          <CallAudioHost />
+        </CallManagerContext.Provider>
+      </Provider>,
+    );
+
+    // Then: srcObject resta null finché non arriva una traccia audio viva
+    const audioEl = container.querySelector(
+      'audio.call-remote-audio',
+    ) as HTMLAudioElement;
+    expect(audioEl.srcObject).toBeNull();
+
+    // When: arriva la traccia audio tramite evento addtrack
+    act(() => {
+      audioTracks.push({
+        id: 'late-a1',
+        kind: 'audio',
+        readyState: 'live',
+        enabled: true,
+        muted: false,
+      } as unknown as MediaStreamTrack);
+      for (const listener of Array.from(listeners.get('addtrack') ?? [])) {
+        listener();
+      }
+    });
+
+    // Then: si collega allo stream e mostra il pulsante di sblocco perché play() era bloccato
+    expect(audioEl.srcObject).toBe(lateStream);
+    expect(
+      await screen.findByRole('button', { name: 'Attiva audio chiamata' }),
+    ).toBeTruthy();
+
+    // When: l'utente esegue un qualsiasi gesto pointerdown sulla finestra
+    allowPlayback = true;
+    fireEvent.pointerDown(window);
+
+    // Then: il gestore globale di sblocco riprova play() e il banner scompare
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: 'Attiva audio chiamata' }),
+      ).toBeNull();
+    });
   });
 });

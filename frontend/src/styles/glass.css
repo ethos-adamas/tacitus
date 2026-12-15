@@ -244,6 +244,8 @@
 :root[data-surface='glass'] .chat-context-menu,
 :root[data-surface='glass'] .attachment-menu-popover,
 :root[data-surface='glass'] .reaction-details-popover,
+:root[data-surface='glass'] .call-device-popover,
+:root[data-surface='glass'] .call-volume-popover,
 :root[data-surface='glass'] .reaction-bar,
 :root[data-surface='glass'] .message-context-actions,
 :root[data-surface='glass'] .message-context-picker,
@@ -257,6 +259,11 @@
   backdrop-filter: blur(22px) saturate(190%);
   border-color: var(--glass-border);
   box-shadow: var(--glass-shadow-overlay);
+}
+
+:root[data-surface='glass'] .call-device-popover,
+:root[data-surface='glass'] .call-volume-popover {
+  z-index: 75;
 }
 
 :root[data-surface='glass'] .emoji-picker-panel emoji-picker {
@@ -410,6 +417,8 @@
   :root[data-surface='glass'] .chat-context-menu,
   :root[data-surface='glass'] .attachment-menu-popover,
   :root[data-surface='glass'] .reaction-details-popover,
+  :root[data-surface='glass'] .call-device-popover,
+  :root[data-surface='glass'] .call-volume-popover,
   :root[data-surface='glass'] .reaction-bar,
   :root[data-surface='glass'] .message-context-actions,
   :root[data-surface='glass'] .message-context-picker,
@@ -477,6 +486,8 @@
   :root[data-surface='glass'] .chat-context-menu,
   :root[data-surface='glass'] .attachment-menu-popover,
   :root[data-surface='glass'] .reaction-details-popover,
+  :root[data-surface='glass'] .call-device-popover,
+  :root[data-surface='glass'] .call-volume-popover,
   :root[data-surface='glass'] .reaction-bar,
   :root[data-surface='glass'] .message-context-actions,
   :root[data-surface='glass'] .message-context-picker,
@@ -524,6 +535,8 @@
   :root[data-surface='glass'] .chat-context-menu,
   :root[data-surface='glass'] .attachment-menu-popover,
   :root[data-surface='glass'] .reaction-details-popover,
+  :root[data-surface='glass'] .call-device-popover,
+  :root[data-surface='glass'] .call-volume-popover,
   :root[data-surface='glass'] .reaction-bar,
   :root[data-surface='glass'] .message-context-actions,
   :root[data-surface='glass'] .message-context-picker,
@@ -549,6 +562,8 @@
   :root[data-surface='glass'] .chat-search-bar,
   :root[data-surface='glass'] .chat-context-menu,
   :root[data-surface='glass'] .attachment-menu-popover,
+  :root[data-surface='glass'] .call-device-popover,
+  :root[data-surface='glass'] .call-volume-popover,
   :root[data-surface='glass'] .album-preview,
   :root[data-surface='glass'] .album-transfer-status,
   :root[data-surface='glass'] .toast {

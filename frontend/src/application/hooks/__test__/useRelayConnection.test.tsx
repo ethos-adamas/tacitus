@@ -14,6 +14,7 @@ import {
   leggiMediaToken,
 } from '../../../infrastructure/media/mediaSessionToken';
 import { leggiRelay } from '../../../infrastructure/relay/relayAttivo';
+import { sessioniGruppoAttive } from '../../../infrastructure/secure-session/sessioniGruppoAttive';
 import { chiamataAvviata } from '../../store/chiamateSlice';
 import { contattoAssociato, contattoBloccato } from '../../store/eventi';
 import { gruppoCreato } from '../../store/gruppiSlice';
@@ -596,5 +597,173 @@ describe('useRelayConnection Web Push integration', () => {
 
     // Then: CallManager viene deregistrato
     expect(getRegisteredCallManager()).toBeUndefined();
+  });
+
+  it('collega onRequestPairwiseRepair, risveglia notificaSessioneCrittograficaPronta su pairwise/stato gruppo e auto-rientra in chiamata di gruppo dopo riconnessione WebSocket (RC-3, RC-9)', async () => {
+    // Given: identità pronta, gruppo attivo e chiamata di gruppo in corso
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    vi.stubGlobal('location', { host: 'localhost:5173', protocol: 'http:' });
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+    memorizzaIdentitaLocale({
+      provider: 'browser',
+      nickname: 'alice',
+      publicKey: new Uint8Array(32).fill(1),
+      privateKey: {} as CryptoKey,
+      storageKey: {} as CryptoKey,
+      tacitusId: aliceId,
+      deviceId: 'dev-alice',
+    });
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+
+    const riparaSpy = vi
+      .spyOn(sessioniGruppoAttive, 'riparaPairwise')
+      .mockReturnValue(true);
+    let decryptReady = false;
+    const decifraSpy = vi
+      .spyOn(sessioniGruppoAttive, 'decifraSegnalePairwise')
+      .mockImplementation(() => {
+        if (!decryptReady) {
+          throw new Error(
+            'Canale cifrato del gruppo non pronto per questo partecipante.',
+          );
+        }
+        return JSON.stringify({
+          kind: 'media_state',
+          video: true,
+          screenShare: false,
+          audioMuto: false,
+        });
+      });
+
+    render(
+      <Provider store={store}>
+        <RelayProbe />
+      </Provider>,
+    );
+    const socket = FakeWebSocket.instances[0];
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'auth.ready',
+        nickname: 'alice',
+        tacitus_id: aliceId,
+      }),
+    });
+    await flushEvents();
+
+    store.dispatch(
+      chiamataAvviata({
+        callId: 'call-group-reconnect',
+        scopeKind: 'gruppo',
+        scopeId: groupId,
+        stato: 'attiva',
+        videoLocale: true,
+        condivisioneSchermoLocale: false,
+        audioMuto: false,
+        parlandoLocale: false,
+        modalitaE2ee: 'sframe-dtls',
+        epocaChiave: 0,
+        iniziataIl: 1_000,
+        connessaIl: 1_000,
+        partecipanti: {},
+        vistaEspansaMobile: false,
+      }),
+    );
+
+    // When: arriva un group.call.signal mentre il pairwise di Bob non è ancora pronto
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'group.call.signal',
+        group_id: groupId,
+        from_id: bobId,
+        from_device_id: 'dev-bob',
+        signal_kind: 'media_state',
+        body: 'ct-early-signal',
+      }),
+    });
+    await flushEvents();
+
+    // Then: onRequestPairwiseRepair invoca sessioniGruppoAttive.riparaPairwise(..., force=true)
+    expect(riparaSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ tacitusId: aliceId }),
+      groupId,
+      bobId,
+      'dev-bob',
+      true,
+    );
+
+    // When: la sessione pairwise diventa pronta e arriva un frame group.pairwise -> notificaSessioneCrittograficaPronta drena il buffer
+    decryptReady = true;
+    const manager = getRegisteredCallManager()!;
+    const notifySpy = vi.spyOn(manager, 'notificaSessioneCrittograficaPronta');
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'group.pairwise.received',
+        group_id: groupId,
+        from_id: bobId,
+        from_device_id: 'dev-bob',
+        kind: 'handshake',
+        body: 'confirm-body',
+      }),
+    });
+    await flushEvents();
+    expect(notifySpy).toHaveBeenCalled();
+    expect(decifraSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    // When: la WebSocket si disconnette durante la chiamata di gruppo e poi si riconnette aprendo una nuova socket e ricevendo group.state
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      socket.onclose?.();
+      await vi.advanceTimersByTimeAsync(2_500);
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushEvents();
+
+    const reconnectedSocket = FakeWebSocket.instances.at(-1)!;
+    expect(reconnectedSocket).not.toBe(socket);
+    reconnectedSocket.sent.length = 0;
+    reconnectedSocket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'auth.ready',
+        nickname: 'alice',
+        tacitus_id: aliceId,
+      }),
+    });
+    reconnectedSocket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'group.state',
+        request_id: 'req-gstate-1',
+        group_id: groupId,
+        group_name: 'Squadra',
+        creator_id: aliceId,
+        members: [],
+        revocations: [],
+      }),
+    });
+    await flushEvents();
+
+    // Then: gestisciRiconnessioneGruppo re-invia group.call.join mantenendo video: true sulla nuova socket
+    const sentFrames = reconnectedSocket.sent.map(raw => JSON.parse(raw));
+    expect(
+      sentFrames.some(
+        f =>
+          f.type === 'group.call.join' &&
+          f.group_id === groupId &&
+          f.video === true,
+      ),
+    ).toBe(true);
+
+    riparaSpy.mockRestore();
+    decifraSpy.mockRestore();
   });
 });

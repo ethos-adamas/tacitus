@@ -1290,5 +1290,19 @@ describe('GroupConversation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Termina chiamata' }));
     expect(alternaMicrofono).toHaveBeenCalledTimes(1);
     expect(terminaChiamata).toHaveBeenCalledWith('hangup');
+
+    // When: regola il volume di Alice Progetto dal riquadro remoto del gruppo
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Regola volume di Alice Progetto (100%)',
+      }),
+    );
+    fireEvent.change(
+      screen.getByRole('slider', { name: 'Volume di Alice Progetto' }),
+      { target: { value: '170' } },
+    );
+
+    // Then: aggiorna volumiPartecipanti nello store Redux
+    expect(store.getState().chiamate.volumiPartecipanti[aliceKey]).toBe(170);
   });
 });

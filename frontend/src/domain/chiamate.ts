@@ -4,6 +4,9 @@ import type { TacitusId } from './tacitusId';
 export const MAX_PARTECIPANTI_CHIAMATA_GRUPPO = 8;
 export const TIMEOUT_SQUILLO_CHIAMATA_MS = 45_000;
 export const DISPOSITIVO_CHIAMATA_LEGACY = 'legacy';
+export const MIN_VOLUME_PARTECIPANTE = 0;
+export const DEFAULT_VOLUME_PARTECIPANTE = 100;
+export const MAX_VOLUME_PARTECIPANTE = 200;
 
 export type TipoAmbitoChiamata = 'contatto' | 'gruppo';
 
@@ -25,6 +28,7 @@ export type PartecipanteChiamata = {
   tacitusId: TacitusId;
   deviceId?: string;
   video: boolean;
+  condivisioneSchermo?: boolean;
   audioMuto: boolean;
   parlando: boolean;
   connesso: boolean;
@@ -37,6 +41,7 @@ export type ChiamataAttiva = {
   peerDeviceId?: string;
   stato: StatoChiamata;
   videoLocale: boolean;
+  condivisioneSchermoLocale?: boolean;
   audioMuto: boolean;
   parlandoLocale: boolean;
   modalitaE2ee: ModalitaE2eeMedia;
@@ -46,6 +51,33 @@ export type ChiamataAttiva = {
   partecipanti: Record<string, PartecipanteChiamata>;
   vistaEspansaMobile: boolean;
 };
+
+export type DiagnosticaPeerChiamata = Readonly<{
+  chiave: string;
+  tacitusId: TacitusId;
+  deviceId?: string;
+  signalingState: string;
+  iceConnectionState: string;
+  connectionState: string;
+  sframeActive: boolean;
+  audioBytesReceived: number;
+  audioPacketsReceived: number;
+  videoFramesDecoded: number;
+  videoFrameWidth: number;
+  videoFrameHeight: number;
+  videoBytesSent: number;
+  audioBytesSent: number;
+}>;
+
+export type DiagnosticaChiamata = Readonly<{
+  callId: string;
+  scopeKind: TipoAmbitoChiamata;
+  scopeId: TacitusId | GroupId;
+  stato: StatoChiamata;
+  videoLocale: boolean;
+  condivisioneSchermoLocale: boolean;
+  peers: readonly DiagnosticaPeerChiamata[];
+}>;
 
 export type ChiamataInArrivo = {
   callId: string;
@@ -135,6 +167,13 @@ export const motivoFineChiamataLabel = (motivo: MotivoFineChiamata): string => {
     case 'answered_elsewhere':
       return 'Chiamata gestita su un altro dispositivo.';
   }
+};
+
+export const clampVolumePartecipante = (value: number): number => {
+  if (!Number.isFinite(value)) return DEFAULT_VOLUME_PARTECIPANTE;
+  return Math.round(
+    Math.max(MIN_VOLUME_PARTECIPANTE, Math.min(MAX_VOLUME_PARTECIPANTE, value)),
+  );
 };
 
 export const contaPartecipantiChiamata = (

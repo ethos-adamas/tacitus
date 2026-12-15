@@ -90,7 +90,7 @@ type FakePeerConnectionHarness = {
   remoteDescriptions: RTCSessionDescriptionInit[];
   iceCandidatesAdded: RTCIceCandidateInit[];
   emitIceCandidate: (candidate: RTCIceCandidateInit) => void;
-  emitRemoteTrack: (track: MediaStreamTrack) => void;
+  emitRemoteTrack: (track: MediaStreamTrack, receiver?: RTCRtpReceiver) => void;
   emitConnectionState: (state: RTCPeerConnectionState) => void;
 };
 
@@ -118,8 +118,12 @@ const createFakePeerConnection = (
     remoteDescriptions: [],
     iceCandidatesAdded: [],
     emitIceCandidate: candidate => iceCb?.(candidate),
-    emitRemoteTrack: track => {
-      trackCb?.(track, [], { track } as unknown as RTCRtpReceiver);
+    emitRemoteTrack: (track, receiver) => {
+      trackCb?.(
+        track,
+        [],
+        receiver ?? ({ track } as unknown as RTCRtpReceiver),
+      );
     },
     emitConnectionState: next => {
       connectionState = next;
@@ -190,6 +194,7 @@ type FakeSFrameRecord = {
   receiverKeys: Array<{ secret: Uint8Array; keyId: number }>;
   rawReceiverKeyRefs: Uint8Array[];
   passthroughCalls: boolean[];
+  videoCodecs: string[];
   attachedSenders: number;
   attachedReceivers: number;
   closed: boolean;
@@ -201,6 +206,10 @@ const createFakeWebRtcEnvironment = (
   options?: {
     failCreateSFrameTransform?: boolean;
     failAttachToSender?: boolean;
+    failSecondAttachToReceiver?: boolean;
+    sdpExtraLines?: string;
+    supportsDisplayMedia?: boolean;
+    statsReport?: Map<string, Record<string, unknown>>;
   },
 ) => {
   const peerConnections: FakePeerConnectionHarness[] = [];
@@ -210,8 +219,24 @@ const createFakeWebRtcEnvironment = (
 
   const adapter: WebRtcAdapter = {
     supportsSFrame: () => supportsSFrame,
+    supportsDisplayMedia: () => options?.supportsDisplayMedia ?? true,
     createPeerConnection: vi.fn(() => {
       const pc = createFakePeerConnection(localFingerprint);
+      if (options?.sdpExtraLines) {
+        const extra = options.sdpExtraLines;
+        pc.port.createOffer = vi.fn(async () => ({
+          type: 'offer' as const,
+          sdp: `${makeSdp(localFingerprint, 'offer')}${extra}`,
+        }));
+        pc.port.createAnswer = vi.fn(async () => ({
+          type: 'answer' as const,
+          sdp: `${makeSdp(localFingerprint, 'answer')}${extra}`,
+        }));
+      }
+      if (options?.statsReport) {
+        const report = options.statsReport as unknown as RTCStatsReport;
+        pc.port.getStats = vi.fn(async () => report);
+      }
       peerConnections.push(pc);
       return pc.port;
     }),
@@ -223,6 +248,7 @@ const createFakeWebRtcEnvironment = (
         receiverKeys: [],
         rawReceiverKeyRefs: [],
         passthroughCalls: [],
+        videoCodecs: [],
         attachedSenders: 0,
         attachedReceivers: 0,
         closed: false,
@@ -239,12 +265,21 @@ const createFakeWebRtcEnvironment = (
         setPassthrough: enabled => {
           record.passthroughCalls.push(enabled);
         },
+        setVideoCodec: codec => {
+          record.videoCodecs.push(codec);
+        },
         attachToSender: () => {
           if (options?.failAttachToSender) return false;
           record.attachedSenders += 1;
           return true;
         },
         attachToReceiver: () => {
+          if (
+            options?.failSecondAttachToReceiver &&
+            record.attachedReceivers >= 1
+          ) {
+            return false;
+          }
           record.attachedReceivers += 1;
           return true;
         },
@@ -262,6 +297,11 @@ const createFakeWebRtcEnvironment = (
       createdStreams.push(stream);
       return stream;
     }),
+    getDisplayMedia: vi.fn(async () => {
+      const stream = createFakeStream([createFakeTrack('video', 'screen-1')]);
+      createdStreams.push(stream);
+      return stream;
+    }),
     enumerateDevices: vi.fn(async () => ({
       audioInputs: [
         { deviceId: 'mic-1', label: 'Mic 1', kind: 'audioinput' as const },
@@ -269,6 +309,7 @@ const createFakeWebRtcEnvironment = (
       ],
       videoInputs: [
         { deviceId: 'cam-1', label: 'Cam 1', kind: 'videoinput' as const },
+        { deviceId: 'cam-2', label: 'Cam 2', kind: 'videoinput' as const },
       ],
     })),
     createSpeakingMonitor: (_stream, onSpeakingChange) => {
@@ -342,6 +383,10 @@ const createTestHarness = (params: {
   supportsSFrame?: boolean;
   failCreateSFrameTransform?: boolean;
   failAttachToSender?: boolean;
+  failSecondAttachToReceiver?: boolean;
+  sdpExtraLines?: string;
+  supportsDisplayMedia?: boolean;
+  statsReport?: Map<string, Record<string, unknown>>;
   ringTimeoutMs?: number;
 }) => {
   const store = configureStore({
@@ -359,6 +404,10 @@ const createTestHarness = (params: {
     {
       failCreateSFrameTransform: params.failCreateSFrameTransform,
       failAttachToSender: params.failAttachToSender,
+      failSecondAttachToReceiver: params.failSecondAttachToReceiver,
+      sdpExtraLines: params.sdpExtraLines,
+      supportsDisplayMedia: params.supportsDisplayMedia,
+      statsReport: params.statsReport,
     },
   );
   const crypto = createFakeCrypto();
@@ -1516,5 +1565,351 @@ describe('callManager & webrtcAdapter', () => {
     expect(closeSpy).toHaveBeenCalledTimes(1);
     stop();
     vi.unstubAllGlobals();
+  });
+
+  it('notifica il codec video SDP a SFrame, mantiene sframeActive idempotente su rinegoziazione e pota track video stale con listener onunmute/onended (RC-1, RC-6, RC-10)', async () => {
+    // Given: SDP con m=video H264/90000 e un receiver già agganciato
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      sdpExtraLines:
+        'm=video 9 UDP/TLS/RTP/SAVPF 102 96\r\na=rtpmap:96 VP8/90000\r\na=rtpmap:102 H264/90000\r\n',
+      failSecondAttachToReceiver: true,
+    });
+
+    // When: Alice avvia una videochiamata e riceve prima un track video-1 e poi una sostituzione video-2 sullo stesso receiver
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: true });
+    expect(alice.webrtc.sframeRecords[0].videoCodecs).toContain('H264');
+
+    const pc = alice.webrtc.peerConnections[0];
+    const sharedReceiver = { track: null } as unknown as RTCRtpReceiver;
+    const staleVideoTrack = createFakeTrack('video', 'video-stale-1');
+    const freshVideoTrack = createFakeTrack('video', 'video-fresh-2');
+
+    // Emit track 1 and track 2 on the same receiver (simulating renegotiation ontrack)
+    pc.emitRemoteTrack(staleVideoTrack, sharedReceiver);
+    const versionBeforeSecond = alice.manager.getStreamsVersion();
+    pc.emitRemoteTrack(freshVideoTrack, sharedReceiver);
+
+    // Then: video-stale-1 è stato potato, solo video-fresh-2 resta nel remoteStream e onunmute/onended svegliano gli subscriber
+    const bobKey = chiavePartecipanteChiamata(BOB_ID);
+    const remoteTracks = alice.manager
+      .getRemoteStream(bobKey)
+      ?.getVideoTracks();
+    expect(remoteTracks?.map(t => t.id)).toEqual(['video-fresh-2']);
+    expect(alice.manager.getStreamsVersion()).toBeGreaterThan(
+      versionBeforeSecond,
+    );
+
+    // Re-attaching the exact same receiver never downgrades sframeActive even if shim returns false on 2nd call
+    expect(alice.store.getState().chiamate.chiamataAttiva?.modalitaE2ee).toBe(
+      'sframe-dtls',
+    );
+    const versionBeforeUnmute = alice.manager.getStreamsVersion();
+    freshVideoTrack.onunmute?.(new Event('unmute'));
+    expect(alice.manager.getStreamsVersion()).toBe(versionBeforeUnmute + 1);
+    freshVideoTrack.onended?.(new Event('ended'));
+    expect(alice.manager.getStreamsVersion()).toBe(versionBeforeUnmute + 2);
+
+    alice.manager.dispose();
+  });
+
+  it('usa constraint video mobile con fallback su OverconstrainedError, rilascia la camera prima del cambio dispositivo e serializza doppi tap webcam (RC-2)', async () => {
+    // Given: webcam che rifiuta la prima richiesta con OverconstrainedError
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+    });
+    const overconstrained = new Error('Overconstrained');
+    overconstrained.name = 'OverconstrainedError';
+    vi.mocked(alice.webrtc.adapter.getUserMedia).mockRejectedValueOnce(
+      overconstrained,
+    );
+
+    // When: Alice avvia una videochiamata
+    const started = await alice.manager.avviaChiamataContatto(BOB_ID, {
+      video: true,
+    });
+
+    // Then: prima tenta 720p@24-30fps facingMode:'user', poi esegue fallback a { video: true }
+    expect(started).toBe(true);
+    expect(alice.webrtc.adapter.getUserMedia).toHaveBeenNthCalledWith(1, {
+      audio: true,
+      video: {
+        width: { ideal: 1280, max: 1280 },
+        height: { ideal: 720, max: 720 },
+        frameRate: { ideal: 24, max: 30 },
+        facingMode: 'user',
+      },
+    });
+    expect(alice.webrtc.adapter.getUserMedia).toHaveBeenNthCalledWith(2, {
+      audio: true,
+      video: true,
+    });
+
+    // When: Alice cambia fotocamera (rear/front su mobile) -> la vecchia track DEVE essere fermata PRIMA di getUserMedia
+    const initialVideoTrack = alice.manager
+      .getLocalStream()!
+      .getVideoTracks()[0] as FakeTrack;
+    let previousStoppedBeforeAcquire = false;
+    vi.mocked(alice.webrtc.adapter.getUserMedia).mockImplementationOnce(
+      async () => {
+        previousStoppedBeforeAcquire = initialVideoTrack.stopped;
+        return createFakeStream([createFakeTrack('video', 'cam-rear-2')]);
+      },
+    );
+
+    await alice.manager.cambiaDispositivoVideo('cam-2');
+
+    // Then: hardware camera precedente già rilasciato prima della nuova getUserMedia
+    expect(previousStoppedBeforeAcquire).toBe(true);
+    expect(
+      alice.manager
+        .getLocalStream()
+        ?.getVideoTracks()
+        .map(t => t.id),
+    ).toEqual(['cam-rear-2']);
+
+    // When: doppio tap concorrente su alternaWebcam (OFF poi ON) -> serializzato senza track duplicate
+    await Promise.all([
+      alice.manager.alternaWebcam(),
+      alice.manager.alternaWebcam(),
+    ]);
+    expect(alice.store.getState().chiamate.chiamataAttiva?.videoLocale).toBe(
+      true,
+    );
+    expect(alice.manager.getLocalStream()?.getVideoTracks()).toHaveLength(1);
+
+    alice.manager.dispose();
+  });
+
+  it('permette alternaWebcam durante lo squillo 1:1 senza mutare SDP e rinegozia automaticamente dopo call.accepted (RC-2)', async () => {
+    // Given: Alice avvia una chiamata vocale in uscita (stato in-uscita)
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+    });
+    const bob = createTestHarness({
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: BOB_FP,
+    });
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+    const inviteArg = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+
+    // When: Alice attiva la webcam mentre sta ancora squillando
+    await alice.manager.alternaWebcam();
+
+    // Then: preview locale attiva ma nessuna offerta di rinegoziazione prima dell'accettazione
+    expect(alice.store.getState().chiamate.chiamataAttiva?.videoLocale).toBe(
+      true,
+    );
+    expect(alice.webrtc.peerConnections[0].localDescriptions).toHaveLength(1);
+    expect(alice.relay.inviaStatoMediaChiamata).not.toHaveBeenCalled();
+
+    // When: Bob accetta la chiamata vocale e Alice elabora call.accepted
+    bob.manager.gestisciChiamataRicevuta({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-a',
+      callId: inviteArg.callId,
+      video: false,
+      body: inviteArg.body,
+    });
+    await bob.manager.accettaChiamataInArrivo({ video: false });
+    const acceptArg = bob.relay.accettaChiamata.mock.calls[0][0];
+    await alice.manager.gestisciChiamataAccettata({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-b',
+      callId: acceptArg.callId,
+      video: false,
+      body: acceptArg.body,
+    });
+
+    // Then: Alice invia automaticamente call.media_state con renegotiateOfferSdp dopo setRemoteDescription(answer)
+    expect(alice.relay.inviaStatoMediaChiamata).toHaveBeenCalledTimes(1);
+    const mediaStateBody = JSON.parse(
+      alice.relay.inviaStatoMediaChiamata.mock.calls[0][0].body.slice(5),
+    );
+    expect(mediaStateBody.video).toBe(true);
+    expect(typeof mediaStateBody.renegotiateOfferSdp).toBe('string');
+
+    alice.manager.dispose();
+    bob.manager.dispose();
+  });
+
+  it('comprime gli SDP nei segnali di chiamata e resta compatibile con SDP non compressi (RC-11)', async () => {
+    // Given: SDP realistico da ~6 KB con molte linee ICE/codec
+    const bulkyExtra = Array.from(
+      { length: 80 },
+      (_, idx) =>
+        `a=rtpmap:${100 + idx} H264/90000\r\na=fmtp:${100 + idx} profile-level-id=42e01f;packetization-mode=1\r\n`,
+    ).join('');
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      sdpExtraLines: bulkyExtra,
+    });
+    const bob = createTestHarness({
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: BOB_FP,
+    });
+
+    // When: Alice invia call.invite e Bob accetta
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: true });
+    const inviteArg = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+    const parsedOffer = JSON.parse(inviteArg.body.slice(5));
+
+    // Then: se CompressionStream è disponibile, l'SDP è compresso z1: e molto più piccolo dell'originale
+    if (typeof CompressionStream === 'function') {
+      expect(parsedOffer.sdp.startsWith('z1:')).toBe(true);
+      expect(parsedOffer.sdp.length).toBeLessThan(bulkyExtra.length / 3);
+    }
+
+    bob.manager.gestisciChiamataRicevuta({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-a',
+      callId: inviteArg.callId,
+      video: true,
+      body: inviteArg.body,
+    });
+    const accepted = await bob.manager.accettaChiamataInArrivo({ video: true });
+    expect(accepted).toBe(true);
+    expect(bob.webrtc.peerConnections[0].remoteDescriptions[0].sdp).toContain(
+      'profile-level-id=42e01f',
+    );
+
+    alice.manager.dispose();
+    bob.manager.dispose();
+  });
+
+  it('avvia ICE restart solo sul peer impolite su failed e dopo 4s di disconnected (max 3 tentativi) e aggrega ottieniDiagnosticaChiamata (RC-8)', async () => {
+    // Given: timer finti e chiamata 1:1 attiva tra Alice (impolite, ALICE < BOB) e Bob (polite)
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    });
+    const stats = new Map<string, Record<string, unknown>>([
+      [
+        'in-audio',
+        {
+          type: 'inbound-rtp',
+          kind: 'audio',
+          bytesReceived: 12_345,
+          packetsReceived: 210,
+        },
+      ],
+      [
+        'in-video',
+        {
+          type: 'inbound-rtp',
+          kind: 'video',
+          framesDecoded: 95,
+          frameWidth: 1280,
+          frameHeight: 720,
+        },
+      ],
+      ['out-audio', { type: 'outbound-rtp', kind: 'audio', bytesSent: 4_321 }],
+      ['out-video', { type: 'outbound-rtp', kind: 'video', bytesSent: 88_000 }],
+      [
+        'pair-1',
+        {
+          type: 'candidate-pair',
+          nominated: true,
+          state: 'succeeded',
+        },
+      ],
+    ]);
+
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      statsReport: stats,
+    });
+    const bob = createTestHarness({
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: BOB_FP,
+    });
+
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+    const inviteArg = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+    bob.manager.gestisciChiamataRicevuta({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-a',
+      callId: inviteArg.callId,
+      video: false,
+      body: inviteArg.body,
+    });
+    await bob.manager.accettaChiamataInArrivo({ video: false });
+    const acceptArg = bob.relay.accettaChiamata.mock.calls[0][0];
+    await alice.manager.gestisciChiamataAccettata({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-b',
+      callId: acceptArg.callId,
+      video: false,
+      body: acceptArg.body,
+    });
+
+    // When: raccogliamo la diagnostica della chiamata attiva
+    const diag = await alice.manager.ottieniDiagnosticaChiamata();
+
+    // Then: tutti i contatori RTP e lo stato ICE sono aggregati correttamente
+    expect(diag).toMatchObject({
+      callId: 'call-test-1',
+      scopeKind: 'contatto',
+      scopeId: BOB_ID,
+      stato: 'attiva',
+      videoLocale: false,
+      condivisioneSchermoLocale: false,
+      peers: [
+        {
+          tacitusId: BOB_ID,
+          deviceId: 'dev-b',
+          signalingState: 'stable',
+          iceConnectionState: 'connected',
+          sframeActive: true,
+          audioBytesReceived: 12_345,
+          audioPacketsReceived: 210,
+          videoFramesDecoded: 95,
+          videoFrameWidth: 1280,
+          videoFrameHeight: 720,
+          videoBytesSent: 88_000,
+          audioBytesSent: 4_321,
+        },
+      ],
+    });
+
+    // When: la connessione di Bob (polite) entra in failed -> Bob NON deve iniziare glare ICE restart
+    bob.relay.inviaStatoMediaChiamata.mockClear();
+    bob.webrtc.peerConnections[0].emitConnectionState('failed');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(bob.relay.inviaStatoMediaChiamata).not.toHaveBeenCalled();
+
+    // When: la connessione di Alice (impolite) resta disconnected per 4000ms -> avvia ICE restart
+    alice.relay.inviaStatoMediaChiamata.mockClear();
+    const createOfferSpy = vi.mocked(
+      alice.webrtc.peerConnections[0].port.createOffer,
+    );
+    createOfferSpy.mockClear();
+    alice.webrtc.peerConnections[0].emitConnectionState('disconnected');
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(createOfferSpy).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(createOfferSpy).toHaveBeenCalledWith({ iceRestart: true });
+    await vi.waitFor(() => {
+      expect(alice.relay.inviaStatoMediaChiamata).toHaveBeenCalledTimes(1);
+    });
+
+    alice.manager.terminaChiamata('hangup');
+    bob.manager.terminaChiamata('hangup');
+    expect(await alice.manager.ottieniDiagnosticaChiamata()).toBeUndefined();
+    alice.manager.dispose();
+    bob.manager.dispose();
   });
 });

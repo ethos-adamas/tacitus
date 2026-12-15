@@ -77,9 +77,9 @@ describe('MiniCallBar, IncomingCallBanner & GroupCallActiveBar', () => {
     expect(onHangUp).toHaveBeenCalledTimes(1);
   });
 
-  it('renderizza IncomingCallBanner accessibile per chiamata vocale e video e collega Accetta, Video e Rifiuta', () => {
+  it('renderizza IncomingCallBanner video-first quando video=true e audio-first quando video=false', () => {
     // Given: una chiamata video in arrivo da Alice
-    const incoming: ChiamataInArrivo = {
+    const incomingVideo: ChiamataInArrivo = {
       callId: 'call-in-1',
       fromId: ALICE_ID,
       video: true,
@@ -90,10 +90,10 @@ describe('MiniCallBar, IncomingCallBanner & GroupCallActiveBar', () => {
     const onAcceptVideo = vi.fn();
     const onDecline = vi.fn();
 
-    // When: renderizza IncomingCallBanner
-    render(
+    // When: renderizza IncomingCallBanner per videochiamata
+    const { rerender } = render(
       <IncomingCallBanner
-        chiamataInArrivo={incoming}
+        chiamataInArrivo={incomingVideo}
         nomeChiamante="Alice"
         onAcceptAudio={onAcceptAudio}
         onAcceptVideo={onAcceptVideo}
@@ -101,20 +101,45 @@ describe('MiniCallBar, IncomingCallBanner & GroupCallActiveBar', () => {
       />,
     );
 
-    // Then: ha role="alertdialog", etichetta corretta e pulsanti funzionanti
+    // Then: il pulsante primario verde accetta con video, il secondario è "Solo audio"
     const dialog = screen.getByRole('alertdialog', {
       name: 'Chiamata in arrivo',
     });
     expect(dialog.textContent).toContain('Alice');
     expect(dialog.textContent).toContain('Chiamata video in arrivo');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Accetta' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Video' }));
+    const primaryVideoAccept = screen.getByRole('button', {
+      name: 'Accetta videochiamata',
+    });
+    expect(primaryVideoAccept.className).toContain('incoming-call-accept');
+    fireEvent.click(primaryVideoAccept);
+    fireEvent.click(screen.getByRole('button', { name: 'Solo audio' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rifiuta' }));
 
-    expect(onAcceptAudio).toHaveBeenCalledTimes(1);
     expect(onAcceptVideo).toHaveBeenCalledTimes(1);
+    expect(onAcceptAudio).toHaveBeenCalledTimes(1);
     expect(onDecline).toHaveBeenCalledTimes(1);
+
+    // When: arriva una chiamata solo vocale (video: false)
+    rerender(
+      <IncomingCallBanner
+        chiamataInArrivo={{ ...incomingVideo, video: false }}
+        nomeChiamante="Alice"
+        onAcceptAudio={onAcceptAudio}
+        onAcceptVideo={onAcceptVideo}
+        onDecline={onDecline}
+      />,
+    );
+
+    // Then: il pulsante primario verde è "Accetta" (solo audio) e il secondario è "Video"
+    expect(dialog.textContent).toContain('Chiamata vocale in arrivo');
+    const primaryAudioAccept = screen.getByRole('button', { name: 'Accetta' });
+    expect(primaryAudioAccept.className).toContain('incoming-call-accept');
+    fireEvent.click(primaryAudioAccept);
+    fireEvent.click(screen.getByRole('button', { name: 'Video' }));
+
+    expect(onAcceptAudio).toHaveBeenCalledTimes(2);
+    expect(onAcceptVideo).toHaveBeenCalledTimes(2);
   });
 
   it('renderizza GroupCallActiveBar con conteggio singolare/plurale, si nasconde se vuota e collega Unisciti / Con video', () => {

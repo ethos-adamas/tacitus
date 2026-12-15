@@ -351,16 +351,21 @@ const GroupConversationContent = ({
     chiamateGruppoAttive,
     entraChiamataGruppo,
     getRemoteStream,
+    handleChangeParticipantVolume,
     handleHangUp,
     handleRequestDevices,
     handleSelectAudioDevice,
     handleSelectVideoDevice,
     handleToggleExpand,
     handleToggleMute,
+    handleToggleScreenShare,
     handleToggleVideo,
     localStream,
     selectedAudioDeviceId,
     selectedVideoDeviceId,
+    streamsVersion,
+    supportsScreenShare,
+    volumiPartecipanti,
   } = useCallStageControls();
   const callDisabledReason = (() => {
     if (chiamataAttiva) return 'Hai già una chiamata attiva';
@@ -616,18 +621,23 @@ const GroupConversationContent = ({
             localTacitusId={effectiveOwnId ?? group.creatoreId}
             localNome={ownNickname ?? 'Io'}
             localStream={localStream}
+            streamsVersion={streamsVersion}
             resolveParticipantName={resolveCallParticipantName}
             getRemoteStream={getRemoteStream}
             availableDevices={availableDevices}
             selectedAudioDeviceId={selectedAudioDeviceId}
             selectedVideoDeviceId={selectedVideoDeviceId}
+            supportsScreenShare={supportsScreenShare}
+            volumiPartecipanti={volumiPartecipanti}
             onToggleMute={handleToggleMute}
             onToggleVideo={handleToggleVideo}
+            onToggleScreenShare={handleToggleScreenShare}
             onHangUp={handleHangUp}
             onToggleExpand={handleToggleExpand}
             onRequestDevices={handleRequestDevices}
             onSelectAudioDevice={handleSelectAudioDevice}
             onSelectVideoDevice={handleSelectVideoDevice}
+            onChangeParticipantVolume={handleChangeParticipantVolume}
           />
         ) : activeGroupRoster.length > 0 && group.stato === 'attivo' ? (
           <GroupCallActiveBar

@@ -555,3 +555,302 @@ export const createSFrameReceiver = async (
     dispose,
   };
 };
+
+export type SFrameMediaKind = 'audio' | 'video';
+
+export type VideoCodecKind = 'h264' | 'vp8' | 'passthrough';
+
+const START_CODE_3 = new Uint8Array([0x00, 0x00, 0x01]);
+const START_CODE_4 = new Uint8Array([0x00, 0x00, 0x00, 0x01]);
+const H264_VCL_SLICE_NON_IDR = 1;
+const H264_VCL_SLICE_IDR = 5;
+const VP8_KEYFRAME_HEADER_LEN = 10;
+const VP8_DELTA_HEADER_LEN = 3;
+
+export const deriveMediaKindEpochSecret = async (
+  epochSecret: Uint8Array,
+  kind: SFrameMediaKind,
+): Promise<Uint8Array<ArrayBuffer>> =>
+  derivePerPeerEpochSecret(epochSecret, `media:${kind}`);
+
+const readAnnexBStartCodeLenAtZero = (data: Uint8Array): 0 | 3 | 4 => {
+  if (
+    data.length >= 4 &&
+    data[0] === 0x00 &&
+    data[1] === 0x00 &&
+    data[2] === 0x00 &&
+    data[3] === 0x01
+  ) {
+    return 4;
+  }
+  if (
+    data.length >= 3 &&
+    data[0] === 0x00 &&
+    data[1] === 0x00 &&
+    data[2] === 0x01
+  ) {
+    return 3;
+  }
+  return 0;
+};
+
+export const isH264AnnexBFrame = (data: Uint8Array): boolean =>
+  readAnnexBStartCodeLenAtZero(data) > 0;
+
+export const addEmulationPreventionBytes = (
+  rbsp: Uint8Array,
+): Uint8Array<ArrayBuffer> => {
+  const out: number[] = [];
+  let zeroCount = 0;
+
+  for (let i = 0; i < rbsp.length; i += 1) {
+    const byte = rbsp[i];
+    if (zeroCount === 2 && byte <= 0x03) {
+      out.push(0x03);
+      zeroCount = 0;
+    }
+    out.push(byte);
+    if (byte === 0x00) {
+      zeroCount += 1;
+    } else {
+      zeroCount = 0;
+    }
+  }
+
+  if (zeroCount === 2) {
+    out.push(0x03);
+  }
+
+  return new Uint8Array(out);
+};
+
+export const removeEmulationPreventionBytes = (
+  ebsp: Uint8Array,
+): Uint8Array<ArrayBuffer> => {
+  const out: number[] = [];
+  let zeroCount = 0;
+
+  for (let i = 0; i < ebsp.length; i += 1) {
+    const byte = ebsp[i];
+    if (zeroCount === 2 && byte === 0x03) {
+      zeroCount = 0;
+      continue;
+    }
+    out.push(byte);
+    if (byte === 0x00) {
+      zeroCount += 1;
+    } else {
+      zeroCount = 0;
+    }
+  }
+
+  return new Uint8Array(out);
+};
+
+type AnnexBNalUnit = {
+  startCodeLen: 3 | 4;
+  payload: Uint8Array;
+};
+
+const parseAnnexBNalUnits = (data: Uint8Array): AnnexBNalUnit[] => {
+  const firstStartCodeLen = readAnnexBStartCodeLenAtZero(data);
+  if (firstStartCodeLen === 0) {
+    return [];
+  }
+
+  const units: AnnexBNalUnit[] = [];
+  let currentStartCodeLen: 3 | 4 = firstStartCodeLen;
+  let payloadStart: number = firstStartCodeLen;
+
+  let i: number = payloadStart;
+  while (i + 2 < data.length) {
+    if (data[i] === 0x00 && data[i + 1] === 0x00 && data[i + 2] === 0x01) {
+      const isFourByte = i > payloadStart && data[i - 1] === 0x00;
+      const nextStartCodeOffset = isFourByte ? i - 1 : i;
+      const nextStartCodeLen: 3 | 4 = isFourByte ? 4 : 3;
+
+      units.push({
+        startCodeLen: currentStartCodeLen,
+        payload: data.subarray(payloadStart, nextStartCodeOffset),
+      });
+
+      currentStartCodeLen = nextStartCodeLen;
+      payloadStart = i + 3;
+      i = payloadStart;
+      continue;
+    }
+    i += 1;
+  }
+
+  units.push({
+    startCodeLen: currentStartCodeLen,
+    payload: data.subarray(payloadStart),
+  });
+
+  return units;
+};
+
+const isH264VclSliceNalType = (nalType: number): boolean =>
+  nalType === H264_VCL_SLICE_NON_IDR || nalType === H264_VCL_SLICE_IDR;
+
+const concatAnnexBNalUnits = (
+  units: readonly AnnexBNalUnit[],
+): Uint8Array<ArrayBuffer> => {
+  let totalLength = 0;
+  const effectiveStartCodes: Array<3 | 4> = [];
+
+  for (let i = 0; i < units.length; i += 1) {
+    const unit = units[i];
+    const prevPayload = i > 0 ? units[i - 1].payload : undefined;
+    const prevEndsWithZero =
+      prevPayload !== undefined &&
+      prevPayload.length > 0 &&
+      prevPayload[prevPayload.length - 1] === 0x00;
+    const startCodeLen: 3 | 4 =
+      prevEndsWithZero && unit.startCodeLen === 3 ? 4 : unit.startCodeLen;
+    effectiveStartCodes.push(startCodeLen);
+    totalLength += startCodeLen + unit.payload.length;
+  }
+
+  const assembled = new Uint8Array(totalLength);
+  let offset = 0;
+  for (let i = 0; i < units.length; i += 1) {
+    const sc = effectiveStartCodes[i] === 4 ? START_CODE_4 : START_CODE_3;
+    assembled.set(sc, offset);
+    offset += sc.length;
+    assembled.set(units[i].payload, offset);
+    offset += units[i].payload.length;
+  }
+  return assembled;
+};
+
+export const encryptH264AnnexBFrame = async (
+  sender: SFrameSenderState,
+  frame: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> => {
+  const units = parseAnnexBNalUnits(frame);
+  if (units.length === 0) {
+    throw new SFrameError('InvalidHeader', 'expected H.264 Annex-B start code');
+  }
+
+  const encryptedUnits: AnnexBNalUnit[] = [];
+  for (const unit of units) {
+    if (unit.payload.length === 0) {
+      encryptedUnits.push(unit);
+      continue;
+    }
+    const nalHeader = unit.payload[0];
+    const nalType = nalHeader & 0x1f;
+    if (!isH264VclSliceNalType(nalType)) {
+      encryptedUnits.push(unit);
+      continue;
+    }
+    const sframeBytes = await sender.encryptFrame(unit.payload.subarray(1));
+    const ebsp = addEmulationPreventionBytes(sframeBytes);
+    const nextPayload = new Uint8Array(1 + ebsp.length);
+    nextPayload[0] = nalHeader;
+    nextPayload.set(ebsp, 1);
+    encryptedUnits.push({
+      startCodeLen: unit.startCodeLen,
+      payload: nextPayload,
+    });
+  }
+
+  return concatAnnexBNalUnits(encryptedUnits);
+};
+
+export const decryptH264AnnexBFrame = async (
+  receiver: SFrameReceiverState,
+  frame: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> => {
+  const units = parseAnnexBNalUnits(frame);
+  if (units.length === 0) {
+    throw new SFrameError('InvalidHeader', 'expected H.264 Annex-B start code');
+  }
+
+  const decryptedUnits: AnnexBNalUnit[] = [];
+  for (const unit of units) {
+    if (unit.payload.length === 0) {
+      decryptedUnits.push(unit);
+      continue;
+    }
+    const nalHeader = unit.payload[0];
+    const nalType = nalHeader & 0x1f;
+    if (!isH264VclSliceNalType(nalType)) {
+      decryptedUnits.push(unit);
+      continue;
+    }
+    const sframeBytes = removeEmulationPreventionBytes(
+      unit.payload.subarray(1),
+    );
+    const decryptedSlice = await receiver.decryptFrame(sframeBytes);
+    const nextPayload = new Uint8Array(1 + decryptedSlice.length);
+    nextPayload[0] = nalHeader;
+    nextPayload.set(decryptedSlice, 1);
+    decryptedUnits.push({
+      startCodeLen: unit.startCodeLen,
+      payload: nextPayload,
+    });
+  }
+
+  return concatAnnexBNalUnits(decryptedUnits);
+};
+
+const vp8HeaderLength = (frame: Uint8Array, isKeyFrame?: boolean): number => {
+  const key =
+    isKeyFrame !== undefined
+      ? isKeyFrame
+      : frame.length > 0 && (frame[0] & 0x01) === 0;
+  return key ? VP8_KEYFRAME_HEADER_LEN : VP8_DELTA_HEADER_LEN;
+};
+
+export const encryptVp8Frame = async (
+  sender: SFrameSenderState,
+  frame: Uint8Array,
+  isKeyFrame?: boolean,
+): Promise<Uint8Array<ArrayBuffer>> => {
+  const headerLen = vp8HeaderLength(frame, isKeyFrame);
+  if (frame.length <= headerLen) {
+    return toOwnedBuffer(frame);
+  }
+  const encryptedPayload = await sender.encryptFrame(frame.subarray(headerLen));
+  const out = new Uint8Array(headerLen + encryptedPayload.length);
+  out.set(frame.subarray(0, headerLen), 0);
+  out.set(encryptedPayload, headerLen);
+  return out;
+};
+
+export const decryptVp8Frame = async (
+  receiver: SFrameReceiverState,
+  frame: Uint8Array,
+  isKeyFrame?: boolean,
+): Promise<Uint8Array<ArrayBuffer>> => {
+  const headerLen = vp8HeaderLength(frame, isKeyFrame);
+  if (frame.length <= headerLen) {
+    return toOwnedBuffer(frame);
+  }
+  const decryptedPayload = await receiver.decryptFrame(
+    frame.subarray(headerLen),
+  );
+  const out = new Uint8Array(headerLen + decryptedPayload.length);
+  out.set(frame.subarray(0, headerLen), 0);
+  out.set(decryptedPayload, headerLen);
+  return out;
+};
+
+export const detectVideoCodecKind = (
+  data: Uint8Array,
+  hintedCodec?: string,
+): VideoCodecKind => {
+  if (isH264AnnexBFrame(data)) {
+    return 'h264';
+  }
+  const normalized = hintedCodec?.toLowerCase() ?? '';
+  if (normalized.includes('h264')) {
+    return 'passthrough';
+  }
+  if (normalized.includes('vp8')) {
+    return 'vp8';
+  }
+  return 'passthrough';
+};

@@ -1,6 +1,13 @@
 import type { IceServerChiamata } from '../../domain/chiamate';
-import { toBase64Url } from '../encoding/base64Url';
+import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
+import { createSharedSpeakingMonitor } from './callAudioMixer';
+import type { SFrameMediaKind } from './sframeCodec';
 import type { SFrameWorkerControlMessage } from './sframeWorker';
+
+export const DEFLATE_B64_PREFIX = 'z1:';
+const MAX_DECOMPRESSED_CALL_PAYLOAD_BYTES = 256 * 1024;
+
+const textEncoder = new TextEncoder();
 
 export type MediaDeviceOption = {
   deviceId: string;
@@ -17,6 +24,7 @@ export type SFrameTransformHandle = {
   setSenderKey: (epochSecret: Uint8Array, keyId: number) => void;
   setReceiverKey: (epochSecret: Uint8Array, keyId: number) => void;
   setPassthrough: (enabled: boolean) => void;
+  setVideoCodec?: (codec: string) => void;
   attachToSender: (sender: RTCRtpSender) => boolean;
   attachToReceiver: (receiver: RTCRtpReceiver) => boolean;
   close: () => void;
@@ -37,6 +45,13 @@ export type WebRtcPeerConnectionPort = {
   removeTrack: (sender: RTCRtpSender) => void;
   getSenders: () => RTCRtpSender[];
   getReceivers: () => RTCRtpReceiver[];
+  getTransceivers?: () => RTCRtpTransceiver[];
+  addTransceiver?: (
+    trackOrKind: MediaStreamTrack | 'audio' | 'video',
+    init?: RTCRtpTransceiverInit,
+  ) => RTCRtpTransceiver;
+  restartIce?: () => void;
+  getStats?: () => Promise<RTCStatsReport>;
   getConnectionState: () => RTCPeerConnectionState;
   getSignalingState: () => RTCSignalingState;
   onIceCandidate: (listener: (candidate: RTCIceCandidateInit) => void) => void;
@@ -56,6 +71,7 @@ export type WebRtcPeerConnectionPort = {
 
 export type WebRtcAdapter = {
   supportsSFrame: () => boolean;
+  supportsDisplayMedia?: () => boolean;
   createPeerConnection: (
     iceServers: readonly IceServerChiamata[],
   ) => WebRtcPeerConnectionPort;
@@ -64,6 +80,9 @@ export type WebRtcAdapter = {
     audio: boolean | MediaTrackConstraints;
     video: boolean | MediaTrackConstraints;
   }) => Promise<MediaStream>;
+  getDisplayMedia?: (
+    constraints?: DisplayMediaStreamOptions,
+  ) => Promise<MediaStream>;
   enumerateDevices: () => Promise<AvailableMediaDevices>;
   createSpeakingMonitor: (
     stream: MediaStream,
@@ -73,10 +92,6 @@ export type WebRtcAdapter = {
 
 const FINGERPRINT_LINE_PATTERN =
   /^a=fingerprint:(sha-(?:256|384|512))\s+([0-9a-f]{2}(?::[0-9a-f]{2})+)$/i;
-
-const SPEAKING_POLL_MS = 150;
-const SPEAKING_RMS_THRESHOLD = 0.025;
-const SPEAKING_SILENCE_TICKS = 2;
 
 export const extractSdpDtlsFingerprints = (sdp: string): string[] => {
   const seen = new Set<string>();
@@ -131,7 +146,10 @@ export const verifySdpDtlsFingerprint = (
 
 type RtcRtpScriptTransformCtor = new (
   worker: Worker,
-  options?: { operation: 'encrypt' | 'decrypt' },
+  options?: {
+    operation: 'encrypt' | 'decrypt';
+    kind?: SFrameMediaKind;
+  },
 ) => unknown;
 
 type TransformableRtpEndpoint = {
@@ -151,19 +169,26 @@ const getRtcRtpScriptTransformCtor = ():
 export const isSFrameTransformSupported = (): boolean =>
   typeof Worker !== 'undefined' && getRtcRtpScriptTransformCtor() !== undefined;
 
+export const isDisplayMediaSupported = (): boolean =>
+  typeof navigator !== 'undefined' &&
+  Boolean(navigator.mediaDevices) &&
+  typeof navigator.mediaDevices.getDisplayMedia === 'function';
+
+const extractErrorName = (reason: unknown): string =>
+  reason instanceof Error
+    ? reason.name
+    : typeof reason === 'object' &&
+        reason !== null &&
+        'name' in reason &&
+        typeof (reason as { name?: unknown }).name === 'string'
+      ? (reason as { name: string }).name
+      : '';
+
 export const mapMediaErrorMessage = (
   reason: unknown,
   videoRequested: boolean,
 ): string => {
-  const errorName =
-    reason instanceof Error
-      ? reason.name
-      : typeof reason === 'object' &&
-          reason !== null &&
-          'name' in reason &&
-          typeof (reason as { name?: unknown }).name === 'string'
-        ? (reason as { name: string }).name
-        : '';
+  const errorName = extractErrorName(reason);
 
   switch (errorName) {
     case 'NotAllowedError':
@@ -189,6 +214,155 @@ export const mapMediaErrorMessage = (
         : 'Impossibile accedere al microfono.';
   }
 };
+
+export const mapDisplayMediaErrorMessage = (reason: unknown): string => {
+  const errorName = extractErrorName(reason);
+
+  switch (errorName) {
+    case 'NotAllowedError':
+    case 'PermissionDeniedError':
+    case 'AbortError':
+      return 'Condivisione schermo annullata o non consentita.';
+    case 'NotFoundError':
+    case 'DevicesNotFoundError':
+      return 'Nessuno schermo o finestra disponibile per la condivisione.';
+    case 'NotReadableError':
+    case 'TrackStartError':
+      return 'Impossibile catturare lo schermo selezionato.';
+    default:
+      return 'Impossibile avviare la condivisione schermo.';
+  }
+};
+
+const readStreamBytes = async (
+  readable: ReadableStream<Uint8Array>,
+  maxBytes?: number,
+): Promise<Uint8Array<ArrayBuffer>> => {
+  const reader = readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (maxBytes !== undefined && total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Payload compresso oltre il limite consentito.');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+};
+
+type ByteTransformStreamLike = {
+  readable: ReadableStream<Uint8Array>;
+  writable: WritableStream<BufferSource>;
+};
+
+const runByteTransformStream = async (
+  input: Uint8Array,
+  transform: ByteTransformStreamLike,
+  maxOutputBytes?: number,
+): Promise<Uint8Array<ArrayBuffer>> => {
+  const ownedInput = new Uint8Array(input.byteLength);
+  ownedInput.set(input);
+  const writer = transform.writable.getWriter();
+  const readPromise = readStreamBytes(transform.readable, maxOutputBytes);
+  const writePromise = (async () => {
+    try {
+      await writer.write(ownedInput);
+      await writer.close();
+    } finally {
+      writer.releaseLock();
+    }
+  })();
+
+  const [, output] = await Promise.all([writePromise, readPromise]);
+  return output;
+};
+
+type CompressionStreamCtor = new (
+  format: CompressionFormat,
+) => ByteTransformStreamLike;
+
+type DecompressionStreamCtor = new (
+  format: CompressionFormat,
+) => ByteTransformStreamLike;
+
+const getCompressionStreamCtor = (): CompressionStreamCtor | undefined => {
+  const ctor = (
+    globalThis as unknown as {
+      CompressionStream?: CompressionStreamCtor;
+    }
+  ).CompressionStream;
+  return typeof ctor === 'function' ? ctor : undefined;
+};
+
+const getDecompressionStreamCtor = (): DecompressionStreamCtor | undefined => {
+  const ctor = (
+    globalThis as unknown as {
+      DecompressionStream?: DecompressionStreamCtor;
+    }
+  ).DecompressionStream;
+  return typeof ctor === 'function' ? ctor : undefined;
+};
+
+export const compressTextDeflateB64 = async (text: string): Promise<string> => {
+  const CompressionCtor = getCompressionStreamCtor();
+  if (!CompressionCtor) {
+    return text;
+  }
+  try {
+    const stream = new CompressionCtor('deflate-raw');
+    const compressed = await runByteTransformStream(
+      textEncoder.encode(text),
+      stream,
+    );
+    return `${DEFLATE_B64_PREFIX}${toBase64Url(compressed)}`;
+  } catch {
+    return text;
+  }
+};
+
+export const decompressTextDeflateB64 = async (
+  payload: string,
+): Promise<string> => {
+  if (!payload.startsWith(DEFLATE_B64_PREFIX)) {
+    return payload;
+  }
+  const DecompressionCtor = getDecompressionStreamCtor();
+  if (!DecompressionCtor) {
+    throw new Error(
+      'DecompressionStream non disponibile per decomprimere il payload.',
+    );
+  }
+  const encoded = payload.slice(DEFLATE_B64_PREFIX.length);
+  const compressed = fromBase64Url(encoded);
+  const stream = new DecompressionCtor('deflate-raw');
+  const decompressed = await runByteTransformStream(
+    compressed,
+    stream,
+    MAX_DECOMPRESSED_CALL_PAYLOAD_BYTES,
+  );
+  return new TextDecoder('utf-8', { fatal: true }).decode(decompressed);
+};
+
+const resolveEndpointMediaKind = (
+  track: MediaStreamTrack | null | undefined,
+): SFrameMediaKind => (track?.kind === 'audio' ? 'audio' : 'video');
 
 const createBrowserSFrameTransform = (): SFrameTransformHandle | undefined => {
   const TransformCtor = getRtcRtpScriptTransformCtor();
@@ -233,11 +407,21 @@ const createBrowserSFrameTransform = (): SFrameTransformHandle | undefined => {
         enabled,
       });
     },
+    setVideoCodec: codec => {
+      post({
+        type: 'set-video-codec',
+        codec,
+      });
+    },
     attachToSender: sender => {
-      if (closed || attachedSenders.has(sender)) return false;
+      if (closed) return false;
+      if (attachedSenders.has(sender)) return true;
       try {
         (sender as unknown as TransformableRtpEndpoint).transform =
-          new TransformCtor(worker, { operation: 'encrypt' });
+          new TransformCtor(worker, {
+            operation: 'encrypt',
+            kind: resolveEndpointMediaKind(sender.track),
+          });
         attachedSenders.add(sender);
         return true;
       } catch {
@@ -245,10 +429,14 @@ const createBrowserSFrameTransform = (): SFrameTransformHandle | undefined => {
       }
     },
     attachToReceiver: receiver => {
-      if (closed || attachedReceivers.has(receiver)) return false;
+      if (closed) return false;
+      if (attachedReceivers.has(receiver)) return true;
       try {
         (receiver as unknown as TransformableRtpEndpoint).transform =
-          new TransformCtor(worker, { operation: 'decrypt' });
+          new TransformCtor(worker, {
+            operation: 'decrypt',
+            kind: resolveEndpointMediaKind(receiver.track),
+          });
         attachedReceivers.add(receiver);
         return true;
       } catch {
@@ -288,6 +476,15 @@ const wrapBrowserPeerConnection = (
   removeTrack: sender => pc.removeTrack(sender),
   getSenders: () => pc.getSenders(),
   getReceivers: () => pc.getReceivers(),
+  getTransceivers: () =>
+    typeof pc.getTransceivers === 'function' ? pc.getTransceivers() : [],
+  addTransceiver: (trackOrKind, init) => pc.addTransceiver(trackOrKind, init),
+  restartIce: () => {
+    if (typeof pc.restartIce === 'function') {
+      pc.restartIce();
+    }
+  },
+  getStats: () => pc.getStats(),
   getConnectionState: () => pc.connectionState,
   getSignalingState: () => pc.signalingState,
   onIceCandidate: listener => {
@@ -321,104 +518,9 @@ const wrapBrowserPeerConnection = (
   },
 });
 
-const getAudioContextCtor = (): (new () => AudioContext) | undefined => {
-  const g = globalThis as unknown as {
-    AudioContext?: new () => AudioContext;
-    webkitAudioContext?: new () => AudioContext;
-  };
-  return g.AudioContext ?? g.webkitAudioContext;
-};
-
-const createBrowserSpeakingMonitor = (
-  stream: MediaStream,
-  onSpeakingChange: (speaking: boolean) => void,
-): (() => void) => {
-  const AudioCtx = getAudioContextCtor();
-  if (!AudioCtx || stream.getAudioTracks().length === 0) {
-    return () => {};
-  }
-
-  let context: AudioContext | undefined;
-  let source: MediaStreamAudioSourceNode;
-  let analyser: AnalyserNode;
-  try {
-    context = new AudioCtx();
-    source = context.createMediaStreamSource(stream);
-    analyser = context.createAnalyser();
-    analyser.fftSize = 512;
-    source.connect(analyser);
-  } catch {
-    if (context) {
-      try {
-        const closeResult = context.close();
-        if (closeResult && typeof closeResult.catch === 'function') {
-          void closeResult.catch(() => {});
-        }
-      } catch {
-        // Ignore close errors on partially initialized AudioContext.
-      }
-    }
-    return () => {};
-  }
-
-  const samples = new Uint8Array(analyser.fftSize);
-  let speaking = false;
-  let silentTicks = 0;
-
-  const timer = setInterval(() => {
-    const hasEnabledAudio = stream
-      .getAudioTracks()
-      .some(track => track.enabled && track.readyState !== 'ended');
-    if (!hasEnabledAudio) {
-      if (speaking) {
-        speaking = false;
-        silentTicks = 0;
-        onSpeakingChange(false);
-      }
-      return;
-    }
-
-    analyser.getByteTimeDomainData(samples);
-    let sumSquares = 0;
-    for (let i = 0; i < samples.length; i += 1) {
-      const normalized = (samples[i] - 128) / 128;
-      sumSquares += normalized * normalized;
-    }
-    const rms = Math.sqrt(sumSquares / samples.length);
-
-    if (rms >= SPEAKING_RMS_THRESHOLD) {
-      silentTicks = 0;
-      if (!speaking) {
-        speaking = true;
-        onSpeakingChange(true);
-      }
-    } else if (speaking) {
-      silentTicks += 1;
-      if (silentTicks >= SPEAKING_SILENCE_TICKS) {
-        speaking = false;
-        silentTicks = 0;
-        onSpeakingChange(false);
-      }
-    }
-  }, SPEAKING_POLL_MS);
-
-  return () => {
-    clearInterval(timer);
-    if (speaking) {
-      speaking = false;
-      onSpeakingChange(false);
-    }
-    try {
-      source.disconnect();
-    } catch {
-      // Ignore disconnect errors on shutdown.
-    }
-    void context.close().catch(() => {});
-  };
-};
-
 export const createBrowserWebRtcAdapter = (): WebRtcAdapter => ({
   supportsSFrame: isSFrameTransformSupported,
+  supportsDisplayMedia: isDisplayMediaSupported,
   createPeerConnection: iceServers => {
     const config: RTCConfiguration = {
       iceServers: iceServers.map(server => ({
@@ -443,6 +545,23 @@ export const createBrowserWebRtcAdapter = (): WebRtcAdapter => ({
       );
     }
     return navigator.mediaDevices.getUserMedia(constraints);
+  },
+  getDisplayMedia: async constraints => {
+    if (!isDisplayMediaSupported()) {
+      throw new Error('Condivisione schermo non supportata in questo browser.');
+    }
+    try {
+      return await navigator.mediaDevices.getDisplayMedia(
+        constraints ?? { video: true, audio: false },
+      );
+    } catch (reason) {
+      const error = new Error(mapDisplayMediaErrorMessage(reason));
+      const originalName = extractErrorName(reason);
+      if (originalName) {
+        error.name = originalName;
+      }
+      throw error;
+    }
   },
   enumerateDevices: async () => {
     if (
@@ -478,5 +597,5 @@ export const createBrowserWebRtcAdapter = (): WebRtcAdapter => ({
     }
     return { audioInputs, videoInputs };
   },
-  createSpeakingMonitor: createBrowserSpeakingMonitor,
+  createSpeakingMonitor: createSharedSpeakingMonitor,
 });

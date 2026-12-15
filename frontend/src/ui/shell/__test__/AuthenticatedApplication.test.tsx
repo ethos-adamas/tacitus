@@ -806,19 +806,21 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     expect(banner.textContent).toContain('Roberto Ufficio');
     expect(banner.textContent).toContain('Chiamata video in arrivo');
 
-    // When: clicca Rifiuta, Video e Accetta
+    // When: clicca Rifiuta, Accetta videochiamata (pulsante primario video) e Solo audio
     fireEvent.click(screen.getByRole('button', { name: 'Rifiuta' }));
     expect(rifiutaChiamataInArrivo).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Video' }));
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Accetta videochiamata' }),
+      );
       await Promise.resolve();
     });
     expect(accettaChiamataInArrivo).toHaveBeenCalledWith({ video: true });
     expect(store.getState().conversazioni.idConversazioneAttiva).toBe(bobId);
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Accetta' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Solo audio' }));
       await Promise.resolve();
     });
     expect(accettaChiamataInArrivo).toHaveBeenCalledWith({ video: false });

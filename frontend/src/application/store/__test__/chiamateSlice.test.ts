@@ -23,6 +23,7 @@ import {
   statoChiamataGruppoImpostato,
   statoChiamateAzzerato,
   vistaEspansaMobileImpostata,
+  volumePartecipanteImpostato,
 } from '../chiamateSlice';
 import { relayDisconnesso } from '../eventi';
 
@@ -132,6 +133,7 @@ describe('chiamateSlice', () => {
       tacitusId: BOB_ID,
       deviceId: 'dev-bob',
       video: true,
+      condivisioneSchermo: false,
       audioMuto: false,
       parlando: true,
       connesso: true,
@@ -268,5 +270,148 @@ describe('chiamateSlice', () => {
     // Then: stato completo ripulito
     expect(state.chiamataAttiva).toBeUndefined();
     expect(state.erroreChiamata).toBeUndefined();
+    expect(state.volumiPartecipanti).toEqual({});
+  });
+
+  it('clampa i volumi dei partecipanti, li mantiene durante riconnessioni e li azzera a chiusura chiamata o reset', () => {
+    // Given: una chiamata attiva con un partecipante remoto
+    const peerKey = chiavePartecipanteChiamata(BOB_ID, 'dev-bob');
+    let state = chiamateReducer(
+      undefined,
+      chiamataAvviata(buildActiveCall({ callId: 'call-vol' })),
+    );
+    expect(state.volumiPartecipanti).toEqual({});
+
+    // When: si impostano volumi oltre soglia, decimali, non finiti e si rimuove temporaneamente il partecipante
+    state = chiamateReducer(
+      state,
+      volumePartecipanteImpostato({ chiave: peerKey, volume: 245 }),
+    );
+    expect(state.volumiPartecipanti[peerKey]).toBe(200);
+
+    state = chiamateReducer(
+      state,
+      volumePartecipanteImpostato({ chiave: peerKey, volume: -15 }),
+    );
+    expect(state.volumiPartecipanti[peerKey]).toBe(0);
+
+    state = chiamateReducer(
+      state,
+      volumePartecipanteImpostato({ chiave: peerKey, volume: Number.NaN }),
+    );
+    expect(state.volumiPartecipanti[peerKey]).toBe(100);
+
+    state = chiamateReducer(
+      state,
+      volumePartecipanteImpostato({ chiave: peerKey, volume: 155.4 }),
+    );
+    expect(state.volumiPartecipanti[peerKey]).toBe(155);
+
+    state = chiamateReducer(state, partecipanteChiamataRimosso(peerKey));
+
+    // Then: la preferenza di volume resta preservata nella stessa chiamata anche se il peer si riconnette
+    expect(state.volumiPartecipanti[peerKey]).toBe(155);
+
+    // When: termina una chiamata con callId diverso (ignorato) e poi la chiamata corrente
+    state = chiamateReducer(state, chiamataTerminata('call-other'));
+    expect(state.volumiPartecipanti[peerKey]).toBe(155);
+
+    state = chiamateReducer(state, chiamataTerminata('call-vol'));
+
+    // Then: la mappa dei volumi è completamente azzerata
+    expect(state.volumiPartecipanti).toEqual({});
+
+    // When: si imposta un volume e si esegue statoChiamateAzzerato
+    state = chiamateReducer(
+      state,
+      chiamataAvviata(buildActiveCall({ callId: 'call-vol-2' })),
+    );
+    state = chiamateReducer(
+      state,
+      volumePartecipanteImpostato({ chiave: peerKey, volume: 80 }),
+    );
+    state = chiamateReducer(state, statoChiamateAzzerato());
+
+    // Then: anche lo stato azzerato svuota i volumi
+    expect(state.volumiPartecipanti).toEqual({});
+  });
+
+  it('aggiorna condivisioneSchermoLocale e preserva condivisioneSchermo del partecipante negli aggiornamenti parziali', () => {
+    // Given: una chiamata avviata senza flag esplicito di condivisione schermo locale
+    const peerKey = chiavePartecipanteChiamata(BOB_ID, 'dev-bob');
+    let state = chiamateReducer(
+      undefined,
+      chiamataAvviata(buildActiveCall({ callId: 'call-screen' })),
+    );
+
+    // Then: condivisioneSchermoLocale è inizializzato a false
+    expect(state.chiamataAttiva?.condivisioneSchermoLocale).toBe(false);
+
+    // When: si abilita la condivisione schermo locale e poi si aggiorna solo audioMuto
+    state = chiamateReducer(
+      state,
+      mediaLocaleAggiornato({ condivisioneSchermoLocale: true }),
+    );
+    state = chiamateReducer(state, mediaLocaleAggiornato({ audioMuto: true }));
+
+    // Then: condivisioneSchermoLocale rimane true finché non viene disattivata esplicitamente
+    expect(state.chiamataAttiva?.condivisioneSchermoLocale).toBe(true);
+    expect(state.chiamataAttiva?.audioMuto).toBe(true);
+
+    state = chiamateReducer(
+      state,
+      mediaLocaleAggiornato({ condivisioneSchermoLocale: false }),
+    );
+    expect(state.chiamataAttiva?.condivisioneSchermoLocale).toBe(false);
+
+    // When: un partecipante attiva la condivisione schermo e poi arrivano aggiornamenti parziali senza quel campo
+    state = chiamateReducer(
+      state,
+      partecipanteChiamataAggiornato({
+        chiave: peerKey,
+        tacitusId: BOB_ID,
+        deviceId: 'dev-bob',
+        video: true,
+        condivisioneSchermo: true,
+        connesso: true,
+      }),
+    );
+    state = chiamateReducer(
+      state,
+      partecipanteChiamataAggiornato({
+        chiave: peerKey,
+        tacitusId: BOB_ID,
+        parlando: true,
+      }),
+    );
+
+    // Then: condivisioneSchermo resta preservato a true
+    expect(state.chiamataAttiva?.partecipanti[peerKey]).toEqual({
+      chiave: peerKey,
+      tacitusId: BOB_ID,
+      deviceId: 'dev-bob',
+      video: true,
+      condivisioneSchermo: true,
+      audioMuto: false,
+      parlando: true,
+      connesso: true,
+    });
+
+    // When: si disattiva esplicitamente condivisioneSchermo sul partecipante
+    state = chiamateReducer(
+      state,
+      partecipanteChiamataAggiornato({
+        chiave: peerKey,
+        tacitusId: BOB_ID,
+        condivisioneSchermo: false,
+      }),
+    );
+
+    // Then: condivisioneSchermo torna a false senza alterare gli altri flag
+    expect(
+      state.chiamataAttiva?.partecipanti[peerKey]?.condivisioneSchermo,
+    ).toBe(false);
+    expect(state.chiamataAttiva?.partecipanti[peerKey]?.video).toBe(true);
+    expect(state.chiamataAttiva?.partecipanti[peerKey]?.parlando).toBe(true);
   });
 });

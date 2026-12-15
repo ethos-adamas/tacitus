@@ -23,7 +23,8 @@ const IncomingCallBanner = ({
   onAcceptVideo,
   onDecline,
 }: IncomingCallBannerProps) => {
-  const subtitle = chiamataInArrivo.video
+  const isVideoCall = chiamataInArrivo.video;
+  const subtitle = isVideoCall
     ? 'Chiamata video in arrivo'
     : 'Chiamata vocale in arrivo';
 
@@ -47,23 +48,48 @@ const IncomingCallBanner = ({
       </div>
 
       <div className="incoming-call-actions">
-        <Button
-          type="button"
-          variant="primary"
-          className="incoming-call-accept"
-          onClick={onAcceptAudio}>
-          <Phone size={16} aria-hidden="true" />
-          <span>Accetta</span>
-        </Button>
+        {isVideoCall ? (
+          <>
+            <Button
+              type="button"
+              variant="primary"
+              className="incoming-call-accept"
+              aria-label="Accetta videochiamata"
+              onClick={onAcceptVideo}>
+              <Video size={16} aria-hidden="true" />
+              <span>Accetta</span>
+            </Button>
 
-        <Button
-          type="button"
-          variant="secondary"
-          className="incoming-call-video"
-          onClick={onAcceptVideo}>
-          <Video size={16} aria-hidden="true" />
-          <span>Video</span>
-        </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              className="incoming-call-video"
+              onClick={onAcceptAudio}>
+              <Phone size={16} aria-hidden="true" />
+              <span>Solo audio</span>
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button
+              type="button"
+              variant="primary"
+              className="incoming-call-accept"
+              onClick={onAcceptAudio}>
+              <Phone size={16} aria-hidden="true" />
+              <span>Accetta</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              className="incoming-call-video"
+              onClick={onAcceptVideo}>
+              <Video size={16} aria-hidden="true" />
+              <span>Video</span>
+            </Button>
+          </>
+        )}
 
         <Button
           type="button"

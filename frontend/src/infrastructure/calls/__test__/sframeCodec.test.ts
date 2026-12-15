@@ -1,17 +1,33 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toBase64Url } from '../../encoding/base64Url';
 import {
+  addEmulationPreventionBytes,
   createSFrameReceiver,
   createSFrameSender,
+  decryptH264AnnexBFrame,
+  decryptVp8Frame,
+  deriveMediaKindEpochSecret,
   derivePerPeerEpochSecret,
   deriveSFrameEpochMaterial,
+  detectVideoCodecKind,
+  encryptH264AnnexBFrame,
+  encryptVp8Frame,
+  isH264AnnexBFrame,
   ratchetSFrameEpochSecret,
+  removeEmulationPreventionBytes,
   SFrameError,
 } from '../sframeCodec';
 import {
   createSFrameWorkerRuntime,
   type EncodedRtcFrameLike,
+  type RtcTransformTransformerLike,
 } from '../sframeWorker';
+import {
+  compressTextDeflateB64,
+  createBrowserWebRtcAdapter,
+  decompressTextDeflateB64,
+  DEFLATE_B64_PREFIX,
+} from '../webrtcAdapter';
 
 const toHex = (bytes: Uint8Array): string =>
   Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -429,11 +445,13 @@ describe('sframeCodec — cross-language Rust/WebCrypto golden vectors & securit
   });
 
   it('mantiene finestre anti-replay indipendenti per ogni stream decrypt (audio e video) e aggiorna tutti gli stream su rotazione chiave (L1)', async () => {
-    // Given: un worker con una chiave receiver e due stream decrypt concorrenti (audio e video)
+    // Given: un worker con una chiave receiver e due stream decrypt concorrenti (audio Opus e video H.264)
     const worker = createSFrameWorkerRuntime();
     const secret = new Uint8Array(32).fill(0x5a);
-    const audioSender = await createSFrameSender(secret, 0);
-    const videoSender = await createSFrameSender(secret, 0);
+    const audioSecret0 = await deriveMediaKindEpochSecret(secret, 'audio');
+    const videoSecret0 = await deriveMediaKindEpochSecret(secret, 'video');
+    const audioSender = await createSFrameSender(audioSecret0, 0);
+    const videoSender = await createSFrameSender(videoSecret0, 0);
 
     await worker.handleMessage({
       type: 'set-receiver-key',
@@ -470,44 +488,62 @@ describe('sframeCodec — cross-language Rust/WebCrypto golden vectors & securit
     const audioTask = worker.handleRtcTransform({
       readable: audioReadable,
       writable: audioWritable,
-      options: { operation: 'decrypt' },
+      options: { operation: 'decrypt', kind: 'audio' },
     });
     const videoTask = worker.handleRtcTransform({
       readable: videoReadable,
       writable: videoWritable,
-      options: { operation: 'decrypt' },
+      options: { operation: 'decrypt', kind: 'video' },
     });
 
-    // When: lo stream audio riceve 150 frame (counter 0..149) mentre lo stream video riceve poi counter 0 e 1
+    const makeIdr = (label: string): Uint8Array => {
+      const payload = utf8(label);
+      const out = new Uint8Array(5 + payload.length);
+      out.set([0x00, 0x00, 0x00, 0x01, 0x65], 0);
+      out.set(payload, 5);
+      return out;
+    };
+
+    // When: lo stream audio riceve 150 frame (counter 0..149) mentre lo stream video riceve counter 0 e 1
     for (let i = 0; i < 150; i += 1) {
       const enc = await audioSender.encryptFrame(utf8(`a-${i}`));
       audioCtrl.enqueue({ data: toArrayBuffer(enc) });
     }
-    const videoFrame0 = await videoSender.encryptFrame(utf8('v-0'));
-    const videoFrame1 = await videoSender.encryptFrame(utf8('v-1'));
-    videoCtrl.enqueue({ data: toArrayBuffer(videoFrame0) });
+    const rawVideo0 = makeIdr('v-0');
+    const rawVideo1 = makeIdr('v-1');
+    const videoFrame0 = await encryptH264AnnexBFrame(videoSender, rawVideo0);
+    const videoFrame1 = await encryptH264AnnexBFrame(videoSender, rawVideo1);
+    videoCtrl.enqueue({ data: toArrayBuffer(videoFrame0), type: 'key' });
     // Replay dello stesso videoFrame0 sullo stream video deve essere scartato
-    videoCtrl.enqueue({ data: toArrayBuffer(videoFrame0) });
-    videoCtrl.enqueue({ data: toArrayBuffer(videoFrame1) });
+    videoCtrl.enqueue({ data: toArrayBuffer(videoFrame0), type: 'key' });
+    videoCtrl.enqueue({ data: toArrayBuffer(videoFrame1), type: 'delta' });
 
     // Attendi che i frame dell'epoca 0 vengano processati prima della rotazione chiave
     await new Promise(resolve => setTimeout(resolve, 30));
 
     // When: il mittente ruota chiave a keyId = 1 -> entrambi gli stream attivi ricevono la nuova chiave
-    const nextAudio = await audioSender.ratchet();
+    const nextBaseSecret = await ratchetSFrameEpochSecret(secret);
     await worker.handleMessage({
       type: 'set-receiver-key',
-      epochSecretB64: toBase64Url(nextAudio.epochSecret),
-      keyId: nextAudio.keyId,
+      epochSecretB64: toBase64Url(nextBaseSecret),
+      keyId: 1,
     });
-    const nextVideoSender = await createSFrameSender(
-      nextAudio.epochSecret,
-      nextAudio.keyId,
+    const nextAudioSender = await createSFrameSender(
+      await deriveMediaKindEpochSecret(nextBaseSecret, 'audio'),
+      1,
     );
-    const audioEpoch1 = await audioSender.encryptFrame(utf8('a-epoch1'));
-    const videoEpoch1 = await nextVideoSender.encryptFrame(utf8('v-epoch1'));
+    const nextVideoSender = await createSFrameSender(
+      await deriveMediaKindEpochSecret(nextBaseSecret, 'video'),
+      1,
+    );
+    const rawVideoEpoch1 = makeIdr('v-epoch1');
+    const audioEpoch1 = await nextAudioSender.encryptFrame(utf8('a-epoch1'));
+    const videoEpoch1 = await encryptH264AnnexBFrame(
+      nextVideoSender,
+      rawVideoEpoch1,
+    );
     audioCtrl.enqueue({ data: toArrayBuffer(audioEpoch1) });
-    videoCtrl.enqueue({ data: toArrayBuffer(videoEpoch1) });
+    videoCtrl.enqueue({ data: toArrayBuffer(videoEpoch1), type: 'key' });
 
     audioCtrl.close();
     videoCtrl.close();
@@ -516,7 +552,645 @@ describe('sframeCodec — cross-language Rust/WebCrypto golden vectors & securit
     // Then: audio ha 151 frame (150 + 1 epoca 1), video ha decifrato v-0, v-1 e v-epoch1 scartando il replay di v-0
     expect(audioOut).toHaveLength(151);
     expect(audioOut.at(-1)).toEqual(utf8('a-epoch1'));
-    expect(videoOut).toEqual([utf8('v-0'), utf8('v-1'), utf8('v-epoch1')]);
+    expect(videoOut).toEqual([rawVideo0, rawVideo1, rawVideoEpoch1]);
     worker.dispose();
+  });
+});
+
+const hasForbiddenStartCodeSequence = (bytes: Uint8Array): boolean => {
+  for (let i = 0; i + 2 < bytes.length; i += 1) {
+    if (bytes[i] === 0x00 && bytes[i + 1] === 0x00 && bytes[i + 2] <= 0x02) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const createSeededRandom = (initialSeed: number) => {
+  let state = initialSeed >>> 0;
+  return (): number => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x1_0000_0000;
+  };
+};
+
+const concatBytes = (...parts: Uint8Array[]): Uint8Array => {
+  const total = parts.reduce((acc, part) => acc + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+};
+
+describe('sframeCodec — codec-aware video framing (H.264 Annex-B EBSP, VP8, codec detection)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('esegue round-trip EBSP su tutti i casi limite e 200 payload casuali/critici senza alcuna sequenza 00 00 00/01/02 residua', () => {
+    // Given: casi limite di start-code emulation + 200 payload casuali/bias-zero
+    const edgeCases: Uint8Array[] = [
+      new Uint8Array([]),
+      new Uint8Array([0x00]),
+      new Uint8Array([0x00, 0x00]),
+      new Uint8Array([0x00, 0x00, 0x00]),
+      new Uint8Array([0x00, 0x00, 0x01]),
+      new Uint8Array([0x00, 0x00, 0x02]),
+      new Uint8Array([0x00, 0x00, 0x03]),
+      new Uint8Array([0x00, 0x00, 0x04]),
+      new Uint8Array([0x00, 0x00, 0x00, 0x00]),
+      new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x01]),
+      new Uint8Array([0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x03]),
+      new Uint8Array([0xaa, 0x00, 0x00, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00]),
+    ];
+
+    const rng = createSeededRandom(0x5441_4334);
+    for (let i = 0; i < 200; i += 1) {
+      const len = 1 + Math.floor(rng() * 128);
+      const buf = new Uint8Array(len);
+      for (let j = 0; j < len; j += 1) {
+        // Bias verso 0x00..0x04 nella prima meta per stressare pesantemente le sequenze di emulazione
+        buf[j] =
+          i < 100 && rng() < 0.7
+            ? Math.floor(rng() * 5)
+            : Math.floor(rng() * 256);
+      }
+      edgeCases.push(buf);
+    }
+
+    // When / Then: ogni payload fa round-trip esatto e non produce MAI 00 00 00 / 00 00 01 / 00 00 02
+    for (const raw of edgeCases) {
+      const ebsp = addEmulationPreventionBytes(raw);
+      expect(hasForbiddenStartCodeSequence(ebsp)).toBe(false);
+      expect(removeEmulationPreventionBytes(ebsp)).toEqual(raw);
+    }
+  });
+
+  it('cifra H.264 Annex-B preservando AUD/SPS/PPS/SEI e header NALU, proteggendo IDR e P-slice con EBSP e autenticazione SFrame', async () => {
+    // Given: un frame H.264 completo con AUD (9), SPS (7), PPS (8), SEI (6), IDR (5) e P-slice (1)
+    const secret = new Uint8Array(32).fill(0x31);
+    const sender = await createSFrameSender(secret, 2);
+    const receiver = await createSFrameReceiver(secret, 2);
+
+    const sc4 = new Uint8Array([0x00, 0x00, 0x00, 0x01]);
+    const aud = new Uint8Array([0x09, 0xf0]);
+    const sps = new Uint8Array([0x67, 0x42, 0xe0, 0x1e, 0xda, 0x01, 0x40]);
+    const pps = new Uint8Array([0x68, 0xce, 0x3c, 0x80]);
+    const sei = new Uint8Array([0x06, 0x05, 0x04, 0xde, 0xad, 0xbe, 0xef]);
+    const idrSlice = new Uint8Array([
+      0x65, 0x88, 0x84, 0x00, 0x00, 0x03, 0x01, 0xaa, 0xbb, 0xcc, 0xdd,
+    ]);
+    const pSlice = new Uint8Array([
+      0x41, 0x9a, 0x00, 0x00, 0x03, 0x02, 0x11, 0x22, 0x33,
+    ]);
+
+    const keyframe = concatBytes(
+      sc4,
+      aud,
+      sc4,
+      sps,
+      sc4,
+      pps,
+      sc4,
+      sei,
+      sc4,
+      idrSlice,
+    );
+    const deltaFrame = concatBytes(sc4, pSlice);
+
+    // When: cifriamo sia il keyframe composito sia il P-slice
+    const encryptedKeyframe = await encryptH264AnnexBFrame(sender, keyframe);
+    const encryptedDelta = await encryptH264AnnexBFrame(sender, deltaFrame);
+
+    // Then: AUD/SPS/PPS/SEI rimangono intatti in chiaro all'inizio del keyframe per il decoder hardware
+    const nonVclPrefix = concatBytes(
+      sc4,
+      aud,
+      sc4,
+      sps,
+      sc4,
+      pps,
+      sc4,
+      sei,
+      sc4,
+    );
+    expect(encryptedKeyframe.subarray(0, nonVclPrefix.length)).toEqual(
+      nonVclPrefix,
+    );
+    // And: il byte header NALU IDR (0x65) e preservato, mentre il payload e cifrato e privo di start-code spurie
+    expect(encryptedKeyframe[nonVclPrefix.length]).toBe(0x65);
+    const encryptedIdrEbsp = encryptedKeyframe.subarray(
+      nonVclPrefix.length + 1,
+    );
+    expect(encryptedIdrEbsp).not.toEqual(idrSlice.subarray(1));
+    expect(hasForbiddenStartCodeSequence(encryptedIdrEbsp)).toBe(false);
+
+    // And: il P-slice preserva 00 00 00 01 + 0x41 e cifra il payload
+    expect(encryptedDelta.subarray(0, 5)).toEqual(
+      new Uint8Array([0x00, 0x00, 0x00, 0x01, 0x41]),
+    );
+    expect(hasForbiddenStartCodeSequence(encryptedDelta.subarray(5))).toBe(
+      false,
+    );
+
+    // Then: manomissione prima della decifratura viene rifiutata con DecryptionFailed senza inquinare anti-replay
+    const tamperedDelta = new Uint8Array(encryptedDelta);
+    tamperedDelta[tamperedDelta.length - 1] ^= 0xff;
+    await expect(
+      decryptH264AnnexBFrame(receiver, tamperedDelta),
+    ).rejects.toMatchObject({ code: 'DecryptionFailed' });
+
+    // Then: decifratura ricostruisce entrambi i frame bit-per-bit
+    expect(await decryptH264AnnexBFrame(receiver, encryptedKeyframe)).toEqual(
+      keyframe,
+    );
+    expect(await decryptH264AnnexBFrame(receiver, encryptedDelta)).toEqual(
+      deltaFrame,
+    );
+
+    // Then: replay e input non-Annex-B vengono rifiutati con SFrameError
+    await expect(
+      decryptH264AnnexBFrame(receiver, encryptedDelta),
+    ).rejects.toMatchObject({ code: 'ReplayDetected' });
+    await expect(
+      encryptH264AnnexBFrame(sender, utf8('not-annex-b')),
+    ).rejects.toMatchObject({ code: 'InvalidHeader' });
+    await expect(
+      decryptH264AnnexBFrame(receiver, utf8('not-annex-b')),
+    ).rejects.toMatchObject({ code: 'InvalidHeader' });
+
+    // And: 64 frame multi-slice consecutivi con start code 3B/4B fanno round-trip senza mai emulare start code
+    const sc3 = new Uint8Array([0x00, 0x00, 0x01]);
+    for (let i = 0; i < 64; i += 1) {
+      const slice1 = new Uint8Array([0x65, 0x88, i & 0xff, (i * 7) & 0xff]);
+      const slice2 = new Uint8Array([0x41, 0x9a, (i * 13) & 0xff, 0xfe]);
+      const multi = concatBytes(sc4, sps, sc3, slice1, sc4, slice2);
+      const enc = await encryptH264AnnexBFrame(sender, multi);
+      const dec = await decryptH264AnnexBFrame(receiver, enc);
+      expect(dec).toEqual(multi);
+    }
+
+    sender.dispose();
+    receiver.dispose();
+  });
+
+  it('cifra e decifra VP8 preservando 10 byte di header su keyframe, 3 byte su delta e passando frame corti', async () => {
+    // Given: un keyframe VP8 (bit 0 = 0) e un delta frame VP8 (bit 0 = 1)
+    const secret = new Uint8Array(32).fill(0x73);
+    const sender = await createSFrameSender(secret, 4);
+    const receiver = await createSFrameReceiver(secret, 4);
+
+    const vp8Key = new Uint8Array([
+      0x10,
+      0x00,
+      0x00,
+      0x9d,
+      0x01,
+      0x2a,
+      0x80,
+      0x02,
+      0xe0,
+      0x01,
+      ...utf8('vp8-keyframe-secret-body'),
+    ]);
+    const vp8Delta = new Uint8Array([
+      0x11,
+      0x02,
+      0x03,
+      ...utf8('vp8-delta-secret-body'),
+    ]);
+    const tinyDelta = new Uint8Array([0x11, 0x02, 0x03]);
+
+    // When: cifriamo keyframe, delta e frame corto
+    const encKey = await encryptVp8Frame(sender, vp8Key, true);
+    const encDelta = await encryptVp8Frame(sender, vp8Delta, false);
+    const encTiny = await encryptVp8Frame(sender, tinyDelta, false);
+
+    // Then: gli header VP8 sono preservati in chiaro e i payload sono cifrati
+    expect(encKey.subarray(0, 10)).toEqual(vp8Key.subarray(0, 10));
+    expect(encKey.subarray(10)).not.toEqual(vp8Key.subarray(10));
+    expect(encDelta.subarray(0, 3)).toEqual(vp8Delta.subarray(0, 3));
+    expect(encDelta.subarray(3)).not.toEqual(vp8Delta.subarray(3));
+    expect(encTiny).toEqual(tinyDelta);
+
+    // And: manomissione del payload VP8 viene rifiutata con DecryptionFailed senza sporcare il replay
+    const tamperedKey = new Uint8Array(encKey);
+    tamperedKey[tamperedKey.length - 1] ^= 0x01;
+    await expect(
+      decryptVp8Frame(receiver, tamperedKey, true),
+    ).rejects.toMatchObject({ code: 'DecryptionFailed' });
+
+    // Then: decifratura ricostruisce esattamente (anche con rilevamento automatico keyframe da bit 0)
+    expect(await decryptVp8Frame(receiver, encKey)).toEqual(vp8Key);
+    expect(await decryptVp8Frame(receiver, encDelta)).toEqual(vp8Delta);
+    expect(await decryptVp8Frame(receiver, encTiny)).toEqual(tinyDelta);
+
+    // And: replay del keyframe gia decifrato viene rifiutato
+    await expect(decryptVp8Frame(receiver, encKey)).rejects.toMatchObject({
+      code: 'ReplayDetected',
+    });
+
+    sender.dispose();
+    receiver.dispose();
+  });
+
+  it('rileva correttamente H.264 Annex-B, VP8 tramite hint e passthrough sicuro per AV1/VP9/sconosciuti', () => {
+    // Given: buffer H.264 4B, H.264 3B, VP8 e AV1 OBU
+    const h264Four = new Uint8Array([0x00, 0x00, 0x00, 0x01, 0x67, 0x42]);
+    const h264Three = new Uint8Array([0x00, 0x00, 0x01, 0x65, 0x88]);
+    const vp8Like = new Uint8Array([0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a]);
+    const av1Obu = new Uint8Array([0x12, 0x00, 0x0a, 0x0a]);
+
+    // When / Then
+    expect(isH264AnnexBFrame(h264Four)).toBe(true);
+    expect(isH264AnnexBFrame(h264Three)).toBe(true);
+    expect(isH264AnnexBFrame(vp8Like)).toBe(false);
+
+    expect(detectVideoCodecKind(h264Four)).toBe('h264');
+    expect(detectVideoCodecKind(h264Three, 'video/VP8')).toBe('h264');
+    expect(detectVideoCodecKind(vp8Like, 'video/H264')).toBe('passthrough');
+    expect(detectVideoCodecKind(vp8Like, 'video/VP8')).toBe('vp8');
+    expect(detectVideoCodecKind(av1Obu, 'video/AV1')).toBe('passthrough');
+    expect(detectVideoCodecKind(av1Obu, 'video/VP9')).toBe('passthrough');
+    expect(detectVideoCodecKind(av1Obu)).toBe('passthrough');
+  });
+
+  it('separa i contatori sender audio/video nel worker, invoca generateKeyFrame su set-sender-key e rate-limita sendKeyFrameRequest su set-receiver-key e UnknownKeyId', async () => {
+    // Given: un worker runtime con orologio deterministico e stream encrypt/decrypt video + audio attivi
+    let nowMs = 10_000;
+    const worker = createSFrameWorkerRuntime({ now: () => nowMs });
+    const secret = new Uint8Array(32).fill(0x88);
+
+    const generateKeyFrameVideo = vi.fn().mockResolvedValue(1);
+    const generateKeyFrameAudio = vi.fn().mockResolvedValue(1);
+    const sendKeyFrameRequestVideo = vi.fn().mockResolvedValue(undefined);
+    const sendKeyFrameRequestAudio = vi.fn().mockResolvedValue(undefined);
+
+    let encVideoCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+    let encAudioCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+    let decVideoCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+    const encVideoOut: Uint8Array[] = [];
+    const encAudioOut: Uint8Array[] = [];
+    const decVideoOut: Uint8Array[] = [];
+
+    const encVideoTransformer: RtcTransformTransformerLike = {
+      readable: new ReadableStream({
+        start: c => {
+          encVideoCtrl = c;
+        },
+      }),
+      writable: new WritableStream({
+        write: f => {
+          encVideoOut.push(new Uint8Array(f.data));
+        },
+      }),
+      options: { operation: 'encrypt', kind: 'video' },
+      generateKeyFrame: generateKeyFrameVideo,
+    };
+    const encAudioTransformer: RtcTransformTransformerLike = {
+      readable: new ReadableStream({
+        start: c => {
+          encAudioCtrl = c;
+        },
+      }),
+      writable: new WritableStream({
+        write: f => {
+          encAudioOut.push(new Uint8Array(f.data));
+        },
+      }),
+      options: { operation: 'encrypt', kind: 'audio' },
+      generateKeyFrame: generateKeyFrameAudio,
+    };
+    const decVideoTransformer: RtcTransformTransformerLike = {
+      readable: new ReadableStream({
+        start: c => {
+          decVideoCtrl = c;
+        },
+      }),
+      writable: new WritableStream({
+        write: f => {
+          decVideoOut.push(new Uint8Array(f.data));
+        },
+      }),
+      options: { operation: 'decrypt', kind: 'video' },
+      sendKeyFrameRequest: sendKeyFrameRequestVideo,
+    };
+    const decAudioTransformer: RtcTransformTransformerLike = {
+      readable: new ReadableStream({
+        start: c => {
+          c.close();
+        },
+      }),
+      writable: new WritableStream({}),
+      options: { operation: 'decrypt', kind: 'audio' },
+      sendKeyFrameRequest: sendKeyFrameRequestAudio,
+    };
+
+    const encVideoTask = worker.handleRtcTransform(encVideoTransformer);
+    const encAudioTask = worker.handleRtcTransform(encAudioTransformer);
+    const decVideoTask = worker.handleRtcTransform(decVideoTransformer);
+    await worker.handleRtcTransform(decAudioTransformer);
+
+    // When: installiamo le chiavi sender e receiver (keyId = 1)
+    await worker.handleMessage({
+      type: 'set-sender-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 1,
+    });
+    await worker.handleMessage({
+      type: 'set-receiver-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 1,
+    });
+
+    // Then: generateKeyFrame e invocato solo sul video encrypt e sendKeyFrameRequest sul video decrypt
+    expect(generateKeyFrameVideo).toHaveBeenCalledTimes(1);
+    expect(generateKeyFrameAudio).not.toHaveBeenCalled();
+    expect(sendKeyFrameRequestVideo).toHaveBeenCalledTimes(1);
+    expect(sendKeyFrameRequestAudio).not.toHaveBeenCalled();
+
+    // When: inviamo 5 frame audio e 1 frame video H.264 -> i contatori video restano indipendenti (counter = 0!)
+    for (let i = 0; i < 5; i += 1) {
+      encAudioCtrl.enqueue({ data: toArrayBuffer(utf8(`audio-${i}`)) });
+    }
+    const rawH264 = new Uint8Array([
+      0x00, 0x00, 0x00, 0x01, 0x65, 0x11, 0x22, 0x33, 0x44,
+    ]);
+    encVideoCtrl.enqueue({ data: toArrayBuffer(rawH264), type: 'key' });
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    expect(encAudioOut).toHaveLength(5);
+    expect(encVideoOut).toHaveLength(1);
+    // Header SFrame del primo frame video (dopo 00 00 00 01 65): keyId=1 (0x20), ctrLen=1, counter=0x00!
+    const videoEbsp = encVideoOut[0].subarray(5);
+    const videoSframe = removeEmulationPreventionBytes(videoEbsp);
+    expect(videoSframe[0]).toBe(0x20);
+    expect(videoSframe[1]).toBe(0x00);
+
+    // When: lo stream decrypt video riceve frame con UnknownKeyId (keyId=5) entro 1000ms -> rate-limited
+    const unknownKeySender = await createSFrameSender(
+      await deriveMediaKindEpochSecret(secret, 'video'),
+      5,
+    );
+    const unknownKeyFrame = await encryptH264AnnexBFrame(
+      unknownKeySender,
+      rawH264,
+    );
+    nowMs += 400;
+    decVideoCtrl.enqueue({ data: toArrayBuffer(unknownKeyFrame), type: 'key' });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(sendKeyFrameRequestVideo).toHaveBeenCalledTimes(1);
+
+    // When: passano >= 1000ms dal precedente keyframe request e arriva un altro UnknownKeyId -> scatta una nuova richiesta
+    nowMs += 700;
+    const unknownKeyFrame2 = await encryptH264AnnexBFrame(
+      unknownKeySender,
+      rawH264,
+    );
+    decVideoCtrl.enqueue({
+      data: toArrayBuffer(unknownKeyFrame2),
+      type: 'key',
+    });
+    // Secondo frame fallito subito dopo (entro 1000ms) -> nuovamente rate-limited
+    const unknownKeyFrame3 = await encryptH264AnnexBFrame(
+      unknownKeySender,
+      rawH264,
+    );
+    decVideoCtrl.enqueue({
+      data: toArrayBuffer(unknownKeyFrame3),
+      type: 'key',
+    });
+    // Frame valido cifrato dallo stesso worker -> decifrato correttamente
+    decVideoCtrl.enqueue({ data: toArrayBuffer(encVideoOut[0]), type: 'key' });
+
+    encVideoCtrl.close();
+    encAudioCtrl.close();
+    decVideoCtrl.close();
+    await Promise.all([encVideoTask, encAudioTask, decVideoTask]);
+
+    // Then: esattamente 2 richieste keyframe (1 su set-receiver-key + 1 dopo >=1000ms su UnknownKeyId) e frame valido decifrato
+    expect(sendKeyFrameRequestVideo).toHaveBeenCalledTimes(2);
+    expect(decVideoOut).toEqual([rawH264]);
+
+    // And: dopo la chiusura dello stream, un successivo set-sender-key non chiama piu generateKeyFrame su stream chiusi
+    await worker.handleMessage({
+      type: 'set-sender-key',
+      epochSecretB64: toBase64Url(new Uint8Array(32).fill(0x99)),
+      keyId: 2,
+    });
+    expect(generateKeyFrameVideo).toHaveBeenCalledTimes(1);
+    unknownKeySender.dispose();
+    worker.dispose();
+  });
+
+  it('gestisce set-video-codec nel worker per VP8 e passthrough sicuro per AV1 rimanendo fail-closed prima della chiave', async () => {
+    // Given: un worker configurato su VP8 e poi AV1
+    const worker = createSFrameWorkerRuntime();
+    const secret = new Uint8Array(32).fill(0x61);
+    const vp8Key = new Uint8Array([
+      0x10,
+      0x00,
+      0x00,
+      0x9d,
+      0x01,
+      0x2a,
+      0x80,
+      0x02,
+      0xe0,
+      0x01,
+      ...utf8('vp8-worker-frame'),
+    ]);
+    const av1Frame = new Uint8Array([0x12, 0x00, 0x0a, 0x0b, 0x0c, 0x0d]);
+
+    await worker.handleMessage({ type: 'set-video-codec', codec: 'video/AV1' });
+
+    // When: arriva un frame AV1 PRIMA che sia installata la chiave -> fail-closed (scartato!)
+    const droppedAv1 = await collectStreamFrames(
+      [{ data: toArrayBuffer(av1Frame), type: 'key' }],
+      (readable, writable) =>
+        worker.handleRtcTransform({
+          readable,
+          writable,
+          options: { operation: 'encrypt', kind: 'video' },
+        }),
+    );
+    expect(droppedAv1).toEqual([]);
+
+    // When: installiamo le chiavi -> AV1 passa in passthrough sicuro (DTLS-SRTP), VP8 cifra/decifra preservando header
+    await worker.handleMessage({
+      type: 'set-sender-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 0,
+    });
+    await worker.handleMessage({
+      type: 'set-receiver-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 0,
+    });
+
+    const passedAv1 = await collectStreamFrames(
+      [{ data: toArrayBuffer(av1Frame), type: 'key' }],
+      (readable, writable) =>
+        worker.handleRtcTransform({
+          readable,
+          writable,
+          options: { operation: 'encrypt', kind: 'video' },
+        }),
+    );
+    expect(passedAv1).toEqual([av1Frame]);
+
+    await worker.handleMessage({ type: 'set-video-codec', codec: 'video/VP8' });
+    const encryptedVp8 = await collectStreamFrames(
+      [{ data: toArrayBuffer(vp8Key), type: 'key' }],
+      (readable, writable) =>
+        worker.handleRtcTransform({
+          readable,
+          writable,
+          options: { operation: 'encrypt', kind: 'video' },
+        }),
+    );
+    expect(encryptedVp8).toHaveLength(1);
+    expect(encryptedVp8[0].subarray(0, 10)).toEqual(vp8Key.subarray(0, 10));
+    expect(encryptedVp8[0].subarray(10)).not.toEqual(vp8Key.subarray(10));
+
+    const decryptedVp8 = await collectStreamFrames(
+      [{ data: toArrayBuffer(encryptedVp8[0]), type: 'key' }],
+      (readable, writable) =>
+        worker.handleRtcTransform({
+          readable,
+          writable,
+          options: { operation: 'decrypt', kind: 'video' },
+        }),
+    );
+    expect(decryptedVp8).toEqual([vp8Key]);
+    worker.dispose();
+  });
+
+  it('rende attachToSender e attachToReceiver idempotenti, passa kind e setVideoCodec al worker (RC-6)', () => {
+    // Given: Worker e RTCRtpScriptTransform finti
+    const postedMessages: unknown[] = [];
+    const terminateSpy = vi.fn();
+    class FakeWorker {
+      postMessage = (msg: unknown) => {
+        postedMessages.push(msg);
+      };
+      terminate = terminateSpy;
+    }
+    const transformCalls: Array<{
+      worker: unknown;
+      options: { operation: string; kind?: string } | undefined;
+    }> = [];
+    class FakeRtcRtpScriptTransform {
+      constructor(
+        worker: unknown,
+        options?: { operation: string; kind?: string },
+      ) {
+        transformCalls.push({ worker, options });
+      }
+    }
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('RTCRtpScriptTransform', FakeRtcRtpScriptTransform);
+
+    const adapter = createBrowserWebRtcAdapter();
+    const handle = adapter.createSFrameTransform();
+    expect(handle).toBeDefined();
+
+    const audioSender = { track: { kind: 'audio' } } as unknown as RTCRtpSender;
+    const emptyVideoSender = { track: null } as unknown as RTCRtpSender;
+    const videoReceiver = {
+      track: { kind: 'video' },
+    } as unknown as RTCRtpReceiver;
+
+    // When: colleghiamo lo stesso sender e receiver due volte e impostiamo il codec video
+    expect(handle!.attachToSender(audioSender)).toBe(true);
+    expect(handle!.attachToSender(audioSender)).toBe(true);
+    expect(handle!.attachToSender(emptyVideoSender)).toBe(true);
+    expect(handle!.attachToReceiver(videoReceiver)).toBe(true);
+    expect(handle!.attachToReceiver(videoReceiver)).toBe(true);
+    handle!.setVideoCodec?.('video/H264');
+
+    // Then: il transform viene istanziato una sola volta per endpoint con il kind corretto
+    expect(transformCalls).toHaveLength(3);
+    expect(transformCalls[0].options).toEqual({
+      operation: 'encrypt',
+      kind: 'audio',
+    });
+    expect(transformCalls[1].options).toEqual({
+      operation: 'encrypt',
+      kind: 'video',
+    });
+    expect(transformCalls[2].options).toEqual({
+      operation: 'decrypt',
+      kind: 'video',
+    });
+    expect(postedMessages).toContainEqual({
+      type: 'set-video-codec',
+      codec: 'video/H264',
+    });
+
+    // When: chiudiamo l'handle
+    handle!.close();
+
+    // Then: ulteriori attach restituiscono false e il worker e terminato
+    expect(handle!.attachToSender(audioSender)).toBe(false);
+    expect(handle!.attachToReceiver(videoReceiver)).toBe(false);
+    expect(terminateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('comprime e decomprime SDP con deflate-raw (z1:) e degrada in identita se CompressionStream manca (RC-11)', async () => {
+    // Given: un SDP WebRTC realistico con candidati e codec
+    const sampleSdp = [
+      'v=0',
+      'o=- 4611731400430051336 2 IN IP4 127.0.0.1',
+      's=-',
+      't=0 0',
+      'a=group:BUNDLE 0 1',
+      'a=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99',
+      ...Array.from(
+        { length: 18 },
+        (_, i) =>
+          `a=rtpmap:${96 + i} H264/90000\r\na=fmtp:${96 + i} level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f`,
+      ),
+    ].join('\r\n');
+
+    // When: comprimiamo e decomprimiamo in runtime con CompressionStream
+    const compressed = await compressTextDeflateB64(sampleSdp);
+    const restored = await decompressTextDeflateB64(compressed);
+
+    // Then: payload compresso inizia con z1:, e sensibilmente piu corto e fa round-trip esatto
+    expect(compressed.startsWith(DEFLATE_B64_PREFIX)).toBe(true);
+    expect(compressed.length).toBeLessThan(sampleSdp.length);
+    expect(restored).toBe(sampleSdp);
+
+    // And: payload non compresso legacy passa inalterato
+    expect(await decompressTextDeflateB64(sampleSdp)).toBe(sampleSdp);
+
+    // When: CompressionStream non e disponibile (es. JSDOM/runtime legacy)
+    vi.stubGlobal('CompressionStream', undefined);
+    const fallback = await compressTextDeflateB64(sampleSdp);
+
+    // Then: fallback identita pulito senza errori
+    expect(fallback).toBe(sampleSdp);
+  });
+
+  it('mappa NotAllowedError di getDisplayMedia al messaggio italiano atteso', async () => {
+    // Given: navigator.mediaDevices.getDisplayMedia che rifiuta con NotAllowedError
+    const denied = new Error('Permission denied by user');
+    denied.name = 'NotAllowedError';
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getDisplayMedia: vi.fn().mockRejectedValue(denied),
+      },
+    });
+    const adapter = createBrowserWebRtcAdapter();
+
+    // When / Then
+    expect(adapter.supportsDisplayMedia?.()).toBe(true);
+    await expect(adapter.getDisplayMedia?.()).rejects.toThrow(
+      'Condivisione schermo annullata o non consentita.',
+    );
   });
 });

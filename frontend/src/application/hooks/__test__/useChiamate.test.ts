@@ -1,13 +1,25 @@
+import { configureStore } from '@reduxjs/toolkit';
+import { act, cleanup, render } from '@testing-library/react';
+import { createElement } from 'react';
+import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DiagnosticaChiamata } from '../../../domain/chiamate';
 import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import * as callAudioMixer from '../../../infrastructure/calls/callAudioMixer';
+import type { CallManager } from '../../../infrastructure/calls/callManager';
 import {
   memorizzaIdentitaLocale,
   rimuoviIdentitaLocale,
 } from '../../../infrastructure/identity/identitaLocaleCorrente';
 import { sessioniGruppoAttive } from '../../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../../infrastructure/secure-session/sessioniSicureAttive';
-import { createDefaultCallCryptoPort } from '../useChiamate';
+import { chiamateReducer } from '../../store/chiamateSlice';
+import {
+  CallManagerContext,
+  createDefaultCallCryptoPort,
+  useChiamate,
+} from '../useChiamate';
 
 const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
 const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
@@ -232,5 +244,89 @@ describe('createDefaultCallCryptoPort', () => {
     expect(senderKeyEncryptSpy).not.toHaveBeenCalled();
     expect(senderKeyDecryptSpy).not.toHaveBeenCalled();
     expect(onCryptoStateMutated).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('useChiamate hook contract', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('espone volumiPartecipanti, impostaVolumePartecipante, alternaCondivisioneSchermo, supportsScreenShare, ottieniDiagnosticaChiamata e sblocca AudioContext sui gesti di chiamata', async () => {
+    // Given: uno store con chiamateReducer e un CallManager mock con il contratto pubblico 4.1.0
+    const store = configureStore({
+      reducer: { chiamate: chiamateReducer },
+    });
+    const fakeDiag: DiagnosticaChiamata = {
+      callId: 'call-diag-1',
+      scopeKind: 'contatto',
+      scopeId: bobId,
+      stato: 'attiva',
+      videoLocale: true,
+      condivisioneSchermoLocale: true,
+      peers: [],
+    };
+    const mockManager = {
+      avviaChiamataContatto: vi.fn(async () => true),
+      accettaChiamataInArrivo: vi.fn(async () => true),
+      rifiutaChiamataInArrivo: vi.fn(),
+      entraChiamataGruppo: vi.fn(async () => true),
+      alternaMicrofono: vi.fn(async () => {}),
+      alternaWebcam: vi.fn(async () => {}),
+      alternaCondivisioneSchermo: vi.fn(async () => {}),
+      supportsDisplayMedia: vi.fn(() => true),
+      ottieniDiagnosticaChiamata: vi.fn(async () => fakeDiag),
+      cambiaDispositivoAudio: vi.fn(async () => {}),
+      cambiaDispositivoVideo: vi.fn(async () => {}),
+      elencaDispositivi: vi.fn(async () => ({
+        audioInputs: [],
+        videoInputs: [],
+      })),
+      impostaVistaEspansaMobile: vi.fn(),
+      terminaChiamata: vi.fn(),
+      subscribeStreams: vi.fn(() => () => {}),
+      getStreamsVersion: vi.fn(() => 0),
+      getLocalStream: vi.fn(() => undefined),
+      getRemoteStream: vi.fn(() => undefined),
+    } as unknown as CallManager;
+
+    const resumeAudioSpy = vi
+      .spyOn(callAudioMixer, 'resumeSharedAudioContext')
+      .mockResolvedValue(true);
+
+    let captured!: ReturnType<typeof useChiamate>;
+    const Probe = () => {
+      captured = useChiamate();
+      return null;
+    };
+
+    const tree = createElement(
+      CallManagerContext.Provider,
+      { value: mockManager },
+      createElement(Probe),
+    );
+    render(createElement(Provider, { store, children: tree }));
+
+    // When: impostiamo il volume di un partecipante (con clamping 0..200), condividiamo schermo, leggiamo diagnostica e avviamo chiamate
+    act(() => {
+      captured.impostaVolumePartecipante(`${bobId}::dev-1`, 175);
+      captured.impostaVolumePartecipante(`${aliceId}::dev-2`, 999);
+    });
+    await captured.alternaCondivisioneSchermo();
+    const diag = await captured.ottieniDiagnosticaChiamata();
+    await captured.avviaChiamataContatto(bobId, { video: false });
+    await captured.accettaChiamataInArrivo({ video: true });
+    await captured.entraChiamataGruppo(groupId, { video: false });
+
+    // Then: contratto congelato pienamente rispettato e AudioContext ripreso sui 3 gesti
+    expect(captured.supportsScreenShare).toBe(true);
+    expect(captured.volumiPartecipanti).toEqual({
+      [`${bobId}::dev-1`]: 175,
+      [`${aliceId}::dev-2`]: 200,
+    });
+    expect(mockManager.alternaCondivisioneSchermo).toHaveBeenCalledTimes(1);
+    expect(diag).toEqual(fakeDiag);
+    expect(resumeAudioSpy).toHaveBeenCalledTimes(3);
   });
 });
