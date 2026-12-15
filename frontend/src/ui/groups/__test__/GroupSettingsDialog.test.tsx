@@ -48,7 +48,39 @@ const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
 const daveId = parseTacitusId('4J4FZ-8R397-2RM8G-S59W2-S160ME');
 const erinId = parseTacitusId('5K5G0-9S4A8-3SN9H-T6AX3-T271NF');
+const frankId = parseTacitusId('6N7J2-BV6CA-5VQ1K-W8CY5-W493QH');
+const graceId = parseTacitusId('7P8K3-CW7DB-6WR2M-X9DZ6-X5A4RJ');
 const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+
+const readOverlaysCss = async (): Promise<string> => {
+  const fsSpecifier = 'node:fs';
+  const pathSpecifier = 'node:path';
+  const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+    existsSync: (filePath: string) => boolean;
+    readFileSync: (filePath: string, encoding: 'utf8') => string;
+  };
+  const path = (await import(/* @vite-ignore */ pathSpecifier)) as {
+    resolve: (...segments: string[]) => string;
+  };
+  const cwd = (
+    globalThis as unknown as { process: { cwd: () => string } }
+  ).process.cwd();
+  const candidates = [
+    path.resolve(cwd, 'src/styles/overlays.css'),
+    path.resolve(cwd, 'frontend/src/styles/overlays.css'),
+  ];
+  const filePath = candidates.find(candidate => fs.existsSync(candidate));
+  if (!filePath) {
+    throw new Error(`Could not locate src/styles/overlays.css from ${cwd}`);
+  }
+  return fs.readFileSync(filePath, 'utf8');
+};
+
+const extractCssRule = (css: string, selectorPattern: RegExp): string => {
+  const match = css.match(selectorPattern);
+  expect(match, `Regola CSS attesa per ${selectorPattern}`).not.toBeNull();
+  return match?.[1] ?? '';
+};
 
 const baseGroup = (overrides?: Partial<Gruppo>): Gruppo => ({
   groupId,
@@ -506,5 +538,103 @@ describe('GroupSettingsDialog', () => {
     expect(within(aliceRow).getByText('originale: alice').className).toContain(
       'group-member-original',
     );
+  });
+
+  it('impedisce la compressione e sovrapposizione verticale delle righe membro a 3 linee quando la lista supera max-height', async () => {
+    // Given: un gruppo con 6 membri rinominati localmente (3 righe per ciascuno: nome + originale + stato)
+    const overlaysCss = await readOverlaysCss();
+    const renamedMembers = [
+      { id: bobId, nickname: 'phat_nikker', locale: 'nicholas', online: true },
+      { id: carolId, nickname: 'kryz_dev', locale: 'kristyan', online: true },
+      { id: daveId, nickname: 'tobia_99', locale: 'tobia', online: false },
+      {
+        id: erinId,
+        nickname: 'gazz_andre',
+        locale: 'andrea gazz',
+        online: true,
+      },
+      { id: frankId, nickname: 'erica_m', locale: 'erica', online: false },
+      { id: graceId, nickname: 'marco_r', locale: 'marco rossi', online: true },
+    ];
+    const group = baseGroup({
+      membri: {
+        [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+        ...Object.fromEntries(
+          renamedMembers.map(member => [
+            member.id,
+            { tacitusId: member.id, nickname: member.nickname, epoca: 1 },
+          ]),
+        ),
+      },
+    });
+    const presences: Record<TacitusId, boolean> = {
+      [aliceId]: true,
+      ...Object.fromEntries(
+        renamedMembers.map(member => [member.id, member.online]),
+      ),
+    };
+
+    // When: il creatore apre le impostazioni del gruppo e si ispezionano le regole CSS delle liste scorrevoli
+    renderDialog({
+      group,
+      presences,
+      isCreator: true,
+      contacts: renamedMembers.map(member => ({
+        tacitusId: member.id,
+        nickname: member.nickname,
+        nicknameLocale: member.locale,
+      })),
+    });
+
+    const memberList = screen.getByRole('tabpanel');
+    const memberRows = memberList.querySelectorAll('.group-member-row');
+    const memberListRule = extractCssRule(
+      overlaysCss,
+      /\.group-member-list\s*\{([^}]+)\}/,
+    );
+    const memberRowRule = extractCssRule(
+      overlaysCss,
+      /\n\.group-member-row\s*\{([^}]+)\}/,
+    );
+    const memberRowButtonRule = extractCssRule(
+      overlaysCss,
+      /\.group-member-row\s*>\s*\.ui-button\s*\{([^}]+)\}/,
+    );
+    const memberPickerRule = extractCssRule(
+      overlaysCss,
+      /\.group-member-picker\s*\{([^}]+)\}/,
+    );
+    const memberPickerCheckboxRule = extractCssRule(
+      overlaysCss,
+      /\.group-member-picker\s*>\s*\.checkbox-field\s*\{([^}]+)\}/,
+    );
+
+    // Then: tutte e 6 le righe mostrano le 3 linee complete (nome, originale, stato) dentro .group-member-list
+    expect(memberList.className).toContain('group-member-list');
+    expect(memberRows).toHaveLength(6);
+    memberRows.forEach(row => {
+      expect(row.querySelector('.group-member-name strong')).not.toBeNull();
+      expect(row.querySelector('.group-member-original')).not.toBeNull();
+      expect(row.querySelector('.contact-state')).not.toBeNull();
+    });
+
+    // Then: .group-member-list e .group-member-picker usano flex-column scorrevole (mai display: grid con righe auto e min-height: 44px)
+    expect(memberListRule).toMatch(/display:\s*flex\s*;/);
+    expect(memberListRule).toMatch(/flex-direction:\s*column\s*;/);
+    expect(memberListRule).not.toMatch(/display:\s*grid\s*;/);
+    expect(memberListRule).toMatch(/overflow-y:\s*auto\s*;/);
+    expect(memberListRule).toMatch(/min-width:\s*0\s*;/);
+
+    expect(memberRowRule).toMatch(/flex-shrink:\s*0\s*;/);
+    expect(memberRowRule).toMatch(/min-width:\s*0\s*;/);
+    expect(memberRowRule).toMatch(/min-height:\s*44px\s*;/);
+    expect(memberRowButtonRule).toMatch(/flex-shrink:\s*0\s*;/);
+
+    expect(memberPickerRule).toMatch(/display:\s*flex\s*;/);
+    expect(memberPickerRule).toMatch(/flex-direction:\s*column\s*;/);
+    expect(memberPickerRule).not.toMatch(/display:\s*grid\s*;/);
+    expect(memberPickerRule).toMatch(/overflow-y:\s*auto\s*;/);
+    expect(memberPickerRule).toMatch(/min-width:\s*0\s*;/);
+    expect(memberPickerCheckboxRule).toMatch(/flex-shrink:\s*0\s*;/);
   });
 });
