@@ -2,6 +2,14 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.7.0
+
+Tacitus 3.7.0 snellisce la barra di scrittura raccogliendo foto, file e condivisione contatti in un unico menu verticale rapido accanto alle emoji.
+
+- **Barra di scrittura più pulita e ordinata**: nella barra dei messaggi restano solo due icone essenziali — la graffetta per gli allegati e il pulsante delle emoji — lasciando più spazio per scrivere su computer e smartphone.
+- **Menu allegati verticale su misura per computer e smartphone**: su computer basta passare con il puntatore sopra la graffetta per aprire il menu verticale con *Foto*, *File* e *Contatto* (solo *Foto* e *File* nei *Messaggi salvati*), mentre su smartphone si apre e si chiude con un semplice tocco.
+- **Condivisione contatti sempre leggibile**: confermata l'impaginazione pulita e scorrevole dell'elenco nella finestra *Condividi un contatto* su tutti i temi, senza sovrapposizioni tra nomi, nickname originali e pulsanti *Inoltra*.
+
 ## 3.6.0
 
 Tacitus 3.6.0 porta subito in cima le conversazioni più recenti, permette di fissare e riordinare a mano le chat preferite e corregge la sovrapposizione dei nomi nelle impostazioni dei gruppi.
