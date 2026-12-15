@@ -256,20 +256,22 @@ const ContactSettingsDialogBody = ({
       {error && <p role="alert">{error}</p>}
       <section className="contact-management">
         <h3>Gestione del contatto</h3>
-        <ConfirmDialog
-          trigger={<Button variant="danger">Rimuovi contatto</Button>}
-          title="Rimuovere il contatto?"
-          description={`Rimuovere ${displayName} e cancellare messaggi, foto e file?`}
-          confirmLabel="Rimuovi definitivamente"
-          onConfirm={removeContact}
-        />
-        <ConfirmDialog
-          trigger={<Button variant="danger">Blocca contatto</Button>}
-          title="Bloccare il contatto?"
-          description={`Bloccare ${displayName} e cancellare messaggi, foto e file?`}
-          confirmLabel="Blocca definitivamente"
-          onConfirm={blockContact}
-        />
+        <div className="contact-management-actions">
+          <ConfirmDialog
+            trigger={<Button variant="danger">Rimuovi contatto</Button>}
+            title="Rimuovere il contatto?"
+            description={`Rimuovere ${displayName} e cancellare messaggi, foto e file?`}
+            confirmLabel="Rimuovi definitivamente"
+            onConfirm={removeContact}
+          />
+          <ConfirmDialog
+            trigger={<Button variant="danger">Blocca contatto</Button>}
+            title="Bloccare il contatto?"
+            description={`Bloccare ${displayName} e cancellare messaggi, foto e file?`}
+            confirmLabel="Blocca definitivamente"
+            onConfirm={blockContact}
+          />
+        </div>
       </section>
     </>
   );

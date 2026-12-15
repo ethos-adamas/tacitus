@@ -563,6 +563,16 @@
   font-weight: 600;
 }
 
+.contact-management-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.contact-management-actions > .ui-button {
+  flex: 1 1 160px;
+}
+
 .contact-photo-select {
   min-width: 0;
   max-width: 100%;

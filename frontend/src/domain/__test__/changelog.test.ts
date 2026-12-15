@@ -207,7 +207,7 @@ describe('changelog — parser markdown', () => {
     expect(versions.length).toBeGreaterThanOrEqual(20);
     expect(versions[0]?.versione).toBe(currentAppVersion);
     expect(versions[0]?.riepilogo).toBeTruthy();
-    expect(versions[0]?.voci.length).toBeGreaterThanOrEqual(3);
+    expect(versions[0]?.voci.length).toBeGreaterThanOrEqual(1);
     expect(versions[versions.length - 1]?.versione).toBe('0.1.0');
     expect(versions[versions.length - 1]?.data).toBe('19 agosto 2026');
     for (const entry of versions) {

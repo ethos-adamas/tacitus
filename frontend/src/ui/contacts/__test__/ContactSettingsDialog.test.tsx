@@ -297,7 +297,12 @@ it('permette di fissare e rimuovere dai fissati la chat del contatto tramite la 
   // When: disattiva Fissa chat in alto
   fireEvent.click(checkbox);
 
-  // Then: rimosso dai fissati
+  // Then: rimosso dai fissati e i pulsanti di gestione restano affiancati nel contenitore responsive
   expect(checkbox.getAttribute('aria-checked')).toBe('false');
   expect(store.getState().chatFissate.ordine).toEqual([]);
+  const managementActions = document.querySelector(
+    '.contact-management .contact-management-actions',
+  );
+  expect(managementActions).not.toBeNull();
+  expect(managementActions?.querySelectorAll('button')).toHaveLength(2);
 });
