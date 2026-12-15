@@ -4,14 +4,20 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
   BellOff,
+  GripVertical,
   PanelLeftClose,
   PenLine,
+  Pin,
   Plus,
   Search,
   ShieldBan,
@@ -20,11 +26,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useChatFissate } from '../../application/hooks/useChatFissate';
 import { useElencoConversazioni } from '../../application/hooks/useElencoConversazioni';
-import {
-  useAzioniGruppi,
-  useElencoGruppi,
-} from '../../application/hooks/useGruppi';
+import { useAzioniGruppi } from '../../application/hooks/useGruppi';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
@@ -37,10 +41,11 @@ import {
 } from '../../application/store/navigazioneSlice';
 import {
   selectIdentitaBloccate,
+  selectInvitiGruppoRicevuti,
   selectRichiesteContattoRicevute,
-  type VoceElencoConversazioni,
-  type VoceElencoGruppo,
+  type VoceChatElenco,
 } from '../../application/store/selectors';
+import type { ChiaveChat } from '../../domain/elencoChat';
 import {
   parseGroupId,
   type GroupId,
@@ -59,11 +64,28 @@ import {
 import type { SearchChatKind } from '../../infrastructure/search/messageSearchIndex';
 import GlobalSearchPanel from '../conversation/GlobalSearchPanel';
 import { Button } from '../kit/Button';
+import ChatContextMenu from './ChatContextMenu';
 import { contactField } from './contactField';
 import { contactStatusLabel, groupStatusPresentation } from './statusLabels';
+import { useChatContextTrigger } from './useChatContextTrigger';
+import { usePinnedChatDrag } from './usePinnedChatDrag';
 
 const CreateGroupDialog = lazy(() => import('../groups/CreateGroupDialog'));
 const AddContactDialog = lazy(() => import('./AddContactDialog'));
+
+type RowContextHandlers = {
+  onContextMenu: (
+    chiave: ChiaveChat,
+    event: ReactMouseEvent<HTMLElement>,
+  ) => void;
+  onRowPointerDown: (
+    chiave: ChiaveChat,
+    event: ReactPointerEvent<HTMLElement>,
+  ) => void;
+  onRowPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
+  onRowPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
+  onRowPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
+};
 
 type IntentRowProps = {
   tacitusId: TacitusId;
@@ -95,19 +117,24 @@ const IntentRow = memo(({ tacitusId }: IntentRowProps) => {
   );
 });
 
-type ConversationRowProps = Extract<
-  VoceElencoConversazioni,
-  { tipo: 'conversazione' }
-> & {
-  onSelect: (tacitusId: TacitusId) => void;
-};
+type ConversationRowProps = Extract<VoceChatElenco, { tipo: 'conversazione' }> &
+  RowContextHandlers & {
+    onSelect: (tacitusId: TacitusId) => void;
+  };
 
 const ConversationRow = memo(
   ({
     attiva,
+    chiave,
+    fissata,
     nickname,
     nicknameOriginale,
     nonLetti,
+    onContextMenu,
+    onRowPointerCancel,
+    onRowPointerDown,
+    onRowPointerMove,
+    onRowPointerUp,
     onSelect,
     rinominato,
     stato,
@@ -115,6 +142,10 @@ const ConversationRow = memo(
   }: ConversationRowProps) => {
     const fotoInAttesa = useSelector(state => !!state.album.offerte[tacitusId]);
     const select = () => onSelect(tacitusId);
+    const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) =>
+      onContextMenu(chiave, event);
+    const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) =>
+      onRowPointerDown(chiave, event);
     const accessibleName = rinominato
       ? `${nickname} (originale: ${nicknameOriginale})`
       : nickname;
@@ -124,10 +155,16 @@ const ConversationRow = memo(
         type="button"
         variant="ghost"
         className={`contact ${stato} ${attiva ? 'selected' : ''}`}
+        data-chat-row={chiave}
         aria-current={attiva ? 'true' : undefined}
-        aria-label={`${accessibleName}, ${label}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-        title={`${accessibleName} · ${label}`}
-        onClick={select}>
+        aria-label={`${accessibleName}, ${label}${fissata ? ', fissata' : ''}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+        title={`${accessibleName} · ${label}${fissata ? ' · fissata' : ''}`}
+        onClick={select}
+        onContextMenu={handleContextMenu}
+        onPointerDown={handlePointerDown}
+        onPointerMove={onRowPointerMove}
+        onPointerUp={onRowPointerUp}
+        onPointerCancel={onRowPointerCancel}>
         <span
           className="avatar"
           data-field={contactField(tacitusId)}
@@ -143,6 +180,9 @@ const ConversationRow = memo(
                 className="contact-renamed-icon"
                 aria-hidden="true"
               />
+            )}
+            {fissata && (
+              <Pin size={13} className="chat-pin-icon" aria-hidden="true" />
             )}
           </span>
           <small className={`contact-state ${stato}`}>{label}</small>
@@ -227,18 +267,26 @@ const GroupInviteRow = memo(
   },
 );
 
-type GroupRowProps = VoceElencoGruppo & {
-  connection: ConnessioneRelay;
-  onSelect: (groupId: GroupId) => void;
-};
+type GroupRowProps = Extract<VoceChatElenco, { tipo: 'gruppo' }> &
+  RowContextHandlers & {
+    connection: ConnessioneRelay;
+    onSelect: (groupId: GroupId) => void;
+  };
 
 const GroupRow = memo(
   ({
     attiva,
+    chiave,
     connection,
+    fissata,
     groupId,
     nome,
     nonLetti,
+    onContextMenu,
+    onRowPointerCancel,
+    onRowPointerDown,
+    onRowPointerMove,
+    onRowPointerUp,
     onSelect,
     onlineCount,
     silenziato,
@@ -251,15 +299,25 @@ const GroupRow = memo(
       'list',
     );
     const select = () => onSelect(groupId);
+    const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) =>
+      onContextMenu(chiave, event);
+    const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) =>
+      onRowPointerDown(chiave, event);
     return (
       <Button
         type="button"
         variant="ghost"
         className={`contact ${stateClass} ${attiva ? 'selected' : ''}`}
+        data-chat-row={chiave}
         aria-current={attiva ? 'true' : undefined}
-        aria-label={`${nome}, ${label}${silenziato ? ', silenziato' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-        title={`${nome} · ${label}${silenziato ? ' · silenziato' : ''}`}
-        onClick={select}>
+        aria-label={`${nome}, ${label}${fissata ? ', fissata' : ''}${silenziato ? ', silenziato' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+        title={`${nome} · ${label}${fissata ? ' · fissata' : ''}${silenziato ? ' · silenziato' : ''}`}
+        onClick={select}
+        onContextMenu={handleContextMenu}
+        onPointerDown={handlePointerDown}
+        onPointerMove={onRowPointerMove}
+        onPointerUp={onRowPointerUp}
+        onPointerCancel={onRowPointerCancel}>
         <span
           className="avatar"
           data-field={contactField(groupId)}
@@ -276,6 +334,9 @@ const GroupRow = memo(
                 aria-hidden="true"
               />
             )}
+            {fissata && (
+              <Pin size={13} className="chat-pin-icon" aria-hidden="true" />
+            )}
           </strong>
           <small className={`contact-state ${stateClass}`}>{label}</small>
         </span>
@@ -283,6 +344,103 @@ const GroupRow = memo(
           <b className={`unread${silenziato ? ' muted' : ''}`}>{nonLetti}</b>
         )}
       </Button>
+    );
+  },
+);
+
+type PinnedChatItemProps = RowContextHandlers & {
+  voce: VoceChatElenco;
+  connection: ConnessioneRelay;
+  collapsed: boolean;
+  canReorder: boolean;
+  onSelectContact: (tacitusId: TacitusId) => void;
+  onSelectGroup: (groupId: GroupId) => void;
+  registerItemRef: (chiave: ChiaveChat, element: HTMLElement | null) => void;
+  onItemPointerDown: (
+    chiave: ChiaveChat,
+    event: ReactPointerEvent<HTMLElement>,
+  ) => void;
+  onItemKeyDown: (
+    chiave: ChiaveChat,
+    event: ReactKeyboardEvent<HTMLElement>,
+  ) => void;
+};
+
+const PinnedChatItem = memo(
+  ({
+    canReorder,
+    collapsed,
+    connection,
+    onContextMenu,
+    onItemKeyDown,
+    onItemPointerDown,
+    onRowPointerCancel,
+    onRowPointerDown,
+    onRowPointerMove,
+    onRowPointerUp,
+    onSelectContact,
+    onSelectGroup,
+    registerItemRef,
+    voce,
+  }: PinnedChatItemProps) => {
+    const chiave = voce.chiave;
+    const setRef = useCallback(
+      (element: HTMLDivElement | null) => registerItemRef(chiave, element),
+      [chiave, registerItemRef],
+    );
+    const handlePointerDown = useCallback(
+      (event: ReactPointerEvent<HTMLDivElement>) =>
+        onItemPointerDown(chiave, event),
+      [chiave, onItemPointerDown],
+    );
+    const handleKeyDown = useCallback(
+      (event: ReactKeyboardEvent<HTMLDivElement>) =>
+        onItemKeyDown(chiave, event),
+      [chiave, onItemKeyDown],
+    );
+    const displayLabel = voce.tipo === 'gruppo' ? voce.nome : voce.nickname;
+
+    return (
+      <div
+        ref={setRef}
+        className="pinned-chat-item"
+        role="listitem"
+        data-chat-key={chiave}
+        onPointerDown={handlePointerDown}
+        onKeyDown={handleKeyDown}>
+        {voce.tipo === 'gruppo' ? (
+          <GroupRow
+            {...voce}
+            connection={connection}
+            onSelect={onSelectGroup}
+            onContextMenu={onContextMenu}
+            onRowPointerDown={onRowPointerDown}
+            onRowPointerMove={onRowPointerMove}
+            onRowPointerUp={onRowPointerUp}
+            onRowPointerCancel={onRowPointerCancel}
+          />
+        ) : (
+          <ConversationRow
+            {...voce}
+            onSelect={onSelectContact}
+            onContextMenu={onContextMenu}
+            onRowPointerDown={onRowPointerDown}
+            onRowPointerMove={onRowPointerMove}
+            onRowPointerUp={onRowPointerUp}
+            onRowPointerCancel={onRowPointerCancel}
+          />
+        )}
+        {canReorder && !collapsed && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="pinned-drag-handle icon-button"
+            aria-label={`Riordina chat fissata ${displayLabel}`}
+            title="Trascina per riordinare">
+            <GripVertical size={15} aria-hidden="true" />
+          </Button>
+        )}
+      </div>
     );
   },
 );
@@ -402,10 +560,12 @@ const ConversationList = () => {
       : undefined,
   );
   const { seleziona, voci } = useElencoConversazioni();
-  const { gruppi, invitiRicevuti } = useElencoGruppi();
+  const invitiRicevuti = useSelector(selectInvitiGruppoRicevuti);
   const { accettaInvito, rifiutaInvito, selezionaGruppo } = useAzioniGruppi();
   const { accettaRichiesta, bloccaRichiesta, rifiutaRichiesta } =
     useRelazioni();
+  const { alternaFissaChat, fissate, recenti, riordinaChatFissate } =
+    useChatFissate();
   const richiesteRicevute = useSelector(selectRichiesteContattoRicevute);
   const blocchi = useSelector(selectIdentitaBloccate);
 
@@ -413,10 +573,40 @@ const ConversationList = () => {
     () => voci.filter(voce => voce.tipo === 'intento'),
     [voci],
   );
-  const conversazioni = useMemo(
-    () => voci.filter(voce => voce.tipo === 'conversazione'),
-    [voci],
-  );
+  const allChats = useMemo(() => [...fissate, ...recenti], [fissate, recenti]);
+  const pinnedKeys = useMemo(() => fissate.map(voce => voce.chiave), [fissate]);
+
+  const isDraggingRef = useRef<() => boolean>(() => false);
+  const isDragActive = useCallback(() => isDraggingRef.current(), []);
+
+  const {
+    activeTarget: contextMenuTarget,
+    cancelLongPress,
+    closeMenu: closeContextMenu,
+    handleRowContextMenu,
+    handleRowPointerCancel,
+    handleRowPointerDown,
+    handleRowPointerMove,
+    handleRowPointerUp,
+  } = useChatContextTrigger({ fissate, isDragActive, recenti });
+
+  const {
+    announcement,
+    handleItemKeyDown,
+    handleItemPointerDown,
+    isDragging,
+    listRef: pinnedListRef,
+    registerItemRef,
+  } = usePinnedChatDrag({
+    keys: pinnedKeys,
+    disabled: collapsed || fissate.length < 2,
+    onReorder: riordinaChatFissate,
+    onDragStart: cancelLongPress,
+  });
+
+  useLayoutEffect(() => {
+    isDraggingRef.current = isDragging;
+  }, [isDragging]);
 
   const [initialLinkId] = useState<TacitusId | undefined>(
     () => capturePendingContactLink() ?? readPendingContactLink(),
@@ -424,7 +614,10 @@ const ConversationList = () => {
   const [initialLinkIsContact] = useState(
     () =>
       !!initialLinkId &&
-      conversazioni.some(voce => voce.tacitusId === initialLinkId),
+      allChats.some(
+        voce =>
+          voce.tipo === 'conversazione' && voce.tacitusId === initialLinkId,
+      ),
   );
   const shouldOpenInitialDialog =
     !!initialLinkId && initialLinkId !== mioTacitusId && !initialLinkIsContact;
@@ -454,18 +647,20 @@ const ConversationList = () => {
       if (kind === 'salvati') {
         dispatch(messaggiSalvatiSelezionati(true));
       } else if (kind === 'gruppo') {
-        const matchedGroupId =
-          gruppi.find(gruppo => gruppo.groupId === scopeId)?.groupId ??
-          parseGroupId(scopeId);
-        selezionaGruppo(matchedGroupId);
+        const matchedGroup = allChats.find(
+          (voce): voce is Extract<VoceChatElenco, { tipo: 'gruppo' }> =>
+            voce.tipo === 'gruppo' && voce.groupId === scopeId,
+        );
+        selezionaGruppo(matchedGroup?.groupId ?? parseGroupId(scopeId));
       } else {
-        const matchedContactId =
-          conversazioni.find(voce => voce.tacitusId === scopeId)?.tacitusId ??
-          parseTacitusId(scopeId);
-        seleziona(matchedContactId);
+        const matchedContact = allChats.find(
+          (voce): voce is Extract<VoceChatElenco, { tipo: 'conversazione' }> =>
+            voce.tipo === 'conversazione' && voce.tacitusId === scopeId,
+        );
+        seleziona(matchedContact?.tacitusId ?? parseTacitusId(scopeId));
       }
     },
-    [conversazioni, dispatch, gruppi, seleziona, selezionaGruppo],
+    [allChats, dispatch, seleziona, selezionaGruppo],
   );
 
   const handleGlobalSelectChat = useCallback(
@@ -510,10 +705,10 @@ const ConversationList = () => {
     }
   }, [dispatch, initialLinkId, initialLinkIsContact, mioTacitusId, seleziona]);
 
-  const conversazioniRef = useRef(conversazioni);
+  const allChatsRef = useRef(allChats);
   useEffect(() => {
-    conversazioniRef.current = conversazioni;
-  }, [conversazioni]);
+    allChatsRef.current = allChats;
+  }, [allChats]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -524,7 +719,11 @@ const ConversationList = () => {
         dispatch(erroreMostrato('Questo è il tuo link di contatto.'));
         return;
       }
-      if (conversazioniRef.current.some(voce => voce.tacitusId === targetId)) {
+      if (
+        allChatsRef.current.some(
+          voce => voce.tipo === 'conversazione' && voce.tacitusId === targetId,
+        )
+      ) {
         seleziona(targetId);
         return;
       }
@@ -553,8 +752,11 @@ const ConversationList = () => {
   const isEmpty =
     richiesteRicevute.length === 0 &&
     invitiRicevuti.length === 0 &&
-    gruppi.length === 0 &&
-    voci.length === 0;
+    intenti.length === 0 &&
+    fissate.length === 0 &&
+    recenti.length === 0;
+
+  const canReorderPinned = fissate.length >= 2;
 
   return (
     <aside
@@ -655,21 +857,59 @@ const ConversationList = () => {
           {intenti.map(voce => (
             <IntentRow key={voce.tacitusId} tacitusId={voce.tacitusId} />
           ))}
-          {gruppi.map(gruppo => (
-            <GroupRow
-              key={gruppo.groupId}
-              {...gruppo}
-              connection={connection}
-              onSelect={selezionaGruppo}
-            />
-          ))}
-          {conversazioni.map(voce => (
-            <ConversationRow
-              key={voce.tacitusId}
-              {...voce}
-              onSelect={seleziona}
-            />
-          ))}
+          {fissate.length > 0 && (
+            <div
+              ref={pinnedListRef}
+              className={`pinned-chat-list${recenti.length > 0 ? ' has-recent' : ''}`}
+              role="list"
+              aria-label="Chat fissate">
+              {fissate.map(voce => (
+                <PinnedChatItem
+                  key={voce.chiave}
+                  voce={voce}
+                  connection={connection}
+                  collapsed={collapsed}
+                  canReorder={canReorderPinned}
+                  onSelectContact={seleziona}
+                  onSelectGroup={selezionaGruppo}
+                  onContextMenu={handleRowContextMenu}
+                  onRowPointerDown={handleRowPointerDown}
+                  onRowPointerMove={handleRowPointerMove}
+                  onRowPointerUp={handleRowPointerUp}
+                  onRowPointerCancel={handleRowPointerCancel}
+                  registerItemRef={registerItemRef}
+                  onItemPointerDown={handleItemPointerDown}
+                  onItemKeyDown={handleItemKeyDown}
+                />
+              ))}
+            </div>
+          )}
+          {recenti.map(voce =>
+            voce.tipo === 'gruppo' ? (
+              <GroupRow
+                key={voce.chiave}
+                {...voce}
+                connection={connection}
+                onSelect={selezionaGruppo}
+                onContextMenu={handleRowContextMenu}
+                onRowPointerDown={handleRowPointerDown}
+                onRowPointerMove={handleRowPointerMove}
+                onRowPointerUp={handleRowPointerUp}
+                onRowPointerCancel={handleRowPointerCancel}
+              />
+            ) : (
+              <ConversationRow
+                key={voce.chiave}
+                {...voce}
+                onSelect={seleziona}
+                onContextMenu={handleRowContextMenu}
+                onRowPointerDown={handleRowPointerDown}
+                onRowPointerMove={handleRowPointerMove}
+                onRowPointerUp={handleRowPointerUp}
+                onRowPointerCancel={handleRowPointerCancel}
+              />
+            ),
+          )}
         </>
       )}
       {blocchi.length > 0 && (
@@ -680,6 +920,15 @@ const ConversationList = () => {
           ))}
         </section>
       )}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
+      <ChatContextMenu
+        target={contextMenuTarget}
+        onTogglePin={alternaFissaChat}
+        onReorder={riordinaChatFissate}
+        onClose={closeContextMenu}
+      />
     </aside>
   );
 };

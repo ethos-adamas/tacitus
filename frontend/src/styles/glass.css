@@ -169,6 +169,13 @@
     0 4px 14px var(--glass-shadow-subtle);
 }
 
+:root[data-surface='glass'] .pinned-chat-item[data-dragging='true'] {
+  background: var(--glass-popover);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 10px 26px var(--glass-shadow-subtle);
+}
+
 /* Overlays, popovers, dialogs, menus, jump pills & toasts */
 :root[data-surface='glass'] .settings-panel {
   background: var(--glass-popover);
@@ -194,6 +201,7 @@
 }
 
 :root[data-surface='glass'] .message-context-popover,
+:root[data-surface='glass'] .chat-context-menu,
 :root[data-surface='glass'] .reaction-details-popover,
 :root[data-surface='glass'] .reaction-bar,
 :root[data-surface='glass'] .message-context-actions,
@@ -330,6 +338,7 @@
   :root[data-surface='glass'] [role='alertdialog'],
   :root[data-surface='glass'] .app-dialog-overlay,
   :root[data-surface='glass'] .message-context-popover,
+  :root[data-surface='glass'] .chat-context-menu,
   :root[data-surface='glass'] .reaction-details-popover,
   :root[data-surface='glass'] .reaction-bar,
   :root[data-surface='glass'] .message-context-actions,
@@ -388,6 +397,7 @@
     [role='dialog']:not(.photo-viewer):not(.message-context-sheet),
   :root[data-surface='glass'] [role='alertdialog'],
   :root[data-surface='glass'] .message-context-popover,
+  :root[data-surface='glass'] .chat-context-menu,
   :root[data-surface='glass'] .reaction-details-popover,
   :root[data-surface='glass'] .reaction-bar,
   :root[data-surface='glass'] .message-context-actions,
@@ -400,7 +410,8 @@
   :root[data-surface='glass'] .new-messages-jump,
   :root[data-surface='glass'] .chat-media-jump,
   :root[data-surface='glass'] .album-preview,
-  :root[data-surface='glass'] .album-transfer-status {
+  :root[data-surface='glass'] .album-transfer-status,
+  :root[data-surface='glass'] .pinned-chat-item[data-dragging='true'] {
     background: var(--surface);
   }
 
@@ -431,6 +442,7 @@
   :root[data-surface='glass'] [role='alertdialog'],
   :root[data-surface='glass'] .app-dialog-overlay,
   :root[data-surface='glass'] .message-context-popover,
+  :root[data-surface='glass'] .chat-context-menu,
   :root[data-surface='glass'] .reaction-details-popover,
   :root[data-surface='glass'] .reaction-bar,
   :root[data-surface='glass'] .message-context-actions,
@@ -454,6 +466,7 @@
     [role='dialog']:not(.photo-viewer):not(.message-context-sheet),
   :root[data-surface='glass'] [role='alertdialog'],
   :root[data-surface='glass'] .chat-search-bar,
+  :root[data-surface='glass'] .chat-context-menu,
   :root[data-surface='glass'] .album-preview,
   :root[data-surface='glass'] .album-transfer-status,
   :root[data-surface='glass'] .toast {

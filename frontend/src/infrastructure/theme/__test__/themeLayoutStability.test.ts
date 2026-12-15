@@ -918,4 +918,73 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     applyTheme('evangelion');
     expect(document.documentElement.dataset.surface).toBe('flat');
   });
+
+  it('stila chat fissate, maniglia drag e menu contestuale su tutti e 4 i temi con zero layout shift e prefers-reduced-motion', async () => {
+    // Given: i fogli di stile modulari e il tema Evangelion
+    const css = await loadIndexCss();
+    const glassCss = await readStylesheetFile('src/styles/glass.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    // When: si estraggono le regole di chat fissate, drag, menu contestuale e reduced-motion
+    const pinnedListHasRecent = extractRuleBody(
+      css,
+      /\.pinned-chat-list\.has-recent\s*\{([^}]+)\}/,
+    );
+    const pinnedItem = extractRuleBody(
+      css,
+      /\n\.pinned-chat-item\s*\{([^}]+)\}/,
+    );
+    const pinnedItemDragging = extractRuleBody(
+      css,
+      /\n\.pinned-chat-item\[data-dragging='true'\]\s*\{([^}]+)\}/,
+    );
+    const dragHandle = extractRuleBody(
+      css,
+      /\n\.pinned-drag-handle\s*\{([^}]+)\}/,
+    );
+    const pinIcon = extractRuleBody(css, /\n\.chat-pin-icon\s*\{([^}]+)\}/);
+    const contextMenu = extractRuleBody(
+      css,
+      /\n\.chat-context-menu\s*\{([^}]+)\}/,
+    );
+    const contextMenuItem = extractRuleBody(
+      css,
+      /\n\.chat-context-menu-item\s*\{([^}]+)\}/,
+    );
+    const reducedMotionBlock =
+      css.match(
+        /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/,
+      )?.[1] ?? '';
+
+    // Then: separatore fissate/recenti, drag surface senza will-change permanente e handle touch-action: none
+    expect(pinnedListHasRecent).toMatch(
+      /border-bottom:\s*1px solid var\(--line\)\s*;/,
+    );
+    expect(pinnedItem).not.toMatch(/will-change:\s*transform/);
+    expect(pinnedItemDragging).toMatch(/z-index:\s*5\s*;/);
+    expect(pinnedItemDragging).toMatch(/cursor:\s*grabbing\s*;/);
+    expect(pinnedItemDragging).toMatch(/will-change:\s*transform\s*;/);
+    expect(dragHandle).toMatch(/touch-action:\s*none\s*;/);
+    expect(css).toMatch(
+      /\.sidebar-collapsed\s+\.pinned-drag-handle\s*\{[^}]*display:\s*none\s*;/,
+    );
+    expect(pinIcon).toMatch(/flex-shrink:\s*0\s*;/);
+    expect(pinIcon).toMatch(/color:\s*var\(--muted\)\s*;/);
+
+    // Then: menu contestuale con raggio tokenizzato, line-height in px, supporto glass e stile Evangelion
+    expect(contextMenu).toMatch(/border-radius:\s*var\(--radius-control\)\s*;/);
+    expect(contextMenuItem).toContain('calc(14px * var(--ui))/20px');
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.chat-context-menu\b/,
+    );
+    expect(evaCss).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\.chat-context-menu\s*\{[^}]*var\(--line-strong\)/,
+    );
+    expect(evaCss).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\.pinned-chat-item\[data-dragging='true'\]\s*\{[^}]*var\(--line-strong\)/,
+    );
+    expect(reducedMotionBlock).toMatch(
+      /\.pinned-chat-item\s*\{[^}]*transition:\s*none\s*;/,
+    );
+  });
 });

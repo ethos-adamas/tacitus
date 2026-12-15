@@ -232,6 +232,38 @@
   align-self: center;
 }
 
+.chat-context-menu {
+  position: fixed;
+  z-index: 70;
+  display: grid;
+  gap: 2px;
+  min-width: 196px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--overlay-shadow);
+  outline: none;
+}
+
+.chat-context-menu-item {
+  width: 100%;
+  min-height: 40px;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: max(0px, calc(var(--radius-control) - 4px));
+  font: 500 calc(14px * var(--ui))/20px var(--font-ui);
+  text-align: left;
+}
+
 /* Settings popover & dialogs. Radix owns focus, portals, dismissal and semantics. */
 .settings-panel {
   width: min(360px, calc(100vw - 32px));
@@ -1259,6 +1291,10 @@
   .toast.toast-exiting {
     transform: none;
   }
+
+  .pinned-chat-item {
+    transition: none;
+  }
 }
 
 @media (forced-colors: active) {
@@ -1284,6 +1320,7 @@
   .reply-quote,
   .message-context-popover,
   .message-context-actions,
+  .chat-context-menu,
   .reaction-bar,
   .unread-reaction-jump,
   .new-messages-jump,
@@ -1311,9 +1348,14 @@
   }
 
   .contact-renamed-icon,
-  .conversation-title .contact-renamed-icon {
+  .conversation-title .contact-renamed-icon,
+  .chat-pin-icon {
     color: currentColor;
     opacity: 1;
+  }
+
+  .pinned-chat-item[data-dragging='true'] {
+    outline: 2px solid Highlight;
   }
 
   .changelog-unread-dot {

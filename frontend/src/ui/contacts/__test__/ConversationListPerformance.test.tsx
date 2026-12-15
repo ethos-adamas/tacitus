@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import {
   act,
   cleanup,
@@ -7,6 +8,7 @@ import {
 } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { chatFissataAlternata } from '../../../application/store/chatFissateSlice';
 import { bozzaAggiornata } from '../../../application/store/conversazioniSlice';
 import {
   contattoAssociato,
@@ -15,6 +17,7 @@ import {
   sessioneSicuraStabilita,
 } from '../../../application/store/eventi';
 import { createTestStore } from '../../../application/store/store';
+import { chiaveChatContatto } from '../../../domain/elencoChat';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import ConversationList from '../ConversationList';
 
@@ -128,5 +131,44 @@ describe('ConversationList render & listener isolation', () => {
     expect(
       removeSpy.mock.calls.filter(call => call[0] === 'hashchange'),
     ).toHaveLength(0);
+  });
+
+  it('non ri-renderizza ConversationList durante la digitazione di bozze con chat fissate e recenti', () => {
+    // Given
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+    );
+    store.dispatch(sessioneSicuraStabilita(bobId));
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: carolId,
+        nickname: 'carol',
+        online: true,
+      }),
+    );
+    store.dispatch(sessioneSicuraStabilita(carolId));
+    store.dispatch(chatFissataAlternata(chiaveChatContatto(bobId)));
+
+    const onRender = vi.fn();
+    render(
+      <Provider store={store}>
+        <Profiler id="conversation-list" onRender={onRender}>
+          <ConversationList />
+        </Profiler>
+      </Provider>,
+    );
+    onRender.mockClear();
+
+    // When: digita bozze su chat fissata e chat recente
+    act(() => {
+      store.dispatch(bozzaAggiornata({ tacitusId: bobId, bozza: 'c' }));
+      store.dispatch(bozzaAggiornata({ tacitusId: bobId, bozza: 'ciao' }));
+      store.dispatch(bozzaAggiornata({ tacitusId: carolId, bozza: 'hey' }));
+    });
+
+    // Then: zero re-render
+    expect(onRender).not.toHaveBeenCalled();
   });
 });

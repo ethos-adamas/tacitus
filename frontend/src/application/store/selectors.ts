@@ -1,6 +1,13 @@
 import { createSelector } from '@reduxjs/toolkit';
 import type { Conversazione } from '../../domain/conversazioni';
 import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+  ordinaVociChat,
+  ultimoTimestampChat,
+  type ChiaveChat,
+} from '../../domain/elencoChat';
+import {
   isGruppoSilenziato,
   type GroupId,
   type Gruppo,
@@ -15,6 +22,24 @@ import type { TacitusId } from '../../domain/tacitusId';
 import type { RootState } from './store';
 
 const EMPTY_PRESENCES: Record<TacitusId, boolean> = {};
+const EMPTY_CHAT_FISSATE: readonly ChiaveChat[] = [];
+
+const lastTimestampByMessagesRef = new WeakMap<
+  readonly { creatoIl: number }[],
+  { length: number; value: number }
+>();
+
+const cachedUltimoTimestampChat = (
+  messaggi: readonly { creatoIl: number }[],
+): number => {
+  const cached = lastTimestampByMessagesRef.get(messaggi);
+  if (cached !== undefined && cached.length === messaggi.length) {
+    return cached.value;
+  }
+  const value = ultimoTimestampChat(messaggi);
+  lastTimestampByMessagesRef.set(messaggi, { length: messaggi.length, value });
+  return value;
+};
 
 const sameShallowRecord = <T extends Record<string, unknown>>(
   left: T,
@@ -124,6 +149,50 @@ const selectNonLettiPerGruppo = createSelector(
     },
   },
 );
+
+const selectUltimoMessaggioPerContatto = createSelector(
+  [(state: RootState) => state.conversazioni.perContatto],
+  (perContatto): Record<string, number> => {
+    const map: Record<string, number> = {};
+    for (const id of Object.keys(perContatto)) {
+      const ts = cachedUltimoTimestampChat(
+        perContatto[id as TacitusId].messaggi,
+      );
+      if (ts > 0) map[id] = ts;
+    }
+    return map;
+  },
+  {
+    memoizeOptions: {
+      resultEqualityCheck: sameShallowRecord,
+    },
+  },
+);
+
+const selectUltimoMessaggioPerGruppo = createSelector(
+  [(state: RootState) => state.gruppi.perGruppo],
+  (perGruppo): Record<string, number> => {
+    const map: Record<string, number> = {};
+    for (const id of Object.keys(perGruppo)) {
+      const ts = cachedUltimoTimestampChat(perGruppo[id as GroupId].messaggi);
+      if (ts > 0) map[id] = ts;
+    }
+    return map;
+  },
+  {
+    memoizeOptions: {
+      resultEqualityCheck: sameShallowRecord,
+    },
+  },
+);
+
+export const selectChatFissate = (state: RootState): readonly ChiaveChat[] =>
+  state.chatFissate?.ordine ?? EMPTY_CHAT_FISSATE;
+
+export const selectIsChatFissata = (
+  state: RootState,
+  chiave: ChiaveChat,
+): boolean => selectChatFissate(state).includes(chiave);
 
 export const selectTotalUnread = createSelector(
   [selectNonLettiPerContatto, selectNonLettiPerGruppo],
@@ -388,6 +457,87 @@ export const selectElencoGruppi = createSelector(
   {
     memoizeOptions: {
       resultEqualityCheck: sameShallowList,
+    },
+  },
+);
+
+export type VoceChatElenco =
+  | (Extract<VoceElencoConversazioni, { tipo: 'conversazione' }> & {
+      chiave: ChiaveChat;
+      ultimoMessaggioIl: number;
+      fissata: boolean;
+    })
+  | (VoceElencoGruppo & {
+      tipo: 'gruppo';
+      chiave: ChiaveChat;
+      ultimoMessaggioIl: number;
+      fissata: boolean;
+    });
+
+const sameOrderedChatList = (
+  left: {
+    fissate: readonly VoceChatElenco[];
+    recenti: readonly VoceChatElenco[];
+  },
+  right: {
+    fissate: readonly VoceChatElenco[];
+    recenti: readonly VoceChatElenco[];
+  },
+): boolean =>
+  sameShallowList(left.fissate, right.fissate) &&
+  sameShallowList(left.recenti, right.recenti);
+
+export const selectElencoChatOrdinato = createSelector(
+  [
+    selectElencoGruppi,
+    selectElencoConversazioni,
+    selectUltimoMessaggioPerGruppo,
+    selectUltimoMessaggioPerContatto,
+    selectChatFissate,
+  ],
+  (
+    gruppi,
+    conversazioni,
+    ultimoPerGruppo,
+    ultimoPerContatto,
+    chatFissate,
+  ): { fissate: VoceChatElenco[]; recenti: VoceChatElenco[] } => {
+    const pinnedSet = new Set<ChiaveChat>(chatFissate);
+    const voci: VoceChatElenco[] = [
+      ...gruppi.map(gruppo => {
+        const chiave = chiaveChatGruppo(gruppo.groupId);
+        return {
+          ...gruppo,
+          tipo: 'gruppo' as const,
+          chiave,
+          ultimoMessaggioIl: ultimoPerGruppo[gruppo.groupId] ?? 0,
+          fissata: pinnedSet.has(chiave),
+        };
+      }),
+      ...conversazioni
+        .filter(
+          (
+            voce,
+          ): voce is Extract<
+            VoceElencoConversazioni,
+            { tipo: 'conversazione' }
+          > => voce.tipo === 'conversazione',
+        )
+        .map(conv => {
+          const chiave = chiaveChatContatto(conv.tacitusId);
+          return {
+            ...conv,
+            chiave,
+            ultimoMessaggioIl: ultimoPerContatto[conv.tacitusId] ?? 0,
+            fissata: pinnedSet.has(chiave),
+          };
+        }),
+    ];
+    return ordinaVociChat(voci, chatFissate);
+  },
+  {
+    memoizeOptions: {
+      resultEqualityCheck: sameOrderedChatList,
     },
   },
 );

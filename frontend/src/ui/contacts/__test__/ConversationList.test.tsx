@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
 import { offertaAlbumRicevuta } from '../../../application/store/albumSlice';
+import { chatFissataAlternata } from '../../../application/store/chatFissateSlice';
 import { dispositivoLocaleImpostato } from '../../../application/store/dispositiviSlice';
 import {
   contattoAssociato,
@@ -18,12 +19,18 @@ import {
   invitoGruppoRicevuto,
   membroGruppoOnlineRicevuto,
   messaggioGruppoRicevuto,
+  messaggioInviato,
+  messaggioRicevuto,
   richiestaContattoRicevuta,
   sessioneSicuraStabilita,
 } from '../../../application/store/eventi';
 import { gruppoCreato } from '../../../application/store/gruppiSlice';
 import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
 import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
+import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+} from '../../../domain/elencoChat';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { clearPendingContactLink } from '../../../infrastructure/contacts/contactLink';
@@ -553,5 +560,444 @@ describe('elenco delle Conversazioni', () => {
 
     // Then: anche l’invito di gruppo dal contatto rinominato mostra il nome locale
     expect(screen.getByText('Invito da Roberto lavoro')).toBeDefined();
+  });
+
+  it('ordina contatti e gruppi insieme per messaggio più recente e porta in cima la chat quando riceve o invia un nuovo messaggio', () => {
+    // Given
+    const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    const store = createTestStore();
+
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+    );
+    store.dispatch(sessioneSicuraStabilita(bobId));
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: carolId,
+        nickname: 'Carol',
+        online: true,
+      }),
+    );
+    store.dispatch(sessioneSicuraStabilita(carolId));
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Studio',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk-alice',
+          epoca: 1,
+          firma: 'sig-self',
+        },
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          [bobId]: { tacitusId: bobId, nickname: 'Bob', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: 'm-bob-1',
+          direzione: 'ricevuto',
+          testo: 'ciao bob',
+          creatoIl: 1_000,
+        },
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoRicevuto({
+        groupId,
+        messaggio: {
+          id: 'm-grp-1',
+          mittenteId: bobId,
+          mittenteNickname: 'Bob',
+          direzione: 'ricevuto',
+          testo: 'ciao gruppo',
+          creatoIl: 2_000,
+        },
+      }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: carolId,
+        messaggio: {
+          id: 'm-carol-1',
+          direzione: 'ricevuto',
+          testo: 'ciao carol',
+          creatoIl: 3_000,
+        },
+      }),
+    );
+
+    // When
+    const { container } = render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    const chatKeysInOrder = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[data-chat-row]'),
+      ).map(el => el.dataset.chatRow);
+
+    // Then: Carol (3000) > Studio (2000) > Bob (1000)
+    expect(chatKeysInOrder()).toEqual([
+      chiaveChatContatto(carolId),
+      chiaveChatGruppo(groupId),
+      chiaveChatContatto(bobId),
+    ]);
+
+    // When: invia un messaggio più recente a Bob (4000)
+    act(() => {
+      store.dispatch(
+        messaggioInviato({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'm-bob-2',
+            direzione: 'inviato',
+            testo: 'risposta a bob',
+            creatoIl: 4_000,
+          },
+        }),
+      );
+    });
+
+    // Then: Bob sale in cima
+    expect(chatKeysInOrder()).toEqual([
+      chiaveChatContatto(bobId),
+      chiaveChatContatto(carolId),
+      chiaveChatGruppo(groupId),
+    ]);
+  });
+
+  it('permette di fissare, mantenere in alto rispetto ai nuovi messaggi, riordinare e rimuovere chat fissate da menu contestuale e drag', () => {
+    // Given
+    const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    const store = createTestStore();
+
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+    );
+    store.dispatch(sessioneSicuraStabilita(bobId));
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: carolId,
+        nickname: 'Carol',
+        online: true,
+      }),
+    );
+    store.dispatch(sessioneSicuraStabilita(carolId));
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Studio',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk-alice',
+          epoca: 1,
+          firma: 'sig-self',
+        },
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          [bobId]: { tacitusId: bobId, nickname: 'Bob', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    const { container } = render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    const chatKeysInOrder = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[data-chat-row]'),
+      ).map(el => el.dataset.chatRow);
+
+    // When: tasto destro su Bob -> Fissa in alto
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Bob, Online' }), {
+      clientX: 100,
+      clientY: 120,
+    });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Fissa in alto' }));
+
+    // Then: Bob appare nella sezione Chat fissate con icona pin, aria-label e title aggiornati, senza maniglia drag (1 sola fissata)
+    const pinnedList = screen.getByRole('list', { name: 'Chat fissate' });
+    expect(pinnedList.className).toContain('has-recent');
+    const pinnedBobButton = screen.getByRole('button', {
+      name: 'Bob, Online, fissata',
+    });
+    expect(pinnedBobButton.getAttribute('title')).toBe(
+      'Bob · Online · fissata',
+    );
+    expect(pinnedBobButton.querySelector('.chat-pin-icon')).not.toBeNull();
+    expect(container.querySelector('.pinned-drag-handle')).toBeNull();
+
+    // When: Carol (non fissata) riceve un messaggio molto più recente -> Bob resta comunque in cima
+    act(() => {
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: carolId,
+          messaggio: {
+            id: 'm-carol-new',
+            direzione: 'ricevuto',
+            testo: 'nuovissimo',
+            creatoIl: 9_999,
+          },
+        }),
+      );
+    });
+    expect(chatKeysInOrder()[0]).toBe(chiaveChatContatto(bobId));
+    expect(chatKeysInOrder()[1]).toBe(chiaveChatContatto(carolId));
+
+    // When: tasto destro sul gruppo Studio -> Fissa in alto (ora 2 fissate: [Studio, Bob])
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Studio/ }), {
+      clientX: 100,
+      clientY: 200,
+    });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Fissa in alto' }));
+
+    // Then: entrambe fissate con maniglie di riordino
+    expect(chatKeysInOrder()).toEqual([
+      chiaveChatGruppo(groupId),
+      chiaveChatContatto(bobId),
+      chiaveChatContatto(carolId),
+    ]);
+    expect(container.querySelectorAll('.pinned-drag-handle')).toHaveLength(2);
+    expect(
+      screen.getByRole('button', { name: /Studio.*fissata/ }),
+    ).toBeDefined();
+
+    // When: menu contestuale su Studio -> Sposta giù
+    fireEvent.contextMenu(
+      screen.getByRole('button', { name: /Studio.*fissata/ }),
+      { clientX: 100, clientY: 100 },
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sposta giù' }));
+
+    // Then: Bob torna primo, Studio secondo
+    expect(chatKeysInOrder()).toEqual([
+      chiaveChatContatto(bobId),
+      chiaveChatGruppo(groupId),
+      chiaveChatContatto(carolId),
+    ]);
+
+    // When: riordino drag-and-drop tra chat fissate (Bob verso il basso)
+    const pinnedItems = Array.from(
+      container.querySelectorAll<HTMLElement>('.pinned-chat-item'),
+    );
+    pinnedItems.forEach((item, index) => {
+      const top = index * 62;
+      vi.spyOn(item, 'getBoundingClientRect').mockReturnValue({
+        x: 0,
+        y: top,
+        top,
+        left: 0,
+        width: 300,
+        height: 60,
+        right: 300,
+        bottom: top + 60,
+        toJSON: () => ({}),
+      });
+    });
+    fireEvent.pointerDown(pinnedItems[0], {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      isPrimary: true,
+      clientY: 30,
+    });
+    fireEvent.pointerMove(window, {
+      pointerId: 1,
+      pointerType: 'mouse',
+      clientY: 95,
+    });
+    fireEvent.pointerUp(window, {
+      pointerId: 1,
+      pointerType: 'mouse',
+      clientY: 95,
+    });
+
+    // Then: Studio torna primo, Bob secondo
+    expect(chatKeysInOrder()).toEqual([
+      chiaveChatGruppo(groupId),
+      chiaveChatContatto(bobId),
+      chiaveChatContatto(carolId),
+    ]);
+
+    // When: menu contestuale su Bob -> Rimuovi dai fissati
+    fireEvent.contextMenu(
+      screen.getByRole('button', { name: 'Bob, Online, fissata' }),
+      { clientX: 100, clientY: 160 },
+    );
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Rimuovi dai fissati' }),
+    );
+
+    // Then: Bob torna tra i recenti e resta solo Studio fissata (nessuna maniglia drag)
+    expect(screen.getByRole('button', { name: 'Bob, Online' })).toBeDefined();
+    expect(container.querySelector('.pinned-drag-handle')).toBeNull();
+  });
+
+  it('apre il menu contestuale con pressione prolungata touch senza aprire la chat', () => {
+    // Given
+    vi.useFakeTimers();
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: carolId,
+        nickname: 'Carol',
+        online: true,
+      }),
+    );
+    store.dispatch(sessioneSicuraStabilita(carolId));
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+    );
+    store.dispatch(sessioneSicuraStabilita(bobId));
+    const initialActiveId =
+      store.getState().conversazioni.idConversazioneAttiva;
+
+    try {
+      render(
+        <Provider store={store}>
+          <ConversationList />
+        </Provider>,
+      );
+
+      const bobButton = screen.getByRole('button', { name: 'Bob, Online' });
+
+      // When: touch hold per 450ms senza muovere il dito
+      fireEvent.pointerDown(bobButton, {
+        pointerId: 7,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 80,
+        clientY: 90,
+      });
+      act(() => {
+        vi.advanceTimersByTime(460);
+      });
+      fireEvent.pointerUp(window, {
+        pointerId: 7,
+        pointerType: 'touch',
+        clientX: 80,
+        clientY: 90,
+      });
+      fireEvent.click(bobButton);
+
+      // Then: il menu contestuale è aperto e la conversazione NON è cambiata su Bob
+      expect(
+        screen.getByRole('menu', { name: 'Azioni per Bob' }),
+      ).toBeDefined();
+      expect(store.getState().conversazioni.idConversazioneAttiva).toBe(
+        initialActiveId,
+      );
+      expect(store.getState().conversazioni.idConversazioneAttiva).not.toBe(
+        bobId,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('non apre il menu contestuale quando si fa tasto destro durante un drag attivo e annulla il riordino', () => {
+    // Given
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+    );
+    store.dispatch(sessioneSicuraStabilita(bobId));
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: carolId,
+        nickname: 'Carol',
+        online: true,
+      }),
+    );
+    store.dispatch(sessioneSicuraStabilita(carolId));
+    store.dispatch(chatFissataAlternata(chiaveChatContatto(bobId)));
+    store.dispatch(chatFissataAlternata(chiaveChatContatto(carolId)));
+
+    const { container } = render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    const pinnedItems = Array.from(
+      container.querySelectorAll<HTMLElement>('.pinned-chat-item'),
+    );
+    pinnedItems.forEach((item, index) => {
+      const top = index * 62;
+      vi.spyOn(item, 'getBoundingClientRect').mockReturnValue({
+        x: 0,
+        y: top,
+        top,
+        left: 0,
+        width: 300,
+        height: 60,
+        right: 300,
+        bottom: top + 60,
+        toJSON: () => ({}),
+      });
+    });
+
+    // When: avvia un drag su Carol e fa click destro mentre il drag è in corso
+    const carolButton = screen.getByRole('button', {
+      name: 'Carol, Online, fissata',
+    });
+    fireEvent.pointerDown(pinnedItems[0], {
+      pointerId: 8,
+      pointerType: 'mouse',
+      button: 0,
+      isPrimary: true,
+      clientY: 30,
+    });
+    fireEvent.pointerMove(window, {
+      pointerId: 8,
+      pointerType: 'mouse',
+      clientY: 95,
+    });
+    fireEvent.contextMenu(carolButton, { clientX: 80, clientY: 95 });
+
+    // Then: il menu contestuale NON si apre e il drag è stato annullato
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(
+      screen
+        .getByRole('list', { name: 'Chat fissate' })
+        .getAttribute('data-reordering'),
+    ).toBeNull();
   });
 });

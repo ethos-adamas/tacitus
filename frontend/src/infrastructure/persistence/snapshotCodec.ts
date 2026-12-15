@@ -1,5 +1,12 @@
 import type { Conversazione } from '../../domain/conversazioni';
 import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+  MAX_CHAT_FISSATE,
+  parseChiaveChat,
+  type ChiaveChat,
+} from '../../domain/elencoChat';
+import {
   MAX_GROUP_MENTIONS,
   parseGroupId,
   parseNomeGruppo,
@@ -28,6 +35,7 @@ import {
 import type {
   ConsensoFoto,
   OutboxItem,
+  PersistedChatFissate,
   PersistedDeviceSyncState,
   PersistedGroupSession,
   PersistedGruppi,
@@ -361,6 +369,29 @@ const parseAlbumPreferences = (value: unknown): PreferenzeAlbum => {
     contatti[parseTacitusId(key)] = consent;
   });
   return { abilitate: item.abilitate, contatti };
+};
+
+const parsePersistedChatFissate = (value: unknown): PersistedChatFissate => {
+  const item = record(value);
+  if (!Array.isArray(item.ordine) || item.ordine.length > MAX_CHAT_FISSATE) {
+    return invalidData();
+  }
+  const unique = new Set<ChiaveChat>();
+  for (const entry of item.ordine) {
+    const parsed = parseChiaveChat(string(entry));
+    if (!parsed) return invalidData();
+    unique.add(
+      parsed.tipo === 'contatto'
+        ? chiaveChatContatto(parsed.id)
+        : chiaveChatGruppo(parsed.id),
+    );
+  }
+  return {
+    ordine: [...unique],
+    ...(item.aggiornatoIl !== undefined
+      ? { aggiornatoIl: positiveInteger(item.aggiornatoIl) }
+      : {}),
+  };
 };
 
 const parseBase64UrlLengths = (
@@ -965,6 +996,18 @@ const parseSyncOperation = (value: unknown): OperazioneSync => {
         return invalidData();
       }
     }
+    case 'chat.fissate': {
+      const parsed = parsePersistedChatFissate({
+        ordine: op.ordine,
+        aggiornatoIl: op.aggiornatoIl,
+      });
+      if (parsed.aggiornatoIl === undefined) return invalidData();
+      return {
+        kind: 'chat.fissate',
+        ordine: parsed.ordine,
+        aggiornatoIl: parsed.aggiornatoIl,
+      };
+    }
     case 'tombstone': {
       const scopeKind = op.scopeKind;
       if (
@@ -1058,6 +1101,9 @@ export const parsePersistedState = (value: unknown): PersistedState => {
   return {
     ...(snapshot.album !== undefined
       ? { album: parseAlbumPreferences(snapshot.album) }
+      : {}),
+    ...(snapshot.chatFissate !== undefined
+      ? { chatFissate: parsePersistedChatFissate(snapshot.chatFissate) }
       : {}),
     conversazioni: {
       perContatto,

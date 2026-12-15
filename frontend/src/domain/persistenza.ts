@@ -1,4 +1,5 @@
 import type { Conversazione } from './conversazioni';
+import type { ChiaveChat } from './elencoChat';
 import type { GroupId, Gruppo } from './gruppi';
 import type { ContattoCondiviso, RiferimentoRisposta } from './messaggi';
 import type { MessaggiSalvati } from './messaggiSalvati';
@@ -95,8 +96,14 @@ export type PersistedDeviceSyncState = {
   ultimoSyncIl?: number;
 };
 
+export type PersistedChatFissate = {
+  ordine: ChiaveChat[];
+  aggiornatoIl?: number;
+};
+
 export type PersistedState = {
   album?: PreferenzeAlbum;
+  chatFissate?: PersistedChatFissate;
   conversazioni: PersistedConversazioni;
   gruppi?: PersistedGruppi;
   messaggiSalvati?: PersistedMessaggiSalvati;

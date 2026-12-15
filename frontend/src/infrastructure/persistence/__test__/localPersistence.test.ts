@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+} from '../../../domain/elencoChat';
 import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../encoding/base64Url';
@@ -2071,5 +2075,131 @@ describe('snapshot locale cifrato', () => {
     );
     setActiveLockKey(lockKey);
     expect(await loadState(identity)).toEqual(legacyState);
+  });
+
+  it('persiste chatFissate nella sola partizione meta v4 con retrocompatibilità 3.5.0 e validazione rigorosa', async () => {
+    // Given: stato v4 senza chatFissate (snapshot 3.5.0)
+    const mem = createMemoryIndexedDb();
+    const writtenPartitionKeys: IDBValidKey[] = [];
+    const baseOpen = mem.indexedDB.open.bind(mem.indexedDB);
+    mem.indexedDB.open = () => {
+      const req = baseOpen();
+      const db = req.result as {
+        transaction: (names: string | string[]) => {
+          objectStore: (storeName: string) => Record<string, unknown>;
+        };
+      };
+      const origTx = db.transaction.bind(db);
+      db.transaction = (names: string | string[]) => {
+        const tx = origTx(names);
+        const origStore = tx.objectStore.bind(tx);
+        tx.objectStore = (storeName: string) => {
+          const store = origStore(storeName);
+          if (storeName === 'partitions') {
+            const origPut = store.put as (
+              value: unknown,
+              key: IDBValidKey,
+            ) => void;
+            store.put = (value: unknown, key: IDBValidKey) => {
+              writtenPartitionKeys.push(key);
+              origPut(value, key);
+            };
+          }
+          return store;
+        };
+        return tx;
+      };
+      return req;
+    };
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const baseState = createMultiPartitionState();
+    await saveState(identity, baseState);
+
+    // Then: snapshot 3.5.0 privo di chatFissate carica senza errori
+    resetDatabaseConnection();
+    const loadedV35 = await loadState(identity);
+    expect(loadedV35?.chatFissate).toBeUndefined();
+
+    // When: aggiorna solo chatFissate sullo stato caricato -> cifra e riscrive soltanto 'meta'
+    writtenPartitionKeys.length = 0;
+    const encryptSpy = vi.spyOn(crypto.subtle, 'encrypt');
+    const pinnedState: PersistedState = {
+      ...loadedV35!,
+      chatFissate: {
+        ordine: [chiaveChatGruppo(GROUP_1), chiaveChatContatto(CONTACT_A)],
+        aggiornatoIl: 42_000,
+      },
+    };
+    await saveState(identity, pinnedState);
+
+    // Then: 1 sola cifratura e 1 sola scrittura su 'meta'
+    expect(encryptSpy).toHaveBeenCalledTimes(1);
+    expect(writtenPartitionKeys).toEqual(['meta']);
+
+    // When: ri-salva stato identico -> no-op
+    writtenPartitionKeys.length = 0;
+    encryptSpy.mockClear();
+    await saveState(identity, pinnedState);
+    expect(encryptSpy).not.toHaveBeenCalled();
+    expect(writtenPartitionKeys).toEqual([]);
+
+    // When: ricarica da DB pulito
+    resetDatabaseConnection();
+    const reloaded = await loadState(identity);
+
+    // Then: chatFissate integro
+    expect(reloaded?.chatFissate).toEqual({
+      ordine: [chiaveChatGruppo(GROUP_1), chiaveChatContatto(CONTACT_A)],
+      aggiornatoIl: 42_000,
+    });
+
+    // When / Then: logSync con operazione chat.fissate fa round-trip valido
+    const parsedWithPinOp = parsePersistedState({
+      ...baseState,
+      syncDispositivi: {
+        vettoreSync: { dev_a: 1 },
+        logSync: [
+          {
+            originDeviceId: 'dev_a',
+            seq: 1,
+            hlc: { wallMs: 42_000, counter: 0, deviceId: 'dev_a' },
+            op: {
+              kind: 'chat.fissate',
+              ordine: [chiaveChatContatto(CONTACT_A)],
+              aggiornatoIl: 42_000,
+            },
+          },
+        ],
+      },
+    });
+    expect(parsedWithPinOp.syncDispositivi?.logSync[0].op).toEqual({
+      kind: 'chat.fissate',
+      ordine: [chiaveChatContatto(CONTACT_A)],
+      aggiornatoIl: 42_000,
+    });
+
+    // When / Then: rifiuta chatFissate malformati in parsePersistedState
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        chatFissate: { ordine: ['chiave:invalida'], aggiornatoIl: 10 },
+      }),
+    ).toThrow('Dati salvati non validi.');
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        chatFissate: {
+          ordine: [chiaveChatContatto(CONTACT_A)],
+          aggiornatoIl: 0,
+        },
+      }),
+    ).toThrow('Dati salvati non validi.');
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        chatFissate: 'invalid',
+      }),
+    ).toThrow('Dati salvati non validi.');
   });
 });

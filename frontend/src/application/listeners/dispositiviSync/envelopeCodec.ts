@@ -1,4 +1,11 @@
 import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+  MAX_CHAT_FISSATE,
+  parseChiaveChat,
+  type ChiaveChat,
+} from '../../../domain/elencoChat';
+import {
   parseGroupId,
   parseMessaggioGruppo,
   parseMuteGruppo,
@@ -50,6 +57,11 @@ export type DeviceSyncEnvelope =
       kind: 'sync.snapshot_identity';
       nickname: string;
       nicknameUpdatedAt: number;
+    }
+  | {
+      kind: 'sync.snapshot_pinned';
+      ordine: ChiaveChat[];
+      aggiornatoIl: number;
     }
   | { kind: 'sync.snapshot_contacts'; contatti: SnapshotContactEntry[] }
   | {
@@ -142,6 +154,24 @@ const tryParseGroupName = (value: unknown): string | undefined => {
   } catch {
     return undefined;
   }
+};
+
+const parsePinnedChatList = (value: unknown): ChiaveChat[] | undefined => {
+  if (!Array.isArray(value) || value.length > MAX_CHAT_FISSATE) {
+    return undefined;
+  }
+  const unique = new Set<ChiaveChat>();
+  for (const item of value) {
+    if (typeof item !== 'string') return undefined;
+    const parsed = parseChiaveChat(item);
+    if (!parsed) return undefined;
+    unique.add(
+      parsed.tipo === 'contatto'
+        ? chiaveChatContatto(parsed.id)
+        : chiaveChatGruppo(parsed.id),
+    );
+  }
+  return [...unique];
 };
 
 const isStatoGruppo = (value: unknown): value is StatoGruppo =>
@@ -571,6 +601,16 @@ const parseSyncOperation = (value: unknown): OperazioneSync | undefined => {
         aggiornatoIl: value.aggiornatoIl,
       };
     }
+    case 'chat.fissate': {
+      if (!isPositiveSafeInt(value.aggiornatoIl)) return undefined;
+      const ordine = parsePinnedChatList(value.ordine);
+      if (!ordine) return undefined;
+      return {
+        kind: 'chat.fissate',
+        ordine,
+        aggiornatoIl: value.aggiornatoIl,
+      };
+    }
     case 'tombstone': {
       if (
         (value.scopeKind !== 'contatto' &&
@@ -714,6 +754,16 @@ export const parseDecryptedEnvelope = (
         kind: 'sync.snapshot_identity',
         nickname: normalized,
         nicknameUpdatedAt: value.nicknameUpdatedAt,
+      };
+    }
+    case 'sync.snapshot_pinned': {
+      if (!isPositiveSafeInt(value.aggiornatoIl)) return undefined;
+      const ordine = parsePinnedChatList(value.ordine);
+      if (!ordine) return undefined;
+      return {
+        kind: 'sync.snapshot_pinned',
+        ordine,
+        aggiornatoIl: value.aggiornatoIl,
       };
     }
     case 'sync.snapshot_contacts': {

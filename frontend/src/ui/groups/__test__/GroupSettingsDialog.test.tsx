@@ -12,6 +12,7 @@ import { Provider } from 'react-redux';
 import { contattoAssociato } from '../../../application/store/eventi';
 import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
 import { createTestStore } from '../../../application/store/store';
+import { chiaveChatGruppo } from '../../../domain/elencoChat';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import GroupSettingsDialog from '../GroupSettingsDialog';
@@ -636,5 +637,35 @@ describe('GroupSettingsDialog', () => {
     expect(memberPickerRule).toMatch(/overflow-y:\s*auto\s*;/);
     expect(memberPickerRule).toMatch(/min-width:\s*0\s*;/);
     expect(memberPickerCheckboxRule).toMatch(/flex-shrink:\s*0\s*;/);
+  });
+
+  it('permette di fissare e rimuovere dai fissati il gruppo tramite Fissa chat in alto', () => {
+    // Given
+    const group = baseGroup();
+    const { store } = renderDialog({
+      group,
+      presences: { [aliceId]: true },
+      isCreator: true,
+    });
+    const chatKey = chiaveChatGruppo(groupId);
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'Fissa chat in alto',
+    });
+    expect(checkbox.getAttribute('aria-checked')).toBe('false');
+    expect(store.getState().chatFissate.ordine).toEqual([]);
+
+    // When: attiva Fissa chat in alto
+    fireEvent.click(checkbox);
+
+    // Then: il gruppo è fissato in Redux
+    expect(checkbox.getAttribute('aria-checked')).toBe('true');
+    expect(store.getState().chatFissate.ordine).toEqual([chatKey]);
+
+    // When: disattiva Fissa chat in alto
+    fireEvent.click(checkbox);
+
+    // Then: rimosso dai fissati
+    expect(checkbox.getAttribute('aria-checked')).toBe('false');
+    expect(store.getState().chatFissate.ordine).toEqual([]);
   });
 });

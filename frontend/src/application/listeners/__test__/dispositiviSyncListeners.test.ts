@@ -14,6 +14,10 @@ import {
   groupMemberPayload,
 } from '../../../infrastructure/protocol/protocolAdapter';
 import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+} from '../../../domain/elencoChat';
+import {
   parseGroupId,
   type GroupId,
   type Gruppo,
@@ -45,6 +49,11 @@ import {
 } from '../../../infrastructure/security/deviceSyncCrypto';
 import { sessioniGruppoAttive } from '../../../infrastructure/secure-session/sessioniGruppoAttive';
 import { albumReducer } from '../../store/albumSlice';
+import {
+  chatFissataAlternata,
+  chatFissateReducer,
+  chatFissateRiordinate,
+} from '../../store/chatFissateSlice';
 import { connessioneRelayReducer } from '../../store/connessioneRelaySlice';
 import {
   conversazioneSelezionata,
@@ -150,6 +159,7 @@ const createTestStore = (withPersistenza = false) => {
       messaggiSalvati: messaggiSalvatiReducer,
       sessioniSicure: sessioniSicureReducer,
       album: albumReducer,
+      chatFissate: chatFissateReducer,
       dispositivi: dispositiviReducer,
       feedback: feedbackReducer,
       navigazione: navigazioneReducer,
@@ -1343,5 +1353,158 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     } finally {
       stringifySpy.mockRestore();
     }
+  });
+
+  it('sincronizza chat.fissate via delta e sync.snapshot_pinned con LWW su aggiornatoIl e rifiuta payload malformati', async () => {
+    // Given
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const kBob = chiaveChatContatto(bobId);
+    const kGroup = chiaveChatGruppo(groupId);
+
+    // When: Alpha fissa Bob e il gruppo, poi riordina
+    sentSyncFrames = [];
+    store.dispatch(
+      chatFissataAlternata({ chiave: kBob, aggiornatoIl: 10_000 }),
+    );
+    store.dispatch(
+      chatFissataAlternata({ chiave: kGroup, aggiornatoIl: 10_100 }),
+    );
+    store.dispatch(
+      chatFissateRiordinate({
+        chiave: kBob,
+        nuovoIndice: 0,
+        aggiornatoIl: 10_200,
+      }),
+    );
+    // No-op reorder non deve emettere un delta aggiuntivo
+    store.dispatch(
+      chatFissateRiordinate({
+        chiave: kBob,
+        nuovoIndice: 0,
+        aggiornatoIl: 10_300,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: 3 delta chat.fissate inviati a Beta (ultimo con ordine [kBob, kGroup] @ 10_200)
+    const sentEnvelopes = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    const pinOps = sentEnvelopes.flatMap(env => {
+      const typed = env as { kind: string; entries?: EventoLogSync[] };
+      return typed.kind === 'sync.delta' && typed.entries
+        ? typed.entries.map(e => e.op).filter(op => op.kind === 'chat.fissate')
+        : [];
+    });
+    expect(pinOps).toHaveLength(3);
+    expect(pinOps[2]).toEqual({
+      kind: 'chat.fissate',
+      ordine: [kBob, kGroup],
+      aggiornatoIl: 10_200,
+    });
+
+    // When: Beta richiede snapshot completo -> Alpha include sync.snapshot_pinned
+    sentSyncFrames = [];
+    const snapReq = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_request',
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: snapReq,
+      }),
+    );
+    await flushMicrotasks();
+
+    const snapshotEnvelopes = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    expect(snapshotEnvelopes).toContainEqual({
+      kind: 'sync.snapshot_pinned',
+      ordine: [kBob, kGroup],
+      aggiornatoIl: 10_200,
+    });
+
+    // When: Beta invia un delta più vecchio (ignorato), un malformato (scartato) e uno più recente (applicato)
+    const staleDelta = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 1,
+          hlc: { wallMs: 9_000, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'chat.fissate',
+            ordine: [kGroup],
+            aggiornatoIl: 9_000,
+          },
+        },
+      ],
+    });
+    const invalidPinnedSnapshot = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_pinned',
+      ordine: ['invalid:key'],
+      aggiornatoIl: 99_999,
+    });
+    const newerDelta = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 2,
+          hlc: { wallMs: 20_000, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'chat.fissate',
+            ordine: [kGroup],
+            aggiornatoIl: 20_000,
+          },
+        },
+      ],
+    });
+    sentSyncFrames = [];
+    for (const body of [staleDelta, invalidPinnedSnapshot, newerDelta]) {
+      store.dispatch(
+        syncDispositivoRicevuto({
+          fromDeviceId: BETA_DEVICE_ID,
+          syncKind: 'delta',
+          body,
+        }),
+      );
+    }
+    await flushMicrotasks();
+
+    // Then: solo l'aggiornamento valido e più recente vince, senza eco verso Beta
+    expect(store.getState().chatFissate).toEqual({
+      ordine: [kGroup],
+      aggiornatoIl: 20_000,
+    });
+    expect(sentSyncFrames).toHaveLength(0);
+
+    // When: Beta invia sync.snapshot_pinned ancora più recente -> applicato
+    const newerSnapshot = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_pinned',
+      ordine: [],
+      aggiornatoIl: 25_000,
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: newerSnapshot,
+      }),
+    );
+    await flushMicrotasks();
+
+    expect(store.getState().chatFissate).toEqual({
+      ordine: [],
+      aggiornatoIl: 25_000,
+    });
   });
 });

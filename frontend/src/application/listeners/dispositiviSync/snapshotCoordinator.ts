@@ -153,6 +153,14 @@ export const sendFullSnapshotToPeer = async (
       messaggi: chunk,
     }));
   }
+  const pinnedState = (getState() as RootState).chatFissate;
+  if (pinnedState && pinnedState.aggiornatoIl !== undefined) {
+    await sendEncryptedEnvelope(ctx, targetDeviceId, {
+      kind: 'sync.snapshot_pinned',
+      ordine: pinnedState.ordine,
+      aggiornatoIl: pinnedState.aggiornatoIl,
+    });
+  }
 };
 
 export const sendMigrationBundleToPeer = async (

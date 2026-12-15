@@ -22,6 +22,7 @@ import {
 } from '../runtime/applicationPorts';
 import { albumReducer } from './albumSlice';
 import { changelogReducer } from './changelogSlice';
+import { chatFissateReducer } from './chatFissateSlice';
 import { connessioneRelayReducer } from './connessioneRelaySlice';
 import { conversazioniReducer } from './conversazioniSlice';
 import { dispositiviReducer } from './dispositiviSlice';
@@ -42,6 +43,7 @@ import { temaReducer } from './temaSlice';
 const reducers = {
   album: albumReducer,
   changelog: changelogReducer,
+  chatFissate: chatFissateReducer,
   connessioneRelay: connessioneRelayReducer,
   conversazioni: conversazioniReducer,
   dispositivi: dispositiviReducer,

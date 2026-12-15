@@ -3,6 +3,12 @@ import {
   consensoFotoCambiato,
   ricezioneFotoCambiata,
 } from '../store/albumSlice';
+import {
+  chatFissataAlternata,
+  chatFissateCaricate,
+  chatFissateRiordinate,
+  chatFissateSincronizzateApplicate,
+} from '../store/chatFissateSlice';
 import { isAnyOf } from '@reduxjs/toolkit';
 import {
   contattoAssociato,
@@ -200,8 +206,22 @@ export const buildPersistedState = (
       state.dispositivi.logSync.length > 0 ||
       state.dispositivi.hlc !== undefined ||
       state.dispositivi.ultimoSyncIl !== undefined);
+  const hasChatFissate =
+    state.chatFissate !== undefined &&
+    (state.chatFissate.ordine.length > 0 ||
+      state.chatFissate.aggiornatoIl !== undefined);
   return {
     album: state.album.preferenze,
+    ...(hasChatFissate
+      ? {
+          chatFissate: {
+            ordine: state.chatFissate.ordine,
+            ...(state.chatFissate.aggiornatoIl !== undefined
+              ? { aggiornatoIl: state.chatFissate.aggiornatoIl }
+              : {}),
+          },
+        }
+      : {}),
     conversazioni: {
       perContatto: sanitizeChatEntries(state.conversazioni.perContatto),
     },
@@ -371,6 +391,10 @@ export const registerPersistenzaListeners = (
     matcher: isAnyOf(
       consensoFotoCambiato,
       ricezioneFotoCambiata,
+      chatFissataAlternata,
+      chatFissateCaricate,
+      chatFissateRiordinate,
+      chatFissateSincronizzateApplicate,
       bozzaAggiornata,
       bozzaGruppoAggiornata,
       bozzaSalvatiAggiornata,

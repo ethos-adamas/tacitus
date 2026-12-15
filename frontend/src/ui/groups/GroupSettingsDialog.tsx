@@ -6,9 +6,11 @@ import {
   type ReactElement,
 } from 'react';
 import { PenLine } from 'lucide-react';
+import { useStatoChatFissata } from '../../application/hooks/useChatFissate';
 import { useAzioniGruppi } from '../../application/hooks/useGruppi';
 import { useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
+import { chiaveChatGruppo } from '../../domain/elencoChat';
 import {
   isGruppoSilenziato,
   MAX_GROUP_PENDING_INVITES,
@@ -234,6 +236,9 @@ const GroupSettingsDialogBody = ({
     invitaContatto,
     rimuoviMembro,
   } = useAzioniGruppi();
+  const { alternaFissaChat, fissata } = useStatoChatFissata(
+    chiaveChatGruppo(group.groupId),
+  );
   const contattiById = useSelector(state => state.relazioni.contatti);
   const contatti = useSelector(selectContatti);
   const blocchi = useSelector(state => state.relazioni.blocchi);
@@ -333,6 +338,12 @@ const GroupSettingsDialogBody = ({
 
   const handleMuteMentionsToggle = (checked: boolean) => {
     aggiornaMuteGruppo(group.groupId, group.silenziatoFinoA, checked);
+  };
+
+  const handleTogglePinned = (checked: boolean) => {
+    if (checked !== fissata) {
+      alternaFissaChat();
+    }
   };
 
   const inviteLimitReached = pendingInvites.length >= MAX_GROUP_PENDING_INVITES;
@@ -450,6 +461,12 @@ const GroupSettingsDialogBody = ({
           </div>
         </section>
       )}
+
+      <CheckboxField
+        label="Fissa chat in alto"
+        checked={fissata}
+        onCheckedChange={handleTogglePinned}
+      />
 
       <ChatMediaSection
         scopeId={group.groupId}

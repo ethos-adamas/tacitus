@@ -4,6 +4,10 @@ import { Provider } from 'react-redux';
 import type { ReactNode } from 'react';
 import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
 import { verifyNicknameUpdate } from '../../../infrastructure/protocol/protocolAdapter';
+import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+} from '../../../domain/elencoChat';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
@@ -24,6 +28,10 @@ import {
   type LocalIdentity,
 } from '../../../infrastructure/identity/identityProvider';
 import { createTestStore } from '../../store/store';
+import {
+  chatFissataAlternata,
+  chatFissateSincronizzateApplicate,
+} from '../../store/chatFissateSlice';
 import { relayConnesso, relayDisconnesso } from '../../store/eventi';
 import { gruppoCreato } from '../../store/gruppiSlice';
 import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
@@ -48,7 +56,9 @@ const {
   annullaAlbumGruppoMock: vi.fn(),
   annullaFileMock: vi.fn(),
   clearLocalDataMock: vi.fn(async () => undefined),
-  enqueueStateSaveMock: vi.fn(async () => undefined),
+  enqueueStateSaveMock: vi.fn(
+    async (_identity: LocalIdentity, _state: unknown) => undefined,
+  ),
   loadIdentityMock: vi.fn(),
   loadStateMock: vi.fn(),
   resetLegacyDataMock: vi.fn(async () => undefined),
@@ -686,5 +696,68 @@ describe('useGestioneIdentitaLocale', () => {
     await expect(
       result.current.migraSuDispositivoCollegato(targetIdentity),
     ).rejects.toThrow('Identità locale non pronta per il collegamento.');
+  });
+
+  it('idrata chatFissate da loadState al boot e resetta chatFissate su migraSuDispositivoCollegato per convergere con l’identità target', async () => {
+    // Given: identità salvata con chatFissate in loadState
+    const localIdentity = await createIdentity('alice');
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC' as GroupId;
+    const pinned = {
+      ordine: [chiaveChatGruppo(groupId), chiaveChatContatto(bobId)],
+      aggiornatoIl: 7_700,
+    };
+    loadIdentityMock.mockResolvedValueOnce(localIdentity);
+    loadStateMock.mockResolvedValueOnce({
+      chatFissate: pinned,
+      conversazioni: { perContatto: {} },
+      relazioni: { blocchi: {}, intenti: {}, contatti: {}, relazioni: {} },
+    });
+    const store = createTestStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+
+    // When: monta useIdentitaLocale
+    renderHook(() => useIdentitaLocale(), { wrapper });
+
+    // Then: chatFissate è idratato prima/insieme a identitaLocale pronta
+    await waitFor(() => {
+      expect(store.getState().identitaLocale.stato).toBe('pronta');
+    });
+    expect(store.getState().chatFissate).toEqual(pinned);
+
+    // When: esegue migraSuDispositivoCollegato dopo aver aggiunto un pin con timestamp alto
+    const targetIdentity = await createIdentity('alice');
+    store.dispatch(
+      chatFissataAlternata({
+        chiave: chiaveChatContatto(aliceId),
+        aggiornatoIl: 8_000,
+      }),
+    );
+    const { result } = renderHook(() => useGestioneIdentitaLocale(), {
+      wrapper,
+    });
+    await result.current.migraSuDispositivoCollegato(targetIdentity);
+
+    // Then: chatFissate della vecchia identità è resettato sia nello snapshot salvato sia in Redux
+    const savedState = enqueueStateSaveMock.mock.calls.at(-1)?.[1] as
+      { chatFissate?: { ordine: string[]; aggiornatoIl?: number } } | undefined;
+    expect(savedState?.chatFissate).toBeUndefined();
+    expect(store.getState().chatFissate).toEqual({ ordine: [] });
+
+    // When: il dispositivo target invia il proprio sync.snapshot_pinned con timestamp inferiore (5_000 < 8_000)
+    store.dispatch(
+      chatFissateSincronizzateApplicate({
+        ordine: [chiaveChatContatto(bobId)],
+        aggiornatoIl: 5_000,
+      }),
+    );
+
+    // Then: lo stato del target viene adottato senza split-brain
+    expect(store.getState().chatFissate).toEqual({
+      ordine: [chiaveChatContatto(bobId)],
+      aggiornatoIl: 5_000,
+    });
   });
 });

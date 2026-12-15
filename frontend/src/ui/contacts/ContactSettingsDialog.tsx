@@ -9,8 +9,10 @@ import {
   type ReactElement,
 } from 'react';
 import { Ellipsis, PenLine } from 'lucide-react';
+import { useStatoChatFissata } from '../../application/hooks/useChatFissate';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useSelector } from '../../application/store/hooks';
+import { chiaveChatContatto } from '../../domain/elencoChat';
 import type { Messaggio } from '../../domain/messaggi';
 import {
   haNicknameLocale,
@@ -22,7 +24,7 @@ import {
 import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
-import { TextInput } from '../kit/Fields';
+import { CheckboxField, TextInput } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
 import { AlbumConsent } from '../conversation/Album';
 import ChatMediaSection from '../conversation/ChatMediaSection';
@@ -83,6 +85,9 @@ const ContactSettingsDialogBody = ({
   const errorId = useId();
   const { bloccaContatto, impostaNicknameLocale, rimuoviContatto } =
     useRelazioni();
+  const { alternaFissaChat, fissata } = useStatoChatFissata(
+    chiaveChatContatto(tacitusId),
+  );
   const contatto = useSelector(state => state.relazioni.contatti[tacitusId]);
   const ricezioneGlobale = useSelector(
     state => state.album.preferenze.abilitate,
@@ -147,6 +152,11 @@ const ContactSettingsDialogBody = ({
     resetLocalNicknameEditor();
   };
 
+  const handleTogglePinned = (checked: boolean) => {
+    if (checked !== fissata) {
+      alternaFissaChat();
+    }
+  };
   const removeContact = () => rimuoviContatto(tacitusId);
   const blockContact = () => bloccaContatto(tacitusId);
 
@@ -231,6 +241,11 @@ const ContactSettingsDialogBody = ({
           La ricezione di foto e file è disattivata nelle impostazioni generali.
         </p>
       )}
+      <CheckboxField
+        label="Fissa chat in alto"
+        checked={fissata}
+        onCheckedChange={handleTogglePinned}
+      />
       <ChatMediaSection
         scopeId={tacitusId}
         messages={messages}

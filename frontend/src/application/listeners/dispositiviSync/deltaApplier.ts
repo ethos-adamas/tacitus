@@ -13,6 +13,11 @@ import {
 import type { TacitusId } from '../../../domain/tacitusId';
 import { solveContactRequestPowAsync } from '../../../infrastructure/protocol/powSolver';
 import {
+  chatFissataAlternata,
+  chatFissateRiordinate,
+  chatFissateSincronizzateApplicate,
+} from '../../store/chatFissateSlice';
+import {
   conversazioneSelezionata,
   letturaConversazioneSincronizzata,
   messaggiConversazioneUniti,
@@ -136,6 +141,8 @@ export const isSyncableLocalEvent = isAnyOf(
   invitoGruppoAccettatoRicevuto,
   invitoGruppoRifiutatoRicevuto,
   nicknameLocaleAggiornato,
+  chatFissataAlternata,
+  chatFissateRiordinate,
 );
 
 const buildLocalSyncOperation = (
@@ -310,6 +317,25 @@ const buildLocalSyncOperation = (
     if (alreadyQueued) return undefined;
     return { kind: 'identita.nickname', nickname, aggiornatoIl };
   }
+  if (
+    chatFissataAlternata.match(action) ||
+    chatFissateRiordinate.match(action)
+  ) {
+    const nextPinned = state.chatFissate;
+    const prevPinned = originalState.chatFissate;
+    if (
+      !nextPinned ||
+      nextPinned.aggiornatoIl === undefined ||
+      nextPinned.aggiornatoIl === prevPinned?.aggiornatoIl
+    ) {
+      return undefined;
+    }
+    return {
+      kind: 'chat.fissate',
+      ordine: [...nextPinned.ordine],
+      aggiornatoIl: nextPinned.aggiornatoIl,
+    };
+  }
   const groupId = extractGroupIdFromAction(action);
   const gruppo = groupId ? state.gruppi.perGruppo[groupId] : undefined;
   if (!groupId || !gruppo) return undefined;
@@ -418,6 +444,20 @@ export const handleDecryptedEnvelope = async (
           getState,
           envelope.nickname,
           envelope.nicknameUpdatedAt,
+        );
+      } finally {
+        ctx.setApplyingRemoteSync(false);
+      }
+      return;
+    }
+    case 'sync.snapshot_pinned': {
+      ctx.setApplyingRemoteSync(true);
+      try {
+        dispatch(
+          chatFissateSincronizzateApplicate({
+            ordine: envelope.ordine,
+            aggiornatoIl: envelope.aggiornatoIl,
+          }),
         );
       } finally {
         ctx.setApplyingRemoteSync(false);
@@ -854,6 +894,13 @@ export const handleDecryptedEnvelope = async (
               getState,
               op.nickname,
               op.aggiornatoIl,
+            );
+          } else if (op.kind === 'chat.fissate') {
+            dispatch(
+              chatFissateSincronizzateApplicate({
+                ordine: op.ordine,
+                aggiornatoIl: op.aggiornatoIl,
+              }),
             );
           }
         }

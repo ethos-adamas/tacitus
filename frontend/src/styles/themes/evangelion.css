@@ -157,6 +157,22 @@
   opacity: 0.92;
 }
 
+:root[data-theme='evangelion'] .chat-pin-icon {
+  color: var(--action);
+  opacity: 0.92;
+}
+
+:root[data-theme='evangelion'] .pinned-chat-list.has-recent {
+  border-bottom-color: var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .pinned-chat-item[data-dragging='true'] {
+  background: var(--surface-2);
+  box-shadow:
+    inset 0 0 0 1.5px var(--line-strong),
+    0 10px 28px #000000cc;
+}
+
 :root[data-theme='evangelion'] .avatar {
   color: var(--field-ink, var(--on-action));
   background: var(--field, var(--action));
@@ -687,6 +703,12 @@
   background: var(--surface);
 }
 
+:root[data-theme='evangelion'] .chat-context-menu {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: var(--overlay-shadow);
+}
+
 :root[data-theme='evangelion'] .message-context-popover .reaction-bar {
   border: 0;
   box-shadow: none;
@@ -1030,7 +1052,8 @@
 
 @media (forced-colors: active) {
   :root[data-theme='evangelion'] .contact-renamed-icon,
-  :root[data-theme='evangelion'] .conversation-title .contact-renamed-icon {
+  :root[data-theme='evangelion'] .conversation-title .contact-renamed-icon,
+  :root[data-theme='evangelion'] .chat-pin-icon {
     color: currentColor;
     opacity: 1;
   }

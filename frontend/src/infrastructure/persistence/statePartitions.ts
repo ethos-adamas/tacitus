@@ -8,6 +8,7 @@ import {
 import type { Messaggio } from '../../domain/messaggi';
 import type {
   OutboxItem,
+  PersistedChatFissate,
   PersistedDeviceSyncState,
   PersistedGroupSession,
   PersistedRelazioni,
@@ -43,6 +44,7 @@ export type PersistedGroupMeta = Omit<Gruppo, 'messaggi' | 'rispostaInCorso'>;
 export type PartitionedMetaRecord = {
   version: typeof PARTITION_SCHEMA_VERSION;
   album?: PreferenzeAlbum;
+  chatFissate?: PersistedChatFissate;
   conversazioniMeta: Record<TacitusId, PersistedConversationMeta>;
   conversationIds: TacitusId[];
   gruppiMeta?: Record<GroupId, PersistedGroupMeta>;
@@ -194,6 +196,9 @@ export const extractPartitionedView = (
   const meta: PartitionedMetaRecord = {
     version: PARTITION_SCHEMA_VERSION,
     ...(state.album !== undefined ? { album: state.album } : {}),
+    ...(state.chatFissate !== undefined
+      ? { chatFissate: state.chatFissate }
+      : {}),
     conversazioniMeta,
     conversationIds,
     ...(gruppiMeta !== undefined ? { gruppiMeta } : {}),
@@ -424,11 +429,24 @@ const areGroupMetasEqual = (
   return true;
 };
 
+const areChatFissateEqual = (
+  a: PersistedChatFissate | undefined,
+  b: PersistedChatFissate | undefined,
+): boolean => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.aggiornatoIl === b.aggiornatoIl &&
+    areStringArraysEqual(a.ordine, b.ordine)
+  );
+};
+
 const isMetaUnchanged = (
   prev: PartitionedMetaRecord,
   next: PartitionedMetaRecord,
 ): boolean =>
   prev.album === next.album &&
+  areChatFissateEqual(prev.chatFissate, next.chatFissate) &&
   prev.outbox === next.outbox &&
   prev.nicknameUpdatedAt === next.nicknameUpdatedAt &&
   prev.hasSavedMessages === next.hasSavedMessages &&
@@ -657,6 +675,9 @@ export const reassemblePartitionedState = (
   const rawSnapshot: Record<string, unknown> = {
     ...(parsedMeta.rawMeta.album !== undefined
       ? { album: parsedMeta.rawMeta.album }
+      : {}),
+    ...(parsedMeta.rawMeta.chatFissate !== undefined
+      ? { chatFissate: parsedMeta.rawMeta.chatFissate }
       : {}),
     conversazioni: { perContatto },
     ...(gruppi !== undefined ? { gruppi } : {}),

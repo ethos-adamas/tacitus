@@ -1,6 +1,16 @@
 import { albumReducer } from '../../store/albumSlice';
+import {
+  chatFissataAlternata,
+  chatFissateReducer,
+  chatFissateRiordinate,
+  chatFissateSincronizzateApplicate,
+} from '../../store/chatFissateSlice';
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+} from '../../../domain/elencoChat';
 import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
@@ -914,6 +924,69 @@ describe('persistenza della Messaggistica', () => {
         ALICE_ID
       ].messaggi,
     ).toHaveLength(7);
+  });
+
+  it('persiste chatFissate su pin, riordino, rimozione ultimo pin e sync remoto', () => {
+    // Given
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        chatFissate: chatFissateReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    vi.mocked(enqueueStateSave).mockClear();
+
+    const kAlice = chiaveChatContatto(ALICE_ID);
+    const kGroup = chiaveChatGruppo(groupId);
+
+    // When: fissa due chat e riordina
+    store.dispatch(
+      chatFissataAlternata({ chiave: kAlice, aggiornatoIl: 1_000 }),
+    );
+    store.dispatch(
+      chatFissataAlternata({ chiave: kGroup, aggiornatoIl: 1_100 }),
+    );
+    store.dispatch(
+      chatFissateRiordinate({
+        chiave: kAlice,
+        nuovoIndice: 0,
+        aggiornatoIl: 1_200,
+      }),
+    );
+
+    // Then
+    const calls = vi.mocked(enqueueStateSave).mock.calls;
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    expect(calls[calls.length - 1][1].chatFissate).toEqual({
+      ordine: [kAlice, kGroup],
+      aggiornatoIl: 1_200,
+    });
+
+    // When: rimuove tutti i pin (mantiene aggiornatoIl per evitare resurrezione LWW al reload)
+    vi.mocked(enqueueStateSave).mockClear();
+    store.dispatch(
+      chatFissateSincronizzateApplicate({ ordine: [], aggiornatoIl: 2_000 }),
+    );
+
+    // Then
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(enqueueStateSave).mock.calls[0][1].chatFissate).toEqual({
+      ordine: [],
+      aggiornatoIl: 2_000,
+    });
   });
 });
 

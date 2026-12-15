@@ -12,6 +12,7 @@ import { createTestStore } from '../../../application/store/store';
 import { contattoAssociato } from '../../../application/store/eventi';
 import { ricezioneFotoCambiata } from '../../../application/store/albumSlice';
 import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
+import { chiaveChatContatto } from '../../../domain/elencoChat';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import ContactSettingsDialog from '../ContactSettingsDialog';
 
@@ -273,4 +274,30 @@ it('mostra nome locale, nickname originale e ripristino quando il contatto è ri
   expect(impostaNicknameLocale).toHaveBeenCalledTimes(1);
   expect(impostaNicknameLocale).toHaveBeenCalledWith(tacitusId, '');
   expect(screen.queryByLabelText('Nome locale')).toBeNull();
+});
+
+it('permette di fissare e rimuovere dai fissati la chat del contatto tramite la casella Fissa chat in alto', () => {
+  // Given
+  const store = renderDialog();
+  const chatKey = chiaveChatContatto(tacitusId);
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Impostazioni del contatto' }),
+  );
+  const checkbox = screen.getByRole('checkbox', { name: 'Fissa chat in alto' });
+  expect(checkbox.getAttribute('aria-checked')).toBe('false');
+  expect(store.getState().chatFissate.ordine).toEqual([]);
+
+  // When: attiva Fissa chat in alto
+  fireEvent.click(checkbox);
+
+  // Then: il contatto è fissato in Redux
+  expect(checkbox.getAttribute('aria-checked')).toBe('true');
+  expect(store.getState().chatFissate.ordine).toEqual([chatKey]);
+
+  // When: disattiva Fissa chat in alto
+  fireEvent.click(checkbox);
+
+  // Then: rimosso dai fissati
+  expect(checkbox.getAttribute('aria-checked')).toBe('false');
+  expect(store.getState().chatFissate.ordine).toEqual([]);
 });

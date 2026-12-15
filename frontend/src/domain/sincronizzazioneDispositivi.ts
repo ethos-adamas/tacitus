@@ -1,3 +1,4 @@
+import type { ChiaveChat } from './elencoChat';
 import type {
   CertificatoMembroGruppo,
   GroupId,
@@ -93,6 +94,11 @@ export type OperazioneSync =
   | {
       kind: 'identita.nickname';
       nickname: string;
+      aggiornatoIl: number;
+    }
+  | {
+      kind: 'chat.fissate';
+      ordine: ChiaveChat[];
       aggiornatoIl: number;
     }
   | {

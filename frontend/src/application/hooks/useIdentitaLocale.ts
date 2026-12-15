@@ -16,6 +16,7 @@ import {
   flushPendingPersistence,
 } from '../listeners/persistenzaListeners';
 import { preferenzeAlbumCaricate } from '../store/albumSlice';
+import { chatFissateCaricate } from '../store/chatFissateSlice';
 import { conversazioniCaricate } from '../store/conversazioniSlice';
 import {
   dispositivoLocaleImpostato,
@@ -104,6 +105,9 @@ const hydratePersistedState = async (
   dispatch(dispositivoLocaleImpostato(identity.deviceId!));
   if (persisted) {
     if (persisted.album) dispatch(preferenzeAlbumCaricate(persisted.album));
+    if (persisted.chatFissate) {
+      dispatch(chatFissateCaricate(persisted.chatFissate));
+    }
     dispatch(relazioniCaricate(persisted.relazioni));
     dispatch(conversazioniCaricate(persisted.conversazioni));
     if (persisted.gruppi) dispatch(gruppiCaricati(persisted.gruppi));
@@ -329,6 +333,7 @@ export const useGestioneIdentitaLocale = () => {
         ),
       },
       gruppi: { perGruppo: nextPerGruppo },
+      chatFissate: undefined,
       outbox: undefined,
       sessioniSicure: undefined,
       sessioniGruppo: undefined,
@@ -346,6 +351,7 @@ export const useGestioneIdentitaLocale = () => {
     await savePendingMigration(identity, bundle);
     dispatch(relazioniCaricate(preservedState.relazioni));
     dispatch(gruppiCaricati({ perGruppo: nextPerGruppo }));
+    dispatch(chatFissateCaricate({ ordine: [] }));
     dispatch(outboxSvuotata());
     dispatch(sessioniSicureRipristinate([]));
     dispatch(sessioniGruppoRipristinate([]));
