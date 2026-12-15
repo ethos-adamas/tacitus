@@ -1,16 +1,21 @@
 import type { UnknownAction } from '@reduxjs/toolkit';
 import type { GroupId } from '../../../domain/gruppi';
-import type { RiferimentoRisposta } from '../../../domain/messaggi';
+import type {
+  MessaggioFissato,
+  MessaggioVocale,
+  RiferimentoRisposta,
+} from '../../../domain/messaggi';
 import type { TacitusId } from '../../../domain/tacitusId';
 import { serializeContenutoMessaggio } from '../../../infrastructure/messaging/contenutiMessaggio';
 import { generaMessaggioId } from '../../../infrastructure/secure-session/sessioniSicure';
 import {
+  messaggioGruppoFissatoRichiesto,
   sessioniGruppoRipristinate,
   statoCrittograficoAggiornato,
 } from '../../store/eventi';
 import { prontezzaGruppoCambiata } from '../../store/gruppiSlice';
 import type { StartListening } from '../../store/listenerMiddleware';
-import { outboxRimossa } from '../../store/outboxSlice';
+import { outboxAccodata, outboxRimossa } from '../../store/outboxSlice';
 import type { RootState } from '../../store/store';
 import type { GruppiListenerContext } from './shared';
 
@@ -43,47 +48,60 @@ export const encryptAndSendGroupMessage = (
   rispostaA?: RiferimentoRisposta,
   menzioni?: TacitusId[],
   contattoCondiviso?: { tacitusId: TacitusId; nickname: string },
+  vocale?: MessaggioVocale,
 ): void => {
-  const body = contattoCondiviso
+  const body = vocale
     ? ctx.sessioniGruppo.cifraContenuto(
         groupId,
         serializeContenutoMessaggio({
-          type: 'chat.contact',
-          tacitusId: contattoCondiviso.tacitusId,
-          nickname: contattoCondiviso.nickname,
+          type: 'chat.voice',
+          vocale,
         }),
         creatoIl,
         messageId,
       )
-    : rispostaA
+    : contattoCondiviso
       ? ctx.sessioniGruppo.cifraContenuto(
           groupId,
           serializeContenutoMessaggio({
-            type: 'chat.reply',
-            text: testo,
-            replyTo: rispostaA,
-            ...(menzioni && menzioni.length > 0 ? { mentions: menzioni } : {}),
+            type: 'chat.contact',
+            tacitusId: contattoCondiviso.tacitusId,
+            nickname: contattoCondiviso.nickname,
           }),
           creatoIl,
           messageId,
         )
-      : menzioni && menzioni.length > 0
+      : rispostaA
         ? ctx.sessioniGruppo.cifraContenuto(
             groupId,
             serializeContenutoMessaggio({
-              type: 'chat.mention',
+              type: 'chat.reply',
               text: testo,
-              mentions: menzioni,
+              replyTo: rispostaA,
+              ...(menzioni && menzioni.length > 0
+                ? { mentions: menzioni }
+                : {}),
             }),
             creatoIl,
             messageId,
           )
-        : ctx.sessioniGruppo.cifraMessaggio(
-            groupId,
-            testo,
-            creatoIl,
-            messageId,
-          );
+        : menzioni && menzioni.length > 0
+          ? ctx.sessioniGruppo.cifraContenuto(
+              groupId,
+              serializeContenutoMessaggio({
+                type: 'chat.mention',
+                text: testo,
+                mentions: menzioni,
+              }),
+              creatoIl,
+              messageId,
+            )
+          : ctx.sessioniGruppo.cifraMessaggio(
+              groupId,
+              testo,
+              creatoIl,
+              messageId,
+            );
   const richiesta = ctx.relayAttivo().inviaMessaggioGruppo(groupId, body);
   if (typeof richiesta === 'string') {
     ctx.pendingGroupSent.set(richiesta, {
@@ -159,6 +177,77 @@ export const flushGroupOutbox = (
       } catch {
         break;
       }
+    } else if (item.kind === 'gruppo.pin' && item.groupId === groupId) {
+      try {
+        const latestState = getState() as RootState;
+        const ownId = ctx.ownIdFromState(latestState);
+        const gruppo = latestState.gruppi.perGruppo[groupId];
+        const target = gruppo?.messaggi.find(m => m.id === item.messageId);
+        if (!target) {
+          dispatch(outboxRimossa(item.id));
+          continue;
+        }
+        const content = serializeContenutoMessaggio({
+          type: 'chat.pin',
+          targetMessageId: item.messageId,
+          pinned: item.pinned,
+          pinnedAt: item.pinnedAt,
+        });
+        const body = ctx.sessioniGruppo.cifraContenuto(
+          groupId,
+          content,
+          item.creatoIl,
+          generaMessaggioId(),
+        );
+        const richiesta = ctx.relayAttivo().inviaMessaggioGruppo(groupId, body);
+        if (typeof richiesta === 'string') {
+          const previousEntry: MessaggioFissato | undefined =
+            item.previousPinned === null
+              ? undefined
+              : item.previousPinned !== undefined
+                ? {
+                    messageId: item.messageId,
+                    fissatoIl: item.previousPinned.fissatoIl,
+                    fissatoDa: item.previousPinned.fissatoDa,
+                  }
+                : item.pinned
+                  ? undefined
+                  : {
+                      messageId: item.messageId,
+                      fissatoIl: item.creatoIl,
+                      fissatoDa: ownId,
+                    };
+          ctx.pendingGroupPins.set(richiesta, {
+            groupId,
+            targetMessageId: item.messageId,
+            ownId,
+            previousEntry,
+            evictedEntry: undefined,
+          });
+        }
+        dispatch(outboxRimossa(item.id));
+        sentAny = true;
+      } catch {
+        break;
+      }
+    } else if (item.kind === 'gruppo.vocale' && item.groupId === groupId) {
+      try {
+        encryptAndSendGroupMessage(
+          ctx,
+          groupId,
+          item.id,
+          '',
+          item.creatoIl,
+          undefined,
+          undefined,
+          undefined,
+          item.vocale,
+        );
+        dispatch(outboxRimossa(item.id));
+        sentAny = true;
+      } catch {
+        break;
+      }
     }
   }
   if (sentAny) {
@@ -170,6 +259,68 @@ export const registerGroupOutboxListeners = (
   startListening: StartListening,
   ctx: GruppiListenerContext,
 ): void => {
+  type CapturedPreviousPin = {
+    value: { fissatoIl: number; fissatoDa: TacitusId } | null;
+    token: number;
+  };
+  const capturedPreviousPins = new Map<string, CapturedPreviousPin>();
+  let nextCaptureToken = 0;
+
+  startListening({
+    actionCreator: messaggioGruppoFissatoRichiesto,
+    effect: ({ payload }, { getState }) => {
+      const { groupId, targetMessageId } = payload;
+      const state = getState() as RootState;
+      const gruppo = state.gruppi.perGruppo[groupId];
+      if (!gruppo || gruppo.stato !== 'attivo') return;
+      const outboxId = `pin-group:${groupId}:${targetMessageId}`;
+      const existingQueued = state.outbox?.items.find(
+        item => item.kind === 'gruppo.pin' && item.id === outboxId,
+      );
+      const previousEntry = gruppo.messaggiFissati?.find(
+        entry => entry.messageId === targetMessageId,
+      );
+      const value: { fissatoIl: number; fissatoDa: TacitusId } | null =
+        existingQueued?.kind === 'gruppo.pin' &&
+        existingQueued.previousPinned !== undefined
+          ? existingQueued.previousPinned
+          : previousEntry
+            ? {
+                fissatoIl: previousEntry.fissatoIl,
+                fissatoDa: previousEntry.fissatoDa,
+              }
+            : null;
+      const token = ++nextCaptureToken;
+      capturedPreviousPins.set(outboxId, { value, token });
+      queueMicrotask(() => {
+        if (capturedPreviousPins.get(outboxId)?.token === token) {
+          capturedPreviousPins.delete(outboxId);
+        }
+      });
+    },
+  });
+
+  startListening({
+    actionCreator: outboxAccodata,
+    effect: ({ payload }, { dispatch }) => {
+      if (
+        payload.kind !== 'gruppo.pin' ||
+        payload.previousPinned !== undefined
+      ) {
+        return;
+      }
+      const captured = capturedPreviousPins.get(payload.id);
+      if (!captured) return;
+      capturedPreviousPins.delete(payload.id);
+      dispatch(
+        outboxAccodata({
+          ...payload,
+          previousPinned: captured.value,
+        }),
+      );
+    },
+  });
+
   startListening({
     actionCreator: prontezzaGruppoCambiata,
     effect: ({ payload }, { dispatch, getState }) => {

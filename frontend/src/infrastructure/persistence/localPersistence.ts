@@ -76,6 +76,7 @@ import {
   reassemblePartitionedState,
   type SavedPartitionSnapshot,
 } from './statePartitions';
+import { clearCachedVoiceBlobs } from './voiceCache';
 
 const STORAGE_VERSION_KEY = 'tacitus.storage.version';
 const LEGACY_SNAPSHOT_KEY = 'current';
@@ -604,6 +605,7 @@ export const clearLocalData = async (): Promise<void> => {
     await awaitPendingAssetOps();
     resetDatabaseConnection();
     await deleteDatabase(DATABASE);
+    await clearCachedVoiceBlobs();
     clearAllBrowserPreferences();
     localStorage.clear();
   } finally {

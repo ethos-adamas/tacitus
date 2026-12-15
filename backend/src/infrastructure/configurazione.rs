@@ -1,12 +1,39 @@
 use std::{
-    env,
+    env, fmt,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
 };
 
-use super::push::{ErroreVapid, VapidConfig};
+use crate::domain::identita::TacitusId;
+
+use super::{
+    media_token::genera_credenziali_turn,
+    protocol_v3::IceServerConfigWire,
+    push::{ErroreVapid, VapidConfig},
+};
 
 const INDIRIZZO_METRICHE_DEFAULT: &str = "0.0.0.0:9090";
+
+pub const DEFAULT_ICE_STUN_URLS: &[&str] = &[
+    "stun:stun.l.google.com:19302",
+    "stun:stun1.l.google.com:19302",
+];
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct TurnConfig {
+    pub urls: Vec<String>,
+    pub secret: String,
+}
+
+impl fmt::Debug for TurnConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TurnConfig")
+            .field("urls", &self.urls)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Configurazione {
@@ -16,6 +43,9 @@ pub struct Configurazione {
     pub proxy_fidati: Vec<IpAddr>,
     pub database_path: Option<PathBuf>,
     pub vapid: Option<VapidConfig>,
+    pub ice_stun_urls: Vec<String>,
+    pub turn: Option<TurnConfig>,
+    pub media_token_secret: Option<String>,
 }
 
 impl Configurazione {
@@ -48,6 +78,14 @@ impl Configurazione {
             vapid_priv.as_deref(),
             vapid_sub.as_deref(),
         )?;
+        let ice_stun_raw = leggi_env_opzionale("ICE_STUN_URLS")?;
+        let ice_stun_urls = Self::parse_ice_stun_urls(ice_stun_raw.as_deref())?;
+        let turn_urls_raw = leggi_env_opzionale("TURN_URLS")?;
+        let turn_secret_raw = leggi_env_opzionale("TURN_SECRET")?;
+        let turn = Self::parse_turn(turn_urls_raw.as_deref(), turn_secret_raw.as_deref())?;
+        let media_token_secret = leggi_env_opzionale("MEDIA_TOKEN_SECRET")?
+            .map(|raw| raw.trim().to_owned())
+            .filter(|raw| !raw.is_empty());
         let origini_pubbliche = env::var("PUBLIC_ORIGINS")
             .map(|value| {
                 value
@@ -75,7 +113,103 @@ impl Configurazione {
             proxy_fidati,
             database_path,
             vapid,
+            ice_stun_urls,
+            turn,
+            media_token_secret,
         })
+    }
+
+    /// Builds `ice_servers` payload for `auth.ready`, generating ephemeral RFC 5389 TURN credentials when configured.
+    pub fn ice_servers_per_identita(
+        &self,
+        tacitus_id: &TacitusId,
+        now_unix: i64,
+    ) -> Option<Vec<IceServerConfigWire>> {
+        let mut servers = Vec::new();
+        if !self.ice_stun_urls.is_empty() {
+            servers.push(IceServerConfigWire {
+                urls: self.ice_stun_urls.clone(),
+                username: None,
+                credential: None,
+            });
+        }
+        if let Some(turn) = &self.turn {
+            let (username, credential) =
+                genera_credenziali_turn(&turn.secret, tacitus_id, now_unix);
+            servers.push(IceServerConfigWire {
+                urls: turn.urls.clone(),
+                username: Some(username),
+                credential: Some(credential),
+            });
+        }
+        if servers.is_empty() {
+            None
+        } else {
+            Some(servers)
+        }
+    }
+
+    /// Parses optional `ICE_STUN_URLS`: unset uses default public STUN servers; explicit empty disables STUN.
+    pub fn parse_ice_stun_urls(
+        valore: Option<&str>,
+    ) -> Result<Vec<String>, ConfigurazioneNonValida> {
+        let Some(raw) = valore else {
+            return Ok(DEFAULT_ICE_STUN_URLS
+                .iter()
+                .map(|url| (*url).to_owned())
+                .collect());
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut urls = Vec::new();
+        for item in trimmed.split(',') {
+            let url = item.trim();
+            if url.is_empty() {
+                continue;
+            }
+            if !url_ice_valida(url, &["stun:", "stuns:"]) {
+                return Err(ConfigurazioneNonValida::new("ICE_STUN_URLS non valido"));
+            }
+            urls.push(url.to_owned());
+        }
+        Ok(urls)
+    }
+
+    /// Parses optional `TURN_URLS` and `TURN_SECRET` together; partial config is rejected.
+    pub fn parse_turn(
+        urls_raw: Option<&str>,
+        secret_raw: Option<&str>,
+    ) -> Result<Option<TurnConfig>, ConfigurazioneNonValida> {
+        let urls_trimmed = urls_raw.map(str::trim).filter(|raw| !raw.is_empty());
+        let secret_trimmed = secret_raw.map(str::trim).filter(|raw| !raw.is_empty());
+        match (urls_trimmed, secret_trimmed) {
+            (None, None) => Ok(None),
+            (Some(urls_csv), Some(secret)) => {
+                let mut urls = Vec::new();
+                for item in urls_csv.split(',') {
+                    let url = item.trim();
+                    if url.is_empty() {
+                        continue;
+                    }
+                    if !url_ice_valida(url, &["turn:", "turns:"]) {
+                        return Err(ConfigurazioneNonValida::new("TURN_URLS non valido"));
+                    }
+                    urls.push(url.to_owned());
+                }
+                if urls.is_empty() {
+                    return Err(ConfigurazioneNonValida::new("TURN_URLS non valido"));
+                }
+                Ok(Some(TurnConfig {
+                    urls,
+                    secret: secret.to_owned(),
+                }))
+            }
+            _ => Err(ConfigurazioneNonValida::new(
+                "configurazione TURN parziale (impostare TURN_URLS e TURN_SECRET insieme)",
+            )),
+        }
     }
 
     /// Parses optional `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` consistently.
@@ -134,6 +268,16 @@ impl Configurazione {
     }
 }
 
+fn url_ice_valida(url: &str, schemi: &[&str]) -> bool {
+    if url.len() > 256 || url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return false;
+    }
+    schemi.iter().any(|schema| {
+        url.strip_prefix(schema)
+            .is_some_and(|rest| !rest.is_empty())
+    })
+}
+
 fn leggi_env_opzionale(nome: &str) -> Result<Option<String>, ConfigurazioneNonValida> {
     match env::var(nome) {
         Ok(value) => Ok(Some(value)),
@@ -160,3 +304,89 @@ impl std::fmt::Display for ConfigurazioneNonValida {
 }
 
 impl std::error::Error for ConfigurazioneNonValida {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ice_stun_urls_applica_default_disabilita_se_vuoto_e_valida_schemi() {
+        // Given / When / Then
+        let defaults = Configurazione::parse_ice_stun_urls(None).unwrap();
+        assert_eq!(
+            defaults,
+            vec![
+                "stun:stun.l.google.com:19302".to_owned(),
+                "stun:stun1.l.google.com:19302".to_owned(),
+            ]
+        );
+        assert!(
+            Configurazione::parse_ice_stun_urls(Some(""))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            Configurazione::parse_ice_stun_urls(Some("   "))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            Configurazione::parse_ice_stun_urls(Some("stun:a.example:3478, stuns:b.example:5349"))
+                .unwrap(),
+            vec![
+                "stun:a.example:3478".to_owned(),
+                "stuns:b.example:5349".to_owned()
+            ]
+        );
+        assert!(Configurazione::parse_ice_stun_urls(Some("https://bad.example")).is_err());
+    }
+
+    #[test]
+    fn parse_turn_rifiuta_configurazione_parziale_e_genera_credenziali_rfc5389() {
+        // Given / When / Then
+        assert!(Configurazione::parse_turn(None, None).unwrap().is_none());
+        assert!(Configurazione::parse_turn(Some("turn:turn.example:3478"), None).is_err());
+        assert!(Configurazione::parse_turn(None, Some("secret")).is_err());
+        assert!(Configurazione::parse_turn(Some("stun:wrong:3478"), Some("secret")).is_err());
+
+        let turn = Configurazione::parse_turn(
+            Some("turn:turn.example:3478?transport=udp, turns:turn.example:5349?transport=tcp"),
+            Some("shared-secret"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(turn.urls.len(), 2);
+
+        let cfg = Configurazione {
+            indirizzo: "127.0.0.1:0".parse().unwrap(),
+            indirizzo_metriche: None,
+            origini_pubbliche: vec![],
+            proxy_fidati: vec![],
+            database_path: None,
+            vapid: None,
+            ice_stun_urls: vec!["stun:stun.l.google.com:19302".to_owned()],
+            turn: Some(turn),
+            media_token_secret: None,
+        };
+        let tid: TacitusId = "69Q4V-2QMSV-DN7SF-VHAT5-ZH2BET".parse().unwrap();
+        let servers = cfg.ice_servers_per_identita(&tid, 1_750_000_000).unwrap();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0].urls, vec!["stun:stun.l.google.com:19302"]);
+        assert!(servers[0].username.is_none());
+        assert!(servers[0].credential.is_none());
+        assert_eq!(servers[1].urls.len(), 2);
+        assert!(
+            servers[1]
+                .username
+                .as_deref()
+                .unwrap()
+                .ends_with(":69Q4V-2QMSV")
+        );
+        assert!(
+            servers[1]
+                .credential
+                .as_deref()
+                .is_some_and(|c| !c.is_empty())
+        );
+    }
+}

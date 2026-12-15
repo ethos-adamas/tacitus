@@ -178,7 +178,9 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
     });
 
     await bobPage.getByRole('button', { name: /alice_link/ }).click();
-    await bobPage.getByLabel('Messaggio').fill('Benvenuta su Tacitus 2.3!');
+    await bobPage
+      .getByLabel('Messaggio', { exact: true })
+      .fill('Benvenuta su Tacitus 2.3!');
     await bobPage.getByRole('button', { name: 'Invia', exact: true }).click();
 
     await alicePage.getByRole('button', { name: /bob_qr/ }).click();

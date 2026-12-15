@@ -1,6 +1,7 @@
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
 export const MAX_MESSAGE_LENGTH = 4_000;
+export const MAX_MESSAGE_ID_LENGTH = 128;
 export const MAX_REPLY_MESSAGE_ID_LENGTH = 64;
 export const MAX_REPLY_EXCERPT_LENGTH = 160;
 export const MAX_REACTION_EMOJI_LENGTH = 32;
@@ -8,9 +9,23 @@ export const MAX_FILE_NAME_LENGTH = 160;
 export const MAX_FILE_MIME_LENGTH = 128;
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_GROUP_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_VOICE_BLOB_BYTES = 2 * 1024 * 1024;
+export const VOICE_BLOB_TTL_SECS = 7 * 24 * 60 * 60;
+export const MAX_VOICE_DURATION_MS = 300_000;
+export const MAX_GROUP_CALL_PARTICIPANTS = 8;
+export const MAX_PINNED_MESSAGES_PER_CHAT = 25;
+export const MIN_VOICE_BLOB_ID_LENGTH = 16;
+export const MAX_VOICE_BLOB_ID_LENGTH = 128;
+export const MAX_VOICE_MIME_LENGTH = 64;
+export const MAX_VOICE_WAVEFORM_BARS = 64;
 const GENERATED_REPLY_EXCERPT_LENGTH = 120;
 const SAFE_MIME_PATTERN =
   /^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$/i;
+const VOICE_BLOB_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+const VOICE_KEY_32B_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const VOICE_IV_12B_PATTERN = /^[A-Za-z0-9_-]{16}$/;
+const VOICE_SHA256_32B_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const SAFE_VOICE_MIME_PATTERN = /^[a-z0-9/+.;=_-]+$/i;
 
 export type AllegatoFile = {
   id: string;
@@ -30,6 +45,23 @@ export type RiferimentoRisposta = {
   excerpt: string;
 };
 
+export type MessaggioVocale = {
+  blobId: string;
+  key: string;
+  iv: string;
+  sha256: string;
+  mimeType: string;
+  durationMs: number;
+  sizeBytes: number;
+  waveform: number[];
+};
+
+export type MessaggioFissato = {
+  messageId: string;
+  fissatoIl: number;
+  fissatoDa: TacitusId;
+};
+
 export type Messaggio = {
   id: string;
   direzione: 'ricevuto' | 'inviato';
@@ -38,6 +70,7 @@ export type Messaggio = {
   album?: { id: string; count: number };
   file?: AllegatoFile;
   contattoCondiviso?: ContattoCondiviso;
+  vocale?: MessaggioVocale;
   rispostaA?: RiferimentoRisposta;
   reazioni?: Record<TacitusId, string>;
 };
@@ -89,11 +122,23 @@ export const isValidReactionEmoji = (value: string): boolean =>
   value.length <= MAX_REACTION_EMOJI_LENGTH &&
   !/[\p{Cc}\s]/u.test(value);
 
+export const isValidPinTargetMessageId = (value: string): boolean =>
+  value.length > 0 &&
+  value.length <= MAX_MESSAGE_ID_LENGTH &&
+  !/[\p{Cc}\s]/u.test(value);
+
+export const isValidVoiceMimeType = (value: string): boolean =>
+  value.startsWith('audio/') &&
+  value.length > 'audio/'.length &&
+  value.length <= MAX_VOICE_MIME_LENGTH &&
+  SAFE_VOICE_MIME_PATTERN.test(value);
+
 export const estrattoRisposta = (messaggio: {
   testo: string;
   album?: { count: number };
   file?: { name: string };
   contattoCondiviso?: { nickname: string };
+  vocale?: Pick<MessaggioVocale, 'durationMs'>;
 }): string => {
   if (messaggio.album) {
     return messaggio.album.count > 1
@@ -111,6 +156,9 @@ export const estrattoRisposta = (messaggio: {
   }
   if (messaggio.contattoCondiviso) {
     return `Contatto: ${messaggio.contattoCondiviso.nickname}`;
+  }
+  if (messaggio.vocale) {
+    return 'Messaggio vocale';
   }
   const normalized = messaggio.testo.replace(/\s+/g, ' ').trim();
   let excerpt = '';
@@ -255,13 +303,76 @@ const parseOptionalReactions = (
   return { ok: true, value: result };
 };
 
+export const parseMessaggioVocale = (
+  value: unknown,
+): MessaggioVocale | undefined => {
+  if (!isRecord(value)) return undefined;
+  const { blobId, key, iv, sha256, mimeType, durationMs, sizeBytes, waveform } =
+    value;
+  if (
+    typeof blobId !== 'string' ||
+    !VOICE_BLOB_ID_PATTERN.test(blobId) ||
+    typeof key !== 'string' ||
+    !VOICE_KEY_32B_PATTERN.test(key) ||
+    typeof iv !== 'string' ||
+    !VOICE_IV_12B_PATTERN.test(iv) ||
+    typeof sha256 !== 'string' ||
+    !VOICE_SHA256_32B_PATTERN.test(sha256) ||
+    typeof mimeType !== 'string' ||
+    !isValidVoiceMimeType(mimeType) ||
+    typeof durationMs !== 'number' ||
+    !Number.isSafeInteger(durationMs) ||
+    durationMs < 1 ||
+    durationMs > MAX_VOICE_DURATION_MS ||
+    typeof sizeBytes !== 'number' ||
+    !Number.isSafeInteger(sizeBytes) ||
+    sizeBytes < 1 ||
+    sizeBytes > MAX_VOICE_BLOB_BYTES ||
+    !Array.isArray(waveform) ||
+    waveform.length < 1 ||
+    waveform.length > MAX_VOICE_WAVEFORM_BARS
+  ) {
+    return undefined;
+  }
+  const normalizedWaveform: number[] = [];
+  for (const bar of waveform) {
+    if (
+      typeof bar !== 'number' ||
+      !Number.isSafeInteger(bar) ||
+      bar < 0 ||
+      bar > 100
+    ) {
+      return undefined;
+    }
+    normalizedWaveform.push(bar === 0 ? 0 : bar);
+  }
+  return {
+    blobId,
+    key,
+    iv,
+    sha256,
+    mimeType,
+    durationMs,
+    sizeBytes,
+    waveform: normalizedWaveform,
+  };
+};
+
+const parseOptionalVoice = (
+  value: unknown,
+): { ok: true; value?: MessaggioVocale } | { ok: false } => {
+  if (value === undefined) return { ok: true };
+  const parsed = parseMessaggioVocale(value);
+  return parsed ? { ok: true, value: parsed } : { ok: false };
+};
+
 export const parseMessaggio = (value: unknown): Messaggio | undefined => {
   if (!isRecord(value)) return undefined;
   const { id, direzione, testo, creatoIl } = value;
   if (
     typeof id !== 'string' ||
     !id.trim() ||
-    id.length > 128 ||
+    id.length > MAX_MESSAGE_ID_LENGTH ||
     /\p{Cc}/u.test(id)
   ) {
     return undefined;
@@ -278,12 +389,14 @@ export const parseMessaggio = (value: unknown): Messaggio | undefined => {
   const album = parseOptionalAlbum(value.album);
   const file = parseOptionalFile(value.file);
   const contattoCondiviso = parseOptionalSharedContact(value.contattoCondiviso);
+  const vocale = parseOptionalVoice(value.vocale);
   const rispostaA = parseOptionalReply(value.rispostaA);
   const reazioni = parseOptionalReactions(value.reazioni);
   if (
     !album.ok ||
     !file.ok ||
     !contattoCondiviso.ok ||
+    !vocale.ok ||
     !rispostaA.ok ||
     !reazioni.ok
   ) {
@@ -299,6 +412,7 @@ export const parseMessaggio = (value: unknown): Messaggio | undefined => {
     ...(contattoCondiviso.value
       ? { contattoCondiviso: contattoCondiviso.value }
       : {}),
+    ...(vocale.value ? { vocale: vocale.value } : {}),
     ...(rispostaA.value ? { rispostaA: rispostaA.value } : {}),
     ...(reazioni.value ? { reazioni: reazioni.value } : {}),
   };

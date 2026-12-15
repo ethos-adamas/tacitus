@@ -5,7 +5,7 @@ import {
   type Gruppo,
   type MessaggioGruppo,
 } from '../../domain/gruppi';
-import type { Messaggio } from '../../domain/messaggi';
+import type { Messaggio, MessaggioFissato } from '../../domain/messaggi';
 import type {
   OutboxItem,
   PersistedChatFissate,
@@ -51,6 +51,7 @@ export type PartitionedMetaRecord = {
   groupIds: GroupId[];
   hasSavedMessages: boolean;
   savedBozza?: string;
+  savedMessaggiFissati?: MessaggioFissato[];
   outbox?: OutboxItem[];
   relazioni: PersistedRelazioni;
   sessioniSicure?: Record<string, string>;
@@ -127,6 +128,9 @@ const extractConversationMeta = (
   ...(conv.reazioniNonLette && conv.reazioniNonLette.length > 0
     ? { reazioniNonLette: conv.reazioniNonLette }
     : {}),
+  ...(conv.messaggiFissati && conv.messaggiFissati.length > 0
+    ? { messaggiFissati: conv.messaggiFissati }
+    : {}),
 });
 
 const extractGroupMeta = (group: Gruppo): PersistedGroupMeta => ({
@@ -143,6 +147,9 @@ const extractGroupMeta = (group: Gruppo): PersistedGroupMeta => ({
   nonLetti: group.nonLetti,
   ...(group.reazioniNonLette && group.reazioniNonLette.length > 0
     ? { reazioniNonLette: group.reazioniNonLette }
+    : {}),
+  ...(group.messaggiFissati && group.messaggiFissati.length > 0
+    ? { messaggiFissati: group.messaggiFissati }
     : {}),
   ...(group.silenziatoFinoA !== undefined
     ? { silenziatoFinoA: group.silenziatoFinoA }
@@ -205,7 +212,12 @@ export const extractPartitionedView = (
     groupIds,
     hasSavedMessages,
     ...(state.messaggiSalvati !== undefined
-      ? { savedBozza: state.messaggiSalvati.bozza }
+      ? {
+          savedBozza: state.messaggiSalvati.bozza,
+          ...(state.messaggiSalvati.messaggiFissati?.length
+            ? { savedMessaggiFissati: state.messaggiSalvati.messaggiFissati }
+            : {}),
+        }
       : {}),
     ...(state.outbox !== undefined ? { outbox: state.outbox } : {}),
     relazioni: state.relazioni,
@@ -370,6 +382,24 @@ const areSyncStatesEqual = (
   );
 };
 
+const arePinnedMessagesEqual = (
+  a: readonly MessaggioFissato[] | undefined,
+  b: readonly MessaggioFissato[] | undefined,
+): boolean => {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].messageId !== b[i].messageId ||
+      a[i].fissatoIl !== b[i].fissatoIl ||
+      a[i].fissatoDa !== b[i].fissatoDa
+    ) {
+      return false;
+    }
+  }
+  return true;
+};
+
 const areConversationMetasEqual = (
   a: Readonly<Record<TacitusId, PersistedConversationMeta>>,
   b: Readonly<Record<TacitusId, PersistedConversationMeta>>,
@@ -385,7 +415,8 @@ const areConversationMetasEqual = (
       prev.tacitusId !== next.tacitusId ||
       prev.bozza !== next.bozza ||
       prev.nonLetti !== next.nonLetti ||
-      !areStringArraysEqual(prev.reazioniNonLette, next.reazioniNonLette)
+      !areStringArraysEqual(prev.reazioniNonLette, next.reazioniNonLette) ||
+      !arePinnedMessagesEqual(prev.messaggiFissati, next.messaggiFissati)
     ) {
       return false;
     }
@@ -421,7 +452,8 @@ const areGroupMetasEqual = (
       prev.silenziatoFinoA !== next.silenziatoFinoA ||
       prev.notificaMenzioniQuandoSilenziato !==
         next.notificaMenzioniQuandoSilenziato ||
-      !areStringArraysEqual(prev.reazioniNonLette, next.reazioniNonLette)
+      !areStringArraysEqual(prev.reazioniNonLette, next.reazioniNonLette) ||
+      !arePinnedMessagesEqual(prev.messaggiFissati, next.messaggiFissati)
     ) {
       return false;
     }
@@ -451,6 +483,10 @@ const isMetaUnchanged = (
   prev.nicknameUpdatedAt === next.nicknameUpdatedAt &&
   prev.hasSavedMessages === next.hasSavedMessages &&
   prev.savedBozza === next.savedBozza &&
+  arePinnedMessagesEqual(
+    prev.savedMessaggiFissati,
+    next.savedMessaggiFissati,
+  ) &&
   prev.relazioni.blocchi === next.relazioni.blocchi &&
   prev.relazioni.intenti === next.relazioni.intenti &&
   prev.relazioni.contatti === next.relazioni.contatti &&
@@ -590,7 +626,11 @@ export const parsePartitionedMeta = (value: unknown): ParsedPartitionedMeta => {
   if (typeof rawMeta.hasSavedMessages !== 'boolean') {
     return invalidData();
   }
-  if (!rawMeta.hasSavedMessages && rawMeta.savedBozza !== undefined) {
+  if (
+    !rawMeta.hasSavedMessages &&
+    (rawMeta.savedBozza !== undefined ||
+      rawMeta.savedMessaggiFissati !== undefined)
+  ) {
     return invalidData();
   }
 
@@ -655,7 +695,9 @@ export const reassemblePartitionedState = (
     gruppi = { perGruppo };
   }
 
-  let messaggiSalvati: { bozza: unknown; messaggi: unknown[] } | undefined;
+  let messaggiSalvati:
+    | { bozza: unknown; messaggi: unknown[]; messaggiFissati?: unknown }
+    | undefined;
   if (parsedMeta.hasSavedMessages) {
     const rawSaved = partitions.get(SAVED_PARTITION_KEY);
     if (rawSaved === undefined) return invalidData();
@@ -669,6 +711,9 @@ export const reassemblePartitionedState = (
     messaggiSalvati = {
       bozza: parsedMeta.rawMeta.savedBozza,
       messaggi: partition.messaggi,
+      ...(parsedMeta.rawMeta.savedMessaggiFissati !== undefined
+        ? { messaggiFissati: parsedMeta.rawMeta.savedMessaggiFissati }
+        : {}),
     };
   }
 

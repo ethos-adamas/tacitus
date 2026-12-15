@@ -208,7 +208,9 @@ test.describe('Tacitus 2.0.0', () => {
       .toBe(true);
 
     await alice.page.getByRole('button', { name: /bob_autoreconn/ }).click();
-    await alice.page.getByLabel('Messaggio').fill('prima della disconnessione');
+    await alice.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('prima della disconnessione');
     await alice.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -243,7 +245,9 @@ test.describe('Tacitus 2.0.0', () => {
     await bob.page.goto('/');
 
     // Then: both automatically reach Online without clicking Riattiva
-    await expect(alice.page.getByLabel('Messaggio')).toBeEnabled({
+    await expect(
+      alice.page.getByLabel('Messaggio', { exact: true }),
+    ).toBeEnabled({
       timeout: 15_000,
     });
     await expect(
@@ -260,7 +264,7 @@ test.describe('Tacitus 2.0.0', () => {
       bob.page.getByText('prima della disconnessione', { exact: true }),
     ).toBeVisible();
     await bob.page
-      .getByLabel('Messaggio')
+      .getByLabel('Messaggio', { exact: true })
       .fill('dopo riconnessione automatica');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(
@@ -414,7 +418,9 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeChecked();
     await alice.page.keyboard.press('Escape');
 
-    await bob.page.getByLabel('Messaggio').fill('messaggio con suono');
+    await bob.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('messaggio con suono');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
 
     // Then: desktop notification and chime both fire
@@ -439,7 +445,9 @@ test.describe('Tacitus 2.0.0', () => {
       .uncheck();
     await alice.page.keyboard.press('Escape');
 
-    await bob.page.getByLabel('Messaggio').fill('messaggio silenzioso');
+    await bob.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('messaggio silenzioso');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
 
     // Then
@@ -608,9 +616,11 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(bob.page.getByLabel('Messaggio')).toBeEnabled({
-      timeout: 15_000,
-    });
+    await expect(bob.page.getByLabel('Messaggio', { exact: true })).toBeEnabled(
+      {
+        timeout: 15_000,
+      },
+    );
 
     // Then: Creator modal shows both Aggiunti (1) and In attesa (1)
     await expect(
@@ -652,7 +662,9 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(carol.page.getByLabel('Messaggio')).toBeEnabled({
+    await expect(
+      carol.page.getByLabel('Messaggio', { exact: true }),
+    ).toBeEnabled({
       timeout: 15_000,
     });
 
@@ -714,15 +726,19 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(alice.page.getByLabel('Messaggio')).toBeEnabled({
+    await expect(
+      alice.page.getByLabel('Messaggio', { exact: true }),
+    ).toBeEnabled({
       timeout: 15_000,
     });
-    await expect(bob.page.getByLabel('Messaggio')).toBeEnabled({
-      timeout: 15_000,
-    });
+    await expect(bob.page.getByLabel('Messaggio', { exact: true })).toBeEnabled(
+      {
+        timeout: 15_000,
+      },
+    );
 
     await alice.page
-      .getByLabel('Messaggio')
+      .getByLabel('Messaggio', { exact: true })
       .fill('messaggio mentre carol offline');
     await alice.page
       .getByRole('button', { name: 'Invia', exact: true })
@@ -731,7 +747,9 @@ test.describe('Tacitus 2.0.0', () => {
       bob.page.getByText('messaggio mentre carol offline', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
 
-    await bob.page.getByLabel('Messaggio').fill('risposta solo per presenti');
+    await bob.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('risposta solo per presenti');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(
       alice.page.getByText('risposta solo per presenti', { exact: true }),
@@ -760,10 +778,14 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(alice.page.getByLabel('Messaggio')).toBeEnabled({
+    await expect(
+      alice.page.getByLabel('Messaggio', { exact: true }),
+    ).toBeEnabled({
       timeout: 15_000,
     });
-    await expect(carol.page.getByLabel('Messaggio')).toBeEnabled({
+    await expect(
+      carol.page.getByLabel('Messaggio', { exact: true }),
+    ).toBeEnabled({
       timeout: 15_000,
     });
 
@@ -776,7 +798,7 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({ timeout: 15_000 });
 
     await alice.page
-      .getByLabel('Messaggio')
+      .getByLabel('Messaggio', { exact: true })
       .fill('messaggio dopo rientro carol');
     await alice.page
       .getByRole('button', { name: 'Invia', exact: true })
@@ -855,13 +877,17 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({
       timeout: 15_000,
     });
-    await expect(carol.page.getByLabel('Messaggio')).toBeEnabled({
+    await expect(
+      carol.page.getByLabel('Messaggio', { exact: true }),
+    ).toBeEnabled({
       timeout: 15_000,
     });
     await expect(
       carol.page.getByText('messaggio dopo rientro carol', { exact: true }),
     ).toBeVisible();
-    await carol.page.getByLabel('Messaggio').fill('carol rientrata nel gruppo');
+    await carol.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('carol rientrata nel gruppo');
     await carol.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -991,7 +1017,7 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(
       alice.page.locator('.conversation-title .contact-state'),
     ).toHaveText('Offline', { timeout: 15_000 });
-    const aliceComposer = alice.page.getByLabel('Messaggio');
+    const aliceComposer = alice.page.getByLabel('Messaggio', { exact: true });
     await expect(aliceComposer).toBeEnabled();
     await expect(aliceComposer).toHaveAttribute(
       'placeholder',
@@ -1062,7 +1088,9 @@ test.describe('Tacitus 2.0.0', () => {
     // And: photo button re-enables online and bidirectional encrypted messaging continues seamlessly
     await openAttachments();
     await expect(photoButton).toBeEnabled({ timeout: 15_000 });
-    await bob.page.getByLabel('Messaggio').fill('risposta di bob dopo rientro');
+    await bob.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('risposta di bob dopo rientro');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(
       alice.page.getByText('risposta di bob dopo rientro', { exact: true }),
@@ -1115,7 +1143,9 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(
       carol.page.locator('.conversation-title').getByText('3 online'),
     ).toBeVisible({ timeout: 15_000 });
-    await expect(alice.page.getByLabel('Messaggio')).toBeEnabled({
+    await expect(
+      alice.page.getByLabel('Messaggio', { exact: true }),
+    ).toBeEnabled({
       timeout: 15_000,
     });
 
@@ -1133,7 +1163,7 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({ timeout: 15_000 });
 
     await alice.page
-      .getByLabel('Messaggio')
+      .getByLabel('Messaggio', { exact: true })
       .fill('messaggio gruppo con carol chiusa');
     await alice.page
       .getByRole('button', { name: 'Invia', exact: true })
@@ -1248,7 +1278,9 @@ test.describe('Tacitus 2.0.0', () => {
     await matchContacts(laptop, bob);
 
     await laptop.page.getByRole('button', { name: /bob_md1/ }).click();
-    await laptop.page.getByLabel('Messaggio').fill('ciao bob dal portatile');
+    await laptop.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('ciao bob dal portatile');
     await laptop.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -1281,7 +1313,9 @@ test.describe('Tacitus 2.0.0', () => {
     await expect(
       laptop.page.locator('.conversation-title').getByText('2 online'),
     ).toBeVisible({ timeout: 15_000 });
-    await laptop.page.getByLabel('Messaggio').fill('ciao gruppo dal portatile');
+    await laptop.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('ciao gruppo dal portatile');
     await laptop.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -1294,7 +1328,9 @@ test.describe('Tacitus 2.0.0', () => {
       .locator('footer.local-identity')
       .getByRole('button', { name: /^Messaggi salvati/ })
       .click();
-    await laptop.page.getByLabel('Messaggio').fill('nota dal portatile');
+    await laptop.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('nota dal portatile');
     await laptop.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -1376,7 +1412,9 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({ timeout: 15_000 });
 
     // And: il telefono può inviare un messaggio a Bob tramite cifratura E2EE coordinata
-    await phonePage.getByLabel('Messaggio').fill('saluto dal telefono');
+    await phonePage
+      .getByLabel('Messaggio', { exact: true })
+      .fill('saluto dal telefono');
     await phonePage.getByRole('button', { name: 'Invia', exact: true }).click();
     await ensureConversationListVisible(bob.page);
     await bob.page.getByRole('button', { name: /alice_md1/ }).click();
@@ -1400,7 +1438,7 @@ test.describe('Tacitus 2.0.0', () => {
       phonePage.getByText('ciao gruppo dal portatile', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
     await phonePage
-      .getByLabel('Messaggio')
+      .getByLabel('Messaggio', { exact: true })
       .fill('saluto al gruppo dal telefono');
     await phonePage.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(
@@ -1436,7 +1474,7 @@ test.describe('Tacitus 2.0.0', () => {
 
     await reopenedGroupRow.click();
     await phoneReopened
-      .getByLabel('Messaggio')
+      .getByLabel('Messaggio', { exact: true })
       .fill('dopo riapertura telefono');
     await phoneReopened
       .getByRole('button', { name: 'Invia', exact: true })
@@ -1461,7 +1499,9 @@ test.describe('Tacitus 2.0.0', () => {
 
     // Chat PC <-> Piero
     await pc.page.getByRole('button', { name: /piero_merge/ }).click();
-    await pc.page.getByLabel('Messaggio').fill('messaggio da PC a Piero');
+    await pc.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('messaggio da PC a Piero');
     await pc.page.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(
       pc.page.getByText('messaggio da PC a Piero', { exact: true }),
@@ -1471,7 +1511,9 @@ test.describe('Tacitus 2.0.0', () => {
       .locator('footer.local-identity')
       .getByRole('button', { name: /^Messaggi salvati/ })
       .click();
-    await pc.page.getByLabel('Messaggio').fill('nota solo su PC');
+    await pc.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('nota solo su PC');
     await pc.page.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(
       pc.page.getByText('nota solo su PC', { exact: true }),
@@ -1480,7 +1522,7 @@ test.describe('Tacitus 2.0.0', () => {
     // Chat Telefono <-> Piero
     await phone.page.getByRole('button', { name: /piero_merge/ }).click();
     await phone.page
-      .getByLabel('Messaggio')
+      .getByLabel('Messaggio', { exact: true })
       .fill('messaggio da Telefono a Piero');
     await phone.page
       .getByRole('button', { name: 'Invia', exact: true })
@@ -1493,7 +1535,9 @@ test.describe('Tacitus 2.0.0', () => {
       .locator('footer.local-identity')
       .getByRole('button', { name: /^Messaggi salvati/ })
       .click();
-    await phone.page.getByLabel('Messaggio').fill('nota solo su Telefono');
+    await phone.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('nota solo su Telefono');
     await phone.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();

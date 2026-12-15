@@ -1127,6 +1127,10 @@
   user-select: none;
 }
 
+.photo-viewer-zoom-content .photo-viewer-image {
+  pointer-events: auto;
+}
+
 .photo-viewer-bar {
   position: absolute;
   top: max(8px, env(safe-area-inset-top));
@@ -1166,6 +1170,34 @@
 .photo-viewer-error {
   color: #fff;
   font-family: var(--font-reading);
+}
+
+.photo-viewer-feedback-slot {
+  position: absolute;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  left: 50%;
+  translate: -50%;
+  z-index: 1;
+  pointer-events: none;
+  max-width: calc(100vw - 32px);
+}
+
+.photo-viewer-feedback {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 14px;
+  border: 1px solid #ffffff26;
+  border-radius: var(--radius-pill);
+  background: #141414eb;
+  color: #fff;
+  font: 500 13px/18px var(--font-reading);
+  white-space: nowrap;
+}
+
+.photo-viewer-feedback.error {
+  border-color: transparent;
+  background: var(--error);
+  color: var(--toast-ink);
 }
 
 /* Changelog & GitHub repository links (all 4 themes) */
@@ -1484,7 +1516,8 @@
   .changelog-dialog-status,
   .changelog-status-badge,
   .changelog-release-new,
-  .project-github-link {
+  .project-github-link,
+  .photo-viewer-feedback {
     border: 1px solid ButtonText;
   }
 }

@@ -6,6 +6,7 @@ use tacitus_protocol::MAX_SAFE_INTEGER;
 
 use crate::{
     domain::{
+        chiamate::{CallId, MotivoFineChiamata, TipoSegnaleChiamataGruppo},
         dispositivi::{
             CertificatoDispositivo, DeviceId, FirmaAutorizzazione, MAX_PAIRING_KEY_BUNDLE_BYTES,
             PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo, valida_etichetta_dispositivo,
@@ -26,11 +27,12 @@ use crate::{
 
 mod server;
 pub use server::{
-    DispositivoWire, FrameServer, MembroGruppoWire, PasskeyIdentitaWire, RevocaDispositivoWire,
-    RevocaGruppoWire, TIPI_FRAME_SERVER_WIRE, codice_errore,
+    DispositivoWire, FrameServer, IceServerConfigWire, MembroGruppoWire,
+    PartecipanteChiamataGruppoWire, PasskeyIdentitaWire, RevocaDispositivoWire, RevocaGruppoWire,
+    TIPI_FRAME_SERVER_WIRE, codice_errore,
 };
 
-const VERSIONE_PROTOCOLLO: u8 = 3;
+pub const VERSIONE_PROTOCOLLO: u8 = 4;
 const MASSIME_FEATURE_PER_SESSIONE: usize = 16;
 const MASSIMA_LUNGHEZZA_FEATURE: usize = 32;
 const MASSIMA_LUNGHEZZA_BASE64_BREVE: usize = 128;
@@ -66,6 +68,14 @@ pub const TIPI_FRAME_CLIENT_WIRE: &[&str] = &[
     "device.list",
     "device.sync.send",
     "identity.nickname.update",
+    "call.invite",
+    "call.accept",
+    "call.ice",
+    "call.hangup",
+    "call.media_state",
+    "group.call.join",
+    "group.call.leave",
+    "group.call.signal",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,6 +239,59 @@ pub enum FrameClient {
         updated_at: u64,
         firma: Vec<u8>,
     },
+    InvitaChiamata {
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+        call_id: CallId,
+        video: bool,
+        corpo: CorpoCifrato,
+    },
+    AccettaChiamata {
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+        destinatario_device_id: Option<DeviceId>,
+        call_id: CallId,
+        video: bool,
+        corpo: CorpoCifrato,
+    },
+    InviaIceChiamata {
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+        destinatario_device_id: Option<DeviceId>,
+        call_id: CallId,
+        corpo: CorpoCifrato,
+    },
+    ChiudiChiamata {
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+        destinatario_device_id: Option<DeviceId>,
+        call_id: CallId,
+        motivo: MotivoFineChiamata,
+    },
+    AggiornaStatoMediaChiamata {
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+        destinatario_device_id: Option<DeviceId>,
+        call_id: CallId,
+        corpo: CorpoCifrato,
+    },
+    UniscitiChiamataGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        video: bool,
+    },
+    LasciaChiamataGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+    },
+    SegnalaChiamataGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        destinatario: TacitusId,
+        destinatario_device_id: Option<DeviceId>,
+        tipo: TipoSegnaleChiamataGruppo,
+        corpo: CorpoCifrato,
+    },
 }
 
 impl FrameClient {
@@ -259,7 +322,15 @@ impl FrameClient {
             | Self::AutorizzaDispositivo { richiesta, .. }
             | Self::RevocaDispositivo { richiesta, .. }
             | Self::ElencaDispositivi { richiesta, .. }
-            | Self::InstradaSyncDispositivo { richiesta, .. } => Some(richiesta),
+            | Self::InstradaSyncDispositivo { richiesta, .. }
+            | Self::InvitaChiamata { richiesta, .. }
+            | Self::AccettaChiamata { richiesta, .. }
+            | Self::InviaIceChiamata { richiesta, .. }
+            | Self::ChiudiChiamata { richiesta, .. }
+            | Self::AggiornaStatoMediaChiamata { richiesta, .. }
+            | Self::UniscitiChiamataGruppo { richiesta, .. }
+            | Self::LasciaChiamataGruppo { richiesta, .. }
+            | Self::SegnalaChiamataGruppo { richiesta, .. } => Some(richiesta),
             Self::AggiornaNickname { richiesta, .. } => richiesta.as_ref(),
             Self::RispostaAutenticazione { .. } | Self::SincronizzaBlocchi { .. } => None,
         }
@@ -313,6 +384,48 @@ impl From<TipoPayloadPairwiseGruppoWire> for TipoPayloadPairwiseGruppo {
         match value {
             TipoPayloadPairwiseGruppoWire::Handshake => Self::Handshake,
             TipoPayloadPairwiseGruppoWire::SenderKey => Self::SenderKey,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MotivoHangupWire {
+    Hangup,
+    Decline,
+    Busy,
+    Timeout,
+}
+
+impl From<MotivoHangupWire> for MotivoFineChiamata {
+    fn from(value: MotivoHangupWire) -> Self {
+        match value {
+            MotivoHangupWire::Hangup => Self::Hangup,
+            MotivoHangupWire::Decline => Self::Decline,
+            MotivoHangupWire::Busy => Self::Busy,
+            MotivoHangupWire::Timeout => Self::Timeout,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TipoSegnaleChiamataGruppoWire {
+    Offer,
+    Answer,
+    Ice,
+    MediaKey,
+    MediaState,
+}
+
+impl From<TipoSegnaleChiamataGruppoWire> for TipoSegnaleChiamataGruppo {
+    fn from(value: TipoSegnaleChiamataGruppoWire) -> Self {
+        match value {
+            TipoSegnaleChiamataGruppoWire::Offer => Self::Offer,
+            TipoSegnaleChiamataGruppoWire::Answer => Self::Answer,
+            TipoSegnaleChiamataGruppoWire::Ice => Self::Ice,
+            TipoSegnaleChiamataGruppoWire::MediaKey => Self::MediaKey,
+            TipoSegnaleChiamataGruppoWire::MediaState => Self::MediaState,
         }
     }
 }
@@ -580,6 +693,80 @@ enum FrameClientWire {
         updated_at: u64,
         signature: String,
     },
+    #[serde(rename = "call.invite")]
+    InvitaChiamata {
+        v: u8,
+        request_id: String,
+        to_id: String,
+        call_id: String,
+        video: bool,
+        body: String,
+    },
+    #[serde(rename = "call.accept")]
+    AccettaChiamata {
+        v: u8,
+        request_id: String,
+        to_id: String,
+        #[serde(default)]
+        to_device_id: Option<String>,
+        call_id: String,
+        video: bool,
+        body: String,
+    },
+    #[serde(rename = "call.ice")]
+    InviaIceChiamata {
+        v: u8,
+        request_id: String,
+        to_id: String,
+        #[serde(default)]
+        to_device_id: Option<String>,
+        call_id: String,
+        body: String,
+    },
+    #[serde(rename = "call.hangup")]
+    ChiudiChiamata {
+        v: u8,
+        request_id: String,
+        to_id: String,
+        #[serde(default)]
+        to_device_id: Option<String>,
+        call_id: String,
+        reason: MotivoHangupWire,
+    },
+    #[serde(rename = "call.media_state")]
+    AggiornaStatoMediaChiamata {
+        v: u8,
+        request_id: String,
+        to_id: String,
+        #[serde(default)]
+        to_device_id: Option<String>,
+        call_id: String,
+        body: String,
+    },
+    #[serde(rename = "group.call.join")]
+    UniscitiChiamataGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        video: bool,
+    },
+    #[serde(rename = "group.call.leave")]
+    LasciaChiamataGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+    },
+    #[serde(rename = "group.call.signal")]
+    SegnalaChiamataGruppo {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        to_id: String,
+        #[serde(default)]
+        to_device_id: Option<String>,
+        signal_kind: TipoSegnaleChiamataGruppoWire,
+        body: String,
+    },
 }
 
 impl FrameClientWire {
@@ -614,7 +801,15 @@ impl FrameClientWire {
             | Self::RevocaDispositivo { v, .. }
             | Self::ElencaDispositivi { v, .. }
             | Self::InstradaSyncDispositivo { v, .. }
-            | Self::AggiornaNickname { v, .. } => *v,
+            | Self::AggiornaNickname { v, .. }
+            | Self::InvitaChiamata { v, .. }
+            | Self::AccettaChiamata { v, .. }
+            | Self::InviaIceChiamata { v, .. }
+            | Self::ChiudiChiamata { v, .. }
+            | Self::AggiornaStatoMediaChiamata { v, .. }
+            | Self::UniscitiChiamataGruppo { v, .. }
+            | Self::LasciaChiamataGruppo { v, .. }
+            | Self::SegnalaChiamataGruppo { v, .. } => *v,
         }
     }
 }
@@ -1087,6 +1282,112 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
                 firma,
             })
         }
+        FrameClientWire::InvitaChiamata {
+            request_id,
+            to_id,
+            call_id,
+            video,
+            body,
+            ..
+        } => Ok(FrameClient::InvitaChiamata {
+            richiesta: parse_richiesta(request_id)?,
+            destinatario: parse_tacitus_id(to_id)?,
+            call_id: parse_call_id(call_id)?,
+            video,
+            corpo: parse_corpo(body)?,
+        }),
+        FrameClientWire::AccettaChiamata {
+            request_id,
+            to_id,
+            to_device_id,
+            call_id,
+            video,
+            body,
+            ..
+        } => Ok(FrameClient::AccettaChiamata {
+            richiesta: parse_richiesta(request_id)?,
+            destinatario: parse_tacitus_id(to_id)?,
+            destinatario_device_id: parse_optional_device_id(to_device_id)?,
+            call_id: parse_call_id(call_id)?,
+            video,
+            corpo: parse_corpo(body)?,
+        }),
+        FrameClientWire::InviaIceChiamata {
+            request_id,
+            to_id,
+            to_device_id,
+            call_id,
+            body,
+            ..
+        } => Ok(FrameClient::InviaIceChiamata {
+            richiesta: parse_richiesta(request_id)?,
+            destinatario: parse_tacitus_id(to_id)?,
+            destinatario_device_id: parse_optional_device_id(to_device_id)?,
+            call_id: parse_call_id(call_id)?,
+            corpo: parse_corpo(body)?,
+        }),
+        FrameClientWire::ChiudiChiamata {
+            request_id,
+            to_id,
+            to_device_id,
+            call_id,
+            reason,
+            ..
+        } => Ok(FrameClient::ChiudiChiamata {
+            richiesta: parse_richiesta(request_id)?,
+            destinatario: parse_tacitus_id(to_id)?,
+            destinatario_device_id: parse_optional_device_id(to_device_id)?,
+            call_id: parse_call_id(call_id)?,
+            motivo: reason.into(),
+        }),
+        FrameClientWire::AggiornaStatoMediaChiamata {
+            request_id,
+            to_id,
+            to_device_id,
+            call_id,
+            body,
+            ..
+        } => Ok(FrameClient::AggiornaStatoMediaChiamata {
+            richiesta: parse_richiesta(request_id)?,
+            destinatario: parse_tacitus_id(to_id)?,
+            destinatario_device_id: parse_optional_device_id(to_device_id)?,
+            call_id: parse_call_id(call_id)?,
+            corpo: parse_corpo(body)?,
+        }),
+        FrameClientWire::UniscitiChiamataGruppo {
+            request_id,
+            group_id,
+            video,
+            ..
+        } => Ok(FrameClient::UniscitiChiamataGruppo {
+            richiesta: parse_richiesta(request_id)?,
+            group_id: parse_group_id(group_id)?,
+            video,
+        }),
+        FrameClientWire::LasciaChiamataGruppo {
+            request_id,
+            group_id,
+            ..
+        } => Ok(FrameClient::LasciaChiamataGruppo {
+            richiesta: parse_richiesta(request_id)?,
+            group_id: parse_group_id(group_id)?,
+        }),
+        FrameClientWire::SegnalaChiamataGruppo {
+            request_id,
+            group_id,
+            to_id,
+            to_device_id,
+            signal_kind,
+            body,
+            ..
+        } => Ok(FrameClient::SegnalaChiamataGruppo {
+            richiesta: parse_richiesta(request_id)?,
+            group_id: parse_group_id(group_id)?,
+            destinatario: parse_tacitus_id(to_id)?,
+            destinatario_device_id: parse_optional_device_id(to_device_id)?,
+            tipo: signal_kind.into(),
+            corpo: parse_corpo(body)?,
+        }),
     }
 }
 
@@ -1192,6 +1493,17 @@ fn parse_group_name(value: String) -> Result<NomeGruppo, ErroreFrame> {
     NomeGruppo::parse(&value).map_err(|_| ErroreFrame::NonValido)
 }
 
+fn parse_call_id(value: String) -> Result<CallId, ErroreFrame> {
+    CallId::new(value).map_err(|_| ErroreFrame::NonValido)
+}
+
+fn parse_optional_device_id(value: Option<String>) -> Result<Option<DeviceId>, ErroreFrame> {
+    value
+        .as_deref()
+        .map(|raw| DeviceId::parse(raw).map_err(|_| ErroreFrame::NonValido))
+        .transpose()
+}
+
 fn parse_corpo(corpo: String) -> Result<CorpoCifrato, ErroreFrame> {
     CorpoCifrato::new(corpo).map_err(|errore| match errore {
         ErroreDatoRelay::Vuoto => ErroreFrame::NonValido,
@@ -1271,6 +1583,14 @@ mod wire_coverage_tests {
             FrameClientWire::ElencaDispositivi { .. } => "device.list",
             FrameClientWire::InstradaSyncDispositivo { .. } => "device.sync.send",
             FrameClientWire::AggiornaNickname { .. } => "identity.nickname.update",
+            FrameClientWire::InvitaChiamata { .. } => "call.invite",
+            FrameClientWire::AccettaChiamata { .. } => "call.accept",
+            FrameClientWire::InviaIceChiamata { .. } => "call.ice",
+            FrameClientWire::ChiudiChiamata { .. } => "call.hangup",
+            FrameClientWire::AggiornaStatoMediaChiamata { .. } => "call.media_state",
+            FrameClientWire::UniscitiChiamataGruppo { .. } => "group.call.join",
+            FrameClientWire::LasciaChiamataGruppo { .. } => "group.call.leave",
+            FrameClientWire::SegnalaChiamataGruppo { .. } => "group.call.signal",
         }
     }
 
@@ -1281,8 +1601,8 @@ mod wire_coverage_tests {
         let unique: std::collections::HashSet<&str> =
             TIPI_FRAME_CLIENT_WIRE.iter().copied().collect();
 
-        // When / Then: count equals 30 with no duplicates
-        assert_eq!(TIPI_FRAME_CLIENT_WIRE.len(), 30);
+        // When / Then: count equals 38 with no duplicates
+        assert_eq!(TIPI_FRAME_CLIENT_WIRE.len(), 38);
         assert_eq!(unique.len(), TIPI_FRAME_CLIENT_WIRE.len());
     }
 }

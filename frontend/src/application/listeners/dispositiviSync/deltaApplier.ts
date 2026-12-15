@@ -5,6 +5,10 @@ import {
   type ContattoMigrazione,
 } from '../../../domain/mergeIdentita';
 import {
+  MAX_RECONNECT_RECEIPTS,
+  type Contatto,
+} from '../../../domain/relazioni';
+import {
   applicaDeltaIdempotente,
   calcolaDeltaMancante,
   haGapLogSyncPerPeer,
@@ -12,6 +16,7 @@ import {
 } from '../../../domain/sincronizzazioneDispositivi';
 import type { TacitusId } from '../../../domain/tacitusId';
 import { solveContactRequestPowAsync } from '../../../infrastructure/protocol/powSolver';
+import type { VoceRiconnessione } from '../../../infrastructure/relay/relayConnection';
 import {
   chatFissataAlternata,
   chatFissateRiordinate,
@@ -21,6 +26,7 @@ import {
   conversazioneSelezionata,
   letturaConversazioneSincronizzata,
   messaggiConversazioneUniti,
+  messaggioFissatoSincronizzatoApplicato,
   reazioneSincronizzataApplicata,
 } from '../../store/conversazioniSlice';
 import {
@@ -40,6 +46,8 @@ import {
   invitoGruppoRifiutatoRicevuto,
   membroGruppoRimosso,
   membroGruppoUscitoRicevuto,
+  messaggioFissatoApplicato,
+  messaggioGruppoFissatoApplicato,
   messaggioGruppoInviato,
   messaggioGruppoRicevuto,
   messaggioInviato,
@@ -59,14 +67,18 @@ import {
   invitoGruppoInviatoLocale,
   letturaGruppoSincronizzata,
   membroGruppoRimossoLocalmente,
+  messaggioGruppoFissatoSincronizzatoApplicato,
   muteGruppoAggiornato,
   muteGruppoSincronizzatoApplicato,
   reazioneGruppoSincronizzataApplicata,
 } from '../../store/gruppiSlice';
 import { nicknameLocaleAggiornato } from '../../store/identitaLocaleSlice';
 import {
+  messaggiSalvatiFissatiUniti,
   messaggiSalvatiUniti,
   messaggioSalvatoAggiunto,
+  messaggioSalvatoFissatoApplicato,
+  messaggioSalvatoFissatoSincronizzatoApplicato,
   reazioneSalvataApplicata,
   reazioneSalvataSincronizzataApplicata,
 } from '../../store/messaggiSalvatiSlice';
@@ -85,6 +97,19 @@ import {
   type DispositiviSyncContext,
 } from './shared';
 import { sendFullSnapshotToPeer } from './snapshotCoordinator';
+
+const sameReconnectReceipt = (
+  a: Contatto['ricevutaRiconnessione'],
+  b: Contatto['ricevutaRiconnessione'],
+): boolean => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.nickname === b.nickname &&
+    a.publicKey === b.publicKey &&
+    a.signature === b.signature
+  );
+};
 
 const extractGroupIdFromAction = (action: unknown): GroupId | undefined => {
   if (gruppoSciolto.match(action)) {
@@ -120,6 +145,9 @@ export const isSyncableLocalEvent = isAnyOf(
   reazioneApplicata,
   reazioneGruppoApplicata,
   reazioneSalvataApplicata,
+  messaggioFissatoApplicato,
+  messaggioGruppoFissatoApplicato,
+  messaggioSalvatoFissatoApplicato,
   conversazioneSelezionata,
   gruppoSelezionato,
   contattoAssociato,
@@ -213,6 +241,39 @@ const buildLocalSyncOperation = (
       emoji: action.payload.emoji,
     };
   }
+  if (messaggioFissatoApplicato.match(action)) {
+    return {
+      kind: 'messaggio.fissa',
+      scopeKind: 'contatto',
+      scopeId: action.payload.tacitusId,
+      targetMessageId: action.payload.targetMessageId,
+      fissato: action.payload.fissato,
+      fissatoIl: action.payload.fissatoIl,
+      fissatoDa: action.payload.fissatoDa,
+    };
+  }
+  if (messaggioGruppoFissatoApplicato.match(action)) {
+    return {
+      kind: 'messaggio.fissa',
+      scopeKind: 'gruppo',
+      scopeId: action.payload.groupId,
+      targetMessageId: action.payload.targetMessageId,
+      fissato: action.payload.fissato,
+      fissatoIl: action.payload.fissatoIl,
+      fissatoDa: action.payload.fissatoDa,
+    };
+  }
+  if (messaggioSalvatoFissatoApplicato.match(action)) {
+    return {
+      kind: 'messaggio.fissa',
+      scopeKind: 'salvati',
+      scopeId: 'salvati',
+      targetMessageId: action.payload.targetMessageId,
+      fissato: action.payload.fissato,
+      fissatoIl: action.payload.fissatoIl,
+      fissatoDa: action.payload.fissatoDa,
+    };
+  }
   if (conversazioneSelezionata.match(action)) {
     if (!action.payload) return undefined;
     const prevConv = originalState.conversazioni.perContatto[action.payload];
@@ -271,9 +332,25 @@ const buildLocalSyncOperation = (
     contattoAssociato.match(action) ||
     ricevutaRiconnessioneSalvata.match(action)
   ) {
-    const contatto = state.relazioni.contatti[action.payload.tacitusId];
-    const relazione = state.relazioni.relazioni[action.payload.tacitusId];
+    const tacitusId = action.payload.tacitusId;
+    const contatto = state.relazioni.contatti[tacitusId];
+    const relazione = state.relazioni.relazioni[tacitusId];
     if (!contatto || !relazione) return undefined;
+    const prevContatto = originalState.relazioni.contatti[tacitusId];
+    const prevRelazione = originalState.relazioni.relazioni[tacitusId];
+    if (
+      prevContatto &&
+      prevRelazione &&
+      prevContatto.nickname === contatto.nickname &&
+      sameReconnectReceipt(
+        prevContatto.ricevutaRiconnessione,
+        contatto.ricevutaRiconnessione,
+      ) &&
+      Boolean(prevRelazione.offlineCapable) ===
+        Boolean(relazione.offlineCapable)
+    ) {
+      return undefined;
+    }
     return { kind: 'relazione.imposta', contatto, relazione };
   }
   if (contattoRimosso.match(action)) {
@@ -466,11 +543,30 @@ export const handleDecryptedEnvelope = async (
     }
     case 'sync.snapshot_contacts':
     case 'sync.migration_contacts': {
+      const preApplyState = getState() as RootState;
+      const pendingReconnects = new Map<TacitusId, VoceRiconnessione>();
       ctx.setApplyingRemoteSync(true);
       try {
         const simpleContacts: ContattoMigrazione[] = [];
         for (const entry of envelope.contatti) {
           if ('ricevutaRiconnessione' in entry && entry.ricevutaRiconnessione) {
+            const isBlocked = Boolean(
+              preApplyState.relazioni.blocchi[entry.tacitusId],
+            );
+            const currentRel =
+              preApplyState.relazioni.relazioni[entry.tacitusId];
+            if (
+              envelope.kind === 'sync.snapshot_contacts' &&
+              !isBlocked &&
+              currentRel?.stato !== 'attiva'
+            ) {
+              pendingReconnects.set(entry.tacitusId, {
+                tacitusId: entry.tacitusId,
+                nickname: entry.ricevutaRiconnessione.nickname,
+                publicKey: entry.ricevutaRiconnessione.publicKey,
+                signature: entry.ricevutaRiconnessione.signature,
+              });
+            }
             dispatch(
               relazioneSincronizzataApplicata({
                 contatto: {
@@ -504,6 +600,24 @@ export const handleDecryptedEnvelope = async (
       } finally {
         ctx.setApplyingRemoteSync(false);
       }
+      if (
+        envelope.kind === 'sync.snapshot_contacts' &&
+        pendingReconnects.size > 0 &&
+        (getState() as RootState).connessioneRelay === 'online'
+      ) {
+        try {
+          ctx.ports
+            .getRelay()
+            .sincronizzaRiconnessioni(
+              Array.from(pendingReconnects.values()).slice(
+                0,
+                MAX_RECONNECT_RECEIPTS,
+              ),
+            );
+        } catch {
+          // Best effort reconnect receipt sync.
+        }
+      }
       return;
     }
     case 'sync.snapshot_conv':
@@ -514,6 +628,10 @@ export const handleDecryptedEnvelope = async (
           messaggiConversazioneUniti({
             tacitusId: envelope.tacitusId,
             messaggi: envelope.messaggi,
+            ...(envelope.kind === 'sync.snapshot_conv' &&
+            envelope.messaggiFissati !== undefined
+              ? { messaggiFissati: envelope.messaggiFissati }
+              : {}),
           }),
         );
       } finally {
@@ -579,6 +697,9 @@ export const handleDecryptedEnvelope = async (
                 ? { revoche: envelope.revoche }
                 : {}),
             messaggi: envelope.messaggi,
+            ...(envelope.messaggiFissati !== undefined
+              ? { messaggiFissati: envelope.messaggiFissati }
+              : {}),
             ...(envelope.silenziatoFinoA !== undefined
               ? { silenziatoFinoA: envelope.silenziatoFinoA }
               : {}),
@@ -608,6 +729,9 @@ export const handleDecryptedEnvelope = async (
             creatoreId: envelope.creatoreId,
             autorevole: false,
             messaggi: envelope.messaggi,
+            ...(envelope.messaggiFissati !== undefined
+              ? { messaggiFissati: envelope.messaggiFissati }
+              : {}),
             ...(envelope.silenziatoFinoA !== undefined
               ? { silenziatoFinoA: envelope.silenziatoFinoA }
               : {}),
@@ -622,7 +746,15 @@ export const handleDecryptedEnvelope = async (
     case 'sync.migration_saved': {
       ctx.setApplyingRemoteSync(true);
       try {
-        dispatch(messaggiSalvatiUniti(envelope.messaggi));
+        if (envelope.messaggi.length > 0) {
+          dispatch(messaggiSalvatiUniti(envelope.messaggi));
+        }
+        if (
+          envelope.kind === 'sync.snapshot_saved' &&
+          envelope.messaggiFissati?.length
+        ) {
+          dispatch(messaggiSalvatiFissatiUniti(envelope.messaggiFissati));
+        }
       } finally {
         ctx.setApplyingRemoteSync(false);
       }
@@ -695,6 +827,7 @@ export const handleDecryptedEnvelope = async (
       );
 
       const recoveredGroups: GroupId[] = [];
+      const pendingReconnects = new Map<TacitusId, VoceRiconnessione>();
       ctx.setApplyingRemoteSync(true);
       try {
         for (const entry of nuoviEventi) {
@@ -760,6 +893,37 @@ export const handleDecryptedEnvelope = async (
                 }),
               );
             }
+          } else if (op.kind === 'messaggio.fissa') {
+            if (op.scopeKind === 'contatto') {
+              dispatch(
+                messaggioFissatoSincronizzatoApplicato({
+                  tacitusId: op.scopeId as TacitusId,
+                  targetMessageId: op.targetMessageId,
+                  fissato: op.fissato,
+                  fissatoIl: op.fissatoIl,
+                  fissatoDa: op.fissatoDa,
+                }),
+              );
+            } else if (op.scopeKind === 'gruppo') {
+              dispatch(
+                messaggioGruppoFissatoSincronizzatoApplicato({
+                  groupId: op.scopeId as GroupId,
+                  targetMessageId: op.targetMessageId,
+                  fissato: op.fissato,
+                  fissatoIl: op.fissatoIl,
+                  fissatoDa: op.fissatoDa,
+                }),
+              );
+            } else if (op.scopeKind === 'salvati') {
+              dispatch(
+                messaggioSalvatoFissatoSincronizzatoApplicato({
+                  targetMessageId: op.targetMessageId,
+                  fissato: op.fissato,
+                  fissatoIl: op.fissatoIl,
+                  fissatoDa: op.fissatoDa,
+                }),
+              );
+            }
           } else if (op.kind === 'lettura.avanza') {
             const scopeKey = `${op.scopeKind}:${op.scopeId}`;
             const prevCursor = ctx.lastReadCursorByScope.get(scopeKey) ?? 0;
@@ -782,6 +946,12 @@ export const handleDecryptedEnvelope = async (
               );
             }
           } else if (op.kind === 'relazione.imposta') {
+            const latestBeforeApply = getState() as RootState;
+            const isBlocked = Boolean(
+              latestBeforeApply.relazioni.blocchi[op.contatto.tacitusId],
+            );
+            const currentRel =
+              latestBeforeApply.relazioni.relazioni[op.contatto.tacitusId];
             dispatch(
               relazioneSincronizzataApplicata({
                 contatto: op.contatto,
@@ -795,28 +965,25 @@ export const handleDecryptedEnvelope = async (
               }),
             );
             if (
-              op.contatto.ricevutaRiconnessione &&
-              (getState() as RootState).connessioneRelay === 'online'
+              !isBlocked &&
+              currentRel?.stato !== 'attiva' &&
+              op.contatto.ricevutaRiconnessione
             ) {
-              try {
-                ctx.ports.getRelay().sincronizzaRiconnessioni([
-                  {
-                    tacitusId: op.contatto.tacitusId,
-                    nickname: op.contatto.ricevutaRiconnessione.nickname,
-                    publicKey: op.contatto.ricevutaRiconnessione.publicKey,
-                    signature: op.contatto.ricevutaRiconnessione.signature,
-                  },
-                ]);
-              } catch {
-                // Best effort reconnect receipt sync.
-              }
+              pendingReconnects.set(op.contatto.tacitusId, {
+                tacitusId: op.contatto.tacitusId,
+                nickname: op.contatto.ricevutaRiconnessione.nickname,
+                publicKey: op.contatto.ricevutaRiconnessione.publicKey,
+                signature: op.contatto.ricevutaRiconnessione.signature,
+              });
             }
           } else if (op.kind === 'contatto.rimuovi') {
+            pendingReconnects.delete(op.contattoId);
             if ((getState() as RootState).relazioni.contatti[op.contattoId]) {
               dispatch(contattoRimosso(op.contattoId));
             }
           } else if (op.kind === 'contatto.blocco') {
             if (op.bloccato) {
+              pendingReconnects.delete(op.contattoId);
               dispatch(contattoBloccato(op.contattoId));
             } else {
               dispatch(contattoSbloccato(op.contattoId));
@@ -906,6 +1073,23 @@ export const handleDecryptedEnvelope = async (
         }
       } finally {
         ctx.setApplyingRemoteSync(false);
+      }
+      if (
+        pendingReconnects.size > 0 &&
+        (getState() as RootState).connessioneRelay === 'online'
+      ) {
+        try {
+          ctx.ports
+            .getRelay()
+            .sincronizzaRiconnessioni(
+              Array.from(pendingReconnects.values()).slice(
+                0,
+                MAX_RECONNECT_RECEIPTS,
+              ),
+            );
+        } catch {
+          // Best effort reconnect receipt sync.
+        }
       }
       for (const groupId of recoveredGroups) {
         dispatch(gruppoRecuperatoDaSync(groupId));

@@ -148,6 +148,7 @@
 
 .messages-area {
   position: relative;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -323,6 +324,27 @@
 
 .message.outgoing time {
   text-align: right;
+}
+
+.message-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 6px;
+  color: var(--muted);
+}
+
+.message.outgoing .message-meta {
+  justify-content: flex-end;
+}
+
+.message-meta time {
+  margin: 0;
+}
+
+.message-pin-indicator {
+  flex: none;
+  color: var(--muted);
 }
 
 .reply-quote {
@@ -1091,6 +1113,216 @@ emoji-picker {
   line-height: 1.5;
 }
 
+/* Pinned messages chained banner (Telegram-style) & dialog */
+.pinned-message-banner {
+  height: 48px;
+  min-height: 48px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--rail);
+  color: var(--text);
+}
+
+.pinned-banner-main {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pinned-banner-main:hover {
+  background: var(--hover);
+}
+
+.pinned-banner-main:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.pinned-banner-bars {
+  flex: none;
+  width: 3px;
+  height: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pinned-banner-bar {
+  flex: 1;
+  width: 3px;
+  border-radius: min(2px, var(--radius-checkbox));
+  background: color-mix(in srgb, var(--field, var(--action)) 28%, var(--line));
+}
+
+.pinned-banner-bar.active {
+  background: var(--field, var(--action));
+}
+
+.pinned-banner-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 0;
+}
+
+.pinned-banner-label {
+  font: 600 calc(12px * var(--ui))/16px var(--font-ui);
+  color: color-mix(in srgb, var(--field, var(--action)) 85%, var(--text));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-banner-excerpt {
+  font: 400 13px/18px var(--font-reading);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-banner-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pinned-banner-actions .icon-button {
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  color: var(--muted);
+}
+
+.pinned-banner-actions .icon-button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.pinned-dialog-empty {
+  margin: 0;
+  color: var(--muted);
+  font: 400 14px/20px var(--font-reading);
+}
+
+.pinned-dialog-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(420px, 55dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pinned-dialog-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--rail);
+}
+
+.pinned-dialog-jump {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-checkbox);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pinned-dialog-jump:hover {
+  background: var(--hover);
+}
+
+.pinned-dialog-jump:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.pinned-dialog-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pinned-dialog-author {
+  font: 600 calc(13px * var(--ui))/18px var(--font-ui);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-dialog-time {
+  flex: none;
+  font: 400 11px/15px var(--font-mono);
+  color: var(--muted);
+}
+
+.pinned-dialog-excerpt {
+  font: 400 13px/18px var(--font-reading);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-dialog-unpin {
+  flex: none;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  color: var(--muted);
+}
+
+.pinned-dialog-unpin:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+:root[data-theme='retro'] .pinned-banner-bar {
+  background: var(--line);
+}
+
+:root[data-theme='retro'] .pinned-banner-bar.active {
+  background: var(--action);
+}
+
+:root[data-theme='retro'] .pinned-banner-label,
+:root[data-theme='retro'] .message-pin-indicator {
+  color: var(--action);
+}
+
 /* In-chat search */
 .chat-search-bar {
   display: flex;
@@ -1397,8 +1629,15 @@ emoji-picker {
   .conversation-title {
     height: auto;
     min-height: 56px;
-    gap: 8px;
-    padding: calc(env(safe-area-inset-top, 0px) + 8px) 8px 8px;
+    gap: 4px;
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 6px 8px;
+  }
+
+  .conversation-title .icon-button {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
   }
 
   .conversation-title .avatar {
@@ -1506,6 +1745,14 @@ emoji-picker {
 
   .messages-area:has(.chat-jump-stack) > .messages {
     padding-bottom: 76px;
+  }
+
+  .pinned-banner-actions .icon-button,
+  .pinned-dialog-unpin {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
   }
 }
 

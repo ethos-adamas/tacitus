@@ -45,6 +45,9 @@ export const sendGroupSnapshotToPeer = async (
     membri: gruppo.membri,
     invitatiInAttesa: gruppo.invitatiInAttesa,
     messaggi: [] as MessaggioGruppo[],
+    ...(gruppo.messaggiFissati?.length
+      ? { messaggiFissati: gruppo.messaggiFissati }
+      : {}),
     silenziatoFinoA: gruppo.silenziatoFinoA ?? null,
     ...(gruppo.notificaMenzioniQuandoSilenziato !== undefined
       ? {
@@ -133,6 +136,14 @@ export const sendFullSnapshotToPeer = async (
       tacitusId,
       messaggi: chunk,
     }));
+    if (conv.messaggiFissati?.length) {
+      await sendEncryptedEnvelope(ctx, targetDeviceId, {
+        kind: 'sync.snapshot_conv',
+        tacitusId,
+        messaggi: [],
+        messaggiFissati: conv.messaggiFissati,
+      });
+    }
   }
   const groupIds = Object.keys(
     (getState() as RootState).gruppi.perGruppo,
@@ -146,12 +157,19 @@ export const sendFullSnapshotToPeer = async (
       true,
     );
   }
-  const savedMessages = (getState() as RootState).messaggiSalvati.dati.messaggi;
-  if (savedMessages.length > 0) {
-    await sendChunkedItems(ctx, targetDeviceId, savedMessages, chunk => ({
+  const savedData = (getState() as RootState).messaggiSalvati.dati;
+  if (savedData.messaggi.length > 0) {
+    await sendChunkedItems(ctx, targetDeviceId, savedData.messaggi, chunk => ({
       kind: 'sync.snapshot_saved',
       messaggi: chunk,
     }));
+  }
+  if (savedData.messaggiFissati?.length) {
+    await sendEncryptedEnvelope(ctx, targetDeviceId, {
+      kind: 'sync.snapshot_saved',
+      messaggi: [],
+      messaggiFissati: savedData.messaggiFissati,
+    });
   }
   const pinnedState = (getState() as RootState).chatFissate;
   if (pinnedState && pinnedState.aggiornatoIl !== undefined) {

@@ -476,7 +476,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       .locator('#conversation-list')
       .getByRole('button', { name: /bob_peer/ })
       .click();
-    await deviceA.page.getByLabel('Messaggio').fill('ciao iniziale da A');
+    await deviceA.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('ciao iniziale da A');
     await deviceA.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -510,7 +512,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
     await expect(
       deviceA.page.locator('.conversation-title').getByText('2 online'),
     ).toBeVisible({ timeout: 15_000 });
-    await deviceA.page.getByLabel('Messaggio').fill('gruppo iniziale da A');
+    await deviceA.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('gruppo iniziale da A');
     await deviceA.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -593,7 +597,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
     ).toBeVisible({ timeout: 15_000 });
 
     // Background sync while both are open
-    await pageB.getByLabel('Messaggio').fill('sync dal vivo B->A');
+    await pageB
+      .getByLabel('Messaggio', { exact: true })
+      .fill('sync dal vivo B->A');
     await pageB.getByRole('button', { name: 'Invia', exact: true }).click();
     await deviceA.page
       .locator('#conversation-list')
@@ -612,7 +618,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       .locator('#conversation-list')
       .getByRole('button', { name: /bob_peer, Online/ })
       .click();
-    await pageB.getByLabel('Messaggio').fill('messaggio 1a1 con A chiuso');
+    await pageB
+      .getByLabel('Messaggio', { exact: true })
+      .fill('messaggio 1a1 con A chiuso');
     await pageB.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(pageB.getByRole('alert')).toHaveCount(0);
 
@@ -624,7 +632,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
     await expect(
       bob.page.getByText('messaggio 1a1 con A chiuso', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
-    await bob.page.getByLabel('Messaggio').fill('risposta Bob solo a B');
+    await bob.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('risposta Bob solo a B');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(
       pageB.getByText('risposta Bob solo a B', { exact: true }),
@@ -638,7 +648,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
     await expect(
       pageB.locator('.conversation-title').getByText('2 online'),
     ).toBeVisible({ timeout: 15_000 });
-    await pageB.getByLabel('Messaggio').fill('gruppo da B con A chiuso');
+    await pageB
+      .getByLabel('Messaggio', { exact: true })
+      .fill('gruppo da B con A chiuso');
     await pageB.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(pageB.getByRole('alert')).toHaveCount(0);
 
@@ -648,7 +660,7 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       bob.page.getByText('gruppo da B con A chiuso', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });
     await bob.page
-      .getByLabel('Messaggio')
+      .getByLabel('Messaggio', { exact: true })
       .fill('risposta gruppo Bob con A chiuso');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
     await expect(
@@ -722,7 +734,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       bob.page.locator('.conversation-title').getByText('2 online'),
     ).toBeVisible({ timeout: 15_000 });
 
-    await alice.page.getByLabel('Messaggio').fill('prima del cambio nome');
+    await alice.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('prima del cambio nome');
     await alice.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -803,7 +817,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       .locator('#conversation-list')
       .getByRole('button', { name: /bob_nick/ })
       .click();
-    await alice.page.getByLabel('Messaggio').fill('1a1 dopo cambio nickname');
+    await alice.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('1a1 dopo cambio nickname');
     await alice.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -823,7 +839,7 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       .getByRole('button', { name: /^Gruppo Nickname,/ })
       .click();
     await alice.page
-      .getByLabel('Messaggio')
+      .getByLabel('Messaggio', { exact: true })
       .fill('gruppo dopo cambio nickname');
     await alice.page
       .getByRole('button', { name: 'Invia', exact: true })
@@ -881,7 +897,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       .locator('#conversation-list')
       .getByRole('button', { name: /toblavoro_m, Online/ })
       .click();
-    await laptop.page.getByLabel('Messaggio').fill('messaggio pre-unione');
+    await laptop.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('messaggio pre-unione');
     await laptop.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -991,7 +1009,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
     await expect(
       laptop.page.getByText('messaggio pre-unione', { exact: true }),
     ).toBeVisible();
-    await laptop.page.getByLabel('Messaggio').fill('funziona dopo unione');
+    await laptop.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('funziona dopo unione');
     await laptop.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -1037,7 +1057,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       bob.page.locator('.conversation-title').getByText('2 online'),
     ).toBeVisible({ timeout: 15_000 });
 
-    await bob.page.getByLabel('Messaggio').fill('ciao dal gruppo');
+    await bob.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('ciao dal gruppo');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
     await openGroupIfClosed(alice.page, 'Gruppo Alias');
     await expect(
@@ -1049,7 +1071,7 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
       .locator('#conversation-list')
       .getByRole('button', { name: /alice_loc, Online/ })
       .click();
-    await bob.page.getByLabel('Messaggio').fill('ciao 1a1');
+    await bob.page.getByLabel('Messaggio', { exact: true }).fill('ciao 1a1');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
 
     // When: Alice apre la chat 1:1 con Bob e imposta il nome locale "Marco Ufficio"

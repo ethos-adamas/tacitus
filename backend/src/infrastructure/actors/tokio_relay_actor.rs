@@ -586,6 +586,12 @@ impl RelayActor {
             ComandoRelay::Instrada { .. }
                 | ComandoRelay::InstradaPairwiseGruppo { .. }
                 | ComandoRelay::InstradaMessaggioGruppo { .. }
+                | ComandoRelay::InvitaChiamata { .. }
+                | ComandoRelay::AccettaChiamata { .. }
+                | ComandoRelay::InviaIceChiamata { .. }
+                | ComandoRelay::ChiudiChiamata { .. }
+                | ComandoRelay::AggiornaStatoMediaChiamata { .. }
+                | ComandoRelay::SegnalaChiamataGruppo { .. }
         );
         let sessione_disconnessa = match &comando {
             ComandoRelay::Disconnetti { sessione } => Some(sessione.clone()),
@@ -612,13 +618,21 @@ impl RelayActor {
             | ComandoRelay::AutorizzaDispositivo { sessione, .. }
             | ComandoRelay::RevocaDispositivo { sessione, .. }
             | ComandoRelay::ElencaDispositivi { sessione, .. }
-            | ComandoRelay::AggiornaNickname { sessione, .. } => Some(sessione.clone()),
+            | ComandoRelay::AggiornaNickname { sessione, .. }
+            | ComandoRelay::UniscitiChiamataGruppo { sessione, .. }
+            | ComandoRelay::LasciaChiamataGruppo { sessione, .. } => Some(sessione.clone()),
             ComandoRelay::Disconnetti { .. }
             | ComandoRelay::ScadenzaSessione { .. }
             | ComandoRelay::Instrada { .. }
             | ComandoRelay::InstradaPairwiseGruppo { .. }
             | ComandoRelay::InstradaMessaggioGruppo { .. }
-            | ComandoRelay::InstradaSyncDispositivo { .. } => None,
+            | ComandoRelay::InstradaSyncDispositivo { .. }
+            | ComandoRelay::InvitaChiamata { .. }
+            | ComandoRelay::AccettaChiamata { .. }
+            | ComandoRelay::InviaIceChiamata { .. }
+            | ComandoRelay::ChiudiChiamata { .. }
+            | ComandoRelay::AggiornaStatoMediaChiamata { .. }
+            | ComandoRelay::SegnalaChiamataGruppo { .. } => None,
         };
         let (risultato, esito_riconnessioni, esito_coda) =
             esegui_con_offload_io(|| self.relay.esegui_con_dettagli(comando));

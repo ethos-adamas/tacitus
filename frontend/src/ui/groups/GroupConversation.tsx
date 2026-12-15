@@ -7,7 +7,7 @@ import {
   useMemo,
   useRef,
 } from 'react';
-import { Ellipsis, Users } from 'lucide-react';
+import { Ellipsis, Phone, Users, Video } from 'lucide-react';
 import {
   useAzioniGruppi,
   useGruppoAttivo,
@@ -17,6 +17,7 @@ import {
   selectBozzaGruppo,
   type GruppoAttivoView,
 } from '../../application/store/selectors';
+import type { PartecipanteGruppoOnlineChiamata } from '../../domain/chiamate';
 import type {
   GroupId,
   MembroGruppo,
@@ -26,6 +27,7 @@ import {
   estrattoRisposta,
   MAX_MESSAGE_LENGTH,
   type Messaggio,
+  type MessaggioFissato,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
@@ -35,6 +37,10 @@ import {
   type Contatto,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
+import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
+import CallStage from '../calls/CallStage';
+import GroupCallActiveBar from '../calls/GroupCallActiveBar';
+import { useCallStageControls } from '../calls/useCallStageControls';
 import { contactField } from '../contacts/contactField';
 import { groupStatusPresentation } from '../contacts/statusLabels';
 import ConversationShell from '../conversation/ConversationShell';
@@ -42,8 +48,12 @@ import MessageBubbleRow from '../conversation/MessageBubbleRow';
 import MessageComposer, {
   type MentionCandidate,
 } from '../conversation/MessageComposer';
+import PinnedMessageBanner from '../conversation/PinnedMessageBanner';
 import { useConversationTimeline } from '../conversation/useConversationTimeline';
 import { Button } from '../kit/Button';
+
+const EMPTY_PINNED_MESSAGES: readonly MessaggioFissato[] = [];
+const EMPTY_GROUP_CALL_ROSTER: readonly PartecipanteGruppoOnlineChiamata[] = [];
 
 const GroupSettingsDialog = lazy(() => import('./GroupSettingsDialog'));
 
@@ -183,6 +193,8 @@ type GroupConversationComposerProps = {
   focusSignal: number;
   onChange: (value: string) => void;
   onSend: () => void;
+  onSendVoice: (clip: RecordedVoiceClip) => Promise<void>;
+  voiceDisabled: boolean;
 };
 
 // Isolated draft subscriber: keystrokes only re-render the composer, never the group chat or history.
@@ -196,12 +208,14 @@ const GroupConversationComposer = memo(
     onChange,
     onFocusInput,
     onSend,
+    onSendVoice,
     photosDisabled,
     photosDisabledTitle,
     placeholder,
     replyAuthor,
     replyTo,
     theme,
+    voiceDisabled,
   }: GroupConversationComposerProps) => {
     const draft = useSelector(state => selectBozzaGruppo(state, groupId));
     return (
@@ -223,6 +237,8 @@ const GroupConversationComposer = memo(
         focusSignal={focusSignal}
         onChange={onChange}
         onSend={onSend}
+        onSendVoice={onSendVoice}
+        voiceDisabled={voiceDisabled}
       />
     );
   },
@@ -237,9 +253,11 @@ type GroupConversationContentProps = {
   onBack: () => void;
   onDraftChange: (bozza: string) => void;
   onSend: () => void;
+  onSendVoice: (clip: RecordedVoiceClip) => Promise<void>;
   onSetReply: (rispostaA?: RiferimentoRisposta) => void;
   onReact: (targetMessageId: string, emoji: string | null) => void;
   onVisitReaction: (messageId: string) => void;
+  onTogglePin: (targetMessageId: string, fissato: boolean) => void;
 };
 
 const GroupConversationContent = ({
@@ -249,7 +267,9 @@ const GroupConversationContent = ({
   onDraftChange,
   onReact,
   onSend,
+  onSendVoice,
   onSetReply,
+  onTogglePin,
   onVisitReaction,
   onlineCount,
   presences,
@@ -324,6 +344,42 @@ const GroupConversationContent = ({
     !composerDisabled && photosDisabled
       ? 'Le foto possono essere inviate quando la connessione è pronta'
       : undefined;
+  const headerField = contactField(group.groupId);
+  const {
+    availableDevices,
+    chiamataAttiva,
+    chiamateGruppoAttive,
+    entraChiamataGruppo,
+    getRemoteStream,
+    handleHangUp,
+    handleRequestDevices,
+    handleSelectAudioDevice,
+    handleSelectVideoDevice,
+    handleToggleExpand,
+    handleToggleMute,
+    handleToggleVideo,
+    localStream,
+    selectedAudioDeviceId,
+    selectedVideoDeviceId,
+  } = useCallStageControls();
+  const callDisabledReason = (() => {
+    if (chiamataAttiva) return 'Hai già una chiamata attiva';
+    if (connection !== 'online') return 'Connessione al server assente';
+    if (!ready) return 'Sessione sicura del gruppo non ancora pronta';
+    return undefined;
+  })();
+  const callDisabled = callDisabledReason !== undefined;
+  const isInThisGroupCall =
+    chiamataAttiva?.scopeKind === 'gruppo' &&
+    chiamataAttiva.scopeId === group.groupId;
+  const activeGroupRoster =
+    chiamateGruppoAttive[group.groupId] ?? EMPTY_GROUP_CALL_ROSTER;
+  const pinnedMessages = group.messaggiFissati ?? EMPTY_PINNED_MESSAGES;
+  const pinnedMessageIds = useMemo(
+    () => new Set(pinnedMessages.map(item => item.messageId)),
+    [pinnedMessages],
+  );
+  const pinDisabled = composerDisabled || (!ready && connection !== 'online');
 
   const timeline = useConversationTimeline({
     scopeId: group.groupId,
@@ -360,6 +416,64 @@ const GroupConversationContent = ({
       onVisitReaction,
     );
   }, [group.reazioniNonLette, onVisitReaction, timeline]);
+
+  const handleTogglePinFromMenu = useCallback(
+    (message: Messaggio | MessaggioGruppo) => {
+      onTogglePin(message.id, !pinnedMessageIds.has(message.id));
+    },
+    [onTogglePin, pinnedMessageIds],
+  );
+
+  const handleUnpinMessage = useCallback(
+    (messageId: string) => {
+      onTogglePin(messageId, false);
+    },
+    [onTogglePin],
+  );
+
+  const handleJumpToPinned = useCallback(
+    (messageId: string) => {
+      timeline.cancelPendingRestore();
+      timeline.jumpToMessage(messageId);
+    },
+    [timeline],
+  );
+
+  const handleStartGroupAudioCall = useCallback(() => {
+    void entraChiamataGruppo(group.groupId, { video: false });
+  }, [entraChiamataGruppo, group.groupId]);
+
+  const handleStartGroupVideoCall = useCallback(() => {
+    void entraChiamataGruppo(group.groupId, { video: true });
+  }, [entraChiamataGruppo, group.groupId]);
+
+  const resolveCallParticipantName = useCallback(
+    (tacitusId: TacitusId): string => {
+      const fallbackNickname =
+        group.membri[tacitusId]?.nickname ??
+        messageLookup.senderNicknameById.get(tacitusId) ??
+        tacitusId;
+      return resolveContactDisplayName(tacitusId, fallbackNickname, contatti);
+    },
+    [contatti, group.membri, messageLookup],
+  );
+
+  const resolvePinnedAuthorName = useCallback(
+    (message: Messaggio | MessaggioGruppo) => {
+      if (message.direzione === 'inviato') return 'Tu';
+      if ('mittenteId' in message) {
+        return resolveGroupSenderName(
+          message,
+          group.membri,
+          contatti,
+          effectiveOwnId,
+          ownNickname,
+        );
+      }
+      return 'Membro';
+    },
+    [contatti, effectiveOwnId, group.membri, ownNickname],
+  );
 
   const resolveReactionAuthorName = useCallback(
     (tacitusId: TacitusId): string => {
@@ -425,7 +539,7 @@ const GroupConversationContent = ({
 
   return (
     <ConversationShell
-      headerField={contactField(group.groupId)}
+      headerField={headerField}
       onBack={onBack}
       avatar={<Users size={20} />}
       titleTrigger={
@@ -439,6 +553,32 @@ const GroupConversationContent = ({
       }
       subtitle={
         <small className={`contact-state ${stateClass}`}>{subtitle}</small>
+      }
+      headerExtraActions={
+        group.stato === 'attivo' ? (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              className="chat-call-trigger icon-button"
+              disabled={callDisabled}
+              onClick={handleStartGroupAudioCall}
+              aria-label="Avvia chiamata vocale di gruppo"
+              title={callDisabledReason ?? 'Avvia chiamata vocale di gruppo'}>
+              <Phone size={20} aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              className="chat-call-trigger icon-button"
+              disabled={callDisabled}
+              onClick={handleStartGroupVideoCall}
+              aria-label="Avvia videochiamata di gruppo"
+              title={callDisabledReason ?? 'Avvia videochiamata di gruppo'}>
+              <Video size={20} aria-hidden="true" />
+            </Button>
+          </>
+        ) : undefined
       }
       settingsTrigger={
         <Button
@@ -468,6 +608,49 @@ const GroupConversationContent = ({
       }
       emptyText="La conversazione è vuota."
       isEmpty={group.messaggi.length === 0}
+      callStage={
+        isInThisGroupCall && chiamataAttiva ? (
+          <CallStage
+            chiamata={chiamataAttiva}
+            titolo={group.nome}
+            localTacitusId={effectiveOwnId ?? group.creatoreId}
+            localNome={ownNickname ?? 'Io'}
+            localStream={localStream}
+            resolveParticipantName={resolveCallParticipantName}
+            getRemoteStream={getRemoteStream}
+            availableDevices={availableDevices}
+            selectedAudioDeviceId={selectedAudioDeviceId}
+            selectedVideoDeviceId={selectedVideoDeviceId}
+            onToggleMute={handleToggleMute}
+            onToggleVideo={handleToggleVideo}
+            onHangUp={handleHangUp}
+            onToggleExpand={handleToggleExpand}
+            onRequestDevices={handleRequestDevices}
+            onSelectAudioDevice={handleSelectAudioDevice}
+            onSelectVideoDevice={handleSelectVideoDevice}
+          />
+        ) : activeGroupRoster.length > 0 && group.stato === 'attivo' ? (
+          <GroupCallActiveBar
+            partecipanti={activeGroupRoster}
+            disabled={callDisabled}
+            onJoinAudio={handleStartGroupAudioCall}
+            onJoinVideo={handleStartGroupVideoCall}
+          />
+        ) : undefined
+      }
+      pinnedBanner={
+        pinnedMessages.length > 0 ? (
+          <PinnedMessageBanner
+            headerField={headerField}
+            pinnedMessages={pinnedMessages}
+            messagesById={timeline.messagesById}
+            disabled={pinDisabled}
+            onJumpToMessage={handleJumpToPinned}
+            onUnpin={handleUnpinMessage}
+            resolveAuthorName={resolvePinnedAuthorName}
+          />
+        ) : undefined
+      }
       timeline={timeline}
       unreadReactionCount={group.reazioniNonLette?.length ?? 0}
       onJumpUnreadReaction={handleJumpUnreadReaction}
@@ -525,6 +708,7 @@ const GroupConversationContent = ({
                 : undefined
             }
             showTimestamp={showTimestamp}
+            pinned={pinnedMessageIds.has(message.id)}
             highlighted={timeline.highlightedMessageId === message.id}
             highlightRanges={timeline.rangesByMessageId?.get(message.id)}
             mentionNicknames={mentionNicknames}
@@ -544,6 +728,11 @@ const GroupConversationContent = ({
         theme,
         onReact,
         onReply: handleReplyFromMenu,
+        isPinned: timeline.focusedMessage
+          ? pinnedMessageIds.has(timeline.focusedMessage.id)
+          : false,
+        pinDisabled,
+        onTogglePin: handleTogglePinFromMenu,
       }}
       composerPrefix={
         group.stato === 'rimosso' ? (
@@ -573,6 +762,8 @@ const GroupConversationContent = ({
           focusSignal={timeline.focusSignal}
           onChange={onDraftChange}
           onSend={onSend}
+          onSendVoice={onSendVoice}
+          voiceDisabled={composerDisabled || connection !== 'online'}
         />
       }
     />
@@ -583,8 +774,10 @@ const GroupConversation = () => {
   const gruppoAttivo = useGruppoAttivo();
   const {
     aggiornaBozzaGruppo,
+    fissaMessaggioGruppo,
     impostaRispostaGruppo,
     inviaMessaggioGruppo,
+    inviaMessaggioVocale,
     reagisciGruppo,
     selezionaGruppo,
     visitaReazioneGruppo,
@@ -604,6 +797,14 @@ const GroupConversation = () => {
   const sendMessage = useCallback(() => {
     if (activeGroupId) inviaMessaggioGruppo(activeGroupId);
   }, [activeGroupId, inviaMessaggioGruppo]);
+  const handleSendVoice = useCallback(
+    async (clip: RecordedVoiceClip): Promise<void> => {
+      if (activeGroupId) {
+        await inviaMessaggioVocale(activeGroupId, clip);
+      }
+    },
+    [activeGroupId, inviaMessaggioVocale],
+  );
   const setReply = useCallback(
     (rispostaA?: RiferimentoRisposta) => {
       if (activeGroupId) impostaRispostaGruppo(activeGroupId, rispostaA);
@@ -622,6 +823,14 @@ const GroupConversation = () => {
     },
     [activeGroupId, visitaReazioneGruppo],
   );
+  const togglePinMessage = useCallback(
+    (targetMessageId: string, fissato: boolean) => {
+      if (activeGroupId) {
+        fissaMessaggioGruppo?.(activeGroupId, targetMessageId, fissato);
+      }
+    },
+    [activeGroupId, fissaMessaggioGruppo],
+  );
 
   return (
     <section className="conversation">
@@ -636,9 +845,11 @@ const GroupConversation = () => {
           onBack={closeGroup}
           onDraftChange={updateDraft}
           onSend={sendMessage}
+          onSendVoice={handleSendVoice}
           onSetReply={setReply}
           onReact={reactToMessage}
           onVisitReaction={visitReaction}
+          onTogglePin={togglePinMessage}
         />
       ) : (
         <p className="empty">Scegli una conversazione.</p>

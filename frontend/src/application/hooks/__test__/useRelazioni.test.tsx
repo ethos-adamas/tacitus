@@ -114,6 +114,40 @@ describe('useRelazioni hook', () => {
       expect(secondTarget).toBe(BOB_ID);
       expect(verifyContactRequestPow(ALICE_ID, BOB_ID, firstNonce)).toBe(true);
       expect(verifyContactRequestPow(ALICE_ID, BOB_ID, secondNonce)).toBe(true);
+      expect(store.getState().relazioni.intenti[BOB_ID]).toBeUndefined();
+    } finally {
+      rimuoviRelay(relay);
+    }
+  });
+
+  it('memorizza nicknameContestoGruppo in Redux quando creaIntento viene invocato da un gruppo e non lo imposta fuori dai gruppi', async () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    const inviaRichiestaContatto = vi.fn();
+    const relay = { inviaRichiestaContatto } as unknown as RelayCommands;
+    registraRelay(relay);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useRelazioni(), { wrapper });
+
+    try {
+      // When: richiesta inviata da un gruppo con nicknameContestoGruppo
+      await act(async () => {
+        await result.current.creaIntento(BOB_ID, {
+          nicknameContestoGruppo: '  Bob   Gruppo  ',
+        });
+      });
+
+      // Then: invia al relay e registra l'intento con nicknameContestoGruppo normalizzato
+      expect(inviaRichiestaContatto).toHaveBeenCalledTimes(1);
+      expect(store.getState().relazioni.intenti[BOB_ID]).toEqual({
+        tacitusId: BOB_ID,
+        nicknameContestoGruppo: 'Bob Gruppo',
+      });
     } finally {
       rimuoviRelay(relay);
     }

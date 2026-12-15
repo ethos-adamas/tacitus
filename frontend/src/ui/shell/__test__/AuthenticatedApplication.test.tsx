@@ -8,13 +8,29 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
+import {
+  registerCallManager,
+  unregisterCallManager,
+} from '../../../application/hooks/useChiamate';
+import {
+  chiamataAvviata,
+  chiamataInArrivoImpostata,
+  erroreChiamataImpostato,
+} from '../../../application/store/chiamateSlice';
+import { conversazioneSelezionata } from '../../../application/store/conversazioniSlice';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
-import { gruppoSelezionato } from '../../../application/store/eventi';
+import {
+  contattoAssociato,
+  gruppoSelezionato,
+  messaggiSalvatiSelezionati,
+} from '../../../application/store/eventi';
 import { gruppoCreato } from '../../../application/store/gruppiSlice';
 import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
+import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
 import { createTestStore } from '../../../application/store/store';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import type { CallManager } from '../../../infrastructure/calls/callManager';
 import { SIDEBAR_WIDTH_KEY } from '../../../infrastructure/layout/sidebarWidth';
 import AuthenticatedApplication from '../AuthenticatedApplication';
 
@@ -76,6 +92,7 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
 
   afterEach(() => {
     cleanup();
+    unregisterCallManager();
     restoreWindowProperty('innerWidth', originalInnerWidth);
     restoreWindowProperty('innerHeight', originalInnerHeight);
     restoreWindowProperty('visualViewport', originalVisualViewport);
@@ -735,5 +752,333 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     expect(onRender).not.toHaveBeenCalled();
     expect(shell.dataset.swiping).toBeUndefined();
     expect(shell.style.getPropertyValue('--swipe-offset-x')).toBe('');
+  });
+
+  it('mostra IncomingCallBanner a livello shell con nome visualizzato del contatto e collega Accetta, Video e Rifiuta', async () => {
+    // Given: un contatto rinominato localmente e un CallManager mock registrato
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const accettaChiamataInArrivo = vi.fn(async () => true);
+    const rifiutaChiamataInArrivo = vi.fn();
+    const mockManager = {
+      accettaChiamataInArrivo,
+      rifiutaChiamataInArrivo,
+      alternaMicrofono: vi.fn(async () => undefined),
+      alternaWebcam: vi.fn(async () => undefined),
+      terminaChiamata: vi.fn(),
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 0,
+      getLocalStream: () => undefined,
+      getRemoteStream: () => undefined,
+    } as unknown as CallManager;
+    registerCallManager(mockManager);
+
+    const { store } = renderShell(1440);
+    expect(
+      screen.queryByRole('alertdialog', { name: 'Chiamata in arrivo' }),
+    ).toBeNull();
+
+    // When: arriva una chiamata video da Bob
+    act(() => {
+      store.dispatch(
+        contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+      );
+      store.dispatch(
+        contattoNicknameLocaleImpostato({
+          tacitusId: bobId,
+          nicknameLocale: 'Roberto Ufficio',
+        }),
+      );
+      store.dispatch(
+        chiamataInArrivoImpostata({
+          callId: 'call-in-1',
+          fromId: bobId,
+          video: true,
+          body: 'enc-offer',
+          ricevutaIl: 1_000,
+        }),
+      );
+    });
+
+    // Then: mostra il banner globale con nome locale risolto via nomeVisualizzatoContatto
+    const banner = screen.getByRole('alertdialog', {
+      name: 'Chiamata in arrivo',
+    });
+    expect(banner.textContent).toContain('Roberto Ufficio');
+    expect(banner.textContent).toContain('Chiamata video in arrivo');
+
+    // When: clicca Rifiuta, Video e Accetta
+    fireEvent.click(screen.getByRole('button', { name: 'Rifiuta' }));
+    expect(rifiutaChiamataInArrivo).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Video' }));
+      await Promise.resolve();
+    });
+    expect(accettaChiamataInArrivo).toHaveBeenCalledWith({ video: true });
+    expect(store.getState().conversazioni.idConversazioneAttiva).toBe(bobId);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Accetta' }));
+      await Promise.resolve();
+    });
+    expect(accettaChiamataInArrivo).toHaveBeenCalledWith({ video: false });
+  });
+
+  it('mostra MiniCallBar solo fuori dalla chat della chiamata attiva, naviga indietro su Torna alla chiamata e collega mute, video e hangup', () => {
+    // Given: chiamata di gruppo attiva e una conversazione diversa aperta su mobile
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    const alternaMicrofono = vi.fn(async () => undefined);
+    const alternaWebcam = vi.fn(async () => undefined);
+    const terminaChiamata = vi.fn();
+    const mockManager = {
+      alternaMicrofono,
+      alternaWebcam,
+      terminaChiamata,
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 0,
+      getLocalStream: () => undefined,
+      getRemoteStream: () => undefined,
+    } as unknown as CallManager;
+    registerCallManager(mockManager);
+
+    const { container, store } = renderShell(390);
+    const shell = container.querySelector('.app-shell') as HTMLElement;
+
+    act(() => {
+      store.dispatch(
+        contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+      );
+      store.dispatch(
+        gruppoCreato({
+          groupId,
+          nome: 'Sala Vocale',
+          creatoreId: aliceId,
+          stato: 'attivo',
+          epocaCorrente: 1,
+          certificatoMembro: {
+            creatoreNickname: 'alice',
+            creatorePublicKey: 'pk-alice',
+            epoca: 1,
+            firma: 'sig-self',
+          },
+          membri: {
+            [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          },
+          invitatiInAttesa: {},
+          revoche: {},
+          messaggi: [],
+          bozza: '',
+          nonLetti: 0,
+        }),
+      );
+      store.dispatch(
+        chiamataAvviata({
+          callId: 'group-call-1',
+          scopeKind: 'gruppo',
+          scopeId: groupId,
+          stato: 'attiva',
+          videoLocale: false,
+          audioMuto: false,
+          parlandoLocale: false,
+          modalitaE2ee: 'sframe-dtls',
+          epocaChiave: 0,
+          iniziataIl: 1_000,
+          connessaIl: 1_000,
+          partecipanti: {},
+          vistaEspansaMobile: false,
+        }),
+      );
+      store.dispatch(gruppoSelezionato(groupId));
+    });
+
+    // Then: nella chat del gruppo in chiamata MiniCallBar NON appare
+    expect(
+      screen.queryByRole('region', { name: /Chiamata attiva con Sala Vocale/ }),
+    ).toBeNull();
+
+    // When: l'utente si sposta su Messaggi salvati (o torna alla sidebar mobile)
+    act(() => {
+      store.dispatch(messaggiSalvatiSelezionati(true));
+    });
+
+    // Then: MiniCallBar appare con titolo gruppo e controlli collegati
+    expect(
+      screen.getByRole('region', { name: 'Chiamata attiva con Sala Vocale' }),
+    ).toBeDefined();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Disattiva microfono' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Attiva fotocamera' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Termina chiamata' }));
+    expect(alternaMicrofono).toHaveBeenCalledTimes(1);
+    expect(alternaWebcam).toHaveBeenCalledTimes(1);
+    expect(terminaChiamata).toHaveBeenCalledWith('hangup');
+
+    // When: chiude la chat su mobile (sidebar visibile) e clicca Torna alla chiamata
+    act(() => {
+      store.dispatch(messaggiSalvatiSelezionati(false));
+    });
+    expect(shell.classList.contains('conversation-open')).toBe(false);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Torna alla chiamata: Sala Vocale' }),
+    );
+
+    // Then: seleziona il gruppo in chiamata, chiude la sidebar mobile e nasconde MiniCallBar
+    expect(store.getState().gruppi.idGruppoAttivo).toBe(groupId);
+    expect(shell.classList.contains('conversation-open')).toBe(true);
+    expect(
+      screen.queryByRole('region', { name: 'Chiamata attiva con Sala Vocale' }),
+    ).toBeNull();
+
+    // When: c'è una chiamata 1:1 con Bob ma l'utente guarda il gruppo
+    act(() => {
+      store.dispatch(
+        chiamataAvviata({
+          callId: 'direct-call-1',
+          scopeKind: 'contatto',
+          scopeId: bobId,
+          stato: 'attiva',
+          videoLocale: false,
+          audioMuto: false,
+          parlandoLocale: false,
+          modalitaE2ee: 'sframe-dtls',
+          epocaChiave: 0,
+          iniziataIl: 2_000,
+          connessaIl: 2_000,
+          partecipanti: {},
+          vistaEspansaMobile: false,
+        }),
+      );
+    });
+    expect(
+      screen.getByRole('region', { name: 'Chiamata attiva con Bob' }),
+    ).toBeDefined();
+
+    // When: clicca Torna alla chiamata
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Torna alla chiamata: Bob' }),
+    );
+
+    // Then: apre la conversazione di Bob e nasconde MiniCallBar
+    expect(store.getState().conversazioni.idConversazioneAttiva).toBe(bobId);
+    expect(
+      screen.queryByRole('region', { name: 'Chiamata attiva con Bob' }),
+    ).toBeNull();
+
+    // Sanity check: tornando su un'altra chat ricompare
+    act(() => {
+      store.dispatch(conversazioneSelezionata(undefined));
+    });
+    expect(
+      screen.getByRole('region', { name: 'Chiamata attiva con Bob' }),
+    ).toBeDefined();
+  });
+
+  it('mantiene vivo l audio remoto tramite CallAudioHost anche navigando fuori dalla chat in chiamata (Messaggi salvati / sidebar mobile)', () => {
+    // Given: una chiamata 1:1 attiva con Bob che ha un stream audio remoto
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const bobKey = `${bobId}:dev-bob`;
+    const remoteStream = {
+      id: 'remote-bob-audio',
+      active: true,
+      getTracks: () => [{ kind: 'audio', readyState: 'live', enabled: true }],
+      getAudioTracks: () => [
+        { kind: 'audio', readyState: 'live', enabled: true },
+      ],
+      getVideoTracks: () => [],
+    } as unknown as MediaStream;
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockResolvedValue(undefined);
+    const mockManager = {
+      alternaMicrofono: vi.fn(async () => undefined),
+      alternaWebcam: vi.fn(async () => undefined),
+      terminaChiamata: vi.fn(),
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 1,
+      getLocalStream: () => undefined,
+      getRemoteStream: (key: string) =>
+        key === bobKey ? remoteStream : undefined,
+    } as unknown as CallManager;
+    registerCallManager(mockManager);
+
+    const { container, store } = renderShell(390);
+    act(() => {
+      store.dispatch(
+        contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+      );
+      store.dispatch(
+        chiamataAvviata({
+          callId: 'call-persist-audio',
+          scopeKind: 'contatto',
+          scopeId: bobId,
+          stato: 'attiva',
+          videoLocale: false,
+          audioMuto: false,
+          parlandoLocale: false,
+          modalitaE2ee: 'sframe-dtls',
+          epocaChiave: 0,
+          iniziataIl: 1_000,
+          connessaIl: 1_000,
+          partecipanti: {
+            [bobKey]: {
+              chiave: bobKey,
+              tacitusId: bobId,
+              deviceId: 'dev-bob',
+              video: false,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+          },
+          vistaEspansaMobile: false,
+        }),
+      );
+      store.dispatch(conversazioneSelezionata(bobId));
+    });
+
+    // Then: esattamente UN <audio> remoto montato anche con CallStage aperto (zero duplicati)
+    expect(container.querySelectorAll('audio.call-remote-audio')).toHaveLength(
+      1,
+    );
+
+    // When: naviga su Messaggi salvati (CallStage viene smontato, compare MiniCallBar)
+    act(() => {
+      store.dispatch(messaggiSalvatiSelezionati(true));
+    });
+
+    // Then: l'elemento <audio> remoto resta montato con lo stesso MediaStream
+    expect(container.querySelector('.call-stage')).toBeNull();
+    const audios = container.querySelectorAll('audio.call-remote-audio');
+    expect(audios).toHaveLength(1);
+    expect((audios[0] as HTMLAudioElement).srcObject).toBe(remoteStream);
+    expect(playSpy).toHaveBeenCalled();
+
+    // When: torna alla sidebar mobile chiudendo la chat
+    act(() => {
+      store.dispatch(messaggiSalvatiSelezionati(false));
+    });
+    expect(container.querySelectorAll('audio.call-remote-audio')).toHaveLength(
+      1,
+    );
+  });
+
+  it('inoltra erroreChiamata una sola volta nel toast Feedback e lo azzera nello slice chiamate anche fuori dalle chat', () => {
+    // Given: shell autenticata senza conversazioni aperte
+    const { store } = renderShell(1440);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // When: lo slice chiamate registra un errore di permesso microfono
+    act(() => {
+      store.dispatch(erroreChiamataImpostato('Permesso microfono negato.'));
+    });
+
+    // Then: Feedback mostra l'errore esattamente una volta e erroreChiamata viene ripulito
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Permesso microfono negato.');
+    expect(store.getState().feedback.errore).toBe('Permesso microfono negato.');
+    expect(store.getState().feedback.erroreSequenza).toBe(1);
+    expect(store.getState().chiamate.erroreChiamata).toBeUndefined();
   });
 });

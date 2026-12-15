@@ -1,4 +1,4 @@
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { Bookmark, Ellipsis } from 'lucide-react';
 import {
   useBozzaMessaggiSalvati,
@@ -10,10 +10,12 @@ import {
   estrattoRisposta,
   MAX_MESSAGE_LENGTH,
   type Messaggio,
+  type MessaggioFissato,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
 import type { TacitusId } from '../../domain/tacitusId';
+import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
 import { contactField } from '../contacts/contactField';
 import { Button } from '../kit/Button';
 import { Modal } from '../kit/Modal';
@@ -21,7 +23,10 @@ import ChatMediaSection from './ChatMediaSection';
 import ConversationShell from './ConversationShell';
 import MessageBubbleRow from './MessageBubbleRow';
 import MessageComposer from './MessageComposer';
+import PinnedMessageBanner from './PinnedMessageBanner';
 import { useConversationTimeline } from './useConversationTimeline';
+
+const EMPTY_PINNED_MESSAGES: readonly MessaggioFissato[] = [];
 
 type SavedConversationComposerProps = {
   theme: Tema;
@@ -33,6 +38,7 @@ type SavedConversationComposerProps = {
   onSendText: () => void;
   onSendPhotos: (files: File[]) => void;
   onSendFile: (file: File) => void;
+  onSendVoice: (clip: RecordedVoiceClip) => Promise<void>;
   onAttachmentError: (reason: unknown) => void;
 };
 
@@ -47,6 +53,7 @@ const SavedConversationComposer = memo(
     onSendFile,
     onSendPhotos,
     onSendText,
+    onSendVoice,
     replyTo,
     theme,
   }: SavedConversationComposerProps) => {
@@ -68,6 +75,7 @@ const SavedConversationComposer = memo(
         onFocusInput={onFocusInput}
         onChange={onChange}
         onSend={onSendText}
+        onSendVoice={onSendVoice}
         onDirectPhotos={onSendPhotos}
         onDirectFile={onSendFile}
         onDirectAttachmentError={onAttachmentError}
@@ -79,15 +87,18 @@ const SavedConversationComposer = memo(
 type SavedMessagesContentProps = {
   ownId: TacitusId;
   messages: readonly Messaggio[];
+  pinnedMessages: readonly MessaggioFissato[];
   replyTo?: RiferimentoRisposta;
   onBack: () => void;
   onDraftChange: (bozza: string) => void;
   onSendText: () => void;
   onSendPhotos: (files: File[]) => void;
   onSendFile: (file: File) => void;
+  onSendVoice: (clip: RecordedVoiceClip) => Promise<void>;
   onAttachmentError: (reason: unknown) => void;
   onSetReply: (rispostaA?: RiferimentoRisposta) => void;
   onReact: (messageId: string, emoji: string | null) => void;
+  onTogglePin: (messageId: string, fissato: boolean) => void;
 };
 
 const SavedMessagesContent = ({
@@ -99,11 +110,19 @@ const SavedMessagesContent = ({
   onSendFile,
   onSendPhotos,
   onSendText,
+  onSendVoice,
   onSetReply,
+  onTogglePin,
   ownId,
+  pinnedMessages,
   replyTo,
 }: SavedMessagesContentProps) => {
   const theme = useSelector(state => state.tema.effettivo);
+  const headerField = contactField(ownId);
+  const pinnedMessageIds = useMemo(
+    () => new Set(pinnedMessages.map(item => item.messageId)),
+    [pinnedMessages],
+  );
 
   const timeline = useConversationTimeline({
     scopeId: ownId,
@@ -132,6 +151,30 @@ const SavedMessagesContent = ({
     [onSetReply],
   );
 
+  const handleTogglePinFromMenu = useCallback(
+    (message: Messaggio | MessaggioGruppo) => {
+      onTogglePin(message.id, !pinnedMessageIds.has(message.id));
+    },
+    [onTogglePin, pinnedMessageIds],
+  );
+
+  const handleUnpinMessage = useCallback(
+    (messageId: string) => {
+      onTogglePin(messageId, false);
+    },
+    [onTogglePin],
+  );
+
+  const handleJumpToPinned = useCallback(
+    (messageId: string) => {
+      timeline.cancelPendingRestore();
+      timeline.jumpToMessage(messageId);
+    },
+    [timeline],
+  );
+
+  const resolvePinnedAuthorName = useCallback(() => 'Tu', []);
+
   const focusedReplyQuote = timeline.focusedMessage?.rispostaA
     ? {
         replyTo: timeline.focusedMessage.rispostaA,
@@ -141,7 +184,7 @@ const SavedMessagesContent = ({
 
   return (
     <ConversationShell
-      headerField={contactField(ownId)}
+      headerField={headerField}
       onBack={onBack}
       avatar={<Bookmark size={18} />}
       titleTrigger={
@@ -189,6 +232,19 @@ const SavedMessagesContent = ({
       }
       emptyText="Scrivi qui appunti, link, foto o file."
       isEmpty={messages.length === 0}
+      pinnedBanner={
+        pinnedMessages.length > 0 ? (
+          <PinnedMessageBanner
+            headerField={headerField}
+            pinnedMessages={pinnedMessages}
+            messagesById={timeline.messagesById}
+            disabled={false}
+            onJumpToMessage={handleJumpToPinned}
+            onUnpin={handleUnpinMessage}
+            resolveAuthorName={resolvePinnedAuthorName}
+          />
+        ) : undefined
+      }
       timeline={timeline}
       history={timeline.visibleMessages.map((message, index) => {
         const next =
@@ -202,6 +258,7 @@ const SavedMessagesContent = ({
             defaultReplyAuthor="Tu"
             replyAuthor={message.rispostaA ? 'Tu' : undefined}
             showTimestamp={next?.direzione !== message.direzione}
+            pinned={pinnedMessageIds.has(message.id)}
             highlighted={timeline.highlightedMessageId === message.id}
             highlightRanges={timeline.rangesByMessageId?.get(message.id)}
             reactionsDisabled={false}
@@ -217,6 +274,11 @@ const SavedMessagesContent = ({
         theme,
         onReact,
         onReply: handleReplyFromMenu,
+        isPinned: timeline.focusedMessage
+          ? pinnedMessageIds.has(timeline.focusedMessage.id)
+          : false,
+        pinDisabled: false,
+        onTogglePin: handleTogglePinFromMenu,
       }}
       composer={
         <SavedConversationComposer
@@ -229,6 +291,7 @@ const SavedMessagesContent = ({
           onSendText={onSendText}
           onSendPhotos={onSendPhotos}
           onSendFile={onSendFile}
+          onSendVoice={onSendVoice}
           onAttachmentError={onAttachmentError}
         />
       }
@@ -239,10 +302,13 @@ const SavedMessagesContent = ({
 const SavedMessagesConversation = () => {
   const {
     aggiornaBozza,
+    aggiungiMessaggioVocale,
     chiudi,
+    fissaMessaggio,
     impostaRisposta,
     inviaTesto,
     messaggi,
+    messaggiFissati,
     ownId,
     reagisci,
     rispostaInCorso,
@@ -259,15 +325,18 @@ const SavedMessagesConversation = () => {
         key={ownId}
         ownId={ownId}
         messages={messaggi}
+        pinnedMessages={messaggiFissati ?? EMPTY_PINNED_MESSAGES}
         replyTo={rispostaInCorso}
         onBack={chiudi}
         onDraftChange={aggiornaBozza}
         onSendText={inviaTesto}
         onSendPhotos={salvaFoto}
         onSendFile={salvaFile}
+        onSendVoice={aggiungiMessaggioVocale}
         onAttachmentError={segnalaErroreAllegato}
         onSetReply={impostaRisposta}
         onReact={reagisci}
+        onTogglePin={fissaMessaggio}
       />
     </section>
   );

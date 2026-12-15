@@ -554,4 +554,65 @@ describe('useGruppi hook', () => {
     expect(duplicateResult).toBe(false);
     expect(store.getState().feedback.errore).toContain('già stato invitato');
   });
+
+  it('inviaMessaggioVocale prepara/carica il clip e dispatcha messaggioVocaleGruppoRichiesto per gruppi attivi', async () => {
+    // Given
+    const voiceMessaging = await import('../../media/voiceMessaging');
+    const eventi = await import('../../store/eventi');
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: alice.nickname,
+        tacitusId: alice.tacitusId,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: true,
+      }),
+    );
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+    const { result } = renderHook(() => useGruppi(), { wrapper });
+    let groupId!: ReturnType<typeof useGruppi>['gruppi'][number]['groupId'];
+    await act(async () => {
+      groupId = await result.current.creaGruppo('VocaleGroup', [bob.tacitusId]);
+    });
+
+    const vocale = {
+      blobId: 'group_hook_voice_blob_0123456789',
+      key: 'A'.repeat(43),
+      iv: 'B'.repeat(16),
+      sha256: 'C'.repeat(43),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 3_100,
+      sizeBytes: 4_096,
+      waveform: [12, 48, 88, 30],
+    };
+    const uploadSpy = vi
+      .spyOn(voiceMessaging, 'prepareAndUploadVoiceMessage')
+      .mockResolvedValue(vocale);
+    dispatchSpy.mockClear();
+    const clip = {
+      bytes: new Uint8Array([9, 8, 7, 6]),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 3_100,
+      waveform: [12, 48, 88, 30],
+    };
+
+    // When
+    await act(async () => {
+      await result.current.inviaMessaggioVocale(groupId, clip);
+    });
+
+    // Then
+    expect(uploadSpy).toHaveBeenCalledWith(alice, clip);
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      eventi.messaggioVocaleGruppoRichiesto({ groupId, vocale }),
+    );
+  });
 });

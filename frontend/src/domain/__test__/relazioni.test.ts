@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   haNicknameLocale,
+  MAX_GROUP_CONTEXT_NICKNAME_LENGTH,
   MAX_LOCAL_NICKNAME_LENGTH,
   nomeVisualizzatoContatto,
+  normalizzaNicknameContestoGruppo,
   normalizzaNicknameLocale,
+  parseNicknameContestoGruppo,
   parseNicknameLocale,
   validaNicknameLocale,
 } from '../relazioni';
@@ -92,5 +95,44 @@ describe('relazioni — nickname locale dei contatti', () => {
 
     expect(nomeVisualizzatoContatto(conLocaleVuoto)).toBe('alice');
     expect(haNicknameLocale(conLocaleVuoto)).toBe(false);
+  });
+
+  it('normalizza e valida nicknameContestoGruppo entro 64 caratteri senza caratteri di controllo ASCII', () => {
+    // Given
+    const maxValid = 'a'.repeat(64);
+    const tooLong = 'a'.repeat(65);
+
+    // When / Then
+    expect(MAX_GROUP_CONTEXT_NICKNAME_LENGTH).toBe(64);
+    expect(normalizzaNicknameContestoGruppo('  Carol   Rossi  ')).toBe(
+      'Carol Rossi',
+    );
+    expect(normalizzaNicknameContestoGruppo(`  ${maxValid}  `)).toBe(maxValid);
+    expect(normalizzaNicknameContestoGruppo('')).toBeUndefined();
+    expect(normalizzaNicknameContestoGruppo('    ')).toBeUndefined();
+    expect(normalizzaNicknameContestoGruppo(undefined)).toBeUndefined();
+    expect(normalizzaNicknameContestoGruppo(tooLong)).toBeUndefined();
+    expect(normalizzaNicknameContestoGruppo('Carol\nRossi')).toBeUndefined();
+    expect(
+      normalizzaNicknameContestoGruppo('Carol\u0000Rossi'),
+    ).toBeUndefined();
+    expect(
+      normalizzaNicknameContestoGruppo('Carol\u007fRossi'),
+    ).toBeUndefined();
+
+    expect(parseNicknameContestoGruppo('  Carol   Rossi  ')).toBe(
+      'Carol Rossi',
+    );
+    expect(parseNicknameContestoGruppo(maxValid)).toBe(maxValid);
+    for (const invalid of [
+      '',
+      '   ',
+      tooLong,
+      'Carol\nX',
+      'Carol\tX',
+      'Carol\u007fX',
+    ]) {
+      expect(() => parseNicknameContestoGruppo(invalid)).toThrow();
+    }
   });
 });

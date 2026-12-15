@@ -1,0 +1,311 @@
+import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import {
+  chiavePartecipanteChiamata,
+  type ChiamataAttiva,
+  type ChiamataInArrivo,
+  type IceServerChiamata,
+  type ModalitaE2eeMedia,
+  type PartecipanteChiamata,
+  type PartecipanteGruppoOnlineChiamata,
+  type StatoChiamata,
+} from '../../domain/chiamate';
+import type { GroupId } from '../../domain/gruppi';
+import type { TacitusId } from '../../domain/tacitusId';
+import { relayDisconnesso } from './eventi';
+
+export type ChiamateState = {
+  chiamataAttiva?: ChiamataAttiva;
+  chiamataInArrivo?: ChiamataInArrivo;
+  chiamateGruppoAttive: Record<GroupId, PartecipanteGruppoOnlineChiamata[]>;
+  iceServers: IceServerChiamata[];
+  erroreChiamata?: string;
+};
+
+export const INITIAL_CHIAMATE_STATE: ChiamateState = {
+  chiamateGruppoAttive: {} as Record<
+    GroupId,
+    PartecipanteGruppoOnlineChiamata[]
+  >,
+  iceServers: [],
+};
+
+const deduplicateGroupParticipants = (
+  participants: readonly PartecipanteGruppoOnlineChiamata[],
+): PartecipanteGruppoOnlineChiamata[] => {
+  const byKey = new Map<string, PartecipanteGruppoOnlineChiamata>();
+  for (const participant of participants) {
+    byKey.set(
+      chiavePartecipanteChiamata(participant.tacitusId, participant.deviceId),
+      {
+        tacitusId: participant.tacitusId,
+        ...(participant.deviceId !== undefined
+          ? { deviceId: participant.deviceId }
+          : {}),
+        video: participant.video,
+      },
+    );
+  }
+  return Array.from(byKey.values());
+};
+
+const chiamateSlice = createSlice({
+  name: 'chiamate',
+  initialState: INITIAL_CHIAMATE_STATE,
+  reducers: {
+    chiamataAvviata: (state, { payload }: PayloadAction<ChiamataAttiva>) => {
+      state.chiamataAttiva = payload;
+      state.erroreChiamata = undefined;
+      if (state.chiamataInArrivo?.callId === payload.callId) {
+        state.chiamataInArrivo = undefined;
+      }
+    },
+    statoChiamataAggiornato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        callId?: string;
+        stato: StatoChiamata;
+        connessaIl?: number;
+        peerDeviceId?: string;
+        modalitaE2ee?: ModalitaE2eeMedia;
+        epocaChiave?: number;
+      }>,
+    ) => {
+      const active = state.chiamataAttiva;
+      if (!active) return;
+      if (payload.callId !== undefined && active.callId !== payload.callId) {
+        return;
+      }
+      active.stato = payload.stato;
+      if (payload.connessaIl !== undefined && active.connessaIl === undefined) {
+        active.connessaIl = payload.connessaIl;
+      }
+      if (payload.peerDeviceId !== undefined) {
+        active.peerDeviceId = payload.peerDeviceId;
+      }
+      if (payload.modalitaE2ee !== undefined) {
+        active.modalitaE2ee = payload.modalitaE2ee;
+      }
+      if (payload.epocaChiave !== undefined) {
+        active.epocaChiave = payload.epocaChiave;
+      }
+    },
+    mediaLocaleAggiornato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        videoLocale?: boolean;
+        audioMuto?: boolean;
+        parlandoLocale?: boolean;
+      }>,
+    ) => {
+      const active = state.chiamataAttiva;
+      if (!active) return;
+      if (payload.videoLocale !== undefined) {
+        active.videoLocale = payload.videoLocale;
+      }
+      if (payload.audioMuto !== undefined) {
+        active.audioMuto = payload.audioMuto;
+      }
+      if (payload.parlandoLocale !== undefined) {
+        active.parlandoLocale = payload.parlandoLocale;
+      }
+    },
+    epocaChiaveAggiornata: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        epocaChiave: number;
+        modalitaE2ee?: ModalitaE2eeMedia;
+      }>,
+    ) => {
+      const active = state.chiamataAttiva;
+      if (!active) return;
+      active.epocaChiave = payload.epocaChiave;
+      if (payload.modalitaE2ee !== undefined) {
+        active.modalitaE2ee = payload.modalitaE2ee;
+      }
+    },
+    partecipanteChiamataAggiornato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<
+        Partial<PartecipanteChiamata> & {
+          chiave: string;
+          tacitusId: TacitusId;
+        }
+      >,
+    ) => {
+      const active = state.chiamataAttiva;
+      if (!active) return;
+      const existing = active.partecipanti[payload.chiave];
+      active.partecipanti[payload.chiave] = {
+        chiave: payload.chiave,
+        tacitusId: payload.tacitusId,
+        deviceId: payload.deviceId ?? existing?.deviceId,
+        video: payload.video ?? existing?.video ?? false,
+        audioMuto: payload.audioMuto ?? existing?.audioMuto ?? false,
+        parlando: payload.parlando ?? existing?.parlando ?? false,
+        connesso: payload.connesso ?? existing?.connesso ?? false,
+      };
+    },
+    partecipanteChiamataRimosso: (
+      state,
+      { payload }: PayloadAction<string>,
+    ) => {
+      const active = state.chiamataAttiva;
+      if (!active) return;
+      delete active.partecipanti[payload];
+    },
+    vistaEspansaMobileImpostata: (
+      state,
+      { payload }: PayloadAction<boolean>,
+    ) => {
+      const active = state.chiamataAttiva;
+      if (!active) return;
+      active.vistaEspansaMobile = payload;
+    },
+    chiamataTerminata: (
+      state,
+      { payload }: PayloadAction<string | undefined>,
+    ) => {
+      if (payload === undefined || state.chiamataAttiva?.callId === payload) {
+        state.chiamataAttiva = undefined;
+      }
+      if (payload !== undefined && state.chiamataInArrivo?.callId === payload) {
+        state.chiamataInArrivo = undefined;
+      }
+    },
+    chiamataInArrivoImpostata: (
+      state,
+      { payload }: PayloadAction<ChiamataInArrivo>,
+    ) => {
+      state.chiamataInArrivo = payload;
+    },
+    chiamataInArrivoAzzerata: (
+      state,
+      { payload }: PayloadAction<string | undefined>,
+    ) => {
+      if (payload === undefined || state.chiamataInArrivo?.callId === payload) {
+        state.chiamataInArrivo = undefined;
+      }
+    },
+    statoChiamataGruppoImpostato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        participants: PartecipanteGruppoOnlineChiamata[];
+      }>,
+    ) => {
+      const unique = deduplicateGroupParticipants(payload.participants);
+      if (unique.length === 0) {
+        delete state.chiamateGruppoAttive[payload.groupId];
+        return;
+      }
+      state.chiamateGruppoAttive[payload.groupId] = unique;
+    },
+    partecipanteChiamataGruppoEntrato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        participant: PartecipanteGruppoOnlineChiamata;
+      }>,
+    ) => {
+      const current = state.chiamateGruppoAttive[payload.groupId] ?? [];
+      state.chiamateGruppoAttive[payload.groupId] =
+        deduplicateGroupParticipants([...current, payload.participant]);
+    },
+    partecipanteChiamataGruppoUscito: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        tacitusId: TacitusId;
+        deviceId?: string;
+      }>,
+    ) => {
+      const current = state.chiamateGruppoAttive[payload.groupId];
+      if (!current) return;
+      const targetKey = chiavePartecipanteChiamata(
+        payload.tacitusId,
+        payload.deviceId,
+      );
+      const remaining = current.filter(
+        item =>
+          chiavePartecipanteChiamata(item.tacitusId, item.deviceId) !==
+          targetKey,
+      );
+      if (remaining.length === 0) {
+        delete state.chiamateGruppoAttive[payload.groupId];
+        return;
+      }
+      state.chiamateGruppoAttive[payload.groupId] = remaining;
+    },
+    iceServersImpostati: (
+      state,
+      { payload }: PayloadAction<IceServerChiamata[]>,
+    ) => {
+      state.iceServers = payload.map(server => ({
+        urls: [...server.urls],
+        ...(server.username !== undefined ? { username: server.username } : {}),
+        ...(server.credential !== undefined
+          ? { credential: server.credential }
+          : {}),
+      }));
+    },
+    erroreChiamataImpostato: (
+      state,
+      { payload }: PayloadAction<string | undefined>,
+    ) => {
+      state.erroreChiamata = payload;
+    },
+    statoChiamateAzzerato: state => {
+      state.chiamataAttiva = undefined;
+      state.chiamataInArrivo = undefined;
+      state.chiamateGruppoAttive = {} as Record<
+        GroupId,
+        PartecipanteGruppoOnlineChiamata[]
+      >;
+      state.erroreChiamata = undefined;
+    },
+  },
+  extraReducers: builder => {
+    builder.addCase(relayDisconnesso, state => {
+      state.chiamateGruppoAttive = {} as Record<
+        GroupId,
+        PartecipanteGruppoOnlineChiamata[]
+      >;
+      state.chiamataInArrivo = undefined;
+    });
+  },
+});
+
+export const {
+  chiamataAvviata,
+  chiamataInArrivoAzzerata,
+  chiamataInArrivoImpostata,
+  chiamataTerminata,
+  epocaChiaveAggiornata,
+  erroreChiamataImpostato,
+  iceServersImpostati,
+  mediaLocaleAggiornato,
+  partecipanteChiamataAggiornato,
+  partecipanteChiamataGruppoEntrato,
+  partecipanteChiamataGruppoUscito,
+  partecipanteChiamataRimosso,
+  statoChiamataAggiornato,
+  statoChiamataGruppoImpostato,
+  statoChiamateAzzerato,
+  vistaEspansaMobileImpostata,
+} = chiamateSlice.actions;
+
+export const chiamateReducer = chiamateSlice.reducer;

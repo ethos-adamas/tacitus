@@ -4,10 +4,15 @@ import {
   isUtenteMenzionato,
 } from '../../../domain/gruppi';
 import {
+  isValidPinTargetMessageId,
   isValidReactionEmoji,
   isValidReplyMessageId,
   MAX_MESSAGE_LENGTH,
+  MAX_PINNED_MESSAGES_PER_CHAT,
+  parseMessaggioVocale,
+  type MessaggioFissato,
 } from '../../../domain/messaggi';
+import type { TacitusId } from '../../../domain/tacitusId';
 import {
   parseContenutoMessaggio,
   serializeContenutoMessaggio,
@@ -26,9 +31,12 @@ import {
   invioMessaggioGruppoRichiesto,
   messaggioGruppoCifratoRicevuto,
   messaggioGruppoConfermatoRelay,
+  messaggioGruppoFissatoApplicato,
+  messaggioGruppoFissatoRichiesto,
   messaggioGruppoInviato,
   messaggioGruppoNonInviato,
   messaggioGruppoRicevuto,
+  messaggioVocaleGruppoRichiesto,
   notificaGruppoRichiesta,
   notificaMenzioneGruppoRichiesta,
   pairwiseGruppoRicevuto,
@@ -284,6 +292,52 @@ export const processGroupMessage = async (
         ) {
           dispatch(notificaGruppoRichiesta(payload.groupId));
         }
+        return;
+      }
+      if (contenuto.type === 'chat.voice') {
+        if (alreadyExists) {
+          dispatch(statoCrittograficoAggiornato());
+          return;
+        }
+        dispatch(
+          messaggioGruppoRicevuto({
+            groupId: payload.groupId,
+            messaggio: {
+              id: message.message_id,
+              mittenteId: payload.fromId,
+              mittenteNickname: peer.nickname,
+              direzione: direction,
+              testo: '',
+              creatoIl: message.created_at,
+              vocale: contenuto.vocale,
+            },
+          }),
+        );
+        if (shouldNotify) {
+          dispatch(notificaGruppoRichiesta(payload.groupId));
+        }
+        return;
+      }
+      if (contenuto.type === 'chat.pin') {
+        const latestState = getState() as RootState;
+        const gruppo = latestState.gruppi.perGruppo[payload.groupId];
+        const targetMessage = gruppo?.messaggi.find(
+          item => item.id === contenuto.targetMessageId,
+        );
+        if (!targetMessage) {
+          dispatch(statoCrittograficoAggiornato());
+          return;
+        }
+        dispatch(
+          messaggioGruppoFissatoApplicato({
+            groupId: payload.groupId,
+            targetMessageId: contenuto.targetMessageId,
+            fissato: contenuto.pinned,
+            fissatoIl: contenuto.pinnedAt,
+            fissatoDa: payload.fromId,
+          }),
+        );
+        dispatch(statoCrittograficoAggiornato());
         return;
       }
       if (
@@ -701,6 +755,109 @@ export const registerGroupMessageListeners = (
   });
 
   startListening({
+    actionCreator: messaggioVocaleGruppoRichiesto,
+    effect: ({ payload }, { dispatch, getState }) => {
+      try {
+        const vocale = parseMessaggioVocale(payload.vocale);
+        if (!vocale) {
+          throw new Error('Messaggio vocale non valido.');
+        }
+        const state = getState() as RootState;
+        ctx.requireActiveGroup(state, payload.groupId);
+        const creatoIl = ctx.ports.clock();
+        const messageId = generaMessaggioId();
+        const identita = requireIdentity(ctx.ports);
+        const canSend = canDeliverGroupNow(ctx, state, payload.groupId);
+
+        dispatch(
+          messaggioGruppoInviato({
+            groupId: payload.groupId,
+            messaggio: {
+              id: messageId,
+              mittenteId: identita.tacitusId,
+              mittenteNickname: identita.nickname,
+              direzione: 'inviato',
+              testo: '',
+              creatoIl,
+              vocale,
+            },
+          }),
+        );
+
+        if (canSend) {
+          try {
+            encryptAndSendGroupMessage(
+              ctx,
+              payload.groupId,
+              messageId,
+              '',
+              creatoIl,
+              undefined,
+              undefined,
+              undefined,
+              vocale,
+            );
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: messageId,
+                  kind: 'gruppo.vocale',
+                  groupId: payload.groupId,
+                  vocale,
+                  creatoIl,
+                }),
+              );
+            } else {
+              dispatch(
+                messaggioGruppoNonInviato({
+                  groupId: payload.groupId,
+                  messageId,
+                  testo: '',
+                }),
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Invio messaggio vocale non riuscito.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'gruppo.vocale',
+              groupId: payload.groupId,
+              vocale,
+              creatoIl,
+            }),
+          );
+        } else {
+          dispatch(
+            messaggioGruppoNonInviato({
+              groupId: payload.groupId,
+              messageId,
+              testo: '',
+            }),
+          );
+        }
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            reason instanceof Error
+              ? reason.message
+              : 'Invio messaggio vocale non riuscito.',
+          ),
+        );
+      }
+    },
+  });
+
+  startListening({
     actionCreator: reazioneGruppoRichiesta,
     effect: ({ payload }, { dispatch, getState }) => {
       try {
@@ -820,11 +977,172 @@ export const registerGroupMessageListeners = (
     },
   });
 
+  const rollbackGroupPin = (
+    dispatch: (action: UnknownAction) => unknown,
+    groupId: ReturnType<
+      typeof messaggioGruppoFissatoRichiesto
+    >['payload']['groupId'],
+    targetMessageId: string,
+    ownId: TacitusId,
+    previousEntry: MessaggioFissato | undefined,
+    evictedEntry: MessaggioFissato | undefined,
+  ) => {
+    dispatch(
+      messaggioGruppoFissatoApplicato({
+        groupId,
+        targetMessageId,
+        fissato: previousEntry !== undefined,
+        fissatoIl: previousEntry?.fissatoIl ?? 0,
+        fissatoDa: previousEntry?.fissatoDa ?? ownId,
+      }),
+    );
+    if (evictedEntry) {
+      dispatch(
+        messaggioGruppoFissatoApplicato({
+          groupId,
+          targetMessageId: evictedEntry.messageId,
+          fissato: true,
+          fissatoIl: evictedEntry.fissatoIl,
+          fissatoDa: evictedEntry.fissatoDa,
+        }),
+      );
+    }
+  };
+
+  startListening({
+    actionCreator: messaggioGruppoFissatoRichiesto,
+    effect: ({ payload }, { dispatch, getState }) => {
+      try {
+        const { fissato, groupId, targetMessageId } = payload;
+        if (!isValidPinTargetMessageId(targetMessageId)) {
+          throw new Error('Messaggio da fissare non valido.');
+        }
+        const state = getState() as RootState;
+        const gruppo = ctx.requireActiveGroup(state, groupId);
+        const target = gruppo.messaggi.find(
+          messaggio => messaggio.id === targetMessageId,
+        );
+        if (!target) return;
+        const ownId = ctx.ownIdFromState(state);
+        const existingPins = gruppo.messaggiFissati ?? [];
+        const previousEntry = existingPins.find(
+          entry => entry.messageId === targetMessageId,
+        );
+        const evictedEntry =
+          fissato &&
+          !previousEntry &&
+          existingPins.length >= MAX_PINNED_MESSAGES_PER_CHAT
+            ? existingPins[0]
+            : undefined;
+        const canSend = canDeliverGroupNow(ctx, state, groupId);
+        const nowMs = ctx.ports.clock();
+
+        dispatch(
+          messaggioGruppoFissatoApplicato({
+            groupId,
+            targetMessageId,
+            fissato,
+            fissatoIl: nowMs,
+            fissatoDa: ownId,
+          }),
+        );
+
+        if (canSend) {
+          try {
+            const content = serializeContenutoMessaggio({
+              type: 'chat.pin',
+              targetMessageId,
+              pinned: fissato,
+              pinnedAt: nowMs,
+            });
+            const body = ctx.sessioniGruppo.cifraContenuto(
+              groupId,
+              content,
+              nowMs,
+              generaMessaggioId(),
+            );
+            const richiesta = ctx
+              .relayAttivo()
+              .inviaMessaggioGruppo(groupId, body);
+            if (typeof richiesta === 'string') {
+              ctx.pendingGroupPins.set(richiesta, {
+                groupId,
+                targetMessageId,
+                ownId,
+                previousEntry,
+                evictedEntry,
+              });
+            }
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: `pin-group:${groupId}:${targetMessageId}`,
+                  kind: 'gruppo.pin',
+                  groupId,
+                  messageId: targetMessageId,
+                  pinned: fissato,
+                  pinnedAt: nowMs,
+                  creatoIl: nowMs,
+                }),
+              );
+            } else {
+              rollbackGroupPin(
+                dispatch,
+                groupId,
+                targetMessageId,
+                ownId,
+                previousEntry,
+                evictedEntry,
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Invio non riuscito.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: `pin-group:${groupId}:${targetMessageId}`,
+              kind: 'gruppo.pin',
+              groupId,
+              messageId: targetMessageId,
+              pinned: fissato,
+              pinnedAt: nowMs,
+              creatoIl: nowMs,
+            }),
+          );
+        } else {
+          rollbackGroupPin(
+            dispatch,
+            groupId,
+            targetMessageId,
+            ownId,
+            previousEntry,
+            evictedEntry,
+          );
+        }
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            reason instanceof Error ? reason.message : 'Invio non riuscito.',
+          ),
+        );
+      }
+    },
+  });
+
   startListening({
     actionCreator: messaggioGruppoConfermatoRelay,
     effect: ({ payload: richiesta }) => {
       ctx.pendingGroupSent.delete(richiesta);
       ctx.pendingGroupReactions.delete(richiesta);
+      ctx.pendingGroupPins.delete(richiesta);
     },
   });
 
@@ -859,6 +1177,32 @@ export const registerGroupMessageListeners = (
               emoji: reaction.previousEmoji,
               ricevuta: false,
             }),
+          );
+        }
+      }
+      const pin = ctx.pendingGroupPins.get(payload.richiesta);
+      ctx.pendingGroupPins.delete(payload.richiesta);
+      if (pin) {
+        let superseded = false;
+        for (const other of ctx.pendingGroupPins.values()) {
+          if (
+            other.groupId === pin.groupId &&
+            other.targetMessageId === pin.targetMessageId
+          ) {
+            other.previousEntry = pin.previousEntry;
+            other.evictedEntry = pin.evictedEntry;
+            superseded = true;
+            break;
+          }
+        }
+        if (!superseded) {
+          rollbackGroupPin(
+            dispatch,
+            pin.groupId,
+            pin.targetMessageId,
+            pin.ownId,
+            pin.previousEntry,
+            pin.evictedEntry,
           );
         }
       }

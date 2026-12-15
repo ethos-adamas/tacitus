@@ -2,6 +2,18 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 4.0.0
+
+Tacitus 4.0.0 introduce i **messaggi vocali** e le **chiamate vocali e video crittografate** sia nelle chat singole che nei gruppi, aggiunge i **messaggi fissati a catena**, il doppio clic per rispondere, la copia diretta delle immagini e risolve l'errore all'apertura su più dispositivi. Aggiorna tutti i tuoi dispositivi per continuare a comunicare con i contatti.
+
+- **Messaggi vocali con onda acustica in tempo reale**: quando il campo di scrittura è vuoto compare l'icona del microfono — tieni premuto per registrare e rilascia per inviare, scorri verso l'alto per bloccare la registrazione a mani libere oppure scorri a sinistra per annullare. Mentre parli il campo di scrittura mostra l'onda acustica dal vivo del microfono; i messaggi vocali arrivano anche se il destinatario è offline (restano disponibili per 7 giorni) e si ascoltano direttamente in chat con barra interattiva e velocità `1x`, `1.5x` e `2x`.
+- **Chiamate vocali e video crittografate (1:1 e di gruppo)**: puoi avviare chiamate vocali o con webcam con un contatto oppure in un gruppo con la stessa riservatezza dei messaggi. L'area chiamata integrata in alto nella conversazione mostra i partecipanti, l'indicatore di chi sta parlando, i controlli per microfono, fotocamera e dispositivi audio/video e la vista espansa su smartphone; se ti sposti in un'altra chat resta una mini-barra compatta senza interrompere l'audio, e nei gruppi chiunque può vedere se c'è una chiamata attiva e unirsi subito.
+- **Messaggi fissati a catena dentro le chat**: dal menu di qualsiasi messaggio (chat singole, gruppi e *Messaggi salvati*) puoi fissarlo in alto nella conversazione. Se fissi più messaggi, ogni clic sulla fascia in alto ti porta al messaggio successivo a catena e ti permette anche di aprire l'elenco completo dei fissati o rimuoverli.
+- **Doppio clic per rispondere subito**: su computer un doppio clic su qualsiasi messaggio apre direttamente la risposta e porta il cursore nel campo di scrittura.
+- **Copia diretta delle immagini**: puoi copiare un'immagine negli appunti con il tasto destro o con il pulsante dedicato direttamente dal visualizzatore foto e dal menu contestuale in chat, senza doverla prima scaricare.
+- **Nome visibile nelle richieste partite da un gruppo**: quando aggiungi un partecipante direttamente dalle impostazioni di un gruppo, nella barra laterale la voce *Richiesta inviata* mostra ora il suo nickname così sai subito a chi hai inviato la richiesta (fuori dai gruppi resta visibile solo il codice inserito manualmente).
+- **Apertura su computer e smartphone senza errori**: risolto l'errore *Richiesta non valida.* che compariva su entrambi i dispositivi quando aprivi Tacitus sullo smartphone mentre era già aperto sul computer.
+
 ## 3.8.0
 
 Tacitus 3.8.0 migliora la scrittura di menzioni ed emoji, organizza in schede le impostazioni di contatti e gruppi, rende più pratico aggiungere membri e nuovi contatti dai gruppi e rifinisce leggibilità, anteprime foto e changelog.

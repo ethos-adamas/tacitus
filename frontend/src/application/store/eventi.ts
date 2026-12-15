@@ -9,6 +9,7 @@ import type {
 import type {
   ContattoCondiviso,
   Messaggio,
+  MessaggioVocale,
   RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type {
@@ -128,9 +129,28 @@ export const reazioneApplicata = createAction<{
   vistaInTempoReale?: boolean;
 }>('conversazioni/reazioneApplicata');
 
+export const messaggioFissatoRichiesto = createAction<{
+  tacitusId: TacitusId;
+  targetMessageId: string;
+  fissato: boolean;
+}>('conversazioni/messaggioFissatoRichiesto');
+
+export const messaggioFissatoApplicato = createAction<{
+  tacitusId: TacitusId;
+  targetMessageId: string;
+  fissato: boolean;
+  fissatoIl: number;
+  fissatoDa: TacitusId;
+}>('conversazioni/messaggioFissatoApplicato');
+
 export const invioMessaggioRichiesto = createAction<TacitusId>(
   'conversazioni/invioMessaggioRichiesto',
 );
+
+export const messaggioVocaleRichiesto = createAction<{
+  tacitusId: TacitusId;
+  vocale: MessaggioVocale;
+}>('conversazioni/messaggioVocaleRichiesto');
 
 export const handshakeRicevuto = createAction<{
   tacitusId: TacitusId;
@@ -283,6 +303,11 @@ export const invioMessaggioGruppoRichiesto = createAction<GroupId>(
   'gruppi/invioMessaggioGruppoRichiesto',
 );
 
+export const messaggioVocaleGruppoRichiesto = createAction<{
+  groupId: GroupId;
+  vocale: MessaggioVocale;
+}>('gruppi/messaggioVocaleGruppoRichiesto');
+
 export const erroreGruppoRelayRicevuto = createAction<ErroreGruppoRelay>(
   'gruppi/erroreGruppoRelayRicevuto',
 );
@@ -321,6 +346,20 @@ export const reazioneGruppoApplicata = createAction<{
   ricevuta: boolean;
   vistaInTempoReale?: boolean;
 }>('gruppi/reazioneGruppoApplicata');
+
+export const messaggioGruppoFissatoRichiesto = createAction<{
+  groupId: GroupId;
+  targetMessageId: string;
+  fissato: boolean;
+}>('gruppi/messaggioGruppoFissatoRichiesto');
+
+export const messaggioGruppoFissatoApplicato = createAction<{
+  groupId: GroupId;
+  targetMessageId: string;
+  fissato: boolean;
+  fissatoIl: number;
+  fissatoDa: TacitusId;
+}>('gruppi/messaggioGruppoFissatoApplicato');
 
 export type RelayConnessoPayload = {
   vapidPublicKey?: string | null;

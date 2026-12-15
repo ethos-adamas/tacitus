@@ -319,7 +319,7 @@ test.describe('Tacitus 3.4.0 — Liquid Glass, Changelog & GitHub Link', () => {
 
     await openSavedMessages(page);
 
-    const messageInput = page.getByLabel('Messaggio');
+    const messageInput = page.getByLabel('Messaggio', { exact: true });
     const sendButton = page.getByRole('button', { name: 'Invia', exact: true });
     const messageCount = 16;
 

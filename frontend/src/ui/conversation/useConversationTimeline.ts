@@ -7,10 +7,15 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { useSelector } from '../../application/store/hooks';
+import {
+  avvisoMostrato,
+  erroreMostrato,
+} from '../../application/store/feedbackSlice';
+import { useDispatch, useSelector } from '../../application/store/hooks';
 import type { GroupId, MessaggioGruppo } from '../../domain/gruppi';
 import type { Messaggio } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
+import { copyImageToClipboard } from '../../infrastructure/clipboard/copyImageToClipboard';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import type { SearchChatKind } from '../../infrastructure/search/messageSearchIndex';
 import { useAlbumLightbox } from './useAlbumLightbox';
@@ -21,12 +26,29 @@ import { useScrollToBottomOnKeyboard } from './useScrollToBottomOnKeyboard';
 import { useSmartConversationScroll } from './useSmartConversationScroll';
 import { useWindowedMessages } from './useWindowedMessages';
 
+const DOUBLE_CLICK_IGNORE_SELECTOR =
+  'button, a, input, textarea, select, audio, video, .reply-quote, .message-reactions, .album-photo, .file-attachment, .file-attachment-card, .shared-contact-card, .voice-player';
+
+const resolveClickedPhotoIndex = (
+  target: EventTarget | null,
+  article: HTMLElement,
+): number => {
+  if (!(target instanceof Element)) return 0;
+  const tile = target.closest('.album-photo');
+  if (!tile) return 0;
+  const container = tile.closest('.album-gallery') ?? article;
+  const tiles = container.querySelectorAll('.album-photo');
+  const index = Array.prototype.indexOf.call(tiles, tile);
+  return index >= 0 ? index : 0;
+};
+
 export type MessageBubbleHandlers = Readonly<{
   onAlbumLoaded: (id: string, images: readonly string[]) => void;
   onOpenPhoto: (albumId: string, index: number) => void;
   onJumpToMessage: (messageId: string) => void;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
+  onDoubleClick?: (event: ReactMouseEvent<HTMLElement>) => void;
   onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
   onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
   onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
@@ -40,7 +62,9 @@ type UseConversationTimelineParams<T extends Messaggio | MessaggioGruppo> = {
   messages: readonly T[];
   ownId?: TacitusId;
   contextDisabled: boolean;
+  replyDisabled?: boolean;
   onReact: (messageId: string, emoji: string | null) => void;
+  onReply?: (message: T) => void;
 };
 
 export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
@@ -48,13 +72,27 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
   kind,
   messages,
   onReact,
+  onReply,
   ownId,
+  replyDisabled,
   scopeId,
   title,
 }: UseConversationTimelineParams<T>) => {
+  const dispatch = useDispatch();
   const messagesRef = useRef<HTMLDivElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
+  const [focusedPhotoIndex, setFocusedPhotoIndex] = useState(0);
+  const pendingTouchPhotoIndexRef = useRef(0);
+  const onReplyRef = useRef(onReply);
+  const registeredReplyHandlerRef = useRef<
+    ((message: Messaggio | MessaggioGruppo) => void) | undefined
+  >(undefined);
+  const effectiveReplyDisabled = replyDisabled ?? contextDisabled;
+
+  useEffect(() => {
+    onReplyRef.current = onReply;
+  }, [onReply]);
 
   const pendingJump = useSelector(state =>
     state.navigazione.messaggioDaRaggiungere?.scopeId === scopeId
@@ -183,23 +221,111 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
     [onReact, ownId],
   );
 
+  useEffect(() => {
+    if (activeTarget?.mode === 'mobile') {
+      setFocusedPhotoIndex(pendingTouchPhotoIndexRef.current);
+    }
+  }, [activeTarget?.mode, activeTarget?.openId]);
+
+  const registerReplyHandler = useCallback(
+    (handler: ((message: Messaggio | MessaggioGruppo) => void) | undefined) => {
+      registeredReplyHandlerRef.current = handler;
+    },
+    [],
+  );
+
+  const handleMessageContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLElement>) => {
+      if (!contextDisabled) {
+        const selectedText = window.getSelection()?.toString().trim() ?? '';
+        if (selectedText.length === 0) {
+          setFocusedPhotoIndex(
+            resolveClickedPhotoIndex(event.target, event.currentTarget),
+          );
+        }
+      }
+      handleContextMenu(event);
+    },
+    [contextDisabled, handleContextMenu],
+  );
+
+  const handleMessagePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      if (!contextDisabled && event.pointerType === 'touch') {
+        pendingTouchPhotoIndexRef.current = resolveClickedPhotoIndex(
+          event.target,
+          event.currentTarget,
+        );
+      }
+      handlePointerDown(event);
+    },
+    [contextDisabled, handlePointerDown],
+  );
+
+  const handleMessageDoubleClick = useCallback(
+    (event: ReactMouseEvent<HTMLElement>) => {
+      if (effectiveReplyDisabled) return;
+      const directReply = onReplyRef.current;
+      const registeredReply = registeredReplyHandlerRef.current;
+      if (!directReply && !registeredReply) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest(DOUBLE_CLICK_IGNORE_SELECTOR) !== null
+      ) {
+        return;
+      }
+      const messageId = event.currentTarget.dataset.messageId;
+      if (!messageId) return;
+      const message = messagesByIdRef.current.get(messageId);
+      if (!message) return;
+      window.getSelection()?.removeAllRanges();
+      if (directReply) {
+        directReply(message);
+      } else {
+        registeredReply?.(message);
+      }
+    },
+    [effectiveReplyDisabled],
+  );
+
+  const handleCopyFocusedImage = useCallback(
+    (src: string) => {
+      void copyImageToClipboard(src)
+        .then(() => {
+          dispatch(avvisoMostrato('Immagine copiata negli appunti.'));
+        })
+        .catch(reason => {
+          dispatch(
+            erroreMostrato(
+              reason instanceof Error && reason.message
+                ? reason.message
+                : 'Impossibile copiare l’immagine negli appunti.',
+            ),
+          );
+        });
+    },
+    [dispatch],
+  );
+
   const bubbleHandlers = useMemo<MessageBubbleHandlers>(
     () => ({
       onAlbumLoaded: rememberAlbum,
       onOpenPhoto: openPhoto,
       onJumpToMessage: handleJumpToMessage,
       onToggleReaction: handleToggleReactionPill,
-      onContextMenu: handleContextMenu,
-      onPointerDown: handlePointerDown,
+      onContextMenu: handleMessageContextMenu,
+      onDoubleClick: handleMessageDoubleClick,
+      onPointerDown: handleMessagePointerDown,
       onPointerMove: handlePointerMove,
       onPointerUp: handlePointerUp,
       onPointerCancel: handlePointerCancel,
     }),
     [
-      handleContextMenu,
       handleJumpToMessage,
+      handleMessageContextMenu,
+      handleMessageDoubleClick,
+      handleMessagePointerDown,
       handlePointerCancel,
-      handlePointerDown,
       handlePointerMove,
       handlePointerUp,
       handleToggleReactionPill,
@@ -232,9 +358,11 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
     focusedAlbumImages,
     focusedMessage,
     focusedOwnReaction,
+    focusedPhotoIndex,
     focusSignal,
     handleBackdropClick,
     handleComposerFocus,
+    handleCopyFocusedImage,
     handleJumpFromSettings,
     handleSearchNext: search.handleSearchNext,
     handleSearchPrevious: search.handleSearchPrevious,
@@ -256,6 +384,7 @@ export const useConversationTimeline = <T extends Messaggio | MessaggioGruppo>({
     photos,
     previousBoundaryMessage,
     rangesByMessageId: search.rangesByMessageId,
+    registerReplyHandler,
     searchFocusTrigger: search.searchFocusTrigger,
     searchHits: search.searchHits,
     searchHitsCount: search.searchHits.length,

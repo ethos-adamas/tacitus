@@ -998,12 +998,14 @@ describe('Messaggistica privata', () => {
       messaggi: [],
       bozza: '',
       nonLetti: 0,
+      messaggiFissati: [],
     });
     expect(selectConversazione(stato(store), BOB_ID)).toEqual({
       tacitusId: BOB_ID,
       messaggi: [],
       bozza: '',
       nonLetti: 0,
+      messaggiFissati: [],
     });
     expect(selectElencoConversazioni(stato(store))).toEqual([
       {

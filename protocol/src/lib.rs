@@ -10,6 +10,8 @@ mod identity;
 mod images;
 #[cfg(feature = "client-crypto")]
 mod ratchet;
+#[cfg(feature = "client-crypto")]
+mod sframe;
 #[cfg(feature = "wasm")]
 mod wasm;
 
@@ -58,6 +60,11 @@ pub use identity::{
 pub use images::encode_webp;
 #[cfg(feature = "client-crypto")]
 pub use ratchet::{DecryptedMessage, PeerSession};
+#[cfg(feature = "client-crypto")]
+pub use sframe::{
+    SFRAME_HKDF_SALT, SFRAME_IV_INFO, SFRAME_KEY_INFO, SFRAME_RATCHET_INFO, SFRAME_RATCHET_SALT,
+    SFRAME_REPLAY_WINDOW, SFrameError, SFrameReceiver, SFrameSender,
+};
 #[cfg(feature = "wasm")]
 pub use wasm::{
     wasm_authentication_payload, wasm_nickname_update_payload, wasm_normalize_nickname,

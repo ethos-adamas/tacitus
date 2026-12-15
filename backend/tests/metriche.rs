@@ -128,7 +128,7 @@ async fn connect_auth(
     send_json(
         &mut socket,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "auth.respond",
             "nickname": nickname,
             "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
@@ -139,7 +139,7 @@ async fn connect_auth(
     .await;
     send_json(
         &mut socket,
-        json!({ "v": 3, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     let ready = read_frame(&mut socket).await;
@@ -189,6 +189,9 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
             proxy_fidati: vec![],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
         metriche.clone(),
     );
@@ -235,7 +238,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut bad_auth_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "auth.respond",
             "nickname": "baduser",
             "public_key": "invalid",
@@ -257,7 +260,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     // 1-to-1 contact match + handshake + message
     send_json(
         &mut alice_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "r1", "tacitus_id": bob_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "r1", "tacitus_id": bob_id }),
     )
     .await;
     let pending = read_frame(&mut alice_ws).await;
@@ -265,7 +268,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
 
     send_json(
         &mut bob_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "r2", "tacitus_id": alice_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "r2", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -274,7 +277,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "handshake.send",
             "request_id": "h1",
             "to_id": bob_id,
@@ -288,7 +291,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "message.send",
             "request_id": "m1",
             "to_id": bob_id,
@@ -305,7 +308,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "message.send",
             "request_id": "m_err",
             "to_id": dave_id,
@@ -326,7 +329,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.join",
             "request_id": "gj1",
             "group_id": gid_str,
@@ -347,7 +350,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.invite.send",
             "request_id": "gi1",
             "group_id": gid_str,
@@ -381,7 +384,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut bob_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.invite.respond",
             "request_id": "gir1",
             "group_id": gid_str,
@@ -412,7 +415,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.pairwise.send",
             "request_id": "gp1",
             "group_id": gid_str,
@@ -434,7 +437,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.pairwise.send",
             "request_id": "gp2",
             "group_id": gid_str,
@@ -456,7 +459,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm1",
             "group_id": gid_str,
@@ -483,7 +486,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut carol_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "contact.reconnect.sync",
             "request_id": "rs1",
             "contacts": [
@@ -515,20 +518,20 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
         "contact.reconnect.synced"
     );
 
-    // Duplicate contact.reconnect.sync in same session -> invalid_request
+    // Incremental multi-device contact.reconnect.sync on same session succeeds within 64-contact distinct budget
     send_json(
         &mut carol_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "contact.reconnect.sync",
-            "request_id": "rs_dup",
+            "request_id": "rs_inc",
             "contacts": []
         }),
     )
     .await;
-    let dup_err = read_frame(&mut carol_ws).await;
-    assert_eq!(dup_err["type"], "error");
-    assert_eq!(dup_err["code"], "invalid_request");
+    let inc_ok = read_frame(&mut carol_ws).await;
+    assert_eq!(inc_ok["type"], "contact.reconnect.synced");
+    assert_eq!(inc_ok["request_id"], "rs_inc");
 
     // Dave connects and matches Carol via reconnect sync
     let (mut dave_ws, _, _) = connect_auth(ws_addr, "dave", 12).await;
@@ -538,7 +541,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut dave_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "contact.reconnect.sync",
             "request_id": "rs2",
             "contacts": [{
@@ -556,6 +559,62 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
         read_frame(&mut dave_ws).await["type"],
         "contact.reconnect.synced"
     );
+
+    // Re-sending an already-synced contact ID across subsequent frames is 100% idempotent (zero invalid_request)
+    let dave_receipt = json!({
+        "tacitus_id": dave_id,
+        "nickname": dave_doc.nickname(),
+        "public_key": URL_SAFE_NO_PAD.encode(dave_doc.public_key()),
+        "signature": URL_SAFE_NO_PAD.encode(dave_sig_for_carol.to_bytes()),
+    });
+    for req_id in ["rs_idem_1", "rs_idem_2"] {
+        send_json(
+            &mut carol_ws,
+            json!({
+                "v": 4,
+                "type": "contact.reconnect.sync",
+                "request_id": req_id,
+                "contacts": vec![dave_receipt.clone(); 40]
+            }),
+        )
+        .await;
+        let idem_ok = read_frame(&mut carol_ws).await;
+        assert_eq!(idem_ok["type"], "contact.reconnect.synced");
+        assert_eq!(idem_ok["request_id"], req_id);
+    }
+
+    // Exceeding 64 distinct contact IDs across frames on the same session (2 + 63 = 65 > 64) -> invalid_request
+    let distinct_overflow: Vec<Value> = (0..63_u8)
+        .map(|idx| {
+            let mut seed = [0xB7_u8; 32];
+            seed[0] = idx + 1;
+            let key = SigningKey::from_bytes((&seed).into()).unwrap();
+            let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+            let nick = format!("extra_{idx:02}");
+            let doc = IdentityDocument::new(&nick, pk).unwrap();
+            let sig: Signature =
+                key.sign(&reconnect_receipt_payload(carol_doc.id(), doc.id()).unwrap());
+            json!({
+                "tacitus_id": format_tacitus_id(doc.id()),
+                "nickname": nick,
+                "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
+                "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            })
+        })
+        .collect();
+    send_json(
+        &mut carol_ws,
+        json!({
+            "v": 4,
+            "type": "contact.reconnect.sync",
+            "request_id": "rs_overflow",
+            "contacts": distinct_overflow
+        }),
+    )
+    .await;
+    let overflow_err = read_frame(&mut carol_ws).await;
+    assert_eq!(overflow_err["type"], "error");
+    assert_eq!(overflow_err["code"], "invalid_request");
 
     // Close Bob to trigger session_duration_seconds and grace_period_sessions
     let _ = bob_ws.close(None).await;
@@ -946,6 +1005,9 @@ async fn traccia_rejected_limit_capacity_e_scadenza_sessione() {
             proxy_fidati: vec![],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
         metriche.clone(),
     );

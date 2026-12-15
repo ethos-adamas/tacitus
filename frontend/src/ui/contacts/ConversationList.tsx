@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   UserRound,
   Users,
+  Volume2,
   X,
 } from 'lucide-react';
 import { useChatFissate } from '../../application/hooks/useChatFissate';
@@ -93,15 +94,42 @@ type IntentRowProps = {
 
 const IntentRow = memo(({ tacitusId }: IntentRowProps) => {
   const { annullaIntento } = useRelazioni();
+  const nicknameContestoGruppo = useSelector(
+    state => state.relazioni.intenti[tacitusId]?.nicknameContestoGruppo,
+  );
   const cancel = () => annullaIntento(tacitusId);
+  const cancelLabel = nicknameContestoGruppo
+    ? `Annulla richiesta a ${nicknameContestoGruppo}`
+    : 'Annulla richiesta';
+  const initial = nicknameContestoGruppo
+    ? (Array.from(nicknameContestoGruppo)[0]?.toUpperCase() ?? '?')
+    : undefined;
   return (
     <div className="contact contact-intent">
-      <span className="avatar" aria-hidden="true">
-        <UserRound size={22} />
-      </span>
+      {nicknameContestoGruppo ? (
+        <span
+          className="avatar"
+          data-field={contactField(tacitusId)}
+          aria-hidden="true">
+          {initial}
+        </span>
+      ) : (
+        <span className="avatar" aria-hidden="true">
+          <UserRound size={22} />
+        </span>
+      )}
       <span>
-        <strong>Richiesta inviata</strong>
-        <small>In attesa di risposta</small>
+        {nicknameContestoGruppo ? (
+          <>
+            <strong>{nicknameContestoGruppo}</strong>
+            <small>Richiesta inviata · In attesa</small>
+          </>
+        ) : (
+          <>
+            <strong>Richiesta inviata</strong>
+            <small>In attesa di risposta</small>
+          </>
+        )}
         <code title={tacitusId}>{tacitusId}</code>
       </span>
       <Button
@@ -109,8 +137,8 @@ const IntentRow = memo(({ tacitusId }: IntentRowProps) => {
         variant="ghost"
         className="icon-button"
         onClick={cancel}
-        aria-label="Annulla richiesta"
-        title="Annulla richiesta">
+        aria-label={cancelLabel}
+        title={cancelLabel}>
         <X size={20} aria-hidden="true" />
       </Button>
     </div>
@@ -292,6 +320,9 @@ const GroupRow = memo(
     silenziato,
     stato,
   }: GroupRowProps) => {
+    const callParticipantsCount = useSelector(
+      state => state.chiamate?.chiamateGruppoAttive[groupId]?.length ?? 0,
+    );
     const { label, stateClass } = groupStatusPresentation(
       stato,
       onlineCount,
@@ -303,6 +334,10 @@ const GroupRow = memo(
       onContextMenu(chiave, event);
     const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) =>
       onRowPointerDown(chiave, event);
+    const callActiveSuffix =
+      callParticipantsCount > 0
+        ? `, chiamata attiva (${callParticipantsCount})`
+        : '';
     return (
       <Button
         type="button"
@@ -310,8 +345,8 @@ const GroupRow = memo(
         className={`contact ${stateClass} ${attiva ? 'selected' : ''}`}
         data-chat-row={chiave}
         aria-current={attiva ? 'true' : undefined}
-        aria-label={`${nome}, ${label}${fissata ? ', fissata' : ''}${silenziato ? ', silenziato' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
-        title={`${nome} · ${label}${fissata ? ' · fissata' : ''}${silenziato ? ' · silenziato' : ''}`}
+        aria-label={`${nome}, ${label}${fissata ? ', fissata' : ''}${silenziato ? ', silenziato' : ''}${callActiveSuffix}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+        title={`${nome} · ${label}${fissata ? ' · fissata' : ''}${silenziato ? ' · silenziato' : ''}${callActiveSuffix}`}
         onClick={select}
         onContextMenu={handleContextMenu}
         onPointerDown={handlePointerDown}
@@ -327,6 +362,13 @@ const GroupRow = memo(
         <span>
           <strong className="group-row-name">
             <span className="group-row-title">{nome}</span>
+            {callParticipantsCount > 0 && (
+              <Volume2
+                size={13}
+                className="group-call-active-icon"
+                aria-hidden="true"
+              />
+            )}
             {silenziato && (
               <BellOff
                 size={13}

@@ -8,18 +8,31 @@ import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
 import { createTestStore } from '../../store/store';
 import { useMessaggiSalvati } from '../useMessaggiSalvati';
 
-const { prepareImagesMock, salvaFileLocaleMock, saveAlbumMock } = vi.hoisted(
-  () => ({
-    prepareImagesMock: vi.fn(async () => ['data:image/webp;base64,AAA']),
-    salvaFileLocaleMock: vi.fn(async () => ({
-      id: 'file-1',
-      name: 'note.pdf',
-      mimeType: 'application/pdf',
-      size: 128,
-    })),
-    saveAlbumMock: vi.fn(async () => undefined),
-  }),
-);
+const {
+  prepareImagesMock,
+  prepareSavedVoiceMessageMock,
+  salvaFileLocaleMock,
+  saveAlbumMock,
+} = vi.hoisted(() => ({
+  prepareImagesMock: vi.fn(async () => ['data:image/webp;base64,AAA']),
+  prepareSavedVoiceMessageMock: vi.fn(async () => ({
+    blobId: 'saved_voice_blob_0123456789abcde',
+    key: 'A'.repeat(43),
+    iv: 'B'.repeat(16),
+    sha256: 'C'.repeat(43),
+    mimeType: 'audio/webm;codecs=opus',
+    durationMs: 1_900,
+    sizeBytes: 2_048,
+    waveform: [20, 60, 90, 40],
+  })),
+  salvaFileLocaleMock: vi.fn(async () => ({
+    id: 'file-1',
+    name: 'note.pdf',
+    mimeType: 'application/pdf',
+    size: 128,
+  })),
+  saveAlbumMock: vi.fn(async () => undefined),
+}));
 
 vi.mock('../../../infrastructure/album/album', async () => {
   const actual = await vi.importActual<
@@ -40,6 +53,13 @@ vi.mock('../../files/trasferimentiFile', async () => {
     typeof import('../../files/trasferimentiFile')
   >('../../files/trasferimentiFile');
   return { ...actual, salvaFileLocale: salvaFileLocaleMock };
+});
+
+vi.mock('../../media/voiceMessaging', async () => {
+  const actual = await vi.importActual<
+    typeof import('../../media/voiceMessaging')
+  >('../../media/voiceMessaging');
+  return { ...actual, prepareSavedVoiceMessage: prepareSavedVoiceMessageMock };
 });
 
 const ALICE_ID = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
@@ -141,6 +161,35 @@ describe('useMessaggiSalvati', () => {
     // Then
     await waitFor(() => {
       expect(store.getState().feedback.errore).toBe('Formato non valido');
+    });
+  });
+
+  it('aggiungiMessaggioVocale prepara il vocale (anche offline) e lo aggiunge a Messaggi salvati', async () => {
+    // Given
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useMessaggiSalvati(), { wrapper });
+    const clip = {
+      bytes: new Uint8Array([5, 6, 7, 8]),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 1_900,
+      waveform: [20, 60, 90, 40],
+    };
+
+    // When
+    await act(async () => {
+      await result.current.aggiungiMessaggioVocale(clip);
+    });
+
+    // Then
+    expect(prepareSavedVoiceMessageMock).toHaveBeenCalledTimes(1);
+    expect(result.current.messaggi).toHaveLength(1);
+    expect(result.current.messaggi[0]).toMatchObject({
+      direzione: 'inviato',
+      testo: '',
+      vocale: expect.objectContaining({
+        blobId: 'saved_voice_blob_0123456789abcde',
+        durationMs: 1_900,
+      }),
     });
   });
 });

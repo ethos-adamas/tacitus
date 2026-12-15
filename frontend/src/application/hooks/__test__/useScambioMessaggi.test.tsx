@@ -2,10 +2,16 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MessaggioVocale } from '../../../domain/messaggi';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import * as localIdentityModule from '../../../infrastructure/identity/identitaLocaleCorrente';
+import type { LocalIdentity } from '../../../infrastructure/identity/localIdentityTypes';
+import type { RecordedVoiceClip } from '../../../infrastructure/media/voiceRecorder';
+import * as voiceMessagingModule from '../../media/voiceMessaging';
 import {
   contattoAssociato,
   messaggioRicevuto,
+  messaggioVocaleRichiesto,
   reazioneApplicata,
   reazioneRichiesta,
 } from '../../store/eventi';
@@ -96,5 +102,54 @@ describe('useScambioMessaggi hook', () => {
     expect(
       store.getState().conversazioni.perContatto[ALICE_ID].reazioniNonLette,
     ).toBeUndefined();
+  });
+
+  it('inviaMessaggioVocale prepara/carica il clip e dispatcha messaggioVocaleRichiesto', async () => {
+    // Given
+    const store = createTestStore();
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+    const fakeIdentity = {
+      tacitusId: BOB_ID,
+      nickname: 'bob',
+    } as LocalIdentity;
+    vi.spyOn(localIdentityModule, 'leggiIdentitaLocale').mockReturnValue(
+      fakeIdentity,
+    );
+    const vocale: MessaggioVocale = {
+      blobId: 'hook_voice_blob_0123456789abcdef',
+      key: 'A'.repeat(43),
+      iv: 'B'.repeat(16),
+      sha256: 'C'.repeat(43),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 2_200,
+      sizeBytes: 3_072,
+      waveform: [15, 55, 80, 25],
+    };
+    const uploadSpy = vi
+      .spyOn(voiceMessagingModule, 'prepareAndUploadVoiceMessage')
+      .mockResolvedValue(vocale);
+    const clip: RecordedVoiceClip = {
+      bytes: new Uint8Array([1, 2, 3, 4]),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 2_200,
+      waveform: [15, 55, 80, 25],
+    };
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useScambioMessaggi(ALICE_ID), {
+      wrapper,
+    });
+
+    // When
+    await act(async () => {
+      await result.current.inviaMessaggioVocale(clip);
+    });
+
+    // Then
+    expect(uploadSpy).toHaveBeenCalledWith(fakeIdentity, clip);
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      messaggioVocaleRichiesto({ tacitusId: ALICE_ID, vocale }),
+    );
   });
 });

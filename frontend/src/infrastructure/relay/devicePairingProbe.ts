@@ -53,7 +53,7 @@ export const probeLinkedDeviceAuthorization = (
             if (settled || probeSocket.readyState !== WebSocket.OPEN) return;
             probeSocket.send(
               JSON.stringify({
-                v: 3,
+                v: 4,
                 type: 'auth.respond',
                 nickname: 'tacitus',
                 public_key: toBase64Url(pairing.devicePublicKey),
@@ -66,7 +66,7 @@ export const probeLinkedDeviceAuthorization = (
             );
             probeSocket.send(
               JSON.stringify({
-                v: 3,
+                v: 4,
                 type: 'contact.blocks.sync',
                 tacitus_ids: [],
               }),

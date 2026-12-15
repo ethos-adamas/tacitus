@@ -134,7 +134,7 @@ const createPng = async (page: Page, color: string, size = 32, height = size) =>
   );
 
 const pastePngs = async (page: Page, pngs: string[], withText = false) => {
-  await page.getByLabel('Messaggio').evaluate(
+  await page.getByLabel('Messaggio', { exact: true }).evaluate(
     (textarea, { pngs: encoded, withText: addText }) => {
       const transfer = new DataTransfer();
       encoded.forEach((png, index) => {
@@ -171,7 +171,7 @@ const dropPngs = async (page: Page, pngs: string[]) => {
     return dataTransfer;
   }, pngs);
   try {
-    const target = page.getByLabel('Messaggio');
+    const target = page.getByLabel('Messaggio', { exact: true });
     await target.dispatchEvent('dragenter', { dataTransfer: transfer });
     await target.dispatchEvent('dragover', { dataTransfer: transfer });
     await target.dispatchEvent('drop', { dataTransfer: transfer });
@@ -219,7 +219,7 @@ test.describe('use case della Messaggistica privata', () => {
     await bob.page.getByRole('button', { name: /alice_message/ }).click();
 
     // When
-    await bob.page.getByLabel('Messaggio').fill('ciao Alice');
+    await bob.page.getByLabel('Messaggio', { exact: true }).fill('ciao Alice');
     await bob.page.getByRole('button', { name: 'Invia' }).click();
     const bobConversation = alice.page
       .locator('#conversation-list')
@@ -416,9 +416,13 @@ test.describe('use case della Messaggistica privata', () => {
     await alice.page
       .getByRole('checkbox', { name: 'Notifiche', exact: true })
       .check();
-    await bob.page.getByLabel('Messaggio').fill('prima notifica');
+    await bob.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('prima notifica');
     await bob.page.getByRole('button', { name: 'Invia' }).click();
-    await bob.page.getByLabel('Messaggio').fill('seconda notifica');
+    await bob.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('seconda notifica');
     await bob.page.getByRole('button', { name: 'Invia' }).click();
 
     // Then
@@ -778,7 +782,9 @@ test('Regressione UI #23: font e preferenze coerenti', async ({ browser }) => {
   const bob = await createPersona(browser, 'bob_ui23');
   await matchContacts(alice, bob);
   await alice.page.getByRole('button', { name: /bob_ui23/ }).click();
-  await alice.page.getByLabel('Messaggio').fill('testo leggibile');
+  await alice.page
+    .getByLabel('Messaggio', { exact: true })
+    .fill('testo leggibile');
   await alice.page.getByRole('button', { name: 'Invia' }).click();
   await expect(alice.page.getByText('testo leggibile')).toBeVisible();
 
@@ -840,10 +846,9 @@ test('Regressione UI #23: font e preferenze coerenti', async ({ browser }) => {
       'font-family',
       /VT323/,
     );
-    await expect(alice.page.getByLabel('Messaggio')).not.toHaveCSS(
-      'font-family',
-      /VT323/,
-    );
+    await expect(
+      alice.page.getByLabel('Messaggio', { exact: true }),
+    ).not.toHaveCSS('font-family', /VT323/);
   }
   await closePersonas(alice, bob);
 });
@@ -889,7 +894,7 @@ test('Regressione UI: il compositore mantiene testo, focus e spazio durante il r
     await settleLayout(alice.page);
     for (const width of [850, 1024, 1280, 1536, 390, 320]) {
       await alice.page.setViewportSize({ width, height: 800 });
-      const input = alice.page.getByLabel('Messaggio');
+      const input = alice.page.getByLabel('Messaggio', { exact: true });
       for (const value of [
         '',
         'Prima riga\nSeconda riga che deve rimanere leggibile dopo il ridimensionamento.',
@@ -956,7 +961,7 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
     [bob, 'Seconda risposta'],
     [alice, 'Ultima parte'],
   ] as const) {
-    await sender.page.getByLabel('Messaggio').fill(text);
+    await sender.page.getByLabel('Messaggio', { exact: true }).fill(text);
     await sender.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
@@ -979,7 +984,9 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
 
   // When / Then: reducing navigation preserves the selected chat and its draft.
   await alice.page.setViewportSize({ width: 1280, height: 800 });
-  await alice.page.getByLabel('Messaggio').fill('Bozza da conservare');
+  await alice.page
+    .getByLabel('Messaggio', { exact: true })
+    .fill('Bozza da conservare');
   await expect(
     alice.page.getByLabel('Impostazioni', { exact: true }),
   ).toHaveAttribute('title', 'Impostazioni');
@@ -996,9 +1003,9 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
     await expect(
       alice.page.getByRole('button', { name: 'Espandi contatti', exact: true }),
     ).toHaveAttribute('aria-expanded', 'false');
-    await expect(alice.page.getByLabel('Messaggio')).toHaveValue(
-      'Bozza da conservare',
-    );
+    await expect(
+      alice.page.getByLabel('Messaggio', { exact: true }),
+    ).toHaveValue('Bozza da conservare');
     await expect
       .poll(
         async () =>
@@ -1106,7 +1113,9 @@ test('il selettore emoji mantiene griglia e ricerca con la policy di produzione'
   );
   await picker.getByRole('combobox').fill('smile');
   await picker.locator('#search-results button').first().click();
-  await expect(alice.page.getByLabel('Messaggio')).not.toHaveValue('');
+  await expect(
+    alice.page.getByLabel('Messaggio', { exact: true }),
+  ).not.toHaveValue('');
   await closePersonas(alice, bob);
 });
 
@@ -1142,11 +1151,15 @@ test('su mobile dopo invio e ridimensionamento scorre solo la cronologia', async
   // When / Then: tastiera aperta/chiusa e controlli del browser
   for (const height of [460, 740, 650]) {
     await alice.page.setViewportSize({ width: 390, height });
-    await alice.page.getByLabel('Messaggio').fill('messaggio dopo resize');
+    await alice.page
+      .getByLabel('Messaggio', { exact: true })
+      .fill('messaggio dopo resize');
     await alice.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
-    await expect(alice.page.getByLabel('Messaggio')).toHaveValue('');
+    await expect(
+      alice.page.getByLabel('Messaggio', { exact: true }),
+    ).toHaveValue('');
     const bounds = await alice.page.locator('.composer').boundingBox();
     expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(height);
     expect(await alice.page.evaluate(() => window.scrollY)).toBe(0);
@@ -1184,7 +1197,9 @@ test('lo spazio esaurito produce un errore senza cancellare la cronologia', asyn
   const bob = await createPersona(browser, 'bob_space');
   await matchContacts(alice, bob);
   await alice.page.getByRole('button', { name: /bob_space/ }).click();
-  await alice.page.getByLabel('Messaggio').fill('da conservare');
+  await alice.page
+    .getByLabel('Messaggio', { exact: true })
+    .fill('da conservare');
   await alice.page.getByRole('button', { name: 'Invia', exact: true }).click();
   await expect(
     alice.page.getByText('da conservare', { exact: true }),
@@ -1198,7 +1213,7 @@ test('lo spazio esaurito produce un errore senza cancellare la cronologia', asyn
     };
   });
   // When
-  await alice.page.getByLabel('Messaggio').fill('nuova bozza');
+  await alice.page.getByLabel('Messaggio', { exact: true }).fill('nuova bozza');
   // Then
   await expect(alice.page.getByRole('alert')).toContainText(
     'Spazio sul dispositivo esaurito',
@@ -1227,7 +1242,9 @@ test('un commit locale interrotto viene segnalato come salvataggio fallito', asy
     };
   });
   // When
-  await alice.page.getByLabel('Messaggio').fill('bozza non salvata');
+  await alice.page
+    .getByLabel('Messaggio', { exact: true })
+    .fill('bozza non salvata');
   // Then
   await expect(alice.page.getByRole('alert')).toContainText(
     'Salvataggio non riuscito',
@@ -1348,7 +1365,7 @@ const createLegacyPersona = async (
                     handler.call(
                       this,
                       new MessageEvent('message', {
-                        data: JSON.stringify({ v: 3, type: 'queue.drained' }),
+                        data: JSON.stringify({ v: 4, type: 'queue.drained' }),
                       }),
                     );
                   }
@@ -1374,7 +1391,9 @@ test('dopo la chiusura di entrambi i client Riattiva recupera la stessa Conversa
   const bob = await createLegacyPersona(browser, 'bob_resume');
   await matchContacts(alice, bob);
   await alice.page.getByRole('button', { name: /bob_resume/ }).click();
-  await alice.page.getByLabel('Messaggio').fill('prima della chiusura');
+  await alice.page
+    .getByLabel('Messaggio', { exact: true })
+    .fill('prima della chiusura');
   await alice.page.getByRole('button', { name: 'Invia', exact: true }).click();
   await bob.page.getByRole('button', { name: /alice_resume/ }).click();
   await expect(
@@ -1396,12 +1415,16 @@ test('dopo la chiusura di entrambi i client Riattiva recupera la stessa Conversa
     .click();
   await bob.page.getByRole('button', { name: 'Riattiva', exact: true }).click();
   // Then
-  await expect(alice.page.getByLabel('Messaggio')).toBeEnabled();
-  await expect(bob.page.getByLabel('Messaggio')).toBeEnabled();
+  await expect(
+    alice.page.getByLabel('Messaggio', { exact: true }),
+  ).toBeEnabled();
+  await expect(bob.page.getByLabel('Messaggio', { exact: true })).toBeEnabled();
   await expect(
     alice.page.getByText('prima della chiusura', { exact: true }),
   ).toBeVisible();
-  await bob.page.getByLabel('Messaggio').fill('dopo la riattivazione');
+  await bob.page
+    .getByLabel('Messaggio', { exact: true })
+    .fill('dopo la riattivazione');
   await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();
   await expect(
     alice.page.getByText('dopo la riattivazione', { exact: true }),
@@ -1420,7 +1443,9 @@ test('riattivare un Contatto già associato non blocca una Sessione sicura pront
   await addContact(alice.page, bob.tacitusId);
   await alice.page.getByRole('button', { name: /bob_repeat/ }).click();
   // Then
-  await expect(alice.page.getByLabel('Messaggio')).toBeEnabled();
+  await expect(
+    alice.page.getByLabel('Messaggio', { exact: true }),
+  ).toBeEnabled();
   await closePersonas(alice, bob);
 });
 
@@ -1451,7 +1476,9 @@ test('Album: consenso iniziale, accettazione successiva, persistenza e revoca', 
     mimeType: 'image/png',
     buffer: Buffer.from(png, 'base64'),
   }));
-  await alice.page.getByLabel('Messaggio').fill('bozza da conservare');
+  await alice.page
+    .getByLabel('Messaggio', { exact: true })
+    .fill('bozza da conservare');
   // When: preview can be cancelled without sending anything
   await alice.page.getByLabel('Scegli foto').setInputFiles(files);
   await expect(
@@ -1477,7 +1504,7 @@ test('Album: consenso iniziale, accettazione successiva, persistenza e revoca', 
     timeout: 30_000,
   });
   await expect(alice.page.locator('.album-gallery img')).toHaveCount(2);
-  await expect(alice.page.getByLabel('Messaggio')).toHaveValue(
+  await expect(alice.page.getByLabel('Messaggio', { exact: true })).toHaveValue(
     'bozza da conservare',
   );
   await expect(bob.page.locator('.album-gallery img').first()).toBeVisible();
@@ -1795,12 +1822,14 @@ test('Album: incolla immagini nella stessa anteprima del picker', async ({
   await matchContacts(alice, bob);
   await alice.page.getByRole('button', { name: /bob_paste/ }).click();
   const png = await createPng(alice.page, '#2f8f67');
-  await alice.page.getByLabel('Messaggio').fill('abc');
-  await alice.page.getByLabel('Messaggio').evaluate(textarea => {
-    if (!(textarea instanceof HTMLTextAreaElement))
-      throw new Error('Il campo Messaggio non è una textarea.');
-    textarea.setSelectionRange(1, 2);
-  });
+  await alice.page.getByLabel('Messaggio', { exact: true }).fill('abc');
+  await alice.page
+    .getByLabel('Messaggio', { exact: true })
+    .evaluate(textarea => {
+      if (!(textarea instanceof HTMLTextAreaElement))
+        throw new Error('Il campo Messaggio non è una textarea.');
+      textarea.setSelectionRange(1, 2);
+    });
 
   // When
   await pastePngs(alice.page, [png], true);
@@ -1809,10 +1838,12 @@ test('Album: incolla immagini nella stessa anteprima del picker', async ({
   await expect(
     alice.page.getByAltText('Anteprima 1', { exact: true }),
   ).toBeVisible();
-  await expect(alice.page.getByLabel('Messaggio')).toHaveValue('abc');
+  await expect(alice.page.getByLabel('Messaggio', { exact: true })).toHaveValue(
+    'abc',
+  );
   await expect(bob.page.locator('.album-gallery img')).toHaveCount(0);
   const selection = await alice.page
-    .getByLabel('Messaggio')
+    .getByLabel('Messaggio', { exact: true })
     .evaluate(textarea => {
       if (!(textarea instanceof HTMLTextAreaElement))
         throw new Error('Il campo Messaggio non è una textarea.');

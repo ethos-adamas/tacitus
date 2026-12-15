@@ -608,3 +608,56 @@ it('notifica onCursorChange su focus, click, select, change e inserimento emoji'
     4, 2, 7, 5, 5, 7, 7,
   ]);
 });
+
+it('aggiunge la classe composer-recording-locked quando la registrazione vocale è bloccata (rightAction=null o isRecordingLocked=true)', () => {
+  // Given: compositore in registrazione hold-to-record (rightAction presente)
+  const { container, rerender } = renderComposer({
+    isRecording: true,
+    recordingBar: <div className="voice-recorder-bar" data-locked="false" />,
+    rightAction: <button type="button">Mic</button>,
+  });
+  const composerEl = container.querySelector('.composer')!;
+
+  // Then: ha composer-recording ma non composer-recording-locked
+  expect(composerEl.classList.contains('composer-recording')).toBe(true);
+  expect(composerEl.classList.contains('composer-recording-locked')).toBe(
+    false,
+  );
+
+  // When: la registrazione viene bloccata (rightAction=null come da MessageComposer)
+  rerender(
+    <EmojiComposer
+      value=""
+      maxLength={100}
+      placeholder="Scrivi"
+      disabled={false}
+      theme="light"
+      attachment={<span>allegato</span>}
+      isRecording={true}
+      recordingBar={<div className="voice-recorder-bar" data-locked="true" />}
+      rightAction={null}
+      onChange={vi.fn()}
+      onSend={vi.fn()}
+    />,
+  );
+
+  // Then: applica composer-recording-locked per espandere la barra a tutta larghezza
+  expect(composerEl.classList.contains('composer-recording-locked')).toBe(true);
+
+  // When: esplicitamente isRecordingLocked=true anche con rightAction undefined
+  rerender(
+    <EmojiComposer
+      value=""
+      maxLength={100}
+      placeholder="Scrivi"
+      disabled={false}
+      theme="light"
+      isRecording={true}
+      isRecordingLocked={true}
+      recordingBar={<div className="voice-recorder-bar" data-locked="true" />}
+      onChange={vi.fn()}
+      onSend={vi.fn()}
+    />,
+  );
+  expect(composerEl.classList.contains('composer-recording-locked')).toBe(true);
+});

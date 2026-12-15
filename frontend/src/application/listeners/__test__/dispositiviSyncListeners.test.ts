@@ -23,6 +23,7 @@ import {
   type Gruppo,
 } from '../../../domain/gruppi';
 import type { BundleMigrazione } from '../../../domain/mergeIdentita';
+import { MAX_RECONNECT_RECEIPTS } from '../../../domain/relazioni';
 import { type EventoLogSync } from '../../../domain/sincronizzazioneDispositivi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
@@ -71,10 +72,14 @@ import {
   contattoAssociato,
   contattoBloccato,
   gruppoSelezionato,
+  messaggioFissatoApplicato,
+  messaggioGruppoFissatoApplicato,
   messaggioGruppoRicevuto,
   messaggioRicevuto,
   reazioneApplicata,
   relayConnesso,
+  relayInConnessione,
+  ricevutaRiconnessioneSalvata,
   syncDispositivoRicevuto,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
@@ -89,14 +94,21 @@ import {
   identitaLocaleReducer,
   nicknameLocaleAggiornato,
 } from '../../store/identitaLocaleSlice';
-import { messaggiSalvatiReducer } from '../../store/messaggiSalvatiSlice';
+import {
+  messaggiSalvatiReducer,
+  messaggioSalvatoAggiunto,
+  messaggioSalvatoFissatoApplicato,
+} from '../../store/messaggiSalvatiSlice';
 import { navigazioneReducer } from '../../store/navigazioneSlice';
 import { outboxReducer } from '../../store/outboxSlice';
 import { presenzeContattiReducer } from '../../store/presenzeContattiSlice';
 import { relazioniReducer } from '../../store/relazioniSlice';
 import { sessioniSicureReducer } from '../../store/sessioniSicureSlice';
 import { temaReducer } from '../../store/temaSlice';
-import { registerDispositiviSyncListeners } from '../dispositiviSyncListeners';
+import {
+  parseDecryptedEnvelope,
+  registerDispositiviSyncListeners,
+} from '../dispositiviSyncListeners';
 import { registerPersistenzaListeners } from '../persistenzaListeners';
 
 const {
@@ -1506,5 +1518,876 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
       ordine: [],
       aggiornatoIl: 25_000,
     });
+  });
+
+  it('non emette delta relazione.imposta ridondanti alla riconnessione di contatti invariati ma propaga modifiche reali', async () => {
+    // Given: dispositivo Alpha e Beta online con contatto Bob già noto e ricevuta salvata
+    const store = createTestStore();
+    const ricevuta = {
+      nickname: 'bob',
+      publicKey: toBase64Url(new Uint8Array(65).fill(1)),
+      signature: toBase64Url(new Uint8Array(64).fill(2)),
+    };
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bobId,
+        nickname: 'bob',
+        online: true,
+        peerFeatures: ['offline_delivery'],
+      }),
+    );
+    store.dispatch(
+      ricevutaRiconnessioneSalvata({ tacitusId: bobId, ricevuta }),
+    );
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    const logLenBefore = store.getState().dispositivi.logSync.length;
+    sentSyncFrames = [];
+
+    // When: il relay si riconnette (portando stato a 'da-riattivare') e restituisce contattoAssociato e ricevuta invariati
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bobId,
+        nickname: 'bob',
+        online: true,
+        peerFeatures: ['offline_delivery'],
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bobId,
+        nickname: 'bob',
+        online: false,
+        peerFeatures: ['offline_delivery'],
+      }),
+    );
+    store.dispatch(
+      ricevutaRiconnessioneSalvata({ tacitusId: bobId, ricevuta }),
+    );
+    await flushMicrotasks();
+
+    // Then: nessuna operazione relazione.imposta spuria accodata né inviata al dispositivo gemello
+    expect(store.getState().dispositivi.logSync.length).toBe(logLenBefore);
+    expect(sentSyncFrames).toHaveLength(0);
+
+    // When: cambia il nickname del contatto o arriva una ricevuta aggiornata
+    const updatedReceipt = {
+      nickname: 'bob_nuovo',
+      publicKey: toBase64Url(new Uint8Array(65).fill(1)),
+      signature: toBase64Url(new Uint8Array(64).fill(3)),
+    };
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bobId,
+        nickname: 'bob_nuovo',
+        online: true,
+        peerFeatures: ['offline_delivery'],
+      }),
+    );
+    store.dispatch(
+      ricevutaRiconnessioneSalvata({
+        tacitusId: bobId,
+        ricevuta: updatedReceipt,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: entrambe le variazioni reali emettono relazione.imposta
+    const envelopes = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    const relationOps = envelopes.flatMap(env => {
+      const typed = env as { kind: string; entries?: EventoLogSync[] };
+      return typed.kind === 'sync.delta' && typed.entries
+        ? typed.entries
+            .map(e => e.op)
+            .filter(op => op.kind === 'relazione.imposta')
+        : [];
+    });
+    expect(relationOps).toHaveLength(2);
+    expect(relationOps[0]).toMatchObject({
+      kind: 'relazione.imposta',
+      contatto: { tacitusId: bobId, nickname: 'bob_nuovo' },
+    });
+    expect(relationOps[1]).toMatchObject({
+      kind: 'relazione.imposta',
+      contatto: {
+        tacitusId: bobId,
+        nickname: 'bob_nuovo',
+        ricevutaRiconnessione: updatedReceipt,
+      },
+    });
+  });
+
+  it('non invia contact.reconnect.sync per delta relazione.imposta di contatti già attivi o bloccati', async () => {
+    // Given: Alpha online con Bob già attivo e Carol bloccata
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bobId,
+        nickname: 'bob',
+        online: true,
+      }),
+    );
+    store.dispatch(contattoBloccato(carolId));
+    await flushMicrotasks();
+    vi.mocked(mockRelay.sincronizzaRiconnessioni).mockClear();
+
+    // When: Beta invia delta relazione.imposta con ricevuta per Bob (già attivo) e Carol (bloccata)
+    const bobReceipt = {
+      nickname: 'bob',
+      publicKey: toBase64Url(new Uint8Array(65).fill(4)),
+      signature: toBase64Url(new Uint8Array(64).fill(5)),
+    };
+    const carolReceipt = {
+      nickname: 'carol',
+      publicKey: toBase64Url(new Uint8Array(65).fill(6)),
+      signature: toBase64Url(new Uint8Array(64).fill(7)),
+    };
+    const cipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 1,
+          hlc: { wallMs: 12_000, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'relazione.imposta',
+            contatto: {
+              tacitusId: bobId,
+              nickname: 'bob',
+              ricevutaRiconnessione: bobReceipt,
+            },
+            relazione: { tacitusId: bobId, stato: 'attiva' },
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 2,
+          hlc: { wallMs: 12_001, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'relazione.imposta',
+            contatto: {
+              tacitusId: carolId,
+              nickname: 'carol',
+              ricevutaRiconnessione: carolReceipt,
+            },
+            relazione: { tacitusId: carolId, stato: 'attiva' },
+          },
+        },
+      ],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: cipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: la ricevuta di Bob viene comunque salvata localmente, ma sincronizzaRiconnessioni non viene mai chiamato
+    expect(
+      store.getState().relazioni.contatti[bobId]?.ricevutaRiconnessione,
+    ).toEqual(bobReceipt);
+    expect(store.getState().relazioni.contatti[carolId]).toBeUndefined();
+    expect(mockRelay.sincronizzaRiconnessioni).not.toHaveBeenCalled();
+  });
+
+  it('raggruppa in una singola chiamata sincronizzaRiconnessioni tutti i nuovi contatti con ricevuta ricevuti in un sync.delta', async () => {
+    // Given: dispositivo appena associato senza contatti attivi, online verso Beta
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const daveId = parseTacitusId('4J4FZ-8R397-2RM8G-S59W2-S160ME');
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    vi.mocked(mockRelay.sincronizzaRiconnessioni).mockClear();
+
+    const bobReceiptOld = {
+      nickname: 'bob',
+      publicKey: toBase64Url(new Uint8Array(65).fill(10)),
+      signature: toBase64Url(new Uint8Array(64).fill(11)),
+    };
+    const bobReceiptNew = {
+      nickname: 'bob_v2',
+      publicKey: toBase64Url(new Uint8Array(65).fill(10)),
+      signature: toBase64Url(new Uint8Array(64).fill(12)),
+    };
+    const carolReceipt = {
+      nickname: 'carol',
+      publicKey: toBase64Url(new Uint8Array(65).fill(13)),
+      signature: toBase64Url(new Uint8Array(64).fill(14)),
+    };
+    const daveReceipt = {
+      nickname: 'dave',
+      publicKey: toBase64Url(new Uint8Array(65).fill(15)),
+      signature: toBase64Url(new Uint8Array(64).fill(16)),
+    };
+
+    // When: Beta invia un sync.delta con 2 nuovi contatti (Bob aggiornato due volte, Carol) e Dave poi rimosso nello stesso batch
+    const cipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 1,
+          hlc: { wallMs: 13_000, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'relazione.imposta',
+            contatto: {
+              tacitusId: bobId,
+              nickname: 'bob',
+              ricevutaRiconnessione: bobReceiptOld,
+            },
+            relazione: { tacitusId: bobId, stato: 'attiva' },
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 2,
+          hlc: { wallMs: 13_001, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'relazione.imposta',
+            contatto: {
+              tacitusId: carolId,
+              nickname: 'carol',
+              ricevutaRiconnessione: carolReceipt,
+            },
+            relazione: { tacitusId: carolId, stato: 'attiva' },
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 3,
+          hlc: { wallMs: 13_002, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'relazione.imposta',
+            contatto: {
+              tacitusId: bobId,
+              nickname: 'bob_v2',
+              ricevutaRiconnessione: bobReceiptNew,
+            },
+            relazione: { tacitusId: bobId, stato: 'attiva' },
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 4,
+          hlc: { wallMs: 13_003, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'relazione.imposta',
+            contatto: {
+              tacitusId: daveId,
+              nickname: 'dave',
+              ricevutaRiconnessione: daveReceipt,
+            },
+            relazione: { tacitusId: daveId, stato: 'attiva' },
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 5,
+          hlc: { wallMs: 13_004, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'contatto.rimuovi',
+            contattoId: daveId,
+          },
+        },
+      ],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: cipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: sincronizzaRiconnessioni viene invocato UNA SOLA volta con il batch deduplicato (Bob v2 + Carol, escluso Dave rimosso)
+    expect(mockRelay.sincronizzaRiconnessioni).toHaveBeenCalledTimes(1);
+    expect(mockRelay.sincronizzaRiconnessioni).toHaveBeenCalledWith([
+      { tacitusId: bobId, ...bobReceiptNew },
+      { tacitusId: carolId, ...carolReceipt },
+    ]);
+  });
+
+  it('sincronizza messaggio.fissa tra dispositivi gemelli via delta HLC e snapshot (1:1, gruppo, salvati)', async () => {
+    // Given: Alpha e Beta accoppiati online con 1:1, gruppo attivo e Messaggi salvati
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    const groupId = parseGroupId(generateGroupId());
+    const certSig = toBase64Url(
+      await sign(
+        aliceAlpha,
+        groupMemberPayload(
+          groupId,
+          aliceAlpha.tacitusId,
+          aliceAlpha.tacitusId,
+          1n,
+          'Team Pin',
+        ),
+      ),
+    );
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: 'dm-pin-1',
+          direzione: 'ricevuto',
+          testo: 'Nota 1:1',
+          creatoIl: 1_000,
+        },
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Team Pin',
+        creatoreId: aliceAlpha.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: aliceAlpha.nickname,
+          creatorePublicKey: toBase64Url(aliceAlpha.publicKey),
+          epoca: 1,
+          firma: certSig,
+        },
+        membri: {
+          [aliceAlpha.tacitusId]: {
+            tacitusId: aliceAlpha.tacitusId,
+            nickname: aliceAlpha.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [
+          {
+            id: 'grp-pin-1',
+            mittenteId: aliceAlpha.tacitusId,
+            mittenteNickname: aliceAlpha.nickname,
+            direzione: 'inviato',
+            testo: 'Nota gruppo',
+            creatoIl: 2_000,
+          },
+        ],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      messaggioSalvatoAggiunto({
+        id: 'saved-pin-1',
+        direzione: 'inviato',
+        testo: 'Appunto salvato',
+        creatoIl: 3_000,
+      }),
+    );
+    await flushMicrotasks();
+    sentSyncFrames = [];
+
+    // When: Alpha fissa messaggi in 1:1, gruppo e Messaggi salvati
+    store.dispatch(
+      messaggioFissatoApplicato({
+        tacitusId: bobId,
+        targetMessageId: 'dm-pin-1',
+        fissato: true,
+        fissatoIl: 5_000,
+        fissatoDa: aliceAlpha.tacitusId,
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoFissatoApplicato({
+        groupId,
+        targetMessageId: 'grp-pin-1',
+        fissato: true,
+        fissatoIl: 6_000,
+        fissatoDa: aliceAlpha.tacitusId,
+      }),
+    );
+    store.dispatch(
+      messaggioSalvatoFissatoApplicato({
+        targetMessageId: 'saved-pin-1',
+        fissato: true,
+        fissatoIl: 7_000,
+        fissatoDa: aliceAlpha.tacitusId,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: emette 3 delta messaggio.fissa verso Beta
+    const deltaEnvelopes = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    const pinOps = deltaEnvelopes.flatMap(env => {
+      const typed = env as { kind: string; entries?: EventoLogSync[] };
+      return typed.kind === 'sync.delta' && typed.entries
+        ? typed.entries
+            .map(e => e.op)
+            .filter(op => op.kind === 'messaggio.fissa')
+        : [];
+    });
+    expect(pinOps).toEqual([
+      {
+        kind: 'messaggio.fissa',
+        scopeKind: 'contatto',
+        scopeId: bobId,
+        targetMessageId: 'dm-pin-1',
+        fissato: true,
+        fissatoIl: 5_000,
+        fissatoDa: aliceAlpha.tacitusId,
+      },
+      {
+        kind: 'messaggio.fissa',
+        scopeKind: 'gruppo',
+        scopeId: groupId,
+        targetMessageId: 'grp-pin-1',
+        fissato: true,
+        fissatoIl: 6_000,
+        fissatoDa: aliceAlpha.tacitusId,
+      },
+      {
+        kind: 'messaggio.fissa',
+        scopeKind: 'salvati',
+        scopeId: 'salvati',
+        targetMessageId: 'saved-pin-1',
+        fissato: true,
+        fissatoIl: 7_000,
+        fissatoDa: aliceAlpha.tacitusId,
+      },
+    ]);
+
+    // When: Beta richiede snapshot completo -> Alpha include messaggiFissati in snapshot_conv, snapshot_group, snapshot_saved
+    sentSyncFrames = [];
+    const snapReq = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_request',
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: snapReq,
+      }),
+    );
+    await flushMicrotasks();
+
+    const snapEnvelopes = await Promise.all(
+      sentSyncFrames
+        .filter(f => f.syncKind === 'delta')
+        .map(f => decryptSyncPayload(syncKey, f.body)),
+    );
+    expect(snapEnvelopes).toContainEqual(
+      expect.objectContaining({
+        kind: 'sync.snapshot_conv',
+        tacitusId: bobId,
+        messaggiFissati: [
+          {
+            messageId: 'dm-pin-1',
+            fissatoIl: 5_000,
+            fissatoDa: aliceAlpha.tacitusId,
+          },
+        ],
+      }),
+    );
+    expect(snapEnvelopes).toContainEqual(
+      expect.objectContaining({
+        kind: 'sync.snapshot_group',
+        groupId,
+        messaggiFissati: [
+          {
+            messageId: 'grp-pin-1',
+            fissatoIl: 6_000,
+            fissatoDa: aliceAlpha.tacitusId,
+          },
+        ],
+      }),
+    );
+    expect(snapEnvelopes).toContainEqual(
+      expect.objectContaining({
+        kind: 'sync.snapshot_saved',
+        messaggiFissati: [
+          {
+            messageId: 'saved-pin-1',
+            fissatoIl: 7_000,
+            fissatoDa: aliceAlpha.tacitusId,
+          },
+        ],
+      }),
+    );
+
+    // When: Beta invia un delta messaggio.fissa per rimuovere il pin da 1:1 e fissare un altro in salvati
+    sentSyncFrames = [];
+    const remoteDelta = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 1,
+          hlc: { wallMs: 8_000, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'messaggio.fissa',
+            scopeKind: 'contatto',
+            scopeId: bobId,
+            targetMessageId: 'dm-pin-1',
+            fissato: false,
+            fissatoIl: 8_000,
+            fissatoDa: aliceAlpha.tacitusId,
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 2,
+          hlc: { wallMs: 8_100, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'messaggio.fissa',
+            scopeKind: 'gruppo',
+            scopeId: groupId,
+            targetMessageId: 'grp-pin-1',
+            fissato: false,
+            fissatoIl: 8_100,
+            fissatoDa: aliceAlpha.tacitusId,
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 3,
+          hlc: { wallMs: 8_200, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'messaggio.fissa',
+            scopeKind: 'salvati',
+            scopeId: 'salvati',
+            targetMessageId: 'saved-pin-1',
+            fissato: false,
+            fissatoIl: 8_200,
+            fissatoDa: aliceAlpha.tacitusId,
+          },
+        },
+      ],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: remoteDelta,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: tutti e 3 i pin vengono rimossi senza eco verso Beta
+    expect(
+      store.getState().conversazioni.perContatto[bobId].messaggiFissati,
+    ).toEqual([]);
+    expect(store.getState().gruppi.perGruppo[groupId].messaggiFissati).toEqual(
+      [],
+    );
+    expect(store.getState().messaggiSalvati.dati.messaggiFissati).toEqual([]);
+    expect(sentSyncFrames).toHaveLength(0);
+  });
+
+  it('preserva vocale valido in delta e snapshot multi-device (1:1, gruppo, salvati) e rifiuta vocale malformato', () => {
+    // Given
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = parseGroupId(generateGroupId());
+    const validVocale = {
+      blobId: 'voice_sync_blob_0123456789abcdef',
+      key: 'A'.repeat(43),
+      iv: 'B'.repeat(16),
+      sha256: 'C'.repeat(43),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 5_000,
+      sizeBytes: 10_240,
+      waveform: [5, 30, 75, 40],
+    };
+
+    // When: decodifica delta e snapshot contenenti messaggi vocali
+    const delta = parseDecryptedEnvelope({
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 1,
+          hlc: { wallMs: 1_000, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'messaggio.contatto',
+            contattoId: bobId,
+            messaggio: {
+              id: 'dm-voice-1',
+              direzione: 'inviato',
+              testo: '',
+              creatoIl: 1_000,
+              vocale: validVocale,
+            },
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 2,
+          hlc: { wallMs: 1_100, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'messaggio.gruppo',
+            groupId,
+            messaggio: {
+              id: 'grp-voice-1',
+              mittenteId: bobId,
+              mittenteNickname: 'bob',
+              direzione: 'ricevuto',
+              testo: '',
+              creatoIl: 1_100,
+              vocale: validVocale,
+            },
+          },
+        },
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 3,
+          hlc: { wallMs: 1_200, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'messaggio.salvato',
+            messaggio: {
+              id: 'saved-voice-1',
+              direzione: 'inviato',
+              testo: '',
+              creatoIl: 1_200,
+              vocale: validVocale,
+            },
+          },
+        },
+      ],
+    });
+    const convSnap = parseDecryptedEnvelope({
+      kind: 'sync.snapshot_conv',
+      tacitusId: bobId,
+      messaggi: [
+        {
+          id: 'dm-voice-snap',
+          direzione: 'ricevuto',
+          testo: '',
+          creatoIl: 1_500,
+          vocale: validVocale,
+        },
+      ],
+    });
+    const invalidDelta = parseDecryptedEnvelope({
+      kind: 'sync.delta',
+      entries: [
+        {
+          originDeviceId: BETA_DEVICE_ID,
+          seq: 4,
+          hlc: { wallMs: 1_300, counter: 0, deviceId: BETA_DEVICE_ID },
+          op: {
+            kind: 'messaggio.contatto',
+            contattoId: bobId,
+            messaggio: {
+              id: 'dm-voice-bad',
+              direzione: 'inviato',
+              testo: '',
+              creatoIl: 1_300,
+              vocale: { ...validVocale, key: 'bad' },
+            },
+          },
+        },
+      ],
+    });
+
+    // Then
+    expect(delta?.kind).toBe('sync.delta');
+    if (delta?.kind === 'sync.delta') {
+      expect(delta.entries).toHaveLength(3);
+      for (const entry of delta.entries) {
+        if (
+          entry.op.kind === 'messaggio.contatto' ||
+          entry.op.kind === 'messaggio.gruppo' ||
+          entry.op.kind === 'messaggio.salvato'
+        ) {
+          expect(entry.op.messaggio.vocale).toEqual(validVocale);
+        }
+      }
+    }
+    expect(convSnap?.kind).toBe('sync.snapshot_conv');
+    if (convSnap?.kind === 'sync.snapshot_conv') {
+      expect(convSnap.messaggi[0].vocale).toEqual(validVocale);
+    }
+    expect(invalidDelta).toBeUndefined();
+  });
+
+  it('invia un solo batch deduplicato sincronizzaRiconnessioni su sync.snapshot_contacts escludendo contatti bloccati, già attivi o senza ricevuta e rispettando MAX_RECONNECT_RECEIPTS', async () => {
+    // Given: Alpha online collegato a Beta; bobId è bloccato e activeId ha già relazione attiva
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    const activeContact = await createIdentity('attivo');
+    const pendingContact1 = await createIdentity('carlo');
+    const pendingContact2 = await createIdentity('elena');
+    const noReceiptContact = await createIdentity('senzaricevuta');
+
+    const validPublicKey = toBase64Url(new Uint8Array(65).fill(4));
+    const validSignature1 = toBase64Url(new Uint8Array(64).fill(7));
+    const validSignature2 = toBase64Url(new Uint8Array(64).fill(9));
+
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: activeContact.tacitusId,
+        nickname: 'attivo',
+        online: true,
+      }),
+    );
+    store.dispatch(contattoBloccato(bobId));
+    vi.mocked(mockRelay.sincronizzaRiconnessioni).mockClear();
+
+    // When: arriva sync.snapshot_contacts con contatti bloccati, già attivi, duplicati e nuovi con/senza ricevuta
+    const snapshotCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_contacts',
+      contatti: [
+        {
+          tacitusId: bobId,
+          nickname: 'bob',
+          ricevutaRiconnessione: {
+            nickname: 'bob',
+            publicKey: validPublicKey,
+            signature: validSignature1,
+          },
+        },
+        {
+          tacitusId: activeContact.tacitusId,
+          nickname: 'attivo',
+          ricevutaRiconnessione: {
+            nickname: 'attivo',
+            publicKey: validPublicKey,
+            signature: validSignature1,
+          },
+        },
+        {
+          tacitusId: pendingContact1.tacitusId,
+          nickname: 'carlo',
+          ricevutaRiconnessione: {
+            nickname: 'carlo',
+            publicKey: validPublicKey,
+            signature: validSignature1,
+          },
+        },
+        {
+          tacitusId: pendingContact1.tacitusId,
+          nickname: 'carlo',
+          ricevutaRiconnessione: {
+            nickname: 'carlo',
+            publicKey: validPublicKey,
+            signature: validSignature2,
+          },
+        },
+        {
+          tacitusId: pendingContact2.tacitusId,
+          nickname: 'elena',
+          ricevutaRiconnessione: {
+            nickname: 'elena',
+            publicKey: validPublicKey,
+            signature: validSignature2,
+          },
+        },
+        {
+          tacitusId: noReceiptContact.tacitusId,
+          nickname: 'senzaricevuta',
+        },
+      ],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: snapshotCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: sincronizzaRiconnessioni viene invocato UNA volta con il solo batch deduplicato [carlo, elena]
+    expect(mockRelay.sincronizzaRiconnessioni).toHaveBeenCalledTimes(1);
+    expect(mockRelay.sincronizzaRiconnessioni).toHaveBeenCalledWith([
+      {
+        tacitusId: pendingContact1.tacitusId,
+        nickname: 'carlo',
+        publicKey: validPublicKey,
+        signature: validSignature2,
+      },
+      {
+        tacitusId: pendingContact2.tacitusId,
+        nickname: 'elena',
+        publicKey: validPublicKey,
+        signature: validSignature2,
+      },
+    ]);
+
+    // When: il relay non è online ('connecting') e riceve uno snapshot con ricevuta -> applica il contatto ma NON invia sincronizzaRiconnessioni
+    vi.mocked(mockRelay.sincronizzaRiconnessioni).mockClear();
+    store.dispatch(relayInConnessione());
+    const offlineContact = await createIdentity('offlinepeer');
+    const offlineCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_contacts',
+      contatti: [
+        {
+          tacitusId: offlineContact.tacitusId,
+          nickname: 'offlinepeer',
+          ricevutaRiconnessione: {
+            nickname: 'offlinepeer',
+            publicKey: validPublicKey,
+            signature: validSignature1,
+          },
+        },
+      ],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: offlineCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: il contatto è applicato nello store ma nessuna chiamata relay avviene mentre non è online
+    expect(
+      store.getState().relazioni.contatti[offlineContact.tacitusId],
+    ).toBeDefined();
+    expect(mockRelay.sincronizzaRiconnessioni).not.toHaveBeenCalled();
+
+    // When: torna online e riceve più di MAX_RECONNECT_RECEIPTS contatti con ricevuta -> troncato a MAX_RECONNECT_RECEIPTS
+    store.dispatch(relayConnesso());
+    vi.mocked(mockRelay.sincronizzaRiconnessioni).mockClear();
+    const overflowContacts = [];
+    for (let i = 0; i < MAX_RECONNECT_RECEIPTS + 3; i += 1) {
+      const peer = await createIdentity(`peer${i}`);
+      overflowContacts.push({
+        tacitusId: peer.tacitusId,
+        nickname: `peer${i}`,
+        ricevutaRiconnessione: {
+          nickname: `peer${i}`,
+          publicKey: validPublicKey,
+          signature: validSignature1,
+        },
+      });
+    }
+    const overflowCipher = await encryptSyncPayload(syncKey, {
+      kind: 'sync.snapshot_contacts',
+      contatti: overflowContacts,
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: overflowCipher,
+      }),
+    );
+    await flushMicrotasks();
+
+    // Then: un singolo batch con lunghezza esatta MAX_RECONNECT_RECEIPTS
+    expect(mockRelay.sincronizzaRiconnessioni).toHaveBeenCalledTimes(1);
+    const batchArg = vi.mocked(mockRelay.sincronizzaRiconnessioni).mock
+      .calls[0][0];
+    expect(batchArg).toHaveLength(MAX_RECONNECT_RECEIPTS);
   });
 });

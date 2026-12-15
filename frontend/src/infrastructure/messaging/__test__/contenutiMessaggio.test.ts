@@ -3,6 +3,9 @@ import {
   MAX_MESSAGE_LENGTH,
   MAX_REACTION_EMOJI_LENGTH,
   MAX_REPLY_EXCERPT_LENGTH,
+  MAX_VOICE_BLOB_BYTES,
+  MAX_VOICE_DURATION_MS,
+  type MessaggioVocale,
 } from '../../../domain/messaggi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { CHUNK_BYTES, MAX_IMAGE_BYTES } from '../../album/album';
@@ -317,5 +320,181 @@ describe('parser e serializer contenuti E2EE', () => {
     } finally {
       atobSpy.mockRestore();
     }
+  });
+
+  it('valida e serializza chat.pin per pin e unpin e rifiuta campi non validi', () => {
+    // Given
+    const pinContent = {
+      type: 'chat.pin' as const,
+      targetMessageId: 'm'.repeat(128),
+      pinned: true,
+      pinnedAt: 1_740_000_000_000,
+    };
+    const unpinZero = {
+      type: 'chat.pin' as const,
+      targetMessageId: 'msg-target-1',
+      pinned: false,
+      pinnedAt: 0,
+    };
+    const invalidPayloads = [
+      { type: 'chat.pin', targetMessageId: '', pinned: true, pinnedAt: 10 },
+      {
+        type: 'chat.pin',
+        targetMessageId: 'm'.repeat(129),
+        pinned: true,
+        pinnedAt: 10,
+      },
+      {
+        type: 'chat.pin',
+        targetMessageId: 'msg bad',
+        pinned: true,
+        pinnedAt: 10,
+      },
+      {
+        type: 'chat.pin',
+        targetMessageId: 'msg\n1',
+        pinned: true,
+        pinnedAt: 10,
+      },
+      {
+        type: 'chat.pin',
+        targetMessageId: 'msg-1',
+        pinned: 'yes',
+        pinnedAt: 1,
+      },
+      { type: 'chat.pin', targetMessageId: 'msg-1', pinned: 1, pinnedAt: 1 },
+      { type: 'chat.pin', targetMessageId: 'msg-1', pinnedAt: 1 },
+      {
+        type: 'chat.pin',
+        targetMessageId: 'msg-1',
+        pinned: true,
+        pinnedAt: -1,
+      },
+      {
+        type: 'chat.pin',
+        targetMessageId: 'msg-1',
+        pinned: true,
+        pinnedAt: 1.5,
+      },
+      {
+        type: 'chat.pin',
+        targetMessageId: 'msg-1',
+        pinned: true,
+        pinnedAt: Number.MAX_SAFE_INTEGER + 1,
+      },
+      {
+        type: 'chat.pin',
+        targetMessageId: 'msg-1',
+        pinned: true,
+        pinnedAt: '100',
+      },
+    ];
+
+    // When
+    const parsedPin = parseContenutoMessaggio(
+      serializeContenutoMessaggio(pinContent),
+    );
+    const parsedUnpin = parseContenutoMessaggio(
+      serializeContenutoMessaggio(unpinZero),
+    );
+
+    // Then
+    expect(parsedPin).toEqual(pinContent);
+    expect(parsedUnpin).toEqual(unpinZero);
+    for (const payload of invalidPayloads) {
+      expect(() => parseContenutoMessaggio(JSON.stringify(payload))).toThrow();
+    }
+  });
+
+  it('valida e serializza chat.voice con wire JSON piatto e rifiuta metadati malformati', () => {
+    // Given
+    const validVocale: MessaggioVocale = {
+      blobId: toBase64Url(new Uint8Array(24).fill(0xab)),
+      key: toBase64Url(new Uint8Array(32).fill(0x11)),
+      iv: toBase64Url(new Uint8Array(12).fill(0x22)),
+      sha256: toBase64Url(new Uint8Array(32).fill(0x33)),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 14_500,
+      sizeBytes: 65_536,
+      waveform: [0, 12, 48, 95, 100],
+    };
+    const boundaryVocale: MessaggioVocale = {
+      ...validVocale,
+      blobId: 'a'.repeat(16),
+      mimeType: `audio/${'x'.repeat(58)}`,
+      durationMs: MAX_VOICE_DURATION_MS,
+      sizeBytes: MAX_VOICE_BLOB_BYTES,
+      waveform: Array.from({ length: 64 }, (_, i) => i % 101),
+    };
+    const flatValidWire = {
+      type: 'chat.voice',
+      ...validVocale,
+    };
+    const invalidPayloads = [
+      { type: 'chat.voice', vocale: validVocale },
+      { ...flatValidWire, blobId: 'a'.repeat(15) },
+      { ...flatValidWire, blobId: 'a'.repeat(129) },
+      { ...flatValidWire, blobId: 'blob+with/invalid=chars' },
+      { ...flatValidWire, key: 'A'.repeat(42) },
+      { ...flatValidWire, key: 'A'.repeat(44) },
+      { ...flatValidWire, key: `${'A'.repeat(42)}+` },
+      { ...flatValidWire, iv: 'B'.repeat(15) },
+      { ...flatValidWire, iv: 'B'.repeat(17) },
+      { ...flatValidWire, iv: `${'B'.repeat(15)}=` },
+      { ...flatValidWire, sha256: 'C'.repeat(42) },
+      { ...flatValidWire, sha256: 'C'.repeat(44) },
+      { ...flatValidWire, sha256: `${'C'.repeat(42)}/` },
+      { ...flatValidWire, mimeType: 'video/mp4' },
+      { ...flatValidWire, mimeType: 'audio/' },
+      { ...flatValidWire, mimeType: `audio/${'a'.repeat(59)}` },
+      { ...flatValidWire, mimeType: 'audio/webm; codecs=opus' },
+      { ...flatValidWire, mimeType: 'audio/ogg<script>' },
+      { ...flatValidWire, durationMs: 0 },
+      { ...flatValidWire, durationMs: -10 },
+      { ...flatValidWire, durationMs: MAX_VOICE_DURATION_MS + 1 },
+      { ...flatValidWire, durationMs: 12.5 },
+      { ...flatValidWire, sizeBytes: 0 },
+      { ...flatValidWire, sizeBytes: MAX_VOICE_BLOB_BYTES + 1 },
+      { ...flatValidWire, sizeBytes: 100.5 },
+      { ...flatValidWire, waveform: [] },
+      { ...flatValidWire, waveform: Array(65).fill(50) },
+      { ...flatValidWire, waveform: [-1] },
+      { ...flatValidWire, waveform: [101] },
+      { ...flatValidWire, waveform: [20.5] },
+      { ...flatValidWire, waveform: ['20'] },
+      { ...flatValidWire, waveform: 'bad' },
+    ];
+
+    // When
+    const encoded = serializeContenutoMessaggio({
+      type: 'chat.voice',
+      vocale: validVocale,
+    });
+    const decodedWire = JSON.parse(encoded) as Record<string, unknown>;
+    const parsed = parseContenutoMessaggio(encoded);
+    const parsedBoundary = parseContenutoMessaggio(
+      serializeContenutoMessaggio({
+        type: 'chat.voice',
+        vocale: boundaryVocale,
+      }),
+    );
+
+    // Then
+    expect(decodedWire).toEqual(flatValidWire);
+    expect('vocale' in decodedWire).toBe(false);
+    expect(parsed).toEqual({ type: 'chat.voice', vocale: validVocale });
+    expect(parsedBoundary).toEqual({
+      type: 'chat.voice',
+      vocale: boundaryVocale,
+    });
+    for (const payload of invalidPayloads) {
+      expect(() => parseContenutoMessaggio(JSON.stringify(payload))).toThrow();
+    }
+    expect(() =>
+      serializeContenutoMessaggio({
+        type: 'chat.voice',
+        vocale: { ...validVocale, key: 'short' },
+      }),
+    ).toThrow();
   });
 });

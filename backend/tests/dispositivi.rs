@@ -500,6 +500,9 @@ impl WsTestServer {
                 proxy_fidati: vec![],
                 database_path: None,
                 vapid: None,
+                ice_stun_urls: vec![],
+                turn: None,
+                media_token_secret: None,
             },
         );
         let (arresto, arresto_rx) = oneshot::channel::<()>();
@@ -595,7 +598,7 @@ async fn ws_connect_symmetric_device(
     ws_send(
         &mut socket,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "auth.respond",
             "nickname": display_nickname,
             "identity_nickname": doc.nickname(),
@@ -610,7 +613,7 @@ async fn ws_connect_symmetric_device(
     ws_send(
         &mut socket,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "contact.blocks.sync",
             "tacitus_ids": blocked_ids,
         }),
@@ -697,7 +700,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     .await;
     ws_send(
         &mut ws_alice_b,
-        json!({ "v": 3, "type": "contact.add", "request_id": "add-blocked-dave", "tacitus_id": dave_tid }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "add-blocked-dave", "tacitus_id": dave_tid }),
     )
     .await;
     let blocked_err = ws_wait_for_type(&mut ws_alice_b, "error").await;
@@ -707,7 +710,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     // device.list from B returns real labels & NEVER "Dispositivo principale"
     ws_send(
         &mut ws_alice_b,
-        json!({ "v": 3, "type": "device.list", "request_id": "dl-1" }),
+        json!({ "v": 4, "type": "device.list", "request_id": "dl-1" }),
     )
     .await;
     let list_state = ws_wait_for_type(&mut ws_alice_b, "device.list.state").await;
@@ -764,12 +767,12 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     .await;
     ws_send(
         &mut ws_alice_b,
-        json!({ "v": 3, "type": "contact.add", "request_id": "ca-b", "tacitus_id": bob_tid }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "ca-b", "tacitus_id": bob_tid }),
     )
     .await;
     ws_send(
         &mut ws_bob,
-        json!({ "v": 3, "type": "contact.add", "request_id": "cb-a", "tacitus_id": alice_tid }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "cb-a", "tacitus_id": alice_tid }),
     )
     .await;
     let bob_match = ws_wait_for_type(&mut ws_bob, "contact.matched").await;
@@ -789,7 +792,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     ws_send(
         &mut ws_alice_b,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.join",
             "request_id": "gj-b",
             "group_id": gid_str,
@@ -809,7 +812,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     ws_send(
         &mut ws_alice_b,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.invite.send",
             "request_id": "gi-b",
             "group_id": gid_str,
@@ -829,7 +832,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
 
     ws_send(
         &mut ws_bob,
-        json!({ "v": 3, "type": "group.invite.respond", "request_id": "gir", "group_id": gid_str, "accepted": true }),
+        json!({ "v": 4, "type": "group.invite.respond", "request_id": "gir", "group_id": gid_str, "accepted": true }),
     )
     .await;
     let bob_gstate = ws_wait_for_type(&mut ws_bob, "group.state").await;
@@ -839,7 +842,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     ws_send(
         &mut ws_alice_a,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.join",
             "request_id": "gj-a",
             "group_id": gid_str,
@@ -867,7 +870,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
 
     ws_send(
         &mut ws_alice_a,
-        json!({ "v": 3, "type": "group.message.send", "request_id": "gm-1", "group_id": gid_str, "body": "grp-cipher-from-a" }),
+        json!({ "v": 4, "type": "group.message.send", "request_id": "gm-1", "group_id": gid_str, "body": "grp-cipher-from-a" }),
     )
     .await;
     let bob_gm = ws_wait_for_type(&mut ws_bob, "group.message.received").await;
@@ -892,14 +895,14 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
 
     ws_send(
         &mut ws_bob,
-        json!({ "v": 3, "type": "message.send", "request_id": "msg-a", "to_id": alice_tid, "to_device_id": dev_a, "body": "secret-for-a" }),
+        json!({ "v": 4, "type": "message.send", "request_id": "msg-a", "to_id": alice_tid, "to_device_id": dev_a, "body": "secret-for-a" }),
     )
     .await;
     let ack_a = ws_wait_for_type(&mut ws_bob, "message.sent").await;
     assert_eq!(ack_a["queued"], true);
     ws_send(
         &mut ws_bob,
-        json!({ "v": 3, "type": "message.send", "request_id": "msg-b", "to_id": alice_tid, "to_device_id": dev_b, "body": "secret-for-b" }),
+        json!({ "v": 4, "type": "message.send", "request_id": "msg-b", "to_id": alice_tid, "to_device_id": dev_b, "body": "secret-for-b" }),
     )
     .await;
     let ack_b = ws_wait_for_type(&mut ws_bob, "message.sent").await;
@@ -949,7 +952,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     ws_send(
         &mut ws_alice_b2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "device.revoke",
             "request_id": "self-rev",
             "target_device_id": dev_b,
@@ -968,7 +971,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     ws_send(
         &mut ws_alice_b2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "device.revoke",
             "request_id": "rev-a",
             "target_device_id": dev_a,
@@ -1043,7 +1046,7 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "device.authorize",
                 "request_id": "auth-too-big",
                 "device_id": pair_dev,
@@ -1064,7 +1067,7 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "device.authorize",
                 "request_id": "auth-ok",
                 "device_id": pair_dev,
@@ -1101,7 +1104,7 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
             ws_send(
                 &mut sock,
                 json!({
-                    "v": 3,
+                    "v": 4,
                     "type": "auth.respond",
                     "nickname": "pairing",
                     "public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
@@ -1114,7 +1117,7 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
             .await;
             ws_send(
                 &mut sock,
-                json!({ "v": 3, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+                json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
             )
             .await;
             let ready = ws_next_json(&mut sock).await;
@@ -1245,12 +1248,12 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         // Match Alice & Bob, join group G for Alice & Bob, send async contact.request to offline Carol + group invite to offline Dave
         ws_send(
             &mut ws_alice_a,
-            json!({ "v": 3, "type": "contact.add", "request_id": "ca-b", "tacitus_id": bob_tid }),
+            json!({ "v": 4, "type": "contact.add", "request_id": "ca-b", "tacitus_id": bob_tid }),
         )
         .await;
         ws_send(
             &mut ws_bob,
-            json!({ "v": 3, "type": "contact.add", "request_id": "cb-a", "tacitus_id": alice_tid }),
+            json!({ "v": 4, "type": "contact.add", "request_id": "cb-a", "tacitus_id": alice_tid }),
         )
         .await;
         let _ = ws_wait_for_type(&mut ws_bob, "contact.matched").await;
@@ -1262,7 +1265,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         );
         ws_send(
             &mut ws_alice_a,
-            json!({ "v": 3, "type": "contact.request", "request_id": "cr-c", "tacitus_id": carol_tid, "pow_nonce": pow_nonce }),
+            json!({ "v": 4, "type": "contact.request", "request_id": "cr-c", "tacitus_id": carol_tid, "pow_nonce": pow_nonce }),
         )
         .await;
         let _ = ws_wait_for_type(&mut ws_alice_a, "contact.request.sent").await;
@@ -1270,7 +1273,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "group.join",
                 "request_id": "gj-a",
                 "group_id": gid_str,
@@ -1289,7 +1292,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_bob,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "group.join",
                 "request_id": "gj-b",
                 "group_id": gid_str,
@@ -1309,7 +1312,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "group.invite.send",
                 "request_id": "gi-d",
                 "group_id": gid_str,
@@ -1329,7 +1332,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "identity.nickname.update",
                 "request_id": "nick-bad",
                 "nickname": "BadSigNick",
@@ -1347,7 +1350,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "identity.nickname.update",
                 "request_id": "nick-1",
                 "nickname": "Alice_Nova",
@@ -1376,7 +1379,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "identity.nickname.update",
                 "request_id": "nick-replay",
                 "nickname": "Replay",
@@ -1450,7 +1453,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
 
     ws_send(
         &mut ws_dave2,
-        json!({ "v": 3, "type": "group.invite.respond", "request_id": "dave-acc", "group_id": gid_str, "accepted": true }),
+        json!({ "v": 4, "type": "group.invite.respond", "request_id": "dave-acc", "group_id": gid_str, "accepted": true }),
     )
     .await;
     let dave_gstate = ws_wait_for_type(&mut ws_dave2, "group.state").await;
@@ -1474,7 +1477,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
     ws_send(
         &mut ws_bob2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "contact.reconnect.sync",
             "request_id": "rs-after-rename",
             "contacts": [{
@@ -1493,7 +1496,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
     ws_send(
         &mut ws_alice_c,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.member.remove",
             "request_id": "rev-dave",
             "group_id": gid_str,
@@ -1509,7 +1512,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
     ws_send(
         &mut ws_alice_c,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.delete",
             "request_id": "del-g",
             "group_id": gid_str,
@@ -1561,7 +1564,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
         ws_send(
             &mut ws_a,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "device.authorize",
                 "request_id": "auth-b",
                 "device_id": dev_b,
@@ -1586,7 +1589,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
         ws_send(
             &mut ws_pair,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "auth.respond",
                 "nickname": "pairing",
                 "public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
@@ -1599,7 +1602,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
         .await;
         ws_send(
             &mut ws_pair,
-            json!({ "v": 3, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+            json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
         )
         .await;
         let pair_ready = ws_next_json(&mut ws_pair).await;
@@ -1639,7 +1642,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
     .await;
     ws_send(
         &mut ws_a2,
-        json!({ "v": 3, "type": "device.list", "request_id": "dl-after-restart" }),
+        json!({ "v": 4, "type": "device.list", "request_id": "dl-after-restart" }),
     )
     .await;
     let list_state = ws_wait_for_type(&mut ws_a2, "device.list.state").await;
@@ -1663,7 +1666,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
     ws_send(
         &mut ws_stale_pair,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "auth.respond",
             "nickname": "pairing",
             "public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
@@ -1676,7 +1679,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
     .await;
     ws_send(
         &mut ws_stale_pair,
-        json!({ "v": 3, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     let stale_err = ws_next_json(&mut ws_stale_pair).await;
@@ -1766,7 +1769,7 @@ async fn multi_device_unblock_creates_tombstone_notifies_siblings_and_prevents_s
         ws_send(
             &mut ws_a,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "contact.unblock",
                 "request_id": "unblock-dave",
                 "tacitus_id": dave_tid,
@@ -1827,12 +1830,12 @@ async fn multi_device_unblock_creates_tombstone_notifies_siblings_and_prevents_s
     .await;
     ws_send(
         &mut ws_b3,
-        json!({ "v": 3, "type": "contact.add", "request_id": "add-dave", "tacitus_id": dave_tid }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "add-dave", "tacitus_id": dave_tid }),
     )
     .await;
     ws_send(
         &mut ws_dave,
-        json!({ "v": 3, "type": "contact.add", "request_id": "add-alice", "tacitus_id": alice_tid }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "add-alice", "tacitus_id": alice_tid }),
     )
     .await;
     let matched_dave = ws_wait_for_type(&mut ws_b3, "contact.matched").await;
@@ -1841,7 +1844,7 @@ async fn multi_device_unblock_creates_tombstone_notifies_siblings_and_prevents_s
     // Explicit contact.block clears the tombstone and blocks Dave again
     ws_send(
         &mut ws_b3,
-        json!({ "v": 3, "type": "contact.block", "request_id": "reblock-dave", "tacitus_id": dave_tid }),
+        json!({ "v": 4, "type": "contact.block", "request_id": "reblock-dave", "tacitus_id": dave_tid }),
     )
     .await;
     let reblk = ws_wait_for_type(&mut ws_b3, "contact.blocked").await;
@@ -1876,7 +1879,7 @@ async fn multi_device_unblock_creates_tombstone_notifies_siblings_and_prevents_s
     assert_eq!(ready_carol["blocked_ids"], json!([dave_tid]));
     ws_send(
         &mut ws_carol,
-        json!({ "v": 3, "type": "contact.unblock", "request_id": "unblk-single", "tacitus_id": dave_tid }),
+        json!({ "v": 4, "type": "contact.unblock", "request_id": "unblk-single", "tacitus_id": dave_tid }),
     )
     .await;
     let unblk_carol = ws_wait_for_type(&mut ws_carol, "contact.unblocked").await;
@@ -1950,7 +1953,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "device.authorize",
                 "request_id": "auth-b",
                 "device_id": dev_b,
@@ -1978,7 +1981,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "group.join",
                 "request_id": "gj-a",
                 "group_id": gid_str,
@@ -1998,7 +2001,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "group.invite.send",
                 "request_id": "gi-e",
                 "group_id": gid_str,
@@ -2021,7 +2024,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
             ws_send(
                 &mut ws_alice,
                 json!({
-                    "v": 3,
+                    "v": 4,
                     "type": "identity.nickname.update",
                     "request_id": format!("bad-ts-{bad_ts}"),
                     "nickname": "alice_bad",
@@ -2042,7 +2045,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "identity.nickname.update",
                 "request_id": "nick-valid",
                 "nickname": "Alice_Renamed",
@@ -2090,7 +2093,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
     ws_send(
         &mut ws_pair,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "auth.respond",
             "nickname": "pairing",
             "public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
@@ -2103,7 +2106,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
     .await;
     ws_send(
         &mut ws_pair,
-        json!({ "v": 3, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     let ready_linked = ws_next_json(&mut ws_pair).await;
@@ -2160,7 +2163,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     ws_send(
         &mut ws_alice_a,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "device.authorize",
             "request_id": "auth-linked-b",
             "device_id": dev_b,
@@ -2198,12 +2201,12 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     // Match Alice with Bob and Carol
     ws_send(
         &mut ws_alice_a,
-        json!({ "v": 3, "type": "contact.add", "request_id": "a-bob", "tacitus_id": bob_tid }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "a-bob", "tacitus_id": bob_tid }),
     )
     .await;
     ws_send(
         &mut ws_bob,
-        json!({ "v": 3, "type": "contact.add", "request_id": "bob-a", "tacitus_id": alice_tid }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "bob-a", "tacitus_id": alice_tid }),
     )
     .await;
     let _ = ws_wait_for_type(&mut ws_alice_a, "contact.matched").await;
@@ -2211,12 +2214,12 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
 
     ws_send(
         &mut ws_alice_a,
-        json!({ "v": 3, "type": "contact.add", "request_id": "a-carol", "tacitus_id": carol_tid }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "a-carol", "tacitus_id": carol_tid }),
     )
     .await;
     ws_send(
         &mut ws_carol,
-        json!({ "v": 3, "type": "contact.add", "request_id": "carol-a", "tacitus_id": alice_tid }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "carol-a", "tacitus_id": alice_tid }),
     )
     .await;
     let _ = ws_wait_for_type(&mut ws_alice_a, "contact.matched").await;
@@ -2232,7 +2235,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     ws_send(
         &mut ws_bob,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "message.send",
             "request_id": "m-dev-b",
             "to_id": alice_tid,
@@ -2247,7 +2250,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     ws_send(
         &mut ws_bob,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "message.send",
             "request_id": "m-dev-a",
             "to_id": alice_tid,
@@ -2270,7 +2273,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     ws_send(
         &mut ws_bob,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.join",
             "request_id": "gj-bob",
             "group_id": gid_str,
@@ -2290,7 +2293,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     ws_send(
         &mut ws_bob,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.invite.send",
             "request_id": "gi-alice",
             "group_id": gid_str,
@@ -2324,7 +2327,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
             ws_send(
                 &mut sock,
                 json!({
-                    "v": 3,
+                    "v": 4,
                     "type": "auth.respond",
                     "nickname": "alice",
                     "public_key": URL_SAFE_NO_PAD.encode(&dev_b_pk),
@@ -2338,7 +2341,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
             ws_send(
                 &mut sock,
                 json!({
-                    "v": 3,
+                    "v": 4,
                     "type": "contact.blocks.sync",
                     "tacitus_ids": blocked_ids,
                 }),

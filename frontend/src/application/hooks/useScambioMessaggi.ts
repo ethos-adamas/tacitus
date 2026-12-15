@@ -1,12 +1,20 @@
 import { useCallback } from 'react';
 import type { RiferimentoRisposta } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
+import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
+import { prepareAndUploadVoiceMessage } from '../media/voiceMessaging';
 import {
   bozzaAggiornata,
   reazioneNonLettaVisitata,
   rispostaImpostata,
 } from '../store/conversazioniSlice';
-import { invioMessaggioRichiesto, reazioneRichiesta } from '../store/eventi';
+import {
+  invioMessaggioRichiesto,
+  messaggioFissatoRichiesto,
+  messaggioVocaleRichiesto,
+  reazioneRichiesta,
+} from '../store/eventi';
 import { useDispatch } from '../store/hooks';
 
 export const useScambioMessaggi = (tacitusId: TacitusId) => {
@@ -45,5 +53,31 @@ export const useScambioMessaggi = (tacitusId: TacitusId) => {
     [dispatch, tacitusId],
   );
 
-  return { aggiornaBozza, impostaRisposta, invia, reagisci, visitaReazione };
+  const fissaMessaggio = useCallback(
+    (targetMessageId: string, fissato: boolean) => {
+      dispatch(
+        messaggioFissatoRichiesto({ tacitusId, targetMessageId, fissato }),
+      );
+    },
+    [dispatch, tacitusId],
+  );
+
+  const inviaMessaggioVocale = useCallback(
+    async (clip: RecordedVoiceClip): Promise<void> => {
+      const identita = leggiIdentitaLocale();
+      const vocale = await prepareAndUploadVoiceMessage(identita, clip);
+      dispatch(messaggioVocaleRichiesto({ tacitusId, vocale }));
+    },
+    [dispatch, tacitusId],
+  );
+
+  return {
+    aggiornaBozza,
+    fissaMessaggio,
+    impostaRisposta,
+    invia,
+    inviaMessaggioVocale,
+    reagisci,
+    visitaReazione,
+  };
 };

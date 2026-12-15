@@ -48,9 +48,9 @@ impl AutenticatoreIdentita for AutenticatoreProtocolloV3 {
 
 pub fn frame_sfida(sfida: &SfidaAutenticazione) -> FrameServer {
     FrameServer::SfidaAutenticazione {
-        v: 3,
+        v: VERSIONE_PROTOCOLLO,
         nonce: URL_SAFE_NO_PAD.encode(sfida.0),
     }
 }
 
-use super::FrameServer;
+use super::{FrameServer, VERSIONE_PROTOCOLLO};

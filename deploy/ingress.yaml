@@ -6,6 +6,9 @@ metadata:
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-production
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    # Traefik allows 2 MiB encrypted voice uploads by default (no body size cap).
+    # If deploying behind ingress-nginx instead, uncomment the annotation below (default nginx cap is 1m):
+    # nginx.ingress.kubernetes.io/proxy-body-size: "3m"
 spec:
   ingressClassName: traefik
   tls:
@@ -17,6 +20,13 @@ spec:
       http:
         paths:
           - path: /ws
+            pathType: Prefix
+            backend:
+              service:
+                name: tacitus-backend
+                port:
+                  name: http
+          - path: /api
             pathType: Prefix
             backend:
               service:

@@ -3,14 +3,17 @@ import type { RiferimentoRisposta } from '../../domain/messaggi';
 import { prepareImages } from '../../infrastructure/album/album';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
 import { saveAlbum } from '../../infrastructure/persistence/localPersistence';
 import { salvaFileLocale } from '../files/trasferimentiFile';
+import { prepareSavedVoiceMessage } from '../media/voiceMessaging';
 import { messaggiSalvatiSelezionati } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
 import {
   bozzaSalvatiAggiornata,
   messaggioSalvatoAggiunto,
+  messaggioSalvatoFissatoApplicato,
   reazioneSalvataApplicata,
   rispostaSalvatiImpostata,
 } from '../store/messaggiSalvatiSlice';
@@ -27,6 +30,9 @@ export const useMessaggiSalvati = () => {
       : undefined,
   );
   const messaggi = useSelector(state => state.messaggiSalvati.dati.messaggi);
+  const messaggiFissati = useSelector(
+    state => state.messaggiSalvati.dati.messaggiFissati,
+  );
   const rispostaInCorso = useSelector(
     state => state.messaggiSalvati.dati.rispostaInCorso,
   );
@@ -119,6 +125,24 @@ export const useMessaggiSalvati = () => {
     [dispatch, ownId, segnalaErroreAllegato],
   );
 
+  const aggiungiMessaggioVocale = useCallback(
+    async (clip: RecordedVoiceClip): Promise<void> => {
+      if (!ownId) return;
+      const identita = leggiIdentitaLocale();
+      const vocale = await prepareSavedVoiceMessage(identita, clip);
+      dispatch(
+        messaggioSalvatoAggiunto({
+          id: crypto.randomUUID(),
+          direzione: 'inviato',
+          testo: '',
+          creatoIl: Date.now(),
+          vocale,
+        }),
+      );
+    },
+    [dispatch, ownId],
+  );
+
   const impostaRisposta = useCallback(
     (rispostaA?: RiferimentoRisposta) => {
       dispatch(rispostaSalvatiImpostata(rispostaA));
@@ -141,12 +165,30 @@ export const useMessaggiSalvati = () => {
     [dispatch, ownId],
   );
 
+  const fissaMessaggio = useCallback(
+    (targetMessageId: string, fissato: boolean) => {
+      if (!ownId) return;
+      dispatch(
+        messaggioSalvatoFissatoApplicato({
+          targetMessageId,
+          fissato,
+          fissatoIl: Date.now(),
+          fissatoDa: ownId,
+        }),
+      );
+    },
+    [dispatch, ownId],
+  );
+
   return {
     aggiornaBozza,
+    aggiungiMessaggioVocale,
     chiudi,
+    fissaMessaggio,
     impostaRisposta,
     inviaTesto,
     messaggi,
+    messaggiFissati,
     ownId,
     reagisci,
     rispostaInCorso,

@@ -913,8 +913,12 @@ describe('GroupSettingsDialog', () => {
     // When: clicca Aggiungi su carol
     fireEvent.click(addCarolButton);
 
-    // Then: chiama creaIntento e mostra avviso di conferma nello store
-    await waitFor(() => expect(creaIntento).toHaveBeenCalledWith(carolId));
+    // Then: chiama creaIntento con il nickname di contesto gruppo e mostra avviso di conferma nello store
+    await waitFor(() =>
+      expect(creaIntento).toHaveBeenCalledWith(carolId, {
+        nicknameContestoGruppo: 'carol',
+      }),
+    );
     await waitFor(() =>
       expect(store.getState().feedback.avviso).toBe(
         'Richiesta di contatto inviata a carol.',
@@ -1039,10 +1043,14 @@ describe('GroupSettingsDialog', () => {
     fireEvent.click(addDaveButton);
     fireEvent.click(addErinButton);
 
-    // Then: entrambe le richieste partono e ciascun pulsante traccia il proprio stato pendente in modo indipendente
+    // Then: entrambe le richieste partono col rispettivo nickname di contesto gruppo e ciascun pulsante traccia il proprio stato pendente in modo indipendente
     expect(creaIntento).toHaveBeenCalledTimes(2);
-    expect(creaIntento).toHaveBeenNthCalledWith(1, daveId);
-    expect(creaIntento).toHaveBeenNthCalledWith(2, erinId);
+    expect(creaIntento).toHaveBeenNthCalledWith(1, daveId, {
+      nicknameContestoGruppo: 'dave',
+    });
+    expect(creaIntento).toHaveBeenNthCalledWith(2, erinId, {
+      nicknameContestoGruppo: 'erin',
+    });
     expect(addDaveButton.disabled).toBe(true);
     expect(addErinButton.disabled).toBe(true);
 

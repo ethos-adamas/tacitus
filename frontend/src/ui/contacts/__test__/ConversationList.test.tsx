@@ -10,6 +10,10 @@ import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
 import { offertaAlbumRicevuta } from '../../../application/store/albumSlice';
 import { chatFissataAlternata } from '../../../application/store/chatFissateSlice';
+import {
+  partecipanteChiamataGruppoUscito,
+  statoChiamataGruppoImpostato,
+} from '../../../application/store/chiamateSlice';
 import { dispositivoLocaleImpostato } from '../../../application/store/dispositiviSlice';
 import {
   contattoAssociato,
@@ -26,7 +30,10 @@ import {
 } from '../../../application/store/eventi';
 import { gruppoCreato } from '../../../application/store/gruppiSlice';
 import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
-import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
+import {
+  contattoNicknameLocaleImpostato,
+  intentoCreato,
+} from '../../../application/store/relazioniSlice';
 import {
   chiaveChatContatto,
   chiaveChatGruppo,
@@ -94,7 +101,89 @@ describe('elenco delle Conversazioni', () => {
     const code = intentRow?.querySelector('code');
     expect(code?.textContent).toBe(targetId);
     expect(code?.getAttribute('title')).toBe(targetId);
+    expect(
+      intentRow?.querySelector('.avatar')?.getAttribute('data-field'),
+    ).toBeNull();
     expect(screen.queryByText('La conversazione è vuota.')).toBeNull();
+  });
+
+  it('mostra il nickname di contesto gruppo su IntentRow solo per richieste originate da un gruppo e mantiene etichetta accessibile di annullamento', () => {
+    // Given: una richiesta originata da un gruppo (con nicknameContestoGruppo) e una richiesta manuale (senza nickname)
+    const groupTargetId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const manualTargetId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const relay = createMockRelay();
+    registraRelay(relay);
+    const store = createTestStore();
+    store.dispatch(
+      intentoCreato({
+        tacitusId: groupTargetId,
+        nicknameContestoGruppo: 'carol',
+      }),
+    );
+    store.dispatch(intentoDiContattoCreato(manualTargetId));
+
+    try {
+      // When
+      const { container } = render(
+        <Provider store={store}>
+          <ConversationList />
+        </Provider>,
+      );
+
+      // Then: la riga da gruppo mostra avatar con iniziale + data-field, nickname, stato e pulsante dedicato
+      const intentRows = container.querySelectorAll('.contact.contact-intent');
+      expect(intentRows).toHaveLength(2);
+      const groupRow = Array.from(intentRows).find(row =>
+        row.textContent?.includes(groupTargetId),
+      );
+      const manualRow = Array.from(intentRows).find(row =>
+        row.textContent?.includes(manualTargetId),
+      );
+      expect(groupRow).toBeDefined();
+      expect(manualRow).toBeDefined();
+
+      const groupAvatar = groupRow?.querySelector('.avatar');
+      expect(groupAvatar?.textContent).toBe('C');
+      expect(groupAvatar?.getAttribute('data-field')).toBe(
+        String(contactField(groupTargetId)),
+      );
+      expect(groupRow?.querySelector('strong')?.textContent).toBe('carol');
+      expect(groupRow?.querySelector('small')?.textContent).toBe(
+        'Richiesta inviata · In attesa',
+      );
+      expect(groupRow?.querySelector('code')?.textContent).toBe(groupTargetId);
+      expect(groupRow?.querySelector('code')?.getAttribute('title')).toBe(
+        groupTargetId,
+      );
+
+      // Then: la riga manuale resta invariata senza esporre alcun nickname né data-field
+      expect(
+        manualRow?.querySelector('.avatar')?.getAttribute('data-field'),
+      ).toBeNull();
+      expect(manualRow?.querySelector('strong')?.textContent).toBe(
+        'Richiesta inviata',
+      );
+      expect(manualRow?.querySelector('small')?.textContent).toBe(
+        'In attesa di risposta',
+      );
+
+      // When: clicca annulla sulla riga da gruppo
+      const cancelGroupBtn = screen.getByRole('button', {
+        name: 'Annulla richiesta a carol',
+      });
+      expect(cancelGroupBtn.getAttribute('title')).toBe(
+        'Annulla richiesta a carol',
+      );
+      fireEvent.click(cancelGroupBtn);
+
+      // Then
+      expect(relay.annullaRichiestaContatto).toHaveBeenCalledWith(
+        groupTargetId,
+      );
+      expect(store.getState().relazioni.intenti[groupTargetId]).toBeUndefined();
+    } finally {
+      rimuoviRelay(relay);
+    }
   });
 
   it('mostra le Identità bloccate in una sezione dedicata con riga adattiva e code con title', () => {
@@ -999,5 +1088,92 @@ describe('elenco delle Conversazioni', () => {
         .getByRole('list', { name: 'Chat fissate' })
         .getAttribute('data-reordering'),
     ).toBeNull();
+  });
+
+  it('mostra l’indicatore chiamata attiva (.group-call-active-icon) e il conteggio accessibile su GroupRow solo quando ci sono partecipanti', () => {
+    // Given: un gruppo attivo senza chiamata in corso
+    const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    const store = createTestStore();
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Sala Team',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk-alice',
+          epoca: 1,
+          firma: 'sig-self',
+        },
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    const idleGroupButton = screen.getByRole('button', { name: /Sala Team/ });
+    expect(idleGroupButton.querySelector('.group-call-active-icon')).toBeNull();
+    expect(idleGroupButton.getAttribute('aria-label')).not.toContain(
+      'chiamata attiva',
+    );
+
+    // When: due partecipanti entrano in chiamata di gruppo
+    act(() => {
+      store.dispatch(
+        statoChiamataGruppoImpostato({
+          groupId,
+          participants: [
+            { tacitusId: aliceId, video: false },
+            { tacitusId: bobId, video: true },
+          ],
+        }),
+      );
+    });
+
+    // Then: mostra l'icona chiamata attiva e aggiorna aria-label e title
+    const liveGroupButton = screen.getByRole('button', {
+      name: /Sala Team.*chiamata attiva \(2\)/,
+    });
+    expect(
+      liveGroupButton.querySelector('.group-row-name .group-call-active-icon'),
+    ).not.toBeNull();
+    expect(liveGroupButton.getAttribute('title')).toContain(
+      ', chiamata attiva (2)',
+    );
+
+    // When: i partecipanti escono dalla chiamata
+    act(() => {
+      store.dispatch(
+        partecipanteChiamataGruppoUscito({ groupId, tacitusId: aliceId }),
+      );
+      store.dispatch(
+        partecipanteChiamataGruppoUscito({ groupId, tacitusId: bobId }),
+      );
+    });
+
+    // Then: l'indicatore scompare
+    const endedGroupButton = screen.getByRole('button', { name: /Sala Team/ });
+    expect(
+      endedGroupButton.querySelector('.group-call-active-icon'),
+    ).toBeNull();
+    expect(endedGroupButton.getAttribute('aria-label')).not.toContain(
+      'chiamata attiva',
+    );
   });
 });

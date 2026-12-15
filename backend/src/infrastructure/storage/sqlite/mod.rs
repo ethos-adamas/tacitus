@@ -8,6 +8,7 @@ mod relazioni;
 mod schema;
 #[cfg(test)]
 mod tests;
+mod voice_blobs;
 
 use std::{
     collections::HashSet,
@@ -36,6 +37,7 @@ pub use coda_offline::{
 };
 pub use gruppi::GROUP_INVITE_TTL_SECS;
 pub use push::MAX_PUSH_SUBSCRIPTIONS_PER_IDENTITY;
+pub use voice_blobs::MAX_VOICE_STORE_BYTES;
 
 use self::{
     dispositivi::aggiorna_chiave_pubblica_dispositivo_conn,
@@ -52,6 +54,7 @@ pub enum ErroreStorage {
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
     QueueFull { expired_cleaned: usize },
+    VoiceStoreFull,
     PayloadTooLarge,
     InvalidData,
     LockAvvelenato,
@@ -64,6 +67,7 @@ impl PartialEq for ErroreStorage {
                 a == b
             }
             (Self::PayloadTooLarge, Self::PayloadTooLarge)
+            | (Self::VoiceStoreFull, Self::VoiceStoreFull)
             | (Self::InvalidData, Self::InvalidData)
             | (Self::LockAvvelenato, Self::LockAvvelenato) => true,
             (Self::Sqlite(a), Self::Sqlite(b)) => a == b,
@@ -79,6 +83,7 @@ impl fmt::Display for ErroreStorage {
             Self::Sqlite(err) => write!(formatter, "errore sqlite: {err}"),
             Self::Io(err) => write!(formatter, "errore I/O storage: {err}"),
             Self::QueueFull { .. } => formatter.write_str("coda offline piena"),
+            Self::VoiceStoreFull => formatter.write_str("archivio vocali pieno"),
             Self::PayloadTooLarge => formatter.write_str("payload offline troppo grande"),
             Self::InvalidData => formatter.write_str("dati storage non validi"),
             Self::LockAvvelenato => formatter.write_str("lock sqlite avvelenato"),
@@ -318,6 +323,10 @@ impl SqliteStore {
         )?;
         tx.execute(
             "DELETE FROM pairing_key_bundles WHERE expires_at <= ?1",
+            params![now],
+        )?;
+        tx.execute(
+            "DELETE FROM voice_blobs WHERE expires_at <= ?1",
             params![now],
         )?;
         let tombstone_cutoff = now

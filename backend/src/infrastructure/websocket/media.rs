@@ -1,0 +1,304 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::json;
+use tokio::time::Instant;
+
+use crate::{
+    domain::{
+        identita::TacitusId,
+        relay::{MAX_VOICE_BLOB_BYTES, VOICE_BLOB_TTL_SECS},
+    },
+    infrastructure::storage::{ErroreStorage, SqliteStore},
+};
+
+use super::router::{StatoHttp, origine_opzionale_valida};
+
+const MASSIMI_UPLOAD_VOCALI_PER_FINESTRA: usize = 20;
+const FINESTRA_UPLOAD_VOCALI: Duration = Duration::from_secs(60);
+const MASSIMI_DOWNLOAD_VOCALI_PER_FINESTRA: usize = 120;
+const FINESTRA_DOWNLOAD_VOCALI: Duration = Duration::from_secs(60);
+const MASSIME_IDENTITA_TRACCIATE_MEDIA: usize = 4_096;
+
+#[derive(Clone, Default)]
+struct LimitiFinestraPerIdentita(Arc<Mutex<HashMap<TacitusId, VecDeque<Instant>>>>);
+
+impl LimitiFinestraPerIdentita {
+    fn ammetti(
+        &self,
+        identita: &TacitusId,
+        ora: Instant,
+        finestra: Duration,
+        massimo: usize,
+    ) -> Result<(), StatusCode> {
+        let mut mappa = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !mappa.contains_key(identita) && mappa.len() >= MASSIME_IDENTITA_TRACCIATE_MEDIA {
+            mappa.retain(|_, eventi| {
+                while eventi
+                    .front()
+                    .is_some_and(|istante| ora.duration_since(*istante) >= finestra)
+                {
+                    eventi.pop_front();
+                }
+                !eventi.is_empty()
+            });
+            if mappa.len() >= MASSIME_IDENTITA_TRACCIATE_MEDIA {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+        }
+        let eventi = mappa.entry(identita.clone()).or_default();
+        while eventi
+            .front()
+            .is_some_and(|istante| ora.duration_since(*istante) >= finestra)
+        {
+            eventi.pop_front();
+        }
+        if eventi.len() >= massimo {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        eventi.push_back(ora);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct LimitiUploadMedia {
+    upload: LimitiFinestraPerIdentita,
+    download: LimitiFinestraPerIdentita,
+}
+
+impl LimitiUploadMedia {
+    pub(super) fn ammetti(&self, identita: &TacitusId, ora: Instant) -> Result<(), StatusCode> {
+        self.upload.ammetti(
+            identita,
+            ora,
+            FINESTRA_UPLOAD_VOCALI,
+            MASSIMI_UPLOAD_VOCALI_PER_FINESTRA,
+        )
+    }
+
+    pub(super) fn ammetti_download(
+        &self,
+        identita: &TacitusId,
+        ora: Instant,
+    ) -> Result<(), StatusCode> {
+        self.download.ammetti(
+            identita,
+            ora,
+            FINESTRA_DOWNLOAD_VOCALI,
+            MASSIMI_DOWNLOAD_VOCALI_PER_FINESTRA,
+        )
+    }
+}
+
+fn estrai_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    raw.strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+}
+
+fn genera_blob_id() -> String {
+    let mut bytes = [0_u8; 32];
+    p256::elliptic_curve::common::getrandom::fill(&mut bytes)
+        .expect("generatore casuale OS non disponibile");
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn blob_id_valido(blob_id: &str) -> bool {
+    (16..=64).contains(&blob_id.len())
+        && blob_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+pub(super) async fn carica_voce(
+    State(stato): State<StatoHttp>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !stato.relay.operativo() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !origine_opzionale_valida(&headers, &stato.configurazione) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let now = SqliteStore::now_unix_secs();
+    let Some(token) = estrai_bearer_token(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(tacitus_id) = stato.media_tokens.verifica(token, now) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if let Err(status) = stato.limiti_media.ammetti(&tacitus_id, Instant::now()) {
+        return if status == StatusCode::TOO_MANY_REQUESTS {
+            (status, [("retry-after", "60")]).into_response()
+        } else {
+            status.into_response()
+        };
+    }
+    if body.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if body.len() > MAX_VOICE_BLOB_BYTES {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+
+    let blob_id = genera_blob_id();
+    let expires_at = now.saturating_add(VOICE_BLOB_TTL_SECS);
+    let size_bytes = body.len();
+    let store = stato.relay.store().clone();
+    let blob_id_db = blob_id.clone();
+
+    let risultato = tokio::task::spawn_blocking(move || {
+        store.salva_voice_blob(&blob_id_db, &body, now, expires_at)
+    })
+    .await;
+
+    match risultato {
+        Ok(Ok(())) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "blob_id": blob_id,
+                "expires_at": expires_at,
+                "size_bytes": size_bytes,
+            })),
+        )
+            .into_response(),
+        Ok(Err(ErroreStorage::PayloadTooLarge)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Ok(Err(ErroreStorage::InvalidData)) => StatusCode::BAD_REQUEST.into_response(),
+        Ok(Err(ErroreStorage::VoiceStoreFull)) => StatusCode::INSUFFICIENT_STORAGE.into_response(),
+        Ok(Err(_)) | Err(_) => {
+            tracing::warn!(evento = "errore_salvataggio_voice_blob");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+pub(super) async fn scarica_voce(
+    State(stato): State<StatoHttp>,
+    Path(blob_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !stato.relay.operativo() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !origine_opzionale_valida(&headers, &stato.configurazione) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let now = SqliteStore::now_unix_secs();
+    let Some(token) = estrai_bearer_token(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(tacitus_id) = stato.media_tokens.verifica(token, now) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if let Err(status) = stato
+        .limiti_media
+        .ammetti_download(&tacitus_id, Instant::now())
+    {
+        return if status == StatusCode::TOO_MANY_REQUESTS {
+            (status, [("retry-after", "60")]).into_response()
+        } else {
+            status.into_response()
+        };
+    }
+    if !blob_id_valido(&blob_id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let store = stato.relay.store().clone();
+    let risultato =
+        tokio::task::spawn_blocking(move || store.leggi_voice_blob(&blob_id, now)).await;
+
+    match risultato {
+        Ok(Ok(Some(bytes))) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/octet-stream"),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(_)) | Err(_) => {
+            tracing::warn!(evento = "errore_lettura_voice_blob");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identita_da_indice(indice: u32) -> TacitusId {
+        let mut bytes = [0_u8; 16];
+        bytes[0..4].copy_from_slice(&indice.to_be_bytes());
+        TacitusId::from_bytes(bytes)
+    }
+
+    #[test]
+    fn il_rate_limit_download_si_ripristina_dopo_la_finestra_ed_evita_crescita_illimitata() {
+        // Given: a fresh media limiter at instant t0
+        let limiti = LimitiUploadMedia::default();
+        let t0 = Instant::now();
+        let alice = identita_da_indice(0);
+
+        // When: Alice exhausts her 120 download quota at t0
+        for _ in 0..MASSIMI_DOWNLOAD_VOCALI_PER_FINESTRA {
+            assert_eq!(limiti.ammetti_download(&alice, t0), Ok(()));
+        }
+
+        // Then: the 121st request at t0 is rejected with 429, and t0 + 60s resets the window
+        assert_eq!(
+            limiti.ammetti_download(&alice, t0),
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        );
+        let t1 = t0 + FINESTRA_DOWNLOAD_VOCALI;
+        assert_eq!(limiti.ammetti_download(&alice, t1), Ok(()));
+
+        // When: filling all 4,096 tracked identity slots within the active window at t1
+        for idx in 1..MASSIME_IDENTITA_TRACCIATE_MEDIA as u32 {
+            assert_eq!(
+                limiti.ammetti_download(&identita_da_indice(idx), t1),
+                Ok(())
+            );
+        }
+        let overflow_id = identita_da_indice(MASSIME_IDENTITA_TRACCIATE_MEDIA as u32);
+
+        // Then: a 4,097th active identity at t1 fails closed with 503 Service Unavailable
+        assert_eq!(
+            limiti.ammetti_download(&overflow_id, t1),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+
+        // When: the window elapses (t2 = t1 + 60s) and the new identity arrives
+        let t2 = t1 + FINESTRA_DOWNLOAD_VOCALI;
+        assert_eq!(limiti.ammetti_download(&overflow_id, t2), Ok(()));
+
+        // Then: expired identities were evicted and map size stays bounded to 1
+        let mappa = limiti
+            .download
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(mappa.len(), 1);
+    }
+}

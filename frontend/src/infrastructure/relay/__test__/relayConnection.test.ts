@@ -70,7 +70,7 @@ describe('Connessione Relay', () => {
     const socket = FakeWebSocket.instances[0];
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'auth.challenge',
         nonce: 'challenge',
       }),
@@ -78,7 +78,7 @@ describe('Connessione Relay', () => {
     await flushEvents();
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'auth.ready',
         nickname: identity.nickname,
         tacitus_id: identity.tacitusId,
@@ -86,7 +86,7 @@ describe('Connessione Relay', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'contact.pending',
         tacitus_id: identity.tacitusId,
       }),
@@ -97,7 +97,7 @@ describe('Connessione Relay', () => {
     const richiestaBlocco = JSON.parse(socket.sent[3]).request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: richiestaBlocco,
         code: 'server_busy',
@@ -118,7 +118,7 @@ describe('Connessione Relay', () => {
       'contact.block',
     ]);
     expect(JSON.parse(socket.sent[0])).toMatchObject({
-      v: 3,
+      v: 4,
       type: 'auth.respond',
       features: ['reconnect_receipt', 'groups', 'offline_delivery'],
     });
@@ -126,7 +126,7 @@ describe('Connessione Relay', () => {
       identity.tacitusId,
     ]);
     expect(JSON.parse(socket.sent[2])).toMatchObject({
-      v: 3,
+      v: 4,
       type: 'contact.add',
       tacitus_id: identity.tacitusId,
     });
@@ -156,12 +156,12 @@ describe('Connessione Relay', () => {
     relay.connect(identity);
     const old = FakeWebSocket.instances[0];
     old.onmessage?.({
-      data: JSON.stringify({ v: 3, type: 'auth.challenge', nonce: 'old' }),
+      data: JSON.stringify({ v: 4, type: 'auth.challenge', nonce: 'old' }),
     });
     await flushEvents();
     old.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'contact.pending',
         tacitus_id: identity.tacitusId,
       }),
@@ -204,7 +204,7 @@ describe('Connessione Relay', () => {
     const syncFrame = JSON.parse(socket.sent[0]);
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'contact.reconnect.synced',
         request_id: syncFrame.request_id,
       }),
@@ -259,7 +259,7 @@ describe('Connessione Relay', () => {
     const joinReqId = JSON.parse(socket.sent[0]).request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: joinReqId,
         code: 'group_member_revoked',
@@ -269,7 +269,7 @@ describe('Connessione Relay', () => {
     const respondReqId = JSON.parse(socket.sent[1]).request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: respondReqId,
         code: 'group_dissolved',
@@ -319,7 +319,7 @@ describe('Connessione Relay', () => {
     const socket = FakeWebSocket.instances[0];
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'auth.ready',
         nickname: identity.nickname,
         tacitus_id: identity.tacitusId,
@@ -336,14 +336,14 @@ describe('Connessione Relay', () => {
     const unsubFrame = JSON.parse(socket.sent[1]);
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'push.subscribed',
         request_id: subFrame.request_id,
       }),
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'push.unsubscribed',
         request_id: unsubFrame.request_id,
       }),
@@ -356,7 +356,7 @@ describe('Connessione Relay', () => {
       { state: 'online', vapidPublicKey },
     ]);
     expect(subFrame).toMatchObject({
-      v: 3,
+      v: 4,
       type: 'push.subscribe',
       endpoint: 'https://push.example.test/sub',
       keys: {
@@ -366,7 +366,7 @@ describe('Connessione Relay', () => {
     });
     expect(subFrame.request_id).toEqual(expect.any(String));
     expect(unsubFrame).toMatchObject({
-      v: 3,
+      v: 4,
       type: 'push.unsubscribe',
       endpoint: 'https://push.example.test/sub',
     });
@@ -405,7 +405,7 @@ describe('Connessione Relay', () => {
     // When
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: subReqId,
         code: 'server_unavailable',
@@ -413,7 +413,7 @@ describe('Connessione Relay', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: unsubReqId,
         code: 'invalid_request',
@@ -457,13 +457,13 @@ describe('Connessione Relay', () => {
 
     // When
     socket.onmessage?.({
-      data: JSON.stringify({ v: 3, type: 'queue.drained' }),
+      data: JSON.stringify({ v: 4, type: 'queue.drained' }),
     });
     const req1 = relay.inviaMessaggio(identity.tacitusId, 'cipher-1');
     const req2 = relay.inviaMessaggioGruppo(groupId, 'cipher-2');
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: req1,
         code: 'offline_queue_full',
@@ -471,7 +471,7 @@ describe('Connessione Relay', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: req2,
         code: 'offline_queue_full',
@@ -565,7 +565,7 @@ describe('Connessione Relay', () => {
     const pendingSuccess = relay.aggiornaNickname!('alice_2', 5_000, sig);
     const sentFrame = JSON.parse(socket.sent[0]);
     expect(sentFrame).toMatchObject({
-      v: 3,
+      v: 4,
       type: 'identity.nickname.update',
       nickname: 'alice_2',
       updated_at: 5_000,
@@ -573,7 +573,7 @@ describe('Connessione Relay', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'identity.nickname.updated',
         request_id: sentFrame.request_id,
         nickname: 'alice_2',
@@ -596,7 +596,7 @@ describe('Connessione Relay', () => {
     // When: arrivano broadcast contact.nickname.updated e group.member.nickname.updated
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'contact.nickname.updated',
         tacitus_id: identity.tacitusId,
         nickname: 'bob_2',
@@ -605,7 +605,7 @@ describe('Connessione Relay', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'group.member.nickname.updated',
         group_id: groupId,
         tacitus_id: identity.tacitusId,
@@ -635,7 +635,7 @@ describe('Connessione Relay', () => {
     const errReqId = JSON.parse(socket.sent[1]).request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: errReqId,
         code: 'invalid_request',
@@ -693,14 +693,14 @@ describe('Connessione Relay', () => {
     const unsubReqId = JSON.parse(socket.sent[1]).request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'push.subscribed',
         request_id: subReqId,
       }),
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'push.unsubscribed',
         request_id: unsubReqId,
       }),
@@ -710,7 +710,7 @@ describe('Connessione Relay', () => {
     // When: arrivano successivamente errori con gli stessi request_id già conclusi
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: subReqId,
         code: 'server_unavailable',
@@ -718,7 +718,7 @@ describe('Connessione Relay', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: unsubReqId,
         code: 'invalid_request',
@@ -753,7 +753,7 @@ describe('Connessione Relay', () => {
     const socket = FakeWebSocket.instances[0];
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'auth.challenge',
         nonce: 'challenge',
       }),
@@ -803,7 +803,7 @@ describe('Connessione Relay', () => {
     const currentSocket = FakeWebSocket.instances.at(-1)!;
     currentSocket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'auth.ready',
         nickname: identity.nickname,
         tacitus_id: identity.tacitusId,
@@ -891,5 +891,420 @@ describe('Connessione Relay', () => {
     relayMin.close();
     relayMax.close();
     vi.useRealTimers();
+  });
+
+  it('trasmette mediaToken e iceServers da auth.ready v4 tramite onStateChanged', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const iceServers = [
+      { urls: ['stun:stun.tacitus.example:3478'] },
+      {
+        urls: ['turns:turn.tacitus.example:5349?transport=tcp'],
+        username: 'alice',
+        credential: 'secret',
+      },
+    ];
+    const metas: unknown[] = [];
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError: vi.fn(),
+      onFrame: vi.fn(),
+      onStateChanged: (_state, meta) => metas.push(meta),
+    });
+
+    // When
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'auth.ready',
+        nickname: identity.nickname,
+        tacitus_id: identity.tacitusId,
+        media_token: 'media-token-v4',
+        ice_servers: iceServers,
+      }),
+    });
+    await flushEvents();
+
+    // Then
+    expect(metas[1]).toEqual({
+      vapidPublicKey: null,
+      nickname: identity.nickname,
+      mediaToken: 'media-token-v4',
+      iceServers,
+    });
+    relay.close();
+  });
+
+  it('invia tutti gli 8 comandi call.* / group.call.* v4 e inoltra i 10 frame server di chiamata', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const { parseGroupId } = await import('../../../domain/gruppi');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const devId = '01040-G2081-040G2-08104-0G2081';
+    const frames: unknown[] = [];
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError: vi.fn(),
+      onFrame: frame => frames.push(frame),
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+
+    // When: invia tutti gli 8 comandi di chiamata 1:1 e di gruppo
+    const inviteReqId = relay.inviaInvitoChiamata!({
+      toId: bobId,
+      callId: 'call-1',
+      video: true,
+      body: 'offer-body',
+    });
+    const acceptReqId = relay.accettaChiamata!({
+      toId: bobId,
+      callId: 'call-1',
+      video: false,
+      body: 'answer-body',
+    });
+    const iceReqId = relay.inviaIceChiamata!({
+      toId: bobId,
+      toDeviceId: devId,
+      callId: 'call-1',
+      body: 'ice-body',
+    });
+    const endReqId = relay.terminaChiamata!({
+      toId: bobId,
+      callId: 'call-1',
+      reason: 'hangup',
+    });
+    const mediaStateReqId = relay.inviaStatoMediaChiamata!({
+      toId: bobId,
+      toDeviceId: devId,
+      callId: 'call-1',
+      body: 'media-state-body',
+    });
+    const groupJoinReqId = relay.entraChiamataGruppo!(groupId, true);
+    relay.esciChiamataGruppo!(groupId);
+    const groupSignalReqId = relay.inviaSegnaleChiamataGruppo!({
+      groupId,
+      toId: bobId,
+      toDeviceId: devId,
+      signalKind: 'media_key',
+      body: 'sender-media-key',
+    });
+
+    // When: il server risponde con i frame di chiamata
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'call.sent',
+        request_id: inviteReqId,
+        to_id: bobId,
+        call_id: 'call-1',
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'group.call.state',
+        request_id: groupJoinReqId,
+        group_id: groupId,
+        participants: [{ tacitus_id: bobId, device_id: devId, video: true }],
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'call.ended',
+        from_id: bobId,
+        call_id: 'call-1',
+        reason: 'busy',
+      }),
+    });
+    await flushEvents();
+
+    // Then: tutti gli 8 frame emessi hanno v: 4 e schema wire canonico
+    const sent = socket.sent.map(raw => JSON.parse(raw));
+    expect(sent).toHaveLength(8);
+    expect(sent[0]).toEqual({
+      v: 4,
+      type: 'call.invite',
+      request_id: inviteReqId,
+      to_id: bobId,
+      call_id: 'call-1',
+      video: true,
+      body: 'offer-body',
+    });
+    expect('to_device_id' in sent[0]).toBe(false);
+    expect(sent[1]).toEqual({
+      v: 4,
+      type: 'call.accept',
+      request_id: acceptReqId,
+      to_id: bobId,
+      call_id: 'call-1',
+      video: false,
+      body: 'answer-body',
+    });
+    expect(sent[2]).toEqual({
+      v: 4,
+      type: 'call.ice',
+      request_id: iceReqId,
+      to_id: bobId,
+      to_device_id: devId,
+      call_id: 'call-1',
+      body: 'ice-body',
+    });
+    expect(sent[3]).toEqual({
+      v: 4,
+      type: 'call.hangup',
+      request_id: endReqId,
+      to_id: bobId,
+      call_id: 'call-1',
+      reason: 'hangup',
+    });
+    expect(sent[4]).toEqual({
+      v: 4,
+      type: 'call.media_state',
+      request_id: mediaStateReqId,
+      to_id: bobId,
+      to_device_id: devId,
+      call_id: 'call-1',
+      body: 'media-state-body',
+    });
+    expect(sent[5]).toEqual({
+      v: 4,
+      type: 'group.call.join',
+      request_id: groupJoinReqId,
+      group_id: groupId,
+      video: true,
+    });
+    expect(sent[6]).toMatchObject({
+      v: 4,
+      type: 'group.call.leave',
+      group_id: groupId,
+    });
+    expect(sent[7]).toEqual({
+      v: 4,
+      type: 'group.call.signal',
+      request_id: groupSignalReqId,
+      group_id: groupId,
+      to_id: bobId,
+      to_device_id: devId,
+      signal_kind: 'media_key',
+      body: 'sender-media-key',
+    });
+    expect(frames).toEqual([
+      {
+        tipo: 'chiamata-inviata',
+        richiesta: inviteReqId,
+        toId: bobId,
+        callId: 'call-1',
+      },
+      {
+        tipo: 'stato-chiamata-gruppo',
+        richiesta: groupJoinReqId,
+        groupId,
+        participants: [{ tacitusId: bobId, deviceId: devId, video: true }],
+      },
+      {
+        tipo: 'chiamata-terminata',
+        fromId: bobId,
+        callId: 'call-1',
+        reason: 'busy',
+      },
+    ]);
+    relay.close();
+  });
+
+  it('sopprime i toast generici per errori transitori di ICE/hangup/media_state/segnali di gruppo ma notifica onCallError e gli errori di invito', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const { parseGroupId } = await import('../../../domain/gruppi');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const onError = vi.fn();
+    const onCallError = vi.fn();
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError,
+      onCallError,
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+
+    // When: richieste transitorie che ricevono contact_unavailable / group_unavailable
+    const iceReqId = relay.inviaIceChiamata!({
+      toId: bobId,
+      callId: 'call-race',
+      body: 'cand-1',
+    });
+    const endReqId = relay.terminaChiamata!({
+      toId: bobId,
+      callId: 'call-race',
+      reason: 'hangup',
+    });
+    const mediaReqId = relay.inviaStatoMediaChiamata!({
+      toId: bobId,
+      callId: 'call-race',
+      body: 'muted',
+    });
+    const groupSigReqId = relay.inviaSegnaleChiamataGruppo!({
+      groupId,
+      toId: bobId,
+      signalKind: 'ice',
+      body: 'group-ice',
+    });
+    relay.esciChiamataGruppo!(groupId);
+    const groupLeaveReqId = JSON.parse(socket.sent[4]).request_id;
+    const inviteReqId = relay.inviaInvitoChiamata!({
+      toId: bobId,
+      callId: 'call-offline',
+      video: false,
+      body: 'offer',
+    });
+
+    for (const [request_id, code] of [
+      [iceReqId, 'contact_unavailable'],
+      [endReqId, 'contact_unavailable'],
+      [mediaReqId, 'contact_unavailable'],
+      [groupSigReqId, 'contact_unavailable'],
+      [groupLeaveReqId, 'group_unavailable'],
+      [inviteReqId, 'contact_unavailable'],
+    ]) {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          v: 4,
+          type: 'error',
+          request_id,
+          code,
+        }),
+      });
+    }
+    await flushEvents();
+
+    // Then: solo call.invite mostra il toast generico, mentre onCallError riceve tutte le correlazioni
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith('Il contatto non è disponibile.');
+    expect(onCallError).toHaveBeenCalledTimes(6);
+    expect(onCallError).toHaveBeenNthCalledWith(1, {
+      codice: 'contact_unavailable',
+      richiesta: iceReqId,
+      azione: 'ice',
+      callId: 'call-race',
+      toId: bobId,
+    });
+    expect(onCallError).toHaveBeenNthCalledWith(6, {
+      codice: 'contact_unavailable',
+      richiesta: inviteReqId,
+      azione: 'invite',
+      callId: 'call-offline',
+      toId: bobId,
+    });
+    relay.close();
+  });
+
+  it('pulisce richiesteChiamataPendenti su call.sent così eventuali errori tardivi non vengono soppressi', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const onError = vi.fn();
+    const onCallError = vi.fn();
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError,
+      onCallError,
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+
+    // When
+    const endReqId = relay.terminaChiamata!({
+      toId: bobId,
+      callId: 'call-done',
+      reason: 'hangup',
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'call.sent',
+        request_id: endReqId,
+        to_id: bobId,
+        call_id: 'call-done',
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'error',
+        request_id: endReqId,
+        code: 'contact_unavailable',
+      }),
+    });
+    await flushEvents();
+
+    // Then
+    expect(onCallError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    relay.close();
+  });
+
+  it('non emette mai to_device_id su call.invite rispettando lo schema strict del backend (M2)', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const { createRelayConnection } = await import('../relayConnection');
+    const relay = createRelayConnection({
+      leggiBlocchi: () => [],
+      onDisconnected: vi.fn(),
+      onError: vi.fn(),
+      onFrame: vi.fn(),
+      onStateChanged: vi.fn(),
+    });
+    relay.connect(identity);
+    const socket = FakeWebSocket.instances[0];
+
+    // When: anche se un chiamante non tipizzato passasse toDeviceId a runtime
+    const reqId = relay.inviaInvitoChiamata!({
+      toId: bobId,
+      callId: 'call-strict-wire',
+      video: false,
+      body: 'offer-body',
+      ...({ toDeviceId: 'unexpected-dev' } as Record<string, unknown>),
+    });
+
+    // Then: il frame call.invite contiene solo i campi ammessi dal backend (deny_unknown_fields)
+    const sent = JSON.parse(socket.sent[0]);
+    expect(sent).toEqual({
+      v: 4,
+      type: 'call.invite',
+      request_id: reqId,
+      to_id: bobId,
+      call_id: 'call-strict-wire',
+      video: false,
+      body: 'offer-body',
+    });
+    expect(Object.keys(sent).sort()).toEqual([
+      'body',
+      'call_id',
+      'request_id',
+      'to_id',
+      'type',
+      'v',
+      'video',
+    ]);
+    relay.close();
   });
 });

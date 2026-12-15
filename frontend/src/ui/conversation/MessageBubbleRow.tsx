@@ -1,8 +1,10 @@
 import { memo } from 'react';
-import { PenLine } from 'lucide-react';
+import { PenLine, Pin } from 'lucide-react';
+import { loadAndDecryptVoiceMessage } from '../../application/media/voiceMessaging';
 import type { GroupId, MessaggioGruppo } from '../../domain/gruppi';
-import type { Messaggio } from '../../domain/messaggi';
+import type { Messaggio, MessaggioVocale } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
+import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import type { SearchMatchRange } from '../../infrastructure/search/messageSearchIndex';
 import { AlbumGallery } from './Album';
 import { FileAttachmentCard } from './FileAttachment';
@@ -12,6 +14,10 @@ import MessageReactions from './MessageReactions';
 import ReplyQuote from './ReplyQuote';
 import { SharedContactCard } from './SharedContactCard';
 import type { MessageBubbleHandlers } from './useConversationTimeline';
+import { VoiceMessagePlayer } from './VoiceMessagePlayer';
+
+const loadVoiceAudioBytes = (vocale: MessaggioVocale): Promise<Uint8Array> =>
+  loadAndDecryptVoiceMessage(leggiIdentitaLocale(), vocale);
 
 export type MessageBubbleRowProps = {
   message: Messaggio | MessaggioGruppo;
@@ -23,6 +29,7 @@ export type MessageBubbleRowProps = {
   replyAuthor?: string;
   defaultReplyAuthor: string;
   showTimestamp: boolean;
+  pinned?: boolean;
   highlighted: boolean;
   highlightRanges?: readonly SearchMatchRange[];
   mentionNicknames?: ReadonlySet<string>;
@@ -42,6 +49,7 @@ export const MessageBubbleRow = memo(
     mentionNicknames,
     message,
     ownId,
+    pinned = false,
     reactionsDisabled,
     replyAuthor,
     resolveReactionAuthorName,
@@ -56,6 +64,7 @@ export const MessageBubbleRow = memo(
       data-message-id={message.id}
       className={`message ${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}${highlighted ? ' message-highlighted' : ''}`}
       onContextMenu={handlers.onContextMenu}
+      onDoubleClick={handlers.onDoubleClick}
       onPointerDown={handlers.onPointerDown}
       onPointerMove={handlers.onPointerMove}
       onPointerUp={handlers.onPointerUp}
@@ -98,6 +107,12 @@ export const MessageBubbleRow = memo(
         <FileAttachmentCard scopeId={scopeId} file={message.file} />
       ) : message.contattoCondiviso ? (
         <SharedContactCard contatto={message.contattoCondiviso} />
+      ) : message.vocale ? (
+        <VoiceMessagePlayer
+          vocale={message.vocale}
+          direction={message.direzione}
+          loadAudioBytes={loadVoiceAudioBytes}
+        />
       ) : (
         <p>
           <HighlightedText
@@ -116,10 +131,21 @@ export const MessageBubbleRow = memo(
         resolveAuthorName={resolveReactionAuthorName}
         onToggle={handlers.onToggleReaction}
       />
-      {showTimestamp && (
-        <time dateTime={new Date(message.creatoIl).toISOString()}>
-          {formatMessageTime(message.creatoIl)}
-        </time>
+      {(showTimestamp || pinned) && (
+        <div className="message-meta">
+          {pinned && (
+            <Pin
+              size={11}
+              className="message-pin-indicator"
+              aria-label="Messaggio fissato"
+            />
+          )}
+          {showTimestamp && (
+            <time dateTime={new Date(message.creatoIl).toISOString()}>
+              {formatMessageTime(message.creatoIl)}
+            </time>
+          )}
+        </div>
       )}
     </article>
   ),

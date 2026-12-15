@@ -1,5 +1,6 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import {
+  normalizzaNicknameContestoGruppo,
   normalizzaNicknameLocale,
   OFFLINE_DELIVERY_FEATURE,
   type Blocco,
@@ -10,6 +11,7 @@ import {
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
+  codaDrenata,
   contattoAssociato,
   contattoBloccato,
   contattoRimosso,
@@ -32,6 +34,7 @@ export type RelazioniState = {
   relazioni: Record<TacitusId, Relazione>;
   peerFeatures: Record<TacitusId, string[]>;
   dispositiviOnlinePerContatto: Record<TacitusId, string[]>;
+  nicknamesIntentiSospesi: Record<TacitusId, string>;
 };
 
 const initialState: RelazioniState = {
@@ -42,6 +45,7 @@ const initialState: RelazioniState = {
   relazioni: {},
   peerFeatures: {},
   dispositiviOnlinePerContatto: {},
+  nicknamesIntentiSospesi: {},
 };
 
 const relazioniSlice = createSlice({
@@ -55,7 +59,10 @@ const relazioniSlice = createSlice({
       }: PayloadAction<
         Omit<
           RelazioniState,
-          'dispositiviOnlinePerContatto' | 'peerFeatures' | 'richiesteRicevute'
+          | 'dispositiviOnlinePerContatto'
+          | 'nicknamesIntentiSospesi'
+          | 'peerFeatures'
+          | 'richiesteRicevute'
         >
       >,
     ) => ({
@@ -66,7 +73,31 @@ const relazioniSlice = createSlice({
       relazioni: payload.relazioni,
       peerFeatures: {},
       dispositiviOnlinePerContatto: {},
+      nicknamesIntentiSospesi: {},
     }),
+    intentoCreato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<
+        TacitusId | { tacitusId: TacitusId; nicknameContestoGruppo?: string }
+      >,
+    ) => {
+      const tacitusId =
+        typeof payload === 'string' ? payload : payload.tacitusId;
+      const incomingNickname =
+        typeof payload === 'string'
+          ? undefined
+          : normalizzaNicknameContestoGruppo(payload.nicknameContestoGruppo);
+      const effectiveNickname =
+        incomingNickname ??
+        state.intenti[tacitusId]?.nicknameContestoGruppo ??
+        state.nicknamesIntentiSospesi[tacitusId];
+      delete state.nicknamesIntentiSospesi[tacitusId];
+      state.intenti[tacitusId] = effectiveNickname
+        ? { tacitusId, nicknameContestoGruppo: effectiveNickname }
+        : { tacitusId };
+    },
     relazioneSincronizzataApplicata: (
       state,
       {
@@ -173,10 +204,17 @@ const relazioniSlice = createSlice({
   extraReducers: builder => {
     builder
       .addCase(intentoDiContattoCreato, (state, { payload }) => {
-        state.intenti[payload] = { tacitusId: payload };
+        const existingNickname =
+          state.intenti[payload]?.nicknameContestoGruppo ??
+          state.nicknamesIntentiSospesi[payload];
+        delete state.nicknamesIntentiSospesi[payload];
+        state.intenti[payload] = existingNickname
+          ? { tacitusId: payload, nicknameContestoGruppo: existingNickname }
+          : { tacitusId: payload };
       })
       .addCase(intentoDiContattoAnnullato, (state, { payload }) => {
         delete state.intenti[payload];
+        delete state.nicknamesIntentiSospesi[payload];
       })
       .addCase(richiestaContattoRicevuta, (state, { payload }) => {
         if (
@@ -189,10 +227,12 @@ const relazioniSlice = createSlice({
       })
       .addCase(richiestaContattoRimossa, (state, { payload }) => {
         delete state.intenti[payload];
+        delete state.nicknamesIntentiSospesi[payload];
         delete state.richiesteRicevute[payload];
       })
       .addCase(contattoAssociato, (state, { payload }) => {
         delete state.intenti[payload.tacitusId];
+        delete state.nicknamesIntentiSospesi[payload.tacitusId];
         delete state.richiesteRicevute[payload.tacitusId];
         const existingContact = state.contatti[payload.tacitusId];
         const ricevuta = existingContact?.ricevutaRiconnessione;
@@ -244,6 +284,17 @@ const relazioniSlice = createSlice({
         delete state.dispositiviOnlinePerContatto[payload];
       })
       .addCase(relayConnesso, (state, { payload }) => {
+        const preservedGroupNicknames: Record<TacitusId, string> = {
+          ...state.nicknamesIntentiSospesi,
+        };
+        for (const [id, intento] of Object.entries(state.intenti) as Array<
+          [TacitusId, IntentoDiContatto]
+        >) {
+          if (intento.nicknameContestoGruppo) {
+            preservedGroupNicknames[id] = intento.nicknameContestoGruppo;
+          }
+        }
+        state.nicknamesIntentiSospesi = preservedGroupNicknames;
         state.intenti = {};
         state.richiesteRicevute = {};
         state.peerFeatures = {};
@@ -261,6 +312,7 @@ const relazioniSlice = createSlice({
           for (const blockedId of payload.blockedIds) {
             state.blocchi[blockedId] = { tacitusId: blockedId };
             delete state.intenti[blockedId];
+            delete state.nicknamesIntentiSospesi[blockedId];
             delete state.richiesteRicevute[blockedId];
             delete state.contatti[blockedId];
             delete state.relazioni[blockedId];
@@ -269,8 +321,12 @@ const relazioniSlice = createSlice({
           }
         }
       })
+      .addCase(codaDrenata, state => {
+        state.nicknamesIntentiSospesi = {};
+      })
       .addCase(contattoRimosso, (state, { payload }) => {
         delete state.intenti[payload];
+        delete state.nicknamesIntentiSospesi[payload];
         delete state.richiesteRicevute[payload];
         delete state.contatti[payload];
         delete state.relazioni[payload];
@@ -280,6 +336,7 @@ const relazioniSlice = createSlice({
       .addCase(contattoBloccato, (state, { payload }) => {
         state.blocchi[payload] = { tacitusId: payload };
         delete state.intenti[payload];
+        delete state.nicknamesIntentiSospesi[payload];
         delete state.richiesteRicevute[payload];
         delete state.contatti[payload];
         delete state.relazioni[payload];
@@ -296,6 +353,7 @@ export const {
   contattiSincronizzatiUniti,
   contattoNicknameAggiornato,
   contattoNicknameLocaleImpostato,
+  intentoCreato,
   relazioneSincronizzataApplicata,
   relazioniCaricate,
 } = relazioniSlice.actions;

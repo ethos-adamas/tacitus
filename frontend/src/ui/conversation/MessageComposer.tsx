@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -12,10 +13,13 @@ import {
   inviaFileGruppo,
 } from '../../application/files/trasferimentiFile';
 import { useAnteprimaAlbum } from '../../application/hooks/useAnteprimaAlbum';
+import { erroreMostrato } from '../../application/store/feedbackSlice';
+import { useDispatch } from '../../application/store/hooks';
 import type { GroupId } from '../../domain/gruppi';
 import type { RiferimentoRisposta } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
 import type { TacitusId } from '../../domain/tacitusId';
+import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
 import EmojiComposer from '../emoji/EmojiComposer';
 import PhotoDropzone from '../kit/PhotoDropzone';
 import { AlbumPreview, AlbumTransferStatus } from './Album';
@@ -23,6 +27,11 @@ import AttachmentMenu, {
   type ShareContactAttachmentConfig,
 } from './AttachmentMenu';
 import ReplyBanner from './ReplyBanner';
+import {
+  useVoiceRecorderState,
+  VoiceMicButton,
+  VoiceRecorderWaveformBar,
+} from './VoiceRecorderBar';
 
 export type MentionCandidate = Readonly<{
   id: TacitusId;
@@ -110,6 +119,9 @@ type CommonMessageComposerProps = {
   focusSignal?: number;
   onChange: (value: string) => void;
   onSend: () => void;
+  onSendVoice?: (clip: RecordedVoiceClip) => Promise<void> | void;
+  voiceDisabled?: boolean;
+  onVoiceError?: (message: string) => void;
 };
 
 type TransferTarget =
@@ -162,6 +174,11 @@ type PhotoMessageComposerProps = CommonMessageComposerProps & {
   onBeforeKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   onCursorChange?: (cursor: number) => void;
   onEscapeWhenIdle?: () => void;
+  voiceEnabled: boolean;
+  isVoiceActive: boolean;
+  isVoiceLocked: boolean;
+  voiceRecordingBar?: ReactNode;
+  voiceMicButton?: ReactNode;
 };
 
 const PhotoMessageComposer = ({
@@ -170,6 +187,8 @@ const PhotoMessageComposer = ({
   ariaExpanded,
   disabled,
   inputRef,
+  isVoiceActive,
+  isVoiceLocked,
   maxLength,
   mentionMenu,
   onBeforeKeyDown,
@@ -186,6 +205,9 @@ const PhotoMessageComposer = ({
   target,
   theme,
   value,
+  voiceEnabled,
+  voiceMicButton,
+  voiceRecordingBar,
 }: PhotoMessageComposerProps) => {
   const {
     foto,
@@ -276,6 +298,16 @@ const PhotoMessageComposer = ({
     />
   );
 
+  const rightAction: ReactNode = !voiceEnabled
+    ? undefined
+    : isVoiceActive
+      ? isVoiceLocked
+        ? null
+        : voiceMicButton
+      : value.trim().length === 0 && !hasReadyAlbum
+        ? voiceMicButton
+        : undefined;
+
   return (
     <div className="message-composer" ref={rootRef}>
       {target.scope === 'gruppo' ? (
@@ -295,7 +327,7 @@ const PhotoMessageComposer = ({
       {replyBanner}
       {mentionMenu}
       <PhotoDropzone
-        disabled={photosDisabled}
+        disabled={photosDisabled || isVoiceActive}
         onFiles={onFiles}
         onFile={handleSendFile}
         onFilesError={onFilesError}>
@@ -307,6 +339,9 @@ const PhotoMessageComposer = ({
           disabled={disabled}
           theme={theme}
           attachment={attachment}
+          isRecording={isVoiceActive}
+          recordingBar={voiceRecordingBar}
+          rightAction={rightAction}
           inputRef={inputRef}
           ariaControls={ariaControls}
           ariaExpanded={ariaExpanded}
@@ -343,8 +378,83 @@ const MessageComposer = (props: MessageComposerProps) => {
     key: string | undefined;
     signature: string;
   }>({ key: undefined, signature: '' });
-  const { focusSignal, onCancelReply, onFocusInput, replyAuthor, replyTo } =
-    props;
+  const dispatch = useDispatch();
+  const {
+    focusSignal,
+    onCancelReply,
+    onFocusInput,
+    onSendVoice,
+    onVoiceError,
+    replyAuthor,
+    replyTo,
+    voiceDisabled,
+  } = props;
+
+  const voiceEnabled = onSendVoice !== undefined;
+  const effectiveVoiceDisabled =
+    !voiceEnabled || (voiceDisabled ?? props.disabled);
+
+  const handleSendVoice = useCallback(
+    (clip: RecordedVoiceClip) => onSendVoice?.(clip),
+    [onSendVoice],
+  );
+
+  const handleVoiceError = useCallback(
+    (message: string) => {
+      if (onVoiceError) {
+        onVoiceError(message);
+      } else {
+        dispatch(erroreMostrato(message));
+      }
+    },
+    [dispatch, onVoiceError],
+  );
+
+  const voice = useVoiceRecorderState({
+    disabled: effectiveVoiceDisabled,
+    onSendVoice: handleSendVoice,
+    onError: handleVoiceError,
+  });
+
+  const isVoiceActive = voiceEnabled && (voice.isRecording || voice.isSending);
+  const voiceRecordingBar: ReactNode = isVoiceActive ? (
+    <VoiceRecorderWaveformBar
+      isRecording={voice.isRecording}
+      isLocked={voice.isLocked}
+      isSending={voice.isSending}
+      elapsedMs={voice.elapsedMs}
+      liveLevels={voice.liveLevels}
+      slideLockProgress={voice.slideLockProgress}
+      slideCancelProgress={voice.slideCancelProgress}
+      onCancel={voice.cancelRecording}
+      onSend={voice.sendLockedRecording}
+    />
+  ) : undefined;
+  const voiceMicButton: ReactNode = voiceEnabled ? (
+    <VoiceMicButton
+      disabled={effectiveVoiceDisabled}
+      isRecording={voice.isRecording}
+      isLocked={voice.isLocked}
+      isSending={voice.isSending}
+      slideLockProgress={voice.slideLockProgress}
+      slideCancelProgress={voice.slideCancelProgress}
+      hintMessage={voice.hintMessage}
+      onPointerDown={voice.startHold}
+      onPointerMove={voice.handlePointerMove}
+      onPointerUp={voice.handlePointerUp}
+      onPointerCancel={voice.handlePointerCancel}
+      onStartLockedFromKeyboard={voice.startLockedFromKeyboard}
+    />
+  ) : undefined;
+  const defaultRightAction: ReactNode = !voiceEnabled
+    ? undefined
+    : isVoiceActive
+      ? voice.isLocked
+        ? null
+        : voiceMicButton
+      : props.value.trim().length === 0
+        ? voiceMicButton
+        : undefined;
 
   useEffect(() => {
     if (!focusSignal) return;
@@ -367,7 +477,7 @@ const MessageComposer = (props: MessageComposerProps) => {
       : props.value.length;
 
   const activeMention =
-    !props.disabled && props.mentionCandidates?.length
+    !props.disabled && !isVoiceActive && props.mentionCandidates?.length
       ? findActiveMentionQuery(props.value, effectiveCursor)
       : undefined;
   const includeAllOption =
@@ -573,6 +683,9 @@ const MessageComposer = (props: MessageComposerProps) => {
           placeholder={props.placeholder}
           disabled={props.disabled}
           theme={props.theme}
+          isRecording={isVoiceActive}
+          recordingBar={voiceRecordingBar}
+          rightAction={defaultRightAction}
           inputRef={inputRef}
           ariaControls={mentionMenuOpen ? mentionListboxId : undefined}
           ariaExpanded={mentionMenuOpen}
@@ -606,7 +719,7 @@ const MessageComposer = (props: MessageComposerProps) => {
         {replyBanner}
         {mentionMenu}
         <PhotoDropzone
-          disabled={directPhotosDisabled}
+          disabled={directPhotosDisabled || isVoiceActive}
           onFiles={props.onDirectPhotos}
           onFile={props.onDirectFile}
           onFilesError={props.onDirectAttachmentError}>
@@ -617,6 +730,9 @@ const MessageComposer = (props: MessageComposerProps) => {
             disabled={props.disabled}
             theme={props.theme}
             attachment={directAttachment}
+            isRecording={isVoiceActive}
+            recordingBar={voiceRecordingBar}
+            rightAction={defaultRightAction}
             inputRef={inputRef}
             ariaControls={mentionMenuOpen ? mentionListboxId : undefined}
             ariaExpanded={mentionMenuOpen}
@@ -665,6 +781,11 @@ const MessageComposer = (props: MessageComposerProps) => {
       onEscapeWhenIdle={escapeCancelReply}
       onChange={handleComposerChange}
       onSend={props.onSend}
+      voiceEnabled={voiceEnabled}
+      isVoiceActive={isVoiceActive}
+      isVoiceLocked={voice.isLocked}
+      voiceRecordingBar={voiceRecordingBar}
+      voiceMicButton={voiceMicButton}
     />
   );
 };

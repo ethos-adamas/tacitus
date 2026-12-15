@@ -1,0 +1,179 @@
+# Optional self-hosted coturn TURN/STUN relay template for K3s (4G/5G symmetric NAT traversal).
+#
+# Uses `hostNetwork: true` + `dnsPolicy: ClusterFirstWithHostNet` so coturn's relayed UDP media
+# port range (49152-49252) reaches the pod directly on the node without enumerating 100 Service ports.
+#
+# Host firewall ports to open on the node running tacitus-coturn:
+#   - UDP 3478        (STUN / TURN)
+#   - TCP 3478        (TURN over TCP)
+#   - TCP 5349        (TURNS over TLS — required once TLS is enabled below)
+#   - UDP 49152-49252 (relayed WebRTC/RTP media range)
+#
+# Quick setup:
+#   1. Generate a shared auth secret:
+#        SECRET=$(openssl rand -hex 32)
+#   2. Create the Secret consumed by both coturn and tacitus-backend (add turns://:5349 once TLS is enabled):
+#        kubectl -n tacitus create secret generic tacitus-turn \
+#          --from-literal=TURN_SECRET="$SECRET" \
+#          --from-literal=TURN_URLS="turn:turn.tacitus.ethos-adamas.it:3478?transport=udp,turn:turn.tacitus.ethos-adamas.it:3478?transport=tcp"
+#   3. Point DNS `turn.tacitus.ethos-adamas.it` to your node public IP, update `realm` / `external-ip` below, and apply:
+#        kubectl apply -f deploy/coturn.yaml
+#   4. Optional TURNS (TLS on TCP 5349): create Secret `tacitus-turn-tls` (mounted via volume `coturn-tls`),
+#      remove `no-tls` and `no-dtls` from `turnserver.conf`, uncomment `tls-listening-port`, `cert`, and `pkey`,
+#      and add `turns:turn.tacitus.ethos-adamas.it:5349?transport=tcp` to `TURN_URLS`.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tacitus-coturn-config
+  namespace: tacitus
+data:
+  turnserver.conf: |
+    listening-port=3478
+    # Uncomment after creating Secret `tacitus-turn-tls` (volume `coturn-tls`):
+    # tls-listening-port=5349
+    fingerprint
+    use-auth-secret
+    # Stateless auth (no `userdb` configured -> coturn 4.6.3 never opens SQLite or writes /var/lib/coturn):
+    no-dynamic-realms
+    no-dynamic-ip-list
+    pidfile=/var/tmp/turnserver.pid
+    realm=turn.tacitus.ethos-adamas.it
+    # Replace with your node public IP (or "<public-ip>/<private-ip>" behind NAT):
+    # external-ip=203.0.113.10
+    min-port=49152
+    max-port=49252
+    # TLS/DTLS disabled by default so the pod starts cleanly before `tacitus-turn-tls` exists.
+    # Once Secret `tacitus-turn-tls` (volume `coturn-tls`) is created, remove `no-tls`/`no-dtls`
+    # and uncomment `tls-listening-port`, `cert`, and `pkey`:
+    no-tls
+    no-dtls
+    # cert=/etc/coturn/tls/tls.crt
+    # pkey=/etc/coturn/tls/tls.key
+    no-tlsv1
+    no-tlsv1_1
+    no-multicast-peers
+    # Loopback peers are denied by default in coturn 4.6.3 (do not enable `allow-loopback-peers`).
+    denied-peer-ip=10.0.0.0-10.255.255.255
+    denied-peer-ip=172.16.0.0-172.31.255.255
+    denied-peer-ip=192.168.0.0-192.168.255.255
+    denied-peer-ip=100.64.0.0-100.127.255.255
+    denied-peer-ip=127.0.0.0-127.255.255.255
+    denied-peer-ip=169.254.0.0-169.254.255.255
+    denied-peer-ip=::1
+    denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+    denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+    total-quota=100
+    user-quota=12
+    stale-nonce=600
+    log-file=stdout
+    no-cli
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tacitus-coturn
+  namespace: tacitus
+spec:
+  replicas: 1
+  # Recreate avoids hostPort 3478/5349 bind collisions on single-node K3s with hostNetwork: true.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: tacitus-coturn
+  template:
+    metadata:
+      labels:
+        app: tacitus-coturn
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: coturn-config
+          configMap:
+            name: tacitus-coturn-config
+        - name: coturn-tls
+          secret:
+            secretName: tacitus-turn-tls
+            optional: true
+        - name: coturn-tmp
+          emptyDir: {}
+      containers:
+        - name: coturn
+          image: coturn/coturn:4.6.3-alpine
+          command:
+            - sh
+            - -c
+            - exec turnserver -c /etc/coturn/turnserver.conf --static-auth-secret="$TURN_SECRET"
+          env:
+            - name: TURN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tacitus-turn
+                  key: TURN_SECRET
+          ports:
+            - name: turn-udp
+              containerPort: 3478
+              protocol: UDP
+            - name: turn-tcp
+              containerPort: 3478
+              protocol: TCP
+            - name: turns-tcp
+              containerPort: 5349
+              protocol: TCP
+          volumeMounts:
+            - name: coturn-config
+              mountPath: /etc/coturn/turnserver.conf
+              subPath: turnserver.conf
+              readOnly: true
+            - name: coturn-tls
+              mountPath: /etc/coturn/tls
+              readOnly: true
+            - name: coturn-tmp
+              mountPath: /var/tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            capabilities:
+              drop: ["ALL"]
+---
+# ClusterIP service for in-cluster discovery only; external TURN/STUN and UDP relay media
+# (UDP/TCP 3478, TCP 5349, UDP 49152-49252) hit the node directly via `hostNetwork: true`,
+# avoiding K3s ServiceLB hostPort collisions.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tacitus-coturn
+  namespace: tacitus
+spec:
+  type: ClusterIP
+  selector:
+    app: tacitus-coturn
+  ports:
+    - name: turn-udp
+      port: 3478
+      targetPort: turn-udp
+      protocol: UDP
+    - name: turn-tcp
+      port: 3478
+      targetPort: turn-tcp
+      protocol: TCP
+    - name: turns-tcp
+      port: 5349
+      targetPort: turns-tcp
+      protocol: TCP

@@ -1,6 +1,6 @@
 [package]
 name = "tacitus-protocol"
-version = "3.8.0"
+version = "4.0.0"
 edition = "2024"
 
 [lib]
@@ -9,10 +9,11 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["wasm", "client-crypto", "images"]
 wasm = ["dep:wasm-bindgen"]
-client-crypto = ["dep:aes-gcm-siv", "dep:hkdf", "dep:hmac", "dep:x25519-dalek", "dep:getrandom"]
+client-crypto = ["dep:aes-gcm", "dep:aes-gcm-siv", "dep:hkdf", "dep:hmac", "dep:x25519-dalek", "dep:getrandom"]
 images = ["dep:image-webp"]
 
 [dependencies]
+aes-gcm = { version = "0.10", optional = true }
 aes-gcm-siv = { version = "0.11", optional = true }
 base64 = "0.22"
 hkdf = { version = "0.12", optional = true }

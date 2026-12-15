@@ -3,10 +3,14 @@ import type { TacitusId } from './tacitusId';
 export const MAX_RECONNECT_RECEIPTS = 64;
 export const MASSIMO_BLOCCHI_PER_IDENTITA = 1_024;
 export const MAX_LOCAL_NICKNAME_LENGTH = 32;
+export const MAX_GROUP_CONTEXT_NICKNAME_LENGTH = 64;
 export const RECONNECT_RECEIPT_FEATURE = 'reconnect_receipt';
 export const OFFLINE_DELIVERY_FEATURE = 'offline_delivery';
 
-export type IntentoDiContatto = { tacitusId: TacitusId };
+export type IntentoDiContatto = {
+  tacitusId: TacitusId;
+  nicknameContestoGruppo?: string;
+};
 
 export type RichiestaContattoRicevuta = {
   tacitusId: TacitusId;
@@ -82,6 +86,30 @@ export const parseNicknameLocale = (value: string): string | undefined => {
   }
   const normalized = normalizzaNicknameLocale(value);
   return normalized.length > 0 ? normalized : undefined;
+};
+
+export const normalizzaNicknameContestoGruppo = (
+  value: string | undefined,
+): string | undefined => {
+  if (value === undefined || hasAsciiControlChar(value)) {
+    return undefined;
+  }
+  const normalized = normalizzaNicknameLocale(value);
+  if (
+    normalized.length === 0 ||
+    normalized.length > MAX_GROUP_CONTEXT_NICKNAME_LENGTH
+  ) {
+    return undefined;
+  }
+  return normalized;
+};
+
+export const parseNicknameContestoGruppo = (value: string): string => {
+  const normalized = normalizzaNicknameContestoGruppo(value);
+  if (!normalized) {
+    throw new Error('Il nickname di contesto gruppo non è valido.');
+  }
+  return normalized;
 };
 
 export const nomeVisualizzatoContatto = (

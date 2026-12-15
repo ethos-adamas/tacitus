@@ -8,7 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Reply } from 'lucide-react';
+import { ChevronDown, Copy, Pin, PinOff, Reply } from 'lucide-react';
 import type { MessaggioGruppo } from '../../domain/gruppi';
 import {
   estrattoRisposta,
@@ -16,6 +16,7 @@ import {
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
+import { copyImageToClipboard } from '../../infrastructure/clipboard/copyImageToClipboard';
 import {
   leggiEmojiRapide,
   registraEmojiReazione,
@@ -106,22 +107,32 @@ type MessageContextMenuProps = {
   senderLabel?: string;
   replyQuote?: { authorName: string; replyTo: RiferimentoRisposta };
   albumImages?: readonly string[];
+  clickedPhotoIndex?: number;
   ownReaction?: string;
   theme: Tema;
   onReact: (messageId: string, emoji: string | null) => void;
   onReply: (message: Messaggio | MessaggioGruppo) => void;
+  onCopyImage?: (src: string) => void;
+  isPinned?: boolean;
+  pinDisabled?: boolean;
+  onTogglePin?: (message: Messaggio | MessaggioGruppo) => void;
   onClose: () => void;
   onBackdropDismiss?: (isTrusted: boolean) => void;
 };
 
 const MessageContextMenu = ({
   albumImages,
+  clickedPhotoIndex,
+  isPinned,
   message,
   onBackdropDismiss,
   onClose,
+  onCopyImage,
   onReact,
   onReply,
+  onTogglePin,
   ownReaction,
+  pinDisabled = false,
   replyQuote,
   senderLabel,
   target,
@@ -258,10 +269,37 @@ const MessageContextMenu = ({
       current === targetKey ? undefined : targetKey,
     );
 
+  const copyableImageSrc =
+    message.album && albumImages && albumImages.length > 0
+      ? albumImages[
+          Math.min(Math.max(0, clickedPhotoIndex ?? 0), albumImages.length - 1)
+        ]
+      : undefined;
+
   const handleReply = () => {
     setPickerTargetKey(undefined);
     skipFocusRestoreRef.current = true;
     onReply(message);
+    onClose();
+  };
+
+  const handleCopyImage = () => {
+    if (!copyableImageSrc) return;
+    setPickerTargetKey(undefined);
+    skipFocusRestoreRef.current = true;
+    if (onCopyImage) {
+      onCopyImage(copyableImageSrc);
+    } else {
+      void copyImageToClipboard(copyableImageSrc).catch(() => undefined);
+    }
+    onClose();
+  };
+
+  const handleTogglePin = () => {
+    if (!onTogglePin || pinDisabled) return;
+    setPickerTargetKey(undefined);
+    skipFocusRestoreRef.current = true;
+    onTogglePin(message);
     onClose();
   };
 
@@ -308,6 +346,36 @@ const MessageContextMenu = ({
         <Reply size={18} aria-hidden="true" />
         <span>Rispondi</span>
       </Button>
+      {copyableImageSrc && (
+        <Button
+          type="button"
+          variant="ghost"
+          className="message-context-action"
+          onClick={handleCopyImage}>
+          <Copy size={18} aria-hidden="true" />
+          <span>Copia immagine</span>
+        </Button>
+      )}
+      {onTogglePin && (
+        <Button
+          type="button"
+          variant="ghost"
+          className="message-context-action"
+          disabled={pinDisabled}
+          onClick={handleTogglePin}>
+          {isPinned ? (
+            <>
+              <PinOff size={18} aria-hidden="true" />
+              <span>Rimuovi dai fissati</span>
+            </>
+          ) : (
+            <>
+              <Pin size={18} aria-hidden="true" />
+              <span>Fissa messaggio</span>
+            </>
+          )}
+        </Button>
+      )}
     </div>
   );
 
@@ -410,7 +478,9 @@ const MessageContextMenu = ({
                 <p data-selectable="true">{estrattoRisposta(message)}</p>
               )
             ) : (
-              <p data-selectable="true">{message.testo}</p>
+              <p data-selectable="true">
+                {message.testo || estrattoRisposta(message)}
+              </p>
             )}
             <time dateTime={new Date(message.creatoIl).toISOString()}>
               {formattedTime}

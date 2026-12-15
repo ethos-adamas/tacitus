@@ -1,7 +1,12 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import {
+  applicaMessaggioFissato,
+  unisciMessaggiFissati,
+} from '../../domain/conversazioni';
+import {
   applicaReazione,
   type Messaggio,
+  type MessaggioFissato,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import { unisciMessaggiCronologici } from '../../domain/mergeIdentita';
@@ -30,11 +35,16 @@ const messaggiSalvatiSlice = createSlice({
   reducers: {
     messaggiSalvatiCaricati: (
       _state,
-      { payload }: PayloadAction<Pick<MessaggiSalvati, 'bozza' | 'messaggi'>>,
+      {
+        payload,
+      }: PayloadAction<
+        Pick<MessaggiSalvati, 'bozza' | 'messaggi' | 'messaggiFissati'>
+      >,
     ): MessaggiSalvatiState => ({
       dati: {
         bozza: payload.bozza,
         messaggi: payload.messaggi,
+        messaggiFissati: payload.messaggiFissati ?? [],
       },
       aperta: false,
     }),
@@ -58,7 +68,7 @@ const messaggiSalvatiSlice = createSlice({
       if (!state.dati.messaggi.some(item => item.id === payload.id)) {
         state.dati.messaggi.push(payload);
       }
-      if (!payload.album && !payload.file) {
+      if (!payload.album && !payload.file && !payload.vocale) {
         state.dati.bozza = '';
         delete state.dati.rispostaInCorso;
       }
@@ -103,6 +113,59 @@ const messaggiSalvatiSlice = createSlice({
       );
       state.dati.messaggi = messaggi;
     },
+    messaggioSalvatoFissatoApplicato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        targetMessageId: string;
+        fissato: boolean;
+        fissatoIl: number;
+        fissatoDa: TacitusId;
+      }>,
+    ) => {
+      if (
+        payload.fissato &&
+        !state.dati.messaggi.some(item => item.id === payload.targetMessageId)
+      ) {
+        return;
+      }
+      state.dati.messaggiFissati = applicaMessaggioFissato(
+        state.dati.messaggiFissati ?? [],
+        payload.targetMessageId,
+        payload.fissato,
+        payload.fissatoIl,
+        payload.fissatoDa,
+      );
+    },
+    messaggioSalvatoFissatoSincronizzatoApplicato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        targetMessageId: string;
+        fissato: boolean;
+        fissatoIl: number;
+        fissatoDa: TacitusId;
+      }>,
+    ) => {
+      state.dati.messaggiFissati = applicaMessaggioFissato(
+        state.dati.messaggiFissati ?? [],
+        payload.targetMessageId,
+        payload.fissato,
+        payload.fissatoIl,
+        payload.fissatoDa,
+      );
+    },
+    messaggiSalvatiFissatiUniti: (
+      state,
+      { payload }: PayloadAction<MessaggioFissato[]>,
+    ) => {
+      state.dati.messaggiFissati = unisciMessaggiFissati(
+        state.dati.messaggiFissati ?? [],
+        payload,
+      );
+    },
   },
   extraReducers: builder => {
     builder
@@ -126,8 +189,11 @@ const messaggiSalvatiSlice = createSlice({
 export const {
   bozzaSalvatiAggiornata,
   messaggiSalvatiCaricati,
+  messaggiSalvatiFissatiUniti,
   messaggiSalvatiUniti,
   messaggioSalvatoAggiunto,
+  messaggioSalvatoFissatoApplicato,
+  messaggioSalvatoFissatoSincronizzatoApplicato,
   reazioneSalvataApplicata,
   reazioneSalvataSincronizzataApplicata,
   rispostaSalvatiImpostata,

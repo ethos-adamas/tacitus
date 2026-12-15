@@ -13,6 +13,7 @@ import {
   DEFAULT_QUICK_REACTIONS,
   REACTION_FREQUENCY_KEY,
 } from '../../../infrastructure/emoji/reactionFrequency';
+import * as clipboardAdapter from '../../../infrastructure/clipboard/copyImageToClipboard';
 import MessageContextMenu from '../MessageContextMenu';
 import { useMessageContextTrigger } from '../useMessageContextTrigger';
 
@@ -43,19 +44,31 @@ type HarnessProps = {
   disabled?: boolean;
   scopeKey?: string;
   message?: Messaggio;
+  albumImages?: readonly string[];
+  clickedPhotoIndex?: number;
   ownReaction?: string;
+  isPinned?: boolean;
+  pinDisabled?: boolean;
   onReact?: (messageId: string, emoji: string | null) => void;
   onReply?: (message: Messaggio) => void;
+  onCopyImage?: (src: string) => void;
+  onTogglePin?: (message: Messaggio) => void;
   onChildClick?: () => void;
 };
 
 const MenuHarness = ({
+  albumImages,
+  clickedPhotoIndex,
   disabled = false,
+  isPinned,
   message = sampleMessage,
   onChildClick,
+  onCopyImage,
   onReact = vi.fn(),
   onReply = vi.fn(),
+  onTogglePin,
   ownReaction,
+  pinDisabled,
   scopeKey = 'chat-1',
 }: HarnessProps) => {
   const {
@@ -72,6 +85,11 @@ const MenuHarness = ({
   const handleReplyAction = (targetMessage: typeof message) => {
     onReply(targetMessage as Messaggio);
   };
+  const handleTogglePinAction = onTogglePin
+    ? (targetMessage: typeof message) => {
+        onTogglePin(targetMessage as Messaggio);
+      }
+    : undefined;
 
   return (
     <div>
@@ -93,10 +111,16 @@ const MenuHarness = ({
       <MessageContextMenu
         target={activeTarget}
         message={activeTarget?.messageId === message.id ? message : undefined}
+        albumImages={albumImages}
+        clickedPhotoIndex={clickedPhotoIndex}
         ownReaction={ownReaction}
         theme="light"
         onReact={onReact}
         onReply={handleReplyAction}
+        onCopyImage={onCopyImage}
+        isPinned={isPinned}
+        pinDisabled={pinDisabled}
+        onTogglePin={handleTogglePinAction}
         onClose={closeMenu}
         onBackdropDismiss={handleBackdropClick}
       />
@@ -625,5 +649,179 @@ describe('MessageContextMenu', () => {
     });
     fireEvent.click(photoButton);
     expect(onChildClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('mostra Copia immagine solo su messaggi album con foto caricate e copia la foto indicizzata', () => {
+    // Given: messaggio album con 2 foto caricate e clickedPhotoIndex=1
+    const albumMessage: Messaggio = {
+      id: 'msg-album',
+      direzione: 'ricevuto',
+      testo: '',
+      creatoIl: 1_700_000_000_000,
+      album: { id: 'alb-1', count: 2 },
+    };
+    const onCopyImage = vi.fn();
+    const { rerender } = render(
+      <MenuHarness
+        message={albumMessage}
+        albumImages={['blob:photo-1', 'blob:photo-2']}
+        clickedPhotoIndex={1}
+        onCopyImage={onCopyImage}
+      />,
+    );
+    const bubble = document.querySelector('.message')!;
+
+    // When: apre menu con tasto destro e clicca Copia immagine
+    fireEvent.contextMenu(bubble, { clientX: 90, clientY: 90 });
+    const copyButton = screen.getByRole('button', { name: 'Copia immagine' });
+    fireEvent.click(copyButton);
+
+    // Then: invoca onCopyImage con la seconda foto e chiude il menu
+    expect(onCopyImage).toHaveBeenCalledWith('blob:photo-2');
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+
+    // When: riapre con albumImages non caricate (vuoto)
+    rerender(
+      <MenuHarness
+        message={albumMessage}
+        albumImages={[]}
+        onCopyImage={onCopyImage}
+      />,
+    );
+    fireEvent.contextMenu(bubble, { clientX: 90, clientY: 90 });
+
+    // Then: Copia immagine non è visibile
+    expect(screen.queryByRole('button', { name: 'Copia immagine' })).toBeNull();
+
+    // When: riapre senza onCopyImage personalizzato -> usa copyImageToClipboard direttamente sulla prima foto
+    const copySpy = vi
+      .spyOn(clipboardAdapter, 'copyImageToClipboard')
+      .mockResolvedValue(undefined);
+    rerender(
+      <MenuHarness
+        message={albumMessage}
+        albumImages={['blob:photo-1', 'blob:photo-2']}
+      />,
+    );
+    fireEvent.contextMenu(bubble, { clientX: 90, clientY: 90 });
+    fireEvent.click(screen.getByRole('button', { name: 'Copia immagine' }));
+
+    // Then
+    expect(copySpy).toHaveBeenCalledWith('blob:photo-1');
+  });
+
+  it('supporta in modo estensibile l’azione opzionale onTogglePin (fissa/rimuovi dai fissati)', () => {
+    // Given
+    const onTogglePin = vi.fn();
+    const { rerender } = render(
+      <MenuHarness isPinned={false} onTogglePin={onTogglePin} />,
+    );
+    const bubble = document.querySelector('.message')!;
+
+    // When: messaggio non fissato
+    fireEvent.contextMenu(bubble, { clientX: 80, clientY: 80 });
+    fireEvent.click(screen.getByRole('button', { name: 'Fissa messaggio' }));
+
+    // Then
+    expect(onTogglePin).toHaveBeenCalledWith(sampleMessage);
+    expect(document.querySelector('.message-context-popover')).toBeNull();
+
+    // When: messaggio già fissato
+    rerender(<MenuHarness isPinned={true} onTogglePin={onTogglePin} />);
+    fireEvent.contextMenu(bubble, { clientX: 80, clientY: 80 });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Rimuovi dai fissati' }),
+    );
+
+    // Then
+    expect(onTogglePin).toHaveBeenCalledTimes(2);
+
+    // When: pinDisabled=true -> pulsante disabilitato e nessun callback
+    rerender(
+      <MenuHarness
+        isPinned={false}
+        pinDisabled={true}
+        onTogglePin={onTogglePin}
+      />,
+    );
+    fireEvent.contextMenu(bubble, { clientX: 80, clientY: 80 });
+    const disabledPinBtn = screen.getByRole('button', {
+      name: 'Fissa messaggio',
+    }) as HTMLButtonElement;
+    expect(disabledPinBtn.disabled).toBe(true);
+    fireEvent.click(disabledPinBtn);
+    expect(onTogglePin).toHaveBeenCalledTimes(2);
+  });
+
+  it('mostra estrattoRisposta nella bolla di anteprima mobile per vocali, file e contatti condivisi senza testo', () => {
+    // Given: messaggi non testuali (vocale, file, contatto condiviso) con testo vuoto
+    vi.useFakeTimers();
+    const voiceMessage: Messaggio = {
+      id: 'msg-voice',
+      direzione: 'ricevuto',
+      testo: '',
+      creatoIl: 1_700_000_000_000,
+      vocale: {
+        blobId: 'voice-blob-1',
+        key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        iv: 'AAAAAAAAAAAAAAAA',
+        sha256: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        mimeType: 'audio/webm;codecs=opus',
+        durationMs: 12_000,
+        sizeBytes: 4096,
+        waveform: [10, 40, 80, 30],
+      },
+    };
+    const fileMessage: Messaggio = {
+      id: 'msg-file',
+      direzione: 'ricevuto',
+      testo: '',
+      creatoIl: 1_700_000_000_000,
+      file: {
+        id: 'file-1',
+        name: 'verbale.pdf',
+        mimeType: 'application/pdf',
+        size: 2048,
+      },
+    };
+    const contactMessage: Messaggio = {
+      id: 'msg-contact',
+      direzione: 'ricevuto',
+      testo: '',
+      creatoIl: 1_700_000_000_000,
+      contattoCondiviso: {
+        tacitusId: bobId,
+        nickname: 'Bob',
+      },
+    };
+
+    const cases: Array<{ message: Messaggio; expected: string }> = [
+      { message: voiceMessage, expected: 'Messaggio vocale' },
+      { message: fileMessage, expected: 'File: verbale.pdf' },
+      { message: contactMessage, expected: 'Contatto: Bob' },
+    ];
+
+    for (const item of cases) {
+      const { unmount } = render(<MenuHarness message={item.message} />);
+      const bubble = document.querySelector('.message')!;
+
+      // When: long-press mobile sul messaggio non testuale
+      fireEvent.pointerDown(bubble, {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 100,
+        clientY: 200,
+      });
+      act(() => {
+        vi.advanceTimersByTime(420);
+      });
+
+      // Then: l'anteprima mobile non è mai vuota e mostra estrattoRisposta
+      const previewParagraph = document.querySelector(
+        '.message-context-preview .message p',
+      );
+      expect(previewParagraph?.textContent).toBe(item.expected);
+      unmount();
+    }
   });
 });

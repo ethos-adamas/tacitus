@@ -35,6 +35,12 @@ import {
   updateStoredIdentityNickname,
   type PersistedState,
 } from '../localPersistence';
+import {
+  loadCachedVoiceBlob,
+  resetVoiceCacheConnection,
+  saveCachedVoiceBlob,
+  VOICE_CACHE_DB,
+} from '../voiceCache';
 
 const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const GROUP_ID = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
@@ -2201,5 +2207,312 @@ describe('snapshot locale cifrato', () => {
         chatFissate: 'invalid',
       }),
     ).toThrow('Dati salvati non validi.');
+  });
+
+  it('persiste e ripristina nicknameContestoGruppo su IntentoDiContatto con retrocompatibilità e validazione rigorosa', async () => {
+    // Given: uno stato con un intento originato da gruppo (con nicknameContestoGruppo) e uno manuale (senza)
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const baseState = createMultiPartitionState();
+    const stateWithIntents: PersistedState = {
+      ...baseState,
+      relazioni: {
+        ...baseState.relazioni,
+        intenti: {
+          [CONTACT_A]: {
+            tacitusId: CONTACT_A,
+            nicknameContestoGruppo: 'Carol Studio',
+          },
+          [CONTACT_B]: {
+            tacitusId: CONTACT_B,
+          },
+        },
+      },
+    };
+
+    // When: salva e ricarica da IndexedDB
+    await saveState(identity, stateWithIntents);
+    resetDatabaseConnection();
+    const reloaded = await loadState(identity);
+
+    // Then: entrambi gli intenti vengono ripristinati fedelmente senza aggiungere proprietà assenti
+    expect(reloaded?.relazioni.intenti[CONTACT_A]).toEqual({
+      tacitusId: CONTACT_A,
+      nicknameContestoGruppo: 'Carol Studio',
+    });
+    expect(reloaded?.relazioni.intenti[CONTACT_B]).toEqual({
+      tacitusId: CONTACT_B,
+    });
+    expect(
+      'nicknameContestoGruppo' in reloaded!.relazioni.intenti[CONTACT_B],
+    ).toBe(false);
+
+    // When / Then: rifiuta nicknameContestoGruppo malformati (vuoto, spazi, >64 char, caratteri di controllo, tipo errato)
+    for (const invalidValue of [
+      '',
+      '   ',
+      'a'.repeat(65),
+      'Carol\nX',
+      'Carol\u007fX',
+      123,
+    ]) {
+      expect(() =>
+        parsePersistedState({
+          ...baseState,
+          relazioni: {
+            ...baseState.relazioni,
+            intenti: {
+              [CONTACT_A]: {
+                tacitusId: CONTACT_A,
+                nicknameContestoGruppo: invalidValue,
+              },
+            },
+          },
+        }),
+      ).toThrow('Dati salvati non validi.');
+    }
+  });
+
+  it('persiste e valida messaggiFissati (1:1, gruppo, salvati), vocale nei messaggi, outbox pin e operazione sync messaggio.fissa', async () => {
+    // Given: uno stato con messaggi fissati su 1:1, gruppo e salvati, più un messaggio vocale valido
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const baseState = createMultiPartitionState();
+    const validVoice = {
+      blobId: 'voiceBlobId12345678',
+      key: 'A'.repeat(43),
+      iv: 'B'.repeat(16),
+      sha256: 'C'.repeat(43),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 3_500,
+      sizeBytes: 9_800,
+      waveform: [15, 60, 90, 25],
+    };
+    const stateWithPinsAndVoice: PersistedState = {
+      ...baseState,
+      conversazioni: {
+        perContatto: {
+          ...baseState.conversazioni.perContatto,
+          [CONTACT_A]: {
+            ...baseState.conversazioni.perContatto[CONTACT_A],
+            messaggi: [
+              ...baseState.conversazioni.perContatto[CONTACT_A].messaggi,
+              {
+                id: 'm-a-voice',
+                direzione: 'inviato',
+                testo: '',
+                creatoIl: 1_500,
+                vocale: validVoice,
+              },
+            ],
+            messaggiFissati: [
+              { messageId: 'm-a-1', fissatoIl: 1_100, fissatoDa: CONTACT_A },
+              {
+                messageId: 'm-a-voice',
+                fissatoIl: 1_600,
+                fissatoDa: CONTACT_A,
+              },
+            ],
+          },
+        },
+      },
+      gruppi: {
+        perGruppo: {
+          ...baseState.gruppi!.perGruppo,
+          [GROUP_1]: {
+            ...baseState.gruppi!.perGruppo[GROUP_1],
+            messaggi: [
+              ...baseState.gruppi!.perGruppo[GROUP_1].messaggi,
+              {
+                id: 'g1-voice',
+                mittenteId: CONTACT_A,
+                mittenteNickname: 'alice',
+                direzione: 'ricevuto',
+                testo: '',
+                creatoIl: 2_500,
+                vocale: validVoice,
+              },
+            ],
+            messaggiFissati: [
+              { messageId: 'g1-1', fissatoIl: 2_200, fissatoDa: CONTACT_A },
+            ],
+          },
+        },
+      },
+      messaggiSalvati: {
+        ...baseState.messaggiSalvati!,
+        messaggiFissati: [
+          { messageId: 'sv-1', fissatoIl: 3_300, fissatoDa: CONTACT_A },
+        ],
+      },
+      outbox: [
+        {
+          id: 'pin-out-1',
+          kind: 'contatto.pin',
+          contattoId: CONTACT_A,
+          messageId: 'm-a-1',
+          pinned: true,
+          pinnedAt: 1_100,
+          creatoIl: 1_100,
+        },
+        {
+          id: 'pin-out-2',
+          kind: 'gruppo.pin',
+          groupId: GROUP_1,
+          messageId: 'g1-1',
+          pinned: false,
+          pinnedAt: 2_300,
+          creatoIl: 2_300,
+        },
+        {
+          id: 'voice-out-1',
+          kind: 'contatto.vocale',
+          contattoId: CONTACT_A,
+          vocale: validVoice,
+          creatoIl: 2_400,
+        },
+        {
+          id: 'voice-out-2',
+          kind: 'gruppo.vocale',
+          groupId: GROUP_1,
+          vocale: validVoice,
+          creatoIl: 2_500,
+        },
+      ],
+      syncDispositivi: {
+        vettoreSync: { dev_a: 1 },
+        logSync: [
+          {
+            originDeviceId: 'dev_a',
+            seq: 1,
+            hlc: { wallMs: 3_300, counter: 0, deviceId: 'dev_a' },
+            op: {
+              kind: 'messaggio.fissa',
+              scopeKind: 'salvati',
+              scopeId: 'salvati',
+              targetMessageId: 'sv-1',
+              fissato: true,
+              fissatoIl: 3_300,
+              fissatoDa: CONTACT_A,
+            },
+          },
+        ],
+      },
+    };
+
+    // When: salva su IndexedDB e ricarica da zero
+    await saveState(identity, stateWithPinsAndVoice);
+    resetDatabaseConnection();
+    const reloaded = await loadState(identity);
+
+    // Then: tutti i messaggi fissati, i vocali, outbox pin e logSync messaggio.fissa fanno round-trip identico
+    expect(reloaded).toEqual(stateWithPinsAndVoice);
+
+    // When: aggiorna solo messaggiFissati in memoria e risalva -> la partizione meta viene marcata dirty e persistita
+    const stateAfterUnpin: PersistedState = {
+      ...stateWithPinsAndVoice,
+      messaggiSalvati: {
+        bozza: stateWithPinsAndVoice.messaggiSalvati!.bozza,
+        messaggi: stateWithPinsAndVoice.messaggiSalvati!.messaggi,
+      },
+    };
+    await saveState(identity, stateAfterUnpin);
+    resetDatabaseConnection();
+    const reloadedAfterUnpin = await loadState(identity);
+    expect(
+      reloadedAfterUnpin?.messaggiSalvati?.messaggiFissati,
+    ).toBeUndefined();
+
+    // Then: rifiuta messaggiFissati malformati o superiori a 25 e vocale malformato
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        messaggiSalvati: {
+          ...baseState.messaggiSalvati!,
+          messaggiFissati: [
+            { messageId: '', fissatoIl: 1, fissatoDa: CONTACT_A },
+          ],
+        },
+      }),
+    ).toThrow('Dati salvati non validi.');
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        conversazioni: {
+          perContatto: {
+            ...baseState.conversazioni.perContatto,
+            [CONTACT_A]: {
+              ...baseState.conversazioni.perContatto[CONTACT_A],
+              messaggi: [
+                {
+                  id: 'bad-voice',
+                  direzione: 'inviato',
+                  testo: '',
+                  creatoIl: 100,
+                  vocale: { ...validVoice, mimeType: 'image/png' },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    ).toThrow('Dati salvati non validi.');
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        outbox: [
+          {
+            id: 'bad-voice-outbox',
+            kind: 'contatto.vocale',
+            contattoId: CONTACT_A,
+            vocale: { ...validVoice, blobId: 'short' },
+            creatoIl: 100,
+          },
+        ],
+      }),
+    ).toThrow('Dati salvati non validi.');
+  });
+
+  it('cancella il database della cache vocale cifrata durante clearLocalData (H7)', async () => {
+    // Given: un blob vocale cifrato salvato nella cache IndexedDB dedicata
+    const mem = createMemoryIndexedDb();
+    const deletedDatabases: string[] = [];
+    const trackedIndexedDb = {
+      ...mem.indexedDB,
+      deleteDatabase: (name: string) => {
+        deletedDatabases.push(name);
+        if (name === VOICE_CACHE_DB) {
+          mem.stores.get('blobs')?.clear();
+        }
+        return mem.indexedDB.deleteDatabase();
+      },
+    };
+    vi.stubGlobal('indexedDB', trackedIndexedDb);
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+      clear: () => storage.clear(),
+    });
+    resetVoiceCacheConnection();
+    const identity = await createTestIdentity();
+    const voicePayload = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
+    await saveCachedVoiceBlob(identity, 'voiceBlobIdLogout1234', voicePayload);
+    expect(
+      await loadCachedVoiceBlob(identity, 'voiceBlobIdLogout1234'),
+    ).toEqual(voicePayload);
+
+    // When: l'utente esegue logout / reset dati locali
+    await clearLocalData();
+
+    // Then: anche VOICE_CACHE_DB viene eliminato e il blob vocale non è più recuperabile
+    expect(deletedDatabases).toContain(VOICE_CACHE_DB);
+    expect(
+      await loadCachedVoiceBlob(identity, 'voiceBlobIdLogout1234'),
+    ).toBeUndefined();
+    resetVoiceCacheConnection();
   });
 });

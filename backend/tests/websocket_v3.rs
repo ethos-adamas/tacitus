@@ -30,6 +30,9 @@ async fn autentica_una_sessione_solo_dopo_la_sincronizzazione_dei_blocchi() {
             proxy_fidati: vec![],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
     );
     let (arresto, arresto_ricevuto) = oneshot::channel::<()>();
@@ -77,7 +80,7 @@ async fn autentica_una_sessione_solo_dopo_la_sincronizzazione_dei_blocchi() {
     socket
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "auth.respond",
                 "nickname": "Alice",
                 "public_key": URL_SAFE_NO_PAD.encode(public_key),
@@ -90,7 +93,7 @@ async fn autentica_una_sessione_solo_dopo_la_sincronizzazione_dei_blocchi() {
         .unwrap();
     socket
         .send(Message::Text(
-            json!({ "v": 3, "type": "contact.blocks.sync", "tacitus_ids": [] })
+            json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] })
                 .to_string()
                 .into(),
         ))
@@ -110,7 +113,7 @@ async fn autentica_una_sessione_solo_dopo_la_sincronizzazione_dei_blocchi() {
 
     // Then
     assert_eq!(challenge["type"], "auth.challenge");
-    assert_eq!(challenge["v"], 3);
+    assert_eq!(challenge["v"], 4);
     assert_eq!(ready["type"], "auth.ready");
     assert_eq!(ready["nickname"], "alice");
 
@@ -137,6 +140,9 @@ async fn un_burst_pre_autenticazione_viene_rifiutato_senza_bloccare_health() {
             proxy_fidati: vec![],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
     );
     let server = tokio::spawn(async move {
@@ -200,6 +206,9 @@ async fn chiudere_e_riaprire_non_aggira_il_limite_dei_tentativi_per_ip() {
             proxy_fidati: vec![],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
     );
     let server = tokio::spawn(async move {
@@ -250,6 +259,9 @@ async fn il_limite_globale_pre_autenticazione_resiste_a_origini_distinte() {
             proxy_fidati: vec![],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
     );
     let server = tokio::spawn(async move {
@@ -302,6 +314,9 @@ async fn un_proxy_esplicitamente_fidato_separa_i_limiti_dei_client() {
             proxy_fidati: vec!["127.0.0.1".parse().unwrap()],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
     );
     let server = tokio::spawn(async move {
@@ -371,7 +386,7 @@ async fn connetti_e_autentica(
     let signature: Signature =
         signing_key.sign(&authentication_payload(&identity, &nonce).unwrap());
     let mut respond = json!({
-        "v": 3,
+        "v": 4,
         "type": "auth.respond",
         "nickname": nickname,
         "public_key": URL_SAFE_NO_PAD.encode(&public_key),
@@ -386,7 +401,7 @@ async fn connetti_e_autentica(
         .unwrap();
     socket
         .send(Message::Text(
-            json!({ "v": 3, "type": "contact.blocks.sync", "tacitus_ids": blocks })
+            json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": blocks })
                 .to_string()
                 .into(),
         ))
@@ -437,6 +452,9 @@ async fn negoziazione_capability_tra_1_4_0_e_2_0_0_preserva_retrocompatibilita()
             proxy_fidati: vec![],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
     );
     let server = tokio::spawn(async move {
@@ -462,7 +480,7 @@ async fn negoziazione_capability_tra_1_4_0_e_2_0_0_preserva_retrocompatibilita()
     legacy_socket
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "contact.add",
                 "request_id": "r1",
                 "tacitus_id": tacitus_protocol::format_tacitus_id(modern_id.id()),
@@ -478,7 +496,7 @@ async fn negoziazione_capability_tra_1_4_0_e_2_0_0_preserva_retrocompatibilita()
     modern_socket
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "contact.add",
                 "request_id": "r2",
                 "tacitus_id": tacitus_protocol::format_tacitus_id(legacy_id.id()),
@@ -522,6 +540,9 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
             proxy_fidati: vec![],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
     );
     let server = tokio::spawn(async move {
@@ -569,7 +590,7 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     alice_socket
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-a1",
                 "contacts": [
@@ -620,7 +641,7 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     carol_socket
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-c1",
                 "contacts": [{
@@ -648,24 +669,116 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     );
     assert_eq!(carol_synced["type"], "contact.reconnect.synced");
 
-    // Second contact.reconnect.sync in same session is rejected as invalid_request
+    // Re-sending an already-synced contact ID across multiple frames is 100% idempotent
+    // even when raw entry counts exceed 64 across the session.
+    let carol_entry = json!({
+        "tacitus_id": format_tacitus_id(carol_doc.id()),
+        "nickname": "carol",
+        "public_key": URL_SAFE_NO_PAD.encode(carol_doc.public_key()),
+        "signature": URL_SAFE_NO_PAD.encode(carol_sig.to_bytes()),
+    });
+    for (req_id, batch) in [
+        ("sync-a2", vec![carol_entry.clone()]),
+        ("sync-a2-repeat-1", vec![carol_entry.clone(); 40]),
+        ("sync-a2-repeat-2", vec![carol_entry.clone(); 40]),
+    ] {
+        alice_socket
+            .send(Message::Text(
+                json!({
+                    "v": 4,
+                    "type": "contact.reconnect.sync",
+                    "request_id": req_id,
+                    "contacts": batch,
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let synced = leggi_frame(&mut alice_socket).await;
+        assert_eq!(synced["type"], "contact.reconnect.synced");
+        assert_eq!(synced["request_id"], req_id);
+    }
+
+    // Fill the remaining 61 distinct contact slots (3 from sync-a1 + 61 new = 64 max) -> succeeds!
+    let distinct_entry = |idx: u8| {
+        let mut seed = [0xA5_u8; 32];
+        seed[0] = idx + 1;
+        let peer_key = SigningKey::from_bytes((&seed).into()).unwrap();
+        let peer_pk = peer_key
+            .verifying_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
+        let peer_nick = format!("peer_{idx:02}");
+        let peer_doc = IdentityDocument::new(&peer_nick, peer_pk).unwrap();
+        let peer_sig: Signature =
+            peer_key.sign(&reconnect_receipt_payload(alice_doc.id(), peer_doc.id()).unwrap());
+        json!({
+            "tacitus_id": format_tacitus_id(peer_doc.id()),
+            "nickname": peer_nick,
+            "public_key": URL_SAFE_NO_PAD.encode(peer_doc.public_key()),
+            "signature": URL_SAFE_NO_PAD.encode(peer_sig.to_bytes()),
+        })
+    };
+    let fill_batch: Vec<Value> = (0..61_u8).map(distinct_entry).collect();
     alice_socket
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "contact.reconnect.sync",
-                "request_id": "sync-a2",
-                "contacts": [],
+                "request_id": "sync-a-fill-64",
+                "contacts": fill_batch,
             })
             .to_string()
             .into(),
         ))
         .await
         .unwrap();
-    let second_err = leggi_frame(&mut alice_socket).await;
-    assert_eq!(second_err["type"], "error");
-    assert_eq!(second_err["request_id"], "sync-a2");
-    assert_eq!(second_err["code"], "invalid_request");
+    for _ in 0..61 {
+        let pending = leggi_frame(&mut alice_socket).await;
+        assert_eq!(pending["type"], "contact.pending");
+    }
+    let filled_synced = leggi_frame(&mut alice_socket).await;
+    assert_eq!(filled_synced["type"], "contact.reconnect.synced");
+    assert_eq!(filled_synced["request_id"], "sync-a-fill-64");
+
+    // At 64/64 distinct contacts, re-syncing an already-synced contact ID STILL succeeds idempotently!
+    alice_socket
+        .send(Message::Text(
+            json!({
+                "v": 4,
+                "type": "contact.reconnect.sync",
+                "request_id": "sync-a-at-cap-idempotent",
+                "contacts": [carol_entry],
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let at_cap_synced = leggi_frame(&mut alice_socket).await;
+    assert_eq!(at_cap_synced["type"], "contact.reconnect.synced");
+    assert_eq!(at_cap_synced["request_id"], "sync-a-at-cap-idempotent");
+
+    // Submitting a 65th distinct contact ID across frames on the same session -> invalid_request
+    alice_socket
+        .send(Message::Text(
+            json!({
+                "v": 4,
+                "type": "contact.reconnect.sync",
+                "request_id": "sync-a-budget-overflow",
+                "contacts": [distinct_entry(61)],
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let budget_err = leggi_frame(&mut alice_socket).await;
+    assert_eq!(budget_err["type"], "error");
+    assert_eq!(budget_err["request_id"], "sync-a-budget-overflow");
+    assert_eq!(budget_err["code"], "invalid_request");
 
     // Reconnecting opens a new session; >64 rejects as invalid_request, then valid sync succeeds
     alice_socket.close(None).await.unwrap();
@@ -693,7 +806,7 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     alice_socket_2
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-over",
                 "contacts": vec![overflow_entry; 65],
@@ -710,7 +823,7 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     alice_socket_2
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-a3",
                 "contacts": [],
@@ -745,6 +858,9 @@ async fn contact_reconnect_sync_prima_di_auth_ready_e_rifiutato() {
             proxy_fidati: vec![],
             database_path: None,
             vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
         },
     );
     let server = tokio::spawn(async move {
@@ -771,7 +887,7 @@ async fn contact_reconnect_sync_prima_di_auth_ready_e_rifiutato() {
     socket
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "auth.respond",
                 "nickname": "alice",
                 "public_key": URL_SAFE_NO_PAD.encode(&pk),
@@ -787,7 +903,7 @@ async fn contact_reconnect_sync_prima_di_auth_ready_e_rifiutato() {
     socket
         .send(Message::Text(
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "contact.reconnect.sync",
                 "request_id": "pre-auth",
                 "contacts": [],

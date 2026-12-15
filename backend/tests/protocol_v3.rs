@@ -4,21 +4,30 @@ use tacitus_backend::{
 };
 
 #[test]
-fn rifiuta_frame_v2_senza_percorso_di_compatibilita() {
+fn rifiuta_frame_v2_e_v3_senza_percorso_di_compatibilita() {
+    use tacitus_backend::infrastructure::osservabilita::CodiceErrore;
+
     // Given
-    let frame = r#"{"v":2,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
+    let frame_v2 = r#"{"v":2,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
+    let frame_v3 = r#"{"v":3,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
 
     // When
-    let risultato = parse_frame_client(frame);
+    let risultato_v2 = parse_frame_client(frame_v2);
+    let risultato_v3 = parse_frame_client(frame_v3);
 
     // Then
-    assert_eq!(risultato, Err(ErroreFrame::VersioneNonSupportata));
+    assert_eq!(risultato_v2, Err(ErroreFrame::VersioneNonSupportata));
+    assert_eq!(risultato_v3, Err(ErroreFrame::VersioneNonSupportata));
+    assert_eq!(
+        CodiceErrore::from(ErroreFrame::VersioneNonSupportata).as_str(),
+        "invalid_request"
+    );
 }
 
 #[test]
 fn canonicalizza_il_tacitus_id_al_confine_del_protocollo() {
     // Given
-    let frame = r#"{"v":3,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
+    let frame = r#"{"v":4,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
 
     // When
     let risultato = parse_frame_client(frame).unwrap();
@@ -35,7 +44,7 @@ fn canonicalizza_il_tacitus_id_al_confine_del_protocollo() {
 fn legge_la_sincronizzazione_iniziale_dei_blocchi() {
     // Given
     let frame =
-        r#"{"v":3,"type":"contact.blocks.sync","tacitus_ids":["2G2DX-6P175-0PJ6E-Q37T0-Q94YJC"]}"#;
+        r#"{"v":4,"type":"contact.blocks.sync","tacitus_ids":["2G2DX-6P175-0PJ6E-Q37T0-Q94YJC"]}"#;
 
     // When
     let risultato = parse_frame_client(frame).unwrap();
@@ -51,7 +60,7 @@ fn legge_la_sincronizzazione_iniziale_dei_blocchi() {
 fn auth_respond_accetta_assenza_di_features_per_compatibilita_1_4_0() {
     // Given
     let frame =
-        r#"{"v":3,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig"}"#;
+        r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig"}"#;
 
     // When
     let risultato = parse_frame_client(frame).unwrap();
@@ -66,19 +75,19 @@ fn auth_respond_accetta_assenza_di_features_per_compatibilita_1_4_0() {
 #[test]
 fn auth_respond_valida_e_deduplica_features() {
     // Given
-    let valida = r#"{"v":3,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["reconnect_receipt","groups","reconnect_receipt"]}"#;
+    let valida = r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["reconnect_receipt","groups","reconnect_receipt"]}"#;
     let troppe = format!(
-        r#"{{"v":3,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":[{}]}}"#,
+        r#"{{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":[{}]}}"#,
         (0..17)
             .map(|i| format!(r#""f_{i}""#))
             .collect::<Vec<_>>()
             .join(",")
     );
-    let vuota = r#"{"v":3,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":[""]}"#;
-    let maiuscola = r#"{"v":3,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["Groups"]}"#;
-    let carattere_non_valido = r#"{"v":3,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["reconnect-receipt"]}"#;
+    let vuota = r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":[""]}"#;
+    let maiuscola = r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["Groups"]}"#;
+    let carattere_non_valido = r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["reconnect-receipt"]}"#;
     let troppo_lunga = format!(
-        r#"{{"v":3,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["{}"]}}"#,
+        r#"{{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["{}"]}}"#,
         "a".repeat(33)
     );
 
@@ -110,7 +119,7 @@ fn contact_matched_omette_peer_features_vuote_e_include_quelle_presenti() {
 
     // Given
     let legacy = FrameServer::ContattoAssociato {
-        v: 3,
+        v: 4,
         tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC".to_owned(),
         nickname: "alice".to_owned(),
         online: true,
@@ -118,7 +127,7 @@ fn contact_matched_omette_peer_features_vuote_e_include_quelle_presenti() {
         devices: vec![],
     };
     let moderno = FrameServer::ContattoAssociato {
-        v: 3,
+        v: 4,
         tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC".to_owned(),
         nickname: "bob".to_owned(),
         online: true,
@@ -171,14 +180,14 @@ fn contact_reconnect_sync_rifiuta_oltre_64_voci_e_salta_voci_non_valide() {
         "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
     });
     let too_many = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "contact.reconnect.sync",
         "request_id": "sync-overflow",
         "contacts": vec![valid_entry.clone(); 65],
     })
     .to_string();
     let mixed = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "contact.reconnect.sync",
         "request_id": "sync-mixed",
         "contacts": [
@@ -217,7 +226,7 @@ fn contact_reconnect_sync_rifiuta_oltre_64_voci_e_salta_voci_non_valide() {
     })
     .to_string();
     let max_batch = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "contact.reconnect.sync",
         "request_id": "sync-64",
         "contacts": vec![valid_entry; 64],
@@ -250,7 +259,7 @@ fn identity_nickname_update_enforces_positive_max_safe_integer_bounds() {
     let sig = URL_SAFE_NO_PAD.encode([1_u8; 64]);
     let make_frame = |updated_at: u64| {
         serde_json::json!({
-            "v": 3,
+            "v": 4,
             "type": "identity.nickname.update",
             "request_id": "nick-bounds",
             "nickname": "alice_ok",
@@ -281,11 +290,11 @@ fn identity_nickname_update_enforces_positive_max_safe_integer_bounds() {
 
 #[test]
 fn auth_ready_and_contact_unblocked_wire_formats_omit_or_include_optional_fields() {
-    use tacitus_backend::infrastructure::protocol_v3::FrameServer;
+    use tacitus_backend::infrastructure::protocol_v3::{FrameServer, IceServerConfigWire};
 
     // Given
     let ready_minimal = FrameServer::AutenticazioneCompletata {
-        v: 3,
+        v: 4,
         nickname: "alice".to_owned(),
         identity_nickname: Some("alice".to_owned()),
         nickname_updated_at: None,
@@ -294,9 +303,11 @@ fn auth_ready_and_contact_unblocked_wire_formats_omit_or_include_optional_fields
         key_bundle: None,
         vapid_public_key: None,
         blocked_ids: Vec::new(),
+        media_token: None,
+        ice_servers: Some(Vec::new()),
     };
     let ready_populated = FrameServer::AutenticazioneCompletata {
-        v: 3,
+        v: 4,
         nickname: "alice_new".to_owned(),
         identity_nickname: Some("alice".to_owned()),
         nickname_updated_at: Some(12345),
@@ -305,14 +316,20 @@ fn auth_ready_and_contact_unblocked_wire_formats_omit_or_include_optional_fields
         key_bundle: None,
         vapid_public_key: None,
         blocked_ids: vec!["2G2DX-6P175-0PJ6E-Q37T0-Q94YJD".to_owned()],
+        media_token: Some("tok.sig".to_owned()),
+        ice_servers: Some(vec![IceServerConfigWire {
+            urls: vec!["stun:stun.example:3478".to_owned()],
+            username: None,
+            credential: None,
+        }]),
     };
     let unblocked_requester = FrameServer::SbloccoConfermato {
-        v: 3,
+        v: 4,
         request_id: Some("req-unblock".to_owned()),
         tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJD".to_owned(),
     };
     let unblocked_sibling = FrameServer::SbloccoConfermato {
-        v: 3,
+        v: 4,
         request_id: None,
         tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJD".to_owned(),
     };
@@ -330,7 +347,14 @@ fn auth_ready_and_contact_unblocked_wire_formats_omit_or_include_optional_fields
     // Then
     assert!(minimal_json.get("nickname_updated_at").is_none());
     assert!(minimal_json.get("blocked_ids").is_none());
+    assert!(minimal_json.get("media_token").is_none());
+    assert!(minimal_json.get("ice_servers").is_none());
     assert_eq!(populated_json["nickname_updated_at"], 12345);
+    assert_eq!(populated_json["media_token"], "tok.sig");
+    assert_eq!(
+        populated_json["ice_servers"],
+        serde_json::json!([{ "urls": ["stun:stun.example:3478"] }])
+    );
     assert_eq!(
         populated_json["blocked_ids"],
         serde_json::json!(["2G2DX-6P175-0PJ6E-Q37T0-Q94YJD"])
@@ -348,7 +372,7 @@ fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large()
     // Given: handshake.send and message.send frames with empty body and oversized (> 48 KiB) body
     let peer_id = "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC";
     let empty_message = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "message.send",
         "request_id": "m-empty",
         "to_id": peer_id,
@@ -356,7 +380,7 @@ fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large()
     })
     .to_string();
     let empty_handshake = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "handshake.send",
         "request_id": "h-empty",
         "to_id": peer_id,
@@ -365,7 +389,7 @@ fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large()
     .to_string();
     let oversized_body = "x".repeat(48 * 1024 + 1);
     let oversized_message = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "message.send",
         "request_id": "m-big",
         "to_id": peer_id,
@@ -373,7 +397,7 @@ fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large()
     })
     .to_string();
     let oversized_handshake = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "handshake.send",
         "request_id": "h-big",
         "to_id": peer_id,
@@ -419,7 +443,7 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
     let client_data_b64 = URL_SAFE_NO_PAD.encode(br#"{"type":"webauthn.get","challenge":"abc"}"#);
 
     let auth_invalid_kind = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "device.authorize",
         "request_id": "da-bad-kind",
         "device_id": device_id,
@@ -431,7 +455,7 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
     })
     .to_string();
     let auth_webauthn_missing_auth_data = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "device.authorize",
         "request_id": "da-no-ad",
         "device_id": device_id,
@@ -444,7 +468,7 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
     })
     .to_string();
     let auth_webauthn_missing_client_data = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "device.authorize",
         "request_id": "da-no-cd",
         "device_id": device_id,
@@ -457,7 +481,7 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
     })
     .to_string();
     let auth_direct_with_stray_webauthn = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "device.authorize",
         "request_id": "da-stray",
         "device_id": device_id,
@@ -470,7 +494,7 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
     })
     .to_string();
     let auth_direct_valid = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "device.authorize",
         "request_id": "da-direct",
         "device_id": device_id,
@@ -482,7 +506,7 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
     })
     .to_string();
     let auth_webauthn_valid = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "device.authorize",
         "request_id": "da-webauthn",
         "device_id": device_id,
@@ -497,7 +521,7 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
     .to_string();
 
     let revoke_invalid_kind = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "device.revoke",
         "request_id": "dr-bad-kind",
         "target_device_id": device_id,
@@ -507,7 +531,7 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
     })
     .to_string();
     let revoke_webauthn_missing_fields = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "device.revoke",
         "request_id": "dr-missing",
         "target_device_id": device_id,
@@ -517,7 +541,7 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
     })
     .to_string();
     let revoke_webauthn_valid = serde_json::json!({
-        "v": 3,
+        "v": 4,
         "type": "device.revoke",
         "request_id": "dr-ok",
         "target_device_id": device_id,

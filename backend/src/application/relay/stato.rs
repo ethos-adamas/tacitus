@@ -1,3 +1,4 @@
+mod chiamate;
 mod dispositivi;
 mod gruppi;
 mod registrazione;
@@ -6,7 +7,7 @@ mod sessioni;
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -25,6 +26,10 @@ use crate::{
 };
 
 use self::{
+    chiamate::{
+        ComandoAccettaChiamata, ComandoChiudiChiamata, ComandoIceChiamata, ComandoInvitaChiamata,
+        ComandoSegnaleChiamataGruppo, ComandoStatoMediaChiamata,
+    },
     dispositivi::DispositivoCollegatoRuntime,
     gruppi::{
         ComandoInstradamentoPairwiseGruppo, ComandoInvioInvitoGruppo, ComandoRimozioneMembroGruppo,
@@ -200,6 +205,7 @@ pub struct Relay {
     blocchi_per_autore: HashMap<TacitusId, HashSet<TacitusId>>,
     block_tombstones: HashMap<Blocco, i64>,
     gruppi: HashMap<GroupId, GruppoAttivo>,
+    chiamate_gruppo: HashMap<GroupId, BTreeMap<(TacitusId, DeviceId), bool>>,
     gruppi_per_identita: HashMap<TacitusId, HashSet<GroupId>>,
     gruppi_sciolti: HashMap<(GroupId, TacitusId), GruppoScioltoTombstone>,
     ordine_gruppi_sciolti: VecDeque<(GroupId, TacitusId)>,
@@ -237,6 +243,7 @@ impl Relay {
             blocchi_per_autore: HashMap::new(),
             block_tombstones: HashMap::new(),
             gruppi: HashMap::new(),
+            chiamate_gruppo: HashMap::new(),
             gruppi_per_identita: HashMap::new(),
             gruppi_sciolti: HashMap::new(),
             ordine_gruppi_sciolti: VecDeque::new(),
@@ -646,6 +653,7 @@ impl Relay {
     }
 
     fn rimuovi_gruppo_e_indici(&mut self, group_id: &GroupId) -> Option<GruppoAttivo> {
+        self.chiamate_gruppo.remove(group_id);
         let gruppo = self.gruppi.remove(group_id)?;
         let mut identita_toccate = HashSet::new();
         identita_toccate.insert(gruppo.creatore_id.clone());
@@ -1042,6 +1050,111 @@ impl Relay {
                 updated_at,
                 firma,
             } => self.aggiorna_nickname(&sessione, richiesta, nickname, updated_at, firma),
+            ComandoRelay::InvitaChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                call_id,
+                video,
+                corpo,
+            } => self.invita_chiamata(ComandoInvitaChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                call_id,
+                video,
+                corpo,
+            }),
+            ComandoRelay::AccettaChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                video,
+                corpo,
+            } => self.accetta_chiamata(ComandoAccettaChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                video,
+                corpo,
+            }),
+            ComandoRelay::InviaIceChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                corpo,
+            } => self.invia_ice_chiamata(ComandoIceChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                corpo,
+            }),
+            ComandoRelay::ChiudiChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                motivo,
+            } => self.chiudi_chiamata(ComandoChiudiChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                motivo,
+            }),
+            ComandoRelay::AggiornaStatoMediaChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                corpo,
+            } => self.aggiorna_stato_media_chiamata(ComandoStatoMediaChiamata {
+                sessione,
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                corpo,
+            }),
+            ComandoRelay::UniscitiChiamataGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                video,
+            } => self.unisciti_chiamata_gruppo(&sessione, richiesta, group_id, video),
+            ComandoRelay::LasciaChiamataGruppo {
+                sessione,
+                richiesta,
+                group_id,
+            } => self.lascia_chiamata_gruppo(&sessione, richiesta, group_id),
+            ComandoRelay::SegnalaChiamataGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                destinatario,
+                destinatario_device_id,
+                tipo,
+                corpo,
+            } => self.segnala_chiamata_gruppo(ComandoSegnaleChiamataGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                destinatario,
+                destinatario_device_id,
+                tipo,
+                corpo,
+            }),
         };
         (risultato, None, esito_coda)
     }

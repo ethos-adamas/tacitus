@@ -1,6 +1,10 @@
 import { useCallback } from 'react';
 import { solveContactRequestPowAsync } from '../../infrastructure/protocol/powSolver';
-import { haNicknameLocale, parseNicknameLocale } from '../../domain/relazioni';
+import {
+  haNicknameLocale,
+  normalizzaNicknameContestoGruppo,
+  parseNicknameLocale,
+} from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { extractTacitusIdInput } from '../../infrastructure/contacts/contactLink';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
@@ -13,14 +17,20 @@ import {
 } from '../store/eventi';
 import { avvisoMostrato } from '../store/feedbackSlice';
 import { useDispatch, useStore } from '../store/hooks';
-import { contattoNicknameLocaleImpostato } from '../store/relazioniSlice';
+import {
+  contattoNicknameLocaleImpostato,
+  intentoCreato,
+} from '../store/relazioniSlice';
 
 export const useRelazioni = () => {
   const dispatch = useDispatch();
   const store = useStore();
 
   const creaIntento = useCallback(
-    async (tacitusIdInserito: string): Promise<void> => {
+    async (
+      tacitusIdInserito: string,
+      options?: { nicknameContestoGruppo?: string },
+    ): Promise<void> => {
       const tacitusId = extractTacitusIdInput(tacitusIdInserito);
       const identita = store.getState().identitaLocale;
       if (identita.stato !== 'pronta') {
@@ -34,8 +44,14 @@ export const useRelazioni = () => {
         tacitusId,
       );
       leggiRelay().inviaRichiestaContatto(tacitusId, powNonce);
+      const nicknameContestoGruppo = normalizzaNicknameContestoGruppo(
+        options?.nicknameContestoGruppo,
+      );
+      if (nicknameContestoGruppo) {
+        dispatch(intentoCreato({ tacitusId, nicknameContestoGruppo }));
+      }
     },
-    [store],
+    [dispatch, store],
   );
 
   const riattiva = useCallback(

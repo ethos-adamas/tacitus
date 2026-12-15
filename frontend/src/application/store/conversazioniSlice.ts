@@ -1,6 +1,8 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import {
+  applicaMessaggioFissato,
   creaConversazione,
+  unisciMessaggiFissati,
   type Conversazione,
 } from '../../domain/conversazioni';
 import {
@@ -8,6 +10,7 @@ import {
   applicaReazione,
   rimuoviReazioneNonLetta,
   type Messaggio,
+  type MessaggioFissato,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import { unisciMessaggiCronologici } from '../../domain/mergeIdentita';
@@ -22,6 +25,7 @@ import {
   contattoRimosso,
   gruppoSelezionato,
   messaggiSalvatiSelezionati,
+  messaggioFissatoApplicato,
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
@@ -42,7 +46,18 @@ const conversazioniSlice = createSlice({
     conversazioniCaricate: (
       _state,
       { payload }: PayloadAction<ConversazioniState>,
-    ) => ({ ...payload, idConversazioneAttiva: undefined }),
+    ) => {
+      const perContatto: Record<TacitusId, Conversazione> = {};
+      for (const [id, conv] of Object.entries(payload.perContatto) as Array<
+        [TacitusId, Conversazione]
+      >) {
+        perContatto[id] = {
+          ...conv,
+          messaggiFissati: conv.messaggiFissati ?? [],
+        };
+      }
+      return { perContatto, idConversazioneAttiva: undefined };
+    },
     conversazioneSelezionata: (
       state,
       { payload }: PayloadAction<TacitusId | undefined>,
@@ -91,7 +106,11 @@ const conversazioniSlice = createSlice({
       state,
       {
         payload,
-      }: PayloadAction<{ tacitusId: TacitusId; messaggi: Messaggio[] }>,
+      }: PayloadAction<{
+        tacitusId: TacitusId;
+        messaggi: Messaggio[];
+        messaggiFissati?: MessaggioFissato[];
+      }>,
     ) => {
       const conversazione =
         state.perContatto[payload.tacitusId] ??
@@ -103,6 +122,34 @@ const conversazioniSlice = createSlice({
         payload.messaggi,
       );
       conversazione.messaggi = uniti;
+      if (payload.messaggiFissati !== undefined) {
+        conversazione.messaggiFissati = unisciMessaggiFissati(
+          conversazione.messaggiFissati ?? [],
+          payload.messaggiFissati,
+        );
+      }
+    },
+    messaggioFissatoSincronizzatoApplicato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        tacitusId: TacitusId;
+        targetMessageId: string;
+        fissato: boolean;
+        fissatoIl: number;
+        fissatoDa: TacitusId;
+      }>,
+    ) => {
+      const conversazione = state.perContatto[payload.tacitusId];
+      if (!conversazione) return;
+      conversazione.messaggiFissati = applicaMessaggioFissato(
+        conversazione.messaggiFissati ?? [],
+        payload.targetMessageId,
+        payload.fissato,
+        payload.fissatoIl,
+        payload.fissatoDa,
+      );
     },
     reazioneSincronizzataApplicata: (
       state,
@@ -196,7 +243,11 @@ const conversazioniSlice = createSlice({
         ) {
           conversazione.messaggi.push(payload.messaggio);
         }
-        if (!payload.messaggio.album && !payload.messaggio.file) {
+        if (
+          !payload.messaggio.album &&
+          !payload.messaggio.file &&
+          !payload.messaggio.vocale
+        ) {
           conversazione.bozza = '';
           delete conversazione.rispostaInCorso;
         }
@@ -210,6 +261,11 @@ const conversazioniSlice = createSlice({
         conversazione.messaggi = conversazione.messaggi.filter(
           messaggio => messaggio.id !== payload.messageId,
         );
+        if (conversazione.messaggiFissati?.length) {
+          conversazione.messaggiFissati = conversazione.messaggiFissati.filter(
+            item => item.messageId !== payload.messageId,
+          );
+        }
         if (conversazione.bozza === '') {
           conversazione.bozza = payload.testo;
         }
@@ -243,6 +299,17 @@ const conversazioniSlice = createSlice({
           accodaReazioneNonLetta(conversazione, payload.targetMessageId);
         }
       })
+      .addCase(messaggioFissatoApplicato, (state, { payload }) => {
+        const conversazione = state.perContatto[payload.tacitusId];
+        if (!conversazione) return;
+        conversazione.messaggiFissati = applicaMessaggioFissato(
+          conversazione.messaggiFissati ?? [],
+          payload.targetMessageId,
+          payload.fissato,
+          payload.fissatoIl,
+          payload.fissatoDa,
+        );
+      })
       .addCase(gruppoSelezionato, (state, { payload }) => {
         if (payload !== undefined) {
           state.idConversazioneAttiva = undefined;
@@ -262,6 +329,7 @@ export const {
   conversazioniCaricate,
   letturaConversazioneSincronizzata,
   messaggiConversazioneUniti,
+  messaggioFissatoSincronizzatoApplicato,
   reazioneNonLettaVisitata,
   reazioneSincronizzataApplicata,
   rispostaImpostata,

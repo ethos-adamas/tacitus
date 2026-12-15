@@ -2,11 +2,14 @@ import { MAX_GROUP_MENTIONS } from '../../domain/gruppi';
 import {
   isValidFileMimeType,
   isValidFileName,
+  isValidPinTargetMessageId,
   isValidReactionEmoji,
   isValidReplyExcerpt,
   isValidReplyMessageId,
   MAX_GROUP_FILE_BYTES,
   MAX_MESSAGE_LENGTH,
+  parseMessaggioVocale,
+  type MessaggioVocale,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
@@ -31,6 +34,13 @@ export type ContenutoMessaggio =
   | { type: 'chat.mention'; text: string; mentions: TacitusId[] }
   | { type: 'chat.contact'; tacitusId: TacitusId; nickname: string }
   | { type: 'chat.reaction'; targetMessageId: string; emoji: string | null }
+  | {
+      type: 'chat.pin';
+      targetMessageId: string;
+      pinned: boolean;
+      pinnedAt: number;
+    }
+  | { type: 'chat.voice'; vocale: MessaggioVocale }
   | { type: 'group.album.start'; id: string; sizes: number[] }
   | {
       type: 'group.album.chunk';
@@ -180,6 +190,33 @@ const parseKnownContenuto = (
         emoji,
       };
     }
+    case 'chat.pin': {
+      const targetMessageId = stringOf(item.targetMessageId);
+      if (!isValidPinTargetMessageId(targetMessageId)) return invalidContent();
+      if (typeof item.pinned !== 'boolean') return invalidContent();
+      const pinnedAt = item.pinnedAt;
+      if (
+        typeof pinnedAt !== 'number' ||
+        !Number.isSafeInteger(pinnedAt) ||
+        pinnedAt < 0
+      ) {
+        return invalidContent();
+      }
+      return {
+        type: 'chat.pin',
+        targetMessageId,
+        pinned: item.pinned,
+        pinnedAt: pinnedAt === 0 ? 0 : pinnedAt,
+      };
+    }
+    case 'chat.voice': {
+      const vocale = parseMessaggioVocale(item);
+      if (!vocale) return invalidContent();
+      return {
+        type: 'chat.voice',
+        vocale,
+      };
+    }
     case 'group.album.start': {
       if (!validAlbumId(item.id) || !Array.isArray(item.sizes)) {
         return invalidContent();
@@ -303,6 +340,23 @@ export const serializeContenutoMessaggio = (
     contenuto.type === 'group.file.chunk'
   ) {
     const encoded = JSON.stringify(contenuto);
+    if (encoded.length > MAX_CONTENT_JSON_LENGTH) return invalidContent();
+    return encoded;
+  }
+  if (contenuto.type === 'chat.voice') {
+    const vocale = parseMessaggioVocale(contenuto.vocale);
+    if (!vocale) return invalidContent();
+    const encoded = JSON.stringify({
+      type: 'chat.voice',
+      blobId: vocale.blobId,
+      key: vocale.key,
+      iv: vocale.iv,
+      sha256: vocale.sha256,
+      mimeType: vocale.mimeType,
+      durationMs: vocale.durationMs,
+      sizeBytes: vocale.sizeBytes,
+      waveform: vocale.waveform,
+    });
     if (encoded.length > MAX_CONTENT_JSON_LENGTH) return invalidContent();
     return encoded;
   }

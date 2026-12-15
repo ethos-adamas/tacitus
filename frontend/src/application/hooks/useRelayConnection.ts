@@ -32,6 +32,7 @@ import {
   relayInConnessione,
   richiestaContattoRicevuta,
   richiestaContattoRimossa,
+  statoCrittograficoAggiornato,
   statoGruppoRicevuto,
   syncDispositivoRicevuto,
 } from '../store/eventi';
@@ -43,6 +44,10 @@ import {
   statoDispositiviAggiornato,
 } from '../store/dispositiviSlice';
 import { applyLocalNicknameUpdate } from '../identity/applyLocalNicknameUpdate';
+import {
+  erroreChiamataImpostato,
+  iceServersImpostati,
+} from '../store/chiamateSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
 import { membroGruppoNicknameAggiornato } from '../store/gruppiSlice';
 import { identitaLocaleSostituitaDaAltraScheda } from '../store/identitaLocaleSlice';
@@ -52,15 +57,27 @@ import {
 } from '../store/notificheSlice';
 import { contattoNicknameAggiornato } from '../store/relazioniSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
+import { createCallManager } from '../../infrastructure/calls/callManager';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { startTabSessionGuard } from '../../infrastructure/layout/tabSessionGuard';
-import { createRelayConnection } from '../../infrastructure/relay/relayConnection';
 import {
+  azzeraMediaToken,
+  impostaMediaToken,
+} from '../../infrastructure/media/mediaSessionToken';
+import { createRelayConnection } from '../../infrastructure/relay/relayConnection';
+import { RELAY_ERROR_LABELS } from '../../infrastructure/relay/relayFrame';
+import {
+  leggiRelay,
   registraRelay,
   rimuoviRelay,
 } from '../../infrastructure/relay/relayAttivo';
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
+import {
+  createDefaultCallCryptoPort,
+  registerCallManager,
+  unregisterCallManager,
+} from './useChiamate';
 
 export const useRelayConnection = (): void => {
   const dispatch = useDispatch();
@@ -76,9 +93,35 @@ export const useRelayConnection = (): void => {
     let queueDrained = false;
     let superseded = false;
     let relay: ReturnType<typeof createRelayConnection> | undefined;
+    const readCurrentIdentity = () => {
+      try {
+        return leggiIdentitaLocale();
+      } catch {
+        return undefined;
+      }
+    };
+    const callManager = createCallManager({
+      dispatch: store.dispatch,
+      getState: store.getState,
+      getIdentity: readCurrentIdentity,
+      getRelay: leggiRelay,
+      crypto: createDefaultCallCryptoPort({
+        onCryptoStateMutated: () => {
+          store.dispatch(statoCrittograficoAggiornato());
+        },
+      }),
+    });
+    registerCallManager(callManager);
+    const teardownCallRuntime = () => {
+      azzeraMediaToken();
+      callManager.terminaChiamata('hangup');
+      callManager.dispose();
+      unregisterCallManager(callManager);
+    };
     const handleSuperseded = () => {
       if (superseded) return;
       superseded = true;
+      teardownCallRuntime();
       relay?.close();
       sessioniSicureAttive.eliminaTutte();
       sessioniGruppoAttive.eliminaTutti();
@@ -91,7 +134,47 @@ export const useRelayConnection = (): void => {
     relay = createRelayConnection({
       leggiBlocchi: () =>
         Object.keys(store.getState().relazioni.blocchi) as TacitusId[],
+      onCallError: error => {
+        const label =
+          RELAY_ERROR_LABELS[error.codice] ??
+          'Operazione di chiamata non riuscita.';
+        const active = store.getState().chiamate.chiamataAttiva;
+        if (error.azione === 'invite' || error.azione === 'accept') {
+          if (
+            active?.scopeKind === 'contatto' &&
+            (!error.callId || active.callId === error.callId)
+          ) {
+            callManager.gestisciChiamataTerminata({
+              fromId: active.scopeId as TacitusId,
+              ...(active.peerDeviceId
+                ? { fromDeviceId: active.peerDeviceId }
+                : {}),
+              callId: active.callId,
+              reason: 'hangup',
+            });
+          }
+          dispatch(erroreChiamataImpostato(label));
+          return;
+        }
+        if (error.azione === 'group-join') {
+          if (
+            active?.scopeKind === 'gruppo' &&
+            (!error.groupId || active.scopeId === error.groupId)
+          ) {
+            callManager.terminaChiamata('hangup');
+          }
+          dispatch(erroreChiamataImpostato(label));
+          return;
+        }
+        const isExpectedRace =
+          error.codice === 'contact_unavailable' ||
+          error.codice === 'group_unavailable';
+        if (!isExpectedRace) {
+          dispatch(erroreChiamataImpostato(label));
+        }
+      },
       onDeviceRevoked: () => {
+        teardownCallRuntime();
         sessioniSicureAttive.eliminaTutte();
         sessioniGruppoAttive.eliminaTutti();
         relay?.close();
@@ -99,6 +182,18 @@ export const useRelayConnection = (): void => {
       },
       onDisconnected: () => {
         queueDrained = false;
+        azzeraMediaToken();
+        const incoming = store.getState().chiamate.chiamataInArrivo;
+        if (incoming) {
+          callManager.gestisciChiamataTerminata({
+            fromId: incoming.fromId,
+            ...(incoming.fromDeviceId
+              ? { fromDeviceId: incoming.fromDeviceId }
+              : {}),
+            callId: incoming.callId,
+            reason: 'timeout',
+          });
+        }
         dispatch(relayDisconnesso());
       },
       onError: message => dispatch(erroreMostrato(message)),
@@ -379,6 +474,35 @@ export const useRelayConnection = (): void => {
               }),
             );
             break;
+          case 'chiamata-inviata':
+            break;
+          case 'chiamata-ricevuta':
+            callManager.gestisciChiamataRicevuta(frame);
+            break;
+          case 'chiamata-accettata':
+            void callManager.gestisciChiamataAccettata(frame);
+            break;
+          case 'chiamata-ice':
+            void callManager.gestisciIceRicevuto(frame);
+            break;
+          case 'chiamata-terminata':
+            callManager.gestisciChiamataTerminata(frame);
+            break;
+          case 'chiamata-stato-media':
+            void callManager.gestisciStatoMediaRicevuto(frame);
+            break;
+          case 'stato-chiamata-gruppo':
+            void callManager.gestisciStatoChiamataGruppo(frame);
+            break;
+          case 'partecipante-chiamata-gruppo-entrato':
+            void callManager.gestisciPartecipanteGruppoEntrato(frame);
+            break;
+          case 'partecipante-chiamata-gruppo-uscito':
+            void callManager.gestisciPartecipanteGruppoUscito(frame);
+            break;
+          case 'segnale-chiamata-gruppo':
+            void callManager.gestisciSegnaleChiamataGruppo(frame);
+            break;
           case 'autenticazione-richiesta':
           case 'autenticazione-completata':
           case 'errore':
@@ -387,14 +511,20 @@ export const useRelayConnection = (): void => {
       },
       onStateChanged: (state, meta) => {
         queueDrained = false;
-        if (state === 'online' && (meta?.nickname || meta?.identityNickname)) {
-          void applyLocalNicknameUpdate({
-            dispatch,
-            getState: store.getState,
-            nickname: meta.nickname,
-            aggiornatoIl: meta.nicknameUpdatedAt,
-            identityNickname: meta.identityNickname,
-          });
+        if (state === 'online') {
+          impostaMediaToken(meta?.mediaToken);
+          if (meta?.iceServers !== undefined) {
+            dispatch(iceServersImpostati(meta.iceServers));
+          }
+          if (meta?.nickname || meta?.identityNickname) {
+            void applyLocalNicknameUpdate({
+              dispatch,
+              getState: store.getState,
+              nickname: meta.nickname,
+              aggiornatoIl: meta.nicknameUpdatedAt,
+              identityNickname: meta.identityNickname,
+            });
+          }
         }
         dispatch(
           state === 'online'
@@ -412,6 +542,7 @@ export const useRelayConnection = (): void => {
     relay.connect(leggiIdentitaLocale());
     return () => {
       stopTabGuard();
+      teardownCallRuntime();
       rimuoviRelay(relay);
       relay.close();
     };

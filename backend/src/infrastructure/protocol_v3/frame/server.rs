@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::application::{ports::coordinatore_relay::ErroreCoordinatore, relay::EventoSessione};
 use crate::domain::{
+    chiamate::{MotivoFineChiamata, TipoSegnaleChiamataGruppo},
     dispositivi::{DeviceId, TipoSyncDispositivo},
     gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
     identita::TacitusId,
@@ -62,6 +63,16 @@ pub const TIPI_FRAME_SERVER_WIRE: &[&str] = &[
     "identity.nickname.updated",
     "contact.nickname.updated",
     "group.member.nickname.updated",
+    "call.sent",
+    "call.invited",
+    "call.accepted",
+    "call.ice",
+    "call.ended",
+    "call.media_state",
+    "group.call.state",
+    "group.call.participant_joined",
+    "group.call.participant_left",
+    "group.call.signal",
     "error",
 ];
 
@@ -107,6 +118,45 @@ fn deserialize_error_code<'de, D: Deserializer<'de>>(
         .iter()
         .find_map(|(_, code)| (*code == raw).then_some(*code))
         .ok_or_else(|| de::Error::custom("codice errore sconosciuto"))
+}
+
+fn deserialize_call_end_reason<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<&'static str, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    MotivoFineChiamata::parse_server(&raw)
+        .map(MotivoFineChiamata::as_str)
+        .ok_or_else(|| de::Error::custom("motivo fine chiamata sconosciuto"))
+}
+
+fn deserialize_group_call_signal_kind<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<&'static str, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    TipoSegnaleChiamataGruppo::parse(&raw)
+        .map(TipoSegnaleChiamataGruppo::as_str)
+        .ok_or_else(|| de::Error::custom("tipo segnale chiamata gruppo sconosciuto"))
+}
+
+fn option_vec_is_empty<T>(value: &Option<Vec<T>>) -> bool {
+    value.as_ref().is_none_or(Vec::is_empty)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IceServerConfigWire {
+    pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartecipanteChiamataGruppoWire {
+    pub tacitus_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    pub video: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,6 +222,10 @@ pub enum FrameServer {
         vapid_public_key: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blocked_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        media_token: Option<String>,
+        #[serde(default, skip_serializing_if = "option_vec_is_empty")]
+        ice_servers: Option<Vec<IceServerConfigWire>>,
     },
     #[serde(rename = "queue.drained")]
     CodaOfflineDrenata { v: u8 },
@@ -520,6 +574,117 @@ pub enum FrameServer {
         nickname: String,
         updated_at: u64,
     },
+    #[serde(rename = "call.sent")]
+    ChiamataInviata {
+        v: u8,
+        request_id: String,
+        to_id: String,
+        call_id: String,
+    },
+    #[serde(rename = "call.invited")]
+    ChiamataInvitata {
+        v: u8,
+        from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
+        call_id: String,
+        video: bool,
+        #[serde(
+            serialize_with = "serialize_arc_str",
+            deserialize_with = "deserialize_arc_str"
+        )]
+        body: Arc<str>,
+    },
+    #[serde(rename = "call.accepted")]
+    ChiamataAccettata {
+        v: u8,
+        from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
+        call_id: String,
+        video: bool,
+        #[serde(
+            serialize_with = "serialize_arc_str",
+            deserialize_with = "deserialize_arc_str"
+        )]
+        body: Arc<str>,
+    },
+    #[serde(rename = "call.ice")]
+    IceChiamataRicevuto {
+        v: u8,
+        from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
+        call_id: String,
+        #[serde(
+            serialize_with = "serialize_arc_str",
+            deserialize_with = "deserialize_arc_str"
+        )]
+        body: Arc<str>,
+    },
+    #[serde(rename = "call.ended")]
+    ChiamataTerminata {
+        v: u8,
+        from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
+        call_id: String,
+        #[serde(deserialize_with = "deserialize_call_end_reason")]
+        reason: StrStatica,
+    },
+    #[serde(rename = "call.media_state")]
+    StatoMediaChiamataRicevuto {
+        v: u8,
+        from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
+        call_id: String,
+        #[serde(
+            serialize_with = "serialize_arc_str",
+            deserialize_with = "deserialize_arc_str"
+        )]
+        body: Arc<str>,
+    },
+    #[serde(rename = "group.call.state")]
+    StatoChiamataGruppo {
+        v: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        group_id: String,
+        participants: Vec<PartecipanteChiamataGruppoWire>,
+    },
+    #[serde(rename = "group.call.participant_joined")]
+    PartecipanteChiamataGruppoEntrato {
+        v: u8,
+        group_id: String,
+        tacitus_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
+        video: bool,
+    },
+    #[serde(rename = "group.call.participant_left")]
+    PartecipanteChiamataGruppoUscito {
+        v: u8,
+        group_id: String,
+        tacitus_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
+    },
+    #[serde(rename = "group.call.signal")]
+    SegnaleChiamataGruppoRicevuto {
+        v: u8,
+        group_id: String,
+        from_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_device_id: Option<String>,
+        #[serde(deserialize_with = "deserialize_group_call_signal_kind")]
+        signal_kind: StrStatica,
+        #[serde(
+            serialize_with = "serialize_arc_str",
+            deserialize_with = "deserialize_arc_str"
+        )]
+        body: Arc<str>,
+    },
     #[serde(rename = "error")]
     Errore {
         v: u8,
@@ -532,13 +697,26 @@ pub enum FrameServer {
 
 impl FrameServer {
     pub fn da_evento_con_vapid(evento: EventoSessione, vapid_public_key: Option<&str>) -> Self {
+        Self::da_evento_con_contesto_auth(evento, vapid_public_key, None, None)
+    }
+
+    pub fn da_evento_con_contesto_auth(
+        evento: EventoSessione,
+        vapid_public_key: Option<&str>,
+        media_token: Option<String>,
+        ice_servers: Option<Vec<IceServerConfigWire>>,
+    ) -> Self {
         let mut frame = Self::from(evento);
         if let Self::AutenticazioneCompletata {
-            vapid_public_key: slot,
+            vapid_public_key: vapid_slot,
+            media_token: media_slot,
+            ice_servers: ice_slot,
             ..
         } = &mut frame
         {
-            *slot = vapid_public_key.map(str::to_owned);
+            *vapid_slot = vapid_public_key.map(str::to_owned);
+            *media_slot = media_token;
+            *ice_slot = ice_servers.filter(|servers| !servers.is_empty());
         }
         frame
     }
@@ -592,6 +770,16 @@ impl FrameServer {
             Self::NicknameIdentitaAggiornato { .. } => "identity.nickname.updated",
             Self::NicknameContattoAggiornato { .. } => "contact.nickname.updated",
             Self::NicknameMembroGruppoAggiornato { .. } => "group.member.nickname.updated",
+            Self::ChiamataInviata { .. } => "call.sent",
+            Self::ChiamataInvitata { .. } => "call.invited",
+            Self::ChiamataAccettata { .. } => "call.accepted",
+            Self::IceChiamataRicevuto { .. } => "call.ice",
+            Self::ChiamataTerminata { .. } => "call.ended",
+            Self::StatoMediaChiamataRicevuto { .. } => "call.media_state",
+            Self::StatoChiamataGruppo { .. } => "group.call.state",
+            Self::PartecipanteChiamataGruppoEntrato { .. } => "group.call.participant_joined",
+            Self::PartecipanteChiamataGruppoUscito { .. } => "group.call.participant_left",
+            Self::SegnaleChiamataGruppoRicevuto { .. } => "group.call.signal",
             Self::Errore { .. } => "error",
         }
     }
@@ -808,6 +996,8 @@ impl From<EventoSessione> for FrameServer {
                 key_bundle,
                 vapid_public_key: None,
                 blocked_ids: blocked_ids.into_iter().map(|id| id.to_string()).collect(),
+                media_token: None,
+                ice_servers: None,
             },
             EventoSessione::CodaOfflineDrenata => Self::CodaOfflineDrenata {
                 v: VERSIONE_PROTOCOLLO,
@@ -1279,6 +1469,133 @@ impl From<EventoSessione> for FrameServer {
                 tacitus_id: tacitus_id.to_string(),
                 nickname,
                 updated_at,
+            },
+            EventoSessione::ChiamataInviata {
+                richiesta,
+                destinatario,
+                call_id,
+            } => Self::ChiamataInviata {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.as_str().to_owned(),
+                to_id: destinatario.to_string(),
+                call_id: call_id.to_string(),
+            },
+            EventoSessione::ChiamataInvitata {
+                mittente,
+                mittente_device_id,
+                call_id,
+                video,
+                corpo,
+            } => Self::ChiamataInvitata {
+                v: VERSIONE_PROTOCOLLO,
+                from_id: mittente.to_string(),
+                from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
+                call_id: call_id.to_string(),
+                video,
+                body: corpo.into_arc_str(),
+            },
+            EventoSessione::ChiamataAccettata {
+                mittente,
+                mittente_device_id,
+                call_id,
+                video,
+                corpo,
+            } => Self::ChiamataAccettata {
+                v: VERSIONE_PROTOCOLLO,
+                from_id: mittente.to_string(),
+                from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
+                call_id: call_id.to_string(),
+                video,
+                body: corpo.into_arc_str(),
+            },
+            EventoSessione::IceChiamataRicevuto {
+                mittente,
+                mittente_device_id,
+                call_id,
+                corpo,
+            } => Self::IceChiamataRicevuto {
+                v: VERSIONE_PROTOCOLLO,
+                from_id: mittente.to_string(),
+                from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
+                call_id: call_id.to_string(),
+                body: corpo.into_arc_str(),
+            },
+            EventoSessione::ChiamataTerminata {
+                mittente,
+                mittente_device_id,
+                call_id,
+                motivo,
+            } => Self::ChiamataTerminata {
+                v: VERSIONE_PROTOCOLLO,
+                from_id: mittente.to_string(),
+                from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
+                call_id: call_id.to_string(),
+                reason: motivo.as_str(),
+            },
+            EventoSessione::StatoMediaChiamataRicevuto {
+                mittente,
+                mittente_device_id,
+                call_id,
+                corpo,
+            } => Self::StatoMediaChiamataRicevuto {
+                v: VERSIONE_PROTOCOLLO,
+                from_id: mittente.to_string(),
+                from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
+                call_id: call_id.to_string(),
+                body: corpo.into_arc_str(),
+            },
+            EventoSessione::StatoChiamataGruppo {
+                richiesta,
+                group_id,
+                partecipanti,
+            } => Self::StatoChiamataGruppo {
+                v: VERSIONE_PROTOCOLLO,
+                request_id: richiesta.map(|id| id.as_str().to_owned()),
+                group_id: group_id.to_string(),
+                participants: partecipanti
+                    .into_iter()
+                    .map(|p| PartecipanteChiamataGruppoWire {
+                        tacitus_id: p.tacitus_id.to_string(),
+                        device_id: p.device_id.map(|d| d.as_str().to_owned()),
+                        video: p.video,
+                    })
+                    .collect(),
+            },
+            EventoSessione::PartecipanteChiamataGruppoEntrato {
+                group_id,
+                tacitus_id,
+                device_id,
+                video,
+            } => Self::PartecipanteChiamataGruppoEntrato {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                tacitus_id: tacitus_id.to_string(),
+                device_id: device_id.map(|d| d.as_str().to_owned()),
+                video,
+            },
+            EventoSessione::PartecipanteChiamataGruppoUscito {
+                group_id,
+                tacitus_id,
+                device_id,
+            } => Self::PartecipanteChiamataGruppoUscito {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                tacitus_id: tacitus_id.to_string(),
+                device_id: device_id.map(|d| d.as_str().to_owned()),
+            },
+            EventoSessione::SegnaleChiamataGruppoRicevuto {
+                group_id,
+                mittente,
+                mittente_device_id,
+                tipo,
+                corpo,
+            } => Self::SegnaleChiamataGruppoRicevuto {
+                v: VERSIONE_PROTOCOLLO,
+                group_id: group_id.to_string(),
+                from_id: mittente.to_string(),
+                from_device_id: mittente_device_id.map(|d| d.as_str().to_owned()),
+                signal_kind: tipo.as_str(),
+                body: corpo.into_arc_str(),
             },
         }
     }

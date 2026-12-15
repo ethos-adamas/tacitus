@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::domain::{
+    chiamate::{CallId, MotivoFineChiamata, PartecipanteChiamataGruppo, TipoSegnaleChiamataGruppo},
     dispositivi::{
         DeviceId, PasskeyIdentita, RevocaDispositivo, StatoDispositivoOnline, TipoSyncDispositivo,
     },
@@ -226,6 +227,66 @@ pub enum EventoSessione {
         tacitus_id: TacitusId,
         nickname: String,
         updated_at: u64,
+    },
+    ChiamataInviata {
+        richiesta: RichiestaId,
+        destinatario: TacitusId,
+        call_id: CallId,
+    },
+    ChiamataInvitata {
+        mittente: TacitusId,
+        mittente_device_id: Option<DeviceId>,
+        call_id: CallId,
+        video: bool,
+        corpo: CorpoCifrato,
+    },
+    ChiamataAccettata {
+        mittente: TacitusId,
+        mittente_device_id: Option<DeviceId>,
+        call_id: CallId,
+        video: bool,
+        corpo: CorpoCifrato,
+    },
+    IceChiamataRicevuto {
+        mittente: TacitusId,
+        mittente_device_id: Option<DeviceId>,
+        call_id: CallId,
+        corpo: CorpoCifrato,
+    },
+    ChiamataTerminata {
+        mittente: TacitusId,
+        mittente_device_id: Option<DeviceId>,
+        call_id: CallId,
+        motivo: MotivoFineChiamata,
+    },
+    StatoMediaChiamataRicevuto {
+        mittente: TacitusId,
+        mittente_device_id: Option<DeviceId>,
+        call_id: CallId,
+        corpo: CorpoCifrato,
+    },
+    StatoChiamataGruppo {
+        richiesta: Option<RichiestaId>,
+        group_id: GroupId,
+        partecipanti: Vec<PartecipanteChiamataGruppo>,
+    },
+    PartecipanteChiamataGruppoEntrato {
+        group_id: GroupId,
+        tacitus_id: TacitusId,
+        device_id: Option<DeviceId>,
+        video: bool,
+    },
+    PartecipanteChiamataGruppoUscito {
+        group_id: GroupId,
+        tacitus_id: TacitusId,
+        device_id: Option<DeviceId>,
+    },
+    SegnaleChiamataGruppoRicevuto {
+        group_id: GroupId,
+        mittente: TacitusId,
+        mittente_device_id: Option<DeviceId>,
+        tipo: TipoSegnaleChiamataGruppo,
+        corpo: CorpoCifrato,
     },
 }
 

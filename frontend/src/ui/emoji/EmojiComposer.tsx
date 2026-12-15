@@ -38,6 +38,10 @@ type Props = {
   theme: Tema;
   value: string;
   attachment?: ReactNode;
+  isRecording?: boolean;
+  isRecordingLocked?: boolean;
+  recordingBar?: ReactNode;
+  rightAction?: ReactNode;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   ariaControls?: string;
   ariaExpanded?: boolean;
@@ -91,8 +95,12 @@ const EmojiComposer = ({
   canSendWithoutText = false,
   disabled,
   inputRef,
+  isRecording = false,
+  isRecordingLocked,
   maxLength,
   placeholder,
+  recordingBar,
+  rightAction,
   theme,
   value,
   attachment,
@@ -117,8 +125,8 @@ const EmojiComposer = ({
   const sendTouchRef = useRef<
     { identifier: number; keepFocus: boolean } | undefined
   >(undefined);
-  const pickerVisible = pickerOpen && !disabled;
-  const visibleSuggestions = disabled ? [] : suggestions;
+  const pickerVisible = pickerOpen && !disabled && !isRecording;
+  const visibleSuggestions = disabled || isRecording ? [] : suggestions;
   const safeSelected =
     visibleSuggestions.length > 0
       ? Math.min(selected, visibleSuggestions.length - 1)
@@ -323,7 +331,7 @@ const EmojiComposer = ({
 
   useLayoutEffect(() => {
     resizeTextarea();
-  }, [resizeTextarea, value]);
+  }, [isRecording, resizeTextarea, value]);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -350,7 +358,7 @@ const EmojiComposer = ({
       observer?.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [resizeTextarea]);
+  }, [isRecording, resizeTextarea]);
 
   useEffect(() => {
     if (!pickerVisible && !visibleSuggestions.length) return;
@@ -464,9 +472,12 @@ const EmojiComposer = ({
       ? `emoji-suggestion-${safeSelected}`
       : undefined;
 
+  const recordingLocked =
+    isRecording && (Boolean(isRecordingLocked) || rightAction === null);
+
   return (
     <div
-      className={`composer${attachment ? '' : ' composer-no-attachment'}`}
+      className={`composer${attachment ? '' : ' composer-no-attachment'}${isRecording ? ' composer-recording' : ''}${recordingLocked ? ' composer-recording-locked' : ''}`}
       ref={rootRef}>
       {visibleSuggestions.length > 0 && (
         <div
@@ -492,71 +503,81 @@ const EmojiComposer = ({
           onChoose={insertFromPicker}
         />
       )}
-      {attachment && (
-        <div
-          className="composer-attachment"
-          onPointerDown={handleAttachmentPointerDown}
-          onPointerEnter={handleAttachmentPointerEnter}
-          onClick={handleAttachmentClick}
-          onKeyDown={handleAttachmentKeyDown}>
-          {attachment}
-        </div>
+      {isRecording ? (
+        recordingBar
+      ) : (
+        <>
+          {attachment && (
+            <div
+              className="composer-attachment"
+              onPointerDown={handleAttachmentPointerDown}
+              onPointerEnter={handleAttachmentPointerEnter}
+              onClick={handleAttachmentClick}
+              onKeyDown={handleAttachmentKeyDown}>
+              {attachment}
+            </div>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            className="emoji-toggle icon-button"
+            disabled={disabled}
+            aria-label="Scegli un’emoji"
+            aria-expanded={pickerVisible}
+            onClick={togglePicker}>
+            <Smile size={22} aria-hidden="true" />
+          </Button>
+          <div className="message-input">
+            <TextArea
+              ref={setTextareaRef}
+              aria-label="Messaggio"
+              enterKeyHint="send"
+              rows={1}
+              value={value}
+              maxLength={maxLength}
+              placeholder={placeholder}
+              disabled={disabled}
+              role={listboxOpen ? 'combobox' : undefined}
+              aria-autocomplete={listboxOpen ? 'list' : undefined}
+              aria-controls={listboxOpen ? activeListboxId : undefined}
+              aria-expanded={listboxOpen ? true : undefined}
+              aria-activedescendant={
+                listboxOpen ? textAreaActiveDescendant : undefined
+              }
+              onFocus={handleFocus}
+              onClick={rememberSelection}
+              onSelect={rememberSelection}
+              onChange={changeMessage}
+              onKeyDown={onKeyDown}
+              onPaste={pasteFiles}
+            />
+            {value.length >= maxLength * 0.9 && (
+              <small>
+                {value.length}/{maxLength}
+              </small>
+            )}
+          </div>
+        </>
       )}
-      <Button
-        type="button"
-        variant="ghost"
-        className="emoji-toggle icon-button"
-        disabled={disabled}
-        aria-label="Scegli un’emoji"
-        aria-expanded={pickerVisible}
-        onClick={togglePicker}>
-        <Smile size={22} aria-hidden="true" />
-      </Button>
-      <div className="message-input">
-        <TextArea
-          ref={setTextareaRef}
-          aria-label="Messaggio"
-          enterKeyHint="send"
-          rows={1}
-          value={value}
-          maxLength={maxLength}
-          placeholder={placeholder}
-          disabled={disabled}
-          role={listboxOpen ? 'combobox' : undefined}
-          aria-autocomplete={listboxOpen ? 'list' : undefined}
-          aria-controls={listboxOpen ? activeListboxId : undefined}
-          aria-expanded={listboxOpen ? true : undefined}
-          aria-activedescendant={
-            listboxOpen ? textAreaActiveDescendant : undefined
-          }
-          onFocus={handleFocus}
-          onClick={rememberSelection}
-          onSelect={rememberSelection}
-          onChange={changeMessage}
-          onKeyDown={onKeyDown}
-          onPaste={pasteFiles}
-        />
-        {value.length >= maxLength * 0.9 && (
-          <small>
-            {value.length}/{maxLength}
-          </small>
-        )}
-      </div>
-      <Button
-        type="button"
-        variant="primary"
-        className="send"
-        aria-label="Invia"
-        disabled={sendDisabled}
-        onMouseDown={handleSendMouseDown}
-        onTouchStart={handleSendTouchStart}
-        onTouchEnd={handleSendTouchEnd}
-        onTouchCancel={handleSendTouchCancel}
-        onClick={onSend}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 3 22 12 3 21v-7h10v-4H3Z" />
-        </svg>
-      </Button>
+      {rightAction !== undefined ? (
+        rightAction
+      ) : (
+        <Button
+          type="button"
+          variant="primary"
+          className="send"
+          aria-label="Invia"
+          disabled={sendDisabled}
+          onMouseDown={handleSendMouseDown}
+          onTouchStart={handleSendTouchStart}
+          onTouchEnd={handleSendTouchEnd}
+          onTouchCancel={handleSendTouchCancel}
+          onClick={onSend}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 3 22 12 3 21v-7h10v-4H3Z" />
+          </svg>
+        </Button>
+      )}
     </div>
   );
 };

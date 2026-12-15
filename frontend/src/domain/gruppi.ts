@@ -1,8 +1,11 @@
+import { unisciMessaggiFissati } from './conversazioni';
 import {
   parseMessaggio,
   unisciMessaggiCronologici,
   type AllegatoFile,
   type ContattoCondiviso,
+  type MessaggioFissato,
+  type MessaggioVocale,
   type RiferimentoRisposta,
 } from './messaggi';
 import { parseTacitusId, type TacitusId } from './tacitusId';
@@ -76,6 +79,7 @@ export type MessaggioGruppo = {
   album?: { id: string; count: number };
   file?: AllegatoFile;
   contattoCondiviso?: ContattoCondiviso;
+  vocale?: MessaggioVocale;
   rispostaA?: RiferimentoRisposta;
   reazioni?: Record<TacitusId, string>;
   menzioni?: TacitusId[];
@@ -96,6 +100,7 @@ export type Gruppo = {
   nonLetti: number;
   rispostaInCorso?: RiferimentoRisposta;
   reazioniNonLette?: string[];
+  messaggiFissati?: MessaggioFissato[];
   silenziatoFinoA?: MuteGruppo;
   notificaMenzioniQuandoSilenziato?: boolean;
 };
@@ -266,6 +271,7 @@ export type GruppoSincronizzatoInput = {
   revoche?: Record<TacitusId, RevocaGruppo>;
   presenze?: Record<TacitusId, boolean>;
   messaggi: MessaggioGruppo[];
+  messaggiFissati?: MessaggioFissato[];
   silenziatoFinoA?: MuteGruppo | null;
   notificaMenzioniQuandoSilenziato?: boolean;
   incrementaNonLetti?: boolean;
@@ -334,6 +340,7 @@ export const riconciliaGruppoSincronizzato = (
       invitatiInAttesa: payload.invitatiInAttesa ?? {},
       revoche: payload.revoche ?? {},
       messaggi: [],
+      messaggiFissati: [],
       nonLetti: 0,
       bozza: '',
       ...(payload.silenziatoFinoA != null
@@ -411,6 +418,14 @@ export const riconciliaGruppoSincronizzato = (
     payload.messaggi,
   );
   gruppo.messaggi = uniti;
+  if (payload.messaggiFissati !== undefined) {
+    gruppo.messaggiFissati = unisciMessaggiFissati(
+      gruppo.messaggiFissati ?? [],
+      payload.messaggiFissati,
+    );
+  } else if (gruppo.messaggiFissati === undefined) {
+    gruppo.messaggiFissati = [];
+  }
   if (payload.incrementaNonLetti && !gruppoAttivo) {
     const nuoviRicevuti = payload.messaggi.filter(
       m => m.direzione === 'ricevuto' && !existingIds.has(m.id),

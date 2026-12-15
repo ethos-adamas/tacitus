@@ -9,6 +9,7 @@ spec:
   storageClassName: local-path
   resources:
     requests:
+      # Holds SQLite WAL state + offline queue + 7-day encrypted voice blobs (hard-capped at 256 MiB).
       storage: 1Gi
 ---
 apiVersion: apps/v1
@@ -65,6 +66,34 @@ spec:
                   name: tacitus-vapid
                   key: VAPID_SUBJECT
                   optional: true
+            # Optional ICE/STUN override (unset uses default public STUN servers; "" disables STUN).
+            - name: ICE_STUN_URLS
+              valueFrom:
+                secretKeyRef:
+                  name: tacitus-turn
+                  key: ICE_STUN_URLS
+                  optional: true
+            # Optional self-hosted coturn TURN relay (RFC 5389 --use-auth-secret ephemeral credentials).
+            # See deploy/coturn.yaml to deploy coturn and create the `tacitus-turn` Secret.
+            - name: TURN_URLS
+              valueFrom:
+                secretKeyRef:
+                  name: tacitus-turn
+                  key: TURN_URLS
+                  optional: true
+            - name: TURN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tacitus-turn
+                  key: TURN_SECRET
+                  optional: true
+            # Optional fixed HMAC-SHA256 secret for ephemeral voice media bearer tokens (random per boot if unset).
+            - name: MEDIA_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tacitus-media
+                  key: MEDIA_TOKEN_SECRET
+                  optional: true
           volumeMounts:
             - name: tacitus-data
               mountPath: /var/lib/tacitus
@@ -87,6 +116,7 @@ spec:
               memory: 64Mi
             limits:
               cpu: "1"
+              # Sized for active relay sessions, SQLite page cache, and concurrent 2 MiB voice blob uploads.
               memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false

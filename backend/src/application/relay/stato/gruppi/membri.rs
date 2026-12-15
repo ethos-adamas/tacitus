@@ -150,6 +150,8 @@ impl Relay {
         if rimuovi_invito {
             self.rimuovi_invito_accodato_con_esito(&destinatario, &group_id, esito_coda);
         }
+        let eventi_chiamata_uscita =
+            self.rimuovi_identita_da_chiamata_gruppo(&group_id, &destinatario);
         altri_verificati.sort();
         self.sincronizza_indice_gruppo_per_identita(&destinatario, &group_id);
 
@@ -161,6 +163,7 @@ impl Relay {
                 revoca: revoca.clone(),
             },
         }];
+        eventi.extend(eventi_chiamata_uscita);
 
         for attiva in self.tutte_sessioni_attive_identita(&mittente) {
             if attiva != sessione {
@@ -252,11 +255,20 @@ impl Relay {
                 }
             }
         }
+        let mut eventi_chiamata = Vec::new();
+        for group_id in &da_controllare {
+            eventi_chiamata.extend(self.rimuovi_dispositivo_da_chiamata_gruppo(
+                group_id,
+                identita,
+                device_id,
+                Some(sessione),
+            ));
+        }
         for group_id in da_controllare {
             self.sincronizza_indice_gruppo_per_identita(identita, &group_id);
             self.rimuovi_gruppo_se_inattivo(&group_id);
         }
-        notifiche
+        let mut eventi: Vec<EventoRelay> = notifiche
             .into_iter()
             .map(
                 |(group_id, peer_session, online, device_ids)| EventoRelay::Consegna {
@@ -270,7 +282,9 @@ impl Relay {
                     },
                 },
             )
-            .collect()
+            .collect();
+        eventi.extend(eventi_chiamata);
+        eventi
     }
 
     pub(in crate::application::relay::stato) fn rimuovi_membro_non_offline_da_gruppi(

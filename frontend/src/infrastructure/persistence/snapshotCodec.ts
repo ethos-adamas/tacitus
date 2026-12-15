@@ -1,4 +1,7 @@
-import type { Conversazione } from '../../domain/conversazioni';
+import {
+  unisciMessaggiFissati,
+  type Conversazione,
+} from '../../domain/conversazioni';
 import {
   chiaveChatContatto,
   chiaveChatGruppo,
@@ -23,13 +26,18 @@ import { parseNickname } from '../../domain/identitaLocale';
 import {
   isValidFileMimeType,
   isValidFileName,
+  isValidPinTargetMessageId,
   isValidReactionEmoji,
   isValidReplyExcerpt,
   isValidReplyMessageId,
   MAX_FILE_BYTES,
+  MAX_PINNED_MESSAGES_PER_CHAT,
+  parseMessaggioVocale,
   type AllegatoFile,
   type ContattoCondiviso,
   type Messaggio,
+  type MessaggioFissato,
+  type MessaggioVocale,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type {
@@ -44,6 +52,7 @@ import type {
   PreferenzeAlbum,
 } from '../../domain/persistenza';
 import {
+  parseNicknameContestoGruppo,
   parseNicknameLocale,
   type Blocco,
   type Contatto,
@@ -282,6 +291,35 @@ const parseUnreadReactions = (value: unknown): string[] | undefined => {
   return unique.size > 0 ? [...unique] : undefined;
 };
 
+const parsePinnedMessages = (
+  value: unknown,
+): MessaggioFissato[] | undefined => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_PINNED_MESSAGES_PER_CHAT) {
+    return invalidData();
+  }
+  if (value.length === 0) return undefined;
+  const items: MessaggioFissato[] = [];
+  for (const rawEntry of value) {
+    const entry = record(rawEntry);
+    const messageId = string(entry.messageId);
+    if (!isValidPinTargetMessageId(messageId)) return invalidData();
+    items.push({
+      messageId,
+      fissatoIl: nonNegativeInteger(entry.fissatoIl),
+      fissatoDa: parseTacitusIdStrict(entry.fissatoDa),
+    });
+  }
+  return unisciMessaggiFissati([], items);
+};
+
+const parseVoiceMeta = (value: unknown): MessaggioVocale | undefined => {
+  if (value === undefined) return undefined;
+  const parsed = parseMessaggioVocale(value);
+  if (!parsed) return invalidData();
+  return parsed;
+};
+
 const parseFileMeta = (value: unknown): AllegatoFile | undefined => {
   if (value === undefined) return undefined;
   const data = record(value);
@@ -323,12 +361,14 @@ const parseMessage = (value: unknown): Messaggio => {
   const album = parseAlbumMeta(item.album);
   const file = parseFileMeta(item.file);
   const contattoCondiviso = parseSharedContactMeta(item.contattoCondiviso);
+  const vocale = parseVoiceMeta(item.vocale);
   const rispostaA = parseReplyReference(item.rispostaA);
   const reazioni = parseReactions(item.reazioni);
   return {
     ...(album ? { album } : {}),
     ...(file ? { file } : {}),
     ...(contattoCondiviso ? { contattoCondiviso } : {}),
+    ...(vocale ? { vocale } : {}),
     ...(rispostaA ? { rispostaA } : {}),
     ...(reazioni ? { reazioni } : {}),
     id: string(item.id),
@@ -349,12 +389,14 @@ const parseConversation = (
   const nonLetti = number(value.nonLetti);
   if (!Number.isInteger(nonLetti) || nonLetti < 0) return invalidData();
   const reazioniNonLette = parseUnreadReactions(value.reazioniNonLette);
+  const messaggiFissati = parsePinnedMessages(value.messaggiFissati);
   return {
     tacitusId,
     bozza: string(value.bozza),
     messaggi: value.messaggi.map(parseMessage),
     nonLetti,
     ...(reazioniNonLette ? { reazioniNonLette } : {}),
+    ...(messaggiFissati ? { messaggiFissati } : {}),
   };
 };
 
@@ -543,6 +585,7 @@ const parseGroupMessage = (value: unknown): MessaggioGruppo => {
   const album = parseAlbumMeta(item.album);
   const file = parseFileMeta(item.file);
   const contattoCondiviso = parseSharedContactMeta(item.contattoCondiviso);
+  const vocale = parseVoiceMeta(item.vocale);
   const rispostaA = parseReplyReference(item.rispostaA);
   const reazioni = parseReactions(item.reazioni);
   const menzioni = parseGroupMentions(item.menzioni);
@@ -550,6 +593,7 @@ const parseGroupMessage = (value: unknown): MessaggioGruppo => {
     ...(album ? { album } : {}),
     ...(file ? { file } : {}),
     ...(contattoCondiviso ? { contattoCondiviso } : {}),
+    ...(vocale ? { vocale } : {}),
     ...(rispostaA ? { rispostaA } : {}),
     ...(reazioni ? { reazioni } : {}),
     ...(menzioni ? { menzioni } : {}),
@@ -575,6 +619,7 @@ const parseGroup = (
   const nonLetti = number(value.nonLetti);
   if (!Number.isInteger(nonLetti) || nonLetti < 0) return invalidData();
   const reazioniNonLette = parseUnreadReactions(value.reazioniNonLette);
+  const messaggiFissati = parsePinnedMessages(value.messaggiFissati);
   const silenziatoFinoA = parseGroupMute(value.silenziatoFinoA);
   const notificaMenzioniQuandoSilenziato =
     value.notificaMenzioniQuandoSilenziato === undefined
@@ -602,6 +647,7 @@ const parseGroup = (
     bozza: string(value.bozza),
     nonLetti,
     ...(reazioniNonLette ? { reazioniNonLette } : {}),
+    ...(messaggiFissati ? { messaggiFissati } : {}),
     ...(silenziatoFinoA !== undefined ? { silenziatoFinoA } : {}),
     ...(notificaMenzioniQuandoSilenziato !== undefined
       ? { notificaMenzioniQuandoSilenziato }
@@ -703,9 +749,11 @@ const parsePersistedSavedMessages = (
 ): PersistedMessaggiSalvati => {
   const item = record(value);
   if (!Array.isArray(item.messaggi)) return invalidData();
+  const messaggiFissati = parsePinnedMessages(item.messaggiFissati);
   return {
     bozza: string(item.bozza),
     messaggi: item.messaggi.map(parseMessage),
+    ...(messaggiFissati ? { messaggiFissati } : {}),
   };
 };
 
@@ -765,6 +813,18 @@ const parseRelationItem = (
   };
 };
 
+const parsePreviousPinned = (
+  value: unknown,
+): { fissatoIl: number; fissatoDa: TacitusId } | null | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const entry = record(value);
+  return {
+    fissatoIl: nonNegativeInteger(entry.fissatoIl),
+    fissatoDa: parseTacitusIdStrict(entry.fissatoDa),
+  };
+};
+
 const parseOutboxItem = (value: unknown): OutboxItem => {
   const item = record(value);
   const id = nonEmptyString(item.id);
@@ -798,6 +858,37 @@ const parseOutboxItem = (value: unknown): OutboxItem => {
       creatoIl,
     };
   }
+  if (item.kind === 'contatto.pin') {
+    const messageId = string(item.messageId);
+    if (
+      !isValidPinTargetMessageId(messageId) ||
+      typeof item.pinned !== 'boolean'
+    ) {
+      return invalidData();
+    }
+    const previousPinned = parsePreviousPinned(item.previousPinned);
+    return {
+      id,
+      kind: 'contatto.pin',
+      contattoId: parseTacitusIdStrict(item.contattoId),
+      messageId,
+      pinned: item.pinned,
+      pinnedAt: nonNegativeInteger(item.pinnedAt),
+      creatoIl,
+      ...(previousPinned !== undefined ? { previousPinned } : {}),
+    };
+  }
+  if (item.kind === 'contatto.vocale') {
+    const vocale = parseVoiceMeta(item.vocale);
+    if (!vocale) return invalidData();
+    return {
+      id,
+      kind: 'contatto.vocale',
+      contattoId: parseTacitusIdStrict(item.contattoId),
+      vocale,
+      creatoIl,
+    };
+  }
   if (item.kind === 'gruppo.messaggio') {
     const rispostaA = parseReplyReference(item.rispostaA);
     const menzioni = parseGroupMentions(item.menzioni);
@@ -826,6 +917,37 @@ const parseOutboxItem = (value: unknown): OutboxItem => {
       groupId: parseGroupIdStrict(item.groupId),
       messageId: nonEmptyString(item.messageId),
       emoji,
+      creatoIl,
+    };
+  }
+  if (item.kind === 'gruppo.pin') {
+    const messageId = string(item.messageId);
+    if (
+      !isValidPinTargetMessageId(messageId) ||
+      typeof item.pinned !== 'boolean'
+    ) {
+      return invalidData();
+    }
+    const previousPinned = parsePreviousPinned(item.previousPinned);
+    return {
+      id,
+      kind: 'gruppo.pin',
+      groupId: parseGroupIdStrict(item.groupId),
+      messageId,
+      pinned: item.pinned,
+      pinnedAt: nonNegativeInteger(item.pinnedAt),
+      creatoIl,
+      ...(previousPinned !== undefined ? { previousPinned } : {}),
+    };
+  }
+  if (item.kind === 'gruppo.vocale') {
+    const vocale = parseVoiceMeta(item.vocale);
+    if (!vocale) return invalidData();
+    return {
+      id,
+      kind: 'gruppo.vocale',
+      groupId: parseGroupIdStrict(item.groupId),
+      vocale,
       creatoIl,
     };
   }
@@ -888,6 +1010,32 @@ const parseSyncOperation = (value: unknown): OperazioneSync => {
         targetMessageId: nonEmptyString(op.targetMessageId),
         autoreId: parseTacitusIdStrict(op.autoreId),
         emoji,
+      };
+    }
+    case 'messaggio.fissa': {
+      const scopeKind = op.scopeKind;
+      if (
+        scopeKind !== 'contatto' &&
+        scopeKind !== 'gruppo' &&
+        scopeKind !== 'salvati'
+      ) {
+        return invalidData();
+      }
+      const targetMessageId = string(op.targetMessageId);
+      if (
+        !isValidPinTargetMessageId(targetMessageId) ||
+        typeof op.fissato !== 'boolean'
+      ) {
+        return invalidData();
+      }
+      return {
+        kind: 'messaggio.fissa',
+        scopeKind,
+        scopeId: string(op.scopeId),
+        targetMessageId,
+        fissato: op.fissato,
+        fissatoIl: nonNegativeInteger(op.fissatoIl),
+        fissatoDa: parseTacitusIdStrict(op.fissatoDa),
       };
     }
     case 'lettura.avanza': {
@@ -1137,7 +1285,17 @@ export const parsePersistedState = (value: unknown): PersistedState => {
           if (parseTacitusId(string(item.tacitusId)) !== tacitusId) {
             return invalidData();
           }
-          return { tacitusId };
+          if (item.nicknameContestoGruppo === undefined) {
+            return { tacitusId };
+          }
+          try {
+            const nicknameContestoGruppo = parseNicknameContestoGruppo(
+              string(item.nicknameContestoGruppo),
+            );
+            return { tacitusId, nicknameContestoGruppo };
+          } catch {
+            return invalidData();
+          }
         },
       ),
       contatti: parsedContatti,

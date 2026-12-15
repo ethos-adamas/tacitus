@@ -384,6 +384,18 @@ impl Relay {
             },
         }];
 
+        let partecipanti_chiamata = self.partecipanti_chiamata_gruppo(&group_id);
+        if !partecipanti_chiamata.is_empty() {
+            eventi.push(EventoRelay::Consegna {
+                sessione: sessione.clone(),
+                evento: EventoSessione::StatoChiamataGruppo {
+                    richiesta: None,
+                    group_id: group_id.clone(),
+                    partecipanti: partecipanti_chiamata,
+                },
+            });
+        }
+
         for voce in voci_coda {
             eventi.push(EventoRelay::ConsegnaAccodata {
                 sessione: sessione.clone(),
@@ -407,6 +419,8 @@ impl Relay {
         }
 
         for revoca in revoche_espulse {
+            eventi
+                .extend(self.rimuovi_identita_da_chiamata_gruppo(&group_id, revoca.destinatario()));
             for peer_id in &altri_verificati {
                 if peer_id == revoca.destinatario() {
                     continue;
@@ -496,6 +510,13 @@ impl Relay {
             tracing::warn!(evento = "errore_archivio_rimuovi_gruppo_elimina");
             return Err(ErroreRelay::ServizioNonDisponibile);
         }
+        let sessioni_chiamata_gruppo = self
+            .gruppi
+            .get(&group_id)
+            .map(Self::gruppo_sessioni_tutte)
+            .unwrap_or_default();
+        let eventi_chiamata_sciolta =
+            self.chiudi_chiamata_gruppo_sciolto(&group_id, &sessioni_chiamata_gruppo);
         let gruppo = self.rimuovi_gruppo_e_indici(&group_id);
         self.registra_tombstone(
             group_id.clone(),
@@ -514,6 +535,7 @@ impl Relay {
                 group_id: group_id.clone(),
             },
         }];
+        eventi.extend(eventi_chiamata_sciolta);
 
         for attiva in self.tutte_sessioni_attive_identita(&mittente) {
             if attiva != *sessione {
@@ -596,6 +618,7 @@ impl Relay {
         let mut altri_verificati: Vec<TacitusId> =
             gruppo.membri_verificati.keys().cloned().collect();
         altri_verificati.sort();
+        let eventi_chiamata_uscita = self.rimuovi_identita_da_chiamata_gruppo(&group_id, &mittente);
         self.sincronizza_indice_gruppo_per_identita(&mittente, &group_id);
         self.rimuovi_gruppo_se_inattivo(&group_id);
 
@@ -607,6 +630,7 @@ impl Relay {
                 group_id: group_id.clone(),
             },
         }];
+        eventi.extend(eventi_chiamata_uscita);
         for attiva in self.tutte_sessioni_attive_identita(&mittente) {
             if attiva != *sessione {
                 eventi.push(EventoRelay::Consegna {

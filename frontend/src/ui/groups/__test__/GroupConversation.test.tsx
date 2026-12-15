@@ -10,6 +10,14 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import {
+  registerCallManager,
+  unregisterCallManager,
+} from '../../../application/hooks/useChiamate';
+import {
+  chiamataAvviata,
+  statoChiamataGruppoImpostato,
+} from '../../../application/store/chiamateSlice';
+import {
   contattoAssociato,
   relayConnesso,
   relayDisconnesso,
@@ -21,8 +29,10 @@ import {
 } from '../../../application/store/identitaLocaleSlice';
 import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
 import { createTestStore } from '../../../application/store/store';
+import { chiavePartecipanteChiamata } from '../../../domain/chiamate';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
+import type { CallManager } from '../../../infrastructure/calls/callManager';
 import { contactField } from '../../contacts/contactField';
 import GroupConversation from '../GroupConversation';
 
@@ -46,6 +56,7 @@ const { loadAlbum, mockAlbumHook, mockUseGruppi } = vi.hoisted(() => ({
     eliminaCronologiaLocale: vi.fn(),
     eliminaGruppo: vi.fn(),
     esciDalGruppo: vi.fn(),
+    fissaMessaggioGruppo: vi.fn(),
     gruppoAttivo: undefined as
       | {
           gruppo: Gruppo;
@@ -57,6 +68,7 @@ const { loadAlbum, mockAlbumHook, mockUseGruppi } = vi.hoisted(() => ({
       | undefined,
     impostaRispostaGruppo: vi.fn(),
     inviaMessaggioGruppo: vi.fn(),
+    inviaMessaggioVocale: vi.fn(async () => undefined),
     invitaContatto: vi.fn(),
     reagisciGruppo: vi.fn(),
     rimuoviMembro: vi.fn(),
@@ -156,6 +168,7 @@ describe('GroupConversation', () => {
 
   afterEach(() => {
     cleanup();
+    unregisterCallManager();
     mockUseGruppi.gruppoAttivo = undefined;
     mockAlbumHook.foto = [];
     mockAlbumHook.photosDisabled = false;
@@ -1028,5 +1041,254 @@ describe('GroupConversation', () => {
       groupId,
       'Ciao @alice ',
     );
+  });
+
+  it('mostra PinnedMessageBanner e indicatore pin nei gruppi e invoca fissaMessaggioGruppo dal menu contestuale', () => {
+    // Given: gruppo attivo e pronto con un messaggio fissato e uno non fissato
+    mockUseGruppi.fissaMessaggioGruppo.mockClear();
+    const gruppo = makeGroup({
+      messaggi: [
+        {
+          id: 'gpin-1',
+          mittenteId: aliceId,
+          mittenteNickname: 'alice',
+          direzione: 'ricevuto',
+          testo: 'Regole del gruppo',
+          creatoIl: 1_000,
+        },
+        {
+          id: 'gpin-2',
+          mittenteId: bobId,
+          mittenteNickname: 'bob',
+          direzione: 'inviato',
+          testo: 'Nuova proposta',
+          creatoIl: 2_000,
+        },
+      ],
+      messaggiFissati: [
+        { messageId: 'gpin-1', fissatoIl: 1_500, fissatoDa: aliceId },
+      ],
+    });
+    renderGroupConversation(
+      {
+        gruppo,
+        presenze: { [aliceId]: true, [bobId]: true },
+        onlineCount: 2,
+        pronto: true,
+        sonoCreatore: false,
+      },
+      true,
+    );
+
+    // Then: banner fissato visibile e indicatore pin sulla bolla fissata
+    expect(screen.getByText('Messaggio fissato')).toBeDefined();
+    expect(document.querySelectorAll('.message-pin-indicator')).toHaveLength(1);
+
+    // When: apre menu contestuale sul secondo messaggio e clicca "Fissa messaggio"
+    fireEvent.contextMenu(
+      document.querySelector('[data-message-id="gpin-2"]') as HTMLElement,
+      { clientX: 80, clientY: 80 },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Fissa messaggio' }));
+
+    // Then
+    expect(mockUseGruppi.fissaMessaggioGruppo).toHaveBeenCalledWith(
+      groupId,
+      'gpin-2',
+      true,
+    );
+  });
+
+  it('collega il pulsante microfono vocale nei gruppi (abilitato online, disabilitato offline o in sola lettura)', () => {
+    // Given: gruppo attivo e relay online
+    const { store } = renderGroupConversation(
+      {
+        gruppo: makeGroup(),
+        presenze: { [aliceId]: true, [bobId]: true },
+        onlineCount: 2,
+        pronto: true,
+        sonoCreatore: false,
+      },
+      true,
+    );
+
+    // Then: microfono vocale visibile e abilitato
+    const micBtn = screen.getByRole('button', {
+      name: 'Registra messaggio vocale',
+    }) as HTMLButtonElement;
+    expect(micBtn.disabled).toBe(false);
+
+    // When: relay va offline -> disabilitato
+    act(() => {
+      store.dispatch(relayDisconnesso());
+    });
+    expect(micBtn.disabled).toBe(true);
+
+    // When: gruppo in sola lettura (rimosso) anche con relay online -> disabilitato
+    cleanup();
+    renderGroupConversation(
+      {
+        gruppo: makeGroup({ stato: 'rimosso' }),
+        presenze: {},
+        onlineCount: 0,
+        pronto: false,
+        sonoCreatore: false,
+      },
+      true,
+    );
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Registra messaggio vocale',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
+  it('mostra pulsanti chiamata di gruppo, GroupCallActiveBar per unirsi e CallStage con nomi risolti quando nella chiamata', () => {
+    // Given: CallManager mock registrato e gruppo attivo pronto con relay online
+    const entraChiamataGruppo = vi.fn(async () => true);
+    const alternaMicrofono = vi.fn(async () => undefined);
+    const terminaChiamata = vi.fn();
+    registerCallManager({
+      entraChiamataGruppo,
+      alternaMicrofono,
+      alternaWebcam: vi.fn(async () => undefined),
+      cambiaDispositivoAudio: vi.fn(async () => undefined),
+      cambiaDispositivoVideo: vi.fn(async () => undefined),
+      elencaDispositivi: vi.fn(async () => ({
+        audioInputs: [],
+        videoInputs: [],
+      })),
+      impostaVistaEspansaMobile: vi.fn(),
+      terminaChiamata,
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 0,
+      getLocalStream: () => undefined,
+      getRemoteStream: () => undefined,
+    } as unknown as CallManager);
+
+    const { store } = renderGroupConversation(
+      {
+        gruppo: makeGroup(),
+        presenze: { [aliceId]: true, [bobId]: true },
+        onlineCount: 2,
+        pronto: true,
+        sonoCreatore: false,
+      },
+      true,
+    );
+
+    // Then: pulsanti intestazione abilitati
+    const headerAudioBtn = screen.getByRole('button', {
+      name: 'Avvia chiamata vocale di gruppo',
+    }) as HTMLButtonElement;
+    const headerVideoBtn = screen.getByRole('button', {
+      name: 'Avvia videochiamata di gruppo',
+    }) as HTMLButtonElement;
+    expect(headerAudioBtn.disabled).toBe(false);
+    expect(headerVideoBtn.disabled).toBe(false);
+
+    // When: clicca i pulsanti nell'intestazione
+    fireEvent.click(headerAudioBtn);
+    fireEvent.click(headerVideoBtn);
+    expect(entraChiamataGruppo).toHaveBeenNthCalledWith(1, groupId, {
+      video: false,
+    });
+    expect(entraChiamataGruppo).toHaveBeenNthCalledWith(2, groupId, {
+      video: true,
+    });
+
+    // When: arriva uno stato stanza di gruppo attiva (Alice già in chiamata)
+    act(() => {
+      store.dispatch(
+        contattoAssociato({
+          tacitusId: aliceId,
+          nickname: 'alice',
+          online: true,
+        }),
+      );
+      store.dispatch(
+        contattoNicknameLocaleImpostato({
+          tacitusId: aliceId,
+          nicknameLocale: 'Alice Progetto',
+        }),
+      );
+      store.dispatch(
+        statoChiamataGruppoImpostato({
+          groupId,
+          participants: [
+            { tacitusId: aliceId, deviceId: 'dev-alice', video: false },
+          ],
+        }),
+      );
+    });
+
+    // Then: GroupCallActiveBar appare e permette di unirsi in audio o video
+    const activeBar = screen.getByRole('region', {
+      name: 'Chiamata vocale attiva nel gruppo',
+    });
+    expect(activeBar.textContent).toContain('1 partecipante');
+    fireEvent.click(
+      within(activeBar).getByRole('button', { name: 'Unisciti' }),
+    );
+    fireEvent.click(
+      within(activeBar).getByRole('button', { name: 'Con video' }),
+    );
+    expect(entraChiamataGruppo).toHaveBeenNthCalledWith(3, groupId, {
+      video: false,
+    });
+    expect(entraChiamataGruppo).toHaveBeenNthCalledWith(4, groupId, {
+      video: true,
+    });
+
+    // When: l'utente entra nella chiamata di gruppo
+    const aliceKey = chiavePartecipanteChiamata(aliceId, 'dev-alice');
+    act(() => {
+      store.dispatch(
+        chiamataAvviata({
+          callId: 'grp-call-1',
+          scopeKind: 'gruppo',
+          scopeId: groupId,
+          stato: 'attiva',
+          videoLocale: false,
+          audioMuto: false,
+          parlandoLocale: false,
+          modalitaE2ee: 'sframe-dtls',
+          epocaChiave: 0,
+          iniziataIl: 1_000,
+          connessaIl: 1_000,
+          partecipanti: {
+            [aliceKey]: {
+              chiave: aliceKey,
+              tacitusId: aliceId,
+              deviceId: 'dev-alice',
+              video: false,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+          },
+          vistaEspansaMobile: false,
+        }),
+      );
+    });
+
+    // Then: CallStage sostituisce GroupCallActiveBar, risolve il nome locale di Alice e collega i controlli
+    expect(
+      screen.queryByRole('region', {
+        name: 'Chiamata vocale attiva nel gruppo',
+      }),
+    ).toBeNull();
+    const stage = screen.getByRole('region', { name: 'Chiamata con Olivetti' });
+    expect(stage.textContent).toContain('Alice Progetto');
+    expect(stage.textContent).toContain('bob (Tu)');
+    expect(headerAudioBtn.disabled).toBe(true);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Disattiva microfono' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Termina chiamata' }));
+    expect(alternaMicrofono).toHaveBeenCalledTimes(1);
+    expect(terminaChiamata).toHaveBeenCalledWith('hangup');
   });
 });

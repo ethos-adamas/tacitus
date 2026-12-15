@@ -61,6 +61,7 @@ type SiblingPairwiseSession = {
 
 type GroupSessionState = {
   ownId?: TacitusId;
+  ownDeviceId?: string;
   pairwise: Map<string, PeerSession>;
   siblingPairwise: Map<string, SiblingPairwiseSession>;
   siblingReplayGuard: ReplayGuard;
@@ -116,6 +117,16 @@ const siblingSenderKeyAad = (
     `tacitus/group-sibling-sk/v2|${tacitusId}|${groupId}|${fromDeviceId}|${toDeviceId}`,
   );
 
+const siblingCallSignalAad = (
+  tacitusId: TacitusId,
+  groupId: GroupId,
+  senderDeviceId: string,
+  receiverDeviceId: string,
+): Uint8Array =>
+  encodeUtf8(
+    `tacitus/group-sibling-call-signal/v1|${tacitusId}|${groupId}|${senderDeviceId}|${receiverDeviceId}`,
+  );
+
 const verifyOwnIdentitySignature = (
   ownPublicKey: Uint8Array,
   payload: Uint8Array,
@@ -168,12 +179,24 @@ export type GestoreSessioniGruppo = {
     creatoIl: number,
     messageId?: string,
   ) => string;
+  cifraSegnalePairwise: (
+    groupId: GroupId,
+    peerId: TacitusId,
+    payload: string,
+    deviceId?: string,
+  ) => string | Promise<string>;
   decifraMessaggio: (
     groupId: GroupId,
     senderId: TacitusId,
     body: string,
     fromDeviceId?: string,
   ) => MessaggioDecifrato;
+  decifraSegnalePairwise: (
+    groupId: GroupId,
+    peerId: TacitusId,
+    body: string,
+    deviceId?: string,
+  ) => string | Promise<string>;
   eliminaGruppo: (groupId: GroupId) => void;
   eliminaTutti: () => void;
   esportaStati: () => Record<GroupId, PersistedGroupSession>;
@@ -828,6 +851,7 @@ export const createSessioniGruppo = (
     if (!state) {
       state = {
         ownId: identita.tacitusId,
+        ownDeviceId: localDevice,
         pairwise: new Map(),
         siblingPairwise: new Map(),
         siblingReplayGuard: createReplayGuard(),
@@ -838,6 +862,7 @@ export const createSessioniGruppo = (
       gruppi.set(groupId, state);
     } else {
       state.ownId = identita.tacitusId;
+      state.ownDeviceId = localDevice;
     }
 
     let membershipChanged = false;
@@ -967,6 +992,8 @@ export const createSessioniGruppo = (
     if (!state || !allowedSender) {
       throw new Error('Partecipante non autorizzato nel gruppo.');
     }
+    state.ownId = identita.tacitusId;
+    state.ownDeviceId = localDeviceIdOf(identita);
 
     const senderCompositeKey = formatCompositePeerKey(fromId, fromDeviceId);
 
@@ -1118,6 +1145,7 @@ export const createSessioniGruppo = (
         isOwnSiblingDevice(identita, peerId, deviceId));
     if (!state || !allowed) return false;
     state.ownId = identita.tacitusId;
+    state.ownDeviceId = localDeviceIdOf(identita);
     const targetKey = formatCompositePeerKey(peerId, deviceId);
     if (isOwnSiblingDevice(identita, peerId, deviceId)) {
       if (state.siblingPairwise.has(deviceId)) {
@@ -1214,6 +1242,7 @@ export const createSessioniGruppo = (
       const groupId = rawGroupId as GroupId;
       const state: GroupSessionState = {
         ownId: identita.tacitusId,
+        ownDeviceId: localDeviceIdOf(identita),
         pairwise: new Map(),
         siblingPairwise: new Map(),
         siblingReplayGuard: createReplayGuard(),
@@ -1353,11 +1382,159 @@ export const createSessioniGruppo = (
     return parseMessaggioDecifrato(receiverKey.decrypt(body));
   };
 
+  const requireReadySiblingChannel = (
+    state: GroupSessionState,
+    deviceId: string | undefined,
+  ): {
+    ownId: TacitusId;
+    ownDeviceId: string;
+    siblingDeviceId: string;
+    aesKey: CryptoKey;
+  } => {
+    const trimmed = deviceId?.trim();
+    if (
+      !trimmed ||
+      trimmed === LEGACY_DEVICE_ID ||
+      !state.ownId ||
+      !state.ownDeviceId ||
+      trimmed === state.ownDeviceId
+    ) {
+      throw new Error(
+        'Canale cifrato del gruppo non pronto per questo partecipante.',
+      );
+    }
+    const sibling = state.siblingPairwise.get(trimmed);
+    if (!sibling?.ready || !sibling.aesKey) {
+      throw new Error(
+        'Canale cifrato del gruppo non pronto per questo partecipante.',
+      );
+    }
+    return {
+      ownId: state.ownId,
+      ownDeviceId: state.ownDeviceId,
+      siblingDeviceId: trimmed,
+      aesKey: sibling.aesKey,
+    };
+  };
+
+  const requireReadyPairwiseSession = (
+    groupId: GroupId,
+    peerId: TacitusId,
+    deviceId?: string,
+  ): PeerSession => {
+    const state = gruppi.get(groupId);
+    if (state) {
+      const trimmed = deviceId?.trim();
+      const hasExplicitDeviceId =
+        Boolean(trimmed) && trimmed !== LEGACY_DEVICE_ID;
+      if (hasExplicitDeviceId) {
+        const exact = state.pairwise.get(
+          formatCompositePeerKey(peerId, trimmed!),
+        );
+        if (exact?.ready) return exact;
+        throw new Error(
+          'Canale cifrato del gruppo non pronto per questo partecipante.',
+        );
+      }
+      const exactLegacy = state.pairwise.get(
+        formatCompositePeerKey(peerId, LEGACY_DEVICE_ID),
+      );
+      if (exactLegacy?.ready) return exactLegacy;
+      const prefix = compositePeerPrefix(peerId);
+      for (const [key, sessione] of state.pairwise.entries()) {
+        if (key.startsWith(prefix) && sessione.ready) return sessione;
+      }
+    }
+    throw new Error(
+      'Canale cifrato del gruppo non pronto per questo partecipante.',
+    );
+  };
+
+  const cifraSegnalePairwise = (
+    groupId: GroupId,
+    peerId: TacitusId,
+    payload: string,
+    deviceId?: string,
+  ): string | Promise<string> => {
+    const state = gruppi.get(groupId);
+    if (state && state.ownId !== undefined && peerId === state.ownId) {
+      const sibling = requireReadySiblingChannel(state, deviceId);
+      return (async () => {
+        const aad = siblingCallSignalAad(
+          sibling.ownId,
+          groupId,
+          sibling.ownDeviceId,
+          sibling.siblingDeviceId,
+        );
+        const { iv, ciphertext } = await sealAesGcmBytes(
+          sibling.aesKey,
+          encodeUtf8(payload),
+          aad,
+        );
+        return JSON.stringify({
+          v: 1,
+          type: 'sibling.call_signal',
+          iv: toBase64Url(iv),
+          ct: toBase64Url(ciphertext),
+        });
+      })();
+    }
+    const sessione = requireReadyPairwiseSession(groupId, peerId, deviceId);
+    return sessione.encryptContent(payload, BigInt(Date.now()));
+  };
+
+  const decifraSegnalePairwise = (
+    groupId: GroupId,
+    peerId: TacitusId,
+    body: string,
+    deviceId?: string,
+  ): string | Promise<string> => {
+    const state = gruppi.get(groupId);
+    if (state && state.ownId !== undefined && peerId === state.ownId) {
+      const sibling = requireReadySiblingChannel(state, deviceId);
+      return (async () => {
+        const parsed: unknown = JSON.parse(body);
+        if (
+          typeof parsed !== 'object' ||
+          parsed === null ||
+          !('v' in parsed) ||
+          parsed.v !== 1 ||
+          !('type' in parsed) ||
+          parsed.type !== 'sibling.call_signal' ||
+          !('iv' in parsed) ||
+          typeof parsed.iv !== 'string' ||
+          !('ct' in parsed) ||
+          typeof parsed.ct !== 'string'
+        ) {
+          throw new Error('Segnale di chiamata non valido.');
+        }
+        const aad = siblingCallSignalAad(
+          sibling.ownId,
+          groupId,
+          sibling.siblingDeviceId,
+          sibling.ownDeviceId,
+        );
+        const plaintext = await openAesGcmBytes(
+          sibling.aesKey,
+          fromBase64Url(parsed.iv),
+          fromBase64Url(parsed.ct),
+          aad,
+        );
+        return new TextDecoder().decode(plaintext);
+      })();
+    }
+    const sessione = requireReadyPairwiseSession(groupId, peerId, deviceId);
+    const decrypted = parseMessaggioDecifrato(sessione.decrypt(body));
+    return decrypted.content ?? decrypted.text;
+  };
+
   return {
     chiaveMittenteId,
     cifraContenuto,
     cifraMessaggio,
+    cifraSegnalePairwise,
     decifraMessaggio,
+    decifraSegnalePairwise,
     eliminaGruppo,
     eliminaTutti,
     esportaStati,

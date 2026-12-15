@@ -20,9 +20,12 @@ import {
   invioMessaggioRichiesto,
   messaggioCifratoRicevuto,
   messaggioConfermatoRelay,
+  messaggioFissatoApplicato,
+  messaggioFissatoRichiesto,
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
+  messaggioVocaleRichiesto,
   notificaMessaggioRichiesta,
   presenzaContattoCambiata,
   reazioneApplicata,
@@ -34,9 +37,14 @@ import {
   statoCrittograficoAggiornato,
 } from '../store/eventi';
 import {
+  isValidPinTargetMessageId,
   isValidReactionEmoji,
   isValidReplyMessageId,
   MAX_MESSAGE_LENGTH,
+  MAX_PINNED_MESSAGES_PER_CHAT,
+  parseMessaggioVocale,
+  type MessaggioFissato,
+  type MessaggioVocale,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import {
@@ -307,12 +315,54 @@ export const registerMessaggiListeners = (
     succeededTargets: number;
     failedTargets: number;
   };
+  type PendingPinFanout = {
+    tacitusId: TacitusId;
+    targetMessageId: string;
+    ownId: TacitusId;
+    previousEntry: MessaggioFissato | undefined;
+    evictedEntry: MessaggioFissato | undefined;
+    totalTargets: number;
+    succeededTargets: number;
+    failedTargets: number;
+  };
 
   const pendingFanouts = new Map<string, PendingMessageFanout>();
   const pendingSent = new Map<string, string>();
   const pendingReactionFanouts = new Map<string, PendingReactionFanout>();
   const pendingReactions = new Map<string, string>();
+  const pendingPinFanouts = new Map<string, PendingPinFanout>();
+  const pendingPins = new Map<string, string>();
   let drainingOfflineQueue = false;
+
+  const rollbackContactPin = (
+    dispatch: (action: { type: string; payload?: unknown }) => unknown,
+    tacitusId: TacitusId,
+    targetMessageId: string,
+    ownId: TacitusId,
+    previousEntry: MessaggioFissato | undefined,
+    evictedEntry: MessaggioFissato | undefined,
+  ) => {
+    dispatch(
+      messaggioFissatoApplicato({
+        tacitusId,
+        targetMessageId,
+        fissato: previousEntry !== undefined,
+        fissatoIl: previousEntry?.fissatoIl ?? 0,
+        fissatoDa: previousEntry?.fissatoDa ?? ownId,
+      }),
+    );
+    if (evictedEntry) {
+      dispatch(
+        messaggioFissatoApplicato({
+          tacitusId,
+          targetMessageId: evictedEntry.messageId,
+          fissato: true,
+          fissatoIl: evictedEntry.fissatoIl,
+          fissatoDa: evictedEntry.fissatoDa,
+        }),
+      );
+    }
+  };
 
   const deletePendingForPeer = (tacitusId: TacitusId) => {
     for (const [messageId, fanout] of Array.from(pendingFanouts.entries())) {
@@ -333,6 +383,16 @@ export const registerMessaggiListeners = (
         pendingReactions.delete(reqId);
       }
     }
+    for (const [fanoutKey, fanout] of Array.from(pendingPinFanouts.entries())) {
+      if (fanout.tacitusId === tacitusId) {
+        pendingPinFanouts.delete(fanoutKey);
+      }
+    }
+    for (const [reqId, fanoutKey] of Array.from(pendingPins.entries())) {
+      if (!pendingPinFanouts.has(fanoutKey)) {
+        pendingPins.delete(reqId);
+      }
+    }
   };
 
   const encryptAndSend1to1Message = (
@@ -343,6 +403,7 @@ export const registerMessaggiListeners = (
     creatoIl: number,
     rispostaA?: RiferimentoRisposta,
     contattoCondiviso?: { tacitusId: TacitusId; nickname: string },
+    vocale?: MessaggioVocale,
   ) => {
     const requests = inviaFrameSuDispositivi(
       state,
@@ -350,6 +411,26 @@ export const registerMessaggiListeners = (
       activeSessions,
       activeRelay,
       deviceId => {
+        if (vocale) {
+          const content = serializeContenutoMessaggio({
+            type: 'chat.voice',
+            vocale,
+          });
+          return deviceId !== undefined
+            ? activeSessions.cifraContenuto(
+                tacitusId,
+                content,
+                creatoIl,
+                messageId,
+                deviceId,
+              )
+            : activeSessions.cifraContenuto(
+                tacitusId,
+                content,
+                creatoIl,
+                messageId,
+              );
+        }
         if (contattoCondiviso) {
           const content = serializeContenutoMessaggio({
             type: 'chat.contact',
@@ -500,6 +581,103 @@ export const registerMessaggiListeners = (
               pendingReactions.set(richiesta, reqId);
             }
           }
+          dispatch(outboxRimossa(item.id));
+          sentAny = true;
+        } catch {
+          break;
+        }
+      } else if (
+        item.kind === 'contatto.pin' &&
+        item.contattoId === tacitusId
+      ) {
+        try {
+          const latestState = getState() as RootState;
+          const ownId = ownIdFromState(latestState, resolvedPorts);
+          const conv = latestState.conversazioni.perContatto[tacitusId];
+          const target = conv?.messaggi.find(m => m.id === item.messageId);
+          if (!target) {
+            dispatch(outboxRimossa(item.id));
+            continue;
+          }
+          const content = serializeContenutoMessaggio({
+            type: 'chat.pin',
+            targetMessageId: item.messageId,
+            pinned: item.pinned,
+            pinnedAt: item.pinnedAt,
+          });
+          const reqId = generaMessaggioId();
+          const requests = inviaFrameSuDispositivi(
+            latestState,
+            tacitusId,
+            activeSessions,
+            activeRelay,
+            deviceId =>
+              deviceId !== undefined
+                ? activeSessions.cifraContenuto(
+                    tacitusId,
+                    content,
+                    item.creatoIl,
+                    reqId,
+                    deviceId,
+                  )
+                : activeSessions.cifraContenuto(
+                    tacitusId,
+                    content,
+                    item.creatoIl,
+                    reqId,
+                  ),
+          );
+          if (requests.length > 0) {
+            const previousEntry: MessaggioFissato | undefined =
+              item.previousPinned === null
+                ? undefined
+                : item.previousPinned !== undefined
+                  ? {
+                      messageId: item.messageId,
+                      fissatoIl: item.previousPinned.fissatoIl,
+                      fissatoDa: item.previousPinned.fissatoDa,
+                    }
+                  : item.pinned
+                    ? undefined
+                    : {
+                        messageId: item.messageId,
+                        fissatoIl: item.creatoIl,
+                        fissatoDa: ownId,
+                      };
+            pendingPinFanouts.set(reqId, {
+              tacitusId,
+              targetMessageId: item.messageId,
+              ownId,
+              previousEntry,
+              evictedEntry: undefined,
+              totalTargets: requests.length,
+              succeededTargets: 0,
+              failedTargets: 0,
+            });
+            for (const richiesta of requests) {
+              pendingPins.set(richiesta, reqId);
+            }
+          }
+          dispatch(outboxRimossa(item.id));
+          sentAny = true;
+        } catch {
+          break;
+        }
+      } else if (
+        item.kind === 'contatto.vocale' &&
+        item.contattoId === tacitusId
+      ) {
+        try {
+          encryptAndSend1to1Message(
+            getState() as RootState,
+            tacitusId,
+            item.id,
+            '',
+            item.creatoIl,
+            undefined,
+            undefined,
+            item.vocale,
+          );
           dispatch(outboxRimossa(item.id));
           sentAny = true;
         } catch {
@@ -767,6 +945,179 @@ export const registerMessaggiListeners = (
   });
 
   startListening({
+    actionCreator: messaggioFissatoRichiesto,
+    effect: ({ payload }, { dispatch, getState }) => {
+      try {
+        const { fissato, tacitusId, targetMessageId } = payload;
+        if (!isValidPinTargetMessageId(targetMessageId)) {
+          throw new Error('Messaggio da fissare non valido.');
+        }
+        const state = getState() as RootState;
+        const conversazione = state.conversazioni.perContatto[tacitusId];
+        if (!conversazione) return;
+        if (
+          !state.relazioni?.contatti?.[tacitusId] ||
+          state.relazioni?.blocchi?.[tacitusId]
+        ) {
+          return;
+        }
+        const target = conversazione.messaggi.find(
+          messaggio => messaggio.id === targetMessageId,
+        );
+        if (!target) return;
+        const ownId = ownIdFromState(state, resolvedPorts);
+        const existingPins = conversazione.messaggiFissati ?? [];
+        const previousEntry = existingPins.find(
+          entry => entry.messageId === targetMessageId,
+        );
+        const evictedEntry =
+          fissato &&
+          !previousEntry &&
+          existingPins.length >= MAX_PINNED_MESSAGES_PER_CHAT
+            ? existingPins[0]
+            : undefined;
+        const outboxId = `pin:${tacitusId}:${targetMessageId}`;
+        const existingQueuedPin = state.outbox?.items.find(
+          item => item.kind === 'contatto.pin' && item.id === outboxId,
+        );
+        const capturedPreviousPinned: {
+          fissatoIl: number;
+          fissatoDa: TacitusId;
+        } | null =
+          existingQueuedPin?.kind === 'contatto.pin' &&
+          existingQueuedPin.previousPinned !== undefined
+            ? existingQueuedPin.previousPinned
+            : previousEntry
+              ? {
+                  fissatoIl: previousEntry.fissatoIl,
+                  fissatoDa: previousEntry.fissatoDa,
+                }
+              : null;
+        const canSend = canDeliver1to1Now(state, tacitusId, activeSessions);
+        const nowMs = resolvedPorts.clock();
+
+        dispatch(
+          messaggioFissatoApplicato({
+            tacitusId,
+            targetMessageId,
+            fissato,
+            fissatoIl: nowMs,
+            fissatoDa: ownId,
+          }),
+        );
+
+        if (canSend) {
+          try {
+            const content = serializeContenutoMessaggio({
+              type: 'chat.pin',
+              targetMessageId,
+              pinned: fissato,
+              pinnedAt: nowMs,
+            });
+            const reqMsgId = generaMessaggioId();
+            const requests = inviaFrameSuDispositivi(
+              getState() as RootState,
+              tacitusId,
+              activeSessions,
+              activeRelay,
+              deviceId =>
+                deviceId !== undefined
+                  ? activeSessions.cifraContenuto(
+                      tacitusId,
+                      content,
+                      nowMs,
+                      reqMsgId,
+                      deviceId,
+                    )
+                  : activeSessions.cifraContenuto(
+                      tacitusId,
+                      content,
+                      nowMs,
+                      reqMsgId,
+                    ),
+            );
+            if (requests.length > 0) {
+              pendingPinFanouts.set(reqMsgId, {
+                tacitusId,
+                targetMessageId,
+                ownId,
+                previousEntry,
+                evictedEntry,
+                totalTargets: requests.length,
+                succeededTargets: 0,
+                failedTargets: 0,
+              });
+              for (const richiesta of requests) {
+                pendingPins.set(richiesta, reqMsgId);
+              }
+            }
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: outboxId,
+                  kind: 'contatto.pin',
+                  contattoId: tacitusId,
+                  messageId: targetMessageId,
+                  pinned: fissato,
+                  pinnedAt: nowMs,
+                  creatoIl: nowMs,
+                  previousPinned: capturedPreviousPinned,
+                }),
+              );
+            } else {
+              rollbackContactPin(
+                dispatch,
+                tacitusId,
+                targetMessageId,
+                ownId,
+                previousEntry,
+                evictedEntry,
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Invio non riuscito.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: outboxId,
+              kind: 'contatto.pin',
+              contattoId: tacitusId,
+              messageId: targetMessageId,
+              pinned: fissato,
+              pinnedAt: nowMs,
+              creatoIl: nowMs,
+              previousPinned: capturedPreviousPinned,
+            }),
+          );
+        } else {
+          rollbackContactPin(
+            dispatch,
+            tacitusId,
+            targetMessageId,
+            ownId,
+            previousEntry,
+            evictedEntry,
+          );
+        }
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            reason instanceof Error ? reason.message : 'Invio non riuscito.',
+          ),
+        );
+      }
+    },
+  });
+
+  startListening({
     actionCreator: messaggioConfermatoRelay,
     effect: ({ payload: richiesta }) => {
       const messageId = pendingSent.get(richiesta);
@@ -794,6 +1145,17 @@ export const registerMessaggiListeners = (
             reaction.totalTargets
           ) {
             pendingReactionFanouts.delete(reactionKey);
+          }
+        }
+      }
+      const pinKey = pendingPins.get(richiesta);
+      if (pinKey) {
+        pendingPins.delete(richiesta);
+        const pin = pendingPinFanouts.get(pinKey);
+        if (pin) {
+          pin.succeededTargets += 1;
+          if (pin.succeededTargets + pin.failedTargets >= pin.totalTargets) {
+            pendingPinFanouts.delete(pinKey);
           }
         }
       }
@@ -872,6 +1234,47 @@ export const registerMessaggiListeners = (
           }
         }
       }
+      const pinKey = pendingPins.get(payload.richiesta);
+      if (pinKey) {
+        pendingPins.delete(payload.richiesta);
+        const pin = pendingPinFanouts.get(pinKey);
+        if (pin) {
+          pin.failedTargets += 1;
+          const allFailed =
+            pin.failedTargets === pin.totalTargets &&
+            pin.succeededTargets === 0;
+          if (
+            allFailed ||
+            pin.succeededTargets + pin.failedTargets >= pin.totalTargets
+          ) {
+            pendingPinFanouts.delete(pinKey);
+          }
+          if (allFailed) {
+            let superseded = false;
+            for (const other of pendingPinFanouts.values()) {
+              if (
+                other.tacitusId === pin.tacitusId &&
+                other.targetMessageId === pin.targetMessageId
+              ) {
+                other.previousEntry = pin.previousEntry;
+                other.evictedEntry = pin.evictedEntry;
+                superseded = true;
+                break;
+              }
+            }
+            if (!superseded) {
+              rollbackContactPin(
+                dispatch,
+                pin.tacitusId,
+                pin.targetMessageId,
+                pin.ownId,
+                pin.previousEntry,
+                pin.evictedEntry,
+              );
+            }
+          }
+        }
+      }
     },
   });
 
@@ -883,6 +1286,8 @@ export const registerMessaggiListeners = (
       pendingSent.clear();
       pendingReactionFanouts.clear();
       pendingReactions.clear();
+      pendingPinFanouts.clear();
+      pendingPins.clear();
     },
   });
 
@@ -1034,6 +1439,51 @@ export const registerMessaggiListeners = (
             }
             return;
           }
+          if (contenuto?.type === 'chat.voice') {
+            if (alreadyExists) {
+              dispatch(statoCrittograficoAggiornato());
+              return;
+            }
+            dispatch(
+              messaggioRicevuto({
+                tacitusId: payload.tacitusId,
+                messaggio: {
+                  id: message.message_id,
+                  direzione: 'ricevuto',
+                  testo: '',
+                  creatoIl: message.created_at,
+                  vocale: contenuto.vocale,
+                },
+              }),
+            );
+            if (!drainingOfflineQueue) {
+              dispatch(notificaMessaggioRichiesta(payload.tacitusId));
+            }
+            return;
+          }
+          if (contenuto?.type === 'chat.pin') {
+            const currentState = getState() as RootState;
+            const conversazione =
+              currentState.conversazioni?.perContatto?.[payload.tacitusId];
+            const targetMessage = conversazione?.messaggi.find(
+              item => item.id === contenuto.targetMessageId,
+            );
+            if (!targetMessage) {
+              dispatch(statoCrittograficoAggiornato());
+              return;
+            }
+            dispatch(
+              messaggioFissatoApplicato({
+                tacitusId: payload.tacitusId,
+                targetMessageId: contenuto.targetMessageId,
+                fissato: contenuto.pinned,
+                fissatoIl: contenuto.pinnedAt,
+                fissatoDa: payload.tacitusId,
+              }),
+            );
+            dispatch(statoCrittograficoAggiornato());
+            return;
+          }
           dispatch(statoCrittograficoAggiornato());
           if (
             await riceviFrameFileContatto(payload.tacitusId, message.content)
@@ -1177,6 +1627,114 @@ export const registerMessaggiListeners = (
   });
 
   startListening({
+    actionCreator: messaggioVocaleRichiesto,
+    effect: ({ payload }, { dispatch, getState }) => {
+      try {
+        const vocale = parseMessaggioVocale(payload.vocale);
+        if (!vocale) {
+          throw new Error('Messaggio vocale non valido.');
+        }
+        const state = getState() as RootState;
+        if (
+          !state.relazioni?.contatti?.[payload.tacitusId] ||
+          state.relazioni?.blocchi?.[payload.tacitusId]
+        ) {
+          return;
+        }
+        const creatoIl = resolvedPorts.clock();
+        const messageId = generaMessaggioId();
+        const canSend = canDeliver1to1Now(
+          state,
+          payload.tacitusId,
+          activeSessions,
+        );
+
+        dispatch(
+          messaggioInviato({
+            tacitusId: payload.tacitusId,
+            messaggio: {
+              id: messageId,
+              direzione: 'inviato',
+              testo: '',
+              creatoIl,
+              vocale,
+            },
+          }),
+        );
+
+        if (canSend) {
+          try {
+            encryptAndSend1to1Message(
+              getState() as RootState,
+              payload.tacitusId,
+              messageId,
+              '',
+              creatoIl,
+              undefined,
+              undefined,
+              vocale,
+            );
+            dispatch(statoCrittograficoAggiornato());
+          } catch (reason) {
+            if (state.outbox !== undefined) {
+              dispatch(
+                outboxAccodata({
+                  id: messageId,
+                  kind: 'contatto.vocale',
+                  contattoId: payload.tacitusId,
+                  vocale,
+                  creatoIl,
+                }),
+              );
+            } else {
+              dispatch(
+                messaggioNonInviato({
+                  tacitusId: payload.tacitusId,
+                  messageId,
+                  testo: '',
+                }),
+              );
+              dispatch(
+                erroreMostrato(
+                  reason instanceof Error
+                    ? reason.message
+                    : 'Invio messaggio vocale non riuscito.',
+                ),
+              );
+            }
+          }
+        } else if (state.outbox !== undefined) {
+          dispatch(
+            outboxAccodata({
+              id: messageId,
+              kind: 'contatto.vocale',
+              contattoId: payload.tacitusId,
+              vocale,
+              creatoIl,
+            }),
+          );
+        } else {
+          dispatch(
+            messaggioNonInviato({
+              tacitusId: payload.tacitusId,
+              messageId,
+              testo: '',
+            }),
+          );
+        }
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            reason instanceof Error
+              ? reason.message
+              : 'Invio messaggio vocale non riuscito.',
+          ),
+        );
+      }
+    },
+  });
+
+  startListening({
     actionCreator: sessioneSicuraStabilita,
     effect: async ({ payload: tacitusId }, { dispatch, getState }) => {
       flushContactOutbox(tacitusId, getState, dispatch);
@@ -1227,7 +1785,9 @@ export const registerMessaggiListeners = (
         for (const item of state.outbox.items) {
           if (
             item.kind === 'contatto.messaggio' ||
-            item.kind === 'contatto.reazione'
+            item.kind === 'contatto.reazione' ||
+            item.kind === 'contatto.pin' ||
+            item.kind === 'contatto.vocale'
           ) {
             contactIds.add(item.contattoId);
           }

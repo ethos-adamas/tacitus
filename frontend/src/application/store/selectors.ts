@@ -336,6 +336,12 @@ export const selectConversazioneAttiva = createSelector(
     },
     (state: RootState) => {
       const id = state.conversazioni.idConversazioneAttiva;
+      return id
+        ? state.conversazioni.perContatto[id]?.messaggiFissati
+        : undefined;
+    },
+    (state: RootState) => {
+      const id = state.conversazioni.idConversazioneAttiva;
       return id ? state.relazioni.intenti[id] !== undefined : false;
     },
     (state: RootState) => {
@@ -358,6 +364,7 @@ export const selectConversazioneAttiva = createSelector(
     nonLetti,
     rispostaInCorso,
     reazioniNonLette,
+    messaggiFissati,
     intentoInCorso,
     presenza,
     relazione,
@@ -378,6 +385,7 @@ export const selectConversazioneAttiva = createSelector(
       nonLetti,
       ...(rispostaInCorso !== undefined ? { rispostaInCorso } : {}),
       ...(reazioniNonLette !== undefined ? { reazioniNonLette } : {}),
+      ...(messaggiFissati !== undefined ? { messaggiFissati } : {}),
     };
     return {
       contatto,
@@ -595,6 +603,10 @@ export const selectGruppoAttivo = createSelector(
     },
     (state: RootState) => {
       const id = state.gruppi.idGruppoAttivo;
+      return id ? state.gruppi.perGruppo[id]?.messaggiFissati : undefined;
+    },
+    (state: RootState) => {
+      const id = state.gruppi.idGruppoAttivo;
       return id ? state.gruppi.perGruppo[id]?.silenziatoFinoA : undefined;
     },
     (state: RootState) => {
@@ -630,6 +642,7 @@ export const selectGruppoAttivo = createSelector(
     nonLetti,
     rispostaInCorso,
     reazioniNonLette,
+    messaggiFissati,
     silenziatoFinoA,
     notificaMenzioniQuandoSilenziato,
     presenze,
@@ -668,6 +681,7 @@ export const selectGruppoAttivo = createSelector(
       nonLetti,
       ...(rispostaInCorso !== undefined ? { rispostaInCorso } : {}),
       ...(reazioniNonLette !== undefined ? { reazioniNonLette } : {}),
+      ...(messaggiFissati !== undefined ? { messaggiFissati } : {}),
       ...(silenziatoFinoA !== undefined ? { silenziatoFinoA } : {}),
       ...(notificaMenzioniQuandoSilenziato !== undefined
         ? { notificaMenzioniQuandoSilenziato }

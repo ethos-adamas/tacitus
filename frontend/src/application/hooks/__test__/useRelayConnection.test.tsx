@@ -9,7 +9,12 @@ import {
   memorizzaIdentitaLocale,
   rimuoviIdentitaLocale,
 } from '../../../infrastructure/identity/identitaLocaleCorrente';
+import {
+  azzeraMediaToken,
+  leggiMediaToken,
+} from '../../../infrastructure/media/mediaSessionToken';
 import { leggiRelay } from '../../../infrastructure/relay/relayAttivo';
+import { chiamataAvviata } from '../../store/chiamateSlice';
 import { contattoAssociato, contattoBloccato } from '../../store/eventi';
 import { gruppoCreato } from '../../store/gruppiSlice';
 import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
@@ -18,6 +23,7 @@ import {
   pushSincronizzazioneAvviata,
 } from '../../store/notificheSlice';
 import { createTestStore } from '../../store/store';
+import { getRegisteredCallManager } from '../useChiamate';
 import { useRelayConnection } from '../useRelayConnection';
 
 const { updateStoredIdentityNicknameMock } = vi.hoisted(() => ({
@@ -62,6 +68,7 @@ const flushEvents = () => new Promise(resolve => setTimeout(resolve));
 describe('useRelayConnection Web Push integration', () => {
   afterEach(() => {
     cleanup();
+    azzeraMediaToken();
     rimuoviIdentitaLocale();
     vi.unstubAllGlobals();
     FakeWebSocket.instances = [];
@@ -102,7 +109,7 @@ describe('useRelayConnection Web Push integration', () => {
     const socket = FakeWebSocket.instances[0];
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'auth.ready',
         nickname: 'alice',
         tacitus_id: aliceId,
@@ -121,7 +128,7 @@ describe('useRelayConnection Web Push integration', () => {
     const okReqId = JSON.parse(socket.sent[0]).request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'push.subscribed',
         request_id: okReqId,
       }),
@@ -141,7 +148,7 @@ describe('useRelayConnection Web Push integration', () => {
     const failReqId = JSON.parse(socket.sent[1]).request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'error',
         request_id: failReqId,
         code: 'server_unavailable',
@@ -218,7 +225,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: auth.ready restituisce un nickname più recente dal server
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'auth.ready',
         nickname: 'alice_server',
         identity_nickname: 'alice',
@@ -244,7 +251,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: arriva richiesta di contatto in entrata e poi identity.nickname.updated / contact.nickname.updated / group.member.nickname.updated
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'contact.request.received',
         tacitus_id: carolId,
         nickname: 'carol',
@@ -253,7 +260,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'identity.nickname.updated',
         nickname: 'alice_gemello',
         updated_at: 9_000,
@@ -261,7 +268,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'contact.nickname.updated',
         tacitus_id: bobId,
         nickname: 'bobby',
@@ -270,7 +277,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'contact.nickname.updated',
         tacitus_id: carolId,
         nickname: 'carol_new',
@@ -279,7 +286,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'group.member.nickname.updated',
         group_id: groupId,
         tacitus_id: bobId,
@@ -369,7 +376,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: auth.ready porta blocked_ids e nickname_updated_at dal servizio
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'auth.ready',
         nickname: 'alice_sync',
         identity_nickname: 'alice_originale',
@@ -396,7 +403,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: arriva broadcast contact.unblocked da un altro dispositivo per bob
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 3,
+        v: 4,
         type: 'contact.unblocked',
         tacitus_id: bobId,
       }),
@@ -405,5 +412,189 @@ describe('useRelayConnection Web Push integration', () => {
 
     // Then: bob viene rimosso dai contatti bloccati
     expect(store.getState().relazioni.blocchi[bobId]).toBeUndefined();
+  });
+
+  it('imposta mediaToken e iceServers su auth.ready, registra CallManager, instrada i frame V4 di chiamata e ripulisce su disconnessione e unmount', async () => {
+    // Given: identità pronta e store connesso a Relay V4
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    vi.stubGlobal('location', { host: 'localhost:5173', protocol: 'http:' });
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+    memorizzaIdentitaLocale({
+      provider: 'browser',
+      nickname: 'alice',
+      publicKey: new Uint8Array(32).fill(1),
+      privateKey: {} as CryptoKey,
+      storageKey: {} as CryptoKey,
+      tacitusId: aliceId,
+    });
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+
+    const { unmount } = render(
+      <Provider store={store}>
+        <RelayProbe />
+      </Provider>,
+    );
+    const socket = FakeWebSocket.instances[0];
+    expect(getRegisteredCallManager()).toBeDefined();
+
+    // When: arriva auth.ready con media_token e ice_servers
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'auth.ready',
+        nickname: 'alice',
+        tacitus_id: aliceId,
+        media_token: 'tok-v4-session',
+        ice_servers: [
+          {
+            urls: ['stun:stun.tacitus.test:3478'],
+            username: 'u1',
+            credential: 'p1',
+          },
+        ],
+      }),
+    });
+    await flushEvents();
+
+    // Then: mediaSessionToken e slice chiamate vengono aggiornati
+    expect(leggiMediaToken()).toBe('tok-v4-session');
+    expect(store.getState().chiamate.iceServers).toEqual([
+      {
+        urls: ['stun:stun.tacitus.test:3478'],
+        username: 'u1',
+        credential: 'p1',
+      },
+    ]);
+
+    // When: arrivano i frame di chiamata 1:1 e di gruppo V4
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'call.invited',
+        from_id: bobId,
+        from_device_id: 'dev-bob',
+        call_id: 'call-in-42',
+        video: true,
+        body: 'enc-offer',
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'group.call.state',
+        group_id: groupId,
+        participants: [
+          { tacitus_id: bobId, device_id: 'dev-bob', video: false },
+        ],
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'group.call.participant_joined',
+        group_id: groupId,
+        tacitus_id: aliceId,
+        video: true,
+      }),
+    });
+    await flushEvents();
+
+    // Then: CallManager popola chiamataInArrivo e chiamateGruppoAttive nello store
+    expect(store.getState().chiamate.chiamataInArrivo).toMatchObject({
+      callId: 'call-in-42',
+      fromId: bobId,
+      fromDeviceId: 'dev-bob',
+      video: true,
+    });
+    expect(store.getState().chiamate.chiamateGruppoAttive[groupId]).toEqual([
+      { tacitusId: bobId, deviceId: 'dev-bob', video: false },
+      { tacitusId: aliceId, video: true },
+    ]);
+
+    // When: arriva call.ended e group.call.participant_left
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'call.ended',
+        from_id: bobId,
+        call_id: 'call-in-42',
+        reason: 'hangup',
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'group.call.participant_left',
+        group_id: groupId,
+        tacitus_id: bobId,
+        device_id: 'dev-bob',
+      }),
+    });
+    await flushEvents();
+
+    // Then: chiamataInArrivo viene azzerata e il partecipante esce dalla stanza
+    expect(store.getState().chiamate.chiamataInArrivo).toBeUndefined();
+    expect(store.getState().chiamate.chiamateGruppoAttive[groupId]).toEqual([
+      { tacitusId: aliceId, video: true },
+    ]);
+
+    // When: un call.invite inviato riceve errore server contact_unavailable
+    store.dispatch(
+      chiamataAvviata({
+        callId: 'call-out-1',
+        scopeKind: 'contatto',
+        scopeId: bobId,
+        stato: 'in-uscita',
+        videoLocale: false,
+        audioMuto: false,
+        parlandoLocale: false,
+        modalitaE2ee: 'sframe-dtls',
+        epocaChiave: 0,
+        iniziataIl: 1_000,
+        partecipanti: {},
+        vistaEspansaMobile: false,
+      }),
+    );
+    leggiRelay().inviaInvitoChiamata?.({
+      toId: bobId,
+      callId: 'call-out-1',
+      video: false,
+      body: 'enc-offer',
+    });
+    const inviteReqId = JSON.parse(socket.sent.at(-1) ?? '{}').request_id;
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'error',
+        request_id: inviteReqId,
+        code: 'contact_unavailable',
+      }),
+    });
+    await flushEvents();
+
+    // Then: la chiamata fallita viene chiusa e l'errore viene registrato
+    expect(store.getState().chiamate.chiamataAttiva).toBeUndefined();
+    expect(store.getState().chiamate.erroreChiamata).toBe(
+      'Il contatto non è disponibile.',
+    );
+
+    // When: la socket si disconnette
+    socket.onclose?.();
+    await flushEvents();
+
+    // Then: mediaToken e presenze chiamate di gruppo vengono azzerati
+    expect(leggiMediaToken()).toBeUndefined();
+    expect(store.getState().chiamate.chiamateGruppoAttive).toEqual({});
+
+    // When: il componente si smonta
+    unmount();
+
+    // Then: CallManager viene deregistrato
+    expect(getRegisteredCallManager()).toBeUndefined();
   });
 });

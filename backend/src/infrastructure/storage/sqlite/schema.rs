@@ -177,6 +177,15 @@ CREATE TABLE IF NOT EXISTS pairing_key_bundles (
     PRIMARY KEY (tacitus_id, device_id)
 );
 CREATE INDEX IF NOT EXISTS idx_pairing_key_bundles_expires ON pairing_key_bundles (expires_at);
+
+CREATE TABLE IF NOT EXISTS voice_blobs (
+    blob_id TEXT PRIMARY KEY,
+    ciphertext BLOB NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_voice_blobs_expires ON voice_blobs (expires_at);
 "#;
 
 fn ensure_column(

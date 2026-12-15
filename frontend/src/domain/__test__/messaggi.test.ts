@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_GROUP_CALL_PARTICIPANTS,
+  MAX_PINNED_MESSAGES_PER_CHAT,
   MAX_REACTION_EMOJI_LENGTH,
   MAX_REPLY_EXCERPT_LENGTH,
+  MAX_VOICE_BLOB_BYTES,
+  MAX_VOICE_DURATION_MS,
+  VOICE_BLOB_TTL_SECS,
   applicaReazione,
   estrattoRisposta,
+  parseMessaggio,
   type Messaggio,
+  type MessaggioFissato,
+  type MessaggioVocale,
 } from '../messaggi';
 import { parseTacitusId } from '../tacitusId';
 
@@ -77,5 +85,53 @@ describe('Messaggi domain', () => {
     expect('reazioni' in removedAll.messaggi[0]).toBe(false);
     expect(missing.direzione).toBeUndefined();
     expect(missing.messaggi).toEqual(originalList);
+  });
+
+  it('espone le costanti V4 per vocali, messaggi fissati e chiamate di gruppo', () => {
+    // Given / When / Then
+    expect(MAX_VOICE_BLOB_BYTES).toBe(2 * 1024 * 1024);
+    expect(VOICE_BLOB_TTL_SECS).toBe(7 * 24 * 60 * 60);
+    expect(MAX_VOICE_DURATION_MS).toBe(300_000);
+    expect(MAX_GROUP_CALL_PARTICIPANTS).toBe(8);
+    expect(MAX_PINNED_MESSAGES_PER_CHAT).toBe(25);
+  });
+
+  it('formatta estrattoRisposta per messaggi vocali e valida Messaggio con vocale in parseMessaggio', () => {
+    // Given
+    const vocale: MessaggioVocale = {
+      blobId: 'voiceBlobId_1234567890',
+      key: 'A'.repeat(43),
+      iv: 'B'.repeat(16),
+      sha256: 'C'.repeat(43),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 12_500,
+      sizeBytes: 48_000,
+      waveform: [0, 25, 50, 75, 100],
+    };
+    const fissato: MessaggioFissato = {
+      messageId: 'm-voice-1',
+      fissatoIl: 1_740_000_000_000,
+      fissatoDa: ALICE_ID,
+    };
+    const voiceMessage: Messaggio = {
+      id: fissato.messageId,
+      direzione: 'ricevuto',
+      testo: '',
+      creatoIl: 1_740_000_000_000,
+      vocale,
+    };
+
+    // When
+    const excerpt = estrattoRisposta(voiceMessage);
+    const parsedValid = parseMessaggio(voiceMessage);
+    const parsedInvalidVoice = parseMessaggio({
+      ...voiceMessage,
+      vocale: { ...vocale, durationMs: MAX_VOICE_DURATION_MS + 1 },
+    });
+
+    // Then
+    expect(excerpt).toBe('Messaggio vocale');
+    expect(parsedValid).toEqual(voiceMessage);
+    expect(parsedInvalidVoice).toBeUndefined();
   });
 });

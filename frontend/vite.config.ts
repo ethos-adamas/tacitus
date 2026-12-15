@@ -100,7 +100,8 @@ export default defineConfig(({ command }) => {
         allow: ['..'],
       },
       proxy: {
-        '/ws': { target: 'ws://localhost:3000', ws: true },
+        '/ws': { target: 'http://localhost:3000', ws: true },
+        '/api': { target: 'http://localhost:3000' },
       },
     },
   };

@@ -1,6 +1,7 @@
 mod autenticazione;
 mod connessione;
 mod limiti;
+mod media;
 mod router;
 
 pub use connessione::{

@@ -1149,4 +1149,333 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
     aliceMgr.eliminaTutti();
     bobMgr.eliminaTutti();
   });
+
+  it('cifra e decifra segnali pairwise di chiamata con Double Ratchet per peer senza avanzare la SenderKey del gruppo', async () => {
+    // Given: gruppo con Alice, Bob e Carol con sessioni pairwise e SenderKey pronte
+    const groupId = parseGroupId(generateGroupId());
+    const { managers, drain } = setupNetwork([alice, bob, carol]);
+    const aliceMgr = managers.get(alice.tacitusId)!;
+    const bobMgr = managers.get(bob.tacitusId)!;
+    const carolMgr = managers.get(carol.tacitusId)!;
+
+    aliceMgr.sincronizzaMembri(alice, groupId, [
+      bob.tacitusId,
+      carol.tacitusId,
+    ]);
+    bobMgr.sincronizzaMembri(bob, groupId, [alice.tacitusId, carol.tacitusId]);
+    carolMgr.sincronizzaMembri(carol, groupId, [
+      alice.tacitusId,
+      bob.tacitusId,
+    ]);
+    await drain();
+
+    const senderKeyBeforeAlice = aliceMgr.esportaStati()[groupId].senderKey;
+    const senderKeyBeforeBob = bobMgr.esportaStati()[groupId].senderKey;
+    expect(senderKeyBeforeAlice).toBeDefined();
+    expect(senderKeyBeforeBob).toBeDefined();
+
+    // When: Alice invia un segnale SDP/media_key pairwise a Bob e Bob risponde ad Alice
+    const offerPayload = JSON.stringify({
+      kind: 'offer',
+      sdp: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n',
+      keyId: 0,
+    });
+    const answerPayload = JSON.stringify({
+      kind: 'answer',
+      sdp: 'v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\n',
+      keyId: 0,
+    });
+    const encryptedOffer = await aliceMgr.cifraSegnalePairwise(
+      groupId,
+      bob.tacitusId,
+      offerPayload,
+    );
+    const decryptedOffer = await bobMgr.decifraSegnalePairwise(
+      groupId,
+      alice.tacitusId,
+      encryptedOffer,
+    );
+    const encryptedAnswer = await bobMgr.cifraSegnalePairwise(
+      groupId,
+      alice.tacitusId,
+      answerPayload,
+    );
+    const decryptedAnswer = await aliceMgr.decifraSegnalePairwise(
+      groupId,
+      bob.tacitusId,
+      encryptedAnswer,
+    );
+
+    // Then: round-trip bidirezionale riuscito, Carol non può decifrare, e la SenderKey resta identica (iterazione invariata)
+    expect(decryptedOffer).toBe(offerPayload);
+    expect(decryptedAnswer).toBe(answerPayload);
+    expect(() =>
+      carolMgr.decifraSegnalePairwise(groupId, alice.tacitusId, encryptedOffer),
+    ).toThrow();
+    expect(aliceMgr.esportaStati()[groupId].senderKey).toBe(
+      senderKeyBeforeAlice,
+    );
+    expect(bobMgr.esportaStati()[groupId].senderKey).toBe(senderKeyBeforeBob);
+
+    // And: i normali messaggi di gruppo continuano a partire dall'iterazione 0 della SenderKey
+    const broadcastCipher = aliceMgr.cifraMessaggio(
+      groupId,
+      'messaggio broadcast dopo chiamata',
+      7_000,
+    );
+    expect(JSON.parse(broadcastCipher).header.iteration).toBe(0);
+    expect(
+      bobMgr.decifraMessaggio(groupId, alice.tacitusId, broadcastCipher).text,
+    ).toBe('messaggio broadcast dopo chiamata');
+    expect(
+      carolMgr.decifraMessaggio(groupId, alice.tacitusId, broadcastCipher).text,
+    ).toBe('messaggio broadcast dopo chiamata');
+
+    aliceMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+    carolMgr.eliminaTutti();
+  });
+
+  it('richiede match esatto per deviceId esplicito, mantiene fallback solo se omesso e segnala errore se canale assente (H1)', async () => {
+    // Given: Alice (dev_a1) e Bob (dev_b1) con sessione pairwise pronta sul deviceId reale
+    const aliceDev: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const bobDev: LocalIdentity = { ...bob, deviceId: 'dev_b1' };
+    const groupId = parseGroupId(generateGroupId());
+    const sentAlice: Array<{
+      toId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    const sentBob: typeof sentAlice = [];
+    const aliceMgr = createSessioniGruppo((_g, toId, kind, body) => {
+      sentAlice.push({ toId, kind, body });
+    });
+    const bobMgr = createSessioniGruppo((_g, toId, kind, body) => {
+      sentBob.push({ toId, kind, body });
+    });
+
+    // When: prima che la sessione pairwise esista -> errore esplicito
+    expect(() =>
+      aliceMgr.cifraSegnalePairwise(groupId, bob.tacitusId, 'ping', 'dev_b1'),
+    ).toThrow('Canale cifrato del gruppo non pronto per questo partecipante.');
+    expect(() =>
+      bobMgr.decifraSegnalePairwise(groupId, alice.tacitusId, '{}', 'dev_a1'),
+    ).toThrow('Canale cifrato del gruppo non pronto per questo partecipante.');
+
+    // Given: sessione pairwise stabilita con deviceId espliciti
+    const online = {
+      [alice.tacitusId]: ['dev_a1'],
+      [bob.tacitusId]: ['dev_b1'],
+    };
+    aliceMgr.sincronizzaMembri(
+      aliceDev,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      online,
+    );
+    bobMgr.sincronizzaMembri(
+      bobDev,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      online,
+    );
+    for (let round = 0; round < 6; round += 1) {
+      for (const pkt of sentAlice.splice(0)) {
+        await bobMgr.riceviPairwise(
+          bobDev,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a1',
+        );
+      }
+      for (const pkt of sentBob.splice(0)) {
+        await aliceMgr.riceviPairwise(
+          aliceDev,
+          groupId,
+          bob.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_b1',
+        );
+      }
+    }
+
+    // When: cifra con deviceId esplicito e decifra omettendo deviceId (fallback consentito solo quando deviceId è omesso)
+    const ctExplicit = await aliceMgr.cifraSegnalePairwise(
+      groupId,
+      bob.tacitusId,
+      '{"kind":"ice","candidate":"c1"}',
+      'dev_b1',
+    );
+    const ptFallback = await bobMgr.decifraSegnalePairwise(
+      groupId,
+      alice.tacitusId,
+      ctExplicit,
+    );
+    expect(ptFallback).toBe('{"kind":"ice","candidate":"c1"}');
+
+    // Then: un deviceId esplicito diverso/sconosciuto DEVE fallire invece di cifrare o decifrare silenziosamente per un altro dispositivo
+    expect(() =>
+      aliceMgr.cifraSegnalePairwise(
+        groupId,
+        bob.tacitusId,
+        '{"kind":"media_key","keyId":1}',
+        'dev_b2_unready',
+      ),
+    ).toThrow('Canale cifrato del gruppo non pronto per questo partecipante.');
+    expect(() =>
+      bobMgr.decifraSegnalePairwise(
+        groupId,
+        alice.tacitusId,
+        ctExplicit,
+        'dev_a2_unknown',
+      ),
+    ).toThrow('Canale cifrato del gruppo non pronto per questo partecipante.');
+
+    aliceMgr.eliminaTutti();
+    bobMgr.eliminaTutti();
+  });
+
+  it('supporta cifraSegnalePairwise e decifraSegnalePairwise bidirezionali tra dispositivi gemelli della stessa identità con AAD separato per dominio (H1)', async () => {
+    // Given: due dispositivi gemelli di Alice (dev_a1 e dev_a2) nello stesso gruppo con Bob
+    const aliceDev1: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const aliceDev2: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+    const groupId = parseGroupId(generateGroupId());
+    const queue: Array<{
+      fromDeviceId: string;
+      toDeviceId: string;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+
+    const dev1Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      if (toId === alice.tacitusId && toDeviceId) {
+        queue.push({ fromDeviceId: 'dev_a1', toDeviceId, kind, body });
+      }
+    });
+    const dev2Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      if (toId === alice.tacitusId && toDeviceId) {
+        queue.push({ fromDeviceId: 'dev_a2', toDeviceId, kind, body });
+      }
+    });
+
+    const online = {
+      [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+      [bob.tacitusId]: ['dev_b1'],
+    };
+    dev1Mgr.sincronizzaMembri(
+      aliceDev1,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      online,
+    );
+    dev2Mgr.sincronizzaMembri(
+      aliceDev2,
+      groupId,
+      [alice.tacitusId, bob.tacitusId],
+      online,
+    );
+
+    // Attendi il completamento dell'handshake asincrono tra dispositivi gemelli
+    for (let round = 0; round < 10; round += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      const batch = queue.splice(0);
+      for (const pkt of batch) {
+        if (pkt.toDeviceId === 'dev_a2') {
+          await dev2Mgr.riceviPairwise(
+            aliceDev2,
+            groupId,
+            alice.tacitusId,
+            pkt.kind,
+            pkt.body,
+            pkt.fromDeviceId,
+          );
+        } else if (pkt.toDeviceId === 'dev_a1') {
+          await dev1Mgr.riceviPairwise(
+            aliceDev1,
+            groupId,
+            alice.tacitusId,
+            pkt.kind,
+            pkt.body,
+            pkt.fromDeviceId,
+          );
+        }
+      }
+    }
+
+    expect(dev1Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a2')).toBe(
+      true,
+    );
+    expect(dev2Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(
+      true,
+    );
+
+    // When: dev_a1 e dev_a2 scambiano segnali di chiamata cifrati sul canale sibling AES-GCM
+    const offerPayload = JSON.stringify({
+      kind: 'offer',
+      sdp: 'v=0\r\n',
+      keyId: 0,
+    });
+    const answerPayload = JSON.stringify({
+      kind: 'answer',
+      sdp: 'v=0\r\n',
+      keyId: 0,
+    });
+    const ctOffer = await dev1Mgr.cifraSegnalePairwise(
+      groupId,
+      alice.tacitusId,
+      offerPayload,
+      'dev_a2',
+    );
+    const ptOffer = await dev2Mgr.decifraSegnalePairwise(
+      groupId,
+      alice.tacitusId,
+      ctOffer,
+      'dev_a1',
+    );
+    const ctAnswer = await dev2Mgr.cifraSegnalePairwise(
+      groupId,
+      alice.tacitusId,
+      answerPayload,
+      'dev_a1',
+    );
+    const ptAnswer = await dev1Mgr.decifraSegnalePairwise(
+      groupId,
+      alice.tacitusId,
+      ctAnswer,
+      'dev_a2',
+    );
+
+    // Then: round-trip bidirezionale riuscito e riflessione verso lo stesso mittente bloccata dall'AAD direzionale
+    expect(ptOffer).toBe(offerPayload);
+    expect(ptAnswer).toBe(answerPayload);
+    await expect(
+      Promise.resolve().then(() =>
+        dev1Mgr.decifraSegnalePairwise(
+          groupId,
+          alice.tacitusId,
+          ctOffer,
+          'dev_a2',
+        ),
+      ),
+    ).rejects.toThrow();
+
+    // And: un sibling deviceId sconosciuto o omesso viene rifiutato
+    expect(() =>
+      dev1Mgr.cifraSegnalePairwise(
+        groupId,
+        alice.tacitusId,
+        offerPayload,
+        'dev_a3',
+      ),
+    ).toThrow('Canale cifrato del gruppo non pronto per questo partecipante.');
+    expect(() =>
+      dev1Mgr.cifraSegnalePairwise(groupId, alice.tacitusId, offerPayload),
+    ).toThrow('Canale cifrato del gruppo non pronto per questo partecipante.');
+
+    dev1Mgr.eliminaTutti();
+    dev2Mgr.eliminaTutti();
+  });
 });

@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useCallback, useMemo } from 'react';
-import { Ellipsis, PenLine } from 'lucide-react';
+import { Ellipsis, PenLine, Phone, Video } from 'lucide-react';
 import { useConversazioneAttiva } from '../../application/hooks/useConversazioneAttiva';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useScambioMessaggi } from '../../application/hooks/useScambioMessaggi';
@@ -16,6 +16,7 @@ import {
   estrattoRisposta,
   MAX_MESSAGE_LENGTH,
   type Messaggio,
+  type MessaggioFissato,
   type RiferimentoRisposta,
 } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
@@ -27,13 +28,19 @@ import {
   type Relazione,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
+import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
+import CallStage from '../calls/CallStage';
+import { useCallStageControls } from '../calls/useCallStageControls';
 import { contactField } from '../contacts/contactField';
 import { contactStatusLabel } from '../contacts/statusLabels';
 import { Button } from '../kit/Button';
 import ConversationShell from './ConversationShell';
 import MessageBubbleRow from './MessageBubbleRow';
 import MessageComposer from './MessageComposer';
+import PinnedMessageBanner from './PinnedMessageBanner';
 import { useConversationTimeline } from './useConversationTimeline';
+
+const EMPTY_PINNED_MESSAGES: readonly MessaggioFissato[] = [];
 
 const ContactSettingsDialog = lazy(
   () => import('../contacts/ContactSettingsDialog'),
@@ -87,6 +94,8 @@ type ConversationComposerProps = {
   focusSignal: number;
   onChange: (value: string) => void;
   onSend: () => void;
+  onSendVoice: (clip: RecordedVoiceClip) => Promise<void>;
+  voiceDisabled: boolean;
 };
 
 // Isolated draft subscriber: keystrokes only re-render the composer, never the chat or message history.
@@ -98,6 +107,7 @@ const ConversationComposer = memo(
     onChange,
     onFocusInput,
     onSend,
+    onSendVoice,
     photosDisabled,
     photosDisabledTitle,
     placeholder,
@@ -105,6 +115,7 @@ const ConversationComposer = memo(
     replyTo,
     tacitusId,
     theme,
+    voiceDisabled,
   }: ConversationComposerProps) => {
     const draft = useSelector(state =>
       selectBozzaConversazione(state, tacitusId),
@@ -126,6 +137,8 @@ const ConversationComposer = memo(
         focusSignal={focusSignal}
         onChange={onChange}
         onSend={onSend}
+        onSendVoice={onSendVoice}
+        voiceDisabled={voiceDisabled}
       />
     );
   },
@@ -155,6 +168,11 @@ const ConversationContent = ({
       ? state.identitaLocale.identita.tacitusId
       : undefined,
   );
+  const ownNickname = useSelector(state =>
+    state.identitaLocale.stato === 'pronta'
+      ? state.identitaLocale.identita.nickname
+      : undefined,
+  );
   const secureSession = useSessioniSicure(contact.tacitusId);
   const contactState = useSelector(state =>
     selectStatoContatto(state, contact.tacitusId),
@@ -177,10 +195,53 @@ const ConversationContent = ({
 
   const dispatch = useDispatch();
   const { riattiva } = useRelazioni();
-  const { aggiornaBozza, impostaRisposta, invia, reagisci, visitaReazione } =
-    useScambioMessaggi(contact.tacitusId);
+  const {
+    aggiornaBozza,
+    fissaMessaggio,
+    impostaRisposta,
+    invia,
+    inviaMessaggioVocale,
+    reagisci,
+    visitaReazione,
+  } = useScambioMessaggi(contact.tacitusId);
+  const {
+    availableDevices,
+    avviaChiamataContatto,
+    chiamataAttiva,
+    getRemoteStream,
+    handleHangUp,
+    handleRequestDevices,
+    handleSelectAudioDevice,
+    handleSelectVideoDevice,
+    handleToggleExpand,
+    handleToggleMute,
+    handleToggleVideo,
+    localStream,
+    selectedAudioDeviceId,
+    selectedVideoDeviceId,
+  } = useCallStageControls();
   const displayName = nomeVisualizzatoContatto(contact);
   const isRenamed = haNicknameLocale(contact);
+  const headerField = contactField(contact.tacitusId);
+  const callDisabledReason = (() => {
+    if (chiamataAttiva) return 'Hai già una chiamata attiva';
+    if (connection !== 'online') return 'Connessione al server assente';
+    if (!contactOnline) return 'Il contatto deve essere online per chiamare';
+    if (secureSession !== 'pronta') return 'Sessione sicura non ancora pronta';
+    return undefined;
+  })();
+  const callDisabled = callDisabledReason !== undefined;
+  const isInThisContactCall =
+    chiamataAttiva?.scopeKind === 'contatto' &&
+    chiamataAttiva.scopeId === contact.tacitusId;
+  const pinnedMessages = conversation.messaggiFissati ?? EMPTY_PINNED_MESSAGES;
+  const pinnedMessageIds = useMemo(
+    () => new Set(pinnedMessages.map(item => item.messageId)),
+    [pinnedMessages],
+  );
+  const pinDisabled =
+    !canSendText ||
+    (secureSession !== 'pronta' && (!contactOnline || connection !== 'online'));
 
   const timeline = useConversationTimeline({
     scopeId: contact.tacitusId,
@@ -230,6 +291,48 @@ const ConversationContent = ({
     );
   }, [conversation.reazioniNonLette, timeline, visitaReazione]);
 
+  const handleTogglePinFromMenu = useCallback(
+    (message: Messaggio | MessaggioGruppo) => {
+      fissaMessaggio(message.id, !pinnedMessageIds.has(message.id));
+    },
+    [fissaMessaggio, pinnedMessageIds],
+  );
+
+  const handleUnpinMessage = useCallback(
+    (messageId: string) => {
+      fissaMessaggio(messageId, false);
+    },
+    [fissaMessaggio],
+  );
+
+  const handleJumpToPinned = useCallback(
+    (messageId: string) => {
+      timeline.cancelPendingRestore();
+      timeline.jumpToMessage(messageId);
+    },
+    [timeline],
+  );
+
+  const resolvePinnedAuthorName = useCallback(
+    (message: Messaggio | MessaggioGruppo) =>
+      message.direzione === 'inviato' ? 'Tu' : displayName,
+    [displayName],
+  );
+
+  const handleStartAudioCall = useCallback(() => {
+    void avviaChiamataContatto(contact.tacitusId, { video: false });
+  }, [avviaChiamataContatto, contact.tacitusId]);
+
+  const handleStartVideoCall = useCallback(() => {
+    void avviaChiamataContatto(contact.tacitusId, { video: true });
+  }, [avviaChiamataContatto, contact.tacitusId]);
+
+  const resolveCallParticipantName = useCallback(
+    (tacitusId: TacitusId) =>
+      tacitusId === contact.tacitusId ? displayName : tacitusId,
+    [contact.tacitusId, displayName],
+  );
+
   const focusedReplyQuote = timeline.focusedMessage?.rispostaA
     ? {
         replyTo: timeline.focusedMessage.rispostaA,
@@ -256,7 +359,7 @@ const ConversationContent = ({
 
   return (
     <ConversationShell
-      headerField={contactField(contact.tacitusId)}
+      headerField={headerField}
       onBack={onBack}
       avatar={Array.from(displayName)[0]?.toUpperCase() ?? '?'}
       titleTrigger={
@@ -290,7 +393,30 @@ const ConversationContent = ({
         </small>
       }
       headerExtraActions={
-        relationship.stato === 'da-riattivare' && !contactIntentPending ? (
+        relationship.stato === 'attiva' ? (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              className="chat-call-trigger icon-button"
+              disabled={callDisabled}
+              onClick={handleStartAudioCall}
+              aria-label="Avvia chiamata vocale"
+              title={callDisabledReason ?? 'Avvia chiamata vocale'}>
+              <Phone size={20} aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              className="chat-call-trigger icon-button"
+              disabled={callDisabled}
+              onClick={handleStartVideoCall}
+              aria-label="Avvia videochiamata"
+              title={callDisabledReason ?? 'Avvia videochiamata'}>
+              <Video size={20} aria-hidden="true" />
+            </Button>
+          </>
+        ) : relationship.stato === 'da-riattivare' && !contactIntentPending ? (
           <Button disabled={connection !== 'online'} onClick={reactivate}>
             Riattiva
           </Button>
@@ -324,6 +450,42 @@ const ConversationContent = ({
       }
       emptyText="La conversazione è vuota."
       isEmpty={conversation.messaggi.length === 0}
+      callStage={
+        isInThisContactCall && chiamataAttiva ? (
+          <CallStage
+            chiamata={chiamataAttiva}
+            titolo={displayName}
+            localTacitusId={ownId ?? contact.tacitusId}
+            localNome={ownNickname ?? 'Io'}
+            localStream={localStream}
+            resolveParticipantName={resolveCallParticipantName}
+            getRemoteStream={getRemoteStream}
+            availableDevices={availableDevices}
+            selectedAudioDeviceId={selectedAudioDeviceId}
+            selectedVideoDeviceId={selectedVideoDeviceId}
+            onToggleMute={handleToggleMute}
+            onToggleVideo={handleToggleVideo}
+            onHangUp={handleHangUp}
+            onToggleExpand={handleToggleExpand}
+            onRequestDevices={handleRequestDevices}
+            onSelectAudioDevice={handleSelectAudioDevice}
+            onSelectVideoDevice={handleSelectVideoDevice}
+          />
+        ) : undefined
+      }
+      pinnedBanner={
+        pinnedMessages.length > 0 ? (
+          <PinnedMessageBanner
+            headerField={headerField}
+            pinnedMessages={pinnedMessages}
+            messagesById={timeline.messagesById}
+            disabled={pinDisabled}
+            onJumpToMessage={handleJumpToPinned}
+            onUnpin={handleUnpinMessage}
+            resolveAuthorName={resolvePinnedAuthorName}
+          />
+        ) : undefined
+      }
       timeline={timeline}
       unreadReactionCount={conversation.reazioniNonLette?.length ?? 0}
       onJumpUnreadReaction={handleJumpUnreadReaction}
@@ -348,6 +510,7 @@ const ConversationContent = ({
                 : undefined
             }
             showTimestamp={next?.direzione !== message.direzione}
+            pinned={pinnedMessageIds.has(message.id)}
             highlighted={timeline.highlightedMessageId === message.id}
             highlightRanges={timeline.rangesByMessageId?.get(message.id)}
             reactionsDisabled={!canSendText}
@@ -363,6 +526,11 @@ const ConversationContent = ({
         theme,
         onReact: reagisci,
         onReply: handleReplyFromMenu,
+        isPinned: timeline.focusedMessage
+          ? pinnedMessageIds.has(timeline.focusedMessage.id)
+          : false,
+        pinDisabled,
+        onTogglePin: handleTogglePinFromMenu,
       }}
       composer={
         <ConversationComposer
@@ -380,6 +548,8 @@ const ConversationContent = ({
           focusSignal={timeline.focusSignal}
           onChange={aggiornaBozza}
           onSend={invia}
+          onSendVoice={inviaMessaggioVocale}
+          voiceDisabled={!canSendText || connection !== 'online'}
         />
       }
     />

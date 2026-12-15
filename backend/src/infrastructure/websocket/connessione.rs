@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, close_code};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -12,14 +12,21 @@ use crate::{
             ComandoRelay, ErroreRelay, EventoSessione, EventoSessioneAccodabile, MotivoChiusura,
         },
     },
-    domain::{identita::TacitusId, relazioni::Blocco, sessioni::SessionId},
+    domain::{
+        identita::TacitusId,
+        relazioni::{Blocco, MASSIMO_INTENTI_RICONNESSIONE},
+        sessioni::SessionId,
+    },
     infrastructure::{
         actors::{RelayHandle, RicevitoreSessioneTracciato, nuovo_canale_sessione_tracciato},
+        configurazione::Configurazione,
+        media_token::MediaTokenSigner,
         osservabilita::{CodiceErrore, EsitoAuth, Metriche},
         protocol_v3::{
-            AutenticatoreProtocolloV3, ErroreFrame, FrameClient, FrameServer, codice_errore,
-            parse_frame_client,
+            AutenticatoreProtocolloV3, ErroreFrame, FrameClient, FrameServer, IceServerConfigWire,
+            VERSIONE_PROTOCOLLO, codice_errore, parse_frame_client,
         },
+        storage::SqliteStore,
     },
 };
 
@@ -45,13 +52,18 @@ impl Drop for GuardiaDurataSessione {
     }
 }
 
+pub(super) struct ContestoAuthConnessione {
+    pub(super) configurazione: Arc<Configurazione>,
+    pub(super) media_tokens: MediaTokenSigner,
+}
+
 pub(super) async fn gestisci_connessione(
     mut socket: WebSocket,
     relay: RelayHandle,
     autenticatore: AutenticatoreProtocolloV3,
     mut permesso: super::limiti::PermessoIngresso,
     metriche: Metriche,
-    vapid_public_key: Option<String>,
+    contesto: ContestoAuthConnessione,
 ) {
     let Some(esito) = autentica(&mut socket, &autenticatore, &metriche).await else {
         metriche.registra_auth(EsitoAuth::Failed);
@@ -60,6 +72,11 @@ pub(super) async fn gestisci_connessione(
     };
     permesso.autenticata();
     let sessione = nuova_sessione();
+    let vapid_public_key = contesto
+        .configurazione
+        .vapid
+        .as_ref()
+        .map(|vapid| vapid.public_key_b64().to_owned());
     let vapid_abilitato = vapid_public_key.is_some();
     let (destinatario, ricevitore) =
         nuovo_canale_sessione_tracciato(sessione.clone(), CAPACITA_MAILBOX_SESSIONE);
@@ -151,7 +168,21 @@ pub(super) async fn gestisci_connessione(
         metriche: metriche.clone(),
         inizio: Instant::now(),
     };
-    if invia_iniziali(&mut socket, &relay, iniziali, vapid_public_key.as_deref()).await {
+    let now = SqliteStore::now_unix_secs();
+    let media_token = Some(contesto.media_tokens.emetti(&tacitus_id, now));
+    let ice_servers = contesto
+        .configurazione
+        .ice_servers_per_identita(&tacitus_id, now);
+    if invia_iniziali(
+        &mut socket,
+        &relay,
+        iniziali,
+        vapid_public_key.as_deref(),
+        media_token,
+        ice_servers,
+    )
+    .await
+    {
         esegui_actor_sessione(
             socket,
             relay.clone(),
@@ -176,6 +207,8 @@ async fn invia_iniziali(
     relay: &RelayHandle,
     iniziali: Vec<EventoSessioneAccodabile>,
     vapid_public_key: Option<&str>,
+    mut media_token: Option<String>,
+    mut ice_servers: Option<Vec<IceServerConfigWire>>,
 ) -> bool {
     let mut consegnati = Vec::new();
     for item in iniziali {
@@ -185,7 +218,16 @@ async fn invia_iniziali(
                 .conferma_consegne_coda(std::mem::take(&mut consegnati))
                 .await;
         }
-        let frame = FrameServer::da_evento_con_vapid(item.evento, vapid_public_key);
+        let frame = if matches!(item.evento, EventoSessione::AutenticazioneCompletata { .. }) {
+            FrameServer::da_evento_con_contesto_auth(
+                item.evento,
+                vapid_public_key,
+                media_token.take(),
+                ice_servers.take(),
+            )
+        } else {
+            FrameServer::from(item.evento)
+        };
         if invia_frame(socket, &frame).await.is_err() {
             if !consegnati.is_empty() {
                 relay.conferma_consegne_coda(consegnati).await;
@@ -217,7 +259,7 @@ async fn esegui_actor_sessione(
     metriche: Metriche,
 ) {
     let mut limiti = LimitiConnessione::default();
-    let mut riconnessione_sincronizzata = false;
+    let mut riconnessioni_sincronizzate: HashSet<TacitusId> = HashSet::new();
     loop {
         tokio::select! {
             biased;
@@ -310,7 +352,7 @@ async fn esegui_actor_sessione(
                                         if invia_frame(
                                             &mut socket,
                                             &FrameServer::PushIscritto {
-                                                v: 3,
+                                                v: VERSIONE_PROTOCOLLO,
                                                 request_id: richiesta.as_str().to_owned(),
                                             },
                                         )
@@ -350,7 +392,7 @@ async fn esegui_actor_sessione(
                                         if invia_frame(
                                             &mut socket,
                                             &FrameServer::PushDisiscritto {
-                                                v: 3,
+                                                v: VERSIONE_PROTOCOLLO,
                                                 request_id: richiesta.as_str().to_owned(),
                                             },
                                         )
@@ -377,7 +419,7 @@ async fn esegui_actor_sessione(
                                     _ => 0,
                                 };
                                 let richiesta = other.richiesta().map(|id| id.as_str().to_owned());
-                                let comando = match comando(other, &sessione, &mut limiti, &mut riconnessione_sincronizzata) {
+                                let comando = match comando(other, &sessione, &mut limiti, &mut riconnessioni_sincronizzate) {
                                     Ok(comando) => comando,
                                     Err(errore) => {
                                         metriche.registra_errore(CodiceErrore::from(errore));
@@ -409,7 +451,7 @@ fn comando(
     frame: FrameClient,
     sessione: &SessionId,
     limiti: &mut LimitiConnessione,
-    riconnessione_sincronizzata: &mut bool,
+    riconnessioni_sincronizzate: &mut HashSet<TacitusId>,
 ) -> Result<ComandoRelay, ErroreRelay> {
     let ora = Instant::now();
     match frame {
@@ -418,11 +460,23 @@ fn comando(
             contatti,
             ..
         } => {
-            if *riconnessione_sincronizzata {
+            let nuovi_distinti = contatti
+                .iter()
+                .map(|voce| voce.firmatario())
+                .filter(|id| !riconnessioni_sincronizzate.contains(*id))
+                .collect::<HashSet<_>>()
+                .len();
+            if riconnessioni_sincronizzate
+                .len()
+                .saturating_add(nuovi_distinti)
+                > MASSIMO_INTENTI_RICONNESSIONE
+            {
                 return Err(ErroreRelay::RichiestaNonValida);
             }
             limiti.contatto(ora)?;
-            *riconnessione_sincronizzata = true;
+            for voce in &contatti {
+                riconnessioni_sincronizzate.insert(voce.firmatario().clone());
+            }
             Ok(ComandoRelay::SincronizzaRiconnessioni {
                 sessione: sessione.clone(),
                 richiesta,
@@ -755,6 +809,136 @@ fn comando(
                 firma,
             })
         }
+        FrameClient::InvitaChiamata {
+            richiesta,
+            destinatario,
+            call_id,
+            video,
+            corpo,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::InvitaChiamata {
+                sessione: sessione.clone(),
+                richiesta,
+                destinatario,
+                call_id,
+                video,
+                corpo,
+            })
+        }
+        FrameClient::AccettaChiamata {
+            richiesta,
+            destinatario,
+            destinatario_device_id,
+            call_id,
+            video,
+            corpo,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::AccettaChiamata {
+                sessione: sessione.clone(),
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                video,
+                corpo,
+            })
+        }
+        FrameClient::InviaIceChiamata {
+            richiesta,
+            destinatario,
+            destinatario_device_id,
+            call_id,
+            corpo,
+        } => {
+            limiti.messaggio(ora, corpo.as_str().len())?;
+            Ok(ComandoRelay::InviaIceChiamata {
+                sessione: sessione.clone(),
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                corpo,
+            })
+        }
+        FrameClient::ChiudiChiamata {
+            richiesta,
+            destinatario,
+            destinatario_device_id,
+            call_id,
+            motivo,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::ChiudiChiamata {
+                sessione: sessione.clone(),
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                motivo,
+            })
+        }
+        FrameClient::AggiornaStatoMediaChiamata {
+            richiesta,
+            destinatario,
+            destinatario_device_id,
+            call_id,
+            corpo,
+        } => {
+            limiti.messaggio(ora, corpo.as_str().len())?;
+            Ok(ComandoRelay::AggiornaStatoMediaChiamata {
+                sessione: sessione.clone(),
+                richiesta,
+                destinatario,
+                destinatario_device_id,
+                call_id,
+                corpo,
+            })
+        }
+        FrameClient::UniscitiChiamataGruppo {
+            richiesta,
+            group_id,
+            video,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::UniscitiChiamataGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                video,
+            })
+        }
+        FrameClient::LasciaChiamataGruppo {
+            richiesta,
+            group_id,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::LasciaChiamataGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+            })
+        }
+        FrameClient::SegnalaChiamataGruppo {
+            richiesta,
+            group_id,
+            destinatario,
+            destinatario_device_id,
+            tipo,
+            corpo,
+        } => {
+            limiti.messaggio(ora, corpo.as_str().len())?;
+            Ok(ComandoRelay::SegnalaChiamataGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                destinatario,
+                destinatario_device_id,
+                tipo,
+                corpo,
+            })
+        }
         FrameClient::RispostaAutenticazione { .. }
         | FrameClient::SincronizzaBlocchi { .. }
         | FrameClient::IscriviPush { .. }
@@ -778,7 +962,7 @@ pub(super) async fn invia_errore(
     invia_frame(
         socket,
         &FrameServer::Errore {
-            v: 3,
+            v: VERSIONE_PROTOCOLLO,
             request_id: richiesta.map(str::to_owned),
             code: codice,
         },

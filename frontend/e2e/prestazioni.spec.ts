@@ -69,7 +69,7 @@ const addContact = async (page: Page, tacitusId: string) => {
 };
 
 const fillHistory = async (page: Page, total: number) => {
-  const composer = page.getByLabel('Messaggio');
+  const composer = page.getByLabel('Messaggio', { exact: true });
   const messages = page.locator('.messages .message');
   for (let sent = await messages.count(); sent < total; sent++) {
     await composer.fill(`messaggio di riempimento numero ${sent}`);
@@ -130,7 +130,7 @@ const hottestFunctions = (profile: Profile, limit = 12) => {
 };
 
 const measureTyping = async (page: Page, cdp?: CDPSession) => {
-  const composer = page.getByLabel('Messaggio');
+  const composer = page.getByLabel('Messaggio', { exact: true });
   await composer.fill('');
   await page.evaluate(() => (window.__tacitusKeyLatencies = []));
   await cdp?.send('Emulation.setCPUThrottlingRate', { rate: CPU_THROTTLING });

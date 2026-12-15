@@ -128,6 +128,9 @@ impl TestServer {
                 proxy_fidati: vec![],
                 database_path: db_path,
                 vapid: None,
+                ice_stun_urls: vec![],
+                turn: None,
+                media_token_secret: None,
             },
             metriche.clone(),
         );
@@ -248,7 +251,7 @@ async fn connect_auth_with_features(
         .unwrap();
     let sig: Signature = key.sign(&authentication_payload(&doc, &nonce).unwrap());
     let mut respond = json!({
-        "v": 3,
+        "v": 4,
         "type": "auth.respond",
         "nickname": nickname,
         "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
@@ -261,7 +264,7 @@ async fn connect_auth_with_features(
     send_json(
         &mut socket,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "contact.blocks.sync",
             "tacitus_ids": blocks,
         }),
@@ -365,7 +368,7 @@ fn group_join_frame(
     revocations: Vec<Value>,
 ) -> Value {
     json!({
-        "v": 3,
+        "v": 4,
         "type": "group.join",
         "request_id": req_id,
         "group_id": group_id,
@@ -389,7 +392,7 @@ fn group_invite_frame(
     member_signature: &str,
 ) -> Value {
     json!({
-        "v": 3,
+        "v": 4,
         "type": "group.invite.send",
         "request_id": req_id,
         "group_id": group_id,
@@ -444,13 +447,13 @@ async fn uno_a_uno_offline_consegna_fifo_dopo_scadenza_30s_e_riavvio_con_queue_d
 
     send_json(
         &mut alice_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -486,7 +489,7 @@ async fn uno_a_uno_offline_consegna_fifo_dopo_scadenza_30s_e_riavvio_con_queue_d
         json!(["reconnect_receipt", "groups", "offline_delivery"])
     );
     assert_eq!(init_frames[1]["type"], "queue.drained");
-    assert_eq!(init_frames[1]["v"], 3);
+    assert_eq!(init_frames[1]["v"], 4);
 
     // Alice sends 3 encrypted text messages while Bob is offline
     for (idx, plaintext) in ["primo offline", "secondo offline", "terzo offline"]
@@ -499,7 +502,7 @@ async fn uno_a_uno_offline_consegna_fifo_dopo_scadenza_30s_e_riavvio_con_queue_d
         send_json(
             &mut alice_ws2,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "message.send",
                 "request_id": format!("msg-{idx}"),
                 "to_id": bob_id,
@@ -530,7 +533,7 @@ async fn uno_a_uno_offline_consegna_fifo_dopo_scadenza_30s_e_riavvio_con_queue_d
     assert_eq!(drained_frames[0]["online"], false);
     assert_eq!(
         drained_frames[4],
-        json!({ "v": 3, "type": "queue.drained" })
+        json!({ "v": 4, "type": "queue.drained" })
     );
 
     let mut bob_ratchet_restored =
@@ -783,13 +786,13 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     // Alice & Bob match 1-to-1
     send_json(
         &mut alice_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -819,7 +822,7 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     // Bob blocks Alice
     send_json(
         &mut bob_ws,
-        json!({ "v": 3, "type": "contact.block", "request_id": "blk-1", "tacitus_id": alice_id }),
+        json!({ "v": 4, "type": "contact.block", "request_id": "blk-1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut bob_ws).await["type"], "contact.blocked");
@@ -859,7 +862,7 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     // 1. Alice cannot send offline 1-to-1 message to blocked Bob
     send_json(
         &mut alice_ws2,
-        json!({ "v": 3, "type": "message.send", "request_id": "m-blk", "to_id": bob_id, "body": "blocked" }),
+        json!({ "v": 4, "type": "message.send", "request_id": "m-blk", "to_id": bob_id, "body": "blocked" }),
     )
     .await;
     let err1 = read_frame(&mut alice_ws2).await;
@@ -870,7 +873,7 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.pairwise.send",
             "request_id": "pw-blk",
             "group_id": gid,
@@ -888,7 +891,7 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm-ok",
             "group_id": gid,
@@ -1011,7 +1014,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
 
     send_json(
         &mut bob_ws2,
-        json!({ "v": 3, "type": "group.invite.respond", "request_id": "bob-acc", "group_id": gid, "accepted": true }),
+        json!({ "v": 4, "type": "group.invite.respond", "request_id": "bob-acc", "group_id": gid, "accepted": true }),
     )
     .await;
     let bob_state = read_frame(&mut bob_ws2).await;
@@ -1037,7 +1040,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     assert_eq!(carol_init[0]["type"], "group.invite.received");
     send_json(
         &mut carol_ws2,
-        json!({ "v": 3, "type": "group.invite.respond", "request_id": "carol-dec", "group_id": gid, "accepted": false }),
+        json!({ "v": 4, "type": "group.invite.respond", "request_id": "carol-dec", "group_id": gid, "accepted": false }),
     )
     .await;
     assert_eq!(
@@ -1052,7 +1055,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     assert_eq!(dave_init[0]["type"], "group.invite.received");
     send_json(
         &mut dave_ws2,
-        json!({ "v": 3, "type": "group.invite.respond", "request_id": "dave-acc", "group_id": gid, "accepted": true }),
+        json!({ "v": 4, "type": "group.invite.respond", "request_id": "dave-acc", "group_id": gid, "accepted": true }),
     )
     .await;
     assert_eq!(read_frame(&mut dave_ws2).await["type"], "group.state");
@@ -1102,7 +1105,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.pairwise.send",
             "request_id": "pw-h",
             "group_id": gid,
@@ -1130,7 +1133,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.pairwise.send",
             "request_id": "pw-sk",
             "group_id": gid,
@@ -1151,7 +1154,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm-off",
             "group_id": gid,
@@ -1184,7 +1187,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
 
     send_json(
         &mut dave_ws3,
-        json!({ "v": 3, "type": "group.leave", "request_id": "dl1", "group_id": gid }),
+        json!({ "v": 4, "type": "group.leave", "request_id": "dl1", "group_id": gid }),
     )
     .await;
     assert_eq!(read_frame(&mut dave_ws3).await["type"], "group.left");
@@ -1229,7 +1232,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.member.remove",
             "request_id": "rem-bob",
             "group_id": gid,
@@ -1302,7 +1305,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.delete",
             "request_id": "del-g2",
             "group_id": gid2,
@@ -1369,13 +1372,13 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     // Match Alice & Bob 1-to-1
     send_json(
         &mut alice_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -1421,7 +1424,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
         send_json(
             &mut alice_ws,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "message.send",
                 "request_id": format!("m-{i}"),
                 "to_id": bob_id,
@@ -1439,7 +1442,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "message.send",
             "request_id": "m-overflow",
             "to_id": bob_id,
@@ -1457,7 +1460,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm-partial",
             "group_id": gid,
@@ -1475,7 +1478,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
         send_json(
             &mut alice_ws,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "group.pairwise.send",
                 "request_id": format!("ctrl-{i}"),
                 "group_id": gid,
@@ -1494,7 +1497,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.pairwise.send",
             "request_id": "ctrl-overflow",
             "group_id": gid,
@@ -1631,7 +1634,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm-carol-2",
             "group_id": gid,
@@ -1778,7 +1781,7 @@ async fn gruppo_1_4_0_e_coda_piena_unico_destinatario_e_push_gauge_su_riavvio() 
         send_json(
             &mut alice_ws,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "group.message.send",
                 "request_id": format!("gm-{i}"),
                 "group_id": gid1,
@@ -1794,7 +1797,7 @@ async fn gruppo_1_4_0_e_coda_piena_unico_destinatario_e_push_gauge_su_riavvio() 
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm-full",
             "group_id": gid1,
@@ -1810,7 +1813,7 @@ async fn gruppo_1_4_0_e_coda_piena_unico_destinatario_e_push_gauge_su_riavvio() 
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.pairwise.send",
             "request_id": "pw-leg",
             "group_id": gid2,
@@ -1827,7 +1830,7 @@ async fn gruppo_1_4_0_e_coda_piena_unico_destinatario_e_push_gauge_su_riavvio() 
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm-leg",
             "group_id": gid2,
@@ -1921,13 +1924,13 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
     // Alice & Bob match
     send_json(
         &mut alice_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "m-a", "tacitus_id": bob_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "m-a", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "m-b", "tacitus_id": alice_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "m-b", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -1941,7 +1944,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
         send_json(
             &mut alice_ws,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "message.send",
                 "request_id": format!("bulk-{idx}"),
                 "to_id": bob_id,
@@ -1994,7 +1997,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
         send_json(
             &mut alice_ws,
             json!({
-                "v": 3,
+                "v": 4,
                 "type": "message.send",
                 "request_id": format!("mid-{idx}"),
                 "to_id": bob_id,
@@ -2021,7 +2024,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
     send_json(
         &mut raw_bob,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "auth.respond",
             "nickname": "bob",
             "public_key": URL_SAFE_NO_PAD.encode(bob_doc.public_key()),
@@ -2032,7 +2035,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
     .await;
     send_json(
         &mut raw_bob,
-        json!({ "v": 3, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     assert_eq!(read_frame(&mut raw_bob).await["type"], "auth.ready");
@@ -2135,7 +2138,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
     assert_eq!(read_frame(&mut b_ws).await["type"], "group.invite.received");
     send_json(
         &mut b_ws,
-        json!({ "v": 3, "type": "group.invite.respond", "request_id": "acc", "group_id": gid, "accepted": true }),
+        json!({ "v": 4, "type": "group.invite.respond", "request_id": "acc", "group_id": gid, "accepted": true }),
     )
     .await;
     assert_eq!(read_frame(&mut b_ws).await["type"], "group.state");
@@ -2154,7 +2157,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
     send_json(
         &mut a_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm-active-no-push",
             "group_id": gid,
@@ -2210,7 +2213,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
                 QueueKind::Message,
                 &json!({
                     "type": "message.received",
-                    "v": 3,
+                    "v": 4,
                     "from_id": bob_id,
                     "body": format!("keep-{i}"),
                 })
@@ -2270,13 +2273,13 @@ async fn downgrade_da_2_0_a_1_4_0_con_peer_offline_rimuove_relazione_zombie() {
 
     send_json(
         &mut alice_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -2295,7 +2298,7 @@ async fn downgrade_da_2_0_a_1_4_0_con_peer_offline_rimuove_relazione_zombie() {
     // Alice tries contact.add toward Bob -> must accept cleanly as contact.pending (no stale zombie rejection)
     send_json(
         &mut alice_legacy_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "a2", "tacitus_id": bob_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "a2", "tacitus_id": bob_id }),
     )
     .await;
     let pending = read_frame(&mut alice_legacy_ws).await;
@@ -2311,7 +2314,7 @@ async fn downgrade_da_2_0_a_1_4_0_con_peer_offline_rimuove_relazione_zombie() {
 
     send_json(
         &mut bob_ws2,
-        json!({ "v": 3, "type": "contact.add", "request_id": "b2", "tacitus_id": alice_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "b2", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(
@@ -2343,13 +2346,13 @@ async fn payload_48_kib_esatto_accodato_offline_via_websocket_e_consegnato() {
 
     send_json(
         &mut alice_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 3, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -2388,7 +2391,7 @@ async fn payload_48_kib_esatto_accodato_offline_via_websocket_e_consegnato() {
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "message.send",
             "request_id": "m-48k",
             "to_id": bob_id,
@@ -2403,7 +2406,7 @@ async fn payload_48_kib_esatto_accodato_offline_via_websocket_e_consegnato() {
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm-48k",
             "group_id": gid,
@@ -2420,7 +2423,7 @@ async fn payload_48_kib_esatto_accodato_offline_via_websocket_e_consegnato() {
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "message.send",
             "request_id": "m-over",
             "to_id": bob_id,

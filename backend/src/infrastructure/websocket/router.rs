@@ -2,28 +2,37 @@ use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, State, ws::WebSocketUpgrade},
+    extract::{ConnectInfo, DefaultBodyLimit, State, ws::WebSocketUpgrade},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{any, get},
+    routing::{any, get, post},
 };
 use serde_json::json;
 
-use crate::infrastructure::{
-    actors::RelayHandle,
-    configurazione::Configurazione,
-    osservabilita::{EsitoConnessioneWs, Metriche},
-    protocol_v3::AutenticatoreProtocolloV3,
+use crate::{
+    domain::relay::MAX_VOICE_BLOB_BYTES,
+    infrastructure::{
+        actors::RelayHandle,
+        configurazione::Configurazione,
+        media_token::MediaTokenSigner,
+        osservabilita::{EsitoConnessioneWs, Metriche},
+        protocol_v3::{AutenticatoreProtocolloV3, VERSIONE_PROTOCOLLO},
+    },
 };
 
-use super::connessione::gestisci_connessione;
+use super::{
+    connessione::{ContestoAuthConnessione, gestisci_connessione},
+    media::{LimitiUploadMedia, carica_voce, scarica_voce},
+};
 
 #[derive(Clone)]
-struct StatoHttp {
-    relay: RelayHandle,
+pub(super) struct StatoHttp {
+    pub(super) relay: RelayHandle,
     ingresso: super::limiti::Ingresso,
-    configurazione: Arc<Configurazione>,
+    pub(super) configurazione: Arc<Configurazione>,
     metriche: Metriche,
+    pub(super) media_tokens: MediaTokenSigner,
+    pub(super) limiti_media: LimitiUploadMedia,
 }
 
 pub fn crea_router(relay: RelayHandle, configurazione: Configurazione) -> Router {
@@ -39,14 +48,31 @@ pub fn crea_router_con_metriche(
     if tokio::runtime::Handle::try_current().is_ok() {
         ingresso.avvia_pulizia_periodica();
     }
+    let media_tokens = match configurazione.media_token_secret.as_deref() {
+        Some(secret) if !secret.is_empty() => MediaTokenSigner::from_secret(secret.as_bytes()),
+        _ => MediaTokenSigner::random(),
+    };
+    let voice_upload_limit = DefaultBodyLimit::max(MAX_VOICE_BLOB_BYTES + 1024);
     Router::new()
         .route("/health", get(health))
         .route("/ws", any(websocket))
+        .route(
+            "/ws/media/voice",
+            post(carica_voce).layer(voice_upload_limit),
+        )
+        .route("/ws/media/voice/{blob_id}", get(scarica_voce))
+        .route(
+            "/api/v4/media/voice",
+            post(carica_voce).layer(voice_upload_limit),
+        )
+        .route("/api/v4/media/voice/{blob_id}", get(scarica_voce))
         .with_state(StatoHttp {
             relay,
             ingresso,
             configurazione: Arc::new(configurazione),
             metriche,
+            media_tokens,
+            limiti_media: LimitiUploadMedia::default(),
         })
 }
 
@@ -54,13 +80,13 @@ async fn health(State(stato): State<StatoHttp>) -> Response {
     if stato.relay.operativo() {
         (
             StatusCode::OK,
-            Json(json!({ "status": "ok", "protocol": 3 })),
+            Json(json!({ "status": "ok", "protocol": VERSIONE_PROTOCOLLO })),
         )
             .into_response()
     } else {
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "status": "unavailable", "protocol": 3 })),
+            Json(json!({ "status": "unavailable", "protocol": VERSIONE_PROTOCOLLO })),
         )
             .into_response()
     }
@@ -108,11 +134,10 @@ async fn websocket(
     stato
         .metriche
         .registra_connessione_ws(EsitoConnessioneWs::Accepted);
-    let vapid_public_key = stato
-        .configurazione
-        .vapid
-        .as_ref()
-        .map(|vapid| vapid.public_key_b64().to_owned());
+    let contesto = ContestoAuthConnessione {
+        configurazione: Arc::clone(&stato.configurazione),
+        media_tokens: stato.media_tokens,
+    };
     socket
         .max_frame_size(super::connessione::MASSIMA_DIMENSIONE_FRAME)
         .max_message_size(super::connessione::MASSIMA_DIMENSIONE_FRAME)
@@ -123,12 +148,22 @@ async fn websocket(
                 AutenticatoreProtocolloV3,
                 permesso,
                 stato.metriche,
-                vapid_public_key,
+                contesto,
             )
         })
 }
 
-fn origine_valida(headers: &HeaderMap, configurazione: &Configurazione) -> bool {
+pub(super) fn origine_opzionale_valida(
+    headers: &HeaderMap,
+    configurazione: &Configurazione,
+) -> bool {
+    if headers.get(header::ORIGIN).is_none() {
+        return true;
+    }
+    origine_valida(headers, configurazione)
+}
+
+pub(super) fn origine_valida(headers: &HeaderMap, configurazione: &Configurazione) -> bool {
     let Some(origin) = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())

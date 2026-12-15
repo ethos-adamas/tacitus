@@ -23,6 +23,7 @@ import {
 import { albumReducer } from './albumSlice';
 import { changelogReducer } from './changelogSlice';
 import { chatFissateReducer } from './chatFissateSlice';
+import { chiamateReducer } from './chiamateSlice';
 import { connessioneRelayReducer } from './connessioneRelaySlice';
 import { conversazioniReducer } from './conversazioniSlice';
 import { dispositiviReducer } from './dispositiviSlice';
@@ -44,6 +45,7 @@ const reducers = {
   album: albumReducer,
   changelog: changelogReducer,
   chatFissate: chatFissateReducer,
+  chiamate: chiamateReducer,
   connessioneRelay: connessioneRelayReducer,
   conversazioni: conversazioniReducer,
   dispositivi: dispositiviReducer,

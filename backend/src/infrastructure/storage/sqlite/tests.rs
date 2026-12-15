@@ -232,7 +232,7 @@ fn migrazione_idempotente_preserva_dati_legacy_e_isola_coda_per_dispositivo() {
             )
             .unwrap();
         let legacy_payload = serde_json::to_string(&FrameServer::MessaggioRicevuto {
-            v: 3,
+            v: 4,
             from_id: alice.to_string(),
             from_device_id: None,
             body: Arc::from("legacy-msg"),
@@ -593,14 +593,14 @@ fn legacy_migration_backfills_sender_and_group_columns_and_indexed_deletes_work(
         )
         .unwrap();
         let dm_alice_bob = serde_json::to_string(&FrameServer::MessaggioRicevuto {
-            v: 3,
+            v: 4,
             from_id: alice.to_string(),
             from_device_id: None,
             body: Arc::from("dm-from-alice"),
         })
         .unwrap();
         let grp_msg_carol = serde_json::to_string(&FrameServer::MessaggioGruppoRicevuto {
-            v: 3,
+            v: 4,
             group_id: gid1.to_string(),
             from_id: carol.to_string(),
             from_device_id: None,
@@ -608,7 +608,7 @@ fn legacy_migration_backfills_sender_and_group_columns_and_indexed_deletes_work(
         })
         .unwrap();
         let grp_inv_gid1 = serde_json::to_string(&FrameServer::InvitoGruppoRicevuto {
-            v: 3,
+            v: 4,
             group_id: gid1.to_string(),
             group_name: "GruppoUno".to_owned(),
             creator_id: alice.to_string(),
@@ -620,7 +620,7 @@ fn legacy_migration_backfills_sender_and_group_columns_and_indexed_deletes_work(
         })
         .unwrap();
         let grp_msg_gid2 = serde_json::to_string(&FrameServer::MessaggioGruppoRicevuto {
-            v: 3,
+            v: 4,
             group_id: gid2.to_string(),
             from_id: carol.to_string(),
             from_device_id: None,
@@ -797,7 +797,7 @@ fn filtered_drain_by_device_and_group_and_null_sender_fallback_behave_accurately
     {
         let conn = store.lock_writer().unwrap();
         let raw_dm = serde_json::to_string(&FrameServer::MessaggioRicevuto {
-            v: 3,
+            v: 4,
             from_id: alice.to_string(),
             from_device_id: None,
             body: Arc::from("null-sender-dm"),
@@ -1675,4 +1675,82 @@ fn relay_autorizza_dispositivo_rollback_impedisce_split_brain_tra_ram_e_sqlite()
         _ => false,
     });
     assert!(!found_dev2, "Relay RAM must not contain rolled-back device");
+}
+
+#[test]
+fn voice_blobs_rispetta_ttl_cap_globale_e_pulizia_scadenze() {
+    use crate::domain::relay::{MAX_VOICE_BLOB_BYTES, VOICE_BLOB_TTL_SECS};
+
+    // Given: an in-memory SQLite store at t0
+    let store = SqliteStore::in_memory().unwrap();
+    let t0 = 1_750_000_000_i64;
+    let payload_a = vec![0xAA_u8; 64];
+    let payload_b = vec![0xBB_u8; 64];
+
+    // When: storing a blob with 7-day TTL and reading before/after expiry
+    store
+        .salva_voice_blob("blob-alpha-01", &payload_a, t0, t0 + VOICE_BLOB_TTL_SECS)
+        .unwrap();
+
+    // Then: readable before expiry, hidden at/after expiry
+    assert_eq!(
+        store.leggi_voice_blob("blob-alpha-01", t0).unwrap(),
+        Some(payload_a.clone())
+    );
+    assert_eq!(
+        store
+            .leggi_voice_blob("blob-alpha-01", t0 + VOICE_BLOB_TTL_SECS - 1)
+            .unwrap(),
+        Some(payload_a.clone())
+    );
+    assert_eq!(
+        store
+            .leggi_voice_blob("blob-alpha-01", t0 + VOICE_BLOB_TTL_SECS)
+            .unwrap(),
+        None
+    );
+
+    // When: empty or > MAX_VOICE_BLOB_BYTES blobs are attempted
+    assert_eq!(
+        store.salva_voice_blob("blob-empty", &[], t0, t0 + 60),
+        Err(ErroreStorage::InvalidData)
+    );
+    let oversized = vec![0_u8; MAX_VOICE_BLOB_BYTES + 1];
+    assert_eq!(
+        store.salva_voice_blob("blob-too-big", &oversized, t0, t0 + 60),
+        Err(ErroreStorage::PayloadTooLarge)
+    );
+
+    // When: global store cap is exceeded with active blobs, then old blob expires
+    assert_eq!(
+        store.salva_voice_blob_con_cap("blob-cap-fail", &payload_b, t0, t0 + 60, 100),
+        Err(ErroreStorage::VoiceStoreFull)
+    );
+    // After t0 + VOICE_BLOB_TTL_SECS, blob-alpha-01 is expired and auto-purged before cap check
+    store
+        .salva_voice_blob_con_cap(
+            "blob-after-expiry",
+            &payload_b,
+            t0 + VOICE_BLOB_TTL_SECS,
+            t0 + VOICE_BLOB_TTL_SECS + 120,
+            100,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .leggi_voice_blob("blob-after-expiry", t0 + VOICE_BLOB_TTL_SECS)
+            .unwrap(),
+        Some(payload_b)
+    );
+
+    // When: purge_expired_detailed runs past expiry of blob-after-expiry
+    store
+        .purge_expired_detailed(t0 + VOICE_BLOB_TTL_SECS + 120)
+        .unwrap();
+    assert_eq!(
+        store
+            .pulisci_voice_blobs_scaduti(t0 + VOICE_BLOB_TTL_SECS + 120)
+            .unwrap(),
+        0
+    );
 }

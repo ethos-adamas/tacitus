@@ -67,6 +67,24 @@ export type DeviceRevocationWireRecord = {
   signature: string;
 };
 
+export type IceServerConfig = {
+  urls: string[];
+  username?: string;
+  credential?: string;
+};
+
+export type CallEndReason =
+  'hangup' | 'decline' | 'busy' | 'timeout' | 'answered_elsewhere';
+
+export type GroupCallSignalKind =
+  'offer' | 'answer' | 'ice' | 'media_key' | 'media_state';
+
+export type GroupCallParticipantWire = {
+  tacitusId: TacitusId;
+  deviceId?: string;
+  video: boolean;
+};
+
 export type RelayFrame =
   | { tipo: 'autenticazione-richiesta'; nonce: string }
   | {
@@ -79,6 +97,8 @@ export type RelayFrame =
       keyBundle?: string;
       vapidPublicKey?: string;
       blockedIds?: TacitusId[];
+      mediaToken?: string;
+      iceServers?: IceServerConfig[];
     }
   | { tipo: 'coda-drenata' }
   | { tipo: 'errore'; codice: string; richiesta?: string }
@@ -269,11 +289,88 @@ export type RelayFrame =
       tacitusId: TacitusId;
       nickname: string;
       aggiornatoIl: number;
+    }
+  | {
+      tipo: 'chiamata-inviata';
+      richiesta: string;
+      toId: TacitusId;
+      callId: string;
+    }
+  | {
+      tipo: 'chiamata-ricevuta';
+      fromId: TacitusId;
+      fromDeviceId?: string;
+      callId: string;
+      video: boolean;
+      body: string;
+    }
+  | {
+      tipo: 'chiamata-accettata';
+      fromId: TacitusId;
+      fromDeviceId?: string;
+      callId: string;
+      video: boolean;
+      body: string;
+    }
+  | {
+      tipo: 'chiamata-ice';
+      fromId: TacitusId;
+      fromDeviceId?: string;
+      callId: string;
+      body: string;
+    }
+  | {
+      tipo: 'chiamata-terminata';
+      fromId: TacitusId;
+      fromDeviceId?: string;
+      callId: string;
+      reason: CallEndReason;
+    }
+  | {
+      tipo: 'chiamata-stato-media';
+      fromId: TacitusId;
+      fromDeviceId?: string;
+      callId: string;
+      body: string;
+    }
+  | {
+      tipo: 'stato-chiamata-gruppo';
+      richiesta?: string;
+      groupId: GroupId;
+      participants: GroupCallParticipantWire[];
+    }
+  | {
+      tipo: 'partecipante-chiamata-gruppo-entrato';
+      groupId: GroupId;
+      tacitusId: TacitusId;
+      deviceId?: string;
+      video: boolean;
+    }
+  | {
+      tipo: 'partecipante-chiamata-gruppo-uscito';
+      groupId: GroupId;
+      tacitusId: TacitusId;
+      deviceId?: string;
+    }
+  | {
+      tipo: 'segnale-chiamata-gruppo';
+      groupId: GroupId;
+      fromId: TacitusId;
+      fromDeviceId?: string;
+      signalKind: GroupCallSignalKind;
+      body: string;
     };
 
 type FrameParser = (record: Record<string, unknown>) => RelayFrame;
 
 const BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
+const ICE_SERVER_URL_PATTERN = /^(?:stuns?|turns?):.+$/i;
+const MAX_CALL_ID_LENGTH = 128;
+const MAX_MEDIA_TOKEN_LENGTH = 1024;
+const MAX_ICE_SERVERS = 32;
+const MAX_ICE_SERVER_URLS = 16;
+const MAX_ICE_URL_LENGTH = 512;
+const MAX_ICE_CREDENTIAL_LENGTH = 256;
 
 const VALID_SYNC_KINDS = new Set([
   'handshake',
@@ -281,6 +378,22 @@ const VALID_SYNC_KINDS = new Set([
   'webrtc.offer',
   'webrtc.answer',
   'webrtc.ice',
+]);
+
+const VALID_CALL_END_REASONS = new Set<CallEndReason>([
+  'hangup',
+  'decline',
+  'busy',
+  'timeout',
+  'answered_elsewhere',
+]);
+
+const VALID_GROUP_CALL_SIGNAL_KINDS = new Set<GroupCallSignalKind>([
+  'offer',
+  'answer',
+  'ice',
+  'media_key',
+  'media_state',
 ]);
 
 const invalidFrame = () => new Error('Frame ricevuto non valido.');
@@ -333,6 +446,138 @@ const optionalStringOf = (
   if (value === undefined) return undefined;
   if (typeof value !== 'string') throw invalidFrame();
   return value;
+};
+
+const optionalNonEmptyStringOf = (
+  record: Record<string, unknown>,
+  field: string,
+): string | undefined => {
+  const value = record[field];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !value.trim()) throw invalidFrame();
+  return value;
+};
+
+const callIdOf = (record: Record<string, unknown>, field: string): string => {
+  const value = nonEmptyStringOf(record, field);
+  if (value.length > MAX_CALL_ID_LENGTH || /[\p{Cc}\s]/u.test(value)) {
+    throw invalidFrame();
+  }
+  return value;
+};
+
+const callEndReasonOf = (
+  record: Record<string, unknown>,
+  field: string,
+): CallEndReason => {
+  const value = stringOf(record, field);
+  if (!VALID_CALL_END_REASONS.has(value as CallEndReason)) {
+    throw invalidFrame();
+  }
+  return value as CallEndReason;
+};
+
+const groupCallSignalKindOf = (
+  record: Record<string, unknown>,
+  field: string,
+): GroupCallSignalKind => {
+  const value = stringOf(record, field);
+  if (!VALID_GROUP_CALL_SIGNAL_KINDS.has(value as GroupCallSignalKind)) {
+    throw invalidFrame();
+  }
+  return value as GroupCallSignalKind;
+};
+
+const optionalMediaTokenOf = (
+  record: Record<string, unknown>,
+  field: string,
+): string | undefined => {
+  const raw = record[field];
+  if (raw === undefined || raw === null) return undefined;
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_MEDIA_TOKEN_LENGTH ||
+    /[\p{Cc}\s]/u.test(raw)
+  ) {
+    throw invalidFrame();
+  }
+  return raw;
+};
+
+const optionalIceCredentialOf = (
+  record: Record<string, unknown>,
+  field: string,
+): string | undefined => {
+  const raw = record[field];
+  if (raw === undefined || raw === null) return undefined;
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_ICE_CREDENTIAL_LENGTH ||
+    /\p{Cc}/u.test(raw)
+  ) {
+    throw invalidFrame();
+  }
+  return raw;
+};
+
+const optionalIceServersOf = (
+  record: Record<string, unknown>,
+  field: string,
+): IceServerConfig[] | undefined => {
+  const raw = record[field];
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.length > MAX_ICE_SERVERS) {
+    throw invalidFrame();
+  }
+  return raw.map(item => {
+    const entry = recordOf(item);
+    const rawUrls = entry.urls;
+    if (
+      !Array.isArray(rawUrls) ||
+      rawUrls.length === 0 ||
+      rawUrls.length > MAX_ICE_SERVER_URLS
+    ) {
+      throw invalidFrame();
+    }
+    const urls = rawUrls.map(url => {
+      if (
+        typeof url !== 'string' ||
+        url.length === 0 ||
+        url.length > MAX_ICE_URL_LENGTH ||
+        /[\p{Cc}\s]/u.test(url) ||
+        !ICE_SERVER_URL_PATTERN.test(url)
+      ) {
+        throw invalidFrame();
+      }
+      return url;
+    });
+    const username = optionalIceCredentialOf(entry, 'username');
+    const credential = optionalIceCredentialOf(entry, 'credential');
+    return {
+      urls,
+      ...(username !== undefined ? { username } : {}),
+      ...(credential !== undefined ? { credential } : {}),
+    };
+  });
+};
+
+const decodeGroupCallParticipants = (
+  record: Record<string, unknown>,
+  field: string,
+): GroupCallParticipantWire[] => {
+  const raw = record[field];
+  if (!Array.isArray(raw)) throw invalidFrame();
+  return raw.map(item => {
+    const entry = recordOf(item);
+    const deviceId = optionalNonEmptyStringOf(entry, 'device_id');
+    return {
+      tacitusId: tacitusIdOf(entry, 'tacitus_id'),
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      video: booleanOf(entry, 'video'),
+    };
+  });
 };
 
 const optionalBooleanOf = (
@@ -546,6 +791,8 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
     const deviceId = optionalStringOf(record, 'device_id');
     const keyBundle = optionalStringOf(record, 'key_bundle');
     const blockedIds = optionalTacitusIdArrayOf(record, 'blocked_ids');
+    const mediaToken = optionalMediaTokenOf(record, 'media_token');
+    const iceServers = optionalIceServersOf(record, 'ice_servers');
     return {
       tipo: 'autenticazione-completata',
       nickname: stringOf(record, 'nickname'),
@@ -556,6 +803,8 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
       ...(keyBundle !== undefined ? { keyBundle } : {}),
       ...(vapidPublicKey !== undefined ? { vapidPublicKey } : {}),
       ...(blockedIds !== undefined ? { blockedIds } : {}),
+      ...(mediaToken !== undefined ? { mediaToken } : {}),
+      ...(iceServers !== undefined ? { iceServers } : {}),
     };
   },
   'queue.drained': () => ({ tipo: 'coda-drenata' }),
@@ -878,10 +1127,107 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
     nickname: nonEmptyStringOf(record, 'nickname'),
     aggiornatoIl: positiveEpochOf(record, 'updated_at'),
   }),
+  'call.sent': record => ({
+    tipo: 'chiamata-inviata',
+    richiesta: nonEmptyStringOf(record, 'request_id'),
+    toId: tacitusIdOf(record, 'to_id'),
+    callId: callIdOf(record, 'call_id'),
+  }),
+  'call.invited': record => {
+    const fromDeviceId = optionalNonEmptyStringOf(record, 'from_device_id');
+    return {
+      tipo: 'chiamata-ricevuta',
+      fromId: tacitusIdOf(record, 'from_id'),
+      ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+      callId: callIdOf(record, 'call_id'),
+      video: booleanOf(record, 'video'),
+      body: nonEmptyStringOf(record, 'body'),
+    };
+  },
+  'call.accepted': record => {
+    const fromDeviceId = optionalNonEmptyStringOf(record, 'from_device_id');
+    return {
+      tipo: 'chiamata-accettata',
+      fromId: tacitusIdOf(record, 'from_id'),
+      ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+      callId: callIdOf(record, 'call_id'),
+      video: booleanOf(record, 'video'),
+      body: nonEmptyStringOf(record, 'body'),
+    };
+  },
+  'call.ice': record => {
+    const fromDeviceId = optionalNonEmptyStringOf(record, 'from_device_id');
+    return {
+      tipo: 'chiamata-ice',
+      fromId: tacitusIdOf(record, 'from_id'),
+      ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+      callId: callIdOf(record, 'call_id'),
+      body: nonEmptyStringOf(record, 'body'),
+    };
+  },
+  'call.ended': record => {
+    const fromDeviceId = optionalNonEmptyStringOf(record, 'from_device_id');
+    return {
+      tipo: 'chiamata-terminata',
+      fromId: tacitusIdOf(record, 'from_id'),
+      ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+      callId: callIdOf(record, 'call_id'),
+      reason: callEndReasonOf(record, 'reason'),
+    };
+  },
+  'call.media_state': record => {
+    const fromDeviceId = optionalNonEmptyStringOf(record, 'from_device_id');
+    return {
+      tipo: 'chiamata-stato-media',
+      fromId: tacitusIdOf(record, 'from_id'),
+      ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+      callId: callIdOf(record, 'call_id'),
+      body: nonEmptyStringOf(record, 'body'),
+    };
+  },
+  'group.call.state': record => {
+    const richiesta = optionalNonEmptyStringOf(record, 'request_id');
+    return {
+      tipo: 'stato-chiamata-gruppo',
+      ...(richiesta !== undefined ? { richiesta } : {}),
+      groupId: groupIdOf(record, 'group_id'),
+      participants: decodeGroupCallParticipants(record, 'participants'),
+    };
+  },
+  'group.call.participant_joined': record => {
+    const deviceId = optionalNonEmptyStringOf(record, 'device_id');
+    return {
+      tipo: 'partecipante-chiamata-gruppo-entrato',
+      groupId: groupIdOf(record, 'group_id'),
+      tacitusId: tacitusIdOf(record, 'tacitus_id'),
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      video: booleanOf(record, 'video'),
+    };
+  },
+  'group.call.participant_left': record => {
+    const deviceId = optionalNonEmptyStringOf(record, 'device_id');
+    return {
+      tipo: 'partecipante-chiamata-gruppo-uscito',
+      groupId: groupIdOf(record, 'group_id'),
+      tacitusId: tacitusIdOf(record, 'tacitus_id'),
+      ...(deviceId !== undefined ? { deviceId } : {}),
+    };
+  },
+  'group.call.signal': record => {
+    const fromDeviceId = optionalNonEmptyStringOf(record, 'from_device_id');
+    return {
+      tipo: 'segnale-chiamata-gruppo',
+      groupId: groupIdOf(record, 'group_id'),
+      fromId: tacitusIdOf(record, 'from_id'),
+      ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+      signalKind: groupCallSignalKindOf(record, 'signal_kind'),
+      body: nonEmptyStringOf(record, 'body'),
+    };
+  },
 };
 
 const parseRecord = (record: Record<string, unknown>): RelayFrame => {
-  if (record.v !== 3) throw invalidFrame();
+  if (record.v !== 4) throw invalidFrame();
   const type = stringOf(record, 'type');
   const parser = Object.hasOwn(FRAME_PARSERS, type)
     ? FRAME_PARSERS[type]

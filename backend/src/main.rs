@@ -82,7 +82,7 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         })
     };
-    info!(evento = "backend_avviato", %indirizzo, protocollo = 3);
+    info!(evento = "backend_avviato", %indirizzo, protocollo = 4);
 
     tokio::select! {
         segnale = segnale_arresto() => {

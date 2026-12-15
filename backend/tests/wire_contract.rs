@@ -10,6 +10,8 @@ use serde_json::Value;
 use tacitus_backend::{
     application::relay::EventoSessione,
     domain::{
+        MAX_GROUP_CALL_PARTICIPANTS, MAX_PINNED_MESSAGES_PER_CHAT, MAX_VOICE_BLOB_BYTES,
+        VOICE_BLOB_TTL_SECS,
         dispositivi::{DeviceId, FirmaAutorizzazione},
         gruppi::{
             MASSIME_REVOCHE_PER_GRUPPO, MASSIMO_GRUPPI_PER_IDENTITA, MASSIMO_INVITI_PER_GRUPPO,
@@ -20,9 +22,10 @@ use tacitus_backend::{
     },
     infrastructure::{
         protocol_v3::{
-            CodiceErrore, DispositivoWire, FrameClient, FrameServer, MembroGruppoWire,
-            PasskeyIdentitaWire, RevocaDispositivoWire, RevocaGruppoWire, TIPI_FRAME_CLIENT_WIRE,
-            TIPI_FRAME_SERVER_WIRE, parse_frame_client,
+            CodiceErrore, DispositivoWire, FrameClient, FrameServer, IceServerConfigWire,
+            MembroGruppoWire, PartecipanteChiamataGruppoWire, PasskeyIdentitaWire,
+            RevocaDispositivoWire, RevocaGruppoWire, TIPI_FRAME_CLIENT_WIRE,
+            TIPI_FRAME_SERVER_WIRE, VERSIONE_PROTOCOLLO, parse_frame_client,
         },
         websocket::{
             WS_CLOSE_DEVICE_REVOKED_CODE, WS_CLOSE_DEVICE_REVOKED_REASON,
@@ -46,6 +49,7 @@ const DEV2_ID: &str = "02081-040G2-08104-0G208-1040G2";
 const PASSKEY_PK: &str =
     "BI5TO2-gv3tGJbswZnwB-2B--fi4qA_vWzAGKHAxh7Kjc-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ";
 const GROUP_ID: &str = "0G208-1040G-20810-40G20-81040G";
+const CALL_ID: &str = "call-0001-uuid";
 const SIG64: &str =
     "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw";
 const SIG64_2: &str =
@@ -55,9 +59,9 @@ const CRED_ID: &str = "mZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZk";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireV3GoldenContract {
+struct WireV4GoldenContract {
     version: u8,
-    limits: WireV3Limits,
+    limits: WireV4Limits,
     error_codes: Vec<String>,
     client_frames: Vec<GoldenFrameEntry>,
     server_frames: Vec<GoldenFrameEntry>,
@@ -65,7 +69,7 @@ struct WireV3GoldenContract {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireV3Limits {
+struct WireV4Limits {
     max_message_length: usize,
     max_reconnect_receipts: usize,
     max_blocks_per_identity: usize,
@@ -78,6 +82,10 @@ struct WireV3Limits {
     ws_close_device_revoked_code: u16,
     ws_close_device_revoked_reason: String,
     ws_close_session_replaced_reason: String,
+    max_voice_blob_bytes: usize,
+    voice_blob_ttl_secs: i64,
+    max_group_call_participants: usize,
+    max_pinned_messages_per_chat: usize,
 }
 
 #[derive(Deserialize)]
@@ -89,10 +97,10 @@ struct GoldenFrameEntry {
 }
 
 fn percorso_contratto_golden() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/contracts/wire_v3_golden.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/contracts/wire_v4_golden.json")
 }
 
-fn carica_contratto_golden() -> WireV3GoldenContract {
+fn carica_contratto_golden() -> WireV4GoldenContract {
     let percorso = percorso_contratto_golden();
     let contenuto = fs::read_to_string(&percorso)
         .unwrap_or_else(|err| panic!("impossibile leggere {}: {err}", percorso.display()));
@@ -101,13 +109,14 @@ fn carica_contratto_golden() -> WireV3GoldenContract {
 }
 
 fn campioni_frame_server() -> Vec<FrameServer> {
+    let v = VERSIONE_PROTOCOLLO;
     vec![
         FrameServer::SfidaAutenticazione {
-            v: 3,
+            v,
             nonce: NONCE32.to_owned(),
         },
         FrameServer::AutenticazioneCompletata {
-            v: 3,
+            v,
             nickname: "alice".to_owned(),
             identity_nickname: Some("alice_main".to_owned()),
             nickname_updated_at: Some(1_740_000_000_000),
@@ -116,31 +125,37 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             key_bundle: Some("eyJlbmNyeXB0ZWQiOiJ0ZXN0In0".to_owned()),
             vapid_public_key: Some(VAPID_PK.to_owned()),
             blocked_ids: vec![CAROL_ID.to_owned()],
+            media_token: Some("mt-sample-token".to_owned()),
+            ice_servers: Some(vec![IceServerConfigWire {
+                urls: vec!["stun:stun.tacitus.example:3478".to_owned()],
+                username: None,
+                credential: None,
+            }]),
         },
-        FrameServer::CodaOfflineDrenata { v: 3 },
+        FrameServer::CodaOfflineDrenata { v },
         FrameServer::IntentoConfermato {
-            v: 3,
+            v,
             request_id: Some("req-contact-add".to_owned()),
             tacitus_id: BOB_ID.to_owned(),
         },
         FrameServer::RichiestaContattoInviata {
-            v: 3,
+            v,
             request_id: Some("req-contact-request".to_owned()),
             tacitus_id: BOB_ID.to_owned(),
         },
         FrameServer::RichiestaContattoRicevuta {
-            v: 3,
+            v,
             tacitus_id: BOB_ID.to_owned(),
             nickname: "bob".to_owned(),
             created_at: 1_740_000_000,
         },
         FrameServer::RichiestaContattoRimossa {
-            v: 3,
+            v,
             request_id: Some("req-contact-request-cancel".to_owned()),
             tacitus_id: BOB_ID.to_owned(),
         },
         FrameServer::ContattoAssociato {
-            v: 3,
+            v,
             tacitus_id: BOB_ID.to_owned(),
             nickname: "bob".to_owned(),
             online: true,
@@ -148,58 +163,58 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             devices: vec![DEV1_ID.to_owned()],
         },
         FrameServer::RiconnessioneSincronizzata {
-            v: 3,
+            v,
             request_id: "req-reconnect".to_owned(),
         },
         FrameServer::RelazioneCambiata {
-            v: 3,
+            v,
             tacitus_id: BOB_ID.to_owned(),
             active: true,
         },
         FrameServer::ContattoRimosso {
-            v: 3,
+            v,
             request_id: "req-contact-remove".to_owned(),
             tacitus_id: BOB_ID.to_owned(),
         },
         FrameServer::BloccoConfermato {
-            v: 3,
+            v,
             request_id: "req-contact-block".to_owned(),
             tacitus_id: CAROL_ID.to_owned(),
         },
         FrameServer::SbloccoConfermato {
-            v: 3,
+            v,
             request_id: Some("req-contact-unblock".to_owned()),
             tacitus_id: CAROL_ID.to_owned(),
         },
         FrameServer::PresenzaCambiata {
-            v: 3,
+            v,
             tacitus_id: BOB_ID.to_owned(),
             online: true,
             devices: vec![DEV1_ID.to_owned()],
         },
         FrameServer::HandshakeInviato {
-            v: 3,
+            v,
             request_id: "req-handshake".to_owned(),
         },
         FrameServer::HandshakeRicevuto {
-            v: 3,
+            v,
             from_id: BOB_ID.to_owned(),
             from_device_id: Some(DEV1_ID.to_owned()),
             body: Arc::from("handshake-ciphertext-v3"),
         },
         FrameServer::MessaggioInviato {
-            v: 3,
+            v,
             request_id: "req-message".to_owned(),
             queued: Some(false),
         },
         FrameServer::MessaggioRicevuto {
-            v: 3,
+            v,
             from_id: BOB_ID.to_owned(),
             from_device_id: Some(DEV1_ID.to_owned()),
             body: Arc::from("message-ciphertext-v3"),
         },
         FrameServer::StatoGruppo {
-            v: 3,
+            v,
             request_id: "req-group-join".to_owned(),
             group_id: GROUP_ID.to_owned(),
             group_name: "Core Team".to_owned(),
@@ -218,7 +233,7 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             }],
         },
         FrameServer::MembroGruppoOnline {
-            v: 3,
+            v,
             group_id: GROUP_ID.to_owned(),
             tacitus_id: BOB_ID.to_owned(),
             nickname: "bob".to_owned(),
@@ -227,7 +242,7 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             device_ids: vec![DEV1_ID.to_owned()],
         },
         FrameServer::MembroGruppoOffline {
-            v: 3,
+            v,
             group_id: GROUP_ID.to_owned(),
             tacitus_id: BOB_ID.to_owned(),
             device_id: Some(DEV1_ID.to_owned()),
@@ -235,12 +250,12 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             device_ids: Vec::new(),
         },
         FrameServer::MembroGruppoUscito {
-            v: 3,
+            v,
             group_id: GROUP_ID.to_owned(),
             tacitus_id: BOB_ID.to_owned(),
         },
         FrameServer::MembroGruppoRimosso {
-            v: 3,
+            v,
             request_id: Some("req-group-remove".to_owned()),
             group_id: GROUP_ID.to_owned(),
             target_id: CAROL_ID.to_owned(),
@@ -248,12 +263,12 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             revocation_signature: SIG64.to_owned(),
         },
         FrameServer::GruppoSciolto {
-            v: 3,
+            v,
             group_id: GROUP_ID.to_owned(),
             dissolution_signature: SIG64_2.to_owned(),
         },
         FrameServer::InvitoGruppoRicevuto {
-            v: 3,
+            v,
             group_id: GROUP_ID.to_owned(),
             group_name: "Core Team".to_owned(),
             creator_id: ALICE_ID.to_owned(),
@@ -264,38 +279,38 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             member_signature: SIG64.to_owned(),
         },
         FrameServer::InvitoGruppoInviato {
-            v: 3,
+            v,
             request_id: "req-group-invite".to_owned(),
             group_id: GROUP_ID.to_owned(),
             target_id: BOB_ID.to_owned(),
         },
         FrameServer::InvitoGruppoAnnullato {
-            v: 3,
+            v,
             request_id: Some("req-group-invite-cancel".to_owned()),
             group_id: GROUP_ID.to_owned(),
             target_id: BOB_ID.to_owned(),
         },
         FrameServer::InvitoGruppoAccettato {
-            v: 3,
+            v,
             group_id: GROUP_ID.to_owned(),
             target_id: BOB_ID.to_owned(),
             member_epoch: 1,
         },
         FrameServer::InvitoGruppoRifiutato {
-            v: 3,
+            v,
             request_id: Some("req-group-invite-decline".to_owned()),
             group_id: GROUP_ID.to_owned(),
             target_id: BOB_ID.to_owned(),
         },
         FrameServer::PayloadPairwiseGruppoInviato {
-            v: 3,
+            v,
             request_id: "req-group-pairwise".to_owned(),
             group_id: GROUP_ID.to_owned(),
             to_id: BOB_ID.to_owned(),
             kind: "sender_key",
         },
         FrameServer::PayloadPairwiseGruppoRicevuto {
-            v: 3,
+            v,
             group_id: GROUP_ID.to_owned(),
             from_id: BOB_ID.to_owned(),
             from_device_id: Some(DEV1_ID.to_owned()),
@@ -303,38 +318,38 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             body: Arc::from("group-sender-key-ciphertext"),
         },
         FrameServer::MessaggioGruppoInviato {
-            v: 3,
+            v,
             request_id: "req-group-message".to_owned(),
             group_id: GROUP_ID.to_owned(),
             queued_count: Some(1),
         },
         FrameServer::MessaggioGruppoRicevuto {
-            v: 3,
+            v,
             group_id: GROUP_ID.to_owned(),
             from_id: BOB_ID.to_owned(),
             from_device_id: Some(DEV1_ID.to_owned()),
             body: Arc::from("group-message-ciphertext"),
         },
         FrameServer::GruppoAbbandonato {
-            v: 3,
+            v,
             request_id: "req-group-leave".to_owned(),
             group_id: GROUP_ID.to_owned(),
         },
         FrameServer::GruppoEliminato {
-            v: 3,
+            v,
             request_id: "req-group-delete".to_owned(),
             group_id: GROUP_ID.to_owned(),
         },
         FrameServer::PushIscritto {
-            v: 3,
+            v,
             request_id: "req-push-subscribe".to_owned(),
         },
         FrameServer::PushDisiscritto {
-            v: 3,
+            v,
             request_id: "req-push-unsubscribe".to_owned(),
         },
         FrameServer::PasskeyRegistrata {
-            v: 3,
+            v,
             request_id: Some("req-passkey-register".to_owned()),
             passkey: PasskeyIdentitaWire {
                 credential_id: CRED_ID.to_owned(),
@@ -343,7 +358,7 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             },
         },
         FrameServer::DispositivoAutorizzato {
-            v: 3,
+            v,
             request_id: Some("req-device-authorize".to_owned()),
             device: DispositivoWire {
                 device_id: DEV1_ID.to_owned(),
@@ -354,7 +369,7 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             },
         },
         FrameServer::DispositivoRevocato {
-            v: 3,
+            v,
             request_id: Some("req-device-revoke".to_owned()),
             revocation: RevocaDispositivoWire {
                 target_device_id: DEV2_ID.to_owned(),
@@ -364,7 +379,7 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             },
         },
         FrameServer::StatoDispositivi {
-            v: 3,
+            v,
             request_id: "req-device-list".to_owned(),
             devices: vec![DispositivoWire {
                 device_id: DEV1_ID.to_owned(),
@@ -386,43 +401,117 @@ fn campioni_frame_server() -> Vec<FrameServer> {
             }],
         },
         FrameServer::PresenzaDispositivoCambiata {
-            v: 3,
+            v,
             device_id: DEV1_ID.to_owned(),
             label: "Laptop".to_owned(),
             online: true,
         },
         FrameServer::SyncDispositivoInviato {
-            v: 3,
+            v,
             request_id: "req-device-sync".to_owned(),
             delivered: 1,
         },
         FrameServer::SyncDispositivoRicevuto {
-            v: 3,
+            v,
             from_device_id: DEV1_ID.to_owned(),
             sync_kind: "delta",
             body: Arc::from("device-sync-delta-ciphertext"),
         },
         FrameServer::NicknameIdentitaAggiornato {
-            v: 3,
+            v,
             request_id: Some("req-nickname-update".to_owned()),
             nickname: "alice_new".to_owned(),
             updated_at: 1_740_000_000_000,
         },
         FrameServer::NicknameContattoAggiornato {
-            v: 3,
+            v,
             tacitus_id: BOB_ID.to_owned(),
             nickname: "bob_new".to_owned(),
             updated_at: 1_740_000_000_000,
         },
         FrameServer::NicknameMembroGruppoAggiornato {
-            v: 3,
+            v,
             group_id: GROUP_ID.to_owned(),
             tacitus_id: BOB_ID.to_owned(),
             nickname: "bob_new".to_owned(),
             updated_at: 1_740_000_000_000,
         },
+        FrameServer::ChiamataInviata {
+            v,
+            request_id: "req-call-invite".to_owned(),
+            to_id: BOB_ID.to_owned(),
+            call_id: CALL_ID.to_owned(),
+        },
+        FrameServer::ChiamataInvitata {
+            v,
+            from_id: BOB_ID.to_owned(),
+            from_device_id: Some(DEV1_ID.to_owned()),
+            call_id: CALL_ID.to_owned(),
+            video: true,
+            body: Arc::from("encrypted-sdp-offer"),
+        },
+        FrameServer::ChiamataAccettata {
+            v,
+            from_id: BOB_ID.to_owned(),
+            from_device_id: Some(DEV1_ID.to_owned()),
+            call_id: CALL_ID.to_owned(),
+            video: true,
+            body: Arc::from("encrypted-sdp-answer"),
+        },
+        FrameServer::IceChiamataRicevuto {
+            v,
+            from_id: BOB_ID.to_owned(),
+            from_device_id: Some(DEV1_ID.to_owned()),
+            call_id: CALL_ID.to_owned(),
+            body: Arc::from("encrypted-ice-candidate"),
+        },
+        FrameServer::ChiamataTerminata {
+            v,
+            from_id: BOB_ID.to_owned(),
+            from_device_id: Some(DEV1_ID.to_owned()),
+            call_id: CALL_ID.to_owned(),
+            reason: "hangup",
+        },
+        FrameServer::StatoMediaChiamataRicevuto {
+            v,
+            from_id: BOB_ID.to_owned(),
+            from_device_id: Some(DEV1_ID.to_owned()),
+            call_id: CALL_ID.to_owned(),
+            body: Arc::from("encrypted-media-state"),
+        },
+        FrameServer::StatoChiamataGruppo {
+            v,
+            request_id: Some("req-group-call-join".to_owned()),
+            group_id: GROUP_ID.to_owned(),
+            participants: vec![PartecipanteChiamataGruppoWire {
+                tacitus_id: BOB_ID.to_owned(),
+                device_id: Some(DEV1_ID.to_owned()),
+                video: true,
+            }],
+        },
+        FrameServer::PartecipanteChiamataGruppoEntrato {
+            v,
+            group_id: GROUP_ID.to_owned(),
+            tacitus_id: BOB_ID.to_owned(),
+            device_id: Some(DEV1_ID.to_owned()),
+            video: true,
+        },
+        FrameServer::PartecipanteChiamataGruppoUscito {
+            v,
+            group_id: GROUP_ID.to_owned(),
+            tacitus_id: BOB_ID.to_owned(),
+            device_id: Some(DEV1_ID.to_owned()),
+        },
+        FrameServer::SegnaleChiamataGruppoRicevuto {
+            v,
+            group_id: GROUP_ID.to_owned(),
+            from_id: BOB_ID.to_owned(),
+            from_device_id: Some(DEV1_ID.to_owned()),
+            signal_kind: "offer",
+            body: Arc::from("encrypted-group-signal"),
+        },
         FrameServer::Errore {
-            v: 3,
+            v,
             request_id: Some("req-error".to_owned()),
             code: CodiceErrore::InvalidRequest.as_str(),
         },
@@ -478,7 +567,17 @@ fn indice_variante_frame_server(frame: &FrameServer) -> usize {
         FrameServer::NicknameIdentitaAggiornato { .. } => 44,
         FrameServer::NicknameContattoAggiornato { .. } => 45,
         FrameServer::NicknameMembroGruppoAggiornato { .. } => 46,
-        FrameServer::Errore { .. } => 47,
+        FrameServer::ChiamataInviata { .. } => 47,
+        FrameServer::ChiamataInvitata { .. } => 48,
+        FrameServer::ChiamataAccettata { .. } => 49,
+        FrameServer::IceChiamataRicevuto { .. } => 50,
+        FrameServer::ChiamataTerminata { .. } => 51,
+        FrameServer::StatoMediaChiamataRicevuto { .. } => 52,
+        FrameServer::StatoChiamataGruppo { .. } => 53,
+        FrameServer::PartecipanteChiamataGruppoEntrato { .. } => 54,
+        FrameServer::PartecipanteChiamataGruppoUscito { .. } => 55,
+        FrameServer::SegnaleChiamataGruppoRicevuto { .. } => 56,
+        FrameServer::Errore { .. } => 57,
     }
 }
 
@@ -511,7 +610,7 @@ fn limiti_condivisi_del_contratto_golden_coincidono_con_le_costanti_rust() {
     let limits = &contratto.limits;
 
     // Then
-    assert_eq!(contratto.version, 3);
+    assert_eq!(contratto.version, VERSIONE_PROTOCOLLO);
     assert_eq!(limits.max_message_length, MAX_TEXT_CHARACTERS);
     assert_eq!(limits.max_reconnect_receipts, MASSIMO_INTENTI_RICONNESSIONE);
     assert_eq!(limits.max_blocks_per_identity, MASSIMO_BLOCCHI_PER_IDENTITA);
@@ -532,6 +631,16 @@ fn limiti_condivisi_del_contratto_golden_coincidono_con_le_costanti_rust() {
     assert_eq!(
         limits.ws_close_session_replaced_reason,
         WS_CLOSE_SESSION_REPLACED_REASON
+    );
+    assert_eq!(limits.max_voice_blob_bytes, MAX_VOICE_BLOB_BYTES);
+    assert_eq!(limits.voice_blob_ttl_secs, VOICE_BLOB_TTL_SECS);
+    assert_eq!(
+        limits.max_group_call_participants,
+        MAX_GROUP_CALL_PARTICIPANTS
+    );
+    assert_eq!(
+        limits.max_pinned_messages_per_chat,
+        MAX_PINNED_MESSAGES_PER_CHAT
     );
 }
 
@@ -565,7 +674,7 @@ fn tutti_i_frame_client_del_contratto_golden_parsano_senza_errori_con_copertura_
         assert!(!entry.name.trim().is_empty(), "nome frame client vuoto");
         assert_eq!(
             entry.json.get("v").and_then(Value::as_u64),
-            Some(3),
+            Some(u64::from(VERSIONE_PROTOCOLLO)),
             "versione non valida per {}",
             entry.name
         );
@@ -636,7 +745,7 @@ fn tutti_i_frame_server_serializzano_in_accordo_strutturale_esatto_con_il_contra
         assert!(!entry.name.trim().is_empty(), "nome frame server vuoto");
         assert_eq!(
             entry.json.get("v").and_then(Value::as_u64),
-            Some(3),
+            Some(u64::from(VERSIONE_PROTOCOLLO)),
             "versione non valida per {}",
             entry.name
         );
@@ -694,7 +803,7 @@ fn tutti_i_frame_server_serializzano_in_accordo_strutturale_esatto_con_il_contra
     assert_eq!(indici_coperti.len(), TIPI_FRAME_SERVER_WIRE.len());
     assert_eq!(tipi_campioni, attesi);
 
-    // Also verify helper FrameServer::da_evento_con_vapid matches golden auth.ready
+    // Also verify helper FrameServer::da_evento_con_contesto_auth matches golden auth.ready
     let evento = EventoSessione::AutenticazioneCompletata {
         nickname: "alice".to_owned(),
         identity_nickname: Some("alice_main".to_owned()),
@@ -704,9 +813,18 @@ fn tutti_i_frame_server_serializzano_in_accordo_strutturale_esatto_con_il_contra
         key_bundle: Some("eyJlbmNyeXB0ZWQiOiJ0ZXN0In0".to_owned()),
         blocked_ids: vec![CAROL_ID.parse::<TacitusId>().expect("carol id")],
     };
-    let da_evento = FrameServer::da_evento_con_vapid(evento, Some(VAPID_PK));
+    let da_evento = FrameServer::da_evento_con_contesto_auth(
+        evento,
+        Some(VAPID_PK),
+        Some("mt-sample-token".to_owned()),
+        Some(vec![IceServerConfigWire {
+            urls: vec!["stun:stun.tacitus.example:3478".to_owned()],
+            username: None,
+            credential: None,
+        }]),
+    );
     assert_eq!(
-        serde_json::to_value(&da_evento).expect("serializzazione da_evento_con_vapid"),
+        serde_json::to_value(&da_evento).expect("serializzazione da_evento_con_contesto_auth"),
         golden_per_tipo["auth.ready"].json
     );
 }

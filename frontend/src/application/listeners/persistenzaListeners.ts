@@ -26,6 +26,8 @@ import {
   membroGruppoOnlineRicevuto,
   membroGruppoRimosso,
   membroGruppoUscitoRicevuto,
+  messaggioFissatoApplicato,
+  messaggioGruppoFissatoApplicato,
   messaggioGruppoInviato,
   messaggioGruppoNonInviato,
   messaggioGruppoRicevuto,
@@ -48,6 +50,7 @@ import {
   conversazioniCaricate,
   letturaConversazioneSincronizzata,
   messaggiConversazioneUniti,
+  messaggioFissatoSincronizzatoApplicato,
   reazioneNonLettaVisitata,
   reazioneSincronizzataApplicata,
 } from '../store/conversazioniSlice';
@@ -67,6 +70,7 @@ import {
   letturaGruppoSincronizzata,
   membroGruppoNicknameAggiornato,
   membroGruppoRimossoLocalmente,
+  messaggioGruppoFissatoSincronizzatoApplicato,
   muteGruppoAggiornato,
   muteGruppoSincronizzatoApplicato,
   nicknameProprioInGruppiAggiornato,
@@ -81,8 +85,11 @@ import {
 import {
   bozzaSalvatiAggiornata,
   messaggiSalvatiCaricati,
+  messaggiSalvatiFissatiUniti,
   messaggiSalvatiUniti,
   messaggioSalvatoAggiunto,
+  messaggioSalvatoFissatoApplicato,
+  messaggioSalvatoFissatoSincronizzatoApplicato,
   reazioneSalvataApplicata,
   reazioneSalvataSincronizzataApplicata,
 } from '../store/messaggiSalvatiSlice';
@@ -151,7 +158,11 @@ export const flushPendingPersistence = (): void => {
 
 const sanitizeChatEntries = <
   K extends string,
-  T extends { rispostaInCorso?: unknown; reazioniNonLette?: string[] },
+  T extends {
+    rispostaInCorso?: unknown;
+    reazioniNonLette?: string[];
+    messaggiFissati?: unknown[];
+  },
 >(
   entries: Record<K, T>,
 ): Record<K, T> => {
@@ -161,6 +172,9 @@ const sanitizeChatEntries = <
     delete copy.rispostaInCorso;
     if (!copy.reazioniNonLette?.length) {
       delete copy.reazioniNonLette;
+    }
+    if (!copy.messaggiFissati?.length) {
+      delete copy.messaggiFissati;
     }
     sanitized[id] = copy;
   }
@@ -234,11 +248,15 @@ export const buildPersistedState = (
       : {}),
     ...(state.messaggiSalvati &&
     (state.messaggiSalvati.dati.messaggi.length > 0 ||
-      state.messaggiSalvati.dati.bozza.length > 0)
+      state.messaggiSalvati.dati.bozza.length > 0 ||
+      (state.messaggiSalvati.dati.messaggiFissati?.length ?? 0) > 0)
       ? {
           messaggiSalvati: {
             bozza: state.messaggiSalvati.dati.bozza,
             messaggi: state.messaggiSalvati.dati.messaggi,
+            ...(state.messaggiSalvati.dati.messaggiFissati?.length
+              ? { messaggiFissati: state.messaggiSalvati.dati.messaggiFissati }
+              : {}),
           },
         }
       : {}),
@@ -297,8 +315,15 @@ const isFrequentSaveAction = isAnyOf(
   messaggioInviato,
   messaggioNonInviato,
   messaggioRicevuto,
+  messaggiSalvatiFissatiUniti,
   messaggiSalvatiUniti,
+  messaggioFissatoApplicato,
+  messaggioFissatoSincronizzatoApplicato,
+  messaggioGruppoFissatoApplicato,
+  messaggioGruppoFissatoSincronizzatoApplicato,
   messaggioSalvatoAggiunto,
+  messaggioSalvatoFissatoApplicato,
+  messaggioSalvatoFissatoSincronizzatoApplicato,
   operazioneSyncLocaleAccodata,
   outboxAccodata,
   outboxContattoPulita,
@@ -449,8 +474,15 @@ export const registerPersistenzaListeners = (
       messaggioNonInviato,
       messaggioRicevuto,
       messaggiSalvatiCaricati,
+      messaggiSalvatiFissatiUniti,
       messaggiSalvatiUniti,
+      messaggioFissatoApplicato,
+      messaggioFissatoSincronizzatoApplicato,
+      messaggioGruppoFissatoApplicato,
+      messaggioGruppoFissatoSincronizzatoApplicato,
       messaggioSalvatoAggiunto,
+      messaggioSalvatoFissatoApplicato,
+      messaggioSalvatoFissatoSincronizzatoApplicato,
       reazioneApplicata,
       reazioneSincronizzataApplicata,
       reazioneGruppoApplicata,

@@ -63,7 +63,7 @@ pub(super) struct ComandoInstradamentoPairwiseGruppo {
 }
 
 impl Relay {
-    pub(self) fn gruppo_sessioni_tutte(
+    pub(super) fn gruppo_sessioni_tutte(
         gruppo: &GruppoAttivo,
     ) -> Vec<(TacitusId, DeviceId, SessionId)> {
         let mut sessions = Vec::new();
@@ -214,7 +214,7 @@ impl Relay {
             })
     }
 
-    pub(self) fn gruppo_attivo(&self, group_id: &GroupId) -> Result<&GruppoAttivo, ErroreRelay> {
+    pub(super) fn gruppo_attivo(&self, group_id: &GroupId) -> Result<&GruppoAttivo, ErroreRelay> {
         if let Some(gruppo) = self.gruppi.get(group_id) {
             return Ok(gruppo);
         }

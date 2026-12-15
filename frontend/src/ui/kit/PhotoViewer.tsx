@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -6,13 +7,14 @@ import {
   type TouchEvent,
   type WheelEvent,
 } from 'react';
-import { Download, X } from 'lucide-react';
+import { Check, Copy, Download, X } from 'lucide-react';
 import * as DialogPrimitive from 'radix-ui';
 import {
   TransformComponent,
   TransformWrapper,
   type ReactZoomPanPinchContentRef,
 } from 'react-zoom-pan-pinch';
+import { copyImageToClipboard } from '../../infrastructure/clipboard/copyImageToClipboard';
 import { Button, DownloadLink } from './Button';
 
 export type Photo = Readonly<{
@@ -34,6 +36,12 @@ type PhotoViewerProps = {
 const WHEEL_GESTURE_GAP_MS = 200;
 const SWIPE_DISTANCE_PX = 60;
 const MAX_ZOOM = 4;
+const COPY_FEEDBACK_MS = 2_000;
+const COPY_ERROR_MS = 3_500;
+
+type CopyFeedback =
+  | Readonly<{ status: 'copied'; src: string }>
+  | Readonly<{ status: 'error'; src: string; message: string }>;
 
 const PhotoViewer = ({
   index,
@@ -45,14 +53,76 @@ const PhotoViewer = ({
   const lastWheel = useRef(Number.NEGATIVE_INFINITY);
   const touchStart = useRef<{ x: number; y: number } | undefined>(undefined);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   const [failed, setFailed] = useState<string>();
+  const [copyFeedback, setCopyFeedback] = useState<CopyFeedback | undefined>(
+    undefined,
+  );
   const photo = index === undefined ? undefined : photos[index];
+  const photoSrc = photo?.src;
+  const activeSrcRef = useRef<string | undefined>(photoSrc);
+  const canCopy = Boolean(
+    photo &&
+    photo.src &&
+    !photo.unavailable &&
+    !photo.loading &&
+    failed !== photo.src,
+  );
+  const activeCopyFeedback =
+    photoSrc && copyFeedback?.src === photoSrc ? copyFeedback : undefined;
+  const isCopied = activeCopyFeedback?.status === 'copied';
+
+  const clearCopyTimer = () => {
+    if (copyTimer.current !== undefined) {
+      clearTimeout(copyTimer.current);
+      copyTimer.current = undefined;
+    }
+  };
+
+  useEffect(() => {
+    activeSrcRef.current = photoSrc;
+    clearCopyTimer();
+    return clearCopyTimer;
+  }, [photoSrc]);
 
   const zoomed = () => (zoom.current?.state.scale ?? 1) > 1.001;
   const show = (step: number) => {
     if (index === undefined) return;
     const next = index + step;
     if (next >= 0 && next < photos.length) onIndexChange(next);
+  };
+
+  const copyCurrentPhoto = () => {
+    if (!photo || !canCopy) return;
+    const targetSrc = photo.src;
+    clearCopyTimer();
+    void copyImageToClipboard(targetSrc)
+      .then(() => {
+        if (activeSrcRef.current !== targetSrc) return;
+        setCopyFeedback({ status: 'copied', src: targetSrc });
+        copyTimer.current = setTimeout(() => {
+          copyTimer.current = undefined;
+          setCopyFeedback(current =>
+            current?.src === targetSrc ? undefined : current,
+          );
+        }, COPY_FEEDBACK_MS);
+      })
+      .catch(reason => {
+        if (activeSrcRef.current !== targetSrc) return;
+        const message =
+          reason instanceof Error && reason.message
+            ? reason.message
+            : 'Impossibile copiare l’immagine negli appunti.';
+        setCopyFeedback({ status: 'error', src: targetSrc, message });
+        copyTimer.current = setTimeout(() => {
+          copyTimer.current = undefined;
+          setCopyFeedback(current =>
+            current?.src === targetSrc ? undefined : current,
+          );
+        }, COPY_ERROR_MS);
+      });
   };
 
   const changeOpen = (open: boolean) => {
@@ -81,6 +151,18 @@ const PhotoViewer = ({
     if (delta && newGesture) show(delta > 0 ? 1 : -1);
   };
   const browseWithKeyboard = (event: KeyboardEvent) => {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      event.key.toLowerCase() === 'c'
+    ) {
+      const selectedText = window.getSelection()?.toString().trim() ?? '';
+      if (!selectedText && canCopy) {
+        event.preventDefault();
+        copyCurrentPhoto();
+      }
+      return;
+    }
     if (event.key === 'ArrowRight' || event.key === 'PageDown') show(1);
     else if (event.key === 'ArrowLeft' || event.key === 'PageUp') show(-1);
     else if (event.key === '+' || event.key === '=')
@@ -106,7 +188,11 @@ const PhotoViewer = ({
       show(dx < 0 ? 1 : -1);
   };
   const closeOnBackground = (event: MouseEvent) => {
+    if (event.button !== 0) return;
     if (!(event.target instanceof HTMLImageElement) && !zoomed()) onClose();
+  };
+  const allowNativeImageContextMenu = (event: MouseEvent<HTMLImageElement>) => {
+    event.stopPropagation();
   };
   const markFailed = () => setFailed(photo?.src);
 
@@ -154,7 +240,10 @@ const PhotoViewer = ({
                     wheel={{ step: 0.1, activationKeys: ['Control'] }}
                     trackPadPanning={{ disabled: true }}
                     doubleClick={{ mode: 'toggle', step: 1 }}
-                    panning={{ velocityDisabled: true }}>
+                    panning={{
+                      velocityDisabled: true,
+                      allowRightClickPan: false,
+                    }}>
                     <TransformComponent
                       wrapperClass="photo-viewer-zoom-area"
                       contentClass="photo-viewer-zoom-content">
@@ -163,10 +252,27 @@ const PhotoViewer = ({
                         src={photo.src}
                         alt={photo.alt}
                         draggable={false}
+                        onContextMenu={allowNativeImageContextMenu}
                         onError={markFailed}
                       />
                     </TransformComponent>
                   </TransformWrapper>
+                )}
+              </div>
+              <div
+                className="photo-viewer-feedback-slot"
+                aria-live="polite"
+                aria-atomic="true">
+                {activeCopyFeedback && (
+                  <span
+                    className={`photo-viewer-feedback${activeCopyFeedback.status === 'error' ? ' error' : ''}`}
+                    role={
+                      activeCopyFeedback.status === 'error' ? 'alert' : 'status'
+                    }>
+                    {activeCopyFeedback.status === 'copied'
+                      ? 'Immagine copiata.'
+                      : activeCopyFeedback.message}
+                  </span>
                 )}
               </div>
               <div className="photo-viewer-bar">
@@ -174,6 +280,22 @@ const PhotoViewer = ({
                   <span className="photo-viewer-count" aria-live="polite">
                     {index + 1} / {photos.length}
                   </span>
+                )}
+                {canCopy && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="photo-viewer-action"
+                    aria-label="Copia immagine"
+                    title="Copia immagine"
+                    data-copied={isCopied ? 'true' : undefined}
+                    onClick={copyCurrentPhoto}>
+                    {isCopied ? (
+                      <Check size={22} aria-hidden="true" />
+                    ) : (
+                      <Copy size={20} aria-hidden="true" />
+                    )}
+                  </Button>
                 )}
                 {photo.src && !photo.unavailable && (
                   <DownloadLink

@@ -123,7 +123,7 @@ const openChatRow = async (page: Page, name: string): Promise<void> => {
 };
 
 const sendMessage = async (page: Page, text: string): Promise<void> => {
-  await page.getByLabel('Messaggio').fill(text);
+  await page.getByLabel('Messaggio', { exact: true }).fill(text);
   await page.getByRole('button', { name: 'Invia', exact: true }).click();
   await expect(page.getByText(text, { exact: true })).toBeVisible({
     timeout: 15_000,

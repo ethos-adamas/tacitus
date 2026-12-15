@@ -434,7 +434,7 @@ const GroupSettingsDialogBody = ({
     pendingContactIdsRef.current.add(targetId);
     setPendingContactIds(new Set(pendingContactIdsRef.current));
     try {
-      await creaIntento(targetId);
+      await creaIntento(targetId, { nicknameContestoGruppo: displayName });
       dispatch(
         avvisoMostrato(`Richiesta di contatto inviata a ${displayName}.`),
       );

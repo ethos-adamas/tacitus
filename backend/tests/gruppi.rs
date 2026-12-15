@@ -56,6 +56,9 @@ impl TestServer {
                 proxy_fidati: vec![],
                 database_path: None,
                 vapid: None,
+                ice_stun_urls: vec![],
+                turn: None,
+                media_token_secret: None,
             },
         );
         let (arresto, arresto_ricevuto) = oneshot::channel::<()>();
@@ -118,7 +121,7 @@ async fn connect_auth(
     send_json(
         &mut socket,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "auth.respond",
             "nickname": nickname,
             "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
@@ -130,7 +133,7 @@ async fn connect_auth(
     send_json(
         &mut socket,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "contact.blocks.sync",
             "tacitus_ids": blocks,
         }),
@@ -218,7 +221,7 @@ fn group_join_frame(
     revocations: Vec<Value>,
 ) -> Value {
     json!({
-        "v": 3,
+        "v": 4,
         "type": "group.join",
         "request_id": req_id,
         "group_id": group_id,
@@ -242,7 +245,7 @@ fn group_invite_frame(
     member_signature: &str,
 ) -> Value {
     json!({
-        "v": 3,
+        "v": 4,
         "type": "group.invite.send",
         "request_id": req_id,
         "group_id": group_id,
@@ -351,7 +354,7 @@ async fn creatore_crea_gruppo_e_invita_contatti_online_e_offline_con_accept_decl
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.invite.cancel",
             "request_id": "cancel-dave",
             "group_id": gid,
@@ -370,7 +373,7 @@ async fn creatore_crea_gruppo_e_invita_contatti_online_e_offline_con_accept_decl
     send_json(
         &mut dave_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.invite.respond",
             "request_id": "dave-late",
             "group_id": gid,
@@ -386,7 +389,7 @@ async fn creatore_crea_gruppo_e_invita_contatti_online_e_offline_con_accept_decl
     send_json(
         &mut bob_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.invite.respond",
             "request_id": "bob-dec",
             "group_id": gid,
@@ -417,7 +420,7 @@ async fn creatore_crea_gruppo_e_invita_contatti_online_e_offline_con_accept_decl
     send_json(
         &mut bob_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.invite.respond",
             "request_id": "bob-acc",
             "group_id": gid,
@@ -446,7 +449,7 @@ async fn creatore_crea_gruppo_e_invita_contatti_online_e_offline_con_accept_decl
     send_json(
         &mut carol_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.invite.respond",
             "request_id": "carol-acc",
             "group_id": gid,
@@ -495,7 +498,7 @@ async fn non_creatore_non_puo_invitare_annullare_rimuovere_o_eliminare() {
     );
     send_json(
         &mut bob_ws,
-        json!({"v": 3, "type": "group.invite.respond", "request_id": "r-b", "group_id": gid, "accepted": true}),
+        json!({"v": 4, "type": "group.invite.respond", "request_id": "r-b", "group_id": gid, "accepted": true}),
     )
     .await;
     assert_eq!(read_frame(&mut bob_ws).await["type"], "group.state");
@@ -523,7 +526,7 @@ async fn non_creatore_non_puo_invitare_annullare_rimuovere_o_eliminare() {
 
     send_json(
         &mut bob_ws,
-        json!({"v": 3, "type": "group.invite.cancel", "request_id": "bad-can", "group_id": gid, "target_id": format_tacitus_id(carol_doc.id())}),
+        json!({"v": 4, "type": "group.invite.cancel", "request_id": "bad-can", "group_id": gid, "target_id": format_tacitus_id(carol_doc.id())}),
     )
     .await;
     let err2 = read_frame(&mut bob_ws).await;
@@ -533,7 +536,7 @@ async fn non_creatore_non_puo_invitare_annullare_rimuovere_o_eliminare() {
     let forged_rev = sign_revoke(&bob_key, &gid_bytes, &bob_doc, &alice_doc, 2);
     send_json(
         &mut bob_ws,
-        json!({"v": 3, "type": "group.member.remove", "request_id": "bad-rem", "group_id": gid, "target_id": format_tacitus_id(alice_doc.id()), "epoch": 2, "revocation_signature": forged_rev}),
+        json!({"v": 4, "type": "group.member.remove", "request_id": "bad-rem", "group_id": gid, "target_id": format_tacitus_id(alice_doc.id()), "epoch": 2, "revocation_signature": forged_rev}),
     )
     .await;
     let err3 = read_frame(&mut bob_ws).await;
@@ -543,7 +546,7 @@ async fn non_creatore_non_puo_invitare_annullare_rimuovere_o_eliminare() {
     let forged_dis = sign_dissolve(&bob_key, &gid_bytes, &bob_doc);
     send_json(
         &mut bob_ws,
-        json!({"v": 3, "type": "group.delete", "request_id": "bad-del", "group_id": gid, "dissolution_signature": forged_dis}),
+        json!({"v": 4, "type": "group.delete", "request_id": "bad-del", "group_id": gid, "dissolution_signature": forged_dis}),
     )
     .await;
     let err4 = read_frame(&mut bob_ws).await;
@@ -553,7 +556,7 @@ async fn non_creatore_non_puo_invitare_annullare_rimuovere_o_eliminare() {
     // Creator cannot group.leave
     send_json(
         &mut alice_ws,
-        json!({"v": 3, "type": "group.leave", "request_id": "bad-leave", "group_id": gid}),
+        json!({"v": 4, "type": "group.leave", "request_id": "bad-leave", "group_id": gid}),
     )
     .await;
     let err5 = read_frame(&mut alice_ws).await;
@@ -563,7 +566,7 @@ async fn non_creatore_non_puo_invitare_annullare_rimuovere_o_eliminare() {
     // Non-creator Bob can group.leave
     send_json(
         &mut bob_ws,
-        json!({"v": 3, "type": "group.leave", "request_id": "ok-leave", "group_id": gid}),
+        json!({"v": 4, "type": "group.leave", "request_id": "ok-leave", "group_id": gid}),
     )
     .await;
     assert_eq!(read_frame(&mut bob_ws).await["type"], "group.left");
@@ -642,7 +645,7 @@ async fn due_membri_online_chattano_senza_creatore_e_terzo_offline_vede_solo_liv
     send_json(
         &mut bob_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.pairwise.send",
             "request_id": "pw-sk",
             "group_id": gid,
@@ -672,7 +675,7 @@ async fn due_membri_online_chattano_senza_creatore_e_terzo_offline_vede_solo_liv
     send_json(
         &mut bob_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.message.send",
             "request_id": "gm-1",
             "group_id": gid,
@@ -709,7 +712,7 @@ async fn due_membri_online_chattano_senza_creatore_e_terzo_offline_vede_solo_liv
 
     send_json(
         &mut bob_ws,
-        json!({"v": 3, "type": "group.message.send", "request_id": "gm-2", "group_id": gid, "body": "dopo rientro"}),
+        json!({"v": 4, "type": "group.message.send", "request_id": "gm-2", "group_id": gid, "body": "dopo rientro"}),
     )
     .await;
     assert_eq!(read_frame(&mut bob_ws).await["type"], "group.message.sent");
@@ -796,7 +799,7 @@ async fn group_pairwise_send_isola_stanza_e_rifiuta_coppie_bloccate() {
     // 2. Alice <-> Bob pairwise in G1 is rejected with contact_unavailable
     send_json(
         &mut alice_ws,
-        json!({"v": 3, "type": "group.pairwise.send", "request_id": "pw-ab", "group_id": g1, "to_id": format_tacitus_id(bob_doc.id()), "kind": "handshake", "body": "opaque"}),
+        json!({"v": 4, "type": "group.pairwise.send", "request_id": "pw-ab", "group_id": g1, "to_id": format_tacitus_id(bob_doc.id()), "kind": "handshake", "body": "opaque"}),
     )
     .await;
     let err_ab = read_frame(&mut alice_ws).await;
@@ -805,7 +808,7 @@ async fn group_pairwise_send_isola_stanza_e_rifiuta_coppie_bloccate() {
 
     send_json(
         &mut bob_ws,
-        json!({"v": 3, "type": "group.pairwise.send", "request_id": "pw-ba", "group_id": g1, "to_id": format_tacitus_id(alice_doc.id()), "kind": "handshake", "body": "opaque"}),
+        json!({"v": 4, "type": "group.pairwise.send", "request_id": "pw-ba", "group_id": g1, "to_id": format_tacitus_id(alice_doc.id()), "kind": "handshake", "body": "opaque"}),
     )
     .await;
     let err_ba = read_frame(&mut bob_ws).await;
@@ -815,7 +818,7 @@ async fn group_pairwise_send_isola_stanza_e_rifiuta_coppie_bloccate() {
     // 3. Alice -> Dave in G1 (Dave not in G1) rejected with contact_unavailable
     send_json(
         &mut alice_ws,
-        json!({"v": 3, "type": "group.pairwise.send", "request_id": "pw-ad", "group_id": g1, "to_id": format_tacitus_id(dave_doc.id()), "kind": "handshake", "body": "opaque"}),
+        json!({"v": 4, "type": "group.pairwise.send", "request_id": "pw-ad", "group_id": g1, "to_id": format_tacitus_id(dave_doc.id()), "kind": "handshake", "body": "opaque"}),
     )
     .await;
     let err_ad = read_frame(&mut alice_ws).await;
@@ -825,7 +828,7 @@ async fn group_pairwise_send_isola_stanza_e_rifiuta_coppie_bloccate() {
     // 4. Dave (not a member of G1) cannot send group.message.send or group.pairwise.send in G1
     send_json(
         &mut dave_ws,
-        json!({"v": 3, "type": "group.message.send", "request_id": "dm-1", "group_id": g1, "body": "intrusion"}),
+        json!({"v": 4, "type": "group.message.send", "request_id": "dm-1", "group_id": g1, "body": "intrusion"}),
     )
     .await;
     let err_dave = read_frame(&mut dave_ws).await;
@@ -835,7 +838,7 @@ async fn group_pairwise_send_isola_stanza_e_rifiuta_coppie_bloccate() {
     // 5. Non-blocked pair (Alice -> Carol) works normally
     send_json(
         &mut alice_ws,
-        json!({"v": 3, "type": "group.pairwise.send", "request_id": "pw-ac", "group_id": g1, "to_id": format_tacitus_id(carol_doc.id()), "kind": "handshake", "body": "ok-pw"}),
+        json!({"v": 4, "type": "group.pairwise.send", "request_id": "pw-ac", "group_id": g1, "to_id": format_tacitus_id(carol_doc.id()), "kind": "handshake", "body": "ok-pw"}),
     )
     .await;
     assert_eq!(
@@ -900,7 +903,7 @@ async fn rimozione_membro_espelle_memorizza_revoca_e_reinvito_con_epoca_maggiore
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.member.remove",
             "request_id": "rem-bob",
             "group_id": gid,
@@ -956,7 +959,7 @@ async fn rimozione_membro_espelle_memorizza_revoca_e_reinvito_con_epoca_maggiore
 
     send_json(
         &mut bob_ws,
-        json!({"v": 3, "type": "group.invite.respond", "request_id": "acc-3", "group_id": gid, "accepted": true}),
+        json!({"v": 4, "type": "group.invite.respond", "request_id": "acc-3", "group_id": gid, "accepted": true}),
     )
     .await;
     let bob_state = read_frame(&mut bob_ws).await;
@@ -1033,7 +1036,7 @@ async fn eliminazione_gruppo_notifica_dissolved_annulla_inviti_e_blocca_rientro(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.delete",
             "request_id": "del-1",
             "group_id": gid,
@@ -1673,7 +1676,7 @@ fn parse_frame_client_valida_campi_dei_frame_gruppo() {
 
     // Unknown field rejected
     let extra = json!({
-        "v": 3,
+        "v": 4,
         "type": "group.leave",
         "request_id": "r1",
         "group_id": gid,
@@ -1684,7 +1687,7 @@ fn parse_frame_client_valida_campi_dei_frame_gruppo() {
 
     // Invalid group_id rejected
     let bad_gid = json!({
-        "v": 3,
+        "v": 4,
         "type": "group.leave",
         "request_id": "r1",
         "group_id": "not-a-group",
@@ -1694,7 +1697,7 @@ fn parse_frame_client_valida_campi_dei_frame_gruppo() {
 
     // Empty body vs oversized body in group.message.send
     let empty_body = json!({
-        "v": 3,
+        "v": 4,
         "type": "group.message.send",
         "request_id": "r1",
         "group_id": gid,
@@ -1704,7 +1707,7 @@ fn parse_frame_client_valida_campi_dei_frame_gruppo() {
     assert_eq!(parse_frame_client(&empty_body), Err(ErroreFrame::NonValido));
 
     let large_body = json!({
-        "v": 3,
+        "v": 4,
         "type": "group.message.send",
         "request_id": "r1",
         "group_id": gid,
@@ -1718,7 +1721,7 @@ fn parse_frame_client_valida_campi_dei_frame_gruppo() {
 
     // Invalid kind in group.pairwise.send
     let bad_kind = json!({
-        "v": 3,
+        "v": 4,
         "type": "group.pairwise.send",
         "request_id": "r1",
         "group_id": gid,
@@ -1731,7 +1734,7 @@ fn parse_frame_client_valida_campi_dei_frame_gruppo() {
 
     // Valid group.pairwise.send with sender_key
     let ok_pw = json!({
-        "v": 3,
+        "v": 4,
         "type": "group.pairwise.send",
         "request_id": "r1",
         "group_id": gid,
@@ -1760,7 +1763,7 @@ async fn non_creatore_non_puo_avvelenare_o_sciogliere_gruppo_sconosciuto_o_offli
     send_json(
         &mut bob_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.delete",
             "request_id": "poison-1",
             "group_id": gid,
@@ -1788,7 +1791,7 @@ async fn non_creatore_non_puo_avvelenare_o_sciogliere_gruppo_sconosciuto_o_offli
     send_json(
         &mut alice_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.delete",
             "request_id": "alice-del",
             "group_id": gid,
@@ -1800,7 +1803,7 @@ async fn non_creatore_non_puo_avvelenare_o_sciogliere_gruppo_sconosciuto_o_offli
     send_json(
         &mut bob_ws,
         json!({
-            "v": 3,
+            "v": 4,
             "type": "group.delete",
             "request_id": "poison-2",
             "group_id": gid,

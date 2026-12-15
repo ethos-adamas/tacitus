@@ -375,6 +375,23 @@
   flex-shrink: 0;
 }
 
+.group-call-active-icon {
+  color: var(--secure);
+  flex-shrink: 0;
+}
+
+.app-shell > .mini-call-bar {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 65;
+  width: min(560px, calc(100vw - 24px));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--overlay-shadow);
+}
+
 .contact-state,
 .connection {
   color: var(--muted);
@@ -1001,6 +1018,14 @@
   .conversation-open .conversation-list,
   .conversation-open .local-identity {
     display: none;
+  }
+
+  .app-shell > .mini-call-bar {
+    top: calc(58px + env(safe-area-inset-top, 0px));
+    left: 8px;
+    right: 8px;
+    transform: none;
+    width: auto;
   }
 }
 

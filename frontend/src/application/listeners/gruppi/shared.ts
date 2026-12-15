@@ -1,6 +1,9 @@
 import type { UnknownAction } from '@reduxjs/toolkit';
 import type { GroupId } from '../../../domain/gruppi';
-import type { RiferimentoRisposta } from '../../../domain/messaggi';
+import type {
+  MessaggioFissato,
+  RiferimentoRisposta,
+} from '../../../domain/messaggi';
 import type { TacitusId } from '../../../domain/tacitusId';
 import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
 import type { GestoreSessioniGruppo } from '../../../infrastructure/secure-session/sessioniGruppo';
@@ -48,6 +51,14 @@ export type PendingGroupReaction = {
   previousEmoji: string | null;
 };
 
+export type PendingGroupPin = {
+  groupId: GroupId;
+  targetMessageId: string;
+  ownId: TacitusId;
+  previousEntry: MessaggioFissato | undefined;
+  evictedEntry: MessaggioFissato | undefined;
+};
+
 export type GruppiListenerContext = {
   sessioniGruppo: GestoreSessioniGruppo;
   relayAttivo: () => RelayCommands;
@@ -56,6 +67,7 @@ export type GruppiListenerContext = {
   pendingReconnectFrames: Map<GroupId, BufferedGroupFrame[]>;
   pendingGroupSent: Map<string, PendingGroupSent>;
   pendingGroupReactions: Map<string, PendingGroupReaction>;
+  pendingGroupPins: Map<string, PendingGroupPin>;
   pairwiseQueue: SerialKeyedQueue;
   pendingPairwiseTasks: Map<string, number>;
   lastMissingKeyRepairAt: Map<string, number>;
@@ -104,6 +116,7 @@ export const createGruppiListenerContext = (
   const pendingReconnectFrames = new Map<GroupId, BufferedGroupFrame[]>();
   const pendingGroupSent = new Map<string, PendingGroupSent>();
   const pendingGroupReactions = new Map<string, PendingGroupReaction>();
+  const pendingGroupPins = new Map<string, PendingGroupPin>();
   const pairwiseQueue = createSerialKeyedQueue();
   const pendingPairwiseTasks = new Map<string, number>();
   const lastMissingKeyRepairAt = new Map<string, number>();
@@ -175,6 +188,9 @@ export const createGruppiListenerContext = (
     pendingGroupReactions.forEach((item, key) => {
       if (item.groupId === groupId) pendingGroupReactions.delete(key);
     });
+    pendingGroupPins.forEach((item, key) => {
+      if (item.groupId === groupId) pendingGroupPins.delete(key);
+    });
     const repairPrefix = `${groupId}:`;
     for (const key of Array.from(lastMissingKeyRepairAt.keys())) {
       if (key.startsWith(repairPrefix)) lastMissingKeyRepairAt.delete(key);
@@ -187,6 +203,7 @@ export const createGruppiListenerContext = (
     pendingReconnectFrames.clear();
     pendingGroupSent.clear();
     pendingGroupReactions.clear();
+    pendingGroupPins.clear();
     lastMissingKeyRepairAt.clear();
     globalGeneration += 1;
   };
@@ -228,6 +245,7 @@ export const createGruppiListenerContext = (
     pendingReconnectFrames,
     pendingGroupSent,
     pendingGroupReactions,
+    pendingGroupPins,
     pairwiseQueue,
     pendingPairwiseTasks,
     lastMissingKeyRepairAt,

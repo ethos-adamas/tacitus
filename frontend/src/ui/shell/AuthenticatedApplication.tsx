@@ -1,15 +1,29 @@
-import { type CSSProperties, useCallback, useMemo, useRef } from 'react';
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from 'react';
+import { useChiamate } from '../../application/hooks/useChiamate';
+import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
 import { conversazioneSelezionata } from '../../application/store/conversazioniSlice';
 import {
   gruppoSelezionato,
   messaggiSalvatiSelezionati,
 } from '../../application/store/eventi';
-import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
+import { erroreMostrato } from '../../application/store/feedbackSlice';
 import {
   useDispatch,
   useSelector,
   useStore,
 } from '../../application/store/hooks';
+import type { GroupId } from '../../domain/gruppi';
+import { nomeVisualizzatoContatto } from '../../domain/relazioni';
+import type { TacitusId } from '../../domain/tacitusId';
+import CallAudioHost from '../calls/CallAudioHost';
+import IncomingCallBanner from '../calls/IncomingCallBanner';
+import MiniCallBar from '../calls/MiniCallBar';
 import Conversation from '../conversation/Conversation';
 import SavedMessagesConversation from '../conversation/SavedMessagesConversation';
 import ConversationList from '../contacts/ConversationList';
@@ -109,6 +123,95 @@ const AuthenticatedApplication = () => {
   const contactsCollapsed = useSelector(
     state => state.navigazione.contattiRidotti,
   );
+  const {
+    accettaChiamataInArrivo,
+    alternaMicrofono,
+    alternaWebcam,
+    chiamataAttiva,
+    chiamataInArrivo,
+    chiudiErroreChiamata,
+    erroreChiamata,
+    rifiutaChiamataInArrivo,
+    terminaChiamata,
+  } = useChiamate();
+
+  useEffect(() => {
+    if (!erroreChiamata) return;
+    dispatch(erroreMostrato(erroreChiamata));
+    chiudiErroreChiamata();
+  }, [chiudiErroreChiamata, dispatch, erroreChiamata]);
+
+  const incomingCallerName = useSelector(state => {
+    const fromId = state.chiamate?.chiamataInArrivo?.fromId;
+    if (!fromId) return undefined;
+    const contact = state.relazioni.contatti[fromId];
+    return contact ? nomeVisualizzatoContatto(contact) : fromId;
+  });
+
+  const activeCallTitle = useSelector(state => {
+    const call = state.chiamate?.chiamataAttiva;
+    if (!call) return undefined;
+    if (call.scopeKind === 'gruppo') {
+      return (
+        state.gruppi.perGruppo[call.scopeId as GroupId]?.nome ?? call.scopeId
+      );
+    }
+    const contact = state.relazioni.contatti[call.scopeId as TacitusId];
+    return contact ? nomeVisualizzatoContatto(contact) : call.scopeId;
+  });
+
+  const isViewingCallScope =
+    chiamataAttiva !== undefined &&
+    !savedMessagesOpen &&
+    ((chiamataAttiva.scopeKind === 'gruppo' &&
+      activeGroupId === chiamataAttiva.scopeId) ||
+      (chiamataAttiva.scopeKind === 'contatto' &&
+        !activeGroupOpen &&
+        activeConversationId === chiamataAttiva.scopeId));
+  const showMiniCallBar = chiamataAttiva !== undefined && !isViewingCallScope;
+
+  const handleAcceptIncomingAudio = useCallback(() => {
+    const fromId = chiamataInArrivo?.fromId;
+    void accettaChiamataInArrivo({ video: false }).then(accepted => {
+      if (accepted && fromId) {
+        dispatch(conversazioneSelezionata(fromId));
+      }
+    });
+  }, [accettaChiamataInArrivo, chiamataInArrivo, dispatch]);
+
+  const handleAcceptIncomingVideo = useCallback(() => {
+    const fromId = chiamataInArrivo?.fromId;
+    void accettaChiamataInArrivo({ video: true }).then(accepted => {
+      if (accepted && fromId) {
+        dispatch(conversazioneSelezionata(fromId));
+      }
+    });
+  }, [accettaChiamataInArrivo, chiamataInArrivo, dispatch]);
+
+  const handleDeclineIncoming = useCallback(() => {
+    rifiutaChiamataInArrivo();
+  }, [rifiutaChiamataInArrivo]);
+
+  const handleReturnToCall = useCallback(() => {
+    if (!chiamataAttiva) return;
+    if (chiamataAttiva.scopeKind === 'gruppo') {
+      dispatch(gruppoSelezionato(chiamataAttiva.scopeId as GroupId));
+    } else {
+      dispatch(conversazioneSelezionata(chiamataAttiva.scopeId as TacitusId));
+    }
+  }, [chiamataAttiva, dispatch]);
+
+  const handleToggleCallMute = useCallback(() => {
+    void alternaMicrofono();
+  }, [alternaMicrofono]);
+
+  const handleToggleCallVideo = useCallback(() => {
+    void alternaWebcam();
+  }, [alternaWebcam]);
+
+  const handleHangUpCall = useCallback(() => {
+    terminaChiamata('hangup');
+  }, [terminaChiamata]);
 
   const shellStyle = {
     '--sidebar-width': `${resizer.effectiveSidebarWidth}px`,
@@ -125,6 +228,26 @@ const AuthenticatedApplication = () => {
       onTouchCancel={handleTouchCancel}>
       <AppHeader />
       <Feedback />
+      <CallAudioHost />
+      {chiamataInArrivo && (
+        <IncomingCallBanner
+          chiamataInArrivo={chiamataInArrivo}
+          nomeChiamante={incomingCallerName ?? chiamataInArrivo.fromId}
+          onAcceptAudio={handleAcceptIncomingAudio}
+          onAcceptVideo={handleAcceptIncomingVideo}
+          onDecline={handleDeclineIncoming}
+        />
+      )}
+      {showMiniCallBar && chiamataAttiva && (
+        <MiniCallBar
+          chiamata={chiamataAttiva}
+          titolo={activeCallTitle ?? chiamataAttiva.scopeId}
+          onReturnToCall={handleReturnToCall}
+          onToggleMute={handleToggleCallMute}
+          onToggleVideo={handleToggleCallVideo}
+          onHangUp={handleHangUpCall}
+        />
+      )}
       <section
         className={`layout ${conversationOpen ? 'conversation-open' : ''}`}>
         <ConversationList />

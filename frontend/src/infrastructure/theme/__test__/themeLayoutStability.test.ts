@@ -16,6 +16,8 @@ const CORE_STYLESHEETS = [
   'src/styles/shell.css',
   'src/styles/conversation.css',
   'src/styles/overlays.css',
+  'src/styles/voice.css',
+  'src/styles/calls.css',
   'src/styles/glass.css',
 ] as const;
 
@@ -882,7 +884,7 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       /:root\[data-theme='evangelion'\]\s+\.group-tabs\s*\{([^}]+)\}/,
     );
 
-    // Then: index.css importa esattamente i 6 moduli core e non include evangelion.css
+    // Then: index.css importa esattamente gli 8 moduli core e non include evangelion.css
     expect(importedPaths).toEqual([...CORE_STYLESHEETS]);
     expect(manifest).not.toContain('evangelion.css');
 
@@ -1458,5 +1460,49 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     // Then: il selettore morto .changelog-github-link è rimosso da base.css e evangelion.css
     expect(baseCss).not.toContain('.changelog-github-link');
     expect(evaCss).not.toContain('.changelog-github-link');
+  });
+
+  it('mantiene altezza fissa 48px sul banner dei messaggi fissati (.pinned-message-banner) su tutti e 4 i temi con offset Vetro Satinato', async () => {
+    // Given: conversation.css, glass.css ed evangelion.css
+    const conversationCss = await readStylesheetFile(
+      'src/styles/conversation.css',
+    );
+    const glassCss = await readStylesheetFile('src/styles/glass.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    // When: si estraggono le regole di .pinned-message-banner e gli override glass/evangelion
+    const bannerBlock = extractRuleBody(
+      conversationCss,
+      /\n\.pinned-message-banner\s*\{([^}]+)\}/,
+    );
+    const labelBlock = extractRuleBody(
+      conversationCss,
+      /\n\.pinned-banner-label\s*\{([^}]+)\}/,
+    );
+    const evaBannerBlock = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.pinned-message-banner\s*\{([^}]+)\}/,
+    );
+
+    // Then: altezza esplicita 48px, box-sizing border-box, line-height esplicito in px sul label scalato --ui
+    expect(bannerBlock).toMatch(/height:\s*48px\s*;/);
+    expect(bannerBlock).toMatch(/min-height:\s*48px\s*;/);
+    expect(bannerBlock).toMatch(/box-sizing:\s*border-box\s*;/);
+    expect(labelBlock).toContain('calc(12px * var(--ui))/16px');
+
+    // Then: Evangelion non altera altezza o padding del banner fissato
+    expect(evaBannerBlock).not.toMatch(/(?:^|;)\s*(?:min-)?height:/);
+    expect(evaBannerBlock).not.toMatch(/(?:^|;)\s*padding/);
+    expect(evaBannerBlock).toMatch(
+      /box-shadow:\s*inset 3px 0 0 var\(--action\)/,
+    );
+
+    // Then: Vetro Satinato posiziona .pinned-message-banner sotto l'intestazione 64px e azzera il margine su .chat-search-bar adiacente
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.pinned-message-banner,\s*:root\[data-surface='glass'\]\s+\.chat-search-bar/,
+    );
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.pinned-message-banner\s*\+\s*\.chat-search-bar\s*\{\s*margin-top:\s*0\s*;\s*\}/,
+    );
   });
 });

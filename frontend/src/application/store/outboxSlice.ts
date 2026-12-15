@@ -38,7 +38,9 @@ const outboxSlice = createSlice({
         item =>
           !(
             (item.kind === 'contatto.messaggio' ||
-              item.kind === 'contatto.reazione') &&
+              item.kind === 'contatto.reazione' ||
+              item.kind === 'contatto.pin' ||
+              item.kind === 'contatto.vocale') &&
             item.contattoId === payload
           ),
       );
@@ -48,7 +50,9 @@ const outboxSlice = createSlice({
         item =>
           !(
             (item.kind === 'gruppo.messaggio' ||
-              item.kind === 'gruppo.reazione') &&
+              item.kind === 'gruppo.reazione' ||
+              item.kind === 'gruppo.pin' ||
+              item.kind === 'gruppo.vocale') &&
             item.groupId === payload
           ),
       );

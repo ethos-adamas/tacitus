@@ -1,4 +1,5 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import { applicaMessaggioFissato } from '../../domain/conversazioni';
 import {
   riconciliaGruppoSincronizzato,
   type GroupId,
@@ -33,6 +34,7 @@ import {
   membroGruppoOnlineRicevuto,
   membroGruppoRimosso,
   membroGruppoUscitoRicevuto,
+  messaggioGruppoFissatoApplicato,
   messaggioGruppoInviato,
   messaggioGruppoNonInviato,
   messaggioGruppoRicevuto,
@@ -94,15 +96,26 @@ const gruppiSlice = createSlice({
     gruppiCaricati: (
       _state,
       { payload }: PayloadAction<Pick<GruppiState, 'perGruppo'>>,
-    ): GruppiState => ({
-      perGruppo: payload.perGruppo,
-      invitiRicevuti: {},
-      invitiInAccettazione: {},
-      idGruppoAttivo: undefined,
-      presenzePerGruppo: {},
-      dispositiviOnlinePerMembro: {},
-      prontiPerGruppo: {},
-    }),
+    ): GruppiState => {
+      const perGruppo: Record<GroupId, Gruppo> = {};
+      for (const [id, gruppo] of Object.entries(payload.perGruppo) as Array<
+        [GroupId, Gruppo]
+      >) {
+        perGruppo[id] = {
+          ...gruppo,
+          messaggiFissati: gruppo.messaggiFissati ?? [],
+        };
+      }
+      return {
+        perGruppo,
+        invitiRicevuti: {},
+        invitiInAccettazione: {},
+        idGruppoAttivo: undefined,
+        presenzePerGruppo: {},
+        dispositiviOnlinePerMembro: {},
+        prontiPerGruppo: {},
+      };
+    },
     bozzaGruppoAggiornata: (
       state,
       { payload }: PayloadAction<{ groupId: GroupId; bozza: string }>,
@@ -137,7 +150,10 @@ const gruppiSlice = createSlice({
       rimuoviReazioneNonLetta(gruppo, payload.messageId);
     },
     gruppoCreato: (state, { payload }: PayloadAction<Gruppo>) => {
-      state.perGruppo[payload.groupId] = payload;
+      state.perGruppo[payload.groupId] = {
+        ...payload,
+        messaggiFissati: payload.messaggiFissati ?? [],
+      };
     },
     invitoGruppoInviatoLocale: (
       state,
@@ -353,6 +369,28 @@ const gruppiSlice = createSlice({
         payload.emoji,
       );
       gruppo.messaggi = messaggi;
+    },
+    messaggioGruppoFissatoSincronizzatoApplicato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        groupId: GroupId;
+        targetMessageId: string;
+        fissato: boolean;
+        fissatoIl: number;
+        fissatoDa: TacitusId;
+      }>,
+    ) => {
+      const gruppo = state.perGruppo[payload.groupId];
+      if (!gruppo) return;
+      gruppo.messaggiFissati = applicaMessaggioFissato(
+        gruppo.messaggiFissati ?? [],
+        payload.targetMessageId,
+        payload.fissato,
+        payload.fissatoIl,
+        payload.fissatoDa,
+      );
     },
     membroGruppoNicknameAggiornato: (
       state,
@@ -609,6 +647,7 @@ const gruppiSlice = createSlice({
           invitatiInAttesa: nextInvitati,
           revoche: mergedRevoche,
           messaggi: existing?.messaggi ?? [],
+          messaggiFissati: existing?.messaggiFissati ?? [],
           bozza: existing?.bozza ?? '',
           nonLetti: existing?.nonLetti ?? 0,
           ...(existing?.rispostaInCorso
@@ -776,7 +815,11 @@ const gruppiSlice = createSlice({
         if (!gruppo.messaggi.some(({ id }) => id === payload.messaggio.id)) {
           gruppo.messaggi.push(payload.messaggio);
         }
-        if (!payload.messaggio.album && !payload.messaggio.file) {
+        if (
+          !payload.messaggio.album &&
+          !payload.messaggio.file &&
+          !payload.messaggio.vocale
+        ) {
           gruppo.bozza = '';
           delete gruppo.rispostaInCorso;
         }
@@ -790,6 +833,11 @@ const gruppiSlice = createSlice({
         gruppo.messaggi = gruppo.messaggi.filter(
           messaggio => messaggio.id !== payload.messageId,
         );
+        if (gruppo.messaggiFissati?.length) {
+          gruppo.messaggiFissati = gruppo.messaggiFissati.filter(
+            item => item.messageId !== payload.messageId,
+          );
+        }
         if (gruppo.bozza === '') {
           gruppo.bozza = payload.testo;
         }
@@ -822,6 +870,17 @@ const gruppiSlice = createSlice({
         if (!(attivo && payload.vistaInTempoReale)) {
           accodaReazioneNonLetta(gruppo, payload.targetMessageId);
         }
+      })
+      .addCase(messaggioGruppoFissatoApplicato, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo || gruppo.stato !== 'attivo') return;
+        gruppo.messaggiFissati = applicaMessaggioFissato(
+          gruppo.messaggiFissati ?? [],
+          payload.targetMessageId,
+          payload.fissato,
+          payload.fissatoIl,
+          payload.fissatoDa,
+        );
       })
       .addCase(sessioniGruppoRipristinate, (state, { payload }) => {
         payload.forEach(groupId => {
@@ -918,6 +977,7 @@ export const {
   letturaGruppoSincronizzata,
   membroGruppoNicknameAggiornato,
   membroGruppoRimossoLocalmente,
+  messaggioGruppoFissatoSincronizzatoApplicato,
   muteGruppoAggiornato,
   muteGruppoSincronizzatoApplicato,
   nicknameProprioInGruppiAggiornato,

@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   createEvent,
   fireEvent,
@@ -16,6 +17,7 @@ import {
 } from '../../../application/store/albumSlice';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import * as voiceRecorderModule from '../../../infrastructure/media/voiceRecorder';
 import * as emojiModule from '../../emoji/emoji';
 import MessageComposer, { type MentionCandidate } from '../MessageComposer';
 
@@ -1065,4 +1067,177 @@ it('chiude il menu @ menzioni cliccando fuori da .message-composer ma resta aper
   expect(
     screen.queryByRole('listbox', { name: 'Menziona un membro del gruppo' }),
   ).toBeNull();
+});
+
+it('mostra il microfono con bozza vuota quando onSendVoice è fornito, passa a Invia durante la digitazione e trasforma la pillola in waveform durante la registrazione', async () => {
+  // Given: nessuna foto in anteprima, sessione di registrazione mockata e PointerEvent di test
+  album.foto = [];
+  class TestPointerEvent extends MouseEvent {
+    readonly pointerId: number;
+    readonly pointerType: string;
+    constructor(
+      type: string,
+      init: MouseEventInit & { pointerId?: number; pointerType?: string } = {},
+    ) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 1;
+      this.pointerType = init.pointerType ?? 'touch';
+    }
+  }
+  vi.stubGlobal('PointerEvent', TestPointerEvent);
+  const sampleClip: voiceRecorderModule.RecordedVoiceClip = {
+    bytes: new Uint8Array([1, 2, 3, 4]),
+    mimeType: 'audio/webm;codecs=opus',
+    durationMs: 2_000,
+    waveform: [20, 60, 90, 40],
+  };
+  let recordedCallbacks:
+    voiceRecorderModule.VoiceRecordingCallbacks | undefined;
+  const stop = vi.fn().mockResolvedValue(sampleClip);
+  const cancel = vi.fn();
+  vi.spyOn(
+    voiceRecorderModule,
+    'createVoiceRecordingSession',
+  ).mockImplementation(async callbacks => {
+    recordedCallbacks = callbacks;
+    return { stop, cancel };
+  });
+  const onSendVoice = vi.fn().mockResolvedValue(undefined);
+  const store = createTestStore();
+
+  const ControlledComposer = () => {
+    const [draft, setDraft] = useState('');
+    return (
+      <Provider store={store}>
+        <MessageComposer
+          tacitusId={tacitusId}
+          value={draft}
+          theme="light"
+          disabled={false}
+          placeholder="Scrivi"
+          maxLength={200}
+          onChange={setDraft}
+          onSend={vi.fn()}
+          onSendVoice={onSendVoice}
+        />
+      </Provider>
+    );
+  };
+
+  const { container } = render(<ControlledComposer />);
+
+  // Then: bozza vuota -> mostra il microfono al posto del pulsante Invia
+  expect(
+    screen.getByRole('button', { name: 'Registra messaggio vocale' }),
+  ).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Invia' })).toBeNull();
+
+  // When: l’utente digita testo -> il microfono lascia posto al pulsante Invia
+  fireEvent.change(screen.getByLabelText('Messaggio'), {
+    target: { value: 'Ciao' },
+  });
+  expect(screen.getByRole('button', { name: 'Invia' })).toBeDefined();
+  expect(
+    screen.queryByRole('button', { name: 'Registra messaggio vocale' }),
+  ).toBeNull();
+
+  // When: svuota la bozza -> ritorna il microfono
+  fireEvent.change(screen.getByLabelText('Messaggio'), {
+    target: { value: '' },
+  });
+  const micButton = screen.getByRole('button', {
+    name: 'Registra messaggio vocale',
+  });
+
+  // When: tiene premuto il microfono -> .composer assume composer-recording, textarea sostituita da waveform, micButton resta montato (pointer capture continuo)
+  await act(async () => {
+    fireEvent.pointerDown(micButton, {
+      pointerId: 7,
+      clientX: 200,
+      clientY: 400,
+    });
+  });
+  act(() => {
+    recordedCallbacks?.onElapsedMs(1_200);
+    recordedCallbacks?.onLevel(75);
+  });
+
+  const composerEl = container.querySelector('.composer');
+  expect(composerEl?.className).toContain('composer-recording');
+  expect(screen.queryByLabelText('Messaggio')).toBeNull();
+  expect(
+    screen.getByRole('img', { name: 'Onda acustica del microfono' }),
+  ).toBeDefined();
+  expect(
+    screen.getByRole('button', { name: 'Registra messaggio vocale' }),
+  ).toBe(micButton);
+
+  // When: scorre verso l’alto di 64px per bloccare la registrazione
+  act(() => {
+    fireEvent.pointerMove(micButton, {
+      pointerId: 7,
+      clientX: 200,
+      clientY: 336,
+    });
+  });
+
+  // Then: in modalità bloccata il pulsante microfono lascia spazio ai comandi Elimina + Invia nella barra
+  expect(
+    screen.queryByRole('button', { name: 'Registra messaggio vocale' }),
+  ).toBeNull();
+  expect(
+    screen.getByRole('button', { name: 'Elimina registrazione' }),
+  ).toBeDefined();
+  const sendVoiceBtn = screen.getByRole('button', {
+    name: 'Invia messaggio vocale',
+  });
+
+  // When: clicca Invia nella barra bloccata
+  await act(async () => {
+    fireEvent.click(sendVoiceBtn);
+  });
+
+  // Then: invia il clip e ripristina il compositore testuale
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(onSendVoice).toHaveBeenCalledWith(sampleClip);
+  expect(screen.getByLabelText('Messaggio')).toBeDefined();
+  expect(container.querySelector('.composer')?.className).not.toContain(
+    'composer-recording',
+  );
+});
+
+it('segnala errori di registrazione vocale nello slice feedback se onVoiceError non è fornito', async () => {
+  // Given
+  album.foto = [];
+  vi.spyOn(
+    voiceRecorderModule,
+    'createVoiceRecordingSession',
+  ).mockRejectedValueOnce(new Error('Accesso al microfono negato.'));
+  const store = createTestStore();
+  render(
+    <Provider store={store}>
+      <MessageComposer
+        allowPhotos={false}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={200}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        onSendVoice={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  // When
+  await act(async () => {
+    fireEvent.keyDown(
+      screen.getByRole('button', { name: 'Registra messaggio vocale' }),
+      { key: 'Enter' },
+    );
+  });
+
+  // Then
+  expect(store.getState().feedback.errore).toBe('Accesso al microfono negato.');
 });

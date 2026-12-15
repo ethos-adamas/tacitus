@@ -4,4 +4,6 @@
 @import './styles/shell.css';
 @import './styles/conversation.css';
 @import './styles/overlays.css';
+@import './styles/voice.css';
+@import './styles/calls.css';
 @import './styles/glass.css';

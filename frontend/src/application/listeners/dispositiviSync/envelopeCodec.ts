@@ -1,3 +1,4 @@
+import { unisciMessaggiFissati } from '../../../domain/conversazioni';
 import {
   chiaveChatContatto,
   chiaveChatGruppo,
@@ -25,9 +26,12 @@ import {
 } from '../../../domain/identitaLocale';
 import type { ContattoMigrazione } from '../../../domain/mergeIdentita';
 import {
+  isValidPinTargetMessageId,
   isValidReactionEmoji,
+  MAX_PINNED_MESSAGES_PER_CHAT,
   parseMessaggio,
   type Messaggio,
+  type MessaggioFissato,
 } from '../../../domain/messaggi';
 import {
   parseNicknameLocale,
@@ -68,6 +72,7 @@ export type DeviceSyncEnvelope =
       kind: 'sync.snapshot_conv';
       tacitusId: TacitusId;
       messaggi: Messaggio[];
+      messaggiFissati?: MessaggioFissato[];
     }
   | {
       kind: 'sync.snapshot_group';
@@ -81,10 +86,15 @@ export type DeviceSyncEnvelope =
       invitatiInAttesa?: Record<TacitusId, InvitoGruppoInviato>;
       revoche?: Record<TacitusId, RevocaGruppo>;
       messaggi: MessaggioGruppo[];
+      messaggiFissati?: MessaggioFissato[];
       silenziatoFinoA?: MuteGruppo | null;
       notificaMenzioniQuandoSilenziato?: boolean;
     }
-  | { kind: 'sync.snapshot_saved'; messaggi: Messaggio[] }
+  | {
+      kind: 'sync.snapshot_saved';
+      messaggi: Messaggio[];
+      messaggiFissati?: MessaggioFissato[];
+    }
   | { kind: 'sync.migration_contacts'; contatti: ContattoMigrazione[] }
   | {
       kind: 'sync.migration_conv';
@@ -97,6 +107,7 @@ export type DeviceSyncEnvelope =
       nome: string;
       creatoreId: TacitusId;
       messaggi: MessaggioGruppo[];
+      messaggiFissati?: MessaggioFissato[];
       silenziatoFinoA?: MuteGruppo;
     }
   | { kind: 'sync.migration_saved'; messaggi: Messaggio[] }
@@ -464,6 +475,44 @@ const parseSyncOperation = (value: unknown): OperazioneSync | undefined => {
         emoji,
       };
     }
+    case 'messaggio.fissa': {
+      const { fissato, fissatoIl, scopeKind, targetMessageId } = value;
+      if (
+        scopeKind !== 'contatto' &&
+        scopeKind !== 'gruppo' &&
+        scopeKind !== 'salvati'
+      ) {
+        return undefined;
+      }
+      const fissatoDa = tryParseTacitusId(value.fissatoDa);
+      if (
+        !fissatoDa ||
+        typeof targetMessageId !== 'string' ||
+        !isValidPinTargetMessageId(targetMessageId) ||
+        typeof fissato !== 'boolean' ||
+        !isNonNegativeSafeInt(fissatoIl)
+      ) {
+        return undefined;
+      }
+      let scopeId: string | undefined;
+      if (scopeKind === 'contatto') {
+        scopeId = tryParseTacitusId(value.scopeId);
+      } else if (scopeKind === 'gruppo') {
+        scopeId = tryParseGroupId(value.scopeId);
+      } else if (typeof value.scopeId === 'string') {
+        scopeId = value.scopeId;
+      }
+      if (scopeId === undefined) return undefined;
+      return {
+        kind: 'messaggio.fissa',
+        scopeKind,
+        scopeId,
+        targetMessageId,
+        fissato,
+        fissatoIl,
+        fissatoDa,
+      };
+    }
     case 'lettura.avanza': {
       const { scopeKind, lettoFinoA } = value;
       if (scopeKind !== 'contatto' && scopeKind !== 'gruppo') return undefined;
@@ -674,6 +723,33 @@ const parseMessaggioGruppoArray = (
   return items;
 };
 
+const parsePinnedMessagesArray = (
+  value: unknown,
+): MessaggioFissato[] | undefined => {
+  if (!Array.isArray(value) || value.length > MAX_PINNED_MESSAGES_PER_CHAT) {
+    return undefined;
+  }
+  const items: MessaggioFissato[] = [];
+  for (const rawItem of value) {
+    if (!isRecord(rawItem)) return undefined;
+    const fissatoDa = tryParseTacitusId(rawItem.fissatoDa);
+    if (
+      !fissatoDa ||
+      typeof rawItem.messageId !== 'string' ||
+      !isValidPinTargetMessageId(rawItem.messageId) ||
+      !isNonNegativeSafeInt(rawItem.fissatoIl)
+    ) {
+      return undefined;
+    }
+    items.push({
+      messageId: rawItem.messageId,
+      fissatoIl: rawItem.fissatoIl,
+      fissatoDa,
+    });
+  }
+  return unisciMessaggiFissati([], items);
+};
+
 const parseMigrationContactsArray = (
   value: unknown,
 ): ContattoMigrazione[] | undefined => {
@@ -776,7 +852,17 @@ export const parseDecryptedEnvelope = (
       const tacitusId = tryParseTacitusId(value.tacitusId);
       const messaggi = parseMessaggioArray(value.messaggi);
       if (!tacitusId || !messaggi) return undefined;
-      return { kind: 'sync.snapshot_conv', tacitusId, messaggi };
+      let messaggiFissati: MessaggioFissato[] | undefined;
+      if (value.messaggiFissati !== undefined) {
+        messaggiFissati = parsePinnedMessagesArray(value.messaggiFissati);
+        if (!messaggiFissati) return undefined;
+      }
+      return {
+        kind: 'sync.snapshot_conv',
+        tacitusId,
+        messaggi,
+        ...(messaggiFissati !== undefined ? { messaggiFissati } : {}),
+      };
     }
     case 'sync.snapshot_group': {
       const groupId = tryParseGroupId(value.groupId);
@@ -831,6 +917,11 @@ export const parseDecryptedEnvelope = (
       ) {
         return undefined;
       }
+      let messaggiFissati: MessaggioFissato[] | undefined;
+      if (value.messaggiFissati !== undefined) {
+        messaggiFissati = parsePinnedMessagesArray(value.messaggiFissati);
+        if (!messaggiFissati) return undefined;
+      }
       return {
         kind: 'sync.snapshot_group',
         groupId,
@@ -843,6 +934,7 @@ export const parseDecryptedEnvelope = (
         ...(invitatiInAttesa !== undefined ? { invitatiInAttesa } : {}),
         ...(revoche !== undefined ? { revoche } : {}),
         messaggi,
+        ...(messaggiFissati !== undefined ? { messaggiFissati } : {}),
         ...(silenziatoFinoA !== undefined ? { silenziatoFinoA } : {}),
         ...(value.notificaMenzioniQuandoSilenziato !== undefined
           ? {
@@ -854,7 +946,17 @@ export const parseDecryptedEnvelope = (
     }
     case 'sync.snapshot_saved': {
       const messaggi = parseMessaggioArray(value.messaggi);
-      return messaggi ? { kind: 'sync.snapshot_saved', messaggi } : undefined;
+      if (!messaggi) return undefined;
+      let messaggiFissati: MessaggioFissato[] | undefined;
+      if (value.messaggiFissati !== undefined) {
+        messaggiFissati = parsePinnedMessagesArray(value.messaggiFissati);
+        if (!messaggiFissati) return undefined;
+      }
+      return {
+        kind: 'sync.snapshot_saved',
+        messaggi,
+        ...(messaggiFissati !== undefined ? { messaggiFissati } : {}),
+      };
     }
     case 'sync.migration_contacts': {
       const contatti = parseMigrationContactsArray(value.contatti);
@@ -874,6 +976,11 @@ export const parseDecryptedEnvelope = (
       const creatoreId = tryParseTacitusId(value.creatoreId);
       const messaggi = parseMessaggioGruppoArray(value.messaggi);
       if (!groupId || !nome || !creatoreId || !messaggi) return undefined;
+      let messaggiFissati: MessaggioFissato[] | undefined;
+      if (value.messaggiFissati !== undefined) {
+        messaggiFissati = parsePinnedMessagesArray(value.messaggiFissati);
+        if (!messaggiFissati) return undefined;
+      }
       let silenziatoFinoA: MuteGruppo | undefined;
       if (value.silenziatoFinoA !== undefined) {
         silenziatoFinoA = parseMuteGruppo(value.silenziatoFinoA);
@@ -885,6 +992,7 @@ export const parseDecryptedEnvelope = (
         nome,
         creatoreId,
         messaggi,
+        ...(messaggiFissati !== undefined ? { messaggiFissati } : {}),
         ...(silenziatoFinoA !== undefined ? { silenziatoFinoA } : {}),
       };
     }

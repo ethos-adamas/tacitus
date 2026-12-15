@@ -53,6 +53,8 @@ import {
   membroGruppoUscitoRicevuto,
   messaggioGruppoCifratoRicevuto,
   messaggioGruppoConfermatoRelay,
+  messaggioGruppoFissatoRichiesto,
+  messaggioVocaleGruppoRichiesto,
   notificaGruppoRichiesta,
   pairwiseGruppoRicevuto,
   reazioneGruppoRichiesta,
@@ -2750,6 +2752,126 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
     bobMember.sessioniGruppo.eliminaTutti();
   });
 
+  it('invia/riceve chat.pin cifrato nei gruppi, ignora target mancante, fa rollback su errore relay e drena gruppo.pin da outbox', async () => {
+    // Given: coppia gruppo reale con un messaggio già scambiato
+    const { groupId, aliceMember, bobMember } = await establishGroupPair();
+    vi.mocked(aliceMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-pin-msg-1',
+    );
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      bozzaGruppoAggiornata({ groupId, bozza: 'Avviso di gruppo' }),
+    );
+    aliceMember.store.dispatch(invioMessaggioGruppoRichiesto(groupId));
+    const targetId =
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggi[0].id;
+    const [, msgCipher] = vi.mocked(aliceMember.relay.inviaMessaggioGruppo).mock
+      .calls[0];
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        body: msgCipher,
+      }),
+    );
+    await flushAsync();
+
+    // When: Bob fissa il messaggio nel gruppo
+    vi.mocked(bobMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-pin-1',
+    );
+    bobMember.store.dispatch(
+      messaggioGruppoFissatoRichiesto({
+        groupId,
+        targetMessageId: targetId,
+        fissato: true,
+      }),
+    );
+    expect(
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggiFissati,
+    ).toHaveLength(1);
+    const [, pinCipher] = vi.mocked(bobMember.relay.inviaMessaggioGruppo).mock
+      .calls[0];
+
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: pinCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then: Alice applica il pin del gruppo
+    expect(
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggiFissati,
+    ).toHaveLength(1);
+    expect(
+      aliceMember.store.getState().gruppi.perGruppo[groupId]
+        .messaggiFissati?.[0],
+    ).toMatchObject({ messageId: targetId, fissatoDa: bob.tacitusId });
+
+    // When: arriva chat.pin per un target sconosciuto -> ignorato avanzando comunque la SenderKey
+    const cryptoBefore = aliceMember.getCryptoUpdates();
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(messaggioGruppoConfermatoRelay('grp-pin-1'));
+    const unknownPinCipher = bobMember.sessioniGruppo.cifraContenuto(
+      groupId,
+      JSON.stringify({
+        type: 'chat.pin',
+        targetMessageId: 'missing-group-msg',
+        pinned: true,
+        pinnedAt: Date.now(),
+      }),
+      Date.now(),
+    );
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: bob.tacitusId,
+        body: unknownPinCipher,
+      }),
+    );
+    await flushAsync();
+    expect(
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggiFissati,
+    ).toHaveLength(1);
+    expect(aliceMember.getCryptoUpdates()).toBeGreaterThan(cryptoBefore);
+
+    // When: Bob tenta di rimuovere dai fissati e il relay rifiuta -> rollback ripristina il pin
+    memorizzaIdentitaLocale(bob);
+    const prevPin =
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggiFissati![0];
+    vi.mocked(bobMember.relay.inviaMessaggioGruppo).mockReturnValue(
+      'grp-unpin-fail',
+    );
+    bobMember.store.dispatch(
+      messaggioGruppoFissatoRichiesto({
+        groupId,
+        targetMessageId: targetId,
+        fissato: false,
+      }),
+    );
+    expect(
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggiFissati,
+    ).toEqual([]);
+    bobMember.store.dispatch(
+      erroreMessaggioGruppoRelayRicevuto({
+        richiesta: 'grp-unpin-fail',
+        codice: 'server_unavailable',
+      }),
+    );
+    expect(
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggiFissati,
+    ).toEqual([prevPin]);
+
+    aliceMember.sessioniGruppo.eliminaTutti();
+    bobMember.sessioniGruppo.eliminaTutti();
+  });
+
   it('instrada group.album.* dal vivo e ignora frame quando abilitate è false avanzando comunque SenderKey', async () => {
     // Given: coppia gruppo reale con listener album registrato su Bob e ricezione foto disabilitata
     const { groupId, aliceMember, bobMember } = await establishGroupPair();
@@ -3574,5 +3696,425 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
     expect(store.getState().feedback.errore).toBeUndefined();
     expect(relay.inviaMessaggioGruppo).not.toHaveBeenCalled();
     sessioniGruppo.eliminaTutti();
+  });
+
+  it('invia/riceve chat.voice cifrato nei gruppi, notifica, fa rollback su errore relay e drena gruppo.vocale da outbox', async () => {
+    // Given: coppia gruppo reale pronta con Sender Key tra Alice e Bob
+    const vocale = {
+      blobId: 'voice_grp_blob_0123456789abcdef',
+      key: 'A'.repeat(43),
+      iv: 'B'.repeat(16),
+      sha256: 'C'.repeat(43),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 6_100,
+      sizeBytes: 12_345,
+      waveform: [20, 50, 85, 70, 35, 15],
+    };
+    const { groupId, aliceMember, bobMember } = await establishGroupPair();
+    let reqCounter = 0;
+    vi.mocked(aliceMember.relay.inviaMessaggioGruppo).mockImplementation(() => {
+      reqCounter += 1;
+      return `grp-voice-req-${reqCounter}`;
+    });
+
+    // When: Alice invia un messaggio vocale nel gruppo
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioVocaleGruppoRichiesto({ groupId, vocale }),
+    );
+    await flushAsync();
+
+    // Then: messaggio ottimistico salvato e frame cifrato chat.voice trasmesso
+    const aliceMsgs =
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggi;
+    expect(aliceMsgs).toHaveLength(1);
+    expect(aliceMsgs[0]).toMatchObject({
+      direzione: 'inviato',
+      mittenteId: alice.tacitusId,
+      testo: '',
+      vocale,
+    });
+    expect(aliceMember.relay.inviaMessaggioGruppo).toHaveBeenCalledTimes(1);
+
+    // When: Bob riceve il frame cifrato del gruppo
+    const [, firstGroupVoiceCipher] = vi.mocked(
+      aliceMember.relay.inviaMessaggioGruppo,
+    ).mock.calls[0];
+    memorizzaIdentitaLocale(bob);
+    bobMember.store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        body: firstGroupVoiceCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then: Bob riceve il vocale nel gruppo e scatta la notifica di gruppo
+    const bobMsgs =
+      bobMember.store.getState().gruppi.perGruppo[groupId].messaggi;
+    expect(bobMsgs).toHaveLength(1);
+    expect(bobMsgs[0]).toMatchObject({
+      id: aliceMsgs[0].id,
+      mittenteId: alice.tacitusId,
+      mittenteNickname: alice.nickname,
+      direzione: 'ricevuto',
+      testo: '',
+      vocale,
+    });
+    expect(bobMember.notifications).toEqual([groupId]);
+
+    // When: il relay rifiuta un secondo invio vocale di gruppo -> rollback ottimistico
+    memorizzaIdentitaLocale(alice);
+    aliceMember.store.dispatch(
+      messaggioVocaleGruppoRichiesto({ groupId, vocale }),
+    );
+    expect(
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggi,
+    ).toHaveLength(2);
+    aliceMember.store.dispatch(
+      erroreMessaggioGruppoRelayRicevuto({
+        richiesta: 'grp-voice-req-2',
+        codice: 'group_unavailable',
+      }),
+    );
+    // Then: il secondo vocale viene rimosso al rifiuto del relay
+    expect(
+      aliceMember.store.getState().gruppi.perGruppo[groupId].messaggi,
+    ).toHaveLength(1);
+
+    aliceMember.sessioniGruppo.eliminaTutti();
+    bobMember.sessioniGruppo.eliminaTutti();
+
+    // Given: store di gruppo con outbox abilitato temporaneamente disconnesso
+    const outboxGroupId = parseGroupId(generateGroupId());
+    const outboxRelay = createMockRelay();
+    const outboxMw = createListenerMiddleware();
+    const outboxSessions = createSessioniGruppo(
+      (gId, toId, kind, body, toDeviceId) =>
+        outboxRelay.inviaPairwiseGruppo(gId, toId, kind, body, toDeviceId),
+    );
+    vi.spyOn(outboxSessions, 'pronto').mockReturnValue(true);
+    vi.spyOn(outboxSessions, 'sincronizzaMembri').mockReturnValue(true);
+    const encryptContentSpy = vi
+      .spyOn(outboxSessions, 'cifraContenuto')
+      .mockReturnValue('cipher-group-voice-outbox');
+    memorizzaIdentitaLocale(alice);
+    registerGruppiListeners(
+      outboxMw.startListening as StartListening,
+      outboxSessions,
+      () => outboxRelay,
+    );
+    const outboxStore = configureStore({
+      reducer: {
+        album: albumReducer,
+        connessioneRelay: connessioneRelayReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        notifiche: notificheReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(outboxMw.middleware),
+    });
+    const certSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          outboxGroupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'VoiceOutboxGroup',
+        ),
+      ),
+    );
+    outboxStore.dispatch(
+      identitaLocaleDisponibile({
+        nickname: alice.nickname,
+        tacitusId: alice.tacitusId,
+      }),
+    );
+    outboxStore.dispatch(relayDisconnesso());
+    outboxStore.dispatch(
+      gruppoCreato({
+        groupId: outboxGroupId,
+        nome: 'VoiceOutboxGroup',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatoreIdentityNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: certSig,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    // When: invia vocale mentre disconnesso -> accodato in outbox gruppo.vocale
+    outboxStore.dispatch(
+      messaggioVocaleGruppoRichiesto({ groupId: outboxGroupId, vocale }),
+    );
+    expect(outboxStore.getState().outbox.items).toEqual([
+      expect.objectContaining({
+        kind: 'gruppo.vocale',
+        groupId: outboxGroupId,
+        vocale,
+      }),
+    ]);
+    expect(outboxRelay.inviaMessaggioGruppo).not.toHaveBeenCalled();
+
+    // When: torna online e riceve statoGruppoRicevuto -> drena gruppo.vocale da outbox
+    outboxStore.dispatch(relayConnesso());
+    outboxStore.dispatch(
+      statoGruppoRicevuto({
+        groupId: outboxGroupId,
+        nome: 'VoiceOutboxGroup',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    await flushAsync();
+
+    // Then
+    expect(outboxStore.getState().outbox.items).toEqual([]);
+    expect(encryptContentSpy).toHaveBeenCalledTimes(1);
+    expect(outboxRelay.inviaMessaggioGruppo).toHaveBeenCalledWith(
+      outboxGroupId,
+      'cipher-group-voice-outbox',
+    );
+    outboxSessions.eliminaTutti();
+  });
+
+  it('salva previousPinned in outbox gruppo.pin e ripristina lo stato pre-ottimistico su errore relay dopo il drain', async () => {
+    // Given: gruppo attivo disconnesso con outbox e due messaggi (uno non fissato, uno già fissato da Bob)
+    const outboxRelay = createMockRelay();
+    const outboxSessions = createSessioniGruppo((gid, toId, body, toDeviceId) =>
+      outboxRelay.inviaPairwiseGruppo(gid, toId, body, toDeviceId),
+    );
+    vi.spyOn(outboxSessions, 'pronto').mockReturnValue(true);
+    vi.spyOn(outboxSessions, 'cifraContenuto').mockReturnValue(
+      'cipher-group-pin-outbox',
+    );
+    const outboxMw = createListenerMiddleware();
+    registerGruppiListeners(
+      outboxMw.startListening as StartListening,
+      outboxSessions,
+      () => outboxRelay,
+    );
+    const outboxStore = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(outboxMw.middleware),
+    });
+    memorizzaIdentitaLocale(alice);
+    const outboxGroupId = generateGroupId() as GroupId;
+    const certSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          outboxGroupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'PinOutboxGroup',
+        ),
+      ),
+    );
+    outboxStore.dispatch(
+      identitaLocaleDisponibile({
+        nickname: alice.nickname,
+        tacitusId: alice.tacitusId,
+      }),
+    );
+    outboxStore.dispatch(relayDisconnesso());
+    outboxStore.dispatch(
+      gruppoCreato({
+        groupId: outboxGroupId,
+        nome: 'PinOutboxGroup',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatoreIdentityNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: certSig,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [
+          {
+            id: 'gm-unpinned',
+            mittenteId: bob.tacitusId,
+            mittenteNickname: bob.nickname,
+            direzione: 'ricevuto',
+            testo: 'Nuovo messaggio',
+            creatoIl: 2_000,
+          },
+          {
+            id: 'gm-pinned',
+            mittenteId: bob.tacitusId,
+            mittenteNickname: bob.nickname,
+            direzione: 'ricevuto',
+            testo: 'Già fissato da Bob',
+            creatoIl: 2_001,
+          },
+        ],
+        messaggiFissati: [
+          {
+            messageId: 'gm-pinned',
+            fissatoIl: 2_222,
+            fissatoDa: bob.tacitusId,
+          },
+        ],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    // When: mentre disconnessa, Alice fissa gm-unpinned e rimuove dai fissati gm-pinned
+    outboxStore.dispatch(
+      messaggioGruppoFissatoRichiesto({
+        groupId: outboxGroupId,
+        targetMessageId: 'gm-unpinned',
+        fissato: true,
+      }),
+    );
+    outboxStore.dispatch(
+      messaggioGruppoFissatoRichiesto({
+        groupId: outboxGroupId,
+        targetMessageId: 'gm-pinned',
+        fissato: false,
+      }),
+    );
+
+    // Then: outbox conserva previousPinned (null per gm-unpinned, pin originale di Bob per gm-pinned)
+    expect(outboxStore.getState().outbox.items).toEqual([
+      expect.objectContaining({
+        kind: 'gruppo.pin',
+        groupId: outboxGroupId,
+        messageId: 'gm-unpinned',
+        pinned: true,
+        previousPinned: null,
+      }),
+      expect.objectContaining({
+        kind: 'gruppo.pin',
+        groupId: outboxGroupId,
+        messageId: 'gm-pinned',
+        pinned: false,
+        previousPinned: { fissatoIl: 2_222, fissatoDa: bob.tacitusId },
+      }),
+    ]);
+
+    // When: il gruppo torna online e riceve statoGruppoRicevuto, drena l'outbox e il relay rifiuta entrambi i frame
+    vi.mocked(outboxRelay.inviaMessaggioGruppo)
+      .mockReturnValueOnce('grp-drain-pin-1')
+      .mockReturnValueOnce('grp-drain-pin-2');
+    outboxStore.dispatch(relayConnesso());
+    outboxStore.dispatch(
+      statoGruppoRicevuto({
+        groupId: outboxGroupId,
+        nome: 'PinOutboxGroup',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [],
+      }),
+    );
+    await flushAsync();
+    expect(outboxStore.getState().outbox.items).toEqual([]);
+
+    outboxStore.dispatch(
+      erroreMessaggioGruppoRelayRicevuto({
+        richiesta: 'grp-drain-pin-1',
+        codice: 'server_unavailable',
+      }),
+    );
+    outboxStore.dispatch(
+      erroreMessaggioGruppoRelayRicevuto({
+        richiesta: 'grp-drain-pin-2',
+        codice: 'server_unavailable',
+      }),
+    );
+
+    // Then: gm-unpinned torna sfissato e gm-pinned viene ripristinato esattamente col fissatoIl/fissatoDa originale di Bob
+    expect(
+      outboxStore.getState().gruppi.perGruppo[outboxGroupId].messaggiFissati,
+    ).toEqual([
+      {
+        messageId: 'gm-pinned',
+        fissatoIl: 2_222,
+        fissatoDa: bob.tacitusId,
+      },
+    ]);
+    outboxSessions.eliminaTutti();
   });
 });

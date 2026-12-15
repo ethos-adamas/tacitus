@@ -6,7 +6,7 @@ describe('frame del Relay', () => {
   it('converte un frame wire valido in un evento tipizzato', () => {
     // Given
     const frame = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.matched',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       nickname: 'alice',
@@ -30,7 +30,7 @@ describe('frame del Relay', () => {
   it('estrae peer_features e tratta contact.reconnect.synced come conferma', () => {
     // Given
     const matched = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.matched',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       nickname: 'alice',
@@ -38,12 +38,12 @@ describe('frame del Relay', () => {
       peer_features: ['reconnect_receipt', 'groups'],
     });
     const synced = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.reconnect.synced',
       request_id: 'req-1',
     });
     const invalidFeatures = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.matched',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       nickname: 'alice',
@@ -72,7 +72,7 @@ describe('frame del Relay', () => {
   it('rifiuta il frame al trust boundary quando manca un campo richiesto', () => {
     // Given
     const frame = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'message.received',
       from_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
     });
@@ -86,7 +86,7 @@ describe('frame del Relay', () => {
 
   it('valida anche i campi dei frame gestiti internamente dal Relay', () => {
     // Given
-    const frame = JSON.stringify({ v: 3, type: 'auth.ready' });
+    const frame = JSON.stringify({ v: 4, type: 'auth.ready' });
 
     // When
     const parse = () => parseRelayFrame(frame);
@@ -98,7 +98,7 @@ describe('frame del Relay', () => {
   it('parsa tutti i frame group.* dal relay e rifiuta quelli con campi non validi', () => {
     // Given
     const groupState = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'group.state',
       request_id: 'req-g1',
       group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
@@ -114,7 +114,7 @@ describe('frame del Relay', () => {
       revocations: [],
     });
     const inviteReceived = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'group.invite.received',
       group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
       group_name: 'Radio Team',
@@ -127,13 +127,13 @@ describe('frame del Relay', () => {
         'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
     });
     const groupSent = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'group.message.sent',
       request_id: 'req-msg',
       group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
     });
     const badEpoch = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'group.member.online',
       group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
@@ -169,43 +169,43 @@ describe('frame del Relay', () => {
     validVapidBytes.fill(0x2a, 1);
     const vapidPublicKey = toBase64Url(validVapidBytes);
     const authReady = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'auth.ready',
       nickname: 'alice',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       vapid_public_key: vapidPublicKey,
     });
     const authReadyNullVapid = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'auth.ready',
       nickname: 'alice',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       vapid_public_key: null,
     });
     const invalidAuthReady = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'auth.ready',
       nickname: 'alice',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       vapid_public_key: 'bad-key',
     });
     const subscribed = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'push.subscribed',
       request_id: 'req-push-1',
     });
     const unsubscribed = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'push.unsubscribed',
       request_id: 'req-push-2',
     });
     const blankSubscribed = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'push.subscribed',
       request_id: '   ',
     });
     const emptyUnsubscribed = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'push.unsubscribed',
       request_id: '',
     });
@@ -250,9 +250,9 @@ describe('frame del Relay', () => {
 
   it('parsa queue.drained, group.state.members[].online e queued/queued_count su conferme di invio', () => {
     // Given
-    const drained = JSON.stringify({ v: 3, type: 'queue.drained' });
+    const drained = JSON.stringify({ v: 4, type: 'queue.drained' });
     const groupStateWithOnline = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'group.state',
       request_id: 'req-g2',
       group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
@@ -275,7 +275,7 @@ describe('frame del Relay', () => {
       revocations: [],
     });
     const invalidOnline = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'group.state',
       request_id: 'req-g3',
       group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
@@ -292,20 +292,20 @@ describe('frame del Relay', () => {
       revocations: [],
     });
     const queuedMessageSent = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'message.sent',
       request_id: 'req-m1',
       queued: true,
     });
     const queuedGroupSent = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'group.message.sent',
       request_id: 'req-gm1',
       group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
       queued_count: 2,
     });
     const badQueuedCount = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'group.message.sent',
       request_id: 'req-gm2',
       group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
@@ -358,25 +358,25 @@ describe('frame del Relay', () => {
   it('parsa contact.request.sent, contact.request.received e contact.request.removed', () => {
     // Given
     const sent = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.request.sent',
       request_id: 'req-cr-1',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
     });
     const received = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.request.received',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       nickname: 'alice',
       created_at: 1_700_000_000,
     });
     const removed = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.request.removed',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
     });
     const invalidReceived = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.request.received',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       nickname: 'alice',
@@ -406,27 +406,27 @@ describe('frame del Relay', () => {
   it('parsa identity.nickname.updated, contact.nickname.updated e group.member.nickname.updated e rifiuta frame malformati', () => {
     // Given
     const identityUpdated = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'identity.nickname.updated',
       request_id: 'req-nick-1',
       nickname: 'alice_nuova',
       updated_at: 12_345,
     });
     const identityBroadcast = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'identity.nickname.updated',
       nickname: 'alice_nuova',
       updated_at: 12_345,
     });
     const contactUpdated = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.nickname.updated',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       nickname: 'bob_nuovo',
       updated_at: 22_000,
     });
     const groupMemberUpdated = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'group.member.nickname.updated',
       group_id: '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC',
       tacitus_id: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
@@ -434,7 +434,7 @@ describe('frame del Relay', () => {
       updated_at: 33_000,
     });
     const zeroTimestamp = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'identity.nickname.updated',
       nickname: 'alice_nuova',
       updated_at: 0,
@@ -473,7 +473,7 @@ describe('frame del Relay', () => {
   it('parsa blocked_ids e nickname_updated_at opzionali su auth.ready e valida contact.unblocked', () => {
     // Given
     const authReadyWithExtras = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'auth.ready',
       nickname: 'alice',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
@@ -481,27 +481,27 @@ describe('frame del Relay', () => {
       blocked_ids: ['3G3DX-6P175-0PJ6E-Q37T0-Q94YJC'],
     });
     const authReadyOverflowTs = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'auth.ready',
       nickname: 'alice',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       nickname_updated_at: Number.MAX_SAFE_INTEGER + 1,
     });
     const authReadyBadBlocked = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'auth.ready',
       nickname: 'alice',
       tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
       blocked_ids: ['invalid-id'],
     });
     const contactUnblocked = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.unblocked',
       request_id: 'req-unblock-1',
       tacitus_id: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
     });
     const contactUnblockedBroadcast = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'contact.unblocked',
       tacitus_id: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
     });
@@ -533,24 +533,24 @@ describe('frame del Relay', () => {
   it('preserva delivered su device.sync.sent e rifiuta valori non validi', () => {
     // Given
     const sent = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'device.sync.sent',
       request_id: 'req-sync-1',
       delivered: 2,
     });
     const sentZero = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'device.sync.sent',
       request_id: 'req-sync-2',
       delivered: 0,
     });
     const sentLegacy = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'device.sync.sent',
       request_id: 'req-sync-3',
     });
     const sentBadDelivered = JSON.stringify({
-      v: 3,
+      v: 4,
       type: 'device.sync.sent',
       request_id: 'req-sync-4',
       delivered: -1,
@@ -574,5 +574,436 @@ describe('frame del Relay', () => {
     expect(() => parseRelayFrame(sentBadDelivered)).toThrow(
       'Frame ricevuto non valido.',
     );
+  });
+
+  it('rifiuta frame con versione diversa da 4 (incluso v: 3)', () => {
+    // Given
+    const v3Frame = JSON.stringify({ v: 3, type: 'queue.drained' });
+    const v5Frame = JSON.stringify({ v: 5, type: 'queue.drained' });
+    const missingVersion = JSON.stringify({ type: 'queue.drained' });
+
+    // When / Then
+    expect(() => parseRelayFrame(v3Frame)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+    expect(() => parseRelayFrame(v5Frame)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+    expect(() => parseRelayFrame(missingVersion)).toThrow(
+      'Frame ricevuto non valido.',
+    );
+  });
+
+  it('estrae media_token e ice_servers opzionali da auth.ready e rifiuta configurazioni malformate', () => {
+    // Given
+    const iceServers = [
+      { urls: ['stun:stun.tacitus.example:3478'] },
+      {
+        urls: [
+          'turn:turn.tacitus.example:3478?transport=udp',
+          'turns:turn.tacitus.example:5349?transport=tcp',
+        ],
+        username: '1740000000:alice',
+        credential: 'hmac-secret-value',
+      },
+    ];
+    const validAuthReady = JSON.stringify({
+      v: 4,
+      type: 'auth.ready',
+      nickname: 'alice',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      media_token: 'eyJ0b2tlbiI6InYxIn0.signature_b64url',
+      ice_servers: iceServers,
+    });
+    const nullExtras = JSON.stringify({
+      v: 4,
+      type: 'auth.ready',
+      nickname: 'alice',
+      tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      media_token: null,
+      ice_servers: null,
+    });
+    const invalidPayloads = [
+      { media_token: '' },
+      { media_token: 'token with space' },
+      { media_token: 42 },
+      { ice_servers: 'stun:host:3478' },
+      { ice_servers: [{ urls: [] }] },
+      { ice_servers: [{ urls: ['http://evil.example'] }] },
+      { ice_servers: [{ urls: ['stun:'] }] },
+      { ice_servers: [{ urls: ['stun:host:3478'], username: '' }] },
+      { ice_servers: [{ urls: ['stun:host:3478'], credential: '' }] },
+      { ice_servers: [{ urls: ['stun:host:3478'], username: 'bad\nuser' }] },
+      { ice_servers: [{ urls: ['stun:host with space:3478'] }] },
+    ];
+
+    // When
+    const parsedValid = parseRelayFrame(validAuthReady);
+    const parsedNull = parseRelayFrame(nullExtras);
+
+    // Then
+    expect(parsedValid).toEqual({
+      tipo: 'autenticazione-completata',
+      nickname: 'alice',
+      tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+      mediaToken: 'eyJ0b2tlbiI6InYxIn0.signature_b64url',
+      iceServers,
+    });
+    expect(parsedNull).toEqual({
+      tipo: 'autenticazione-completata',
+      nickname: 'alice',
+      tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+    });
+    for (const extra of invalidPayloads) {
+      expect(() =>
+        parseRelayFrame(
+          JSON.stringify({
+            v: 4,
+            type: 'auth.ready',
+            nickname: 'alice',
+            tacitus_id: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
+            ...extra,
+          }),
+        ),
+      ).toThrow('Frame ricevuto non valido.');
+    }
+  });
+
+  it('parsa tutti i 6 frame server call.* 1:1 e rifiuta campi non validi', () => {
+    // Given
+    const aliceId = '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC';
+    const bobId = '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC';
+    const devId = '01040-G2081-040G2-08104-0G2081';
+    const reasons = [
+      'hangup',
+      'decline',
+      'busy',
+      'timeout',
+      'answered_elsewhere',
+    ] as const;
+
+    // When
+    const sent = parseRelayFrame(
+      JSON.stringify({
+        v: 4,
+        type: 'call.sent',
+        request_id: 'req-call-1',
+        to_id: bobId,
+        call_id: 'call-123',
+      }),
+    );
+    const invited = parseRelayFrame(
+      JSON.stringify({
+        v: 4,
+        type: 'call.invited',
+        from_id: aliceId,
+        from_device_id: devId,
+        call_id: 'call-123',
+        video: true,
+        body: 'encrypted-offer',
+      }),
+    );
+    const accepted = parseRelayFrame(
+      JSON.stringify({
+        v: 4,
+        type: 'call.accepted',
+        from_id: bobId,
+        call_id: 'call-123',
+        video: false,
+        body: 'encrypted-answer',
+      }),
+    );
+    const ice = parseRelayFrame(
+      JSON.stringify({
+        v: 4,
+        type: 'call.ice',
+        from_id: bobId,
+        from_device_id: devId,
+        call_id: 'call-123',
+        body: 'encrypted-ice',
+      }),
+    );
+    const mediaState = parseRelayFrame(
+      JSON.stringify({
+        v: 4,
+        type: 'call.media_state',
+        from_id: aliceId,
+        call_id: 'call-123',
+        body: 'encrypted-media-state',
+      }),
+    );
+    const endedFrames = reasons.map(reason =>
+      parseRelayFrame(
+        JSON.stringify({
+          v: 4,
+          type: 'call.ended',
+          from_id: bobId,
+          from_device_id: devId,
+          call_id: 'call-123',
+          reason,
+        }),
+      ),
+    );
+
+    // Then
+    expect(sent).toEqual({
+      tipo: 'chiamata-inviata',
+      richiesta: 'req-call-1',
+      toId: bobId,
+      callId: 'call-123',
+    });
+    expect(invited).toEqual({
+      tipo: 'chiamata-ricevuta',
+      fromId: aliceId,
+      fromDeviceId: devId,
+      callId: 'call-123',
+      video: true,
+      body: 'encrypted-offer',
+    });
+    expect(accepted).toEqual({
+      tipo: 'chiamata-accettata',
+      fromId: bobId,
+      callId: 'call-123',
+      video: false,
+      body: 'encrypted-answer',
+    });
+    expect(ice).toEqual({
+      tipo: 'chiamata-ice',
+      fromId: bobId,
+      fromDeviceId: devId,
+      callId: 'call-123',
+      body: 'encrypted-ice',
+    });
+    expect(mediaState).toEqual({
+      tipo: 'chiamata-stato-media',
+      fromId: aliceId,
+      callId: 'call-123',
+      body: 'encrypted-media-state',
+    });
+    reasons.forEach((reason, idx) => {
+      expect(endedFrames[idx]).toEqual({
+        tipo: 'chiamata-terminata',
+        fromId: bobId,
+        fromDeviceId: devId,
+        callId: 'call-123',
+        reason,
+      });
+    });
+
+    const invalidFrames = [
+      {
+        v: 4,
+        type: 'call.sent',
+        request_id: '',
+        to_id: bobId,
+        call_id: 'call-1',
+      },
+      {
+        v: 4,
+        type: 'call.invited',
+        from_id: aliceId,
+        call_id: 'bad id',
+        video: true,
+        body: 'offer',
+      },
+      {
+        v: 4,
+        type: 'call.invited',
+        from_id: aliceId,
+        call_id: 'call-1',
+        video: 'yes',
+        body: 'offer',
+      },
+      {
+        v: 4,
+        type: 'call.accepted',
+        from_id: bobId,
+        call_id: 'call-1',
+        video: true,
+        body: '',
+      },
+      {
+        v: 4,
+        type: 'call.ice',
+        from_id: bobId,
+        from_device_id: '',
+        call_id: 'call-1',
+        body: 'ice',
+      },
+      {
+        v: 4,
+        type: 'call.ended',
+        from_id: bobId,
+        call_id: 'call-1',
+        reason: 'dropped',
+      },
+      {
+        v: 4,
+        type: 'call.media_state',
+        from_id: aliceId,
+        call_id: 'call-1',
+        body: '   ',
+      },
+    ];
+    for (const bad of invalidFrames) {
+      expect(() => parseRelayFrame(JSON.stringify(bad))).toThrow(
+        'Frame ricevuto non valido.',
+      );
+    }
+  });
+
+  it('parsa tutti i 4 frame server group.call.* e rifiuta campi non validi', () => {
+    // Given
+    const groupId = '5G5DX-6P175-0PJ6E-Q37T0-Q94YJC';
+    const aliceId = '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC';
+    const bobId = '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC';
+    const devId = '01040-G2081-040G2-08104-0G2081';
+    const signalKinds = [
+      'offer',
+      'answer',
+      'ice',
+      'media_key',
+      'media_state',
+    ] as const;
+
+    // When
+    const stateWithReq = parseRelayFrame(
+      JSON.stringify({
+        v: 4,
+        type: 'group.call.state',
+        request_id: 'req-gc-1',
+        group_id: groupId,
+        participants: [
+          { tacitus_id: aliceId, device_id: devId, video: true },
+          { tacitus_id: bobId, video: false },
+        ],
+      }),
+    );
+    const stateBroadcast = parseRelayFrame(
+      JSON.stringify({
+        v: 4,
+        type: 'group.call.state',
+        group_id: groupId,
+        participants: [],
+      }),
+    );
+    const joined = parseRelayFrame(
+      JSON.stringify({
+        v: 4,
+        type: 'group.call.participant_joined',
+        group_id: groupId,
+        tacitus_id: bobId,
+        device_id: devId,
+        video: true,
+      }),
+    );
+    const left = parseRelayFrame(
+      JSON.stringify({
+        v: 4,
+        type: 'group.call.participant_left',
+        group_id: groupId,
+        tacitus_id: bobId,
+      }),
+    );
+    const signals = signalKinds.map(signalKind =>
+      parseRelayFrame(
+        JSON.stringify({
+          v: 4,
+          type: 'group.call.signal',
+          group_id: groupId,
+          from_id: aliceId,
+          from_device_id: devId,
+          signal_kind: signalKind,
+          body: `cipher-${signalKind}`,
+        }),
+      ),
+    );
+
+    // Then
+    expect(stateWithReq).toEqual({
+      tipo: 'stato-chiamata-gruppo',
+      richiesta: 'req-gc-1',
+      groupId,
+      participants: [
+        { tacitusId: aliceId, deviceId: devId, video: true },
+        { tacitusId: bobId, video: false },
+      ],
+    });
+    expect(stateBroadcast).toEqual({
+      tipo: 'stato-chiamata-gruppo',
+      groupId,
+      participants: [],
+    });
+    expect(joined).toEqual({
+      tipo: 'partecipante-chiamata-gruppo-entrato',
+      groupId,
+      tacitusId: bobId,
+      deviceId: devId,
+      video: true,
+    });
+    expect(left).toEqual({
+      tipo: 'partecipante-chiamata-gruppo-uscito',
+      groupId,
+      tacitusId: bobId,
+    });
+    signalKinds.forEach((signalKind, idx) => {
+      expect(signals[idx]).toEqual({
+        tipo: 'segnale-chiamata-gruppo',
+        groupId,
+        fromId: aliceId,
+        fromDeviceId: devId,
+        signalKind,
+        body: `cipher-${signalKind}`,
+      });
+    });
+
+    const invalidFrames = [
+      {
+        v: 4,
+        type: 'group.call.state',
+        group_id: groupId,
+        participants: 'not-array',
+      },
+      {
+        v: 4,
+        type: 'group.call.state',
+        group_id: groupId,
+        participants: [{ tacitus_id: aliceId, video: 'true' }],
+      },
+      {
+        v: 4,
+        type: 'group.call.participant_joined',
+        group_id: groupId,
+        tacitus_id: bobId,
+        video: 1,
+      },
+      {
+        v: 4,
+        type: 'group.call.participant_left',
+        group_id: groupId,
+        tacitus_id: 'invalid-id',
+      },
+      {
+        v: 4,
+        type: 'group.call.signal',
+        group_id: groupId,
+        from_id: aliceId,
+        signal_kind: 'renegotiate',
+        body: 'x',
+      },
+      {
+        v: 4,
+        type: 'group.call.signal',
+        group_id: groupId,
+        from_id: aliceId,
+        signal_kind: 'offer',
+        body: '',
+      },
+    ];
+    for (const bad of invalidFrames) {
+      expect(() => parseRelayFrame(JSON.stringify(bad))).toThrow(
+        'Frame ricevuto non valido.',
+      );
+    }
   });
 });

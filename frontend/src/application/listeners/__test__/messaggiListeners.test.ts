@@ -8,6 +8,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { parsePersistedState } from '../../../infrastructure/persistence/snapshotCodec';
 import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
 import {
   reconnectReceiptPayload,
@@ -48,6 +49,10 @@ import {
   invioMessaggioRichiesto,
   messaggioCifratoRicevuto,
   messaggioConfermatoRelay,
+  messaggioFissatoApplicato,
+  messaggioFissatoRichiesto,
+  messaggioRicevuto,
+  messaggioVocaleRichiesto,
   notificaMessaggioRichiesta,
   presenzaContattoCambiata,
   reazioneRichiesta,
@@ -1657,6 +1662,150 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
     bobPeer.sessioni.eliminaTutte();
   });
 
+  it('invia/riceve chat.pin cifrato 1:1, ignora target sconosciuto avanzando il ratchet e fa rollback su errore relay', async () => {
+    // Given: coppia 1:1 reale con un messaggio già scambiato
+    const { alicePeer, bobPeer } = await establishPair();
+    vi.mocked(alicePeer.relay.inviaMessaggio).mockReturnValue('req-pin-msg-1');
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      bozzaAggiornata({
+        tacitusId: bob.tacitusId,
+        bozza: 'Messaggio da fissare',
+      }),
+    );
+    alicePeer.store.dispatch(invioMessaggioRichiesto(bob.tacitusId));
+    const targetId =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi[0].id;
+    const [, msgCipher] = vi.mocked(alicePeer.relay.inviaMessaggio).mock
+      .calls[0];
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(
+      messaggioCifratoRicevuto({ tacitusId: alice.tacitusId, body: msgCipher }),
+    );
+    await flushAsync();
+
+    // When: Bob fissa il messaggio (ottimistico + chat.pin cifrato)
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-pin-1');
+    bobPeer.store.dispatch(
+      messaggioFissatoRichiesto({
+        tacitusId: alice.tacitusId,
+        targetMessageId: targetId,
+        fissato: true,
+      }),
+    );
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggiFissati,
+    ).toHaveLength(1);
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggiFissati?.[0],
+    ).toMatchObject({ messageId: targetId, fissatoDa: bob.tacitusId });
+
+    const [, pinCipher] = vi.mocked(bobPeer.relay.inviaMessaggio).mock.calls[0];
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({ tacitusId: bob.tacitusId, body: pinCipher }),
+    );
+    await flushAsync();
+
+    // Then: Alice riceve e applica il messaggio fissato
+    expect(
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggiFissati,
+    ).toHaveLength(1);
+    expect(
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggiFissati?.[0],
+    ).toMatchObject({ messageId: targetId, fissatoDa: bob.tacitusId });
+
+    // When: Bob invia chat.pin per un targetMessageId sconosciuto, seguito da un normale messaggio di testo
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(messaggioConfermatoRelay('req-pin-1'));
+    const unknownPinCipher = bobPeer.sessioni.cifraContenuto(
+      alice.tacitusId,
+      JSON.stringify({
+        type: 'chat.pin',
+        targetMessageId: 'unknown-legacy-msg',
+        pinned: true,
+        pinnedAt: Date.now(),
+      }),
+      Date.now(),
+    );
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue(
+      'req-after-unknown',
+    );
+    bobPeer.store.dispatch(
+      bozzaAggiornata({ tacitusId: alice.tacitusId, bozza: 'Dopo pin ignoto' }),
+    );
+    bobPeer.store.dispatch(invioMessaggioRichiesto(alice.tacitusId));
+    const afterUnknownCipher = vi
+      .mocked(bobPeer.relay.inviaMessaggio)
+      .mock.calls.at(-1)![1];
+
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: unknownPinCipher,
+      }),
+    );
+    await flushAsync();
+    alicePeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: bob.tacitusId,
+        body: afterUnknownCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then: il pin sconosciuto viene ignorato senza corrompere i fissati e il ratchet avanza normalmente
+    expect(
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggiFissati,
+    ).toHaveLength(1);
+    expect(
+      alicePeer.store
+        .getState()
+        .conversazioni.perContatto[bob.tacitusId].messaggi.map(m => m.testo),
+    ).toContain('Dopo pin ignoto');
+
+    // When: Bob tenta di rimuovere dai fissati ma il relay rifiuta -> rollback ripristina il pin precedente
+    memorizzaIdentitaLocale(bob);
+    const originalPin =
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggiFissati![0];
+    vi.mocked(bobPeer.relay.inviaMessaggio).mockReturnValue('req-unpin-fail');
+    bobPeer.store.dispatch(
+      messaggioFissatoRichiesto({
+        tacitusId: alice.tacitusId,
+        targetMessageId: targetId,
+        fissato: false,
+      }),
+    );
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggiFissati,
+    ).toEqual([]);
+
+    bobPeer.store.dispatch(
+      erroreMessaggioRelayRicevuto({
+        richiesta: 'req-unpin-fail',
+        codice: 'contact_offline',
+      }),
+    );
+
+    // Then: rollback ripristina esattamente il pin precedente
+    expect(
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggiFissati,
+    ).toEqual([originalPin]);
+
+    alicePeer.sessioni.eliminaTutte();
+    bobPeer.sessioni.eliminaTutte();
+  });
+
   it('supporta fanout 1:1 multi-device con toDeviceId distinti, deduplica message.id e accoda/drena outbox locale-first', async () => {
     // Given: Alice collegata e Bob con due dispositivi online (dev_b1 e dev_b2)
     const aliceDev = { ...alice, deviceId: 'dev_a1', label: 'Laptop' };
@@ -2261,5 +2410,328 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
     );
     expect(store.getState().feedback.errore).toBeUndefined();
     expect(relay.inviaMessaggio).not.toHaveBeenCalled();
+  });
+
+  it('invia e riceve chat.voice E2EE su Double Ratchet, notifica, fa rollback su errore relay e drena contatto.vocale da outbox', async () => {
+    // Given: sessioni Double Ratchet reali tra Alice e Bob
+    const vocale = {
+      blobId: 'voice_dm_blob_0123456789abcdef',
+      key: 'A'.repeat(43),
+      iv: 'B'.repeat(16),
+      sha256: 'C'.repeat(43),
+      mimeType: 'audio/webm;codecs=opus',
+      durationMs: 4_200,
+      sizeBytes: 8_192,
+      waveform: [10, 45, 90, 60, 20],
+    };
+    const { alicePeer, bobPeer } = await establishPair();
+    let reqSeq = 0;
+    vi.mocked(alicePeer.relay.inviaMessaggio).mockImplementation(() => {
+      reqSeq += 1;
+      return `voice-req-${reqSeq}`;
+    });
+
+    // When: Alice invia un messaggio vocale mentre Bob è online (preservando eventuale bozza in corso)
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      bozzaAggiornata({ tacitusId: bob.tacitusId, bozza: 'bozza intatta' }),
+    );
+    alicePeer.store.dispatch(
+      messaggioVocaleRichiesto({ tacitusId: bob.tacitusId, vocale }),
+    );
+    await flushAsync();
+
+    // Then: Alice vede il messaggio ottimistico con vocale e invia il frame cifrato chat.voice
+    const aliceMsgs =
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi;
+    expect(aliceMsgs).toHaveLength(1);
+    expect(aliceMsgs[0]).toMatchObject({
+      direzione: 'inviato',
+      testo: '',
+      vocale,
+    });
+    expect(
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId].bozza,
+    ).toBe('bozza intatta');
+    expect(alicePeer.relay.inviaMessaggio).toHaveBeenCalledTimes(1);
+
+    // When: Bob riceve il frame cifrato chat.voice
+    const [, firstVoiceCipher] = vi.mocked(alicePeer.relay.inviaMessaggio).mock
+      .calls[0];
+    memorizzaIdentitaLocale(bob);
+    bobPeer.store.dispatch(
+      messaggioCifratoRicevuto({
+        tacitusId: alice.tacitusId,
+        body: firstVoiceCipher,
+      }),
+    );
+    await flushAsync();
+
+    // Then: Bob decodifica il messaggio vocale e attiva la notifica
+    const bobMsgs =
+      bobPeer.store.getState().conversazioni.perContatto[alice.tacitusId]
+        .messaggi;
+    expect(bobMsgs).toHaveLength(1);
+    expect(bobMsgs[0]).toMatchObject({
+      id: aliceMsgs[0].id,
+      direzione: 'ricevuto',
+      testo: '',
+      vocale,
+    });
+    expect(bobPeer.notifications).toEqual([alice.tacitusId]);
+
+    // When: il relay rifiuta un secondo invio vocale -> rollback ottimistico
+    memorizzaIdentitaLocale(alice);
+    alicePeer.store.dispatch(
+      messaggioVocaleRichiesto({ tacitusId: bob.tacitusId, vocale }),
+    );
+    expect(
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi,
+    ).toHaveLength(2);
+    alicePeer.store.dispatch(
+      erroreMessaggioRelayRicevuto({
+        richiesta: 'voice-req-2',
+        codice: 'contact_offline',
+      }),
+    );
+    // Then: il secondo vocale viene rimosso al rifiuto del relay
+    expect(
+      alicePeer.store.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggi,
+    ).toHaveLength(1);
+
+    alicePeer.sessioni.eliminaTutte();
+    bobPeer.sessioni.eliminaTutte();
+
+    // Given: store con outbox abilitato e Bob temporaneamente offline
+    const outboxRelay = createMockRelay();
+    const outboxSessioni = createMockSessioni({
+      pronta: vi.fn(() => true),
+      cifraContenuto: vi.fn(() => 'cipher-voice-outbox'),
+    });
+    const outboxMw = createListenerMiddleware();
+    registerMessaggiListeners(
+      outboxMw.startListening as StartListening,
+      outboxSessioni,
+      () => outboxRelay,
+    );
+    const outboxStore = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        outbox: outboxReducer,
+        presenzeContatti: presenzeContattiReducer,
+        relazioni: relazioniReducer,
+        sessioniSicure: sessioniSicureReducer,
+      },
+      middleware: getDefault => getDefault().prepend(outboxMw.middleware),
+    });
+    memorizzaIdentitaLocale(alice);
+    outboxStore.dispatch(
+      identitaLocaleDisponibile({
+        nickname: alice.nickname,
+        tacitusId: alice.tacitusId,
+      }),
+    );
+    outboxStore.dispatch(relayConnesso());
+    outboxStore.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: false,
+      }),
+    );
+
+    // When: Alice invia un vocale mentre Bob è offline -> accodato in outbox contatto.vocale
+    outboxStore.dispatch(
+      messaggioVocaleRichiesto({ tacitusId: bob.tacitusId, vocale }),
+    );
+    expect(outboxStore.getState().outbox.items).toEqual([
+      expect.objectContaining({
+        kind: 'contatto.vocale',
+        contattoId: bob.tacitusId,
+        vocale,
+      }),
+    ]);
+    expect(outboxRelay.inviaMessaggio).not.toHaveBeenCalled();
+
+    // When: Bob torna online -> outbox contatto.vocale viene drenata e cifrata come chat.voice
+    outboxStore.dispatch(
+      presenzaContattoCambiata({ tacitusId: bob.tacitusId, online: true }),
+    );
+    await flushAsync();
+
+    // Then
+    expect(outboxStore.getState().outbox.items).toEqual([]);
+    expect(outboxSessioni.cifraContenuto).toHaveBeenCalledTimes(1);
+    expect(outboxRelay.inviaMessaggio).toHaveBeenCalledWith(
+      bob.tacitusId,
+      'cipher-voice-outbox',
+    );
+  });
+
+  it('salva previousPinned in outbox contatto.pin, sopravvive a snapshotCodec e ripristina lo stato pre-ottimistico su rifiuto relay dopo il drain', async () => {
+    // Given: store con outbox, Bob temporaneamente offline e due messaggi (m-unpinned non fissato, m-pinned già fissato da Bob)
+    const outboxRelay = createMockRelay();
+    const outboxSessioni = createMockSessioni({
+      pronta: vi.fn(() => true),
+      cifraContenuto: vi.fn(() => 'cipher-pin-outbox'),
+    });
+    const outboxMw = createListenerMiddleware();
+    registerMessaggiListeners(
+      outboxMw.startListening as StartListening,
+      outboxSessioni,
+      () => outboxRelay,
+    );
+    const outboxStore = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        outbox: outboxReducer,
+        presenzeContatti: presenzeContattiReducer,
+        relazioni: relazioniReducer,
+        sessioniSicure: sessioniSicureReducer,
+      },
+      middleware: getDefault => getDefault().prepend(outboxMw.middleware),
+    });
+    memorizzaIdentitaLocale(alice);
+    outboxStore.dispatch(
+      identitaLocaleDisponibile({
+        nickname: alice.nickname,
+        tacitusId: alice.tacitusId,
+      }),
+    );
+    outboxStore.dispatch(relayConnesso());
+    outboxStore.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: false,
+      }),
+    );
+    outboxStore.dispatch(
+      messaggioRicevuto({
+        tacitusId: bob.tacitusId,
+        messaggio: {
+          id: 'm-unpinned',
+          direzione: 'ricevuto',
+          testo: 'Non fissato prima',
+          creatoIl: 1_000,
+        },
+      }),
+    );
+    outboxStore.dispatch(
+      messaggioRicevuto({
+        tacitusId: bob.tacitusId,
+        messaggio: {
+          id: 'm-pinned',
+          direzione: 'ricevuto',
+          testo: 'Fissato da Bob prima',
+          creatoIl: 1_001,
+        },
+      }),
+    );
+    outboxStore.dispatch(
+      messaggioFissatoApplicato({
+        tacitusId: bob.tacitusId,
+        targetMessageId: 'm-pinned',
+        fissato: true,
+        fissatoIl: 1_234,
+        fissatoDa: bob.tacitusId,
+      }),
+    );
+
+    // When: mentre Bob è offline, Alice fissa m-unpinned e rimuove dai fissati m-pinned
+    outboxStore.dispatch(
+      messaggioFissatoRichiesto({
+        tacitusId: bob.tacitusId,
+        targetMessageId: 'm-unpinned',
+        fissato: true,
+      }),
+    );
+    outboxStore.dispatch(
+      messaggioFissatoRichiesto({
+        tacitusId: bob.tacitusId,
+        targetMessageId: 'm-pinned',
+        fissato: false,
+      }),
+    );
+
+    // Then: gli elementi outbox catturano lo stato pre-ottimistico e sopravvivono al codec di persistenza
+    const queuedItems = outboxStore.getState().outbox.items;
+    expect(queuedItems).toEqual([
+      expect.objectContaining({
+        kind: 'contatto.pin',
+        messageId: 'm-unpinned',
+        pinned: true,
+        previousPinned: null,
+      }),
+      expect.objectContaining({
+        kind: 'contatto.pin',
+        messageId: 'm-pinned',
+        pinned: false,
+        previousPinned: { fissatoIl: 1_234, fissatoDa: bob.tacitusId },
+      }),
+    ]);
+
+    const parsedSnapshot = parsePersistedState({
+      conversazioni: { perContatto: {} },
+      relazioni: { blocchi: {}, intenti: {}, contatti: {}, relazioni: {} },
+      outbox: queuedItems,
+    });
+    expect(parsedSnapshot.outbox).toEqual(queuedItems);
+    expect(() =>
+      parsePersistedState({
+        conversazioni: { perContatto: {} },
+        relazioni: { blocchi: {}, intenti: {}, contatti: {}, relazioni: {} },
+        outbox: [
+          {
+            ...queuedItems[1],
+            previousPinned: { fissatoIl: -1, fissatoDa: bob.tacitusId },
+          },
+        ],
+      }),
+    ).toThrow();
+
+    // When: Bob torna online -> outbox drena entrambi i pin, ma il relay li rifiuta entrambi
+    vi.mocked(outboxRelay.inviaMessaggio)
+      .mockReturnValueOnce('req-drain-pin-1')
+      .mockReturnValueOnce('req-drain-pin-2');
+    outboxStore.dispatch(
+      presenzaContattoCambiata({ tacitusId: bob.tacitusId, online: true }),
+    );
+    await flushAsync();
+    expect(outboxStore.getState().outbox.items).toEqual([]);
+
+    outboxStore.dispatch(
+      erroreMessaggioRelayRicevuto({
+        richiesta: 'req-drain-pin-1',
+        codice: 'contact_offline',
+      }),
+    );
+    outboxStore.dispatch(
+      erroreMessaggioRelayRicevuto({
+        richiesta: 'req-drain-pin-2',
+        codice: 'contact_offline',
+      }),
+    );
+
+    // Then: rollback rimuove m-unpinned e ripristina m-pinned con timestamp e autore originali di Bob
+    expect(
+      outboxStore.getState().conversazioni.perContatto[bob.tacitusId]
+        .messaggiFissati,
+    ).toEqual([
+      {
+        messageId: 'm-pinned',
+        fissatoIl: 1_234,
+        fissatoDa: bob.tacitusId,
+      },
+    ]);
   });
 });

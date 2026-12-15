@@ -21,10 +21,19 @@ import {
   RELAY_CLIENT_FEATURES,
   RELAY_ERROR_LABELS,
   resolveRelaySocketUrl,
+  type CallEndReason,
+  type GroupCallSignalKind,
+  type IceServerConfig,
   type RelayFrame,
 } from './relayFrame';
 
-export { probeLinkedDeviceAuthorization, type LinkedDeviceAuthProbe };
+export {
+  probeLinkedDeviceAuthorization,
+  type LinkedDeviceAuthProbe,
+  type CallEndReason,
+  type GroupCallSignalKind,
+  type IceServerConfig,
+};
 
 type RelayState = 'connecting' | 'online';
 
@@ -48,6 +57,69 @@ export type ErroreGruppoRelay = {
   groupId: GroupId;
   azione: AzioneGruppoRelay;
   targetId?: TacitusId;
+};
+
+export type AzioneChiamataRelay =
+  | 'invite'
+  | 'accept'
+  | 'ice'
+  | 'end'
+  | 'media-state'
+  | 'group-join'
+  | 'group-leave'
+  | 'group-signal';
+
+export type ErroreChiamataRelay = {
+  codice: string;
+  richiesta: string;
+  azione: AzioneChiamataRelay;
+  callId?: string;
+  groupId?: GroupId;
+  toId?: TacitusId;
+};
+
+export type InviaInvitoChiamataPayload = {
+  toId: TacitusId;
+  callId: string;
+  video: boolean;
+  body: string;
+};
+
+export type AccettaChiamataPayload = {
+  toId: TacitusId;
+  toDeviceId?: string;
+  callId: string;
+  video: boolean;
+  body: string;
+};
+
+export type InviaIceChiamataPayload = {
+  toId: TacitusId;
+  toDeviceId?: string;
+  callId: string;
+  body: string;
+};
+
+export type TerminaChiamataPayload = {
+  toId: TacitusId;
+  toDeviceId?: string;
+  callId: string;
+  reason: CallEndReason;
+};
+
+export type InviaStatoMediaChiamataPayload = {
+  toId: TacitusId;
+  toDeviceId?: string;
+  callId: string;
+  body: string;
+};
+
+export type InviaSegnaleChiamataGruppoPayload = {
+  groupId: GroupId;
+  toId: TacitusId;
+  toDeviceId?: string;
+  signalKind: GroupCallSignalKind;
+  body: string;
 };
 
 export type UniscitiAlGruppoPayload = {
@@ -93,6 +165,7 @@ type RelayConnectionOptions = {
   leggiBlocchi: () => TacitusId[];
   onDisconnected: () => void;
   onError: (message: string) => void;
+  onCallError?: (error: ErroreChiamataRelay) => void;
   onGroupError?: (error: ErroreGruppoRelay) => void;
   onGroupMessageConfirmed?: (richiesta: string) => void;
   onGroupMessageRejected?: (richiesta: string, codice: string) => void;
@@ -110,6 +183,8 @@ type RelayConnectionOptions = {
       identityNickname?: string;
       nicknameUpdatedAt?: number;
       blockedIds?: TacitusId[];
+      mediaToken?: string;
+      iceServers?: IceServerConfig[];
     },
   ) => void;
   random?: () => number;
@@ -199,6 +274,18 @@ export type RelayCommands = {
     updatedAt: number,
     signature: Uint8Array,
   ) => Promise<{ nickname: string; updatedAt: number }>;
+  inviaInvitoChiamata?: (params: InviaInvitoChiamataPayload) => string | void;
+  accettaChiamata?: (params: AccettaChiamataPayload) => string | void;
+  inviaIceChiamata?: (params: InviaIceChiamataPayload) => string | void;
+  terminaChiamata?: (params: TerminaChiamataPayload) => string | void;
+  inviaStatoMediaChiamata?: (
+    params: InviaStatoMediaChiamataPayload,
+  ) => string | void;
+  entraChiamataGruppo?: (groupId: GroupId, video: boolean) => string | void;
+  esciChiamataGruppo?: (groupId: GroupId) => void;
+  inviaSegnaleChiamataGruppo?: (
+    params: InviaSegnaleChiamataGruppoPayload,
+  ) => string | void;
 };
 
 export type RelayConnection = RelayCommands & {
@@ -208,11 +295,13 @@ export type RelayConnection = RelayCommands & {
 
 const CONNECTION_ERROR_MESSAGE = 'Connessione non riuscita.';
 const NICKNAME_UPDATE_TIMEOUT_MS = 10_000;
+const MAX_PENDING_CALL_REQUESTS = 256;
 
 export const createRelayConnection = ({
   leggiBlocchi,
   onDisconnected,
   onError,
+  onCallError,
   onGroupError,
   onGroupMessageConfirmed,
   onGroupMessageRejected,
@@ -234,6 +323,10 @@ export const createRelayConnection = ({
   const richiesteGruppoPendenti = new Map<
     string,
     Omit<ErroreGruppoRelay, 'codice'>
+  >();
+  const richiesteChiamataPendenti = new Map<
+    string,
+    Omit<ErroreChiamataRelay, 'codice' | 'richiesta'>
   >();
   const richiestePushPendenti = new Map<string, 'subscribe' | 'unsubscribe'>();
   const richiesteSyncPendenti = new Set<string>();
@@ -259,6 +352,7 @@ export const createRelayConnection = ({
     richiesteModificaBlocchiPendenti.clear();
     richiesteMessaggiPendenti.clear();
     richiesteGruppoPendenti.clear();
+    richiesteChiamataPendenti.clear();
     richiestePushPendenti.clear();
     richiesteSyncPendenti.clear();
     rejectPendingNicknameRequests('Connessione interrotta.');
@@ -284,7 +378,7 @@ export const createRelayConnection = ({
     const requestId = crypto.randomUUID();
     socket.send(
       JSON.stringify({
-        v: 3,
+        v: 4,
         type,
         request_id: requestId,
         ...fields,
@@ -300,6 +394,20 @@ export const createRelayConnection = ({
   ) => {
     const requestId = send(type, fields);
     richiesteGruppoPendenti.set(requestId, pending);
+    return requestId;
+  };
+
+  const sendCall = (
+    type: string,
+    fields: Record<string, unknown>,
+    pending: Omit<ErroreChiamataRelay, 'codice' | 'richiesta'>,
+  ) => {
+    const requestId = send(type, fields);
+    if (richiesteChiamataPendenti.size >= MAX_PENDING_CALL_REQUESTS) {
+      const oldest = richiesteChiamataPendenti.keys().next().value;
+      if (oldest !== undefined) richiesteChiamataPendenti.delete(oldest);
+    }
+    richiesteChiamataPendenti.set(requestId, pending);
     return requestId;
   };
 
@@ -320,7 +428,7 @@ export const createRelayConnection = ({
         return;
       socket.send(
         JSON.stringify({
-          v: 3,
+          v: 4,
           type: 'auth.respond',
           nickname: identity.nickname,
           ...(identity.identityNickname
@@ -336,7 +444,7 @@ export const createRelayConnection = ({
       );
       socket.send(
         JSON.stringify({
-          v: 3,
+          v: 4,
           type: 'contact.blocks.sync',
           tacitus_ids: leggiBlocchi().slice(0, MASSIMO_BLOCCHI_PER_IDENTITA),
         }),
@@ -357,12 +465,21 @@ export const createRelayConnection = ({
         ...(frame.blockedIds !== undefined
           ? { blockedIds: frame.blockedIds }
           : {}),
+        ...(frame.mediaToken !== undefined
+          ? { mediaToken: frame.mediaToken }
+          : {}),
+        ...(frame.iceServers !== undefined
+          ? { iceServers: frame.iceServers }
+          : {}),
       });
       return;
     }
     if (frame.tipo === 'errore') {
       const pendente = frame.richiesta
         ? richiesteGruppoPendenti.get(frame.richiesta)
+        : undefined;
+      const chiamataPendente = frame.richiesta
+        ? richiesteChiamataPendenti.get(frame.richiesta)
         : undefined;
       const pushPendente = frame.richiesta
         ? richiestePushPendenti.get(frame.richiesta)
@@ -378,6 +495,7 @@ export const createRelayConnection = ({
         : undefined;
       if (frame.richiesta) {
         richiesteGruppoPendenti.delete(frame.richiesta);
+        richiesteChiamataPendenti.delete(frame.richiesta);
         richiestePushPendenti.delete(frame.richiesta);
         richiesteMessaggiPendenti.delete(frame.richiesta);
         richiesteNicknamePendenti.delete(frame.richiesta);
@@ -387,6 +505,13 @@ export const createRelayConnection = ({
         if (pendente.azione === 'message-send' && frame.richiesta) {
           onGroupMessageRejected?.(frame.richiesta, frame.codice);
         }
+      }
+      if (chiamataPendente && frame.richiesta) {
+        onCallError?.({
+          codice: frame.codice,
+          richiesta: frame.richiesta,
+          ...chiamataPendente,
+        });
       }
       if (messaggioPendente && frame.richiesta) {
         onMessageRejected?.(frame.richiesta, frame.codice);
@@ -407,7 +532,17 @@ export const createRelayConnection = ({
         pushPendente === 'unsubscribe' ||
         (pendente?.azione === 'pairwise-send' &&
           frame.codice === 'contact_unavailable') ||
-        (pendente?.azione === 'leave' && frame.codice === 'group_unavailable');
+        (pendente?.azione === 'leave' &&
+          frame.codice === 'group_unavailable') ||
+        ((chiamataPendente?.azione === 'ice' ||
+          chiamataPendente?.azione === 'end' ||
+          chiamataPendente?.azione === 'media-state') &&
+          frame.codice === 'contact_unavailable') ||
+        (chiamataPendente?.azione === 'group-signal' &&
+          (frame.codice === 'contact_unavailable' ||
+            frame.codice === 'group_unavailable')) ||
+        (chiamataPendente?.azione === 'group-leave' &&
+          frame.codice === 'group_unavailable');
       if (!suppressRaceToast) {
         onError(errorMessage);
       }
@@ -424,6 +559,7 @@ export const createRelayConnection = ({
       richiesteSyncPendenti.delete(frame.richiesta);
       const gruppoPendente = richiesteGruppoPendenti.get(frame.richiesta);
       richiesteGruppoPendenti.delete(frame.richiesta);
+      richiesteChiamataPendenti.delete(frame.richiesta);
       richiestePushPendenti.delete(frame.richiesta);
       if (richiesteMessaggiPendenti.delete(frame.richiesta)) {
         onMessageConfirmed?.(frame.richiesta);
@@ -462,6 +598,7 @@ export const createRelayConnection = ({
       frame.richiesta
     ) {
       richiesteGruppoPendenti.delete(frame.richiesta);
+      richiesteChiamataPendenti.delete(frame.richiesta);
     }
     onFrame(frame);
   };
@@ -871,5 +1008,95 @@ export const createRelayConnection = ({
         }, NICKNAME_UPDATE_TIMEOUT_MS);
         richiesteNicknamePendenti.set(requestId, { resolve, reject, timer });
       }),
+    inviaInvitoChiamata: params =>
+      sendCall(
+        'call.invite',
+        {
+          to_id: params.toId,
+          call_id: params.callId,
+          video: params.video,
+          body: params.body,
+        },
+        { azione: 'invite', callId: params.callId, toId: params.toId },
+      ),
+    accettaChiamata: params =>
+      sendCall(
+        'call.accept',
+        {
+          to_id: params.toId,
+          ...(params.toDeviceId ? { to_device_id: params.toDeviceId } : {}),
+          call_id: params.callId,
+          video: params.video,
+          body: params.body,
+        },
+        { azione: 'accept', callId: params.callId, toId: params.toId },
+      ),
+    inviaIceChiamata: params =>
+      sendCall(
+        'call.ice',
+        {
+          to_id: params.toId,
+          ...(params.toDeviceId ? { to_device_id: params.toDeviceId } : {}),
+          call_id: params.callId,
+          body: params.body,
+        },
+        { azione: 'ice', callId: params.callId, toId: params.toId },
+      ),
+    terminaChiamata: params =>
+      sendCall(
+        'call.hangup',
+        {
+          to_id: params.toId,
+          ...(params.toDeviceId ? { to_device_id: params.toDeviceId } : {}),
+          call_id: params.callId,
+          reason: params.reason,
+        },
+        { azione: 'end', callId: params.callId, toId: params.toId },
+      ),
+    inviaStatoMediaChiamata: params =>
+      sendCall(
+        'call.media_state',
+        {
+          to_id: params.toId,
+          ...(params.toDeviceId ? { to_device_id: params.toDeviceId } : {}),
+          call_id: params.callId,
+          body: params.body,
+        },
+        { azione: 'media-state', callId: params.callId, toId: params.toId },
+      ),
+    entraChiamataGruppo: (groupId, video) =>
+      sendCall(
+        'group.call.join',
+        {
+          group_id: groupId,
+          video,
+        },
+        { azione: 'group-join', groupId },
+      ),
+    esciChiamataGruppo: groupId => {
+      sendCall(
+        'group.call.leave',
+        {
+          group_id: groupId,
+        },
+        { azione: 'group-leave', groupId },
+      );
+    },
+    inviaSegnaleChiamataGruppo: params =>
+      sendCall(
+        'group.call.signal',
+        {
+          group_id: params.groupId,
+          to_id: params.toId,
+          ...(params.toDeviceId ? { to_device_id: params.toDeviceId } : {}),
+          signal_kind: params.signalKind,
+          body: params.body,
+        },
+        {
+          azione: 'group-signal',
+          groupId: params.groupId,
+          toId: params.toId,
+        },
+      ),
   };
 };

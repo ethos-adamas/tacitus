@@ -7,7 +7,13 @@ import {
   MAX_GROUP_REVOCATIONS,
   MIN_GROUP_NAME_LENGTH,
 } from '../../../domain/gruppi';
-import { MAX_MESSAGE_LENGTH } from '../../../domain/messaggi';
+import {
+  MAX_GROUP_CALL_PARTICIPANTS,
+  MAX_MESSAGE_LENGTH,
+  MAX_PINNED_MESSAGES_PER_CHAT,
+  MAX_VOICE_BLOB_BYTES,
+  VOICE_BLOB_TTL_SECS,
+} from '../../../domain/messaggi';
 import {
   MASSIMO_BLOCCHI_PER_IDENTITA,
   MAX_RECONNECT_RECEIPTS,
@@ -36,6 +42,10 @@ type GoldenLimits = {
   wsCloseDeviceRevokedCode: number;
   wsCloseDeviceRevokedReason: string;
   wsCloseSessionReplacedReason: string;
+  maxVoiceBlobBytes: number;
+  voiceBlobTtlSecs: number;
+  maxGroupCallParticipants: number;
+  maxPinnedMessagesPerChat: number;
 };
 
 type GoldenFrameEntry = {
@@ -44,7 +54,7 @@ type GoldenFrameEntry = {
   json: Record<string, unknown>;
 };
 
-type WireV3GoldenContract = {
+type WireV4GoldenContract = {
   version: number;
   limits: GoldenLimits;
   errorCodes: string[];
@@ -84,12 +94,12 @@ const readExistingFile = async (
   return fs.readFileSync(resolved, 'utf8');
 };
 
-const loadGoldenContract = async (): Promise<WireV3GoldenContract> => {
+const loadGoldenContract = async (): Promise<WireV4GoldenContract> => {
   const raw = await readExistingFile([
-    '../protocol/contracts/wire_v3_golden.json',
-    'protocol/contracts/wire_v3_golden.json',
+    '../protocol/contracts/wire_v4_golden.json',
+    'protocol/contracts/wire_v4_golden.json',
   ]);
-  return JSON.parse(raw) as WireV3GoldenContract;
+  return JSON.parse(raw) as WireV4GoldenContract;
 };
 
 const loadRelayConnectionSource = async (): Promise<string> =>
@@ -101,7 +111,7 @@ const loadRelayConnectionSource = async (): Promise<string> =>
 const extractEmittedClientWireTypes = (source: string): Set<string> => {
   const emitted = new Set<string>();
   for (const match of source.matchAll(
-    /\b(?:send|sendGroup)\(\s*['"]([^'"]+)['"]/g,
+    /\b(?:send|sendGroup|sendCall)\(\s*['"]([^'"]+)['"]/g,
   )) {
     emitted.add(match[1]);
   }
@@ -111,9 +121,9 @@ const extractEmittedClientWireTypes = (source: string): Set<string> => {
   return emitted;
 };
 
-describe('Cross-language Wire v3 Golden Contract (Frontend)', () => {
-  it('parsa tutti i 48 serverFrames del contratto golden in FrameRelay tipizzati', async () => {
-    // Given: il contratto golden v3 condiviso con il backend Rust
+describe('Cross-language Wire v4 Golden Contract (Frontend)', () => {
+  it('parsa tutti i 58 serverFrames del contratto golden in FrameRelay tipizzati', async () => {
+    // Given: il contratto golden v4 condiviso con il backend Rust
     const golden = await loadGoldenContract();
     const seenTypes = new Set<string>();
 
@@ -126,7 +136,7 @@ describe('Cross-language Wire v3 Golden Contract (Frontend)', () => {
       expect(
         entry.json.v,
         `Versione v non valida per ${entry.expectedType}`,
-      ).toBe(3);
+      ).toBe(4);
       expect(entry.json.type, `Campo type incoerente per ${entry.name}`).toBe(
         entry.expectedType,
       );
@@ -140,10 +150,10 @@ describe('Cross-language Wire v3 Golden Contract (Frontend)', () => {
       return { entry, parsed };
     });
 
-    // Then: tutti e 48 i serverFrames producono un RelayFrame definito e tipizzato
-    expect(golden.version).toBe(3);
-    expect(golden.serverFrames).toHaveLength(48);
-    expect(seenTypes.size).toBe(48);
+    // Then: tutti e 58 i serverFrames producono un RelayFrame definito e tipizzato
+    expect(golden.version).toBe(4);
+    expect(golden.serverFrames).toHaveLength(58);
+    expect(seenTypes.size).toBe(58);
     for (const { entry, parsed } of parsedFrames) {
       expect(
         parsed,
@@ -182,18 +192,18 @@ describe('Cross-language Wire v3 Golden Contract (Frontend)', () => {
     expect(frontendErrorCodes).toEqual(sortedGoldenCodes);
   });
 
-  it('allinea tutti i 12 limiti condivisi e motivi di chiusura WebSocket tra contratto golden e frontend', async () => {
+  it('allinea tutti i 16 limiti condivisi e motivi di chiusura WebSocket tra contratto golden e frontend', async () => {
     // Given: i limiti del contratto golden, le costanti di dominio TS e il sorgente di relayConnection.ts
     const [golden, relayConnectionSource] = await Promise.all([
       loadGoldenContract(),
       loadRelayConnectionSource(),
     ]);
 
-    // When: si estraggono i 12 limiti dal contratto golden
+    // When: si estraggono i 16 limiti dal contratto golden
     const { limits } = golden;
 
-    // Then: tutte e 12 le voci del contratto coincidono con le costanti TS e la gestione close in relayConnection.ts
-    expect(Object.keys(limits)).toHaveLength(12);
+    // Then: tutte e 16 le voci del contratto coincidono con le costanti TS e la gestione close in relayConnection.ts
+    expect(Object.keys(limits)).toHaveLength(16);
     expect(limits.maxMessageLength).toBe(MAX_MESSAGE_LENGTH);
     expect(limits.maxReconnectReceipts).toBe(MAX_RECONNECT_RECEIPTS);
     expect(limits.maxBlocksPerIdentity).toBe(MASSIMO_BLOCCHI_PER_IDENTITA);
@@ -203,6 +213,10 @@ describe('Cross-language Wire v3 Golden Contract (Frontend)', () => {
     expect(limits.maxGroupMembers).toBe(MAX_GROUP_MEMBERS);
     expect(limits.maxGroupPendingInvites).toBe(MAX_GROUP_PENDING_INVITES);
     expect(limits.maxGroupRevocations).toBe(MAX_GROUP_REVOCATIONS);
+    expect(limits.maxVoiceBlobBytes).toBe(MAX_VOICE_BLOB_BYTES);
+    expect(limits.voiceBlobTtlSecs).toBe(VOICE_BLOB_TTL_SECS);
+    expect(limits.maxGroupCallParticipants).toBe(MAX_GROUP_CALL_PARTICIPANTS);
+    expect(limits.maxPinnedMessagesPerChat).toBe(MAX_PINNED_MESSAGES_PER_CHAT);
 
     expect(relayConnectionSource).toContain(
       `closeCode === ${limits.wsCloseDeviceRevokedCode}`,
@@ -215,8 +229,8 @@ describe('Cross-language Wire v3 Golden Contract (Frontend)', () => {
     );
   });
 
-  it('copre in relayConnection.ts tutti e soli i 30 tipi unici di clientFrames del contratto golden', async () => {
-    // Given: i 30 clientFrames del contratto golden e il sorgente di relayConnection.ts
+  it('copre in relayConnection.ts tutti e soli i 38 tipi unici di clientFrames del contratto golden', async () => {
+    // Given: i 38 clientFrames del contratto golden e il sorgente di relayConnection.ts
     const [golden, relayConnectionSource] = await Promise.all([
       loadGoldenContract(),
       loadRelayConnectionSource(),
@@ -232,7 +246,7 @@ describe('Cross-language Wire v3 Golden Contract (Frontend)', () => {
       expect(
         entry.json.v,
         `Versione v non valida per client frame ${entry.expectedType}`,
-      ).toBe(3);
+      ).toBe(4);
       expect(
         entry.json.type,
         `Campo type incoerente per client frame ${entry.name}`,
@@ -243,9 +257,9 @@ describe('Cross-language Wire v3 Golden Contract (Frontend)', () => {
       relayConnectionSource,
     );
 
-    // Then: esistono esattamente 30 tipi unici e ogni tipo è presente ed emesso in relayConnection.ts
-    expect(golden.clientFrames).toHaveLength(30);
-    expect(uniqueClientTypes.size).toBe(30);
+    // Then: esistono esattamente 38 tipi unici e ogni tipo è presente ed emesso in relayConnection.ts
+    expect(golden.clientFrames).toHaveLength(38);
+    expect(uniqueClientTypes.size).toBe(38);
     for (const wireType of uniqueClientTypes) {
       expect(
         relayConnectionSource.includes(`'${wireType}'`) ||

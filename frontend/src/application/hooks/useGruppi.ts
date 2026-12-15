@@ -20,9 +20,13 @@ import type { TacitusId } from '../../domain/tacitusId';
 import { toBase64Url } from '../../infrastructure/encoding/base64Url';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { sign } from '../../infrastructure/identity/identityProvider';
+import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
+import { prepareAndUploadVoiceMessage } from '../media/voiceMessaging';
 import {
   invioMessaggioGruppoRichiesto,
+  messaggioGruppoFissatoRichiesto,
+  messaggioVocaleGruppoRichiesto,
   reazioneGruppoRichiesta,
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
@@ -495,6 +499,23 @@ export const useAzioniGruppi = () => {
     [dispatch],
   );
 
+  const inviaMessaggioVocale = useCallback(
+    async (groupId: GroupId, clip: RecordedVoiceClip): Promise<void> => {
+      const identita = leggiIdentitaLocale();
+      const gruppo = store.getState().gruppi.perGruppo[groupId];
+      if (!gruppo || gruppo.stato !== 'attivo') {
+        throw new Error('Il gruppo non è attivo.');
+      }
+      const vocale = await prepareAndUploadVoiceMessage(identita, clip);
+      const latest = store.getState().gruppi.perGruppo[groupId];
+      if (!latest || latest.stato !== 'attivo') {
+        throw new Error('Il gruppo non è attivo.');
+      }
+      dispatch(messaggioVocaleGruppoRichiesto({ groupId, vocale }));
+    },
+    [dispatch, store],
+  );
+
   const selezionaGruppo = useCallback(
     (groupId: GroupId | undefined): void => {
       dispatch(gruppoSelezionato(groupId));
@@ -512,6 +533,15 @@ export const useAzioniGruppi = () => {
   const reagisciGruppo = useCallback(
     (groupId: GroupId, targetMessageId: string, emoji: string | null): void => {
       dispatch(reazioneGruppoRichiesta({ groupId, targetMessageId, emoji }));
+    },
+    [dispatch],
+  );
+
+  const fissaMessaggioGruppo = useCallback(
+    (groupId: GroupId, targetMessageId: string, fissato: boolean): void => {
+      dispatch(
+        messaggioGruppoFissatoRichiesto({ groupId, targetMessageId, fissato }),
+      );
     },
     [dispatch],
   );
@@ -549,8 +579,10 @@ export const useAzioniGruppi = () => {
     eliminaCronologiaLocale,
     eliminaGruppo,
     esciDalGruppo,
+    fissaMessaggioGruppo,
     impostaRispostaGruppo,
     inviaMessaggioGruppo,
+    inviaMessaggioVocale,
     invitaContatto,
     reagisciGruppo,
     rifiutaInvito,

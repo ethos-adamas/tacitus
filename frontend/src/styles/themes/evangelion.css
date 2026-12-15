@@ -1141,10 +1141,55 @@
   box-shadow: var(--eva-glow);
 }
 
+/* Pinned Messages Chained Banner, Indicator & Dialog */
+:root[data-theme='evangelion'] .pinned-message-banner {
+  border-bottom-color: var(--line-strong);
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 0 var(--action);
+}
+
+:root[data-theme='evangelion'] .pinned-banner-bar {
+  background: var(--line);
+}
+
+:root[data-theme='evangelion'] .pinned-banner-bar.active {
+  background: var(--action);
+  box-shadow: var(--eva-glow);
+}
+
+:root[data-theme='evangelion'] .pinned-banner-label {
+  color: var(--action);
+  letter-spacing: 0.04em;
+}
+
+:root[data-theme='evangelion']
+  .pinned-banner-actions
+  .icon-button:hover:not(:disabled) {
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .message-pin-indicator {
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .pinned-dialog-item {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .pinned-dialog-item:hover {
+  border-color: var(--action);
+}
+
+:root[data-theme='evangelion'] .pinned-dialog-unpin:hover:not(:disabled) {
+  color: var(--eva-alert);
+}
+
 @media (forced-colors: active) {
   :root[data-theme='evangelion'] .contact-renamed-icon,
   :root[data-theme='evangelion'] .conversation-title .contact-renamed-icon,
-  :root[data-theme='evangelion'] .chat-pin-icon {
+  :root[data-theme='evangelion'] .chat-pin-icon,
+  :root[data-theme='evangelion'] .message-pin-indicator {
     color: currentColor;
     opacity: 1;
   }

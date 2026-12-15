@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseGroupId } from '../../../domain/gruppi';
+import type { MessaggioVocale } from '../../../domain/messaggi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
   MAX_OUTBOX_ITEMS,
@@ -17,6 +18,17 @@ const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const BOB_ID = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const GROUP_A = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const GROUP_B = parseGroupId('6G6DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+const SAMPLE_VOICE: MessaggioVocale = {
+  blobId: 'voiceBlobOutboxTest00001',
+  key: 'A'.repeat(43),
+  iv: 'B'.repeat(16),
+  sha256: 'C'.repeat(43),
+  mimeType: 'audio/webm;codecs=opus',
+  durationMs: 2_500,
+  sizeBytes: 4_096,
+  waveform: [10, 40, 80, 30],
+};
 
 const makeContactMessage = (
   id: string,
@@ -79,6 +91,13 @@ describe('outboxSlice', () => {
         emoji: '🔥',
         creatoIl: 1_001,
       },
+      {
+        id: 'cv1',
+        kind: 'contatto.vocale',
+        contattoId: ALICE_ID,
+        vocale: SAMPLE_VOICE,
+        creatoIl: 1_001,
+      },
       makeContactMessage('c2', BOB_ID),
       {
         id: 'g1',
@@ -96,6 +115,13 @@ describe('outboxSlice', () => {
         creatoIl: 1_003,
       },
       {
+        id: 'gv1',
+        kind: 'gruppo.vocale',
+        groupId: GROUP_A,
+        vocale: SAMPLE_VOICE,
+        creatoIl: 1_003,
+      },
+      {
         id: 'g2',
         kind: 'gruppo.messaggio',
         groupId: GROUP_B,
@@ -109,7 +135,13 @@ describe('outboxSlice', () => {
     state = outboxReducer(state, outboxContattoPulita(ALICE_ID));
 
     // Then
-    expect(state.items.map(item => item.id)).toEqual(['c2', 'g1', 'gr1', 'g2']);
+    expect(state.items.map(item => item.id)).toEqual([
+      'c2',
+      'g1',
+      'gr1',
+      'gv1',
+      'g2',
+    ]);
 
     // When: rimuove voci di GROUP_A
     state = outboxReducer(state, outboxGruppoPulita(GROUP_A));

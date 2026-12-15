@@ -8,12 +8,19 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import {
+  registerCallManager,
+  unregisterCallManager,
+} from '../../../application/hooks/useChiamate';
+import { chiamataAvviata } from '../../../application/store/chiamateSlice';
+import {
   conversazioneSelezionata,
   conversazioniCaricate,
 } from '../../../application/store/conversazioniSlice';
 import {
   contattoAssociato,
   invioMessaggioRichiesto,
+  messaggioFissatoApplicato,
+  messaggioFissatoRichiesto,
   messaggioInviato,
   messaggioRicevuto,
   presenzaContattoCambiata,
@@ -30,7 +37,9 @@ import {
   selectElencoConversazioni,
 } from '../../../application/store/selectors';
 import { createTestStore } from '../../../application/store/store';
+import { chiavePartecipanteChiamata } from '../../../domain/chiamate';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import type { CallManager } from '../../../infrastructure/calls/callManager';
 import { REACTION_FREQUENCY_KEY } from '../../../infrastructure/emoji/reactionFrequency';
 import Conversation from '../Conversation';
 
@@ -1041,5 +1050,397 @@ describe('Conversation render isolation', () => {
 
     // Then
     expect(screen.getByText('La conversazione è vuota.')).toBeDefined();
+  });
+
+  it('permette di rispondere direttamente con doppio click su un messaggio 1:1, pulendo la selezione e mettendo a fuoco il compositore', () => {
+    // Given: conversazione attiva con un messaggio ricevuto contenente anche un link e una reazione
+    const removeAllRanges = vi.fn();
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => 'Ciao',
+      removeAllRanges,
+    } as unknown as Selection);
+    const { store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+    act(() => {
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'msg-dbl-1',
+            direzione: 'ricevuto',
+            testo: 'Controlla https://tacitus.app appena puoi',
+            creatoIl: 1_700_000_000_000,
+            reazioni: { [aliceId]: '👍' },
+          },
+        }),
+      );
+    });
+
+    // When: doppio click sul link o sulla reazione -> ignorato
+    fireEvent.doubleClick(
+      screen.getByRole('link', { name: 'https://tacitus.app' }),
+    );
+    fireEvent.doubleClick(screen.getByRole('button', { name: '👍' }));
+
+    // Then: nessuna risposta impostata
+    expect(
+      store.getState().conversazioni.perContatto[bobId].rispostaInCorso,
+    ).toBeUndefined();
+
+    // When: doppio click sul testo del messaggio
+    fireEvent.doubleClick(screen.getByText(/Controlla/));
+
+    // Then: risposta impostata con autore/estratto corretti, selezione pulita e textarea a fuoco
+    expect(removeAllRanges).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Rispondi a bob')).toBeDefined();
+    expect(
+      store.getState().conversazioni.perContatto[bobId].rispostaInCorso,
+    ).toEqual({
+      messageId: 'msg-dbl-1',
+      senderId: bobId,
+      excerpt: 'Controlla https://tacitus.app appena puoi',
+    });
+    const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it('mostra PinnedMessageBanner, indicatore pin sulla bolla, cicla i messaggi fissati e disabilita Fissa messaggio se offline senza sessione', () => {
+    // Given: conversazione attiva online e pronta con due messaggi fissati
+    const { store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+    act(() => {
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'pin-m1',
+            direzione: 'ricevuto',
+            testo: 'Primo fissato 1:1',
+            creatoIl: 1_000,
+          },
+        }),
+      );
+      store.dispatch(
+        messaggioRicevuto({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'pin-m2',
+            direzione: 'ricevuto',
+            testo: 'Secondo fissato 1:1',
+            creatoIl: 2_000,
+          },
+        }),
+      );
+      store.dispatch(
+        messaggioFissatoApplicato({
+          tacitusId: bobId,
+          targetMessageId: 'pin-m1',
+          fissato: true,
+          fissatoIl: 1_100,
+          fissatoDa: aliceId,
+        }),
+      );
+      store.dispatch(
+        messaggioFissatoApplicato({
+          tacitusId: bobId,
+          targetMessageId: 'pin-m2',
+          fissato: true,
+          fissatoIl: 2_100,
+          fissatoDa: bobId,
+        }),
+      );
+    });
+
+    // Then: il banner parte dal più recente (#2/2) e le bolle fissate mostrano l'icona pin
+    expect(screen.getByText('Messaggio fissato #2/2')).toBeDefined();
+    expect(document.querySelectorAll('.message-pin-indicator')).toHaveLength(2);
+
+    // When: clicca sul banner -> cicla al precedente (#1/2)
+    fireEvent.click(
+      document.querySelector('.pinned-banner-main') as HTMLButtonElement,
+    );
+    expect(screen.getByText('Messaggio fissato #1/2')).toBeDefined();
+
+    // When: tasto destro su pin-m1 -> mostra "Rimuovi dai fissati" e invoca messaggioFissatoRichiesto
+    const msgOne = document.querySelector(
+      '[data-message-id="pin-m1"]',
+    ) as HTMLElement;
+    fireEvent.contextMenu(msgOne, { clientX: 90, clientY: 90 });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Rimuovi dai fissati' }),
+    );
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      messaggioFissatoRichiesto({
+        tacitusId: bobId,
+        targetMessageId: 'pin-m1',
+        fissato: false,
+      }),
+    );
+
+    // When: chat offline senza sessione pronta -> il pulsante Fissa messaggio nel menu è disabilitato
+    cleanup();
+    const { store: offlineStore } = renderConversation({
+      relayOnline: false,
+      contactOnline: false,
+      offlineCapable: false,
+      ready: false,
+      withLocalIdentity: true,
+    });
+    act(() => {
+      offlineStore.dispatch(
+        messaggioRicevuto({
+          tacitusId: bobId,
+          messaggio: {
+            id: 'offline-m1',
+            direzione: 'ricevuto',
+            testo: 'Offline senza sessione',
+            creatoIl: 3_000,
+          },
+        }),
+      );
+    });
+    fireEvent.contextMenu(
+      document.querySelector('[data-message-id="offline-m1"]') as HTMLElement,
+      { clientX: 90, clientY: 90 },
+    );
+    const pinBtn = screen.getByRole('button', {
+      name: 'Fissa messaggio',
+    }) as HTMLButtonElement;
+    expect(pinBtn.disabled).toBe(true);
+  });
+});
+
+describe('Conversation messaggi vocali e chiamate E2EE 1:1', () => {
+  afterEach(() => {
+    cleanup();
+    unregisterCallManager();
+    vi.restoreAllMocks();
+  });
+
+  it('collega il pulsante microfono vocale abilitato online e disabilitato offline o su relazione inattiva', () => {
+    // Given: relazione attiva e relay online
+    const { store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+
+    // Then: pulsante microfono vocale presente e abilitato con bozza vuota
+    const micButton = screen.getByRole('button', {
+      name: 'Registra messaggio vocale',
+    }) as HTMLButtonElement;
+    expect(micButton.disabled).toBe(false);
+
+    // When: relay va offline -> pulsante microfono disabilitato
+    act(() => {
+      store.dispatch(relayDisconnesso());
+    });
+    expect(micButton.disabled).toBe(true);
+
+    // When: relay torna online ma la relazione viene disattivata -> disabilitato
+    act(() => {
+      store.dispatch(relayConnesso());
+      store.dispatch(relazioneDisattivata(bobId));
+    });
+    expect(micButton.disabled).toBe(true);
+  });
+
+  it('mostra i pulsanti chiamata vocale/video nell’intestazione con stato disabilitato/tooltip e avvia la chiamata sul CallManager', () => {
+    // Given: CallManager mock registrato e contatto online con sessione pronta
+    const avviaChiamataContatto = vi.fn(async () => true);
+    registerCallManager({
+      avviaChiamataContatto,
+      alternaMicrofono: vi.fn(async () => undefined),
+      alternaWebcam: vi.fn(async () => undefined),
+      cambiaDispositivoAudio: vi.fn(async () => undefined),
+      cambiaDispositivoVideo: vi.fn(async () => undefined),
+      elencaDispositivi: vi.fn(async () => ({
+        audioInputs: [],
+        videoInputs: [],
+      })),
+      impostaVistaEspansaMobile: vi.fn(),
+      terminaChiamata: vi.fn(),
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 0,
+      getLocalStream: () => undefined,
+      getRemoteStream: () => undefined,
+    } as unknown as CallManager);
+
+    const { store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+
+    const audioBtn = screen.getByRole('button', {
+      name: 'Avvia chiamata vocale',
+    }) as HTMLButtonElement;
+    const videoBtn = screen.getByRole('button', {
+      name: 'Avvia videochiamata',
+    }) as HTMLButtonElement;
+    expect(audioBtn.disabled).toBe(false);
+    expect(videoBtn.disabled).toBe(false);
+
+    // When: clicca chiamata vocale e videochiamata
+    fireEvent.click(audioBtn);
+    fireEvent.click(videoBtn);
+
+    // Then
+    expect(avviaChiamataContatto).toHaveBeenNthCalledWith(1, bobId, {
+      video: false,
+    });
+    expect(avviaChiamataContatto).toHaveBeenNthCalledWith(2, bobId, {
+      video: true,
+    });
+
+    // When: il contatto va offline -> pulsanti disabilitati con tooltip italiano chiaro
+    act(() => {
+      store.dispatch(
+        presenzaContattoCambiata({
+          tacitusId: bobId,
+          online: false,
+          offlineCapable: true,
+        }),
+      );
+    });
+    expect(audioBtn.disabled).toBe(true);
+    expect(videoBtn.disabled).toBe(true);
+    expect(audioBtn.title).toContain('online');
+
+    // When: la relazione diventa da-riattivare -> spariscono i pulsanti chiamata e ricompare Riattiva
+    act(() => {
+      store.dispatch(relazioneDisattivata(bobId));
+    });
+    expect(
+      screen.queryByRole('button', { name: 'Avvia chiamata vocale' }),
+    ).toBeNull();
+    expect(screen.getByRole('button', { name: 'Riattiva' })).toBeDefined();
+  });
+
+  it('mostra CallStage dentro la conversazione attiva con nome locale del contatto e collega controlli e selezione dispositivi', async () => {
+    // Given
+    const alternaMicrofono = vi.fn(async () => undefined);
+    const alternaWebcam = vi.fn(async () => undefined);
+    const terminaChiamata = vi.fn();
+    const impostaVistaEspansaMobile = vi.fn();
+    const cambiaDispositivoAudio = vi.fn(async () => undefined);
+    const elencaDispositivi = vi.fn(async () => ({
+      audioInputs: [{ deviceId: 'mic-usb', label: 'Microfono USB' }],
+      videoInputs: [],
+    }));
+    registerCallManager({
+      avviaChiamataContatto: vi.fn(async () => true),
+      alternaMicrofono,
+      alternaWebcam,
+      cambiaDispositivoAudio,
+      cambiaDispositivoVideo: vi.fn(async () => undefined),
+      elencaDispositivi,
+      impostaVistaEspansaMobile,
+      terminaChiamata,
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 0,
+      getLocalStream: () => undefined,
+      getRemoteStream: () => undefined,
+    } as unknown as CallManager);
+
+    const { store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+    const bobKey = chiavePartecipanteChiamata(bobId, 'dev-bob');
+
+    // When: contatto rinominato localmente e chiamata attiva con Bob
+    act(() => {
+      store.dispatch(
+        contattoNicknameLocaleImpostato({
+          tacitusId: bobId,
+          nicknameLocale: 'Roberto Studio',
+        }),
+      );
+      store.dispatch(
+        chiamataAvviata({
+          callId: 'call-1to1-1',
+          scopeKind: 'contatto',
+          scopeId: bobId,
+          stato: 'attiva',
+          videoLocale: false,
+          audioMuto: false,
+          parlandoLocale: false,
+          modalitaE2ee: 'sframe-dtls',
+          epocaChiave: 0,
+          iniziataIl: 1_000,
+          connessaIl: 1_000,
+          partecipanti: {
+            [bobKey]: {
+              chiave: bobKey,
+              tacitusId: bobId,
+              deviceId: 'dev-bob',
+              video: false,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+          },
+          vistaEspansaMobile: false,
+        }),
+      );
+    });
+
+    // Then: CallStage visibile con nome locale risolto e pulsanti header chiamata disabilitati
+    const stage = screen.getByRole('region', {
+      name: 'Chiamata con Roberto Studio',
+    });
+    expect(stage.textContent).toContain('Roberto Studio');
+    expect(stage.textContent).toContain('alice (Tu)');
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Avvia chiamata vocale',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    // When: clicca mute, video, espandi, dispositivi e termina chiamata
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Disattiva microfono' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Attiva fotocamera' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Espandi schermata chiamata' }),
+    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Dispositivi audio e video' }),
+      );
+      await Promise.resolve();
+    });
+    expect(elencaDispositivi).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Microfono USB' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Termina chiamata' }));
+
+    // Then
+    expect(alternaMicrofono).toHaveBeenCalledTimes(1);
+    expect(alternaWebcam).toHaveBeenCalledTimes(1);
+    expect(impostaVistaEspansaMobile).toHaveBeenCalledWith(true);
+    expect(cambiaDispositivoAudio).toHaveBeenCalledWith('mic-usb');
+    expect(terminaChiamata).toHaveBeenCalledWith('hangup');
   });
 });

@@ -1,7 +1,11 @@
 import type { Conversazione } from './conversazioni';
 import type { ChiaveChat } from './elencoChat';
 import type { GroupId, Gruppo } from './gruppi';
-import type { ContattoCondiviso, RiferimentoRisposta } from './messaggi';
+import type {
+  ContattoCondiviso,
+  MessaggioVocale,
+  RiferimentoRisposta,
+} from './messaggi';
 import type { MessaggiSalvati } from './messaggiSalvati';
 import type {
   Blocco,
@@ -43,6 +47,23 @@ export type OutboxItem =
     }
   | {
       id: string;
+      kind: 'contatto.pin';
+      contattoId: TacitusId;
+      messageId: string;
+      pinned: boolean;
+      pinnedAt: number;
+      creatoIl: number;
+      previousPinned?: { fissatoIl: number; fissatoDa: TacitusId } | null;
+    }
+  | {
+      id: string;
+      kind: 'contatto.vocale';
+      contattoId: TacitusId;
+      vocale: MessaggioVocale;
+      creatoIl: number;
+    }
+  | {
+      id: string;
       kind: 'gruppo.messaggio';
       groupId: GroupId;
       testo: string;
@@ -58,6 +79,23 @@ export type OutboxItem =
       messageId: string;
       emoji: string | null;
       creatoIl: number;
+    }
+  | {
+      id: string;
+      kind: 'gruppo.pin';
+      groupId: GroupId;
+      messageId: string;
+      pinned: boolean;
+      pinnedAt: number;
+      creatoIl: number;
+      previousPinned?: { fissatoIl: number; fissatoDa: TacitusId } | null;
+    }
+  | {
+      id: string;
+      kind: 'gruppo.vocale';
+      groupId: GroupId;
+      vocale: MessaggioVocale;
+      creatoIl: number;
     };
 
 export type PersistedConversazioni = {
@@ -70,7 +108,7 @@ export type PersistedGruppi = {
 
 export type PersistedMessaggiSalvati = Pick<
   MessaggiSalvati,
-  'bozza' | 'messaggi'
+  'bozza' | 'messaggi' | 'messaggiFissati'
 >;
 
 export type PersistedRelazioni = {

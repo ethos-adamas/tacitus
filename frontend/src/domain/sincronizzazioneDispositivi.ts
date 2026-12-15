@@ -47,6 +47,15 @@ export type OperazioneSync =
       emoji: string | null;
     }
   | {
+      kind: 'messaggio.fissa';
+      scopeKind: 'contatto' | 'gruppo' | 'salvati';
+      scopeId: string;
+      targetMessageId: string;
+      fissato: boolean;
+      fissatoIl: number;
+      fissatoDa: TacitusId;
+    }
+  | {
       kind: 'lettura.avanza';
       scopeKind: 'contatto' | 'gruppo';
       scopeId: string;
