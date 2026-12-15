@@ -643,6 +643,35 @@ describe('usePinnedChatDrag', () => {
     expect(list.getAttribute('data-reordering')).toBeNull();
     expect(items[0].getAttribute('data-dragging')).toBeNull();
     expect(onReorder).not.toHaveBeenCalled();
+
+    // When: su touch il trasferimento di implicit pointer capture da .pinned-drag-handle a .pinned-chat-item emette lostpointercapture con bubbling dal figlio
+    const handle = items[0].querySelector('.pinned-drag-handle') as HTMLElement;
+    fireEvent.pointerDown(handle, {
+      pointerId: 24,
+      pointerType: 'touch',
+      button: 0,
+      isPrimary: true,
+      clientY: 30,
+    });
+    fireEvent.pointerMove(window, {
+      pointerId: 24,
+      pointerType: 'touch',
+      clientY: 100,
+    });
+    expect(getIsDragging()).toBe(true);
+    const childLostCapture = new Event('lostpointercapture', { bubbles: true });
+    Object.defineProperty(childLostCapture, 'pointerId', { value: 24 });
+    handle.dispatchEvent(childLostCapture);
+
+    // Then: il bubbling dal figlio NON annulla il drag attivo e il rilascio completa il riordino
+    expect(getIsDragging()).toBe(true);
+    expect(items[0].getAttribute('data-dragging')).toBe('true');
+    fireEvent.pointerUp(window, {
+      pointerId: 24,
+      pointerType: 'touch',
+      clientY: 100,
+    });
+    expect(onReorder).toHaveBeenCalledWith(aliceKey, 1);
   });
 
   it('compensa lo scroll del contenitore .conversation-list durante il drag aggiornando transform e indice target', () => {

@@ -660,6 +660,7 @@ export const usePinnedChatDrag = ({
       };
 
       const handleLostPointerCapture = (lostEvent: Event) => {
+        if (lostEvent.target !== captureTarget) return;
         const current = sessionRef.current;
         if (!current || !current.active) return;
         const pointerId = (lostEvent as PointerEvent).pointerId;
