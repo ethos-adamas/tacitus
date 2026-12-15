@@ -22,12 +22,11 @@ type Persona = {
 const THEMES: readonly Theme[] = ['light', 'dark', 'retro', 'evangelion'];
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 } as const;
 const MOBILE_VIEWPORT = { width: 390, height: 844 } as const;
-const SCRATCH_DIR =
-  '/home/daniele/.gemini/antigravity-cli/brain/a3070561-9bbe-47b3-b193-816f3e1faf81/scratch';
-
-mkdirSync(SCRATCH_DIR, { recursive: true });
+const SCRATCH_DIR = process.env.TACITUS_E2E_SCREENSHOT_DIR;
 
 const saveScreenshot = async (page: Page, filename: string): Promise<void> => {
+  if (!SCRATCH_DIR) return;
+  mkdirSync(SCRATCH_DIR, { recursive: true });
   await page.screenshot({ path: join(SCRATCH_DIR, filename) });
 };
 
