@@ -208,7 +208,7 @@ export const useAzioniGruppi = () => {
   );
 
   const invitaContatto = useCallback(
-    async (groupId: GroupId, targetId: TacitusId): Promise<void> => {
+    async (groupId: GroupId, targetId: TacitusId): Promise<boolean> => {
       try {
         const identita = leggiIdentitaLocale();
         const state = store.getState();
@@ -258,7 +258,7 @@ export const useAzioniGruppi = () => {
         );
 
         const latest = store.getState().gruppi.perGruppo[groupId];
-        if (!latest || latest.stato !== 'attivo') return;
+        if (!latest || latest.stato !== 'attivo') return false;
 
         const creatorIdentityNickname =
           latest.certificatoMembro.creatoreIdentityNickname ??
@@ -285,10 +285,12 @@ export const useAzioniGruppi = () => {
             },
           }),
         );
+        return true;
       } catch (reason) {
         dispatch(
           erroreMostrato(errorMessage(reason, 'Invio invito non riuscito.')),
         );
+        return false;
       }
     },
     [dispatch, store],

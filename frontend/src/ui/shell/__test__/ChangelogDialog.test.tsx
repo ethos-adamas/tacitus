@@ -5,7 +5,6 @@ import { version } from '../../../../package.json';
 import { changelogSegnatoComeLetto } from '../../../application/store/changelogSlice';
 import { createTestStore } from '../../../application/store/store';
 import ChangelogDialog from '../ChangelogDialog';
-import { GITHUB_REPO_URL } from '../GitHubLink';
 
 const stubMemoryLocalStorage = () => {
   const storage = new Map<string, string>();
@@ -29,7 +28,7 @@ describe('ChangelogDialog', () => {
     vi.restoreAllMocks();
   });
 
-  it('mostra le versioni reali dal CHANGELOG.md inclusa v3.4.0 formattando grassetto, corsivo e codice senza marcatori grezzi', async () => {
+  it('espande solo l’ultima versione all’apertura, comprime le precedenti e formatta il markdown quando vengono aperte', async () => {
     // Given
     const store = createTestStore();
     store.dispatch(changelogSegnatoComeLetto(version));
@@ -41,20 +40,61 @@ describe('ChangelogDialog', () => {
       </Provider>,
     );
 
-    // Then
+    // Then: nessuna descrizione ridondante; ultima versione espansa, versioni precedenti chiuse
     expect(
       screen.getByRole('heading', { name: 'Novità e versioni' }),
     ).toBeDefined();
     expect(
-      screen.getByText('Cosa è cambiato in Tacitus versione dopo versione.'),
-    ).toBeDefined();
-    expect(
-      await screen.findByRole('heading', { name: 'v3.4.0' }),
-    ).toBeDefined();
-    expect(screen.getByRole('heading', { name: 'v3.3.0' })).toBeDefined();
-    expect(screen.getByRole('heading', { name: 'v0.1.0' })).toBeDefined();
+      screen.queryByText('Cosa è cambiato in Tacitus versione dopo versione.'),
+    ).toBeNull();
+
+    const latestHeading = await screen.findByRole('heading', {
+      name: new RegExp(`^v${version.replaceAll('.', '\\.')}\\b`),
+    });
+    expect(latestHeading.tagName).toBe('H3');
+    const latestToggle = latestHeading.querySelector(
+      'button.changelog-release-toggle',
+    ) as HTMLButtonElement | null;
+    expect(latestToggle).not.toBeNull();
+    expect(latestToggle?.querySelector('h3')).toBeNull();
+    expect(latestToggle?.getAttribute('aria-expanded')).toBe('true');
+    const latestPanelId = latestToggle?.getAttribute('aria-controls');
+    expect(latestPanelId).toBeTruthy();
+    expect(document.getElementById(latestPanelId!)).not.toBeNull();
+
+    const v340Heading = screen.getByRole('heading', { name: /^v3\.4\.0\b/ });
+    const v340Toggle = v340Heading.querySelector(
+      'button.changelog-release-toggle',
+    ) as HTMLButtonElement | null;
+    expect(v340Toggle).not.toBeNull();
+    expect(v340Toggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(v340Toggle?.getAttribute('aria-controls')).toBeNull();
+    expect(screen.getByRole('heading', { name: /^v3\.3\.0\b/ })).toBeDefined();
+    expect(screen.getByRole('heading', { name: /^v0\.1\.0\b/ })).toBeDefined();
     expect(screen.getByText('19 agosto 2026')).toBeDefined();
 
+    // When: chiude l’ultima versione ed espande v3.4.0, v3.0.0 e v2.4.0
+    fireEvent.click(latestToggle!);
+    expect(latestToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(latestToggle?.getAttribute('aria-controls')).toBeNull();
+    expect(document.getElementById(latestPanelId!)).toBeNull();
+
+    fireEvent.click(v340Toggle!);
+    expect(v340Toggle?.getAttribute('aria-expanded')).toBe('true');
+    const v340PanelId = v340Toggle?.getAttribute('aria-controls');
+    expect(v340PanelId).toBeTruthy();
+    expect(document.getElementById(v340PanelId!)).not.toBeNull();
+
+    const v300Toggle = screen
+      .getByRole('heading', { name: /^v3\.0\.0\b/ })
+      .querySelector('button.changelog-release-toggle') as HTMLButtonElement;
+    const v240Toggle = screen
+      .getByRole('heading', { name: /^v2\.4\.0\b/ })
+      .querySelector('button.changelog-release-toggle') as HTMLButtonElement;
+    fireEvent.click(v300Toggle);
+    fireEvent.click(v240Toggle);
+
+    // Then: markdown formattato correttamente senza marcatori grezzi
     const list = document.querySelector('.changelog-list');
     expect(list).not.toBeNull();
     const listText = list?.textContent ?? '';
@@ -103,14 +143,14 @@ describe('ChangelogDialog', () => {
     expect(statusBadge?.getAttribute('data-status')).toBe('unread');
 
     const currentHeading = await screen.findByRole('heading', {
-      name: `v${version}`,
+      name: new RegExp(`^v${version.replaceAll('.', '\\.')}\\b`),
     });
     const currentArticle = currentHeading.closest('article.changelog-release');
     expect(
       currentArticle?.querySelector('.changelog-release-new')?.textContent,
     ).toBe('Nuova');
 
-    const oldHeading = screen.getByRole('heading', { name: 'v3.2.0' });
+    const oldHeading = screen.getByRole('heading', { name: /^v3\.2\.0\b/ });
     const oldArticle = oldHeading.closest('article.changelog-release');
     expect(oldArticle?.querySelector('.changelog-release-new')).toBeNull();
 
@@ -165,7 +205,7 @@ describe('ChangelogDialog', () => {
     expect(badge?.getAttribute('data-status')).toBe('unread');
   });
 
-  it('renderizza nel footer il link cliccabile a GitHub e invoca onClose dal pulsante Chiudi', () => {
+  it('renderizza nel footer soltanto il pulsante Chiudi senza link GitHub e invoca onClose al click', () => {
     // Given
     const store = createTestStore();
     store.dispatch(changelogSegnatoComeLetto(version));
@@ -181,17 +221,10 @@ describe('ChangelogDialog', () => {
     // Then
     const footer = document.querySelector('.changelog-footer');
     expect(footer).not.toBeNull();
-    const githubLink = screen.getByRole('link', {
-      name: 'Apri Tacitus su GitHub',
-    }) as HTMLAnchorElement;
-    expect(footer?.contains(githubLink)).toBe(true);
-    expect(githubLink.getAttribute('href')).toBe(GITHUB_REPO_URL);
-    expect(githubLink.getAttribute('href')).toBe(
-      'https://github.com/ethos-adamas/tacitus',
-    );
-    expect(githubLink.getAttribute('target')).toBe('_blank');
-    expect(githubLink.getAttribute('rel')).toBe('noopener noreferrer');
-    expect(githubLink.textContent).toContain('GitHub');
+    expect(
+      screen.queryByRole('link', { name: 'Apri Tacitus su GitHub' }),
+    ).toBeNull();
+    expect(footer?.querySelector('a')).toBeNull();
 
     // When
     const closeButton = footer?.querySelector('button');

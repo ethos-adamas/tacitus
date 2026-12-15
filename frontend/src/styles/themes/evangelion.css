@@ -166,6 +166,39 @@
   border-bottom-color: var(--line-strong);
 }
 
+:root[data-theme='evangelion'] .pinned-chat-item {
+  box-shadow: inset 0 0 0 1px transparent;
+}
+
+:root[data-theme='evangelion']
+  .pinned-chat-item:hover:not([data-dragging='true']) {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-theme='evangelion']
+  .pinned-chat-item:has(.contact.selected):not([data-dragging='true']) {
+  background: var(--sel);
+  box-shadow:
+    inset 3px 0 0 var(--action),
+    inset 0 0 0 1px var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .pinned-chat-item .contact,
+:root[data-theme='evangelion'] .pinned-chat-item .contact:hover,
+:root[data-theme='evangelion'] .pinned-chat-item .contact.selected {
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-theme='evangelion']
+  .pinned-chat-item
+  .pinned-drag-handle:hover:not(:disabled) {
+  background: transparent;
+  color: var(--action);
+  box-shadow: none;
+}
+
 :root[data-theme='evangelion'] .pinned-chat-item[data-dragging='true'] {
   background: var(--surface-2);
   box-shadow:
@@ -518,13 +551,15 @@
   background: var(--input);
 }
 
-:root[data-theme='evangelion'] .composer:focus-within::before {
+:root[data-theme='evangelion']
+  .composer:has(
+    > .message-input textarea:focus,
+    > .composer-attachment .attachment-menu-trigger:focus-visible,
+    > .emoji-toggle:focus-visible
+  )::before {
+  outline: none;
   border: 2px solid var(--action);
   box-shadow: var(--eva-glow);
-}
-
-:root[data-theme='evangelion'] .composer:focus-within {
-  outline: none;
 }
 
 :root[data-theme='evangelion'] input,
@@ -587,9 +622,8 @@
 
 :root[data-theme='evangelion']
   .ui-button[data-variant='primary']:not(.send):hover:not(:disabled) {
-  background: #ff9c3b;
-  border-color: #ff9c3b;
-  opacity: 1;
+  background: var(--action-hover);
+  border-color: var(--action-hover);
 }
 
 :root[data-theme='evangelion']
@@ -662,8 +696,8 @@
 }
 
 :root[data-theme='evangelion'] .send:hover:not(:disabled) {
-  background: #ff9c3b;
-  border-color: #ff9c3b;
+  background: var(--action-hover);
+  border-color: var(--action-hover);
   color: var(--on-action);
 }
 
@@ -676,7 +710,9 @@
 
 @media (prefers-reduced-motion: no-preference) {
   :root[data-theme='evangelion']
-    button:not(:disabled):not(.contact):not(.local-identity-trigger):active,
+    button:not(:disabled):not(.contact):not(.local-identity-trigger):not(
+      .changelog-release-toggle
+    ):not(.pinned-drag-handle):active,
   :root[data-theme='evangelion'] .download-link:active {
     transform: scale(0.97);
   }
@@ -694,6 +730,25 @@
   border: 2px solid var(--action);
   background: var(--surface);
   box-shadow: var(--overlay-shadow);
+}
+
+:root[data-theme='evangelion'] .mention-suggestion-item:hover,
+:root[data-theme='evangelion'] .mention-suggestion-item:focus-visible {
+  background: var(--hover);
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .mention-suggestion-item.selected,
+:root[data-theme='evangelion'] .mention-suggestion-item[aria-selected='true'] {
+  background: var(--sel);
+  color: var(--action);
+  box-shadow:
+    inset 3px 0 0 var(--action),
+    inset 0 0 0 1px var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .mention-suggestion-at {
+  color: var(--action);
 }
 
 :root[data-theme='evangelion'] .message-context-actions,
@@ -1049,6 +1104,31 @@
   border-bottom-color: var(--line-strong);
 }
 
+:root[data-theme='evangelion'] .changelog-release-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+}
+
+:root[data-theme='evangelion'] .changelog-release-toggle:hover,
+:root[data-theme='evangelion'] .changelog-release-toggle:focus-visible {
+  background: var(--hover);
+  box-shadow: inset 3px 0 0 var(--action);
+}
+
+:root[data-theme='evangelion'] .changelog-release-toggle-icon {
+  color: var(--muted);
+}
+
+:root[data-theme='evangelion']
+  .changelog-release-toggle:hover
+  .changelog-release-toggle-icon,
+:root[data-theme='evangelion']
+  .changelog-release-toggle[aria-expanded='true']
+  .changelog-release-toggle-icon {
+  color: var(--action);
+}
+
 :root[data-theme='evangelion'] .changelog-release-version {
   color: var(--action);
   text-transform: uppercase;
@@ -1059,18 +1139,6 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
   box-shadow: var(--eva-glow);
-}
-
-:root[data-theme='evangelion'] .changelog-github-link {
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-:root[data-theme='evangelion'] .changelog-github-link:hover {
-  background: var(--hover);
-  color: var(--action);
-  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 @media (forced-colors: active) {

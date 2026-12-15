@@ -232,16 +232,40 @@
 .pinned-chat-item {
   position: relative;
   display: flex;
-  align-items: center;
-  gap: 2px;
+  align-items: stretch;
+  gap: 0;
   margin-bottom: 2px;
   border-radius: var(--radius-row);
+  overflow: hidden;
+}
+
+.pinned-chat-item:hover:not([data-dragging='true']) {
+  background: var(--hover);
+}
+
+.pinned-chat-item:has(.contact.selected):not([data-dragging='true']) {
+  background: var(--sel);
 }
 
 .pinned-chat-item .contact {
   flex: 1;
   min-width: 0;
   margin-bottom: 0;
+  border-radius: 0;
+}
+
+.pinned-chat-item:has(.pinned-drag-handle) .contact {
+  padding-inline-end: 4px;
+}
+
+.pinned-chat-item .contact:hover,
+.pinned-chat-item .contact.selected {
+  background: transparent;
+}
+
+.pinned-chat-item .contact:focus-visible,
+.pinned-chat-item .pinned-drag-handle:focus-visible {
+  outline-offset: -2px;
 }
 
 .pinned-chat-item[data-dragging='true'] {
@@ -269,10 +293,15 @@
 
 .pinned-drag-handle {
   flex-shrink: 0;
+  align-self: stretch;
   width: 28px;
   min-width: 28px;
-  height: 36px;
-  min-height: 36px;
+  height: auto;
+  min-height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--muted);
   opacity: 0.4;
   cursor: grab;
@@ -286,6 +315,7 @@
 }
 
 .pinned-drag-handle:hover {
+  background: transparent;
   color: var(--text);
 }
 
@@ -984,8 +1014,8 @@
   .pinned-drag-handle {
     width: 36px;
     min-width: 36px;
-    height: 44px;
-    min-height: 44px;
+    height: auto;
+    min-height: 100%;
     opacity: 0.72;
   }
 }

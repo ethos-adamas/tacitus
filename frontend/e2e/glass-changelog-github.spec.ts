@@ -616,19 +616,37 @@ test.describe('Tacitus 3.4.0 — Liquid Glass, Changelog & GitHub Link', () => {
     const dialog = page.getByRole('dialog', { name: 'Novità e versioni' });
     await expect(dialog).toBeVisible();
 
-    // Then: il dialogo mostra v3.4.0 con badge "Nuova", note in italiano semplice, stato e link GitHub nel footer
+    // Then: il dialogo mostra l'ultima versione espansa con badge "Nuova", nessuna descrizione ridondante e nessun link GitHub nel footer
     await expect(dialog).toContainText(`v${CURRENT_VERSION}`);
     await expect(dialog.locator('.changelog-release-new').first()).toHaveText(
       'Nuova',
     );
+    await expect(
+      dialog.getByText('Cosa è cambiato in Tacitus versione dopo versione.'),
+    ).toHaveCount(0);
+    await expect(dialog.locator(`a[href="${GITHUB_REPO_URL}"]`)).toHaveCount(0);
+    await expect(dialog.locator('.changelog-dialog-status')).toContainText(
+      /novità lette ora|già letta/i,
+    );
+
+    // And: l'ultima versione parte espansa mentre v3.4.0 parte chiusa nell'accordion e si espande al clic
+    const currentToggle = dialog.locator('.changelog-release-toggle', {
+      hasText: `v${CURRENT_VERSION}`,
+    });
+    await expect(currentToggle).toHaveAttribute('aria-expanded', 'true');
+    const v340Toggle = dialog.locator('.changelog-release-toggle', {
+      hasText: 'v3.4.0',
+    });
+    await expect(v340Toggle).toBeVisible();
+    if (CURRENT_VERSION !== '3.4.0') {
+      await expect(v340Toggle).toHaveAttribute('aria-expanded', 'false');
+      await v340Toggle.click();
+      await expect(v340Toggle).toHaveAttribute('aria-expanded', 'true');
+    }
     await expect(dialog).toContainText(
       'Vetro satinato sui temi Chiaro e Scuro',
     );
     await expect(dialog).toContainText('Link diretto al progetto su GitHub');
-    await expect(dialog.locator('.changelog-dialog-status')).toContainText(
-      /novità lette ora|già letta/i,
-    );
-    await assertGitHubLink(dialog.locator(`a[href="${GITHUB_REPO_URL}"]`));
 
     // And: nessun termine tecnico o architetturale trapela nel testo mostrato all'utente
     const dialogText = await dialog.innerText();

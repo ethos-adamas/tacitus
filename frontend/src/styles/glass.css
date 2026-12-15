@@ -166,11 +166,18 @@
     0 4px 12px var(--glass-shadow-subtle);
 }
 
-:root[data-surface='glass'] .contact.selected {
+:root[data-surface='glass'] .contact.selected,
+:root[data-surface='glass']
+  .pinned-chat-item:has(.contact.selected):not([data-dragging='true']) {
   background: color-mix(in srgb, var(--sel) 86%, transparent);
   box-shadow:
     inset 0 1px 0 var(--glass-specular),
     0 4px 14px var(--glass-shadow-subtle);
+}
+
+:root[data-surface='glass'] .pinned-chat-item .contact.selected {
+  background: transparent;
+  box-shadow: none;
 }
 
 :root[data-surface='glass'] .pinned-chat-item[data-dragging='true'] {
@@ -394,8 +401,14 @@
   }
 
   :root[data-surface='glass'] .local-identity.selected,
-  :root[data-surface='glass'] .contact.selected {
+  :root[data-surface='glass'] .contact.selected,
+  :root[data-surface='glass']
+    .pinned-chat-item:has(.contact.selected):not([data-dragging='true']) {
     background: var(--sel);
+  }
+
+  :root[data-surface='glass'] .pinned-chat-item .contact.selected {
+    background: transparent;
   }
 
   :root[data-surface='glass'] .settings-panel,

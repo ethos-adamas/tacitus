@@ -18,6 +18,7 @@
   --muted: #64635c;
   --line: #d3d0c7;
   --action: #d2322d;
+  --action-hover: #b82824;
   --on-action: #ffffff;
   --outgoing: #dce5ee;
   --incoming: #eeece6;
@@ -99,7 +100,8 @@
   --text: #efede7;
   --muted: #a29f97;
   --line: #343330;
-  --action: #e8463b;
+  --action: #d2322d;
+  --action-hover: #b82824;
   --on-action: #ffffff;
   --outgoing: #22344a;
   --incoming: #2a2a27;
@@ -170,6 +172,7 @@
   --muted: #7fb279;
   --line: #1f3523;
   --action: #ffb000;
+  --action-hover: #ffc233;
   --on-action: #140e00;
   --outgoing: #133a1f;
   --incoming: #0f1c13;
@@ -220,6 +223,7 @@
   --line: #f0872447;
   --line-strong: #f087249e;
   --action: #f08724;
+  --action-hover: #ff9c3b;
   --on-action: #060405;
   --outgoing: #1d0f06;
   --incoming: #0f0809;

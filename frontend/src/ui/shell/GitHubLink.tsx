@@ -23,33 +23,18 @@ const GitHubIcon = ({ size }: GitHubIconProps) => (
 );
 
 type GitHubLinkProps = {
-  variant?: 'icon' | 'footer';
   className?: string;
 };
 
-export const GitHubLink = ({
-  variant = 'icon',
-  className,
-}: GitHubLinkProps) => (
+export const GitHubLink = ({ className }: GitHubLinkProps) => (
   <a
     href={GITHUB_REPO_URL}
     target="_blank"
     rel="noopener noreferrer"
-    className={
-      variant === 'footer'
-        ? cn('changelog-github-link', className)
-        : cn('icon-button project-github-link', className)
-    }
+    className={cn('icon-button project-github-link', className)}
     aria-label="Apri Tacitus su GitHub"
     title="Apri Tacitus su GitHub">
-    {variant === 'footer' ? (
-      <>
-        <GitHubIcon size={16} />
-        <span>GitHub</span>
-      </>
-    ) : (
-      <GitHubIcon size={18} />
-    )}
+    <GitHubIcon size={18} />
   </a>
 );
 

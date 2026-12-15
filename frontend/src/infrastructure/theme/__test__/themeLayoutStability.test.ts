@@ -1,5 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { cleanup, render } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import MessageBubbleRow from '../../../ui/conversation/MessageBubbleRow';
+import type { MessageBubbleHandlers } from '../../../ui/conversation/useConversationTimeline';
 import { applyTheme } from '../theme';
+
+afterEach(() => {
+  cleanup();
+});
 
 const CORE_STYLESHEETS = [
   'src/styles/tokens.css',
@@ -1061,5 +1070,393 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       /\.attachment-menu-popover\s*\{[^}]*animation:\s*none\s*;/,
     );
     expect(forcedColorsBlock).toMatch(/\.attachment-menu-popover\b/);
+  });
+
+  it('mantiene specificità zero sul reset dei controlli in base.css così i pulsanti primary/danger e .send conservano il contrasto WCAG in tutti i temi', async () => {
+    // Given: i fogli di stile base.css e conversation.css
+    const baseCss = await readStylesheetFile('src/styles/base.css');
+    const conversationCss = await readStylesheetFile(
+      'src/styles/conversation.css',
+    );
+
+    // When: si estraggono il reset dei controlli e le regole delle varianti ui-button e .send
+    const resetBlock = extractRuleBody(
+      baseCss,
+      /:where\(\s*button,\s*input,\s*textarea,\s*select\s*\)\s*\{([^}]+)\}/,
+    );
+    const primaryBlock = extractRuleBody(
+      baseCss,
+      /:where\(\.ui-button\[data-variant='primary'\]\)\s*\{([^}]+)\}/,
+    );
+    const dangerBlock = extractRuleBody(
+      baseCss,
+      /:where\(\.ui-button\[data-variant='danger'\]\)\s*\{([^}]+)\}/,
+    );
+    const sendDisabledBlock = extractRuleBody(
+      conversationCss,
+      /\n\.send:disabled\s*\{([^}]+)\}/,
+    );
+
+    // Then: nessun selettore bare `button, input, textarea, select { color: inherit; }` sovrascrive :where(.ui-button[...])
+    expect(baseCss).not.toMatch(
+      /(?:^|\n)button,\s*input,\s*textarea,\s*select\s*\{/,
+    );
+    expect(resetBlock).toMatch(/color:\s*inherit\s*;/);
+    expect(resetBlock).toMatch(/font:\s*inherit\s*;/);
+    expect(primaryBlock).toMatch(/color:\s*var\(--on-action\)\s*;/);
+    expect(primaryBlock).toMatch(/background:\s*var\(--action\)\s*;/);
+    expect(dangerBlock).toMatch(/color:\s*var\(--danger\)\s*;/);
+    expect(sendDisabledBlock).toMatch(/color:\s*var\(--muted\)\s*;/);
+  });
+
+  it('posiziona le reazioni subito sotto la bolla del messaggio e prima del timestamp <time> con margine compatto', async () => {
+    // Given: un messaggio testuale con reazione e timestamp visibile, oltre alle regole CSS di conversation.css
+    const peerId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const ownId = parseTacitusId('4G4DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const noop = () => undefined;
+    const handlers: MessageBubbleHandlers = {
+      onAlbumLoaded: noop,
+      onOpenPhoto: noop,
+      onJumpToMessage: noop,
+      onToggleReaction: noop,
+      onContextMenu: noop,
+      onPointerDown: noop,
+      onPointerMove: noop,
+      onPointerUp: noop,
+      onPointerCancel: noop,
+    };
+    const conversationCss = await readStylesheetFile(
+      'src/styles/conversation.css',
+    );
+    const reactionsBlock = extractRuleBody(
+      conversationCss,
+      /\n\.message-reactions\s*\{([^}]+)\}/,
+    );
+
+    // When: si renderizza MessageBubbleRow con showTimestamp attivo e una reazione
+    const { container } = render(
+      createElement(MessageBubbleRow, {
+        message: {
+          id: 'msg-1',
+          direzione: 'ricevuto',
+          testo: 'Ciao!',
+          creatoIl: Date.parse('2026-12-15T12:00:00.000Z'),
+          reazioni: { [ownId]: '👍' },
+        },
+        scopeId: peerId,
+        ownId,
+        defaultReplyAuthor: 'Contatto',
+        showTimestamp: true,
+        highlighted: false,
+        reactionsDisabled: false,
+        handlers,
+      }),
+    );
+
+    // Then: nel DOM l'ordine è contenuto (<p>) -> .message-reactions -> <time> e il margine superiore è 2px
+    const bubble = container.querySelector('article.message p');
+    const reactions = container.querySelector(
+      'article.message .message-reactions',
+    );
+    const timestamp = container.querySelector('article.message time');
+    expect(bubble).not.toBeNull();
+    expect(reactions).not.toBeNull();
+    expect(timestamp).not.toBeNull();
+    if (!bubble || !reactions || !timestamp) {
+      throw new Error('Expected bubble, reactions, and timestamp elements');
+    }
+    expect(
+      bubble.compareDocumentPosition(reactions) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      reactions.compareDocumentPosition(timestamp) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(reactionsBlock).toMatch(/margin-top:\s*2px\s*;/);
+  });
+
+  it('unifica .pinned-chat-item e .pinned-drag-handle a piena altezza riga su tutti e 4 i temi senza riquadri staccati', async () => {
+    // Given: i fogli di stile shell.css, glass.css e evangelion.css
+    const shellCss = await readStylesheetFile('src/styles/shell.css');
+    const glassCss = await readStylesheetFile('src/styles/glass.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    // When: si estraggono le regole di .pinned-chat-item, .pinned-drag-handle, pointer: coarse, glass e Evangelion
+    const pinnedItem = extractRuleBody(
+      shellCss,
+      /\n\.pinned-chat-item\s*\{([^}]+)\}/,
+    );
+    const pinnedItemHover = extractRuleBody(
+      shellCss,
+      /\n\.pinned-chat-item:hover:not\(\[data-dragging='true'\]\)\s*\{([^}]+)\}/,
+    );
+    const pinnedItemSelected = extractRuleBody(
+      shellCss,
+      /\n\.pinned-chat-item:has\(\.contact\.selected\):not\(\[data-dragging='true'\]\)\s*\{([^}]+)\}/,
+    );
+    const dragHandle = extractRuleBody(
+      shellCss,
+      /\n\.pinned-drag-handle\s*\{([^}]+)\}/,
+    );
+    const coarseMatch = shellCss.match(
+      /@media\s*\(pointer:\s*coarse\)\s*\{([\s\S]*?)\n\}/,
+    );
+    expect(coarseMatch).not.toBeNull();
+    const coarseHandle = extractRuleBody(
+      coarseMatch?.[1] ?? '',
+      /\.pinned-drag-handle\s*\{([^}]+)\}/,
+    );
+
+    // Then: .pinned-chat-item è il contenitore unico a riga intera e .pinned-drag-handle si estende a piena altezza senza bordo o raggio staccato
+    expect(pinnedItem).toMatch(/display:\s*flex\s*;/);
+    expect(pinnedItem).toMatch(/align-items:\s*stretch\s*;/);
+    expect(pinnedItem).toMatch(/gap:\s*0\s*;/);
+    expect(pinnedItem).toMatch(/overflow:\s*hidden\s*;/);
+    expect(pinnedItemHover).toMatch(/background:\s*var\(--hover\)\s*;/);
+    expect(pinnedItemSelected).toMatch(/background:\s*var\(--sel\)\s*;/);
+
+    expect(dragHandle).toMatch(/align-self:\s*stretch\s*;/);
+    expect(dragHandle).toMatch(/height:\s*auto\s*;/);
+    expect(dragHandle).toMatch(/min-height:\s*100%\s*;/);
+    expect(dragHandle).toMatch(/border:\s*0\s*;/);
+    expect(dragHandle).toMatch(/border-radius:\s*0\s*;/);
+    expect(dragHandle).toMatch(/background:\s*transparent\s*;/);
+    expect(dragHandle).toMatch(/padding:\s*0\s*;/);
+
+    // Then: su touch (pointer: coarse) la fascia grip resta larga 36px a piena altezza riga
+    expect(coarseHandle).toMatch(/width:\s*36px\s*;/);
+    expect(coarseHandle).toMatch(/height:\s*auto\s*;/);
+    expect(coarseHandle).toMatch(/min-height:\s*100%\s*;/);
+    expect(coarseHandle).toMatch(/opacity:\s*0\.72\s*;/);
+
+    // Then: Vetro Satinato e Evangelion evidenziano l'intera riga .pinned-chat-item e azzerano il box interno di .contact / .pinned-drag-handle
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.pinned-chat-item:has\(\.contact\.selected\)/,
+    );
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.pinned-chat-item\s+\.contact\.selected\s*\{[^}]*background:\s*transparent\s*;[^}]*box-shadow:\s*none\s*;/,
+    );
+    expect(evaCss).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\.pinned-chat-item:has\(\.contact\.selected\):not\(\[data-dragging='true'\]\)\s*\{[^}]*inset 3px 0 0 var\(--action\)/,
+    );
+    expect(evaCss).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\.pinned-chat-item\s+\.pinned-drag-handle:hover:not\(:disabled\)\s*\{[^}]*background:\s*transparent\s*;[^}]*box-shadow:\s*none\s*;/,
+    );
+  });
+
+  it('evidenzia il focus solo sulla pillola del compositore (mai attorno a .send), stila le menzioni attive e copre il changelog accordion in Evangelion', async () => {
+    // Given: conversation.css e evangelion.css
+    const conversationCss = await readStylesheetFile(
+      'src/styles/conversation.css',
+    );
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    // When: si estraggono le regole focus di .composer, .send, .mention-suggestion-item e .changelog-release-toggle
+    const composerFocusWithin = extractRuleBody(
+      conversationCss,
+      /\n\.composer:focus-within\s*\{([^}]+)\}/,
+    );
+    const composerPillFocus = extractRuleBody(
+      conversationCss,
+      /\n\.composer:has\([^)]+\)::before\s*\{([^}]+)\}/,
+    );
+    const composerSendFocus = extractRuleBody(
+      conversationCss,
+      /\n\.composer\s*>\s*\.send:focus-visible\s*\{([^}]+)\}/,
+    );
+    const mentionSelected = extractRuleBody(
+      conversationCss,
+      /\.mention-suggestion-item\.selected,\s*\.mention-suggestion-item\[aria-selected='true'\]\s*\{([^}]+)\}/,
+    );
+    const evaComposerPillFocus = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.composer:has\([^)]+\)::before\s*\{([^}]+)\}/,
+    );
+    const evaMentionSelected = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.mention-suggestion-item\.selected,\s*:root\[data-theme='evangelion'\]\s+\.mention-suggestion-item\[aria-selected='true'\]\s*\{([^}]+)\}/,
+    );
+    const evaChangelogToggle = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.changelog-release-toggle\s*\{([^}]+)\}/,
+    );
+
+    // Then: .composer:focus-within rimuove l'outline esterno e l'anello focus evidenzia solo ::before (pillola) o .send separatamente
+    expect(composerFocusWithin).toMatch(/outline:\s*none\s*;/);
+    expect(composerPillFocus).toMatch(
+      /outline:\s*2px solid var\(--focus\)\s*;/,
+    );
+    expect(composerPillFocus).toMatch(/outline-offset:\s*1px\s*;/);
+    expect(composerSendFocus).toMatch(
+      /outline:\s*2px solid var\(--focus\)\s*;/,
+    );
+    expect(evaComposerPillFocus).toMatch(/outline:\s*none\s*;/);
+    expect(evaComposerPillFocus).toMatch(
+      /border:\s*2px solid var\(--action\)\s*;/,
+    );
+    expect(evaComposerPillFocus).toMatch(/box-shadow:\s*var\(--eva-glow\)\s*;/);
+
+    // Then: la voce menzione selezionata da tastiera ha evidenziazione chiara su tutti e 4 i temi
+    expect(mentionSelected).toMatch(/background:/);
+    expect(mentionSelected).toMatch(/inset 3px 0 0 var\(--action\)/);
+    expect(evaMentionSelected).toMatch(/background:\s*var\(--sel\)\s*;/);
+    expect(evaMentionSelected).toMatch(/color:\s*var\(--action\)\s*;/);
+
+    // Then: l'accordion changelog in Evangelion è borderless a piena larghezza senza alterare metriche e colora l'icona in --muted/--action
+    expect(evaChangelogToggle).toMatch(/border:\s*0\s*;/);
+    expect(evaChangelogToggle).toMatch(/background:\s*transparent\s*;/);
+    expect(evaChangelogToggle).not.toMatch(/(?:^|;)\s*(?:min-)?height:/);
+    expect(evaChangelogToggle).not.toMatch(/(?:^|;)\s*padding/);
+    expect(evaCss).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\.changelog-release-toggle-icon\s*\{[^}]*color:\s*var\(--muted\)\s*;/,
+    );
+    expect(evaCss).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\.changelog-release-toggle\[aria-expanded='true'\]\s+\.changelog-release-toggle-icon\s*\{[^}]*color:\s*var\(--action\)\s*;/,
+    );
+  });
+
+  it('garantisce contrasto WCAG AA (>= 4.5:1) su pulsanti primary/hover e @ menzioni in tutti i temi e rimuove .changelog-github-link morto', async () => {
+    // Given: tokens.css, base.css, conversation.css e evangelion.css
+    const tokensCss = await readStylesheetFile('src/styles/tokens.css');
+    const baseCss = await readStylesheetFile('src/styles/base.css');
+    const conversationCss = await readStylesheetFile(
+      'src/styles/conversation.css',
+    );
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    const parseHex = (hex: string): readonly [number, number, number] => {
+      const clean = hex.trim().replace(/^#/, '');
+      return [
+        parseInt(clean.slice(0, 2), 16),
+        parseInt(clean.slice(2, 4), 16),
+        parseInt(clean.slice(4, 6), 16),
+      ];
+    };
+    const mixRgb = (
+      a: readonly [number, number, number],
+      b: readonly [number, number, number],
+      weightA: number,
+    ): readonly [number, number, number] => [
+      Math.round(a[0] * weightA + b[0] * (1 - weightA)),
+      Math.round(a[1] * weightA + b[1] * (1 - weightA)),
+      Math.round(a[2] * weightA + b[2] * (1 - weightA)),
+    ];
+    const luminance = ([r, g, b]: readonly [
+      number,
+      number,
+      number,
+    ]): number => {
+      const channel = (v: number) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    };
+    const contrastRatio = (
+      fg: readonly [number, number, number],
+      bg: readonly [number, number, number],
+    ): number => {
+      const l1 = luminance(fg);
+      const l2 = luminance(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const readToken = (block: string, token: string): string => {
+      const match = block.match(
+        new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})\\s*;`),
+      );
+      expect(match, `Token ${token} mancante`).not.toBeNull();
+      return match?.[1] ?? '#000000';
+    };
+
+    // When: si estraggono i token colore dei 4 temi e le regole primary:hover e .mention-suggestion-at
+    const themeBlocks = [
+      {
+        name: 'light',
+        block: extractRuleBody(tokensCss, /:root\s*\{([^}]+)\}/),
+      },
+      {
+        name: 'dark',
+        block: extractRuleBody(
+          tokensCss,
+          /:root\[data-theme='dark'\]\s*\{([^}]+)\}/,
+        ),
+      },
+      {
+        name: 'retro',
+        block: extractRuleBody(
+          tokensCss,
+          /:root\[data-theme='retro'\]\s*\{([^}]+)\}/,
+        ),
+      },
+      {
+        name: 'evangelion',
+        block: extractRuleBody(
+          tokensCss,
+          /:root\[data-theme='evangelion'\]\s*\{([^}]+)\}/,
+        ),
+      },
+    ] as const;
+
+    const primaryHoverBlock = extractRuleBody(
+      baseCss,
+      /:where\(\.ui-button\[data-variant='primary'\]:hover\)\s*\{([^}]+)\}/,
+    );
+    const mentionAtBlock = extractRuleBody(
+      conversationCss,
+      /\n\.mention-suggestion-at\s*\{([^}]+)\}/,
+    );
+    const evaMentionAtBlock = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.mention-suggestion-at\s*\{([^}]+)\}/,
+    );
+
+    // Then: tutti e 4 i temi soddisfano WCAG AA (>= 4.5:1) su --action, --action-hover e @ menzioni (default e selezionate)
+    for (const { block, name } of themeBlocks) {
+      const action = parseHex(readToken(block, '--action'));
+      const actionHover = parseHex(readToken(block, '--action-hover'));
+      const onAction = parseHex(readToken(block, '--on-action'));
+      const surface = parseHex(readToken(block, '--surface'));
+      const sel = parseHex(readToken(block, '--sel'));
+      const danger = parseHex(readToken(block, '--danger'));
+
+      expect(
+        contrastRatio(onAction, action),
+        `${name} primary rest contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(onAction, actionHover),
+        `${name} primary hover contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      const mentionAt = name === 'evangelion' ? action : danger;
+      const selectedBg =
+        name === 'evangelion' ? sel : mixRgb(action, sel, 0.12);
+      expect(
+        contrastRatio(mentionAt, surface),
+        `${name} .mention-suggestion-at default contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(mentionAt, selectedBg),
+        `${name} .mention-suggestion-at selected contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Then: :hover del pulsante primary usa --action-hover senza degradare il contrasto con opacity: 0.9
+    expect(primaryHoverBlock).not.toMatch(/opacity:/);
+    expect(primaryHoverBlock).toMatch(
+      /background:\s*var\(--action-hover,\s*var\(--action\)\)\s*;/,
+    );
+    expect(primaryHoverBlock).toMatch(
+      /border-color:\s*var\(--action-hover,\s*var\(--action\)\)\s*;/,
+    );
+
+    // Then: .mention-suggestion-at usa --danger su light/dark/retro e preserva --action in Evangelion
+    expect(mentionAtBlock).toMatch(/color:\s*var\(--danger\)\s*;/);
+    expect(evaMentionAtBlock).toMatch(/color:\s*var\(--action\)\s*;/);
+
+    // Then: il selettore morto .changelog-github-link è rimosso da base.css e evangelion.css
+    expect(baseCss).not.toContain('.changelog-github-link');
+    expect(evaCss).not.toContain('.changelog-github-link');
   });
 });

@@ -1,4 +1,12 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
@@ -8,7 +16,8 @@ import {
 } from '../../../application/store/albumSlice';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
-import MessageComposer from '../MessageComposer';
+import * as emojiModule from '../../emoji/emoji';
+import MessageComposer, { type MentionCandidate } from '../MessageComposer';
 
 const { album, groupTransfers, transfers, useAnteprimaAlbumSpy } = vi.hoisted(
   () => ({
@@ -60,10 +69,28 @@ afterEach(() => {
   cleanup();
   album.photosDisabled = false;
   album.foto = [{ id: 'foto-1', src: 'data:image/webp;base64,AAAA' }];
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
 const tacitusId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+const mentionCandidates: readonly MentionCandidate[] = [
+  {
+    id: parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB'),
+    nickname: 'alice',
+    displayName: 'Alice Rossi',
+  },
+  {
+    id: parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC'),
+    nickname: 'alberto',
+  },
+  {
+    id: parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD'),
+    nickname: 'bob',
+  },
+];
 
 it('conserva il testo e offre rimozione foto con nomi accessibili', () => {
   // Given
@@ -507,4 +534,535 @@ it('non stacca e riattacca il listener globale keydown ad ogni tasto digitato me
   fireEvent.keyDown(document.body, { key: 'Enter' });
   expect(album.onSend).toHaveBeenCalledTimes(1);
   expect(onSendText).toHaveBeenCalledTimes(1);
+});
+
+it('naviga i suggerimenti @ menzione con ArrowDown, ArrowUp e hover aggiornando ARIA, classe selected e scrollIntoView', () => {
+  // Given: compositore di gruppo con suggerimenti @ aperti (all, alice, alberto)
+  album.foto = [];
+  const scrollIntoViewSpy = vi.fn();
+  render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        scope="gruppo"
+        tacitusId={groupId}
+        value="Ciao @al"
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={200}
+        mentionCandidates={mentionCandidates}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+  const listbox = screen.getByRole('listbox', {
+    name: 'Menziona un membro del gruppo',
+  });
+  const options = screen.getAllByRole('option');
+  for (const option of options) {
+    option.scrollIntoView = scrollIntoViewSpy;
+  }
+
+  // Then: la prima opzione (@all) è evidenziata con id stabile e ARIA combobox collegato
+  expect(listbox.id).not.toBe('');
+  expect(options).toHaveLength(3);
+  expect(options[0].id).toBe('mention-suggestion-0');
+  expect(options[0].getAttribute('aria-selected')).toBe('true');
+  expect(options[0].className).toBe('mention-suggestion-item selected');
+  expect(options[1].id).toBe('mention-suggestion-1');
+  expect(options[1].getAttribute('aria-selected')).toBe('false');
+  expect(options[1].className).toBe('mention-suggestion-item');
+  expect(textarea.getAttribute('role')).toBe('combobox');
+  expect(textarea.getAttribute('aria-autocomplete')).toBe('list');
+  expect(textarea.getAttribute('aria-controls')).toBe(listbox.id);
+  expect(textarea.getAttribute('aria-expanded')).toBe('true');
+  expect(textarea.getAttribute('aria-activedescendant')).toBe(
+    'mention-suggestion-0',
+  );
+
+  // When: ArrowDown sposta la selezione su alice (indice 1)
+  const downEvent = createEvent.keyDown(textarea, { key: 'ArrowDown' });
+  fireEvent(textarea, downEvent);
+
+  // Then
+  expect(downEvent.defaultPrevented).toBe(true);
+  expect(options[0].getAttribute('aria-selected')).toBe('false');
+  expect(options[1].getAttribute('aria-selected')).toBe('true');
+  expect(options[1].className).toBe('mention-suggestion-item selected');
+  expect(textarea.getAttribute('aria-activedescendant')).toBe(
+    'mention-suggestion-1',
+  );
+  expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest' });
+
+  // When: ArrowUp torna a 0, e un altro ArrowUp fa wrap sull ultima opzione (indice 2)
+  fireEvent.keyDown(textarea, { key: 'ArrowUp' });
+  expect(options[0].getAttribute('aria-selected')).toBe('true');
+  const wrapUpEvent = createEvent.keyDown(textarea, { key: 'ArrowUp' });
+  fireEvent(textarea, wrapUpEvent);
+
+  // Then
+  expect(wrapUpEvent.defaultPrevented).toBe(true);
+  expect(options[2].getAttribute('aria-selected')).toBe('true');
+  expect(textarea.getAttribute('aria-activedescendant')).toBe(
+    'mention-suggestion-2',
+  );
+
+  // When: ArrowDown dall ultima opzione fa wrap a 0
+  fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+  expect(options[0].getAttribute('aria-selected')).toBe('true');
+
+  // When: hover col mouse sulla seconda opzione
+  fireEvent.mouseEnter(options[1]);
+  expect(options[1].getAttribute('aria-selected')).toBe('true');
+  expect(textarea.getAttribute('aria-activedescendant')).toBe(
+    'mention-suggestion-1',
+  );
+});
+
+it('completa la menzione evidenziata con Tab e Enter senza inviare, mantiene il focus e azzera l indice al cambio query', () => {
+  // Given: compositore con menzioni aperte e album pronto (non deve inviare l album su Enter)
+  const onChange = vi.fn();
+  const onSend = vi.fn();
+  const store = createTestStore();
+  const { rerender } = render(
+    <Provider store={store}>
+      <MessageComposer
+        scope="gruppo"
+        tacitusId={groupId}
+        value="Ciao @al"
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={200}
+        mentionCandidates={mentionCandidates}
+        onChange={onChange}
+        onSend={onSend}
+      />
+    </Provider>,
+  );
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+  textarea.setSelectionRange(8, 8);
+  textarea.focus();
+
+  // When: sposta su alice (indice 1) e preme Tab
+  fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+  const tabEvent = createEvent.keyDown(textarea, { key: 'Tab' });
+  fireEvent(textarea, tabEvent);
+
+  // Then: inserisce @alice , previene Tab di default, non invia e mantiene il focus nella textarea
+  expect(tabEvent.defaultPrevented).toBe(true);
+  expect(onChange).toHaveBeenLastCalledWith('Ciao @alice ');
+  expect(onSend).not.toHaveBeenCalled();
+  expect(album.onSend).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(textarea);
+
+  // When: Shift+Enter non seleziona la menzione
+  const shiftEnterEvent = createEvent.keyDown(textarea, {
+    key: 'Enter',
+    shiftKey: true,
+  });
+  fireEvent(textarea, shiftEnterEvent);
+  expect(shiftEnterEvent.defaultPrevented).toBe(false);
+  expect(onChange).toHaveBeenCalledTimes(1);
+
+  // When: cambia la query da @al a @ali -> l indice torna a 0 (alice)
+  rerender(
+    <Provider store={store}>
+      <MessageComposer
+        scope="gruppo"
+        tacitusId={groupId}
+        value="Ciao @ali"
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={200}
+        mentionCandidates={mentionCandidates}
+        onChange={onChange}
+        onSend={onSend}
+      />
+    </Provider>,
+  );
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  expect(screen.getByRole('option').getAttribute('aria-selected')).toBe('true');
+
+  // When: torna a @al, seleziona alberto (indice 2) e preme Enter
+  rerender(
+    <Provider store={store}>
+      <MessageComposer
+        scope="gruppo"
+        tacitusId={groupId}
+        value="Ciao @al"
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={200}
+        mentionCandidates={mentionCandidates}
+        onChange={onChange}
+        onSend={onSend}
+      />
+    </Provider>,
+  );
+  fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+  fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+  const enterEvent = createEvent.keyDown(textarea, { key: 'Enter' });
+  fireEvent(textarea, enterEvent);
+
+  // Then: inserisce @alberto , non invia testo né album e mantiene il focus
+  expect(enterEvent.defaultPrevented).toBe(true);
+  expect(onChange).toHaveBeenLastCalledWith('Ciao @alberto ');
+  expect(onSend).not.toHaveBeenCalled();
+  expect(album.onSend).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(textarea);
+});
+
+it('chiude il menu @ menzioni con Escape senza annullare la risposta attiva e lo riapre al cambio di query', () => {
+  // Given: compositore con risposta attiva e menu @al aperto
+  album.foto = [];
+  const onCancelReply = vi.fn();
+  const onSend = vi.fn();
+  const store = createTestStore();
+  const renderWithValue = (value: string) => (
+    <Provider store={store}>
+      <MessageComposer
+        scope="gruppo"
+        tacitusId={groupId}
+        value={value}
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={200}
+        replyTo={{ messageId: 'm-1', senderId: tacitusId, excerpt: 'Ciao Bob' }}
+        replyAuthor="Bob"
+        onCancelReply={onCancelReply}
+        mentionCandidates={mentionCandidates}
+        onChange={vi.fn()}
+        onSend={onSend}
+      />
+    </Provider>
+  );
+
+  const { rerender } = render(renderWithValue('Ciao @al'));
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+  expect(
+    screen.getByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeDefined();
+
+  // When: primo Escape chiude solo il menu menzioni
+  const escapeEvent = createEvent.keyDown(textarea, { key: 'Escape' });
+  fireEvent(textarea, escapeEvent);
+
+  // Then: menu chiuso, ARIA combobox rimosso, risposta attiva NON annullata
+  expect(escapeEvent.defaultPrevented).toBe(true);
+  expect(
+    screen.queryByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeNull();
+  expect(textarea.getAttribute('role')).toBeNull();
+  expect(textarea.getAttribute('aria-autocomplete')).toBeNull();
+  expect(textarea.getAttribute('aria-controls')).toBeNull();
+  expect(textarea.getAttribute('aria-expanded')).toBeNull();
+  expect(textarea.getAttribute('aria-activedescendant')).toBeNull();
+  expect(onCancelReply).not.toHaveBeenCalled();
+
+  // When: con il menu chiuso Enter invia il messaggio normalmente
+  fireEvent.keyDown(textarea, { key: 'Enter' });
+  expect(onSend).toHaveBeenCalledTimes(1);
+
+  // When: secondo Escape a menu chiuso annulla la risposta attiva
+  fireEvent.keyDown(textarea, { key: 'Escape' });
+  expect(onCancelReply).toHaveBeenCalledTimes(1);
+
+  // When: l utente modifica la query (@ali)
+  rerender(renderWithValue('Ciao @ali'));
+
+  // Then: il menu si riapre
+  expect(
+    screen.getByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeDefined();
+
+  // When: richiude @ali, cancella il token e poi ridigita @ali nella stessa posizione
+  fireEvent.keyDown(textarea, { key: 'Escape' });
+  expect(
+    screen.queryByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeNull();
+  rerender(renderWithValue('Ciao '));
+  rerender(renderWithValue('Ciao @ali'));
+
+  // Then: il menu torna ad aprirsi
+  expect(
+    screen.getByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeDefined();
+});
+
+it('supporta navigazione e completamento @ menzioni anche con allowPhotos=false e allowPhotos=direct', () => {
+  // Given: allowPhotos=false
+  const onChangeNoPhotos = vi.fn();
+  const onSendNoPhotos = vi.fn();
+  const { unmount } = render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        allowPhotos={false}
+        value="@al"
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={200}
+        mentionCandidates={mentionCandidates}
+        onChange={onChangeNoPhotos}
+        onSend={onSendNoPhotos}
+      />
+    </Provider>,
+  );
+
+  // When: Tab seleziona @all (indice 0)
+  const textareaNoPhotos = screen.getByLabelText('Messaggio');
+  fireEvent.keyDown(textareaNoPhotos, { key: 'Tab' });
+
+  // Then
+  expect(onChangeNoPhotos).toHaveBeenCalledWith('@all ');
+  expect(onSendNoPhotos).not.toHaveBeenCalled();
+  unmount();
+
+  // Given: allowPhotos="direct"
+  const onChangeDirect = vi.fn();
+  const onSendDirect = vi.fn();
+  render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        allowPhotos="direct"
+        value="@al"
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={200}
+        mentionCandidates={mentionCandidates}
+        onDirectPhotos={vi.fn()}
+        onDirectFile={vi.fn()}
+        onDirectAttachmentError={vi.fn()}
+        onChange={onChangeDirect}
+        onSend={onSendDirect}
+      />
+    </Provider>,
+  );
+
+  // When: ArrowDown + Enter seleziona @alice
+  const textareaDirect = screen.getByLabelText('Messaggio');
+  fireEvent.keyDown(textareaDirect, { key: 'ArrowDown' });
+  fireEvent.keyDown(textareaDirect, { key: 'Enter' });
+
+  // Then
+  expect(onChangeDirect).toHaveBeenCalledWith('@alice ');
+  expect(onSendDirect).not.toHaveBeenCalled();
+});
+
+it('non invia un album pronto quando si preme Invio dentro emoji-picker (Shadow DOM retarget o discendente)', () => {
+  // Given: album pronto e un elemento <emoji-picker> montato nel documento
+  const onSendText = vi.fn();
+  const { container } = render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value="didascalia"
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={onSendText}
+      />
+    </Provider>,
+  );
+  const pickerElement = document.createElement('emoji-picker');
+  const innerNode = document.createElement('div');
+  pickerElement.appendChild(innerNode);
+  container.appendChild(pickerElement);
+
+  // When: Invio retargettato su <emoji-picker> o su un suo discendente
+  const hostEnter = createEvent.keyDown(pickerElement, { key: 'Enter' });
+  fireEvent(pickerElement, hostEnter);
+  const innerEnter = createEvent.keyDown(innerNode, { key: 'Enter' });
+  fireEvent(innerNode, innerEnter);
+
+  // Then: non invia l album né il testo
+  expect(hostEnter.defaultPrevented).toBe(false);
+  expect(innerEnter.defaultPrevented).toBe(false);
+  expect(album.onSend).not.toHaveBeenCalled();
+  expect(onSendText).not.toHaveBeenCalled();
+});
+
+it('completa una @ menzione a metà testo preservando il suffisso e posizionando il cursore dopo la menzione', () => {
+  // Given: compositore controllato con testo dopo la menzione
+  album.foto = [];
+  const rafCallbacks: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    rafCallbacks.push(cb);
+    return rafCallbacks.length;
+  });
+  const ControlledComposer = () => {
+    const [text, setText] = useState('Ciao @al dopo');
+    return (
+      <Provider store={createTestStore()}>
+        <MessageComposer
+          scope="gruppo"
+          tacitusId={groupId}
+          value={text}
+          theme="light"
+          disabled={false}
+          placeholder="Scrivi"
+          maxLength={200}
+          mentionCandidates={mentionCandidates}
+          onChange={setText}
+          onSend={vi.fn()}
+        />
+      </Provider>
+    );
+  };
+  render(<ControlledComposer />);
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+
+  // When: posiziona il cursore subito dopo @al (indice 8) e poi digita "i"
+  textarea.setSelectionRange(8, 8);
+  fireEvent.select(textarea);
+  expect(
+    screen.getByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeDefined();
+  fireEvent.change(textarea, {
+    target: { value: 'Ciao @ali dopo', selectionStart: 9 },
+  });
+
+  // Then: filtra solo @alice sul token al cursore
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+
+  // When: preme Invio per completare la menzione
+  fireEvent.keyDown(textarea, { key: 'Enter' });
+  while (rafCallbacks.length) {
+    rafCallbacks.shift()?.(0);
+  }
+
+  // Then: sostituisce solo @ali preservando " dopo" e posiziona il cursore subito dopo "@alice "
+  expect(textarea.value).toBe('Ciao @alice  dopo');
+  expect(textarea.selectionStart).toBe('Ciao @alice '.length);
+  expect(textarea.selectionEnd).toBe('Ciao @alice '.length);
+  expect(
+    screen.queryByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeNull();
+});
+
+it('valuta :shortcode e @menzione allo stesso cursore evitando collisioni tra i due menu', async () => {
+  // Given: compositore con :m seguito da una menzione in coda @alice
+  album.foto = [];
+  vi.spyOn(emojiModule, 'searchEmoji').mockResolvedValue([
+    {
+      unicode: '🌚',
+      baseUnicode: '🌚',
+      shortcode: 'new_moon_with_face',
+      annotation: 'new moon face',
+    },
+  ]);
+  vi.spyOn(emojiModule, 'rememberEmoji').mockResolvedValue(undefined);
+  const ControlledComposer = () => {
+    const [text, setText] = useState('Ciao :m @alice');
+    return (
+      <Provider store={createTestStore()}>
+        <MessageComposer
+          scope="gruppo"
+          tacitusId={groupId}
+          value={text}
+          theme="light"
+          disabled={false}
+          placeholder="Scrivi"
+          maxLength={200}
+          mentionCandidates={mentionCandidates}
+          onChange={setText}
+          onSend={vi.fn()}
+        />
+      </Provider>
+    );
+  };
+  render(<ControlledComposer />);
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+
+  // When: digita "o" dentro :mo all indice 8 (mentre @alice è più avanti in coda)
+  fireEvent.change(textarea, {
+    target: { value: 'Ciao :mo @alice', selectionStart: 8 },
+  });
+
+  // Then: si apre solo il menu emoji e NON il menu menzioni
+  await waitFor(() => {
+    expect(
+      screen.getByRole('listbox', { name: 'Suggerimenti emoji' }),
+    ).toBeDefined();
+  });
+  expect(
+    screen.queryByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeNull();
+
+  // When: preme Invio per scegliere 🌚
+  fireEvent.keyDown(textarea, { key: 'Enter' });
+
+  // Then: sostituisce :mo con 🌚 lasciando intatto @alice
+  expect(textarea.value).toBe('Ciao 🌚 @alice');
+
+  // When: sposta il cursore in coda su @alice e clicca
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  fireEvent.click(textarea);
+
+  // Then: ora si apre il menu menzioni
+  expect(
+    screen.getByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeDefined();
+});
+
+it('chiude il menu @ menzioni cliccando fuori da .message-composer ma resta aperto su pointerdown interno', () => {
+  // Given: menu menzioni aperto
+  album.foto = [];
+  class TestPointerEvent extends MouseEvent {
+    readonly pointerType: string;
+    constructor(
+      type: string,
+      init: MouseEventInit & { pointerType?: string } = {},
+    ) {
+      super(type, init);
+      this.pointerType = init.pointerType ?? 'mouse';
+    }
+  }
+  vi.stubGlobal('PointerEvent', TestPointerEvent);
+  render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        scope="gruppo"
+        tacitusId={groupId}
+        value="Ciao @al"
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={200}
+        mentionCandidates={mentionCandidates}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+  const textarea = screen.getByLabelText('Messaggio');
+  expect(
+    screen.getByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeDefined();
+
+  // When: pointerdown dentro il compositore
+  fireEvent.pointerDown(textarea);
+
+  // Then: il menu resta aperto
+  expect(
+    screen.getByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeDefined();
+
+  // When: pointerdown fuori da .message-composer
+  fireEvent.pointerDown(document.body);
+
+  // Then: il menu si chiude
+  expect(
+    screen.queryByRole('listbox', { name: 'Menziona un membro del gruppo' }),
+  ).toBeNull();
 });

@@ -580,8 +580,12 @@ test.describe('Tacitus 2.0.0', () => {
     await alice.page
       .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
-    const aliceDialog = alice.page.getByRole('dialog');
-    await expect(aliceDialog.getByRole('tablist')).toHaveCount(0);
+    const aliceDialog = alice.page.getByRole('dialog', {
+      name: 'Impostazioni del gruppo',
+    });
+    await expect(
+      aliceDialog.getByRole('tablist', { name: 'Membri e inviti del gruppo' }),
+    ).toHaveCount(0);
     await expect(
       aliceDialog.getByRole('tab', { name: /Aggiunti/ }),
     ).toHaveCount(0);
@@ -617,7 +621,9 @@ test.describe('Tacitus 2.0.0', () => {
     await alice.page
       .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
-    await expect(aliceDialog.getByRole('tablist')).toBeVisible();
+    await expect(
+      aliceDialog.getByRole('tablist', { name: 'Membri e inviti del gruppo' }),
+    ).toBeVisible();
     await expect(
       aliceDialog.getByRole('tab', { name: 'Aggiunti (1)' }),
     ).toBeVisible();
@@ -625,9 +631,13 @@ test.describe('Tacitus 2.0.0', () => {
       name: 'In attesa (1)',
     });
     await expect(pendingOneTab).toBeVisible();
-    await expect(aliceDialog.getByRole('tabpanel')).toContainText('bob_grp');
+    await expect(
+      aliceDialog.getByRole('tabpanel', { name: 'Aggiunti (1)' }),
+    ).toContainText('bob_grp');
     await pendingOneTab.click();
-    await expect(aliceDialog.getByRole('tabpanel')).toContainText('carol_grp');
+    await expect(
+      aliceDialog.getByRole('tabpanel', { name: 'In attesa (1)' }),
+    ).toContainText('carol_grp');
     await aliceDialog.getByRole('button', { name: 'Chiudi' }).last().click();
 
     // When: Carol accepts the invite
@@ -672,13 +682,23 @@ test.describe('Tacitus 2.0.0', () => {
     await carol.page
       .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
-    const carolDialog = carol.page.getByRole('dialog');
-    await expect(carolDialog.getByRole('tablist')).toHaveCount(0);
+    const carolDialog = carol.page.getByRole('dialog', {
+      name: 'Impostazioni del gruppo',
+    });
+    await expect(
+      carolDialog.getByRole('tablist', { name: 'Membri e inviti del gruppo' }),
+    ).toHaveCount(0);
     await expect(carolDialog.getByText('Creatore')).toBeVisible();
     await expect(carolDialog.getByText(/In attesa/)).toHaveCount(0);
+    await carolDialog
+      .getByRole('tab', { name: 'Impostazioni', exact: true })
+      .click();
     await expect(
       carolDialog.getByRole('button', { name: 'Elimina gruppo' }),
     ).toHaveCount(0);
+    await expect(
+      carolDialog.getByRole('button', { name: 'Esci dal gruppo', exact: true }),
+    ).toBeVisible();
     await carolDialog.getByRole('button', { name: 'Chiudi' }).last().click();
 
     // When: Carol goes offline while Alice and Bob exchange encrypted group messages
@@ -807,8 +827,19 @@ test.describe('Tacitus 2.0.0', () => {
       .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
       .click();
     await aliceDialog
-      .getByRole('button', { name: 'Invita carol_grp', exact: true })
+      .getByRole('button', { name: 'Aggiungi membro', exact: true })
       .click();
+    const addMembersDialog = alice.page.getByRole('dialog', {
+      name: 'Aggiungi membri',
+    });
+    await expect(addMembersDialog).toBeVisible();
+    await addMembersDialog
+      .getByRole('checkbox', { name: 'carol_grp', exact: true })
+      .check();
+    await addMembersDialog
+      .getByRole('button', { name: 'Invita (1)', exact: true })
+      .click();
+    await expect(addMembersDialog).toHaveCount(0);
     await expect(
       aliceDialog.getByRole('tab', { name: 'In attesa (1)' }),
     ).toBeVisible({ timeout: 10_000 });
@@ -844,6 +875,9 @@ test.describe('Tacitus 2.0.0', () => {
     // When: Creator dissolves the Group globally via Elimina gruppo
     await alice.page
       .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
+      .click();
+    await aliceDialog
+      .getByRole('tab', { name: 'Impostazioni', exact: true })
       .click();
     await aliceDialog
       .getByRole('button', { name: 'Elimina gruppo', exact: true })

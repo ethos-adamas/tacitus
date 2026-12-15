@@ -1,6 +1,12 @@
 import emojiDataUrl from 'emoji-picker-element-data/en/emojibase/data.json?url';
+import {
+  normalizeEmojiKey,
+  readCombinedEmojiUsageCounts,
+  recordEmojiUsage,
+} from '../../infrastructure/emoji/emojiFrequency';
 
 export const EMOJI_DATA_SOURCE = emojiDataUrl;
+const TOP_FAVORITE_EMOJI_LIMIT = 100;
 
 export type ShortcodeToken = {
   start: number;
@@ -27,10 +33,15 @@ let emojiDatabasePromise:
   Promise<import('emoji-picker-element/database').default> | undefined;
 
 const database = () => {
-  emojiDatabasePromise ??= import('emoji-picker-element/database').then(
-    ({ default: Database }) =>
-      new Database({ dataSource: EMOJI_DATA_SOURCE, locale: 'en' }),
-  );
+  emojiDatabasePromise ??= import('emoji-picker-element/database')
+    .then(
+      ({ default: Database }) =>
+        new Database({ dataSource: EMOJI_DATA_SOURCE, locale: 'en' }),
+    )
+    .catch(error => {
+      emojiDatabasePromise = undefined;
+      throw error;
+    });
   return emojiDatabasePromise;
 };
 
@@ -53,11 +64,30 @@ export const replaceToken = (
   return `${text.slice(0, token.start)}${unicode}${text.slice(token.end)}`;
 };
 
+const buildNormalizedUsageMap = (
+  usageCounts?: Readonly<Record<string, number>>,
+): Map<string, number> => {
+  const normalized = new Map<string, number>();
+  if (!usageCounts) return normalized;
+  for (const [emoji, count] of Object.entries(usageCounts)) {
+    if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) {
+      continue;
+    }
+    const key = normalizeEmojiKey(emoji);
+    if (!key) continue;
+    normalized.set(key, (normalized.get(key) ?? 0) + count);
+  }
+  return normalized;
+};
+
 export const rankEmoji = (
   query: string,
   records: EmojiRecord[],
   skinTone = 0,
+  usageCounts?: Readonly<Record<string, number>>,
 ): EmojiSuggestion[] => {
+  const normalizedQuery = query.toLowerCase();
+  const normalizedUsage = buildNormalizedUsageMap(usageCounts);
   return records
     .flatMap((emoji, order) => {
       if (!emoji.unicode || !emoji.shortcodes?.length) return [];
@@ -65,19 +95,21 @@ export const rankEmoji = (
         shortcode.toLowerCase(),
       );
       const shortcode =
-        shortcodes.find(candidate => candidate === query) ??
-        shortcodes.find(candidate => candidate.startsWith(query)) ??
-        shortcodes.find(candidate => candidate.includes(query)) ??
+        shortcodes.find(candidate => candidate === normalizedQuery) ??
+        shortcodes.find(candidate => candidate.startsWith(normalizedQuery)) ??
+        shortcodes.find(candidate => candidate.includes(normalizedQuery)) ??
         shortcodes[0];
       const annotation = emoji.annotation ?? emoji.name ?? shortcode;
       const score =
-        shortcode === query
+        shortcode === normalizedQuery
           ? 0
-          : shortcode.startsWith(query)
+          : shortcode.startsWith(normalizedQuery)
             ? 1
-            : annotation.toLowerCase().startsWith(query)
+            : annotation.toLowerCase().startsWith(normalizedQuery)
               ? 2
               : 3;
+      const usageCount =
+        normalizedUsage.get(normalizeEmojiKey(emoji.unicode)) ?? 0;
       return [
         {
           suggestion: {
@@ -90,23 +122,61 @@ export const rankEmoji = (
           },
           order,
           score,
+          usageCount,
         },
       ];
     })
-    .sort((left, right) => left.score - right.score || left.order - right.order)
+    .sort((left, right) => {
+      const leftExact = left.score === 0 ? 0 : 1;
+      const rightExact = right.score === 0 ? 0 : 1;
+      return (
+        leftExact - rightExact ||
+        right.usageCount - left.usageCount ||
+        left.score - right.score ||
+        left.order - right.order
+      );
+    })
     .slice(0, 8)
     .map(({ suggestion }) => suggestion);
 };
 
+const readFavoriteUnicodes = async (
+  store: Awaited<ReturnType<typeof database>>,
+): Promise<string[]> => {
+  try {
+    const favorites = await store.getTopFavoriteEmoji(TOP_FAVORITE_EMOJI_LIMIT);
+    return favorites.flatMap(emoji =>
+      'unicode' in emoji && typeof emoji.unicode === 'string'
+        ? [emoji.unicode]
+        : [],
+    );
+  } catch {
+    return [];
+  }
+};
+
 export const searchEmoji = async (query: string) => {
   const store = await database();
-  const [records, skinTone] = await Promise.all([
+  const [records, skinTone, favoriteUnicodes] = await Promise.all([
     store.getEmojiBySearchQuery(query),
     store.getPreferredSkinTone(),
+    readFavoriteUnicodes(store),
   ]);
-  return rankEmoji(query, records as EmojiRecord[], skinTone);
+  const usageCounts = readCombinedEmojiUsageCounts(favoriteUnicodes);
+  return rankEmoji(query, records as EmojiRecord[], skinTone, usageCounts);
 };
 
 export const rememberEmoji = async (unicode: string) => {
-  await (await database()).incrementFavoriteEmojiCount(unicode);
+  recordEmojiUsage(unicode);
+  try {
+    const store = await database();
+    const matched = await store.getEmojiByUnicodeOrName(unicode);
+    const favoriteKey =
+      matched && 'unicode' in matched && matched.unicode
+        ? matched.unicode
+        : unicode;
+    await store.incrementFavoriteEmojiCount(favoriteKey);
+  } catch {
+    // IndexedDB non disponibile: la frequenza resta comunque in localStorage.
+  }
 };

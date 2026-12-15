@@ -6,10 +6,17 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { Provider } from 'react-redux';
-import { contattoAssociato } from '../../../application/store/eventi';
+import {
+  contattoAssociato,
+  contattoBloccato,
+  intentoDiContattoCreato,
+  relayConnesso,
+  richiestaContattoRicevuta,
+} from '../../../application/store/eventi';
+import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
 import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
 import { createTestStore } from '../../../application/store/store';
 import { chiaveChatGruppo } from '../../../domain/elencoChat';
@@ -18,14 +25,20 @@ import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import GroupSettingsDialog from '../GroupSettingsDialog';
 
 const {
+  accettaRichiesta,
+  aggiornaMuteGruppo,
   annullaInvito,
+  creaIntento,
   eliminaCronologiaLocale,
   eliminaGruppo,
   esciDalGruppo,
   invitaContatto,
   rimuoviMembro,
 } = vi.hoisted(() => ({
+  accettaRichiesta: vi.fn(),
+  aggiornaMuteGruppo: vi.fn(),
   annullaInvito: vi.fn(),
+  creaIntento: vi.fn(),
   eliminaCronologiaLocale: vi.fn(),
   eliminaGruppo: vi.fn(),
   esciDalGruppo: vi.fn(),
@@ -35,12 +48,20 @@ const {
 
 vi.mock('../../../application/hooks/useGruppi', () => ({
   useAzioniGruppi: () => ({
+    aggiornaMuteGruppo,
     annullaInvito,
     eliminaCronologiaLocale,
     eliminaGruppo,
     esciDalGruppo,
     invitaContatto,
     rimuoviMembro,
+  }),
+}));
+
+vi.mock('../../../application/hooks/useRelazioni', () => ({
+  useRelazioni: () => ({
+    accettaRichiesta,
+    creaIntento,
   }),
 }));
 
@@ -110,6 +131,12 @@ const renderDialog = (options: {
   group: Gruppo;
   presences?: Record<TacitusId, boolean>;
   isCreator: boolean;
+  ownId?: TacitusId;
+  ownNickname?: string;
+  online?: boolean;
+  pendingIntentIds?: TacitusId[];
+  incomingRequests?: Array<{ tacitusId: TacitusId; nickname: string }>;
+  blockedIds?: TacitusId[];
   contacts?: Array<{
     tacitusId: TacitusId;
     nickname: string;
@@ -117,6 +144,18 @@ const renderDialog = (options: {
   }>;
 }) => {
   const store = createTestStore();
+  const resolvedOwnId = options.ownId ?? (options.isCreator ? aliceId : bobId);
+  const resolvedOwnNickname =
+    options.ownNickname ?? (options.isCreator ? 'alice' : 'bob');
+  store.dispatch(
+    identitaLocaleDisponibile({
+      tacitusId: resolvedOwnId,
+      nickname: resolvedOwnNickname,
+    }),
+  );
+  if (options.online) {
+    store.dispatch(relayConnesso(undefined));
+  }
   options.contacts?.forEach(contact => {
     store.dispatch(
       contattoAssociato({
@@ -133,6 +172,15 @@ const renderDialog = (options: {
         }),
       );
     }
+  });
+  options.pendingIntentIds?.forEach(id => {
+    store.dispatch(intentoDiContattoCreato(id));
+  });
+  options.incomingRequests?.forEach(request => {
+    store.dispatch(richiestaContattoRicevuta({ ...request, creatoIl: 1_000 }));
+  });
+  options.blockedIds?.forEach(id => {
+    store.dispatch(contattoBloccato(id));
   });
 
   const Harness = () => {
@@ -164,8 +212,20 @@ const renderDialog = (options: {
 };
 
 describe('GroupSettingsDialog', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      },
+    );
+  });
+
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
 
@@ -190,9 +250,21 @@ describe('GroupSettingsDialog', () => {
       contacts: [{ tacitusId: bobId, nickname: 'bob' }],
     });
 
-    // Then: nessun tab Aggiunti vuoto
-    expect(screen.queryByRole('tablist')).toBeNull();
+    // Then: presenti i tab principali ma nessun sotto-tab Aggiunti vuoto; Aggiungi membro disabilitato perché non ci sono altri contatti
+    expect(
+      screen.getByRole('tablist', { name: 'Sezioni impostazioni gruppo' }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole('tablist', { name: 'Membri e inviti del gruppo' }),
+    ).toBeNull();
     expect(screen.queryByRole('tab', { name: /Aggiunti/ })).toBeNull();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Aggiungi membro',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
     expect(screen.getByText('bob')).toBeDefined();
 
     // When: annulla invito
@@ -219,12 +291,15 @@ describe('GroupSettingsDialog', () => {
       group,
       presences: { [aliceId]: true, [bobId]: true },
       isCreator: true,
+      contacts: [{ tacitusId: bobId, nickname: 'bob' }],
     });
 
     // Then
     const addedTab = screen.getByRole('tab', { name: 'Aggiunti (1)' });
     const pendingTab = screen.getByRole('tab', { name: 'In attesa (0)' });
-    expect(screen.getByRole('tablist')).toBeDefined();
+    expect(
+      screen.getByRole('tablist', { name: 'Membri e inviti del gruppo' }),
+    ).toBeDefined();
     expect(addedTab.getAttribute('aria-selected')).toBe('true');
     expect(pendingTab.getAttribute('aria-selected')).toBe('false');
     expect(screen.getByText('bob')).toBeDefined();
@@ -251,6 +326,7 @@ describe('GroupSettingsDialog', () => {
       group,
       presences: { [aliceId]: true, [bobId]: true },
       isCreator: true,
+      contacts: [{ tacitusId: bobId, nickname: 'bob' }],
     });
     const addedTab = screen.getByRole('tab', { name: 'Aggiunti (1)' });
     const pendingTab = screen.getByRole('tab', { name: 'In attesa (0)' });
@@ -263,7 +339,11 @@ describe('GroupSettingsDialog', () => {
     expect(pendingTab.getAttribute('aria-selected')).toBe('true');
     expect(addedTab.getAttribute('aria-selected')).toBe('false');
     expect(document.activeElement).toBe(pendingTab);
-    expect(screen.getByRole('tabpanel').getAttribute('tabindex')).toBe('0');
+    expect(
+      screen
+        .getByRole('tabpanel', { name: 'In attesa (0)' })
+        .getAttribute('tabindex'),
+    ).toBe('0');
     expect(screen.getByText('Nessun invito in attesa')).toBeDefined();
 
     // When: ArrowLeft dal tab In attesa
@@ -273,7 +353,11 @@ describe('GroupSettingsDialog', () => {
     expect(addedTab.getAttribute('aria-selected')).toBe('true');
     expect(pendingTab.getAttribute('aria-selected')).toBe('false');
     expect(document.activeElement).toBe(addedTab);
-    expect(screen.getByRole('tabpanel').getAttribute('tabindex')).toBe('0');
+    expect(
+      screen
+        .getByRole('tabpanel', { name: 'Aggiunti (1)' })
+        .getAttribute('tabindex'),
+    ).toBe('0');
 
     // When: End e Home
     fireEvent.keyDown(addedTab, { key: 'End' });
@@ -285,7 +369,7 @@ describe('GroupSettingsDialog', () => {
     expect(document.activeElement).toBe(addedTab);
   });
 
-  it('consente al Creatore di invitare Contatti (inclusi i rimossi), rimuovere Membri ed eliminare il Gruppo con conferma', async () => {
+  it('consente al Creatore di invitare più Contatti dalla modale Aggiungi membri (inclusi i rimossi), rimuovere Membri ed eliminare il Gruppo dal tab Impostazioni', async () => {
     // Given
     invitaContatto.mockResolvedValue(undefined);
     rimuoviMembro.mockResolvedValue(undefined);
@@ -322,17 +406,37 @@ describe('GroupSettingsDialog', () => {
       ],
     });
 
-    // Then: in Invita Contatto ci sono carol (rimossa in passato) e dave, non bob né erin
-    expect(screen.getByRole('button', { name: 'Invita carol' })).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Invita dave' })).toBeDefined();
-    expect(screen.queryByRole('button', { name: 'Invita bob' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Invita erin' })).toBeNull();
+    // Then: nessuna sezione inline "Invita contatto"; apre la modale multi-selezione Aggiungi membri
+    expect(screen.queryByText('Invita contatto')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Aggiungi membro' }));
 
-    // When: re-invita carol
-    fireEvent.click(screen.getByRole('button', { name: 'Invita carol' }));
-    await waitFor(() =>
-      expect(invitaContatto).toHaveBeenCalledWith(groupId, carolId),
+    const addDialog = screen.getByRole('dialog', { name: 'Aggiungi membri' });
+    expect(
+      within(addDialog).getByRole('checkbox', { name: 'carol' }),
+    ).toBeDefined();
+    expect(
+      within(addDialog).getByRole('checkbox', { name: 'dave' }),
+    ).toBeDefined();
+    expect(
+      within(addDialog).queryByRole('checkbox', { name: 'bob' }),
+    ).toBeNull();
+    expect(
+      within(addDialog).queryByRole('checkbox', { name: 'erin' }),
+    ).toBeNull();
+
+    // When: seleziona carol (rimossa in passato) e dave e conferma l’invito multiplo
+    fireEvent.click(within(addDialog).getByRole('checkbox', { name: 'carol' }));
+    fireEvent.click(within(addDialog).getByRole('checkbox', { name: 'dave' }));
+    fireEvent.click(
+      within(addDialog).getByRole('button', { name: 'Invita (2)' }),
     );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Aggiungi membri' }),
+      ).toBeNull(),
+    );
+    expect(invitaContatto).toHaveBeenCalledWith(groupId, carolId);
+    expect(invitaContatto).toHaveBeenCalledWith(groupId, daveId);
 
     // When: rimozione membro richiede conferma
     fireEvent.click(screen.getByRole('button', { name: 'Rimuovi bob' }));
@@ -345,7 +449,8 @@ describe('GroupSettingsDialog', () => {
       expect(rimuoviMembro).toHaveBeenCalledWith(groupId, bobId),
     );
 
-    // When: Elimina gruppo richiede conferma con avviso eliminazione per tutti e cronologia
+    // When: passa al tab Impostazioni ed elimina il gruppo con conferma
+    fireEvent.click(screen.getByRole('tab', { name: 'Impostazioni' }));
     fireEvent.click(screen.getByRole('button', { name: 'Elimina gruppo' }));
     expect(screen.getByRole('alertdialog').textContent).toContain(
       'eliminato per tutti',
@@ -357,7 +462,7 @@ describe('GroupSettingsDialog', () => {
     await waitFor(() => expect(eliminaGruppo).toHaveBeenCalledWith(groupId));
   });
 
-  it('nasconde al membro non creatore inviti in attesa e controlli di gestione, offrendo Esci dal gruppo', () => {
+  it('nasconde al membro non creatore inviti in attesa e controlli di gestione, offrendo Esci dal gruppo nel tab Impostazioni', () => {
     // Given
     const group = baseGroup({
       membri: {
@@ -379,14 +484,25 @@ describe('GroupSettingsDialog', () => {
       group,
       presences: { [aliceId]: false, [bobId]: true },
       isCreator: false,
-      contacts: [{ tacitusId: daveId, nickname: 'dave' }],
+      contacts: [
+        { tacitusId: aliceId, nickname: 'alice' },
+        { tacitusId: daveId, nickname: 'dave' },
+      ],
     });
 
-    // Then: nessun tab In attesa, nessun invitato, nessun controllo Creatore
-    expect(screen.queryByRole('tablist')).toBeNull();
+    // Then: presenti i tab principali ma nessun sotto-tab In attesa, nessun invitato, nessun controllo Creatore
+    expect(
+      screen.getByRole('tablist', { name: 'Sezioni impostazioni gruppo' }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole('tablist', { name: 'Membri e inviti del gruppo' }),
+    ).toBeNull();
     expect(screen.queryByText(/In attesa/)).toBeNull();
     expect(screen.queryByText('carol')).toBeNull();
     expect(screen.queryByText('Invita contatto')).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Aggiungi membro' }),
+    ).toBeNull();
     expect(screen.queryByRole('button', { name: /Rimuovi/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Elimina gruppo' })).toBeNull();
 
@@ -396,7 +512,9 @@ describe('GroupSettingsDialog', () => {
     expect(screen.getByText('bob')).toBeDefined();
     expect(screen.getByText('Online')).toBeDefined();
 
-    // When: conferma uscita dal gruppo
+    // When: passa al tab Impostazioni e conferma uscita dal gruppo
+    fireEvent.click(screen.getByRole('tab', { name: 'Impostazioni' }));
+    expect(screen.queryByRole('button', { name: 'Elimina gruppo' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Esci dal gruppo' }));
     const confirmButtons = screen.getAllByRole('button', {
       name: 'Esci dal gruppo',
@@ -407,7 +525,7 @@ describe('GroupSettingsDialog', () => {
     expect(esciDalGruppo).toHaveBeenCalledWith(groupId);
   });
 
-  it('offre al membro non creatore Elimina cronologia quando il gruppo è rimosso o eliminato', () => {
+  it('offre al membro non creatore Elimina cronologia nel tab Impostazioni quando il gruppo è rimosso o eliminato', () => {
     // Given
     const group = baseGroup({
       stato: 'rimosso',
@@ -423,6 +541,7 @@ describe('GroupSettingsDialog', () => {
       presences: {},
       isCreator: false,
     });
+    fireEvent.click(screen.getByRole('tab', { name: 'Impostazioni' }));
 
     // Then
     expect(
@@ -485,24 +604,20 @@ describe('GroupSettingsDialog', () => {
     ).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
 
-    // Then: il contatto invitabile rinominato mostra nome locale, icona e originale; quello non rinominato no
-    const daveRow = screen
-      .getByText('Davide Studio')
-      .closest('.group-member-row') as HTMLElement;
-    expect(daveRow.querySelector('.contact-renamed-icon')).not.toBeNull();
-    expect(within(daveRow).getByText('originale: dave').className).toContain(
-      'group-member-original',
-    );
-    expect(
-      screen.getByRole('button', { name: 'Invita Davide Studio' }),
-    ).toBeDefined();
+    // When: apre la modale Aggiungi membri
+    fireEvent.click(screen.getByRole('button', { name: 'Aggiungi membro' }));
 
-    const carolRow = screen
-      .getByText('carol')
-      .closest('.group-member-row') as HTMLElement;
-    expect(carolRow.querySelector('.contact-renamed-icon')).toBeNull();
-    expect(carolRow.querySelector('.group-member-original')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Invita carol' })).toBeDefined();
+    // Then: il contatto invitabile rinominato mostra nome locale e originale; quello non rinominato no
+    const addDialog = screen.getByRole('dialog', { name: 'Aggiungi membri' });
+    expect(
+      within(addDialog).getByRole('checkbox', {
+        name: 'Davide Studio (originale: dave)',
+      }),
+    ).toBeDefined();
+    expect(
+      within(addDialog).getByRole('checkbox', { name: 'carol' }),
+    ).toBeDefined();
+    fireEvent.click(within(addDialog).getByRole('button', { name: 'Annulla' }));
 
     // When: passa al tab In attesa
     fireEvent.click(screen.getByRole('tab', { name: 'In attesa (1)' }));
@@ -587,7 +702,7 @@ describe('GroupSettingsDialog', () => {
       })),
     });
 
-    const memberList = screen.getByRole('tabpanel');
+    const memberList = screen.getByRole('tabpanel', { name: 'Aggiunti (6)' });
     const memberRows = memberList.querySelectorAll('.group-member-row');
     const memberListRule = extractCssRule(
       overlaysCss,
@@ -600,6 +715,10 @@ describe('GroupSettingsDialog', () => {
     const memberRowButtonRule = extractCssRule(
       overlaysCss,
       /\.group-member-row\s*>\s*\.ui-button\s*\{([^}]+)\}/,
+    );
+    const memberRowActionsRule = extractCssRule(
+      overlaysCss,
+      /\.group-member-row-actions\s*\{([^}]+)\}/,
     );
     const memberPickerRule = extractCssRule(
       overlaysCss,
@@ -630,6 +749,8 @@ describe('GroupSettingsDialog', () => {
     expect(memberRowRule).toMatch(/min-width:\s*0\s*;/);
     expect(memberRowRule).toMatch(/min-height:\s*44px\s*;/);
     expect(memberRowButtonRule).toMatch(/flex-shrink:\s*0\s*;/);
+    expect(memberRowActionsRule).toMatch(/display:\s*flex\s*;/);
+    expect(memberRowActionsRule).toMatch(/flex-shrink:\s*0\s*;/);
 
     expect(memberPickerRule).toMatch(/display:\s*flex\s*;/);
     expect(memberPickerRule).toMatch(/flex-direction:\s*column\s*;/);
@@ -637,9 +758,28 @@ describe('GroupSettingsDialog', () => {
     expect(memberPickerRule).toMatch(/overflow-y:\s*auto\s*;/);
     expect(memberPickerRule).toMatch(/min-width:\s*0\s*;/);
     expect(memberPickerCheckboxRule).toMatch(/flex-shrink:\s*0\s*;/);
+
+    // Then: .group-tab tronca su una riga dentro i 40px fissi e .chat-media-section nel tab Media non mostra separatore superiore
+    const groupTabRule = extractCssRule(
+      overlaysCss,
+      /\n\.group-tab\s*\{([^}]+)\}/,
+    );
+    expect(groupTabRule).toMatch(/min-width:\s*0\s*;/);
+    expect(groupTabRule).toMatch(/overflow:\s*hidden\s*;/);
+    expect(groupTabRule).toMatch(/text-overflow:\s*ellipsis\s*;/);
+    expect(groupTabRule).toMatch(/white-space:\s*nowrap\s*;/);
+
+    const tabPanelFirstChildRule = extractCssRule(
+      overlaysCss,
+      /\.settings-tab-panel\s*>\s*\.chat-media-section:first-child\s*\{([^}]+)\}/,
+    );
+    expect(tabPanelFirstChildRule).toMatch(/border-top:\s*0\s*;/);
+    expect(tabPanelFirstChildRule).toMatch(/padding-top:\s*0\s*;/);
+    expect(tabPanelFirstChildRule).toMatch(/margin-top:\s*0\s*;/);
+    expect(overlaysCss).not.toContain('.changelog-github-link');
   });
 
-  it('permette di fissare e rimuovere dai fissati il gruppo tramite Fissa chat in alto', () => {
+  it('permette di fissare e rimuovere dai fissati il gruppo tramite Fissa chat in alto nel tab Impostazioni', () => {
     // Given
     const group = baseGroup();
     const { store } = renderDialog({
@@ -648,6 +788,7 @@ describe('GroupSettingsDialog', () => {
       isCreator: true,
     });
     const chatKey = chiaveChatGruppo(groupId);
+    fireEvent.click(screen.getByRole('tab', { name: 'Impostazioni' }));
     const checkbox = screen.getByRole('checkbox', {
       name: 'Fissa chat in alto',
     });
@@ -667,5 +808,337 @@ describe('GroupSettingsDialog', () => {
     // Then: rimosso dai fissati
     expect(checkbox.getAttribute('aria-checked')).toBe('false');
     expect(store.getState().chatFissate.ordine).toEqual([]);
+  });
+
+  it('organizza le impostazioni del gruppo nei tab Membri, Media e Impostazioni montando Media solo quando attivo', () => {
+    // Given
+    const group = baseGroup({
+      membri: {
+        [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+        [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+      },
+    });
+    renderDialog({
+      group,
+      presences: { [aliceId]: true, [bobId]: true },
+      isCreator: true,
+      contacts: [{ tacitusId: bobId, nickname: 'bob' }],
+    });
+
+    // Then: Membri è attivo, Media e Impostazioni non sono montati
+    const membersTab = screen.getByRole('tab', { name: 'Membri' });
+    const mediaTab = screen.getByRole('tab', { name: 'Media' });
+    const settingsTab = screen.getByRole('tab', { name: 'Impostazioni' });
+    expect(membersTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.querySelector('.chat-media-section')).toBeNull();
+    expect(screen.queryByText('Notifiche del gruppo')).toBeNull();
+    expect(screen.queryByText('Gestione del gruppo')).toBeNull();
+
+    // When: passa al tab Media
+    fireEvent.click(mediaTab);
+
+    // Then: monta Media
+    expect(mediaTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.querySelector('.chat-media-section')).not.toBeNull();
+    expect(
+      screen.getByText('Nessuna foto condivisa in questa conversazione.'),
+    ).toBeDefined();
+
+    // When: passa al tab Impostazioni
+    fireEvent.click(settingsTab);
+
+    // Then: smonta Media e mostra Fissa chat, Notifiche e Gestione del gruppo
+    expect(settingsTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.querySelector('.chat-media-section')).toBeNull();
+    expect(
+      screen.getByRole('checkbox', { name: 'Fissa chat in alto' }),
+    ).toBeDefined();
+    expect(screen.getByText('Notifiche del gruppo')).toBeDefined();
+    expect(screen.getByText('Gestione del gruppo')).toBeDefined();
+  });
+
+  it('permette di inviare richieste di contatto ai membri assenti in rubrica gestendo stato offline, richiesta inviata, bloccati, se stessi ed errori', async () => {
+    // Given: membro non creatore (bob) online in un gruppo con alice (in rubrica), carol (mancante), dave (intento già inviato), erin (bloccato)
+    creaIntento.mockResolvedValueOnce(undefined);
+    const group = baseGroup({
+      membri: {
+        [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+        [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        [carolId]: { tacitusId: carolId, nickname: 'carol', epoca: 1 },
+        [daveId]: { tacitusId: daveId, nickname: 'dave', epoca: 1 },
+        [erinId]: { tacitusId: erinId, nickname: 'erin', epoca: 1 },
+      },
+    });
+    const { store } = renderDialog({
+      group,
+      presences: {
+        [aliceId]: true,
+        [bobId]: true,
+        [carolId]: true,
+        [daveId]: false,
+        [erinId]: false,
+      },
+      isCreator: false,
+      ownId: bobId,
+      ownNickname: 'bob',
+      online: true,
+      contacts: [{ tacitusId: aliceId, nickname: 'alice' }],
+      pendingIntentIds: [daveId],
+      blockedIds: [erinId],
+    });
+
+    // Then: solo carol ha il pulsante Aggiungi; dave mostra Richiesta inviata; alice, bob (self) ed erin (bloccato) non mostrano Aggiungi
+    expect(
+      screen.queryByRole('button', { name: 'Aggiungi contatto alice' }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Aggiungi contatto bob' }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Aggiungi contatto erin' }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Aggiungi contatto dave' }),
+    ).toBeNull();
+    const daveRow = screen
+      .getByText('dave')
+      .closest('.group-member-row') as HTMLElement;
+    expect(within(daveRow).getByText('Richiesta inviata')).toBeDefined();
+
+    const addCarolButton = screen.getByRole('button', {
+      name: 'Aggiungi contatto carol',
+    }) as HTMLButtonElement;
+    expect(addCarolButton.disabled).toBe(false);
+
+    // When: clicca Aggiungi su carol
+    fireEvent.click(addCarolButton);
+
+    // Then: chiama creaIntento e mostra avviso di conferma nello store
+    await waitFor(() => expect(creaIntento).toHaveBeenCalledWith(carolId));
+    await waitFor(() =>
+      expect(store.getState().feedback.avviso).toBe(
+        'Richiesta di contatto inviata a carol.',
+      ),
+    );
+
+    // Given: errore nell’invio della richiesta per un altro clic
+    creaIntento.mockRejectedValueOnce(new Error('Relay non pronto'));
+
+    // When
+    fireEvent.click(addCarolButton);
+
+    // Then: mostra errore in feedback e alert inline
+    expect(await screen.findByRole('alert')).toBeDefined();
+    expect(screen.getByRole('alert').textContent).toBe('Relay non pronto');
+
+    // Given: vista creatore con membro carol assente in rubrica e relay offline
+    cleanup();
+    renderDialog({
+      group: baseGroup({
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          [carolId]: { tacitusId: carolId, nickname: 'carol', epoca: 1 },
+        },
+      }),
+      presences: { [aliceId]: true, [carolId]: true },
+      isCreator: true,
+      ownId: aliceId,
+      online: false,
+      contacts: [],
+    });
+
+    // Then: mostra sia Aggiungi (disabilitato offline) sia Rimuovi affiancati in .group-member-row-actions
+    const carolRow = screen
+      .getByText('carol')
+      .closest('.group-member-row') as HTMLElement;
+    const actionsContainer = carolRow.querySelector(
+      '.group-member-row-actions',
+    );
+    expect(actionsContainer).not.toBeNull();
+    const creatorAddCarol = within(actionsContainer as HTMLElement).getByRole(
+      'button',
+      { name: 'Aggiungi contatto carol' },
+    ) as HTMLButtonElement;
+    expect(creatorAddCarol.disabled).toBe(true);
+    expect(
+      within(actionsContainer as HTMLElement).getByRole('button', {
+        name: 'Rimuovi carol',
+      }),
+    ).toBeDefined();
+  });
+
+  it('mostra Accetta richiesta per membri con richiesta ricevuta e gestisce clic concorrenti indipendenti su più membri', async () => {
+    // Given: bob (online) vede carol con richiesta in arrivo, più dave ed erin assenti in rubrica
+    let resolveDave!: () => void;
+    let resolveErin!: () => void;
+    creaIntento.mockImplementation((targetId: TacitusId) => {
+      if (targetId === daveId) {
+        return new Promise<void>(resolve => {
+          resolveDave = resolve;
+        });
+      }
+      return new Promise<void>(resolve => {
+        resolveErin = resolve;
+      });
+    });
+
+    const group = baseGroup({
+      membri: {
+        [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+        [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        [carolId]: { tacitusId: carolId, nickname: 'carol', epoca: 1 },
+        [daveId]: { tacitusId: daveId, nickname: 'dave', epoca: 1 },
+        [erinId]: { tacitusId: erinId, nickname: 'erin', epoca: 1 },
+      },
+    });
+
+    const { store } = renderDialog({
+      group,
+      presences: {
+        [aliceId]: true,
+        [bobId]: true,
+        [carolId]: true,
+        [daveId]: true,
+        [erinId]: true,
+      },
+      isCreator: false,
+      ownId: bobId,
+      ownNickname: 'bob',
+      online: true,
+      contacts: [{ tacitusId: aliceId, nickname: 'alice' }],
+      incomingRequests: [{ tacitusId: carolId, nickname: 'carol' }],
+    });
+
+    // Then: carol espone Accetta richiesta invece di Aggiungi
+    expect(
+      screen.queryByRole('button', { name: 'Aggiungi contatto carol' }),
+    ).toBeNull();
+    const acceptCarolButton = screen.getByRole('button', {
+      name: 'Accetta richiesta di carol',
+    }) as HTMLButtonElement;
+    expect(acceptCarolButton.textContent).toContain('Accetta richiesta');
+
+    // When: accetta la richiesta di carol
+    fireEvent.click(acceptCarolButton);
+
+    // Then: chiama accettaRichiesta (non creaIntento) e mostra il toast di conferma
+    expect(accettaRichiesta).toHaveBeenCalledWith(carolId);
+    expect(creaIntento).not.toHaveBeenCalled();
+    expect(store.getState().feedback.avviso).toBe(
+      'Richiesta di contatto accettata.',
+    );
+
+    // When: clicca Aggiungi su dave ed erin in parallelo prima che dave completi
+    const addDaveButton = screen.getByRole('button', {
+      name: 'Aggiungi contatto dave',
+    }) as HTMLButtonElement;
+    const addErinButton = screen.getByRole('button', {
+      name: 'Aggiungi contatto erin',
+    }) as HTMLButtonElement;
+
+    fireEvent.click(addDaveButton);
+    fireEvent.click(addErinButton);
+
+    // Then: entrambe le richieste partono e ciascun pulsante traccia il proprio stato pendente in modo indipendente
+    expect(creaIntento).toHaveBeenCalledTimes(2);
+    expect(creaIntento).toHaveBeenNthCalledWith(1, daveId);
+    expect(creaIntento).toHaveBeenNthCalledWith(2, erinId);
+    expect(addDaveButton.disabled).toBe(true);
+    expect(addErinButton.disabled).toBe(true);
+
+    // When: completa dave mentre erin è ancora in corso
+    resolveDave();
+    await waitFor(() => expect(addDaveButton.disabled).toBe(false));
+    expect(addErinButton.disabled).toBe(true);
+
+    // When: completa anche erin
+    resolveErin();
+    await waitFor(() => expect(addErinButton.disabled).toBe(false));
+  });
+
+  it('riporta il focus dentro GroupSettingsDialog quando Aggiungi membri si chiude dopo aver invitato l’ultimo contatto disponibile', async () => {
+    // Given: un solo contatto invitabile (dave) che diventa invitato in attesa al submit
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: aliceId, nickname: 'alice' }),
+    );
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+    );
+    store.dispatch(
+      contattoAssociato({ tacitusId: daveId, nickname: 'dave', online: true }),
+    );
+
+    const Harness = () => {
+      const [open, setOpen] = useState(true);
+      const [group, setGroup] = useState<Gruppo>(() =>
+        baseGroup({
+          membri: {
+            [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+            [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+          },
+        }),
+      );
+
+      invitaContatto.mockImplementation(
+        async (_gId: GroupId, id: TacitusId) => {
+          setGroup(current => ({
+            ...current,
+            invitatiInAttesa: {
+              ...current.invitatiInAttesa,
+              [id]: {
+                tacitusId: id,
+                nickname: 'dave',
+                epoca: 1,
+                firma: 'sig-dave',
+              },
+            },
+          }));
+          return true;
+        },
+      );
+
+      return (
+        <Provider store={store}>
+          <GroupSettingsDialog
+            group={group}
+            presences={{ [aliceId]: true, [bobId]: true }}
+            isCreator={true}
+            open={open}
+            onOpenChange={setOpen}
+          />
+        </Provider>
+      );
+    };
+
+    render(<Harness />);
+
+    // When: apre Aggiungi membri e invita l'unico contatto rimasto (dave)
+    const addMemberButton = screen.getByRole('button', {
+      name: 'Aggiungi membro',
+    }) as HTMLButtonElement;
+    addMemberButton.focus();
+    fireEvent.click(addMemberButton);
+
+    const addDialog = screen.getByRole('dialog', { name: 'Aggiungi membri' });
+    fireEvent.click(within(addDialog).getByRole('checkbox', { name: 'dave' }));
+    fireEvent.click(
+      within(addDialog).getByRole('button', { name: 'Invita (1)' }),
+    );
+
+    // Then: Aggiungi membro diventa disabilitato e il focus torna in sicurezza dentro GroupSettingsDialog (mai su document.body)
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Aggiungi membri' }),
+      ).toBeNull(),
+    );
+    expect(addMemberButton.disabled).toBe(true);
+    const groupDialog = screen.getByRole('dialog', {
+      name: 'Impostazioni del gruppo',
+    });
+    await waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+      expect(groupDialog.contains(document.activeElement)).toBe(true);
+    });
   });
 });

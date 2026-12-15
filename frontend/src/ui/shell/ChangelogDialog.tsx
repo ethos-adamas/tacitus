@@ -1,9 +1,12 @@
-import type { ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
+import { Minus, Plus } from 'lucide-react';
 import { useChangelog } from '../../application/hooks/useChangelog';
-import { isVersioneNuova } from '../../domain/changelog';
+import {
+  isVersioneNuova,
+  type VersioneChangelog,
+} from '../../domain/changelog';
 import { Button } from '../kit/Button';
 import { Modal } from '../kit/Modal';
-import { GitHubLink } from './GitHubLink';
 
 type ChangelogDialogProps = {
   open: boolean;
@@ -57,6 +60,97 @@ const renderInlineMarkdown = (text: string, keyPrefix: string): ReactNode[] => {
   return nodes;
 };
 
+type ChangelogReleaseItemProps = {
+  release: VersioneChangelog;
+  expanded: boolean;
+  isNewRelease: boolean;
+  onToggle: (versione: string, nextExpanded: boolean) => void;
+};
+
+const ChangelogReleaseItem = ({
+  expanded,
+  isNewRelease,
+  onToggle,
+  release,
+}: ChangelogReleaseItemProps) => {
+  const panelId = useId();
+  const handleToggle = () => onToggle(release.versione, !expanded);
+
+  return (
+    <article className="changelog-release">
+      <h3 className="changelog-release-header">
+        <button
+          type="button"
+          className="changelog-release-toggle"
+          aria-expanded={expanded}
+          aria-controls={expanded ? panelId : undefined}
+          onClick={handleToggle}>
+          <span className="changelog-release-heading">
+            <span className="changelog-release-version">
+              v{release.versione}
+            </span>
+            {release.data && (
+              <>
+                {' '}
+                <span className="changelog-release-date">{release.data}</span>
+              </>
+            )}
+            {isNewRelease && (
+              <>
+                {' '}
+                <span className="changelog-release-new">Nuova</span>
+              </>
+            )}
+          </span>
+          <span className="changelog-release-toggle-icon" aria-hidden="true">
+            {expanded ? (
+              <Minus size={16} aria-hidden="true" />
+            ) : (
+              <Plus size={16} aria-hidden="true" />
+            )}
+          </span>
+        </button>
+      </h3>
+      {expanded && (
+        <div id={panelId} className="changelog-release-panel">
+          {release.riepilogo &&
+            release.riepilogo.split('\n\n').map((paragraph, index) => (
+              <p
+                key={`${release.versione}-summary-${index}`}
+                className="changelog-release-summary">
+                {renderInlineMarkdown(
+                  paragraph,
+                  `${release.versione}-summary-${index}`,
+                )}
+              </p>
+            ))}
+          {release.voci.length > 0 && (
+            <ul className="changelog-release-items">
+              {release.voci.map((voce, index) => (
+                <li key={`${release.versione}-item-${index}`}>
+                  {voce.titolo && (
+                    <strong>
+                      {renderInlineMarkdown(
+                        voce.titolo,
+                        `${release.versione}-title-${index}`,
+                      )}
+                      :{' '}
+                    </strong>
+                  )}
+                  {renderInlineMarkdown(
+                    voce.testo,
+                    `${release.versione}-text-${index}`,
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </article>
+  );
+};
+
 const ChangelogDialogBody = ({
   open,
   onClose,
@@ -66,11 +160,21 @@ const ChangelogDialogBody = ({
 }: ChangelogDialogProps) => {
   const { caricamentoVersioni, versioni, versioneCorrente, nonLetto } =
     useChangelog({ caricaVersioni: true });
+  const [expandedOverrides, setExpandedOverrides] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       onClose();
     }
+  };
+
+  const handleToggleRelease = (versione: string, nextExpanded: boolean) => {
+    setExpandedOverrides(current => ({
+      ...current,
+      [versione]: nextExpanded,
+    }));
   };
 
   const statusText = hadUnreadOnOpen
@@ -91,10 +195,8 @@ const ChangelogDialogBody = ({
       onOpenChange={handleOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       title="Novità e versioni"
-      description="Cosa è cambiato in Tacitus versione dopo versione."
       footer={
         <div className="changelog-footer">
-          <GitHubLink variant="footer" />
           <Button type="button" onClick={onClose}>
             Chiudi
           </Button>
@@ -118,7 +220,8 @@ const ChangelogDialogBody = ({
             Caricamento cronologia…
           </p>
         ) : (
-          versioni.map(release => {
+          versioni.map((release, index) => {
+            const expanded = expandedOverrides[release.versione] ?? index === 0;
             const isNewRelease =
               hadUnreadOnOpen &&
               isVersioneNuova(
@@ -127,53 +230,13 @@ const ChangelogDialogBody = ({
                 lastReadBeforeOpen,
               );
             return (
-              <article className="changelog-release" key={release.versione}>
-                <header className="changelog-release-header">
-                  <h3 className="changelog-release-version">
-                    v{release.versione}
-                  </h3>
-                  {release.data && (
-                    <span className="changelog-release-date">
-                      {release.data}
-                    </span>
-                  )}
-                  {isNewRelease && (
-                    <span className="changelog-release-new">Nuova</span>
-                  )}
-                </header>
-                {release.riepilogo &&
-                  release.riepilogo.split('\n\n').map((paragraph, index) => (
-                    <p
-                      key={`${release.versione}-summary-${index}`}
-                      className="changelog-release-summary">
-                      {renderInlineMarkdown(
-                        paragraph,
-                        `${release.versione}-summary-${index}`,
-                      )}
-                    </p>
-                  ))}
-                {release.voci.length > 0 && (
-                  <ul className="changelog-release-items">
-                    {release.voci.map((voce, index) => (
-                      <li key={`${release.versione}-item-${index}`}>
-                        {voce.titolo && (
-                          <strong>
-                            {renderInlineMarkdown(
-                              voce.titolo,
-                              `${release.versione}-title-${index}`,
-                            )}
-                            :{' '}
-                          </strong>
-                        )}
-                        {renderInlineMarkdown(
-                          voce.testo,
-                          `${release.versione}-text-${index}`,
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </article>
+              <ChangelogReleaseItem
+                key={release.versione}
+                release={release}
+                expanded={expanded}
+                isNewRelease={isNewRelease}
+                onToggle={handleToggleRelease}
+              />
             );
           })
         )}

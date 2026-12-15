@@ -1,4 +1,12 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import {
   inviaFileContatto,
   inviaFileGruppo,
@@ -26,32 +34,60 @@ const TRAILING_MENTION_QUERY = /(?:^|\s)@([a-zA-Z0-9._-]{0,24})$/;
 
 const findActiveMentionQuery = (
   value: string,
-): { query: string; startIndex: number } | undefined => {
-  const match = TRAILING_MENTION_QUERY.exec(value);
+  cursor: number,
+): { query: string; startIndex: number; endIndex: number } | undefined => {
+  const safeCursor = Math.max(0, Math.min(cursor, value.length));
+  const beforeCursor = value.slice(0, safeCursor);
+  const match = TRAILING_MENTION_QUERY.exec(beforeCursor);
   if (!match) return undefined;
-  const atIndex = value.lastIndexOf('@');
+  const atIndex = beforeCursor.lastIndexOf('@');
   if (atIndex < 0) return undefined;
-  return { query: match[1].toLowerCase(), startIndex: atIndex };
+  return {
+    query: match[1].toLowerCase(),
+    startIndex: atIndex,
+    endIndex: safeCursor,
+  };
 };
 
-type MentionOptionProps = {
+type MentionOptionItem = Readonly<{
+  key: string;
   nickname: string;
   subtitle?: string;
+}>;
+
+type MentionOptionProps = {
+  id: string;
+  index: number;
+  selected: boolean;
+  nickname: string;
+  subtitle?: string;
+  onHighlight: (index: number) => void;
   onSelect: (nickname: string) => void;
 };
 
 const MentionOption = ({
+  id,
+  index,
   nickname,
+  onHighlight,
   onSelect,
+  selected,
   subtitle,
 }: MentionOptionProps) => {
   const handleSelect = () => onSelect(nickname);
+  const handleMouseEnter = () => onHighlight(index);
   return (
     <button
       type="button"
+      id={id}
       role="option"
-      aria-selected={false}
-      className="mention-suggestion-item"
+      aria-selected={selected}
+      className={
+        selected
+          ? 'mention-suggestion-item selected'
+          : 'mention-suggestion-item'
+      }
+      onMouseEnter={handleMouseEnter}
       onClick={handleSelect}>
       <span className="mention-suggestion-at">@</span>
       <span>{nickname}</span>
@@ -114,20 +150,31 @@ type MessageComposerProps = CommonMessageComposerProps &
 
 type PhotoMessageComposerProps = CommonMessageComposerProps & {
   target: TransferTarget;
+  rootRef: RefObject<HTMLDivElement | null>;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   photosDisabled?: boolean;
   photosDisabledTitle?: string;
   replyBanner?: ReactNode;
   mentionMenu?: ReactNode;
+  ariaControls?: string;
+  ariaExpanded?: boolean;
+  ariaActiveDescendant?: string;
+  onBeforeKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
+  onCursorChange?: (cursor: number) => void;
   onEscapeWhenIdle?: () => void;
 };
 
 const PhotoMessageComposer = ({
+  ariaActiveDescendant,
+  ariaControls,
+  ariaExpanded,
   disabled,
   inputRef,
   maxLength,
   mentionMenu,
+  onBeforeKeyDown,
   onChange,
+  onCursorChange,
   onEscapeWhenIdle,
   onFocusInput,
   onSend,
@@ -135,6 +182,7 @@ const PhotoMessageComposer = ({
   photosDisabledTitle,
   placeholder,
   replyBanner,
+  rootRef,
   target,
   theme,
   value,
@@ -188,7 +236,9 @@ const PhotoMessageComposer = ({
           targetElement.tagName === 'A' ||
           targetElement.tagName === 'INPUT' ||
           targetElement.tagName === 'SELECT' ||
-          targetElement.tagName === 'TEXTAREA')
+          targetElement.tagName === 'TEXTAREA' ||
+          targetElement.tagName === 'EMOJI-PICKER' ||
+          targetElement.closest('emoji-picker') !== null)
       ) {
         return;
       }
@@ -227,7 +277,7 @@ const PhotoMessageComposer = ({
   );
 
   return (
-    <div className="message-composer">
+    <div className="message-composer" ref={rootRef}>
       {target.scope === 'gruppo' ? (
         <AlbumTransferStatus scope="gruppo" tacitusId={target.tacitusId} />
       ) : (
@@ -258,6 +308,11 @@ const PhotoMessageComposer = ({
           theme={theme}
           attachment={attachment}
           inputRef={inputRef}
+          ariaControls={ariaControls}
+          ariaExpanded={ariaExpanded}
+          ariaActiveDescendant={ariaActiveDescendant}
+          onBeforeKeyDown={onBeforeKeyDown}
+          onCursorChange={onCursorChange}
           onFiles={photosDisabled ? undefined : onFiles}
           onFilesError={photosDisabled ? undefined : onFilesError}
           onFocus={onFocusInput}
@@ -271,7 +326,23 @@ const PhotoMessageComposer = ({
 };
 
 const MessageComposer = (props: MessageComposerProps) => {
+  const mentionListboxId = useId();
+  const composerRootRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const mentionListRef = useRef<HTMLDivElement | null>(null);
+  const scrollMentionIntoViewRef = useRef(false);
+  const latestChangedValueRef = useRef<string | undefined>(undefined);
+  const [trackedCursor, setTrackedCursor] = useState<
+    { position: number; forValue: string } | undefined
+  >(undefined);
+  const [selectedMentionIndex, setSelectedMentionIndex] = useState(0);
+  const [dismissedMentionKey, setDismissedMentionKey] = useState<
+    string | undefined
+  >(undefined);
+  const [prevMentionState, setPrevMentionState] = useState<{
+    key: string | undefined;
+    signature: string;
+  }>({ key: undefined, signature: '' });
   const { focusSignal, onCancelReply, onFocusInput, replyAuthor, replyTo } =
     props;
 
@@ -290,9 +361,14 @@ const MessageComposer = (props: MessageComposerProps) => {
     />
   ) : undefined;
 
+  const effectiveCursor =
+    trackedCursor?.forValue === props.value
+      ? trackedCursor.position
+      : props.value.length;
+
   const activeMention =
     !props.disabled && props.mentionCandidates?.length
-      ? findActiveMentionQuery(props.value)
+      ? findActiveMentionQuery(props.value, effectiveCursor)
       : undefined;
   const includeAllOption =
     activeMention !== undefined &&
@@ -312,47 +388,183 @@ const MessageComposer = (props: MessageComposerProps) => {
         .slice(0, includeAllOption ? 5 : 6)
     : [];
 
+  const mentionOptions: MentionOptionItem[] = [];
+  if (includeAllOption) {
+    mentionOptions.push({
+      key: 'all',
+      nickname: 'all',
+      subtitle: 'Tutti i membri',
+    });
+  }
+  for (const candidate of matchingMentions) {
+    mentionOptions.push({
+      key: candidate.id,
+      nickname: candidate.nickname,
+      subtitle:
+        candidate.displayName && candidate.displayName !== candidate.nickname
+          ? candidate.displayName
+          : undefined,
+    });
+  }
+
+  const activeMentionKey = activeMention
+    ? `${activeMention.startIndex}:${activeMention.query}`
+    : undefined;
+  const mentionOptionsSignature = activeMentionKey
+    ? `${activeMentionKey}|${mentionOptions.map(option => option.key).join(',')}`
+    : '';
+  if (
+    prevMentionState.key !== activeMentionKey ||
+    prevMentionState.signature !== mentionOptionsSignature
+  ) {
+    setPrevMentionState({
+      key: activeMentionKey,
+      signature: mentionOptionsSignature,
+    });
+    if (selectedMentionIndex !== 0) {
+      setSelectedMentionIndex(0);
+    }
+    if (
+      dismissedMentionKey !== undefined &&
+      dismissedMentionKey !== activeMentionKey
+    ) {
+      setDismissedMentionKey(undefined);
+    }
+  }
+  const isMentionDismissed =
+    activeMentionKey !== undefined && dismissedMentionKey === activeMentionKey;
+  const mentionMenuOpen = mentionOptions.length > 0 && !isMentionDismissed;
+  const clampedMentionIndex = mentionMenuOpen
+    ? Math.min(selectedMentionIndex, mentionOptions.length - 1)
+    : 0;
+  const activeMentionDescendant = mentionMenuOpen
+    ? `mention-suggestion-${clampedMentionIndex}`
+    : undefined;
+
+  useEffect(() => {
+    if (!mentionMenuOpen || !scrollMentionIntoViewRef.current) return;
+    scrollMentionIntoViewRef.current = false;
+    const activeOption = mentionListRef.current?.children[
+      clampedMentionIndex
+    ] as HTMLElement | undefined;
+    if (typeof activeOption?.scrollIntoView === 'function') {
+      activeOption.scrollIntoView({ block: 'nearest' });
+    }
+  }, [clampedMentionIndex, mentionMenuOpen, mentionOptionsSignature]);
+
+  useEffect(() => {
+    if (!mentionMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !composerRootRef.current?.contains(event.target)
+      ) {
+        setDismissedMentionKey(activeMentionKey);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, [activeMentionKey, mentionMenuOpen]);
+
+  const handleComposerChange = (nextValue: string) => {
+    latestChangedValueRef.current = nextValue;
+    props.onChange(nextValue);
+  };
+
+  const handleCursorChange = (cursor: number) => {
+    const forValue =
+      latestChangedValueRef.current ?? inputRef.current?.value ?? props.value;
+    latestChangedValueRef.current = undefined;
+    setTrackedCursor({ position: cursor, forValue });
+  };
+
   const handleSelectMention = (nickname: string) => {
     if (!activeMention) return;
     const prefix = props.value.slice(0, activeMention.startIndex);
-    const nextValue = `${prefix}@${nickname} `;
-    props.onChange(nextValue.slice(0, props.maxLength));
+    const insertion = `@${nickname} `;
+    const suffix = props.value.slice(activeMention.endIndex);
+    const nextValue = `${prefix}${insertion}${suffix}`.slice(
+      0,
+      props.maxLength,
+    );
+    const cursor = Math.min(prefix.length + insertion.length, nextValue.length);
+    props.onChange(nextValue);
     inputRef.current?.focus({ preventScroll: true });
+    setTrackedCursor({ position: cursor, forValue: nextValue });
+    requestAnimationFrame(() => {
+      const textarea = inputRef.current;
+      if (!textarea) return;
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(cursor, cursor);
+      setTrackedCursor({ position: cursor, forValue: nextValue });
+    });
   };
 
-  const mentionMenu =
-    includeAllOption || matchingMentions.length > 0 ? (
-      <div
-        className="mention-suggestions"
-        role="listbox"
-        aria-label="Menziona un membro del gruppo">
-        {includeAllOption && (
-          <MentionOption
-            key="all"
-            nickname="all"
-            subtitle="Tutti i membri"
-            onSelect={handleSelectMention}
-          />
-        )}
-        {matchingMentions.map(candidate => (
-          <MentionOption
-            key={candidate.id}
-            nickname={candidate.nickname}
-            subtitle={
-              candidate.displayName &&
-              candidate.displayName !== candidate.nickname
-                ? candidate.displayName
-                : undefined
-            }
-            onSelect={handleSelectMention}
-          />
-        ))}
-      </div>
-    ) : undefined;
+  const handleHighlightMention = (index: number) => {
+    setSelectedMentionIndex(index);
+  };
+
+  const handleMentionKeyDown = (
+    event: KeyboardEvent<HTMLTextAreaElement>,
+  ): boolean => {
+    if (!mentionMenuOpen || event.nativeEvent.isComposing) return false;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      const nextIndex =
+        (clampedMentionIndex + direction + mentionOptions.length) %
+        mentionOptions.length;
+      scrollMentionIntoViewRef.current = true;
+      setSelectedMentionIndex(nextIndex);
+      return true;
+    }
+    if (
+      (event.key === 'Tab' || event.key === 'Enter') &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      const selectedOption = mentionOptions[clampedMentionIndex];
+      if (selectedOption) {
+        handleSelectMention(selectedOption.nickname);
+      }
+      return true;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setDismissedMentionKey(activeMentionKey);
+      return true;
+    }
+    return false;
+  };
+
+  const mentionMenu = mentionMenuOpen ? (
+    <div
+      id={mentionListboxId}
+      ref={mentionListRef}
+      className="mention-suggestions"
+      role="listbox"
+      aria-label="Menziona un membro del gruppo">
+      {mentionOptions.map((option, index) => (
+        <MentionOption
+          key={option.key}
+          id={`mention-suggestion-${index}`}
+          index={index}
+          selected={index === clampedMentionIndex}
+          nickname={option.nickname}
+          subtitle={option.subtitle}
+          onHighlight={handleHighlightMention}
+          onSelect={handleSelectMention}
+        />
+      ))}
+    </div>
+  ) : undefined;
 
   if (props.allowPhotos === false) {
     return (
-      <div className="message-composer">
+      <div className="message-composer" ref={composerRootRef}>
         {replyBanner}
         {mentionMenu}
         <EmojiComposer
@@ -362,9 +574,14 @@ const MessageComposer = (props: MessageComposerProps) => {
           disabled={props.disabled}
           theme={props.theme}
           inputRef={inputRef}
+          ariaControls={mentionMenuOpen ? mentionListboxId : undefined}
+          ariaExpanded={mentionMenuOpen}
+          ariaActiveDescendant={activeMentionDescendant}
+          onBeforeKeyDown={handleMentionKeyDown}
+          onCursorChange={handleCursorChange}
           onFocus={onFocusInput}
           onEscapeWhenIdle={escapeCancelReply}
-          onChange={props.onChange}
+          onChange={handleComposerChange}
           onSend={props.onSend}
         />
       </div>
@@ -385,7 +602,7 @@ const MessageComposer = (props: MessageComposerProps) => {
       />
     );
     return (
-      <div className="message-composer">
+      <div className="message-composer" ref={composerRootRef}>
         {replyBanner}
         {mentionMenu}
         <PhotoDropzone
@@ -401,13 +618,18 @@ const MessageComposer = (props: MessageComposerProps) => {
             theme={props.theme}
             attachment={directAttachment}
             inputRef={inputRef}
+            ariaControls={mentionMenuOpen ? mentionListboxId : undefined}
+            ariaExpanded={mentionMenuOpen}
+            ariaActiveDescendant={activeMentionDescendant}
+            onBeforeKeyDown={handleMentionKeyDown}
+            onCursorChange={handleCursorChange}
             onFiles={directPhotosDisabled ? undefined : props.onDirectPhotos}
             onFilesError={
               directPhotosDisabled ? undefined : props.onDirectAttachmentError
             }
             onFocus={onFocusInput}
             onEscapeWhenIdle={escapeCancelReply}
-            onChange={props.onChange}
+            onChange={handleComposerChange}
             onSend={props.onSend}
           />
         </PhotoDropzone>
@@ -423,6 +645,7 @@ const MessageComposer = (props: MessageComposerProps) => {
   return (
     <PhotoMessageComposer
       target={target}
+      rootRef={composerRootRef}
       value={props.value}
       theme={props.theme}
       disabled={props.disabled}
@@ -433,9 +656,14 @@ const MessageComposer = (props: MessageComposerProps) => {
       maxLength={props.maxLength}
       replyBanner={replyBanner}
       mentionMenu={mentionMenu}
+      ariaControls={mentionMenuOpen ? mentionListboxId : undefined}
+      ariaExpanded={mentionMenuOpen}
+      ariaActiveDescendant={activeMentionDescendant}
+      onBeforeKeyDown={handleMentionKeyDown}
+      onCursorChange={handleCursorChange}
       onFocusInput={onFocusInput}
       onEscapeWhenIdle={escapeCancelReply}
-      onChange={props.onChange}
+      onChange={handleComposerChange}
       onSend={props.onSend}
     />
   );

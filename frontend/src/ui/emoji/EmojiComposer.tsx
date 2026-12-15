@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -22,6 +23,7 @@ import {
   type EmojiSuggestion,
   type ShortcodeToken,
 } from './emoji';
+import { recordEmojiUsage } from '../../infrastructure/emoji/emojiFrequency';
 import type { Tema } from '../../domain/preferenze';
 import { Smile } from 'lucide-react';
 import { Button } from '../kit/Button';
@@ -37,6 +39,11 @@ type Props = {
   value: string;
   attachment?: ReactNode;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
+  ariaControls?: string;
+  ariaExpanded?: boolean;
+  ariaActiveDescendant?: string;
+  onBeforeKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
+  onCursorChange?: (cursor: number) => void;
   onFiles?: (files: File[]) => void;
   onFilesError?: (reason: unknown) => void;
   onFocus?: () => void;
@@ -78,6 +85,9 @@ const SuggestionButton = ({
 };
 
 const EmojiComposer = ({
+  ariaActiveDescendant,
+  ariaControls,
+  ariaExpanded = false,
   canSendWithoutText = false,
   disabled,
   inputRef,
@@ -86,6 +96,8 @@ const EmojiComposer = ({
   theme,
   value,
   attachment,
+  onBeforeKeyDown,
+  onCursorChange,
   onEscapeWhenIdle,
   onFiles,
   onFilesError,
@@ -93,6 +105,7 @@ const EmojiComposer = ({
   onChange,
   onSend,
 }: Props) => {
+  const emojiListboxId = useId();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<EmojiSuggestion[]>([]);
   const [token, setToken] = useState<ShortcodeToken>();
@@ -106,6 +119,10 @@ const EmojiComposer = ({
   >(undefined);
   const pickerVisible = pickerOpen && !disabled;
   const visibleSuggestions = disabled ? [] : suggestions;
+  const safeSelected =
+    visibleSuggestions.length > 0
+      ? Math.min(selected, visibleSuggestions.length - 1)
+      : 0;
   const sendDisabled = disabled || (!value.trim() && !canSendWithoutText);
 
   const setTextareaRef = useCallback(
@@ -118,11 +135,24 @@ const EmojiComposer = ({
 
   const rememberSelection = () => {
     const textarea = textareaRef.current;
-    if (textarea)
-      selectionRef.current = {
-        start: textarea.selectionStart,
-        end: textarea.selectionEnd,
-      };
+    if (!textarea) return;
+    selectionRef.current = {
+      start: textarea.selectionStart,
+      end: textarea.selectionEnd,
+    };
+    onCursorChange?.(textarea.selectionStart);
+    if (
+      suggestions.length > 0 &&
+      !findShortcodeToken(textarea.value, textarea.selectionStart)
+    ) {
+      setSuggestions([]);
+      setToken(undefined);
+    }
+  };
+
+  const handleFocus = () => {
+    rememberSelection();
+    onFocus?.();
   };
 
   const focusAt = (cursor: number) => {
@@ -130,30 +160,38 @@ const EmojiComposer = ({
       textareaRef.current?.focus({ preventScroll: true });
       textareaRef.current?.setSelectionRange(cursor, cursor);
       selectionRef.current = { start: cursor, end: cursor };
+      onCursorChange?.(cursor);
     });
   };
 
   const insert = (
     unicode: string,
     replacement: ShortcodeToken | null | undefined = token,
-  ) => {
+  ): boolean => {
     const selection = selectionRef.current;
     const next = replacement
       ? replaceToken(value, replacement, unicode)
       : `${value.slice(0, selection.start)}${unicode}${value.slice(selection.end)}`;
-    if (next.length > maxLength) return;
+    if (next.length > maxLength) return false;
     const cursor = (replacement?.start ?? selection.start) + unicode.length;
     onChange(next);
+    onCursorChange?.(cursor);
     setSuggestions([]);
     setToken(undefined);
     setPickerOpen(false);
     focusAt(cursor);
+    return true;
   };
-  const insertFromPicker = (unicode: string) => insert(unicode, null);
+  const insertFromPicker = (unicode: string) => {
+    if (insert(unicode, null)) {
+      recordEmojiUsage(unicode);
+    }
+  };
 
   const chooseSuggestion = (suggestion: EmojiSuggestion) => {
-    insert(suggestion.unicode);
-    void rememberEmoji(suggestion.baseUnicode);
+    if (insert(suggestion.unicode)) {
+      void rememberEmoji(suggestion.baseUnicode);
+    }
   };
 
   const updateSuggestions = async (next: string, cursor: number) => {
@@ -168,26 +206,47 @@ const EmojiComposer = ({
     }
     try {
       const matches = await searchEmoji(nextToken.query);
-      if (searchRef.current === currentSearch) setSuggestions(matches);
+      if (searchRef.current === currentSearch) {
+        setSuggestions(matches);
+        setSelected(0);
+      }
     } catch {
-      if (searchRef.current === currentSearch) setSuggestions([]);
+      if (searchRef.current === currentSearch) {
+        setSuggestions([]);
+        setSelected(0);
+      }
     }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (suggestions.length) {
+    if (onBeforeKeyDown?.(event)) {
+      return;
+    }
+    if (visibleSuggestions.length) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         const direction = event.key === 'ArrowDown' ? 1 : -1;
         setSelected(
           current =>
-            (current + direction + suggestions.length) % suggestions.length,
+            (Math.min(current, visibleSuggestions.length - 1) +
+              direction +
+              visibleSuggestions.length) %
+            visibleSuggestions.length,
         );
         return;
       }
-      if (event.key === 'Enter' && !event.shiftKey) {
+      if (
+        (event.key === 'Enter' || event.key === 'Tab') &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
         event.preventDefault();
-        chooseSuggestion(suggestions[selected]);
+        const chosen = visibleSuggestions[safeSelected];
+        if (chosen) {
+          chooseSuggestion(chosen);
+        }
         return;
       }
       if (event.key === 'Escape') {
@@ -223,6 +282,7 @@ const EmojiComposer = ({
       end: textarea.selectionEnd,
     };
     onChange(textarea.value);
+    onCursorChange?.(textarea.selectionStart);
     void updateSuggestions(textarea.value, textarea.selectionStart);
   };
 
@@ -388,12 +448,29 @@ const EmojiComposer = ({
     }
   };
 
+  const externalAriaExpanded = !disabled && ariaExpanded;
+  const externalActiveDescendant = !disabled ? ariaActiveDescendant : undefined;
+  const externalControls = !disabled ? ariaControls : undefined;
+  const emojiSuggestionsOpen = visibleSuggestions.length > 0;
+  const listboxOpen = externalAriaExpanded || emojiSuggestionsOpen;
+  const activeListboxId = externalAriaExpanded
+    ? externalControls
+    : emojiSuggestionsOpen
+      ? emojiListboxId
+      : undefined;
+  const textAreaActiveDescendant = externalAriaExpanded
+    ? externalActiveDescendant
+    : emojiSuggestionsOpen
+      ? `emoji-suggestion-${safeSelected}`
+      : undefined;
+
   return (
     <div
       className={`composer${attachment ? '' : ' composer-no-attachment'}`}
       ref={rootRef}>
       {visibleSuggestions.length > 0 && (
         <div
+          id={emojiListboxId}
           className="emoji-suggestions"
           role="listbox"
           aria-label="Suggerimenti emoji">
@@ -401,7 +478,7 @@ const EmojiComposer = ({
             <SuggestionButton
               key={suggestion.baseUnicode}
               index={index}
-              selected={index === selected}
+              selected={index === safeSelected}
               suggestion={suggestion}
               onChoose={chooseSuggestion}
             />
@@ -445,13 +522,15 @@ const EmojiComposer = ({
           maxLength={maxLength}
           placeholder={placeholder}
           disabled={disabled}
-          aria-expanded={visibleSuggestions.length > 0}
+          role={listboxOpen ? 'combobox' : undefined}
+          aria-autocomplete={listboxOpen ? 'list' : undefined}
+          aria-controls={listboxOpen ? activeListboxId : undefined}
+          aria-expanded={listboxOpen ? true : undefined}
           aria-activedescendant={
-            visibleSuggestions.length
-              ? `emoji-suggestion-${selected}`
-              : undefined
+            listboxOpen ? textAreaActiveDescendant : undefined
           }
-          onFocus={onFocus}
+          onFocus={handleFocus}
+          onClick={rememberSelection}
           onSelect={rememberSelection}
           onChange={changeMessage}
           onKeyDown={onKeyDown}

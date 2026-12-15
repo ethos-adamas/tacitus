@@ -498,4 +498,60 @@ describe('useGruppi hook', () => {
     expect(listHook.result.current.gruppi).toHaveLength(1);
     expect(activeHook.result.current?.gruppo.messaggi).toHaveLength(1);
   });
+
+  it('invitaContatto restituisce true quando l’invito riesce e false quando fallisce (mostrando l’errore nello store)', async () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: alice.nickname,
+        tacitusId: alice.tacitusId,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: bob.tacitusId,
+        nickname: bob.nickname,
+        online: true,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: carol.tacitusId,
+        nickname: carol.nickname,
+        online: true,
+      }),
+    );
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useGruppi(), { wrapper });
+
+    let groupId!: ReturnType<typeof useGruppi>['gruppi'][number]['groupId'];
+    await act(async () => {
+      groupId = await result.current.creaGruppo('Studio', [bob.tacitusId]);
+    });
+
+    // When: invita un contatto valido (carol)
+    let okResult: unknown;
+    await act(async () => {
+      okResult = await result.current.invitaContatto(groupId, carol.tacitusId);
+    });
+
+    // Then: restituisce true
+    expect(okResult).toBe(true);
+
+    // When: ritenta di invitare un contatto già in attesa (carol) -> fallisce
+    let duplicateResult: unknown;
+    await act(async () => {
+      duplicateResult = await result.current.invitaContatto(
+        groupId,
+        carol.tacitusId,
+      );
+    });
+
+    // Then: restituisce false e segnala errore nello store
+    expect(duplicateResult).toBe(false);
+    expect(store.getState().feedback.errore).toContain('già stato invitato');
+  });
 });

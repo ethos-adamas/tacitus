@@ -23,21 +23,18 @@ body {
   min-width: 320px;
 }
 
-button,
-input,
-textarea,
-select {
+:where(button, input, textarea, select) {
   font: inherit;
   color: inherit;
 }
 
-button {
+:where(button) {
   cursor: pointer;
   font-size: calc(14px * var(--ui));
   line-height: 20px;
 }
 
-button:disabled {
+:where(button:disabled) {
   cursor: not-allowed;
 }
 
@@ -140,7 +137,8 @@ output {
 }
 
 :where(.ui-button[data-variant='primary']:hover) {
-  opacity: 0.9;
+  border-color: var(--action-hover, var(--action));
+  background: var(--action-hover, var(--action));
 }
 
 :where(.ui-button[data-variant='secondary']) {
@@ -344,8 +342,7 @@ select {
   input,
   textarea,
   select,
-  .project-github-link,
-  .changelog-github-link {
+  .project-github-link {
     transition:
       background-color 160ms ease-out,
       color 160ms ease-out,

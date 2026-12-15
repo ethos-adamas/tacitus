@@ -108,11 +108,6 @@ export const MessageBubbleRow = memo(
           />
         </p>
       )}
-      {showTimestamp && (
-        <time dateTime={new Date(message.creatoIl).toISOString()}>
-          {formatMessageTime(message.creatoIl)}
-        </time>
-      )}
       <MessageReactions
         messageId={message.id}
         reactions={message.reazioni}
@@ -121,6 +116,11 @@ export const MessageBubbleRow = memo(
         resolveAuthorName={resolveReactionAuthorName}
         onToggle={handlers.onToggleReaction}
       />
+      {showTimestamp && (
+        <time dateTime={new Date(message.creatoIl).toISOString()}>
+          {formatMessageTime(message.creatoIl)}
+        </time>
+      )}
     </article>
   ),
 );

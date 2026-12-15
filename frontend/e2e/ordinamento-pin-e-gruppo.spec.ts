@@ -648,7 +648,7 @@ test.describe('Tacitus — Impostazioni gruppo, ordinamento cronologico e chat f
           all: ['bob_pin', 'carol_pin', 'Gruppo Pin'],
         });
 
-      // When: Alice apre Impostazioni del gruppo e attiva "Fissa chat in alto"
+      // When: Alice apre Impostazioni del gruppo -> scheda Impostazioni e attiva "Fissa chat in alto"
       await openChatRow(alice.page, 'Gruppo Pin');
       await alice.page
         .getByRole('button', { name: 'Impostazioni del gruppo', exact: true })
@@ -657,6 +657,9 @@ test.describe('Tacitus — Impostazioni gruppo, ordinamento cronologico e chat f
         name: 'Impostazioni del gruppo',
       });
       await expect(groupDialog).toBeVisible();
+      await groupDialog
+        .getByRole('tab', { name: 'Impostazioni', exact: true })
+        .click();
       await groupDialog
         .getByRole('checkbox', { name: 'Fissa chat in alto', exact: true })
         .check();

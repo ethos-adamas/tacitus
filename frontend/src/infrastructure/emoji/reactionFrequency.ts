@@ -82,6 +82,9 @@ const dropLeastUsedEntry = (counts: Record<string, number>): void => {
   }
 };
 
+export const readReactionCounts = (): Readonly<Record<string, number>> =>
+  readFrequencyCounts();
+
 export const leggiEmojiRapide = (): readonly string[] =>
   rankQuickReactions(readFrequencyCounts());
 

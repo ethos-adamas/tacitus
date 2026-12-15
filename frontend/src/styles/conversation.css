@@ -387,10 +387,12 @@
 }
 
 .message-reactions {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 .message.outgoing .message-reactions {
@@ -639,6 +641,19 @@
 }
 
 .composer:focus-within {
+  outline: none;
+}
+
+.composer:has(
+    > .message-input textarea:focus,
+    > .composer-attachment .attachment-menu-trigger:focus-visible,
+    > .emoji-toggle:focus-visible
+  )::before {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.composer > .send:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -789,6 +804,9 @@
 }
 
 .send:disabled {
+  border: 1px solid var(--line);
+  background: var(--rail);
+  color: var(--muted);
   opacity: 1;
 }
 
@@ -1273,8 +1291,14 @@ emoji-picker {
   background: var(--hover);
 }
 
+.mention-suggestion-item.selected,
+.mention-suggestion-item[aria-selected='true'] {
+  background: color-mix(in srgb, var(--action) 12%, var(--sel));
+  box-shadow: inset 3px 0 0 var(--action);
+}
+
 .mention-suggestion-at {
-  color: var(--action);
+  color: var(--danger);
   font-weight: 700;
 }
 

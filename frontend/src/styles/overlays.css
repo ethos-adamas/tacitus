@@ -578,6 +578,30 @@
   max-width: 100%;
 }
 
+.settings-tab-panel {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.settings-tab-panel:focus {
+  outline: none;
+}
+
+.settings-tab-panel:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+  border-radius: var(--radius-control);
+}
+
+.settings-tab-panel > .contact-management:first-child,
+.settings-tab-panel > .contact-local-nickname-form:first-child,
+.settings-tab-panel > .chat-media-section:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
 /* Segmented tabs & Group settings */
 .group-member-picker {
   display: flex;
@@ -638,6 +662,7 @@
 
 .group-tab {
   flex: 1;
+  min-width: 0;
   height: 40px;
   min-height: 40px;
   padding: 8px 12px;
@@ -647,6 +672,9 @@
   color: var(--muted);
   font: 600 calc(13px * var(--ui))/20px var(--font-ui);
   text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .group-tab:hover {
@@ -689,6 +717,52 @@
 
 .group-member-row > .ui-button {
   flex-shrink: 0;
+}
+
+.group-member-row-actions {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.group-member-row-actions > .ui-button {
+  flex-shrink: 0;
+}
+
+.group-member-request-sent {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font: 500 calc(12px * var(--ui))/16px var(--font-ui);
+  white-space: nowrap;
+}
+
+.group-members-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.group-members-subtabs {
+  flex: 1 1 200px;
+}
+
+.group-add-member-button {
+  flex-shrink: 0;
+}
+
+.add-group-members-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
 }
 
 .group-member-row:last-child {
@@ -1165,7 +1239,7 @@
 
 .changelog-list {
   display: grid;
-  gap: 16px;
+  gap: 10px;
   max-height: min(56dvh, 460px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1177,7 +1251,7 @@
 .changelog-release {
   display: grid;
   gap: 8px;
-  padding-bottom: 16px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -1188,9 +1262,59 @@
 
 .changelog-release-header {
   display: flex;
+  min-width: 0;
+  margin: 0;
+}
+
+.changelog-release-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.changelog-release-toggle:hover {
+  background: var(--hover);
+}
+
+.changelog-release-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.changelog-release-heading {
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+}
+
+.changelog-release-toggle-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.changelog-release-toggle:hover .changelog-release-toggle-icon {
+  color: var(--text);
+}
+
+.changelog-release-panel {
+  display: grid;
+  gap: 8px;
+  padding: 0 8px 4px;
 }
 
 .changelog-release-version {
@@ -1232,31 +1356,9 @@
 .changelog-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
   width: 100%;
-}
-
-.changelog-github-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 8px 12px;
-  border-radius: var(--radius-pill);
-  color: var(--muted);
-  font: 500 calc(13px * var(--ui))/18px var(--font-ui);
-  text-decoration: none;
-}
-
-.changelog-github-link:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.changelog-github-link:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
 }
 
 @media (max-width: 720px) {
@@ -1382,8 +1484,7 @@
   .changelog-dialog-status,
   .changelog-status-badge,
   .changelog-release-new,
-  .project-github-link,
-  .changelog-github-link {
+  .project-github-link {
     border: 1px solid ButtonText;
   }
 }

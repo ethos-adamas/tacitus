@@ -267,6 +267,9 @@ test.describe('use case della Messaggistica privata', () => {
     await alice.page
       .getByRole('button', { name: 'Impostazioni del contatto' })
       .click();
+    await alice.page
+      .getByRole('tab', { name: 'Gestione', exact: true })
+      .click();
     await alice.page.getByRole('button', { name: 'Rimuovi contatto' }).click();
     await alice.page
       .getByRole('button', { name: 'Rimuovi definitivamente' })
@@ -301,6 +304,9 @@ test.describe('use case della Messaggistica privata', () => {
     // When
     await alice.page
       .getByRole('button', { name: 'Impostazioni del contatto' })
+      .click();
+    await alice.page
+      .getByRole('tab', { name: 'Gestione', exact: true })
       .click();
     await alice.page.getByRole('button', { name: 'Blocca contatto' }).click();
     await alice.page
@@ -627,6 +633,11 @@ test('Regressione UI: dialoghi del Contatto senza overflow a 320/390/1280px in r
     await expectNoHorizontalOverflow(alice.page);
 
     // When / Then: conferma distruttiva annullata
+    await alice.page
+      .getByRole('tab', { name: 'Gestione', exact: true })
+      .click();
+    await settleLayout(alice.page);
+    await expectNoHorizontalOverflow(alice.page);
     await alice.page.getByRole('button', { name: 'Rimuovi contatto' }).click();
     await settleLayout(alice.page);
     await expectNoHorizontalOverflow(alice.page);
@@ -893,6 +904,8 @@ test('Regressione UI: il compositore mantiene testo, focus e spazio durante il r
             clientHeight: textarea.clientHeight,
             scrollHeight: textarea.scrollHeight,
             composerOutline: getComputedStyle(composer).outlineStyle,
+            composerBeforeOutline: getComputedStyle(composer, '::before')
+              .outlineStyle,
             overflowY: getComputedStyle(textarea).overflowY,
             textareaOutlineStyle: getComputedStyle(textarea).outlineStyle,
             activeElement: document.activeElement?.getAttribute('aria-label'),
@@ -908,6 +921,10 @@ test('Regressione UI: il compositore mantiene testo, focus e spazio durante il r
         expect(geometry.overflowY).toBe('auto');
         expect(
           geometry.composerOutline,
+          `${theme} ${width}px: ${JSON.stringify(geometry)}`,
+        ).toBe('none');
+        expect(
+          geometry.composerBeforeOutline,
           `${theme} ${width}px: ${JSON.stringify(geometry)}`,
         ).toBe('solid');
         expect(
@@ -1039,6 +1056,7 @@ test('Regressione UI: Contatti riducibili, impostazioni distinte e timestamp per
   await alice.page
     .getByLabel('Impostazioni del contatto', { exact: true })
     .click();
+  await alice.page.getByRole('tab', { name: 'Gestione', exact: true }).click();
   await alice.page.getByRole('button', { name: 'Blocca contatto' }).click();
   await alice.page
     .getByRole('button', { name: 'Blocca definitivamente' })
@@ -1520,6 +1538,7 @@ test('Album: consenso iniziale, accettazione successiva, persistenza e revoca', 
     .getByLabel('Impostazioni del contatto', { exact: true })
     .click();
   // Then: removing a contact deletes encrypted assets too
+  await bob.page.getByRole('tab', { name: 'Gestione', exact: true }).click();
   await bob.page.getByRole('button', { name: 'Rimuovi contatto' }).click();
   await bob.page
     .getByRole('button', { name: 'Rimuovi definitivamente' })

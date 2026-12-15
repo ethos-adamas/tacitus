@@ -321,4 +321,48 @@ describe('anteprime Album per Contatto', () => {
       });
     }
   });
+
+  it('consente URL blob: nella direttiva img-src di ogni header Content-Security-Policy in frontend/nginx.conf', async () => {
+    // Given: la configurazione nginx di produzione usata per servire il frontend
+    const fsSpecifier = 'node:fs';
+    const pathSpecifier = 'node:path';
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      existsSync: (filePath: string) => boolean;
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const path = (await import(/* @vite-ignore */ pathSpecifier)) as {
+      resolve: (...segments: string[]) => string;
+    };
+    const cwd = (
+      globalThis as unknown as { process: { cwd: () => string } }
+    ).process.cwd();
+    const candidates = [
+      path.resolve(cwd, 'nginx.conf'),
+      path.resolve(cwd, 'frontend', 'nginx.conf'),
+    ];
+    const nginxPath = candidates.find(candidate => fs.existsSync(candidate));
+    expect(nginxPath, `Impossibile trovare nginx.conf da ${cwd}`).toBeDefined();
+    const nginxConfig = fs.readFileSync(nginxPath ?? '', 'utf8');
+
+    // When: si estraggono tutti gli header Content-Security-Policy dichiarati in nginx.conf
+    const cspHeaders = [
+      ...nginxConfig.matchAll(
+        /add_header\s+Content-Security-Policy\s+"([^"]+)"/g,
+      ),
+    ].map(match => match[1]);
+
+    // Then: ogni policy CSP include 'self', data: e blob: in img-src per le anteprime create con URL.createObjectURL
+    expect(cspHeaders.length).toBeGreaterThanOrEqual(5);
+    for (const policy of cspHeaders) {
+      const imgSrcMatch = policy.match(/(?:^|;\s*)img-src\s+([^;]+)/);
+      expect(
+        imgSrcMatch,
+        `Direttiva img-src assente in: ${policy}`,
+      ).not.toBeNull();
+      const sources = (imgSrcMatch?.[1] ?? '').trim().split(/\s+/);
+      expect(sources).toContain("'self'");
+      expect(sources).toContain('data:');
+      expect(sources).toContain('blob:');
+    }
+  });
 });

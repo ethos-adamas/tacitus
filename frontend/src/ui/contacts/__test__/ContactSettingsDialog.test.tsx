@@ -107,14 +107,16 @@ it('mostra l’avviso quando la ricezione globale è disattivata', () => {
   );
 });
 
-it('richiede una seconda conferma per rimuovere e bloccare', () => {
+it('richiede una seconda conferma per rimuovere e bloccare dal tab Gestione', () => {
   // Given
   renderDialog();
   fireEvent.click(
     screen.getByRole('button', { name: 'Impostazioni del contatto' }),
   );
+  expect(screen.queryByRole('button', { name: 'Rimuovi contatto' })).toBeNull();
 
-  // When
+  // When: passa al tab Gestione e interagisce con Rimuovi e Blocca
+  fireEvent.click(screen.getByRole('tab', { name: 'Gestione' }));
   fireEvent.click(screen.getByRole('button', { name: 'Rimuovi contatto' }));
   fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
   fireEvent.click(screen.getByRole('button', { name: 'Blocca contatto' }));
@@ -243,7 +245,8 @@ it('mostra nome locale, nickname originale e ripristino quando il contatto è ri
   const originalLine = document.querySelector('.contact-original-nickname');
   expect(originalLine?.textContent).toBe('Nickname originale: alice');
 
-  // When: apre il dialog di conferma rimozione -> usa il nome visualizzato
+  // When: passa a Gestione e apre il dialog di conferma rimozione -> usa il nome visualizzato
+  fireEvent.click(screen.getByRole('tab', { name: 'Gestione' }));
   fireEvent.click(screen.getByRole('button', { name: 'Rimuovi contatto' }));
   expect(
     screen.getByText(
@@ -252,7 +255,8 @@ it('mostra nome locale, nickname originale e ripristino quando il contatto è ri
   ).toBeDefined();
   fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
 
-  // When: apre la modifica del nome locale -> precompilato e con Ripristina originale
+  // When: torna a Generali e apre la modifica del nome locale -> precompilato e con Ripristina originale
+  fireEvent.click(screen.getByRole('tab', { name: 'Generali' }));
   fireEvent.click(screen.getByRole('button', { name: 'Modifica nome locale' }));
   const input = screen.getByLabelText('Nome locale') as HTMLInputElement;
   expect(input.value).toBe('Alice lavoro');
@@ -294,15 +298,102 @@ it('permette di fissare e rimuovere dai fissati la chat del contatto tramite la 
   expect(checkbox.getAttribute('aria-checked')).toBe('true');
   expect(store.getState().chatFissate.ordine).toEqual([chatKey]);
 
-  // When: disattiva Fissa chat in alto
+  // When: disattiva Fissa chat in alto e verifica i pulsanti di gestione nel tab Gestione
   fireEvent.click(checkbox);
 
-  // Then: rimosso dai fissati e i pulsanti di gestione restano affiancati nel contenitore responsive
+  // Then: rimosso dai fissati
   expect(checkbox.getAttribute('aria-checked')).toBe('false');
   expect(store.getState().chatFissate.ordine).toEqual([]);
+
+  // When: seleziona il tab Gestione
+  fireEvent.click(screen.getByRole('tab', { name: 'Gestione' }));
+
+  // Then: i pulsanti di gestione restano affiancati nel contenitore responsive
   const managementActions = document.querySelector(
     '.contact-management .contact-management-actions',
   );
   expect(managementActions).not.toBeNull();
   expect(managementActions?.querySelectorAll('button')).toHaveLength(2);
+});
+
+it('organizza le impostazioni del contatto nei tab Generali, Media e Gestione montando Media solo quando attivo', () => {
+  // Given
+  renderDialog();
+  const trigger = screen.getByRole('button', {
+    name: 'Impostazioni del contatto',
+  });
+
+  // When: apre il dialog
+  fireEvent.click(trigger);
+
+  // Then: mostra intestazione compatta e tablist con Generali selezionato, senza montare Media né Gestione
+  const tablist = screen.getByRole('tablist', {
+    name: 'Sezioni impostazioni contatto',
+  });
+  expect(tablist).toBeDefined();
+  const generalTab = screen.getByRole('tab', { name: 'Generali' });
+  const mediaTab = screen.getByRole('tab', { name: 'Media' });
+  const managementTab = screen.getByRole('tab', { name: 'Gestione' });
+  expect(generalTab.getAttribute('aria-selected')).toBe('true');
+  expect(mediaTab.getAttribute('aria-selected')).toBe('false');
+  expect(managementTab.getAttribute('aria-selected')).toBe('false');
+  expect(document.querySelector('.chat-media-section')).toBeNull();
+  expect(document.querySelector('.contact-management')).toBeNull();
+
+  // When: naviga al tab Media
+  fireEvent.click(mediaTab);
+
+  // Then: monta la sezione Media e nasconde Generali
+  expect(mediaTab.getAttribute('aria-selected')).toBe('true');
+  expect(document.querySelector('.chat-media-section')).not.toBeNull();
+  expect(
+    screen.getByText('Nessuna foto condivisa in questa conversazione.'),
+  ).toBeDefined();
+  expect(
+    screen.queryByRole('checkbox', { name: 'Fissa chat in alto' }),
+  ).toBeNull();
+
+  // When: naviga al tab Gestione con tastiera
+  mediaTab.focus();
+  fireEvent.keyDown(mediaTab, { key: 'ArrowRight' });
+
+  // Then: monta Gestione e smonta Media
+  expect(managementTab.getAttribute('aria-selected')).toBe('true');
+  expect(document.activeElement).toBe(managementTab);
+  expect(document.querySelector('.chat-media-section')).toBeNull();
+  expect(document.querySelector('.contact-management')).not.toBeNull();
+
+  // When: chiude e riapre il dialog
+  fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+  fireEvent.click(trigger);
+
+  // Then: torna automaticamente al tab predefinito Generali
+  expect(
+    screen.getByRole('tab', { name: 'Generali' }).getAttribute('aria-selected'),
+  ).toBe('true');
+});
+
+it('non ruba il focus dal tab Generali al rientro da tastiera mentre l’editor del nome locale è aperto', async () => {
+  // Given: apre le impostazioni contatto e apre l'editor nome locale
+  renderDialog();
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Impostazioni del contatto' }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Imposta nome locale' }));
+
+  const input = screen.getByLabelText('Nome locale');
+  await vi.waitFor(() => expect(document.activeElement).toBe(input));
+
+  // When: sposta il focus sui tab, va su Media con ArrowRight e torna su Generali con ArrowLeft
+  const generalTab = screen.getByRole('tab', { name: 'Generali' });
+  const mediaTab = screen.getByRole('tab', { name: 'Media' });
+  generalTab.focus();
+  fireEvent.keyDown(generalTab, { key: 'ArrowRight' });
+  expect(document.activeElement).toBe(mediaTab);
+
+  fireEvent.keyDown(mediaTab, { key: 'ArrowLeft' });
+
+  // Then: il focus resta sul tab Generali e non viene sottratto dall'input rimontato
+  expect(document.activeElement).toBe(generalTab);
+  expect(screen.getByLabelText('Nome locale')).toBeDefined();
 });

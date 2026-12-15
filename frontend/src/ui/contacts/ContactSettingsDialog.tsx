@@ -1,6 +1,8 @@
 import {
   forwardRef,
+  useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -26,8 +28,11 @@ import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { CheckboxField, TextInput } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
+import { SegmentedTabs, type SegmentedTabOption } from '../kit/SegmentedTabs';
 import { AlbumConsent } from '../conversation/Album';
 import ChatMediaSection from '../conversation/ChatMediaSection';
+
+type ContactSettingsTab = 'general' | 'media' | 'management';
 
 const EMPTY_MESSAGES: readonly Messaggio[] = [];
 
@@ -76,13 +81,21 @@ const ContactSettingsDialogBody = ({
   onJumpToMessage,
   tacitusId,
 }: ContactSettingsDialogBodyProps) => {
+  const [activeTab, setActiveTab] = useState<ContactSettingsTab>('general');
   const [editingLocalNickname, setEditingLocalNickname] = useState(false);
   const [draftLocalNickname, setDraftLocalNickname] = useState('');
   const [localNicknameError, setLocalNicknameError] = useState<string>();
   const inputRef = useRef<HTMLInputElement>(null);
+  const focusFrameRef = useRef<number | undefined>(undefined);
   const inputId = useId();
   const helpId = useId();
   const errorId = useId();
+  const generalTabId = useId();
+  const mediaTabId = useId();
+  const managementTabId = useId();
+  const generalPanelId = useId();
+  const mediaPanelId = useId();
+  const managementPanelId = useId();
   const { bloccaContatto, impostaNicknameLocale, rimuoviContatto } =
     useRelazioni();
   const { alternaFissaChat, fissata } = useStatoChatFissata(
@@ -98,6 +111,37 @@ const ContactSettingsDialogBody = ({
   );
   const error = useSelector(state => state.feedback.errore);
 
+  const tabOptions = useMemo<readonly SegmentedTabOption<ContactSettingsTab>[]>(
+    () => [
+      {
+        value: 'general',
+        label: 'Generali',
+        tabId: generalTabId,
+        panelId: generalPanelId,
+      },
+      {
+        value: 'media',
+        label: 'Media',
+        tabId: mediaTabId,
+        panelId: mediaPanelId,
+      },
+      {
+        value: 'management',
+        label: 'Gestione',
+        tabId: managementTabId,
+        panelId: managementPanelId,
+      },
+    ],
+    [
+      generalPanelId,
+      generalTabId,
+      managementPanelId,
+      managementTabId,
+      mediaPanelId,
+      mediaTabId,
+    ],
+  );
+
   const originalNickname = contatto?.nickname ?? nickname;
   const currentLocalNickname = contatto?.nicknameLocale;
   const displayName = contatto ? nomeVisualizzatoContatto(contatto) : nickname;
@@ -111,7 +155,19 @@ const ContactSettingsDialogBody = ({
   const unchanged =
     effectiveDraft === (isRenamed ? currentLocalNickname : undefined);
 
+  useEffect(() => {
+    return () => {
+      if (focusFrameRef.current !== undefined) {
+        cancelAnimationFrame(focusFrameRef.current);
+      }
+    };
+  }, []);
+
   const resetLocalNicknameEditor = () => {
+    if (focusFrameRef.current !== undefined) {
+      cancelAnimationFrame(focusFrameRef.current);
+      focusFrameRef.current = undefined;
+    }
     setEditingLocalNickname(false);
     setDraftLocalNickname('');
     setLocalNicknameError(undefined);
@@ -121,6 +177,13 @@ const ContactSettingsDialogBody = ({
     setDraftLocalNickname(isRenamed ? (currentLocalNickname ?? '') : '');
     setLocalNicknameError(undefined);
     setEditingLocalNickname(true);
+    if (focusFrameRef.current !== undefined) {
+      cancelAnimationFrame(focusFrameRef.current);
+    }
+    focusFrameRef.current = requestAnimationFrame(() => {
+      focusFrameRef.current = undefined;
+      inputRef.current?.focus();
+    });
   };
 
   const cancelLocalNicknameEdit = () => {
@@ -179,100 +242,138 @@ const ContactSettingsDialogBody = ({
           </p>
         )}
         <code>{tacitusId}</code>
-        {editingLocalNickname ? (
-          <form
-            className="contact-local-nickname-form"
-            onSubmit={handleSaveLocalNickname}
-            noValidate>
-            <label className="field-label" htmlFor={inputId}>
-              Nome locale
-              <TextInput
-                ref={inputRef}
-                id={inputId}
-                value={draftLocalNickname}
-                onChange={handleLocalNicknameChange}
-                maxLength={MAX_LOCAL_NICKNAME_LENGTH}
-                placeholder={originalNickname}
-                aria-invalid={Boolean(localNicknameError)}
-                aria-describedby={
-                  localNicknameError ? `${helpId} ${errorId}` : helpId
-                }
-                enterKeyHint="done"
-                autoFocus
-              />
-            </label>
-            <small id={helpId} className="settings-help">
-              {isRenamed
-                ? 'Visibile solo a te.'
-                : `Visibile solo a te. Nickname originale: ${originalNickname}.`}
-            </small>
-            {localNicknameError && (
-              <p id={errorId} className="error" role="alert">
-                {localNicknameError}
-              </p>
-            )}
-            <div className="contact-local-nickname-actions">
-              {isRenamed && (
-                <Button type="button" onClick={handleResetLocalNickname}>
-                  Ripristina originale
-                </Button>
-              )}
-              <Button type="button" onClick={cancelLocalNicknameEdit}>
-                Annulla
-              </Button>
-              <Button type="submit" variant="primary" disabled={unchanged}>
-                Salva
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <Button
-            type="button"
-            className="contact-local-nickname-trigger"
-            onClick={openLocalNicknameEditor}>
-            <PenLine size={16} aria-hidden="true" />
-            {isRenamed ? 'Modifica nome locale' : 'Imposta nome locale'}
-          </Button>
-        )}
       </div>
-      <AlbumConsent tacitusId={tacitusId} />
-      {!ricezioneGlobale && (
-        <p role="status" className="contact-settings-description">
-          La ricezione di foto e file è disattivata nelle impostazioni generali.
-        </p>
-      )}
-      <CheckboxField
-        label="Fissa chat in alto"
-        checked={fissata}
-        onCheckedChange={handleTogglePinned}
+
+      <SegmentedTabs
+        ariaLabel="Sezioni impostazioni contatto"
+        options={tabOptions}
+        value={activeTab}
+        onChange={setActiveTab}
       />
-      <ChatMediaSection
-        scopeId={tacitusId}
-        messages={messages}
-        contactName={displayName}
-        open={true}
-        onJumpToMessage={onJumpToMessage}
-      />
-      {error && <p role="alert">{error}</p>}
-      <section className="contact-management">
-        <h3>Gestione del contatto</h3>
-        <div className="contact-management-actions">
-          <ConfirmDialog
-            trigger={<Button variant="danger">Rimuovi contatto</Button>}
-            title="Rimuovere il contatto?"
-            description={`Rimuovere ${displayName} e cancellare messaggi, foto e file?`}
-            confirmLabel="Rimuovi definitivamente"
-            onConfirm={removeContact}
-          />
-          <ConfirmDialog
-            trigger={<Button variant="danger">Blocca contatto</Button>}
-            title="Bloccare il contatto?"
-            description={`Bloccare ${displayName} e cancellare messaggi, foto e file?`}
-            confirmLabel="Blocca definitivamente"
-            onConfirm={blockContact}
+
+      {activeTab === 'general' && (
+        <div
+          role="tabpanel"
+          id={generalPanelId}
+          aria-labelledby={generalTabId}
+          tabIndex={0}
+          className="settings-tab-panel">
+          {editingLocalNickname ? (
+            <form
+              className="contact-local-nickname-form"
+              onSubmit={handleSaveLocalNickname}
+              noValidate>
+              <label className="field-label" htmlFor={inputId}>
+                Nome locale
+                <TextInput
+                  ref={inputRef}
+                  id={inputId}
+                  value={draftLocalNickname}
+                  onChange={handleLocalNicknameChange}
+                  maxLength={MAX_LOCAL_NICKNAME_LENGTH}
+                  placeholder={originalNickname}
+                  aria-invalid={Boolean(localNicknameError)}
+                  aria-describedby={
+                    localNicknameError ? `${helpId} ${errorId}` : helpId
+                  }
+                  enterKeyHint="done"
+                />
+              </label>
+              <small id={helpId} className="settings-help">
+                {isRenamed
+                  ? 'Visibile solo a te.'
+                  : `Visibile solo a te. Nickname originale: ${originalNickname}.`}
+              </small>
+              {localNicknameError && (
+                <p id={errorId} className="error" role="alert">
+                  {localNicknameError}
+                </p>
+              )}
+              <div className="contact-local-nickname-actions">
+                {isRenamed && (
+                  <Button type="button" onClick={handleResetLocalNickname}>
+                    Ripristina originale
+                  </Button>
+                )}
+                <Button type="button" onClick={cancelLocalNicknameEdit}>
+                  Annulla
+                </Button>
+                <Button type="submit" variant="primary" disabled={unchanged}>
+                  Salva
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <Button
+              type="button"
+              className="contact-local-nickname-trigger"
+              onClick={openLocalNicknameEditor}>
+              <PenLine size={16} aria-hidden="true" />
+              {isRenamed ? 'Modifica nome locale' : 'Imposta nome locale'}
+            </Button>
+          )}
+          <AlbumConsent tacitusId={tacitusId} />
+          {!ricezioneGlobale && (
+            <p role="status" className="contact-settings-description">
+              La ricezione di foto e file è disattivata nelle impostazioni
+              generali.
+            </p>
+          )}
+          <CheckboxField
+            label="Fissa chat in alto"
+            checked={fissata}
+            onCheckedChange={handleTogglePinned}
           />
         </div>
-      </section>
+      )}
+
+      {activeTab === 'media' && (
+        <div
+          role="tabpanel"
+          id={mediaPanelId}
+          aria-labelledby={mediaTabId}
+          tabIndex={0}
+          className="settings-tab-panel">
+          <ChatMediaSection
+            scopeId={tacitusId}
+            messages={messages}
+            contactName={displayName}
+            open={true}
+            onJumpToMessage={onJumpToMessage}
+          />
+        </div>
+      )}
+
+      {activeTab === 'management' && (
+        <div
+          role="tabpanel"
+          id={managementPanelId}
+          aria-labelledby={managementTabId}
+          tabIndex={0}
+          className="settings-tab-panel">
+          <section className="contact-management">
+            <h3>Gestione del contatto</h3>
+            <div className="contact-management-actions">
+              <ConfirmDialog
+                trigger={<Button variant="danger">Rimuovi contatto</Button>}
+                title="Rimuovere il contatto?"
+                description={`Rimuovere ${displayName} e cancellare messaggi, foto e file?`}
+                confirmLabel="Rimuovi definitivamente"
+                onConfirm={removeContact}
+              />
+              <ConfirmDialog
+                trigger={<Button variant="danger">Blocca contatto</Button>}
+                title="Bloccare il contatto?"
+                description={`Bloccare ${displayName} e cancellare messaggi, foto e file?`}
+                confirmLabel="Blocca definitivamente"
+                onConfirm={blockContact}
+              />
+            </div>
+          </section>
+        </div>
+      )}
+
+      {error && <p role="alert">{error}</p>}
     </>
   );
 };

@@ -7,8 +7,17 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { readEmojiUsageCounts } from '../../../infrastructure/emoji/emojiFrequency';
 import * as emojiModule from '../emoji';
 import EmojiComposer from '../EmojiComposer';
+
+vi.mock('emoji-picker-element/picker', () => ({
+  default: class MockEmojiPicker {
+    constructor() {
+      return document.createElement('div');
+    }
+  },
+}));
 
 const renderComposer = (
   props: Partial<React.ComponentProps<typeof EmojiComposer>> = {},
@@ -331,4 +340,271 @@ it('chiude i suggerimenti shortcode (.emoji-suggestions) quando si interagisce c
   expect(
     screen.queryByRole('listbox', { name: 'Suggerimenti emoji' }),
   ).toBeNull();
+});
+
+it('registra la frequenza in localStorage quando l emoji viene scelta da EmojiPicker senza doppio incremento su IndexedDB', async () => {
+  // Given
+  const storage = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+    clear: () => storage.clear(),
+  });
+  const onChange = vi.fn();
+  const rememberSpy = vi
+    .spyOn(emojiModule, 'rememberEmoji')
+    .mockResolvedValue(undefined);
+  const { container } = renderComposer({ value: 'ciao ', onChange });
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+  textarea.setSelectionRange(5, 5);
+
+  // When: apre il picker e seleziona 🌚
+  fireEvent.click(screen.getByRole('button', { name: 'Scegli un’emoji' }));
+  await waitFor(() => {
+    expect(
+      container.querySelector('.emoji-picker-panel')?.firstElementChild,
+    ).not.toBeNull();
+  });
+  const pickerNode = container.querySelector(
+    '.emoji-picker-panel',
+  )!.firstElementChild!;
+  pickerNode.dispatchEvent(
+    new CustomEvent('emoji-click', { detail: { unicode: '🌚' } }),
+  );
+
+  // Then: inserisce 🌚, registra in localStorage e non richiama rememberEmoji (già contato da emoji-picker)
+  expect(onChange).toHaveBeenCalledWith('ciao 🌚');
+  expect(readEmojiUsageCounts()['🌚']).toBe(1);
+  expect(rememberSpy).not.toHaveBeenCalled();
+});
+
+it('delega i tasti a onBeforeKeyDown e imposta gli attributi ARIA combobox sulla textarea solo a listbox aperta', () => {
+  // Given: un menu esterno (es. menzioni) gestisce i tasti prima del compositore
+  const onSend = vi.fn();
+  const onEscapeWhenIdle = vi.fn();
+  const onBeforeKeyDown = vi.fn(event => {
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      event.preventDefault();
+      return true;
+    }
+    return false;
+  });
+  const { rerender } = renderComposer({
+    value: '@al',
+    ariaControls: 'mention-listbox-id',
+    ariaExpanded: true,
+    ariaActiveDescendant: 'mention-suggestion-1',
+    onBeforeKeyDown,
+    onEscapeWhenIdle,
+    onSend,
+  });
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+
+  // Then: gli attributi ARIA combobox riflettono il menu esterno
+  expect(textarea.getAttribute('role')).toBe('combobox');
+  expect(textarea.getAttribute('aria-autocomplete')).toBe('list');
+  expect(textarea.getAttribute('aria-controls')).toBe('mention-listbox-id');
+  expect(textarea.getAttribute('aria-expanded')).toBe('true');
+  expect(textarea.getAttribute('aria-activedescendant')).toBe(
+    'mention-suggestion-1',
+  );
+
+  // When: Enter ed Escape sono intercettati da onBeforeKeyDown
+  fireEvent.keyDown(textarea, { key: 'Enter' });
+  fireEvent.keyDown(textarea, { key: 'Escape' });
+
+  // Then: non invia il messaggio e non invoca onEscapeWhenIdle
+  expect(onBeforeKeyDown).toHaveBeenCalledTimes(2);
+  expect(onSend).not.toHaveBeenCalled();
+  expect(onEscapeWhenIdle).not.toHaveBeenCalled();
+
+  // When: onBeforeKeyDown restituisce false (menu chiuso)
+  onBeforeKeyDown.mockReturnValue(false);
+  rerender(
+    <EmojiComposer
+      value="ciao"
+      maxLength={100}
+      placeholder="Scrivi"
+      disabled={false}
+      theme="light"
+      ariaControls={undefined}
+      ariaExpanded={false}
+      ariaActiveDescendant={undefined}
+      onBeforeKeyDown={onBeforeKeyDown}
+      onEscapeWhenIdle={onEscapeWhenIdle}
+      onChange={vi.fn()}
+      onSend={onSend}
+    />,
+  );
+  fireEvent.keyDown(textarea, { key: 'Enter' });
+  fireEvent.keyDown(textarea, { key: 'Escape' });
+
+  // Then: omette gli attributi combobox quando chiuso e riprende il comportamento standard
+  expect(textarea.getAttribute('role')).toBeNull();
+  expect(textarea.getAttribute('aria-autocomplete')).toBeNull();
+  expect(textarea.getAttribute('aria-controls')).toBeNull();
+  expect(textarea.getAttribute('aria-expanded')).toBeNull();
+  expect(textarea.getAttribute('aria-activedescendant')).toBeNull();
+  expect(onSend).toHaveBeenCalledTimes(1);
+  expect(onEscapeWhenIdle).toHaveBeenCalledTimes(1);
+});
+
+it('riporta la selezione nei limiti quando una ricerca emoji asincrona restringe i risultati ed espone ARIA combobox valido', async () => {
+  // Given: prima ricerca con 3 suggerimenti, seconda ricerca in-flight che si restringe a 1 solo risultato
+  let resolveSecondSearch:
+    ((matches: emojiModule.EmojiSuggestion[]) => void) | undefined;
+  const searchSpy = vi
+    .spyOn(emojiModule, 'searchEmoji')
+    .mockResolvedValueOnce([
+      {
+        unicode: '🥮',
+        baseUnicode: '🥮',
+        shortcode: 'moon_cake',
+        annotation: 'moon cake',
+      },
+      {
+        unicode: '🌕',
+        baseUnicode: '🌕',
+        shortcode: 'full_moon',
+        annotation: 'full moon',
+      },
+      {
+        unicode: '🌚',
+        baseUnicode: '🌚',
+        shortcode: 'new_moon_with_face',
+        annotation: 'new moon face',
+      },
+    ])
+    .mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveSecondSearch = resolve;
+        }),
+    );
+  const rememberSpy = vi
+    .spyOn(emojiModule, 'rememberEmoji')
+    .mockResolvedValue(undefined);
+  const onChange = vi.fn();
+  const { rerender } = renderComposer({ value: '', onChange });
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+
+  // When: apre 3 suggerimenti per :mo
+  fireEvent.change(textarea, { target: { value: ':mo', selectionStart: 3 } });
+  rerender(
+    <EmojiComposer
+      value=":mo"
+      maxLength={100}
+      placeholder="Scrivi"
+      disabled={false}
+      theme="light"
+      onChange={onChange}
+      onSend={vi.fn()}
+    />,
+  );
+  const listbox = await screen.findByRole('listbox', {
+    name: 'Suggerimenti emoji',
+  });
+
+  // Then: la listbox ha id stabile collegato da aria-controls con role="combobox"
+  expect(listbox.id).not.toBe('');
+  expect(textarea.getAttribute('role')).toBe('combobox');
+  expect(textarea.getAttribute('aria-autocomplete')).toBe('list');
+  expect(textarea.getAttribute('aria-controls')).toBe(listbox.id);
+  expect(textarea.getAttribute('aria-expanded')).toBe('true');
+  expect(textarea.getAttribute('aria-activedescendant')).toBe(
+    'emoji-suggestion-0',
+  );
+
+  // When: avvia la seconda ricerca per :moo e intanto si sposta all indice 2 sui risultati ancora visibili
+  fireEvent.change(textarea, { target: { value: ':moo', selectionStart: 4 } });
+  rerender(
+    <EmojiComposer
+      value=":moo"
+      maxLength={100}
+      placeholder="Scrivi"
+      disabled={false}
+      theme="light"
+      onChange={onChange}
+      onSend={vi.fn()}
+    />,
+  );
+  fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+  fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+  expect(textarea.getAttribute('aria-activedescendant')).toBe(
+    'emoji-suggestion-2',
+  );
+
+  // When: la seconda ricerca si risolve con un solo elemento e l utente preme Tab
+  resolveSecondSearch?.([
+    {
+      unicode: '🌚',
+      baseUnicode: '🌚',
+      shortcode: 'new_moon_with_face',
+      annotation: 'new moon face',
+    },
+  ]);
+  await waitFor(() => {
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+  });
+  expect(textarea.getAttribute('aria-activedescendant')).toBe(
+    'emoji-suggestion-0',
+  );
+  const tabEvent = createEvent.keyDown(textarea, { key: 'Tab' });
+  fireEvent(textarea, tabEvent);
+
+  // Then: nessun crash, inserisce 🌚, richiama rememberEmoji e chiude il combobox
+  expect(searchSpy).toHaveBeenCalledTimes(2);
+  expect(tabEvent.defaultPrevented).toBe(true);
+  expect(onChange).toHaveBeenLastCalledWith('🌚');
+  expect(rememberSpy).toHaveBeenCalledWith('🌚');
+  expect(textarea.getAttribute('role')).toBeNull();
+  expect(textarea.getAttribute('aria-expanded')).toBeNull();
+  expect(textarea.getAttribute('aria-controls')).toBeNull();
+});
+
+it('notifica onCursorChange su focus, click, select, change e inserimento emoji', async () => {
+  // Given
+  const onCursorChange = vi.fn();
+  const rafCallbacks: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    rafCallbacks.push(cb);
+    return rafCallbacks.length;
+  });
+  const { container } = renderComposer({ value: 'ciao mondo', onCursorChange });
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+
+  // When: focus, click, select e change in posizioni diverse del cursore
+  textarea.setSelectionRange(4, 4);
+  fireEvent.focus(textarea);
+  textarea.setSelectionRange(2, 2);
+  fireEvent.click(textarea);
+  textarea.setSelectionRange(7, 7);
+  fireEvent.select(textarea);
+  fireEvent.change(textarea, {
+    target: { value: 'ciao! mondo', selectionStart: 5 },
+  });
+
+  // And: inserimento emoji dal picker alla posizione corrente (5 -> 5 + '🌚'.length = 7)
+  textarea.setSelectionRange(5, 5);
+  fireEvent.click(screen.getByRole('button', { name: 'Scegli un’emoji' }));
+  await waitFor(() => {
+    expect(
+      container.querySelector('.emoji-picker-panel')?.firstElementChild,
+    ).not.toBeNull();
+  });
+  const pickerNode = container.querySelector(
+    '.emoji-picker-panel',
+  )!.firstElementChild!;
+  pickerNode.dispatchEvent(
+    new CustomEvent('emoji-click', { detail: { unicode: '🌚' } }),
+  );
+  while (rafCallbacks.length) {
+    rafCallbacks.shift()?.(0);
+  }
+
+  // Then
+  expect(onCursorChange.mock.calls.map(call => call[0])).toEqual([
+    4, 2, 7, 5, 5, 7, 7,
+  ]);
 });

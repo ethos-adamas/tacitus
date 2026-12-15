@@ -1,14 +1,20 @@
 import {
   useId,
   useMemo,
+  useRef,
   useState,
   type ChangeEvent,
   type ReactElement,
 } from 'react';
-import { PenLine } from 'lucide-react';
+import { Check, PenLine, UserPlus } from 'lucide-react';
 import { useStatoChatFissata } from '../../application/hooks/useChatFissate';
 import { useAzioniGruppi } from '../../application/hooks/useGruppi';
-import { useSelector } from '../../application/store/hooks';
+import { useRelazioni } from '../../application/hooks/useRelazioni';
+import {
+  avvisoMostrato,
+  erroreMostrato,
+} from '../../application/store/feedbackSlice';
+import { useDispatch, useSelector } from '../../application/store/hooks';
 import { selectContatti } from '../../application/store/selectors';
 import { chiaveChatGruppo } from '../../domain/elencoChat';
 import {
@@ -32,7 +38,9 @@ import { Modal } from '../kit/Modal';
 import { SegmentedTabs, type SegmentedTabOption } from '../kit/SegmentedTabs';
 import ChatMediaSection from '../conversation/ChatMediaSection';
 import { formatMessageTime } from '../conversation/formatMessageTime';
+import AddGroupMembersDialog from './AddGroupMembersDialog';
 
+type GroupSettingsTab = 'members' | 'media' | 'settings';
 type CreatorTab = 'added' | 'pending';
 
 type ParticipantStatus = Readonly<{
@@ -55,6 +63,19 @@ const PENDING_INVITE_STATUS: ParticipantStatus = {
   stateClass: 'negoziazione',
 };
 
+type MemberContactAction =
+  | { kind: 'request-sent' }
+  | {
+      kind: 'accept-request';
+      disabled: boolean;
+      onAcceptRequest: (targetId: TacitusId) => void;
+    }
+  | {
+      kind: 'add-contact';
+      disabled: boolean;
+      onAddContact: (targetId: TacitusId, displayName: string) => Promise<void>;
+    };
+
 type ParticipantRowAction =
   | {
       kind: 'remove';
@@ -63,11 +84,6 @@ type ParticipantRowAction =
   | {
       kind: 'cancel-invite';
       onCancel: (targetId: TacitusId) => void;
-    }
-  | {
-      kind: 'invite';
-      disabled: boolean;
-      onInvite: (targetId: TacitusId) => Promise<void>;
     };
 
 type ParticipantRowProps = {
@@ -76,11 +92,13 @@ type ParticipantRowProps = {
   contatto?: Contatto;
   roleBadge?: string;
   status?: ParticipantStatus;
+  contactAction?: MemberContactAction;
   action?: ParticipantRowAction;
 };
 
 const ParticipantRow = ({
   action,
+  contactAction,
   contatto,
   fallbackNickname,
   roleBadge,
@@ -100,11 +118,18 @@ const ParticipantRow = ({
       action.onCancel(tacitusId);
     }
   };
-  const handleInvite = () => {
-    if (action?.kind === 'invite') {
-      void action.onInvite(tacitusId);
+  const handleAddContact = () => {
+    if (contactAction?.kind === 'add-contact') {
+      void contactAction.onAddContact(tacitusId, displayName);
     }
   };
+  const handleAcceptRequest = () => {
+    if (contactAction?.kind === 'accept-request') {
+      contactAction.onAcceptRequest(tacitusId);
+    }
+  };
+
+  const hasActions = contactAction !== undefined || action !== undefined;
 
   return (
     <div className="group-member-row">
@@ -131,35 +156,55 @@ const ParticipantRow = ({
           </small>
         )}
       </div>
-      {action?.kind === 'remove' && (
-        <ConfirmDialog
-          trigger={
-            <Button variant="danger" aria-label={`Rimuovi ${displayName}`}>
-              Rimuovi
+      {hasActions && (
+        <div className="group-member-row-actions">
+          {contactAction?.kind === 'accept-request' && (
+            <Button
+              type="button"
+              variant="primary"
+              disabled={contactAction.disabled}
+              onClick={handleAcceptRequest}
+              aria-label={`Accetta richiesta di ${displayName}`}>
+              <Check size={15} aria-hidden="true" /> Accetta richiesta
             </Button>
-          }
-          title={`Rimuovere ${displayName} dal gruppo?`}
-          description="Il contatto verrà rimosso subito dal gruppo e potrà rientrare solo se lo inviterai di nuovo."
-          confirmLabel="Rimuovi dal gruppo"
-          onConfirm={handleConfirmRemove}
-        />
-      )}
-      {action?.kind === 'cancel-invite' && (
-        <Button
-          type="button"
-          onClick={handleCancelInvite}
-          aria-label={`Annulla invito per ${displayName}`}>
-          Annulla invito
-        </Button>
-      )}
-      {action?.kind === 'invite' && (
-        <Button
-          type="button"
-          disabled={action.disabled}
-          onClick={handleInvite}
-          aria-label={`Invita ${displayName}`}>
-          Invita
-        </Button>
+          )}
+          {contactAction?.kind === 'request-sent' && (
+            <span className="group-member-request-sent">
+              <Check size={14} aria-hidden="true" /> Richiesta inviata
+            </span>
+          )}
+          {contactAction?.kind === 'add-contact' && (
+            <Button
+              type="button"
+              variant="primary"
+              disabled={contactAction.disabled}
+              onClick={handleAddContact}
+              aria-label={`Aggiungi contatto ${displayName}`}>
+              <UserPlus size={15} aria-hidden="true" /> Aggiungi
+            </Button>
+          )}
+          {action?.kind === 'remove' && (
+            <ConfirmDialog
+              trigger={
+                <Button variant="danger" aria-label={`Rimuovi ${displayName}`}>
+                  Rimuovi
+                </Button>
+              }
+              title={`Rimuovere ${displayName} dal gruppo?`}
+              description="Il contatto verrà rimosso subito dal gruppo e potrà rientrare solo se lo inviterai di nuovo."
+              confirmLabel="Rimuovi dal gruppo"
+              onConfirm={handleConfirmRemove}
+            />
+          )}
+          {action?.kind === 'cancel-invite' && (
+            <Button
+              type="button"
+              onClick={handleCancelInvite}
+              aria-label={`Annulla invito per ${displayName}`}>
+              Annulla invito
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -220,13 +265,29 @@ const GroupSettingsDialogBody = ({
   onJumpToMessage,
   presences,
 }: GroupSettingsDialogBodyProps) => {
-  const [activeTab, setActiveTab] = useState<CreatorTab>('added');
-  const [invitingId, setInvitingId] = useState<TacitusId>();
+  const [settingsTab, setSettingsTab] = useState<GroupSettingsTab>('members');
+  const [creatorTab, setCreatorTab] = useState<CreatorTab>('added');
+  const [addMembersOpen, setAddMembersOpen] = useState(false);
+  const [pendingContactIds, setPendingContactIds] = useState<
+    ReadonlySet<TacitusId>
+  >(() => new Set());
+  const pendingContactIdsRef = useRef<Set<TacitusId>>(new Set());
+  const addMembersTriggerRef = useRef<HTMLButtonElement>(null);
+  const membersPanelRef = useRef<HTMLDivElement>(null);
+
+  const membersTabId = useId();
+  const mediaTabId = useId();
+  const settingsTabId = useId();
+  const membersPanelId = useId();
+  const mediaPanelId = useId();
+  const settingsPanelId = useId();
   const addedTabId = useId();
   const pendingTabId = useId();
   const addedPanelId = useId();
   const pendingPanelId = useId();
 
+  const dispatch = useDispatch();
+  const { accettaRichiesta, creaIntento } = useRelazioni();
   const {
     aggiornaMuteGruppo,
     annullaInvito,
@@ -239,9 +300,19 @@ const GroupSettingsDialogBody = ({
   const { alternaFissaChat, fissata } = useStatoChatFissata(
     chiaveChatGruppo(group.groupId),
   );
+  const ownId = useSelector(state =>
+    state.identitaLocale.stato === 'pronta'
+      ? state.identitaLocale.identita.tacitusId
+      : undefined,
+  );
   const contattiById = useSelector(state => state.relazioni.contatti);
   const contatti = useSelector(selectContatti);
+  const intenti = useSelector(state => state.relazioni.intenti);
+  const richiesteRicevute = useSelector(
+    state => state.relazioni.richiesteRicevute,
+  );
   const blocchi = useSelector(state => state.relazioni.blocchi);
+  const isOnline = useSelector(state => state.connessioneRelay === 'online');
   const error = useSelector(state => state.feedback.errore);
 
   const otherMembers = Object.values(group.membri).filter(
@@ -268,8 +339,41 @@ const GroupSettingsDialogBody = ({
     return [creatorMember, ...rest];
   })();
 
-  const currentTab: CreatorTab =
-    otherMembers.length === 0 ? 'pending' : activeTab;
+  const currentCreatorTab: CreatorTab =
+    otherMembers.length === 0 ? 'pending' : creatorTab;
+
+  const settingsTabOptions = useMemo<
+    readonly SegmentedTabOption<GroupSettingsTab>[]
+  >(
+    () => [
+      {
+        value: 'members',
+        label: 'Membri',
+        tabId: membersTabId,
+        panelId: membersPanelId,
+      },
+      {
+        value: 'media',
+        label: 'Media',
+        tabId: mediaTabId,
+        panelId: mediaPanelId,
+      },
+      {
+        value: 'settings',
+        label: 'Impostazioni',
+        tabId: settingsTabId,
+        panelId: settingsPanelId,
+      },
+    ],
+    [
+      mediaPanelId,
+      mediaTabId,
+      membersPanelId,
+      membersTabId,
+      settingsPanelId,
+      settingsTabId,
+    ],
+  );
 
   const creatorTabOptions = useMemo<readonly SegmentedTabOption<CreatorTab>[]>(
     () => [
@@ -296,13 +400,79 @@ const GroupSettingsDialogBody = ({
     ],
   );
 
-  const handleInviteContact = async (targetId: TacitusId) => {
-    setInvitingId(targetId);
-    try {
-      await invitaContatto(group.groupId, targetId);
-    } finally {
-      setInvitingId(undefined);
+  const handleOpenAddMembers = () => setAddMembersOpen(true);
+
+  const handleAddMembersCloseAutoFocus = (event: Event) => {
+    const trigger = addMembersTriggerRef.current;
+    if (trigger && trigger.isConnected && !trigger.disabled) {
+      return;
     }
+    event.preventDefault();
+    membersPanelRef.current?.focus();
+  };
+
+  const handleInviteContact = (targetId: TacitusId) =>
+    invitaContatto(group.groupId, targetId);
+
+  const handleAcceptRequest = (targetId: TacitusId) => {
+    try {
+      accettaRichiesta(targetId);
+      dispatch(avvisoMostrato('Richiesta di contatto accettata.'));
+    } catch (reason) {
+      dispatch(
+        erroreMostrato(
+          reason instanceof Error
+            ? reason.message
+            : 'Accettazione richiesta di contatto non riuscita.',
+        ),
+      );
+    }
+  };
+
+  const handleAddContact = async (targetId: TacitusId, displayName: string) => {
+    if (pendingContactIdsRef.current.has(targetId)) return;
+    pendingContactIdsRef.current.add(targetId);
+    setPendingContactIds(new Set(pendingContactIdsRef.current));
+    try {
+      await creaIntento(targetId);
+      dispatch(
+        avvisoMostrato(`Richiesta di contatto inviata a ${displayName}.`),
+      );
+    } catch (reason) {
+      dispatch(
+        erroreMostrato(
+          reason instanceof Error
+            ? reason.message
+            : 'Invio richiesta di contatto non riuscito.',
+        ),
+      );
+    } finally {
+      pendingContactIdsRef.current.delete(targetId);
+      setPendingContactIds(new Set(pendingContactIdsRef.current));
+    }
+  };
+
+  const getMemberContactAction = (
+    memberId: TacitusId,
+  ): MemberContactAction | undefined => {
+    if (memberId === ownId || contattiById[memberId] || blocchi[memberId]) {
+      return undefined;
+    }
+    if (richiesteRicevute[memberId]) {
+      return {
+        kind: 'accept-request',
+        disabled: !isOnline,
+        onAcceptRequest: handleAcceptRequest,
+      };
+    }
+    if (intenti[memberId]) {
+      return { kind: 'request-sent' };
+    }
+    return {
+      kind: 'add-contact',
+      disabled: !isOnline || pendingContactIds.has(memberId),
+      onAddContact: handleAddContact,
+    };
   };
 
   const handleCancelInvite = (targetId: TacitusId) => {
@@ -355,187 +525,242 @@ const GroupSettingsDialogBody = ({
         <code>{group.groupId}</code>
       </div>
 
-      {isCreator && group.stato === 'attivo' ? (
-        <>
-          {otherMembers.length === 0 ? (
-            <section className="group-section-first">
-              <h3>In attesa ({pendingInvites.length})</h3>
-              <PendingInvitesList
-                invites={pendingInvites}
-                contattiById={contattiById}
-                onCancelInvite={handleCancelInvite}
-              />
-            </section>
-          ) : (
-            <section className="group-section-first">
-              <SegmentedTabs
-                ariaLabel="Membri e inviti del gruppo"
-                options={creatorTabOptions}
-                value={currentTab}
-                onChange={setActiveTab}
-              />
-              {currentTab === 'added' ? (
-                <div
-                  role="tabpanel"
-                  id={addedPanelId}
-                  aria-labelledby={addedTabId}
-                  tabIndex={0}
-                  className="group-member-list">
-                  {otherMembers.map(member => (
-                    <ParticipantRow
-                      key={member.tacitusId}
-                      tacitusId={member.tacitusId}
-                      fallbackNickname={member.nickname}
-                      contatto={contattiById[member.tacitusId]}
-                      status={
-                        presences[member.tacitusId] === true
-                          ? ONLINE_STATUS
-                          : OFFLINE_STATUS
+      <SegmentedTabs
+        ariaLabel="Sezioni impostazioni gruppo"
+        options={settingsTabOptions}
+        value={settingsTab}
+        onChange={setSettingsTab}
+      />
+
+      {settingsTab === 'members' && (
+        <div
+          ref={membersPanelRef}
+          role="tabpanel"
+          id={membersPanelId}
+          aria-labelledby={membersTabId}
+          tabIndex={0}
+          className="settings-tab-panel">
+          {isCreator && group.stato === 'attivo' ? (
+            <>
+              {otherMembers.length === 0 ? (
+                <section className="group-section-first">
+                  <div className="group-members-toolbar">
+                    <h3>In attesa ({pendingInvites.length})</h3>
+                    <Button
+                      ref={addMembersTriggerRef}
+                      type="button"
+                      variant="primary"
+                      className="group-add-member-button"
+                      disabled={
+                        eligibleContacts.length === 0 || inviteLimitReached
                       }
-                      action={{ kind: 'remove', onRemove: handleRemoveMember }}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div
-                  role="tabpanel"
-                  id={pendingPanelId}
-                  aria-labelledby={pendingTabId}
-                  tabIndex={0}>
+                      onClick={handleOpenAddMembers}>
+                      <UserPlus size={16} aria-hidden="true" />
+                      Aggiungi membro
+                    </Button>
+                  </div>
                   <PendingInvitesList
                     invites={pendingInvites}
                     contattiById={contattiById}
                     onCancelInvite={handleCancelInvite}
                   />
-                </div>
+                </section>
+              ) : (
+                <section className="group-section-first">
+                  <div className="group-members-toolbar">
+                    <SegmentedTabs
+                      ariaLabel="Membri e inviti del gruppo"
+                      className="group-members-subtabs"
+                      options={creatorTabOptions}
+                      value={currentCreatorTab}
+                      onChange={setCreatorTab}
+                    />
+                    <Button
+                      ref={addMembersTriggerRef}
+                      type="button"
+                      variant="primary"
+                      className="group-add-member-button"
+                      disabled={
+                        eligibleContacts.length === 0 || inviteLimitReached
+                      }
+                      onClick={handleOpenAddMembers}>
+                      <UserPlus size={16} aria-hidden="true" />
+                      Aggiungi membro
+                    </Button>
+                  </div>
+                  {currentCreatorTab === 'added' ? (
+                    <div
+                      role="tabpanel"
+                      id={addedPanelId}
+                      aria-labelledby={addedTabId}
+                      tabIndex={0}
+                      className="group-member-list">
+                      {otherMembers.map(member => (
+                        <ParticipantRow
+                          key={member.tacitusId}
+                          tacitusId={member.tacitusId}
+                          fallbackNickname={member.nickname}
+                          contatto={contattiById[member.tacitusId]}
+                          status={
+                            presences[member.tacitusId] === true
+                              ? ONLINE_STATUS
+                              : OFFLINE_STATUS
+                          }
+                          contactAction={getMemberContactAction(
+                            member.tacitusId,
+                          )}
+                          action={{
+                            kind: 'remove',
+                            onRemove: handleRemoveMember,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <div
+                      role="tabpanel"
+                      id={pendingPanelId}
+                      aria-labelledby={pendingTabId}
+                      tabIndex={0}>
+                      <PendingInvitesList
+                        invites={pendingInvites}
+                        contattiById={contattiById}
+                        onCancelInvite={handleCancelInvite}
+                      />
+                    </div>
+                  )}
+                </section>
+              )}
+
+              <AddGroupMembersDialog
+                open={addMembersOpen}
+                onOpenChange={setAddMembersOpen}
+                onCloseAutoFocus={handleAddMembersCloseAutoFocus}
+                eligibleContacts={eligibleContacts}
+                pendingInvitesCount={pendingInvites.length}
+                onInvite={handleInviteContact}
+              />
+            </>
+          ) : (
+            <section className="group-section-first">
+              <div className="group-member-list">
+                {observedMembers.map(member => (
+                  <ParticipantRow
+                    key={member.tacitusId}
+                    tacitusId={member.tacitusId}
+                    fallbackNickname={member.nickname}
+                    contatto={contattiById[member.tacitusId]}
+                    roleBadge={
+                      member.tacitusId === group.creatoreId
+                        ? 'Creatore'
+                        : undefined
+                    }
+                    status={
+                      presences[member.tacitusId] === true
+                        ? ONLINE_STATUS
+                        : OFFLINE_STATUS
+                    }
+                    contactAction={getMemberContactAction(member.tacitusId)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {settingsTab === 'media' && (
+        <div
+          role="tabpanel"
+          id={mediaPanelId}
+          aria-labelledby={mediaTabId}
+          tabIndex={0}
+          className="settings-tab-panel">
+          <ChatMediaSection
+            scopeId={group.groupId}
+            messages={group.messaggi}
+            open={true}
+            onJumpToMessage={onJumpToMessage}
+          />
+        </div>
+      )}
+
+      {settingsTab === 'settings' && (
+        <div
+          role="tabpanel"
+          id={settingsPanelId}
+          aria-labelledby={settingsTabId}
+          tabIndex={0}
+          className="settings-tab-panel">
+          <CheckboxField
+            label="Fissa chat in alto"
+            checked={fissata}
+            onCheckedChange={handleTogglePinned}
+          />
+
+          {group.stato === 'attivo' && (
+            <section className="group-section">
+              <h3>Notifiche del gruppo</h3>
+              <SelectField
+                label="Stato notifiche"
+                value={currentMuteSelectValue}
+                onChange={handleMuteChange}>
+                <option value="attive">Notifiche attive</option>
+                {currentMuteSelectValue === 'temporaneo' && (
+                  <option value="temporaneo">
+                    Silenziato fino alle{' '}
+                    {typeof group.silenziatoFinoA === 'number'
+                      ? formatMessageTime(group.silenziatoFinoA)
+                      : ''}
+                  </option>
+                )}
+                <option value="1h">Silenzia per 1 ora</option>
+                <option value="8h">Silenzia per 8 ore</option>
+                <option value="24h">Silenzia per 24 ore</option>
+                <option value="sempre">Silenzia sempre</option>
+              </SelectField>
+              {isMuted && (
+                <CheckboxField
+                  label="Notifica comunque se vengo menzionato (@)"
+                  checked={allowMentionsWhenMuted}
+                  onCheckedChange={handleMuteMentionsToggle}
+                />
               )}
             </section>
           )}
 
-          <section className="group-section">
-            <h3>Invita contatto</h3>
-            {eligibleContacts.length === 0 ? (
-              <p className="contact-settings-description">
-                Nessun altro contatto disponibile da invitare.
-              </p>
+          <section className="contact-management">
+            <h3>Gestione del gruppo</h3>
+            {isCreator ? (
+              <ConfirmDialog
+                trigger={<Button variant="danger">Elimina gruppo</Button>}
+                title="Eliminare il gruppo?"
+                description="Il gruppo verrà eliminato per tutti i membri e la cronologia sarà cancellata definitivamente da questo dispositivo."
+                confirmLabel="Elimina definitivamente"
+                onConfirm={handleDeleteGroup}
+              />
+            ) : group.stato === 'attivo' ? (
+              <ConfirmDialog
+                trigger={<Button variant="danger">Esci dal gruppo</Button>}
+                title="Uscire dal gruppo?"
+                description={`Abbandonerai ${group.nome} e la cronologia sarà cancellata da questo dispositivo.`}
+                confirmLabel="Esci dal gruppo"
+                onConfirm={handleLeaveGroup}
+              />
             ) : (
-              <div className="group-member-list">
-                {eligibleContacts.map(contatto => (
-                  <ParticipantRow
-                    key={contatto.tacitusId}
-                    tacitusId={contatto.tacitusId}
-                    fallbackNickname={contatto.nickname}
-                    contatto={contatto}
-                    action={{
-                      kind: 'invite',
-                      disabled:
-                        inviteLimitReached || invitingId === contatto.tacitusId,
-                      onInvite: handleInviteContact,
-                    }}
-                  />
-                ))}
-              </div>
+              <ConfirmDialog
+                trigger={<Button variant="danger">Elimina cronologia</Button>}
+                title="Eliminare la cronologia?"
+                description={`Rimuovere definitivamente ${group.nome} e la cronologia da questo dispositivo?`}
+                confirmLabel="Elimina definitivamente"
+                onConfirm={handleDeleteLocalHistory}
+              />
             )}
           </section>
-        </>
-      ) : (
-        <section className="group-section-first">
-          <h3>Membri</h3>
-          <div className="group-member-list">
-            {observedMembers.map(member => (
-              <ParticipantRow
-                key={member.tacitusId}
-                tacitusId={member.tacitusId}
-                fallbackNickname={member.nickname}
-                contatto={contattiById[member.tacitusId]}
-                roleBadge={
-                  member.tacitusId === group.creatoreId ? 'Creatore' : undefined
-                }
-                status={
-                  presences[member.tacitusId] === true
-                    ? ONLINE_STATUS
-                    : OFFLINE_STATUS
-                }
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      <CheckboxField
-        label="Fissa chat in alto"
-        checked={fissata}
-        onCheckedChange={handleTogglePinned}
-      />
-
-      <ChatMediaSection
-        scopeId={group.groupId}
-        messages={group.messaggi}
-        open={true}
-        onJumpToMessage={onJumpToMessage}
-      />
-
-      {group.stato === 'attivo' && (
-        <section className="group-section">
-          <h3>Notifiche del gruppo</h3>
-          <SelectField
-            label="Stato notifiche"
-            value={currentMuteSelectValue}
-            onChange={handleMuteChange}>
-            <option value="attive">Notifiche attive</option>
-            {currentMuteSelectValue === 'temporaneo' && (
-              <option value="temporaneo">
-                Silenziato fino alle{' '}
-                {typeof group.silenziatoFinoA === 'number'
-                  ? formatMessageTime(group.silenziatoFinoA)
-                  : ''}
-              </option>
-            )}
-            <option value="1h">Silenzia per 1 ora</option>
-            <option value="8h">Silenzia per 8 ore</option>
-            <option value="24h">Silenzia per 24 ore</option>
-            <option value="sempre">Silenzia sempre</option>
-          </SelectField>
-          {isMuted && (
-            <CheckboxField
-              label="Notifica comunque se vengo menzionato (@)"
-              checked={allowMentionsWhenMuted}
-              onCheckedChange={handleMuteMentionsToggle}
-            />
-          )}
-        </section>
+        </div>
       )}
 
       {error && <p role="alert">{error}</p>}
-
-      <section className="contact-management">
-        <h3>Gestione del gruppo</h3>
-        {isCreator ? (
-          <ConfirmDialog
-            trigger={<Button variant="danger">Elimina gruppo</Button>}
-            title="Eliminare il gruppo?"
-            description="Il gruppo verrà eliminato per tutti i membri e la cronologia sarà cancellata definitivamente da questo dispositivo."
-            confirmLabel="Elimina definitivamente"
-            onConfirm={handleDeleteGroup}
-          />
-        ) : group.stato === 'attivo' ? (
-          <ConfirmDialog
-            trigger={<Button variant="danger">Esci dal gruppo</Button>}
-            title="Uscire dal gruppo?"
-            description={`Abbandonerai ${group.nome} e la cronologia sarà cancellata da questo dispositivo.`}
-            confirmLabel="Esci dal gruppo"
-            onConfirm={handleLeaveGroup}
-          />
-        ) : (
-          <ConfirmDialog
-            trigger={<Button variant="danger">Elimina cronologia</Button>}
-            title="Eliminare la cronologia?"
-            description={`Rimuovere definitivamente ${group.nome} e la cronologia da questo dispositivo?`}
-            confirmLabel="Elimina definitivamente"
-            onConfirm={handleDeleteLocalHistory}
-          />
-        )}
-      </section>
     </>
   );
 };

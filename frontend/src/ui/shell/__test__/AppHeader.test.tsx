@@ -697,14 +697,33 @@ it('mostra il badge non letto sul pulsante Novità e il link GitHub, apre la cro
   // When: clicca il pulsante Novità nell'intestazione
   fireEvent.click(changelogButton);
 
-  // Then: si apre ChangelogDialog con v3.4.0 dal CHANGELOG reale, versione corrente marcata Nuova e lettura salvata
+  // Then: si apre ChangelogDialog con v3.4.0 dal CHANGELOG reale, versione corrente espansa e marcata Nuova, versioni precedenti chiuse, senza link GitHub né descrizione ridondante
   expect(
     await screen.findByRole('heading', { name: 'Novità e versioni' }),
   ).toBeDefined();
-  expect(await screen.findByRole('heading', { name: 'v3.4.0' })).toBeDefined();
-  const currentReleaseArticle = screen
-    .getByRole('heading', { name: `v${version}` })
-    .closest('article.changelog-release');
+  expect(
+    screen.queryByText('Cosa è cambiato in Tacitus versione dopo versione.'),
+  ).toBeNull();
+  expect(document.querySelector('.changelog-footer a')).toBeNull();
+  const v340Heading = await screen.findByRole('heading', {
+    name: /^v3\.4\.0\b/,
+  });
+  expect(
+    v340Heading
+      .querySelector('button.changelog-release-toggle')
+      ?.getAttribute('aria-expanded'),
+  ).toBe('false');
+  const currentHeading = screen.getByRole('heading', {
+    name: new RegExp(`^v${version.replaceAll('.', '\\.')}\\b`),
+  });
+  expect(
+    currentHeading
+      .querySelector('button.changelog-release-toggle')
+      ?.getAttribute('aria-expanded'),
+  ).toBe('true');
+  const currentReleaseArticle = currentHeading.closest(
+    'article.changelog-release',
+  );
   expect(
     currentReleaseArticle?.querySelector('.changelog-release-new')?.textContent,
   ).toBe('Nuova');
