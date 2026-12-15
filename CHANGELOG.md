@@ -2,6 +2,17 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.8.0
+
+Tacitus 3.8.0 migliora la scrittura di menzioni ed emoji, organizza in schede le impostazioni di contatti e gruppi, rende più pratico aggiungere membri e nuovi contatti dai gruppi e rifinisce leggibilità, anteprime foto e changelog.
+
+- **Menzioni `@` navigabili da tastiera**: quando digiti `@` in un gruppo puoi ora scorrere l'elenco dei partecipanti con le frecce su/giù e completare subito il nome con `Tab` o `Invio` (anche scrivendo a metà messaggio) oppure chiudere l'elenco con `Esc`.
+- **Suggerimenti emoji basati sulle tue abitudini**: scrivendo i codici testuali delle emoji (come `:moon`), Tacitus porta automaticamente in cima le emoji che usi più spesso.
+- **Impostazioni a schede per contatti e gruppi**: *Impostazioni del contatto* (*Generali*, *Media*, *Gestione*) e *Impostazioni del gruppo* (*Membri*, *Media*, *Impostazioni*) sono ora divise in schede ordinate e compatte.
+- **Invito multiplo e aggiunta contatti nei gruppi**: nei gruppi puoi cliccare **Aggiungi membro** per selezionare e invitare più contatti in una sola volta tramite caselle di spunta, e aggiungere direttamente alla rubrica (o accettare subito la richiesta di) eventuali partecipanti del gruppo non ancora tra i tuoi contatti.
+- **Cronologia versioni a fisarmonica**: la finestra *Novità e versioni* è più essenziale — lascia aperta l'ultima versione e compatta tutte le precedenti con il pulsante `+` per espanderle al bisogno, senza ripetere il link GitHub né descrizioni superflue.
+- **Anteprime foto, contrasto e rifiniture visive**: corrette le anteprime delle foto prima dell'invio, ripristinato il pieno contrasto dei pulsanti sui temi *Chiaro* e *Scuro*, avvicinate le reazioni direttamente sotto le bolle dei messaggi, integrata la maniglia di riordino sull'intera riga delle chat fissate e limitato il contorno di selezione al solo campo di scrittura su tutti i temi.
+
 ## 3.7.1
 
 Piccolo aggiustamento grafico alle *Impostazioni del contatto* sugli schermi portatili.
