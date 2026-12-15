@@ -2,6 +2,12 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 3.7.1
+
+Piccolo aggiustamento grafico alle *Impostazioni del contatto* sugli schermi portatili.
+
+- **Impostazioni del contatto più compatte**: i pulsanti *Rimuovi contatto* e *Blocca contatto* sono ora affiancati (andando a capo automaticamente sugli schermi più stretti), così l'intera finestra resta comodamente visibile con la giusta spaziatura anche sui portatili più compatti.
+
 ## 3.7.0
 
 Tacitus 3.7.0 snellisce la barra di scrittura raccogliendo foto, file e condivisione contatti in un unico menu verticale rapido accanto alle emoji.
