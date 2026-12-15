@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactElement } from 'react';
 import { Check, MessageSquare, PenLine, UserPlus } from 'lucide-react';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { conversazioneSelezionata } from '../../application/store/conversazioniSlice';
@@ -190,12 +190,26 @@ type ShareContactPickerProps = (
 ) & {
   disabled: boolean;
   title?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
+  trigger?: ReactElement | null;
 };
 
 export const ShareContactPicker = (props: ShareContactPickerProps) => {
-  const { disabled, title } = props;
+  const { disabled, onCloseAutoFocus, onOpenChange, open, title, trigger } =
+    props;
   const dispatch = useDispatch();
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const [prevDisabled, setPrevDisabled] = useState(disabled);
+  const isControlled = open !== undefined;
+  if (prevDisabled !== disabled) {
+    setPrevDisabled(disabled);
+    if (disabled && !isControlled && internalOpen) {
+      setInternalOpen(false);
+    }
+  }
+  const dialogOpen = (isControlled ? open : internalOpen) && !disabled;
   const contatti = useSelector(selectContatti);
   const blocchi = useSelector(state => state.relazioni.blocchi);
 
@@ -205,9 +219,16 @@ export const ShareContactPicker = (props: ShareContactPickerProps) => {
       (props.scope !== 'contatto' || contatto.tacitusId !== props.targetId),
   );
 
-  const handleOpenChange = (nextOpen: boolean) => setOpen(nextOpen);
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen && disabled) return;
+    if (!isControlled) {
+      setInternalOpen(nextOpen);
+    }
+    onOpenChange?.(nextOpen);
+  };
 
   const handleShare = (contatto: ContattoCondiviso) => {
+    if (disabled) return;
     if (props.scope === 'gruppo') {
       dispatch(
         invioContattoCondivisoGruppoRichiesto({
@@ -223,26 +244,32 @@ export const ShareContactPicker = (props: ShareContactPickerProps) => {
         }),
       );
     }
-    setOpen(false);
+    handleOpenChange(false);
   };
+
+  const resolvedTrigger =
+    trigger === null
+      ? undefined
+      : (trigger ?? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="icon-button"
+            disabled={disabled}
+            aria-label="Condividi contatto"
+            title={title ?? 'Condividi un contatto'}>
+            <UserPlus size={20} aria-hidden="true" />
+          </Button>
+        ));
 
   return (
     <Modal
-      open={open}
+      open={dialogOpen}
       onOpenChange={handleOpenChange}
+      onCloseAutoFocus={onCloseAutoFocus}
       title="Condividi un contatto"
       description="Inoltra un contatto della tua rubrica: il destinatario potrà inviargli una richiesta direttamente da Tacitus."
-      trigger={
-        <Button
-          type="button"
-          variant="ghost"
-          className="icon-button"
-          disabled={disabled}
-          aria-label="Condividi contatto"
-          title={title ?? 'Condividi un contatto'}>
-          <UserPlus size={20} aria-hidden="true" />
-        </Button>
-      }>
+      trigger={resolvedTrigger}>
       {shareableContacts.length === 0 ? (
         <p className="contact-settings-description">
           Nessun altro contatto disponibile da condividere.

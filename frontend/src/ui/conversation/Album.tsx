@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { ImagePlus, X } from 'lucide-react';
+import { useEffect, useState, type ChangeEvent } from 'react';
+import { X } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -127,46 +127,6 @@ export const AlbumConsent = ({ tacitusId }: { tacitusId: TacitusId }) => {
       <option value="allow">Accetta automaticamente</option>
       <option value="block">Non ricevere</option>
     </SelectField>
-  );
-};
-
-type PhotoPickerProps = {
-  disabled: boolean;
-  title?: string;
-  onFiles: (files: File[]) => void;
-};
-
-export const PhotoPicker = ({ disabled, onFiles, title }: PhotoPickerProps) => {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const openPicker = () => inputRef.current?.click();
-  const chooseFiles = (event: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files ?? []);
-    event.target.value = '';
-    if (files.length) onFiles(files);
-  };
-  return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        className="icon-button"
-        disabled={disabled}
-        onClick={openPicker}
-        aria-label="Aggiungi foto"
-        title={title ?? 'Aggiungi foto'}>
-        <ImagePlus size={22} aria-hidden="true" />
-      </Button>
-      <input
-        ref={inputRef}
-        className="photo-picker-input"
-        aria-label="Scegli foto"
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
-        multiple
-        disabled={disabled}
-        onChange={chooseFiles}
-      />
-    </>
   );
 };
 

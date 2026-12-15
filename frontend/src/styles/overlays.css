@@ -1295,6 +1295,10 @@
   .pinned-chat-item {
     transition: none;
   }
+
+  .attachment-menu-popover {
+    animation: none;
+  }
 }
 
 @media (forced-colors: active) {
@@ -1321,6 +1325,7 @@
   .message-context-popover,
   .message-context-actions,
   .chat-context-menu,
+  .attachment-menu-popover,
   .reaction-bar,
   .unread-reaction-jump,
   .new-messages-jump,

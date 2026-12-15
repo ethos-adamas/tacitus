@@ -963,7 +963,18 @@ test.describe('Tacitus 2.0.0', () => {
       'placeholder',
       'Scrivi un messaggio…',
     );
-    const photoButton = alice.page.getByRole('button', {
+    const isMobile = Boolean(test.info().project.use.isMobile);
+    const attachButton = alice.page.getByRole('button', { name: 'Allega' });
+    const openAttachments = async (): Promise<void> => {
+      if (isMobile) {
+        await attachButton.click();
+      } else {
+        await attachButton.hover();
+      }
+    };
+    await expect(attachButton).toBeEnabled();
+    await openAttachments();
+    const photoButton = alice.page.getByRole('menuitem', {
       name: 'Aggiungi foto',
     });
     await expect(photoButton).toBeDisabled();
@@ -1015,6 +1026,7 @@ test.describe('Tacitus 2.0.0', () => {
     ).toBeVisible({ timeout: 15_000 });
 
     // And: photo button re-enables online and bidirectional encrypted messaging continues seamlessly
+    await openAttachments();
     await expect(photoButton).toBeEnabled({ timeout: 15_000 });
     await bob.page.getByLabel('Messaggio').fill('risposta di bob dopo rientro');
     await bob.page.getByRole('button', { name: 'Invia', exact: true }).click();

@@ -1,5 +1,5 @@
-import { useRef, useState, type ChangeEvent } from 'react';
-import { Download, FileText, Paperclip } from 'lucide-react';
+import { useState } from 'react';
+import { Download, FileText } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
 import { formatFileSize, type AllegatoFile } from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -69,44 +69,5 @@ export const FileAttachmentCard = ({
         <Download size={18} aria-hidden="true" />
       </Button>
     </div>
-  );
-};
-
-type FilePickerProps = {
-  disabled: boolean;
-  title?: string;
-  onFile: (file: File) => void;
-};
-
-export const FilePicker = ({ disabled, onFile, title }: FilePickerProps) => {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const openPicker = () => inputRef.current?.click();
-  const chooseFile = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (file) onFile(file);
-  };
-
-  return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        className="icon-button"
-        disabled={disabled}
-        onClick={openPicker}
-        aria-label="Allega file"
-        title={title ?? 'Allega file'}>
-        <Paperclip size={20} aria-hidden="true" />
-      </Button>
-      <input
-        ref={inputRef}
-        className="photo-picker-input"
-        aria-label="Scegli file"
-        type="file"
-        disabled={disabled}
-        onChange={chooseFile}
-      />
-    </>
   );
 };

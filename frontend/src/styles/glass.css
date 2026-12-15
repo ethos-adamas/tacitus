@@ -86,6 +86,10 @@
   z-index: 1;
 }
 
+:root[data-surface='glass'] .composer > .composer-attachment {
+  z-index: 2;
+}
+
 :root[data-surface='glass'] .send:not(:disabled) {
   background: color-mix(in srgb, var(--action) 90%, transparent);
   -webkit-backdrop-filter: blur(14px) saturate(180%);
@@ -202,6 +206,7 @@
 
 :root[data-surface='glass'] .message-context-popover,
 :root[data-surface='glass'] .chat-context-menu,
+:root[data-surface='glass'] .attachment-menu-popover,
 :root[data-surface='glass'] .reaction-details-popover,
 :root[data-surface='glass'] .reaction-bar,
 :root[data-surface='glass'] .message-context-actions,
@@ -339,6 +344,7 @@
   :root[data-surface='glass'] .app-dialog-overlay,
   :root[data-surface='glass'] .message-context-popover,
   :root[data-surface='glass'] .chat-context-menu,
+  :root[data-surface='glass'] .attachment-menu-popover,
   :root[data-surface='glass'] .reaction-details-popover,
   :root[data-surface='glass'] .reaction-bar,
   :root[data-surface='glass'] .message-context-actions,
@@ -398,6 +404,7 @@
   :root[data-surface='glass'] [role='alertdialog'],
   :root[data-surface='glass'] .message-context-popover,
   :root[data-surface='glass'] .chat-context-menu,
+  :root[data-surface='glass'] .attachment-menu-popover,
   :root[data-surface='glass'] .reaction-details-popover,
   :root[data-surface='glass'] .reaction-bar,
   :root[data-surface='glass'] .message-context-actions,
@@ -443,6 +450,7 @@
   :root[data-surface='glass'] .app-dialog-overlay,
   :root[data-surface='glass'] .message-context-popover,
   :root[data-surface='glass'] .chat-context-menu,
+  :root[data-surface='glass'] .attachment-menu-popover,
   :root[data-surface='glass'] .reaction-details-popover,
   :root[data-surface='glass'] .reaction-bar,
   :root[data-surface='glass'] .message-context-actions,
@@ -467,6 +475,7 @@
   :root[data-surface='glass'] [role='alertdialog'],
   :root[data-surface='glass'] .chat-search-bar,
   :root[data-surface='glass'] .chat-context-menu,
+  :root[data-surface='glass'] .attachment-menu-popover,
   :root[data-surface='glass'] .album-preview,
   :root[data-surface='glass'] .album-transfer-status,
   :root[data-surface='glass'] .toast {

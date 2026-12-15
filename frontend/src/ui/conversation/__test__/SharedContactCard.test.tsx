@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -216,5 +222,171 @@ describe('SharedContactCard & chat.contact E2EE payload', () => {
       container.querySelector('.shared-contact-original')?.textContent,
     ).toBe('originale: piero');
     expect(screen.getByRole('button', { name: 'Apri chat' })).toBeDefined();
+  });
+
+  it('supporta la modalità controllata con trigger={null} e renderizza 5+ contatti rinominati senza compressione in .group-member-list', () => {
+    // Given: 6 contatti in rubrica, tutti con nickname locale personalizzato
+    const store = createTestStore();
+    const contacts = [
+      {
+        id: parseTacitusId('1BBBBBBBBBBBBBBBBBBBBBBBBB'),
+        nickname: 'piero',
+        local: 'Zio Piero',
+      },
+      {
+        id: parseTacitusId('2CCCCCCCCCCCCCCCCCCCCCCCCC'),
+        nickname: 'anna',
+        local: 'Anna Studio',
+      },
+      {
+        id: parseTacitusId('3DDDDDDDDDDDDDDDDDDDDDDDDD'),
+        nickname: 'marco',
+        local: 'Marco Ufficio',
+      },
+      {
+        id: parseTacitusId('4EEEEEEEEEEEEEEEEEEEEEEEEE'),
+        nickname: 'lucia',
+        local: 'Lucia Casa',
+      },
+      {
+        id: parseTacitusId('5FFFFFFFFFFFFFFFFFFFFFFFFF'),
+        nickname: 'giulia',
+        local: 'Giulia Progetto',
+      },
+      {
+        id: parseTacitusId('6GGGGGGGGGGGGGGGGGGGGGGGGG'),
+        nickname: 'matteo',
+        local: 'Matteo Archivio',
+      },
+    ];
+    for (const contact of contacts) {
+      store.dispatch(
+        contattoAssociato({
+          tacitusId: contact.id,
+          nickname: contact.nickname,
+          online: true,
+          peerFeatures: ['reconnect_receipt'],
+        }),
+      );
+      store.dispatch(
+        contattoNicknameLocaleImpostato({
+          tacitusId: contact.id,
+          nicknameLocale: contact.local,
+        }),
+      );
+    }
+    const onOpenChange = vi.fn();
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    // When: montato chiuso con trigger={null}
+    const { rerender } = render(
+      <Provider store={store}>
+        <ShareContactPicker
+          scope="contatto"
+          targetId={DANIELE_ID}
+          disabled={false}
+          open={false}
+          onOpenChange={onOpenChange}
+          trigger={null}
+        />
+      </Provider>,
+    );
+
+    // Then: nessun trigger di default e nessuna modale aperta
+    expect(
+      screen.queryByRole('button', { name: 'Condividi contatto' }),
+    ).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // When: il chiamante apre la modale controllata
+    rerender(
+      <Provider store={store}>
+        <ShareContactPicker
+          scope="contatto"
+          targetId={DANIELE_ID}
+          disabled={false}
+          open
+          onOpenChange={onOpenChange}
+          trigger={null}
+        />
+      </Provider>,
+    );
+
+    // Then: la modale mostra tutti e 6 i contatti rinominati come righe .group-member-row dentro .group-member-list
+    expect(screen.getByRole('dialog')).toBeDefined();
+    const list = document.querySelector('.group-member-list');
+    expect(list).not.toBeNull();
+    const rows = Array.from(list!.querySelectorAll('.group-member-row'));
+    expect(rows).toHaveLength(6);
+    for (const contact of contacts) {
+      expect(
+        screen.getByRole('button', { name: `Inoltra ${contact.local}` }),
+      ).toBeDefined();
+      expect(screen.getByText(`originale: ${contact.nickname}`)).toBeDefined();
+    }
+
+    // When: inoltra un contatto
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Inoltra Giulia Progetto' }),
+    );
+
+    // Then: invia il nickname canonico e notifica onOpenChange(false)
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      invioContattoCondivisoRichiesto({
+        tacitusId: DANIELE_ID,
+        contatto: {
+          tacitusId: contacts[4].id,
+          nickname: 'giulia',
+        },
+      }),
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('chiude la modale quando disabled diventa true e inoltra onCloseAutoFocus', async () => {
+    // Given
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: PIERO_ID,
+        nickname: 'piero',
+        online: true,
+        peerFeatures: ['reconnect_receipt'],
+      }),
+    );
+    const onCloseAutoFocus = vi.fn((event: Event) => event.preventDefault());
+    const { rerender } = render(
+      <Provider store={store}>
+        <ShareContactPicker
+          scope="contatto"
+          targetId={DANIELE_ID}
+          disabled={false}
+          open
+          onOpenChange={vi.fn()}
+          onCloseAutoFocus={onCloseAutoFocus}
+          trigger={null}
+        />
+      </Provider>,
+    );
+    expect(screen.getByRole('dialog')).toBeDefined();
+
+    // When: disabled diventa true mentre open è ancora true
+    rerender(
+      <Provider store={store}>
+        <ShareContactPicker
+          scope="contatto"
+          targetId={DANIELE_ID}
+          disabled
+          open
+          onOpenChange={vi.fn()}
+          onCloseAutoFocus={onCloseAutoFocus}
+          trigger={null}
+        />
+      </Provider>,
+    );
+
+    // Then: la modale si chiude e invoca onCloseAutoFocus
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(onCloseAutoFocus).toHaveBeenCalledTimes(1));
   });
 });

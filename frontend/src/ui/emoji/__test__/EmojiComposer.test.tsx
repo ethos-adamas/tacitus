@@ -4,8 +4,10 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import * as emojiModule from '../emoji';
 import EmojiComposer from '../EmojiComposer';
 
 const renderComposer = (
@@ -27,7 +29,11 @@ const renderComposer = (
     />,
   );
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 it('consegna le immagini incollate senza modificare testo e selezione', () => {
   // Given
@@ -223,4 +229,106 @@ it('espone etichette accessibili in italiano sul pulsante emoji', () => {
   // Then
   expect(screen.getByRole('button', { name: 'Scegli un’emoji' })).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Choose an emoji' })).toBeNull();
+});
+
+it('chiude il selettore emoji quando si passa col mouse o si interagisce su .composer-attachment evitando sovrapposizioni', () => {
+  // Given
+  class TestPointerEvent extends MouseEvent {
+    readonly pointerType: string;
+    constructor(
+      type: string,
+      init: MouseEventInit & { pointerType?: string } = {},
+    ) {
+      super(type, init);
+      this.pointerType = init.pointerType ?? 'mouse';
+    }
+  }
+  vi.stubGlobal('PointerEvent', TestPointerEvent);
+  const { container } = renderComposer({
+    attachment: <button type="button">Allega</button>,
+  });
+  const emojiToggle = screen.getByRole('button', { name: 'Scegli un’emoji' });
+  const attachmentSlot = container.querySelector('.composer-attachment')!;
+
+  // When: apre il selettore emoji e passa con il mouse su .composer-attachment
+  fireEvent.click(emojiToggle);
+  expect(emojiToggle.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.pointerEnter(attachmentSlot, { pointerType: 'mouse' });
+
+  // Then: il selettore emoji si chiude
+  expect(emojiToggle.getAttribute('aria-expanded')).toBe('false');
+
+  // When: riapre il selettore emoji e riceve pointerdown dentro .composer-attachment
+  fireEvent.click(emojiToggle);
+  expect(emojiToggle.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.pointerDown(attachmentSlot, { pointerType: 'touch' });
+
+  // Then: il selettore emoji si chiude
+  expect(emojiToggle.getAttribute('aria-expanded')).toBe('false');
+});
+
+it('chiude i suggerimenti shortcode (.emoji-suggestions) quando si interagisce con .composer-attachment', async () => {
+  // Given: suggerimenti shortcode aperti nel compositore
+  class TestPointerEvent extends MouseEvent {
+    readonly pointerType: string;
+    constructor(
+      type: string,
+      init: MouseEventInit & { pointerType?: string } = {},
+    ) {
+      super(type, init);
+      this.pointerType = init.pointerType ?? 'mouse';
+    }
+  }
+  vi.stubGlobal('PointerEvent', TestPointerEvent);
+  vi.spyOn(emojiModule, 'searchEmoji').mockResolvedValue([
+    {
+      unicode: '😄',
+      baseUnicode: '😄',
+      shortcode: 'smile',
+      annotation: 'grinning face with smiling eyes',
+    },
+  ]);
+
+  const { container } = renderComposer({
+    value: '',
+    attachment: <button type="button">Allega</button>,
+  });
+  const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+  const attachmentSlot = container.querySelector('.composer-attachment')!;
+
+  const triggerSuggestions = async () => {
+    fireEvent.change(textarea, { target: { value: ':sm', selectionStart: 3 } });
+    await waitFor(() =>
+      expect(
+        screen.getByRole('listbox', { name: 'Suggerimenti emoji' }),
+      ).toBeDefined(),
+    );
+  };
+
+  // When: hover mouse su .composer-attachment
+  await triggerSuggestions();
+  fireEvent.pointerEnter(attachmentSlot, { pointerType: 'mouse' });
+
+  // Then: chiude .emoji-suggestions
+  expect(
+    screen.queryByRole('listbox', { name: 'Suggerimenti emoji' }),
+  ).toBeNull();
+
+  // When: pointerdown touch su .composer-attachment
+  await triggerSuggestions();
+  fireEvent.pointerDown(attachmentSlot, { pointerType: 'touch' });
+
+  // Then: chiude .emoji-suggestions
+  expect(
+    screen.queryByRole('listbox', { name: 'Suggerimenti emoji' }),
+  ).toBeNull();
+
+  // When: attivazione da tastiera (Enter) su .composer-attachment
+  await triggerSuggestions();
+  fireEvent.keyDown(attachmentSlot, { key: 'Enter' });
+
+  // Then: chiude .emoji-suggestions
+  expect(
+    screen.queryByRole('listbox', { name: 'Suggerimenti emoji' }),
+  ).toBeNull();
 });

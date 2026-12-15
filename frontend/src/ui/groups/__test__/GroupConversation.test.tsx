@@ -296,7 +296,12 @@ describe('GroupConversation', () => {
 
     // Then
     expect(screen.getByText('Solo tu online')).toBeDefined();
-    const photoButton = screen.getByRole('button', {
+    const attachButton = screen.getByRole('button', {
+      name: 'Allega',
+    }) as HTMLButtonElement;
+    expect(attachButton.disabled).toBe(false);
+    fireEvent.click(attachButton);
+    const photoButton = screen.getByRole('menuitem', {
       name: 'Aggiungi foto',
     }) as HTMLButtonElement;
     expect(photoButton.disabled).toBe(true);
@@ -323,6 +328,10 @@ describe('GroupConversation', () => {
     expect(
       (screen.getByLabelText('Messaggio') as HTMLTextAreaElement).disabled,
     ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Allega' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 
   it('mostra il banner in sola lettura e disabilita il compositore quando il Gruppo è eliminato', () => {
@@ -342,6 +351,10 @@ describe('GroupConversation', () => {
     );
     expect(
       (screen.getByLabelText('Messaggio') as HTMLTextAreaElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Allega' }) as HTMLButtonElement)
+        .disabled,
     ).toBe(true);
   });
 
@@ -383,9 +396,10 @@ describe('GroupConversation', () => {
     ) as HTMLTextAreaElement;
     expect(offlineTextarea.disabled).toBe(false);
     expect(offlineTextarea.placeholder).toBe('Scrivi un messaggio…');
+    fireEvent.click(screen.getByRole('button', { name: 'Allega' }));
     expect(
       (
-        screen.getByRole('button', {
+        screen.getByRole('menuitem', {
           name: 'Aggiungi foto',
         }) as HTMLButtonElement
       ).disabled,
@@ -426,7 +440,8 @@ describe('GroupConversation', () => {
     );
 
     // Then: picker abilitato, anteprima visibile, AlbumGallery caricato
-    const photoButton = screen.getByRole('button', {
+    fireEvent.click(screen.getByRole('button', { name: 'Allega' }));
+    const photoButton = screen.getByRole('menuitem', {
       name: 'Aggiungi foto',
     }) as HTMLButtonElement;
     expect(photoButton.disabled).toBe(false);

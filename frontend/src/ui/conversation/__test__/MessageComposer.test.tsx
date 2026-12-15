@@ -114,8 +114,11 @@ it('disabilita il percorso foto e invio testo quando la Sessione non è pronta',
 
   // When / Then
   expect(
-    (screen.getByRole('button', { name: 'Aggiungi foto' }) as HTMLButtonElement)
+    (screen.getByRole('button', { name: 'Allega' }) as HTMLButtonElement)
       .disabled,
+  ).toBe(true);
+  expect(
+    (screen.getByLabelText('Scegli foto') as HTMLInputElement).disabled,
   ).toBe(true);
   expect(
     (screen.getByRole('button', { name: 'Invia' }) as HTMLButtonElement)
@@ -212,7 +215,7 @@ it('mostra il progresso nel gruppo annullabile del trasferimento', () => {
   expect(transfers.annullaAlbum).toHaveBeenCalledWith(tacitusId);
 });
 
-it('mette la foto a sinistra del testo e le emoji dentro il compositore, solo con icone (#15, #26)', () => {
+it('mette la graffetta allegati a sinistra e le emoji dentro il compositore, esponendo Foto, File e Contatto nel menu (#15, #26)', () => {
   // Given
   render(
     <Provider store={createTestStore()}>
@@ -238,18 +241,22 @@ it('mette la foto a sinistra del testo e le emoji dentro il compositore, solo co
       control.getAttribute('aria-label') ?? control.textContent?.trim(),
   );
 
-  // Then
-  expect(controls).toEqual([
+  // Then: a menu chiuso il compositore mostra Allega, Scegli un’emoji, Messaggio, Invia
+  expect(controls).toEqual(['Allega', 'Scegli un’emoji', 'Messaggio', 'Invia']);
+  const attachButton = screen.getByRole('button', { name: 'Allega' });
+  expect(attachButton.textContent).toBe('');
+  expect(attachButton.querySelector('svg')).not.toBeNull();
+
+  // When: apre il menu allegati
+  fireEvent.click(attachButton);
+
+  // Then: espone Foto, File e Contatto in ordine verticale
+  const menuItems = screen.getAllByRole('menuitem');
+  expect(menuItems.map(item => item.getAttribute('aria-label'))).toEqual([
     'Aggiungi foto',
     'Allega file',
     'Condividi contatto',
-    'Scegli un’emoji',
-    'Messaggio',
-    'Invia',
   ]);
-  const addPhoto = screen.getByRole('button', { name: 'Aggiungi foto' });
-  expect(addPhoto.textContent).toBe('');
-  expect(addPhoto.querySelector('svg')).not.toBeNull();
 });
 
 it('nasconde controllo foto e dropzone quando allowPhotos è false', () => {
@@ -270,7 +277,8 @@ it('nasconde controllo foto e dropzone quando allowPhotos è false', () => {
   );
 
   // When / Then
-  expect(screen.queryByRole('button', { name: 'Aggiungi foto' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Allega' })).toBeNull();
+  expect(screen.queryByLabelText('Scegli foto')).toBeNull();
   expect(container.querySelector('[data-photo-dropzone]')).toBeNull();
   expect(
     container

@@ -987,4 +987,79 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       /\.pinned-chat-item\s*\{[^}]*transition:\s*none\s*;/,
     );
   });
+
+  it('stila il menu allegati verticale (.attachment-menu-popover) con ponte hover, vetro satinato, Evangelion, forced-colors e prefers-reduced-motion', async () => {
+    // Given: i fogli di stile modulari e il tema Evangelion
+    const css = await loadIndexCss();
+    const glassCss = await readStylesheetFile('src/styles/glass.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    // When: si estraggono le regole di .attachment-menu, popover, ponte ::after, voci, reduced-motion e forced-colors
+    const composerAttachmentBlock = extractRuleBody(
+      css,
+      /\.composer\s*>\s*\.composer-attachment\s*\{([^}]+)\}/,
+    );
+    const attachmentMenuBlock = extractRuleBody(
+      css,
+      /\n\.attachment-menu\s*\{([^}]+)\}/,
+    );
+    const popoverBlock = extractRuleBody(
+      css,
+      /\n\.attachment-menu-popover\s*\{([^}]+)\}/,
+    );
+    const hoverBridgeBlock = extractRuleBody(
+      css,
+      /\n\.attachment-menu-popover::after\s*\{([^}]+)\}/,
+    );
+    const menuItemBlock = extractRuleBody(
+      css,
+      /\n\.attachment-menu-item\s*\{([^}]+)\}/,
+    );
+    const reducedMotionBlock =
+      css.match(
+        /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/,
+      )?.[1] ?? '';
+    const forcedColorsBlock =
+      css.match(
+        /@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/,
+      )?.[1] ?? '';
+
+    // Then: posizionamento, stretch su compositore multilinea, raggio tokenizzato, ponte hover ::after e line-height esplicito in px
+    expect(composerAttachmentBlock).toMatch(/align-self:\s*stretch\s*;/);
+    expect(attachmentMenuBlock).toMatch(/position:\s*relative\s*;/);
+    expect(attachmentMenuBlock).toMatch(/height:\s*100%\s*;/);
+    expect(attachmentMenuBlock).toMatch(/display:\s*flex\s*;/);
+    expect(attachmentMenuBlock).toMatch(/align-items:\s*center\s*;/);
+
+    expect(css).toMatch(/@keyframes\s+attachment-menu-enter\s*\{/);
+    expect(popoverBlock).toMatch(/position:\s*absolute\s*;/);
+    expect(popoverBlock).toMatch(/bottom:\s*calc\(100%\s*\+\s*8px\)\s*;/);
+    expect(popoverBlock).toMatch(/left:\s*0\s*;/);
+    expect(popoverBlock).toMatch(/z-index:\s*25\s*;/);
+    expect(popoverBlock).toMatch(/flex-direction:\s*column\s*;/);
+    expect(popoverBlock).toMatch(/border-radius:\s*var\(--radius-panel\)\s*;/);
+    expect(popoverBlock).toMatch(/background:\s*var\(--surface\)\s*;/);
+    expect(popoverBlock).toMatch(/box-shadow:\s*var\(--overlay-shadow\)\s*;/);
+    expect(popoverBlock).toMatch(/animation:\s*attachment-menu-enter\b/);
+
+    expect(hoverBridgeBlock).toMatch(/content:\s*''\s*;/);
+    expect(hoverBridgeBlock).toMatch(/position:\s*absolute\s*;/);
+    expect(hoverBridgeBlock).toMatch(/top:\s*100%\s*;/);
+    expect(hoverBridgeBlock).toMatch(/height:\s*12px\s*;/);
+
+    expect(menuItemBlock).toMatch(/min-height:\s*40px\s*;/);
+    expect(menuItemBlock).toContain('calc(14px * var(--ui))/20px');
+
+    // Then: supporto Vetro Satinato (light/dark), Evangelion (--line-strong + --surface-2), reduced-motion e forced-colors
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.attachment-menu-popover\b/,
+    );
+    expect(evaCss).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\.attachment-menu-popover\s*\{[^}]*var\(--line-strong\)[^}]*var\(--surface-2\)/,
+    );
+    expect(reducedMotionBlock).toMatch(
+      /\.attachment-menu-popover\s*\{[^}]*animation:\s*none\s*;/,
+    );
+    expect(forcedColorsBlock).toMatch(/\.attachment-menu-popover\b/);
+  });
 });

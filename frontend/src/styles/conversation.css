@@ -594,6 +594,7 @@
 .composer > .composer-attachment {
   grid-row: 1;
   grid-column: 1;
+  align-self: stretch;
   margin-left: 6px;
 }
 
@@ -646,6 +647,89 @@
   display: flex;
   align-items: center;
   gap: 0;
+}
+
+@keyframes attachment-menu-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.attachment-menu {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.attachment-menu-trigger[aria-expanded='true'] {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.attachment-menu-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 156px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--overlay-shadow);
+  animation: attachment-menu-enter 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Transparent hover-bridge covering the gap down to the Paperclip trigger so pointer travel never flickers shut. */
+.attachment-menu-popover::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 12px;
+}
+
+.attachment-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  font: 500 calc(14px * var(--ui))/20px var(--font-ui);
+  color: var(--text);
+  text-align: left;
+}
+
+.attachment-menu-item svg {
+  color: var(--muted);
+}
+
+.attachment-menu-item:hover:not(:disabled) svg,
+.attachment-menu-item:focus-visible svg {
+  color: var(--text);
+}
+
+.attachment-menu-item:disabled,
+.attachment-menu-item:disabled:hover {
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: auto;
 }
 
 .composer-attachment,

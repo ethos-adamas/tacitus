@@ -10,10 +10,11 @@ import type { Tema } from '../../domain/preferenze';
 import type { TacitusId } from '../../domain/tacitusId';
 import EmojiComposer from '../emoji/EmojiComposer';
 import PhotoDropzone from '../kit/PhotoDropzone';
-import { AlbumPreview, AlbumTransferStatus, PhotoPicker } from './Album';
-import { FilePicker } from './FileAttachment';
+import { AlbumPreview, AlbumTransferStatus } from './Album';
+import AttachmentMenu, {
+  type ShareContactAttachmentConfig,
+} from './AttachmentMenu';
 import ReplyBanner from './ReplyBanner';
-import { ShareContactPicker } from './SharedContactCard';
 
 export type MentionCandidate = Readonly<{
   id: TacitusId;
@@ -208,32 +209,21 @@ const PhotoMessageComposer = ({
       void inviaFileContatto(target.tacitusId, file);
     }
   };
+  const shareContact: ShareContactAttachmentConfig =
+    target.scope === 'gruppo'
+      ? { scope: 'gruppo', targetId: target.tacitusId, disabled }
+      : { scope: 'contatto', targetId: target.tacitusId, disabled };
+
   const attachment: ReactNode = (
-    <>
-      <PhotoPicker
-        disabled={photosDisabled}
-        title={photosDisabledTitle}
-        onFiles={onFiles}
-      />
-      <FilePicker
-        disabled={photosDisabled}
-        title={photosDisabledTitle ?? 'Allega file'}
-        onFile={handleSendFile}
-      />
-      {target.scope === 'gruppo' ? (
-        <ShareContactPicker
-          scope="gruppo"
-          targetId={target.tacitusId}
-          disabled={disabled}
-        />
-      ) : (
-        <ShareContactPicker
-          scope="contatto"
-          targetId={target.tacitusId}
-          disabled={disabled}
-        />
-      )}
-    </>
+    <AttachmentMenu
+      photosDisabled={photosDisabled}
+      photoTitle={photosDisabledTitle}
+      onFiles={onFiles}
+      filesDisabled={photosDisabled}
+      fileTitle={photosDisabledTitle ?? 'Allega file'}
+      onFile={handleSendFile}
+      shareContact={shareContact}
+    />
   );
 
   return (
@@ -385,18 +375,14 @@ const MessageComposer = (props: MessageComposerProps) => {
     const directPhotosDisabled =
       props.disabled || Boolean(props.photosDisabled);
     const directAttachment: ReactNode = (
-      <>
-        <PhotoPicker
-          disabled={directPhotosDisabled}
-          title={props.photoTitle ?? 'Aggiungi foto'}
-          onFiles={props.onDirectPhotos}
-        />
-        <FilePicker
-          disabled={directPhotosDisabled}
-          title={props.fileTitle ?? 'Allega file'}
-          onFile={props.onDirectFile}
-        />
-      </>
+      <AttachmentMenu
+        photosDisabled={directPhotosDisabled}
+        photoTitle={props.photoTitle ?? 'Aggiungi foto'}
+        onFiles={props.onDirectPhotos}
+        filesDisabled={directPhotosDisabled}
+        fileTitle={props.fileTitle ?? 'Allega file'}
+        onFile={props.onDirectFile}
+      />
     );
     return (
       <div className="message-composer">

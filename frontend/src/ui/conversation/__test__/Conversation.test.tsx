@@ -108,11 +108,23 @@ describe('Conversation offline UX', () => {
     const textarea = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
     expect(textarea.disabled).toBe(false);
     expect(textarea.placeholder).toBe('Scrivi un messaggio…');
-    const photoButton = screen.getByRole('button', {
+    const attachButton = screen.getByRole('button', {
+      name: 'Allega',
+    }) as HTMLButtonElement;
+    expect(attachButton.disabled).toBe(false);
+    fireEvent.click(attachButton);
+    const photoButton = screen.getByRole('menuitem', {
       name: 'Aggiungi foto',
     }) as HTMLButtonElement;
     expect(photoButton.disabled).toBe(true);
     expect(photoButton.title).toContain('online');
+    expect(
+      (
+        screen.getByRole('menuitem', {
+          name: 'Condividi contatto',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
 
     // When: digita nel compositore abilitato
     fireEvent.change(textarea, { target: { value: 'ciao offline' } });
@@ -146,9 +158,14 @@ describe('Conversation offline UX', () => {
     ) as HTMLTextAreaElement;
     expect(offlinePeerTextarea.disabled).toBe(false);
     expect(offlinePeerTextarea.placeholder).toBe('Scrivi un messaggio…');
+    const offlineAttachButton = screen.getByRole('button', {
+      name: 'Allega',
+    }) as HTMLButtonElement;
+    expect(offlineAttachButton.disabled).toBe(false);
+    fireEvent.click(offlineAttachButton);
     expect(
       (
-        screen.getByRole('button', {
+        screen.getByRole('menuitem', {
           name: 'Aggiungi foto',
         }) as HTMLButtonElement
       ).disabled,
@@ -179,6 +196,10 @@ describe('Conversation offline UX', () => {
     expect(disconnectedTextarea.placeholder).toBe(
       'Riattiva il contatto per scrivere',
     );
+    expect(
+      (screen.getByRole('button', { name: 'Allega' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 });
 

@@ -8,6 +8,7 @@ import {
   type ClipboardEvent,
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
   type TouchEvent as ReactTouchEvent,
@@ -350,6 +351,43 @@ const EmojiComposer = ({
     onSend();
   };
 
+  const dismissPopovers = () => {
+    if (pickerOpen) {
+      setPickerOpen(false);
+    }
+    if (suggestions.length > 0 || token !== undefined) {
+      setSuggestions([]);
+      setToken(undefined);
+    }
+  };
+
+  const handleAttachmentPointerDown = () => {
+    dismissPopovers();
+  };
+
+  const handleAttachmentPointerEnter = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (event.pointerType === 'mouse') {
+      dismissPopovers();
+    }
+  };
+
+  const handleAttachmentClick = () => {
+    dismissPopovers();
+  };
+
+  const handleAttachmentKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.key === 'Enter' ||
+      event.key === ' ' ||
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp'
+    ) {
+      dismissPopovers();
+    }
+  };
+
   return (
     <div
       className={`composer${attachment ? '' : ' composer-no-attachment'}`}
@@ -377,7 +415,16 @@ const EmojiComposer = ({
           onChoose={insertFromPicker}
         />
       )}
-      {attachment && <div className="composer-attachment">{attachment}</div>}
+      {attachment && (
+        <div
+          className="composer-attachment"
+          onPointerDown={handleAttachmentPointerDown}
+          onPointerEnter={handleAttachmentPointerEnter}
+          onClick={handleAttachmentClick}
+          onKeyDown={handleAttachmentKeyDown}>
+          {attachment}
+        </div>
+      )}
       <Button
         type="button"
         variant="ghost"
