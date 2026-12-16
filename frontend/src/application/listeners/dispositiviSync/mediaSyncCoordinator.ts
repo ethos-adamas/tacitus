@@ -296,15 +296,25 @@ export const createMediaSyncCoordinator = (
       plaintext,
     } = params;
     const key = makeAssetKey(assetKind, scopeId, assetId);
+    const isConstraintError = (error: unknown): boolean =>
+      typeof error === 'object' &&
+      error !== null &&
+      'name' in error &&
+      (error as { name?: unknown }).name === 'ConstraintError';
+
     try {
       if (assetKind === 'album') {
         const images = unpackAlbumImages(plaintext);
-        await saveAlbum(
-          identity,
-          scopeId as TacitusId | GroupId,
-          assetId,
-          images,
-        );
+        try {
+          await saveAlbum(
+            identity,
+            scopeId as TacitusId | GroupId,
+            assetId,
+            images,
+          );
+        } catch (error) {
+          if (!isConstraintError(error)) throw error;
+        }
       } else if (assetKind === 'file') {
         if (plaintext.byteLength < 1 || plaintext.byteLength > MAX_FILE_BYTES) {
           return false;
@@ -316,12 +326,16 @@ export const createMediaSyncCoordinator = (
         const mimeType = sanitizeFileMimeType(
           params.mimeType ?? fallback.mimeType,
         );
-        await saveFile(
-          identity,
-          scopeId as TacitusId | GroupId,
-          { id: assetId, name, mimeType, size: plaintext.byteLength },
-          plaintext,
-        );
+        try {
+          await saveFile(
+            identity,
+            scopeId as TacitusId | GroupId,
+            { id: assetId, name, mimeType, size: plaintext.byteLength },
+            plaintext,
+          );
+        } catch (error) {
+          if (!isConstraintError(error)) throw error;
+        }
       } else {
         if (
           plaintext.byteLength < 1 ||

@@ -2666,7 +2666,7 @@ describe('snapshot locale cifrato', () => {
     ).toThrow('Dati salvati non validi.');
   });
 
-  it('rende idempotenti saveAlbum e saveFile su ASSET_STORE senza lanciare ConstraintError su sync ripetuto', async () => {
+  it('preserva l immutabilità write-once su ASSET_STORE rifiutando sovrascritture con ConstraintError', async () => {
     // Given: un album e un file già salvati in IndexedDB
     const mem = createMemoryIndexedDb();
     vi.stubGlobal('indexedDB', mem.indexedDB);
@@ -2688,15 +2688,14 @@ describe('snapshot locale cifrato', () => {
     await saveAlbum(identity, CONTACT_A, albumId, [webp]);
     await saveFile(identity, CONTACT_A, fileMeta, fileBytes);
 
-    // When: la sincronizzazione multi-dispositivo ri-salva gli stessi asset con identico id
+    // When / Then: una seconda scrittura con lo stesso id viene rifiutata con ConstraintError senza sovrascrivere
     await expect(
       saveAlbum(identity, CONTACT_A, albumId, [webp]),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow();
     await expect(
-      saveFile(identity, CONTACT_A, fileMeta, fileBytes),
-    ).resolves.toBeUndefined();
+      saveFile(identity, CONTACT_A, fileMeta, new Uint8Array([9, 9, 9])),
+    ).rejects.toThrow();
 
-    // Then: gli asset restano leggibili senza ConstraintError
     const loadedAlbum = await loadAlbum(identity, CONTACT_A, albumId);
     expect(loadedAlbum).toHaveLength(1);
   });
