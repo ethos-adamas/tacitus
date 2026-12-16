@@ -494,7 +494,8 @@ fn strip_webp(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if has_anmf && !has_anim {
         return Err("corrupted WebP: ANMF chunk without ANIM".to_owned());
     }
-    if !has_bitstream && !(has_anim && has_anmf) {
+    let has_valid_image = has_bitstream || (has_anim && has_anmf);
+    if !has_valid_image {
         return Err("corrupted WebP: missing image bitstream chunk".to_owned());
     }
 
