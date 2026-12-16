@@ -7,6 +7,7 @@ import type { BundleMigrazione } from '../../../domain/mergeIdentita';
 import type { Messaggio } from '../../../domain/messaggi';
 import type { TacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
+import { getSiblingCallReceiver } from '../../../infrastructure/calls/siblingCallBridge';
 import {
   createSignedSyncHandshake,
   getPeerSyncKey,
@@ -18,6 +19,7 @@ import {
   MAX_PLAINTEXT_BYTES,
   utf8ByteLength,
   type SnapshotContactEntry,
+  type SnapshotReadCursor,
 } from './envelopeCodec';
 import {
   sendChunkedItems,
@@ -55,6 +57,7 @@ export const sendGroupSnapshotToPeer = async (
             gruppo.notificaMenzioniQuandoSilenziato,
         }
       : {}),
+    ...(gruppo.creatoIl !== undefined ? { creatoIl: gruppo.creatoIl } : {}),
   };
   let metaSent = await sendEncryptedEnvelope(ctx, targetDeviceId, {
     ...baseMeta,
@@ -112,6 +115,10 @@ export const sendFullSnapshotToPeer = async (
   ).map(c => ({
     tacitusId: c.tacitusId,
     nickname: c.nickname,
+    ...(c.nicknameLocale && c.nicknameLocale !== c.nickname
+      ? { nicknameLocale: c.nicknameLocale }
+      : {}),
+    ...(c.aggiuntoIl !== undefined ? { aggiuntoIl: c.aggiuntoIl } : {}),
     ...(c.ricevutaRiconnessione
       ? { ricevutaRiconnessione: c.ricevutaRiconnessione }
       : {}),
@@ -179,6 +186,112 @@ export const sendFullSnapshotToPeer = async (
       aggiornatoIl: pinnedState.aggiornatoIl,
     });
   }
+  const archivedState = (getState() as RootState).chatArchiviate;
+  if (archivedState && archivedState.aggiornatoIl !== undefined) {
+    await sendEncryptedEnvelope(ctx, targetDeviceId, {
+      kind: 'sync.snapshot_archived',
+      chiavi: archivedState.chiavi,
+      rimuoviAllArrivoMessaggio: archivedState.rimuoviAllArrivoMessaggio,
+      aggiornatoIl: archivedState.aggiornatoIl,
+    });
+  }
+  const albumPrefs = (getState() as RootState).album?.preferenze;
+  const prefsUpdatedAt = ctx.getLastPreferencesUpdatedAt();
+  if (
+    albumPrefs &&
+    (!albumPrefs.abilitate ||
+      Object.keys(albumPrefs.contatti).length > 0 ||
+      prefsUpdatedAt > 0)
+  ) {
+    await sendEncryptedEnvelope(ctx, targetDeviceId, {
+      kind: 'sync.snapshot_preferences',
+      albumAbilitate: albumPrefs.abilitate,
+      consensoFotoContatti: albumPrefs.contatti,
+      ...(prefsUpdatedAt > 0 ? { aggiornatoIl: prefsUpdatedAt } : {}),
+    });
+  }
+  const readCursors = collectSnapshotReadCursors(ctx, getState() as RootState);
+  if (readCursors.length > 0) {
+    await sendChunkedItems(ctx, targetDeviceId, readCursors, chunk => ({
+      kind: 'sync.snapshot_read',
+      cursori: chunk,
+    }));
+  }
+};
+
+const computeDerivedReadCursor = (
+  messaggi: ReadonlyArray<{
+    direzione: 'ricevuto' | 'inviato';
+    creatoIl: number;
+  }>,
+  nonLetti: number,
+  recordedCursor: number,
+): number => {
+  let effective = recordedCursor;
+  if (messaggi.length === 0) return effective;
+  if (nonLetti === 0) {
+    for (let i = 0; i < messaggi.length; i += 1) {
+      if (messaggi[i].creatoIl > effective) {
+        effective = messaggi[i].creatoIl;
+      }
+    }
+    return effective;
+  }
+  const receivedTimestamps: number[] = [];
+  for (let i = 0; i < messaggi.length; i += 1) {
+    if (messaggi[i].direzione === 'ricevuto') {
+      receivedTimestamps.push(messaggi[i].creatoIl);
+    }
+  }
+  const readCount = receivedTimestamps.length - nonLetti;
+  if (readCount > 0) {
+    receivedTimestamps.sort((a, b) => a - b);
+    const boundary = receivedTimestamps[readCount - 1];
+    if (boundary > effective) {
+      effective = boundary;
+    }
+  }
+  return effective;
+};
+
+const collectSnapshotReadCursors = (
+  ctx: DispositiviSyncContext,
+  state: RootState,
+): SnapshotReadCursor[] => {
+  const cursors: SnapshotReadCursor[] = [];
+  for (const conv of Object.values(state.conversazioni.perContatto)) {
+    const recorded =
+      ctx.lastReadCursorByScope.get(`contatto:${conv.tacitusId}`) ?? 0;
+    const lettoFinoA = computeDerivedReadCursor(
+      conv.messaggi,
+      conv.nonLetti,
+      recorded,
+    );
+    if (lettoFinoA > 0) {
+      cursors.push({
+        scopeKind: 'contatto',
+        scopeId: conv.tacitusId,
+        lettoFinoA,
+      });
+    }
+  }
+  for (const gruppo of Object.values(state.gruppi.perGruppo)) {
+    const recorded =
+      ctx.lastReadCursorByScope.get(`gruppo:${gruppo.groupId}`) ?? 0;
+    const lettoFinoA = computeDerivedReadCursor(
+      gruppo.messaggi,
+      gruppo.nonLetti,
+      recorded,
+    );
+    if (lettoFinoA > 0) {
+      cursors.push({
+        scopeKind: 'gruppo',
+        scopeId: gruppo.groupId,
+        lettoFinoA,
+      });
+    }
+  }
+  return cursors;
 };
 
 export const sendMigrationBundleToPeer = async (
@@ -301,6 +414,12 @@ export const runPostHandshakeSync = async (
     await sendEncryptedEnvelope(ctx, peerDeviceId, {
       kind: 'sync.snapshot_request',
     });
+  }
+
+  try {
+    getSiblingCallReceiver()?.onSiblingDeviceReady(peerDeviceId);
+  } catch {
+    // Isolate call subsystem callback errors from device sync.
   }
 };
 

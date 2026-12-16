@@ -36,13 +36,17 @@ type TouchGesture = {
 const voceLabel = (voce: VoceChatElenco): string =>
   voce.tipo === 'gruppo' ? voce.nome : voce.nickname;
 
+const EMPTY_ARCHIVED: readonly VoceChatElenco[] = [];
+
 type UseChatContextTriggerOptions = {
   fissate: readonly VoceChatElenco[];
   recenti: readonly VoceChatElenco[];
+  archiviate?: readonly VoceChatElenco[];
   isDragActive?: () => boolean;
 };
 
 export const useChatContextTrigger = ({
+  archiviate = EMPTY_ARCHIVED,
   fissate,
   isDragActive,
   recenti,
@@ -52,6 +56,7 @@ export const useChatContextTrigger = ({
   );
   const fissateRef = useRef(fissate);
   const recentiRef = useRef(recenti);
+  const archiviateRef = useRef(archiviate);
   const isDragActiveRef = useRef(isDragActive);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const ghostTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -64,6 +69,7 @@ export const useChatContextTrigger = ({
   useLayoutEffect(() => {
     fissateRef.current = fissate;
     recentiRef.current = recenti;
+    archiviateRef.current = archiviate;
     isDragActiveRef.current = isDragActive;
   });
 
@@ -160,7 +166,8 @@ export const useChatContextTrigger = ({
 
       const exists =
         fissateRef.current.some(item => item.chiave === chiave) ||
-        recentiRef.current.some(item => item.chiave === chiave);
+        recentiRef.current.some(item => item.chiave === chiave) ||
+        archiviateRef.current.some(item => item.chiave === chiave);
       if (!exists) return;
 
       event.preventDefault();
@@ -273,6 +280,7 @@ export const useChatContextTrigger = ({
         chiave: openState.chiave,
         label: voceLabel(fissate[pinnedIndex]),
         fissata: true,
+        archiviata: false,
         pinnedIndex,
         pinnedCount: fissate.length,
         x: openState.x,
@@ -281,18 +289,35 @@ export const useChatContextTrigger = ({
       };
     }
     const recentMatch = recenti.find(item => item.chiave === openState.chiave);
-    if (!recentMatch) return undefined;
+    if (recentMatch) {
+      return {
+        chiave: openState.chiave,
+        label: voceLabel(recentMatch),
+        fissata: false,
+        archiviata: false,
+        pinnedIndex: -1,
+        pinnedCount: fissate.length,
+        x: openState.x,
+        y: openState.y,
+        triggerEl: openState.triggerEl,
+      };
+    }
+    const archivedMatch = archiviate.find(
+      item => item.chiave === openState.chiave,
+    );
+    if (!archivedMatch) return undefined;
     return {
       chiave: openState.chiave,
-      label: voceLabel(recentMatch),
+      label: voceLabel(archivedMatch),
       fissata: false,
+      archiviata: true,
       pinnedIndex: -1,
       pinnedCount: fissate.length,
       x: openState.x,
       y: openState.y,
       triggerEl: openState.triggerEl,
     };
-  }, [fissate, openState, recenti]);
+  }, [archiviate, fissate, openState, recenti]);
 
   return {
     activeTarget,

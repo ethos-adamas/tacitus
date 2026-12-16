@@ -1505,4 +1505,78 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       /:root\[data-surface='glass'\]\s+\.pinned-message-banner\s*\+\s*\.chat-search-bar\s*\{\s*margin-top:\s*0\s*;\s*\}/,
     );
   });
+
+  it('mantiene zero layout shift su tutti e 4 i temi per Chat archiviate (.archived-chats-strip, .archived-pull-slot, .archived-settings-bar) e SiblingCallBanner', async () => {
+    // Given: tokens.css, shell.css, calls.css ed evangelion.css
+    const tokensCss = await readStylesheetFile('src/styles/tokens.css');
+    const shellCss = await readStylesheetFile('src/styles/shell.css');
+    const callsCss = await readStylesheetFile('src/styles/calls.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    // When: si estraggono i token e le regole dei nuovi componenti archivio e chiamata multi-dispositivo
+    const rootTokens = extractRuleBody(tokensCss, /:root\s*\{([^}]+)\}/);
+    const archiveStrip = extractRuleBody(
+      shellCss,
+      /\n\.archived-chats-strip\s*\{([^}]+)\}/,
+    );
+    const archivePullSlot = extractRuleBody(
+      shellCss,
+      /\n\.archived-pull-slot\s*\{([^}]+)\}/,
+    );
+    const siblingBanner = extractRuleBody(
+      callsCss,
+      /\n\.sibling-call-banner\s*\{([^}]+)\}/,
+    );
+    const siblingText = extractRuleBody(
+      callsCss,
+      /\n\.sibling-call-text\s*\{([^}]+)\}/,
+    );
+    const evaArchiveStrip = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.archived-chats-strip\s*\{([^}]+)\}/,
+    );
+    const evaArchiveAvatar = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.contact\s+\.avatar\.archive-avatar\s*\{([^}]+)\}/,
+    );
+    const evaArchiveSettings = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.archived-settings-bar\s*\{([^}]+)\}/,
+    );
+
+    // Then: --archive-pull-height è definita in tokens.css; la strip ha altezza fissa 36px e line-height esplicito in px
+    expect(rootTokens).toMatch(/--archive-pull-height:\s*0px\s*;/);
+    expect(archiveStrip).toMatch(/height:\s*36px\s*;/);
+    expect(archiveStrip).toMatch(/min-height:\s*36px\s*;/);
+    expect(archiveStrip).toContain('calc(13px * var(--ui))/18px');
+
+    // Then: .archived-pull-slot usa la custom property definita, line-height esplicito in px e anima solo con prefers-reduced-motion: no-preference
+    expect(archivePullSlot).toMatch(
+      /height:\s*var\(--archive-pull-height,\s*0px\)\s*;/,
+    );
+    expect(archivePullSlot).toContain('calc(13px * var(--ui))/18px');
+    expect(archivePullSlot).not.toMatch(/transition:/);
+    expect(shellCss).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{[\s\S]*\.archived-pull-slot:not\(\[data-pulling='true'\]\)\s*\{\s*transition:\s*height 180ms ease-out\s*;/,
+    );
+
+    // Then: SiblingCallBanner mantiene min-height 48px, line-height px e stile Evangelion senza slittamenti
+    expect(siblingBanner).toMatch(/min-height:\s*48px\s*;/);
+    expect(siblingText).toContain('calc(13px * var(--ui))/18px');
+    expect(callsCss).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\.sibling-call-banner\b/,
+    );
+
+    // Then: Evangelion copre archivio senza alterare altezze, padding, border-radius o backdrop-filter
+    for (const block of [
+      evaArchiveStrip,
+      evaArchiveAvatar,
+      evaArchiveSettings,
+    ]) {
+      expect(block).not.toMatch(/(?:^|;)\s*(?:min-)?height:/);
+      expect(block).not.toMatch(/(?:^|;)\s*padding/);
+      expect(block).not.toMatch(/border-radius/);
+      expect(block).not.toMatch(/backdrop-filter/);
+    }
+  });
 });

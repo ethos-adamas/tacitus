@@ -18,6 +18,10 @@ import {
   statoChiamataGruppoImpostato,
 } from '../../../application/store/chiamateSlice';
 import {
+  dispositivoCollegatoAggiunto,
+  dispositivoLocaleImpostato,
+} from '../../../application/store/dispositiviSlice';
+import {
   contattoAssociato,
   relayConnesso,
   relayDisconnesso,
@@ -1302,7 +1306,94 @@ describe('GroupConversation', () => {
       { target: { value: '170' } },
     );
 
-    // Then: aggiorna volumiPartecipanti nello store Redux
-    expect(store.getState().chiamate.volumiPartecipanti[aliceKey]).toBe(170);
+    // Then: aggiorna volumiPartecipanti nello store Redux (indicizzato per identità tacitusId)
+    expect(store.getState().chiamate.volumiPartecipanti[aliceId]).toBe(170);
+  });
+
+  it('mostra SiblingCallBanner al posto di GroupCallActiveBar quando un proprio dispositivo gemello è già nella chiamata di gruppo', () => {
+    // Given: Bob è già nella chiamata di gruppo da un altro proprio dispositivo ("Desktop")
+    const uniscitiChiamataAltroDispositivo = vi.fn(async () => true);
+    registerCallManager({
+      entraChiamataGruppo: vi.fn(async () => true),
+      uniscitiChiamataAltroDispositivo,
+      alternaMicrofono: vi.fn(async () => undefined),
+      alternaWebcam: vi.fn(async () => undefined),
+      terminaChiamata: vi.fn(),
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 0,
+      getLocalStream: () => undefined,
+      getRemoteStream: () => undefined,
+    } as unknown as CallManager);
+
+    const { store } = renderGroupConversation(
+      {
+        gruppo: makeGroup(),
+        presenze: { [aliceId]: true, [bobId]: true },
+        onlineCount: 2,
+        pronto: true,
+        sonoCreatore: false,
+      },
+      true,
+    );
+
+    // When: il roster di gruppo include un dispositivo gemello di Bob + Alice
+    act(() => {
+      store.dispatch(dispositivoLocaleImpostato('dev-phone'));
+      store.dispatch(
+        dispositivoCollegatoAggiunto({
+          deviceId: 'dev-desktop',
+          label: 'Desktop',
+          devicePublicKey: 'pk-desktop',
+          epoch: 1,
+          online: true,
+        }),
+      );
+      store.dispatch(
+        statoChiamataGruppoImpostato({
+          groupId,
+          participants: [
+            { tacitusId: bobId, deviceId: 'dev-desktop', video: false },
+            { tacitusId: aliceId, deviceId: 'dev-alice', video: true },
+          ],
+        }),
+      );
+    });
+
+    // Then: mostra SiblingCallBanner (non GroupCallActiveBar) con 2 partecipanti e disabilita i pulsanti chiamata header
+    expect(
+      screen.queryByRole('region', {
+        name: 'Chiamata vocale attiva nel gruppo',
+      }),
+    ).toBeNull();
+    expect(
+      screen.getByText('Chiamata attiva su Desktop · 2 partecipanti'),
+    ).toBeDefined();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Avvia chiamata vocale di gruppo',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    // When: clicca Trasferisci e Aggiungi questo dispositivo
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Trasferisci su questo dispositivo' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Aggiungi questo dispositivo' }),
+    );
+
+    // Then: invoca uniscitiChiamataAltroDispositivo con deviceId del gemello e modalità transfer/companion
+    expect(uniscitiChiamataAltroDispositivo).toHaveBeenNthCalledWith(
+      1,
+      'dev-desktop',
+      'transfer',
+    );
+    expect(uniscitiChiamataAltroDispositivo).toHaveBeenNthCalledWith(
+      2,
+      'dev-desktop',
+      'companion',
+    );
   });
 });

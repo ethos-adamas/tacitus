@@ -11,6 +11,7 @@ import {
   type ReactElement,
 } from 'react';
 import { Ellipsis, PenLine } from 'lucide-react';
+import { useStatoChatArchiviata } from '../../application/hooks/useChatArchiviate';
 import { useStatoChatFissata } from '../../application/hooks/useChatFissate';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useSelector } from '../../application/store/hooks';
@@ -98,9 +99,9 @@ const ContactSettingsDialogBody = ({
   const managementPanelId = useId();
   const { bloccaContatto, impostaNicknameLocale, rimuoviContatto } =
     useRelazioni();
-  const { alternaFissaChat, fissata } = useStatoChatFissata(
-    chiaveChatContatto(tacitusId),
-  );
+  const chatKey = chiaveChatContatto(tacitusId);
+  const { alternaFissaChat, fissata } = useStatoChatFissata(chatKey);
+  const { alternaArchiviaChat, archiviata } = useStatoChatArchiviata(chatKey);
   const contatto = useSelector(state => state.relazioni.contatti[tacitusId]);
   const ricezioneGlobale = useSelector(
     state => state.album.preferenze.abilitate,
@@ -220,6 +221,11 @@ const ContactSettingsDialogBody = ({
       alternaFissaChat();
     }
   };
+  const handleToggleArchived = (checked: boolean) => {
+    if (checked !== archiviata) {
+      alternaArchiviaChat();
+    }
+  };
   const removeContact = () => rimuoviContatto(tacitusId);
   const blockContact = () => bloccaContatto(tacitusId);
 
@@ -323,6 +329,11 @@ const ContactSettingsDialogBody = ({
             label="Fissa chat in alto"
             checked={fissata}
             onCheckedChange={handleTogglePinned}
+          />
+          <CheckboxField
+            label="Archivia chat"
+            checked={archiviata}
+            onCheckedChange={handleToggleArchived}
           />
         </div>
       )}

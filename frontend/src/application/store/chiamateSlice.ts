@@ -2,6 +2,7 @@ import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import {
   chiavePartecipanteChiamata,
   clampVolumePartecipante,
+  type ChiamataAltroDispositivo,
   type ChiamataAttiva,
   type ChiamataInArrivo,
   type IceServerChiamata,
@@ -12,12 +13,17 @@ import {
 } from '../../domain/chiamate';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
+import {
+  dispositivoRevocatoRegistrato,
+  presenzaDispositivoAggiornata,
+} from './dispositiviSlice';
 import { relayDisconnesso } from './eventi';
 
 export type ChiamateState = {
   chiamataAttiva?: ChiamataAttiva;
   chiamataInArrivo?: ChiamataInArrivo;
   chiamateGruppoAttive: Record<GroupId, PartecipanteGruppoOnlineChiamata[]>;
+  chiamateAltriDispositivi: Record<string, ChiamataAltroDispositivo>;
   iceServers: IceServerChiamata[];
   volumiPartecipanti: Record<string, number>;
   erroreChiamata?: string;
@@ -28,6 +34,7 @@ export const INITIAL_CHIAMATE_STATE: ChiamateState = {
     GroupId,
     PartecipanteGruppoOnlineChiamata[]
   >,
+  chiamateAltriDispositivi: {},
   iceServers: [],
   volumiPartecipanti: {},
 };
@@ -77,6 +84,7 @@ const chiamateSlice = createSlice({
         stato: StatoChiamata;
         connessaIl?: number;
         peerDeviceId?: string;
+        remoteSupportsMultiDevice?: boolean;
         modalitaE2ee?: ModalitaE2eeMedia;
         epocaChiave?: number;
       }>,
@@ -92,6 +100,9 @@ const chiamateSlice = createSlice({
       }
       if (payload.peerDeviceId !== undefined) {
         active.peerDeviceId = payload.peerDeviceId;
+      }
+      if (payload.remoteSupportsMultiDevice !== undefined) {
+        active.remoteSupportsMultiDevice = payload.remoteSupportsMultiDevice;
       }
       if (payload.modalitaE2ee !== undefined) {
         active.modalitaE2ee = payload.modalitaE2ee;
@@ -292,6 +303,57 @@ const chiamateSlice = createSlice({
     ) => {
       state.erroreChiamata = payload;
     },
+    chiamataAltroDispositivoAggiornata: (
+      state,
+      {
+        payload,
+      }: PayloadAction<
+        | (ChiamataAltroDispositivo & { active?: true })
+        | { ownerDeviceId: string; active: false; callId?: string }
+      >,
+    ) => {
+      if (payload.active === false) {
+        const existing = state.chiamateAltriDispositivi[payload.ownerDeviceId];
+        if (
+          !existing ||
+          (payload.callId !== undefined && existing.callId !== payload.callId)
+        ) {
+          return;
+        }
+        delete state.chiamateAltriDispositivi[payload.ownerDeviceId];
+        return;
+      }
+      state.chiamateAltriDispositivi[payload.ownerDeviceId] = {
+        ownerDeviceId: payload.ownerDeviceId,
+        callId: payload.callId,
+        scopeKind: payload.scopeKind,
+        scopeId: payload.scopeId,
+        ...(payload.remotePeerDevices !== undefined
+          ? { remotePeerDevices: [...payload.remotePeerDevices] }
+          : {}),
+        ...(payload.remoteSupportsMultiDevice !== undefined
+          ? { remoteSupportsMultiDevice: payload.remoteSupportsMultiDevice }
+          : {}),
+        videoActive: payload.videoActive,
+        ...(payload.screenShareActive !== undefined
+          ? { screenShareActive: payload.screenShareActive }
+          : {}),
+        iniziataIl: payload.iniziataIl,
+        ...(payload.connessaIl !== undefined
+          ? { connessaIl: payload.connessaIl }
+          : {}),
+      };
+    },
+    chiamateAltroDispositivoRipulite: (
+      state,
+      { payload }: PayloadAction<string | undefined>,
+    ) => {
+      if (payload !== undefined) {
+        delete state.chiamateAltriDispositivi[payload];
+        return;
+      }
+      state.chiamateAltriDispositivi = {};
+    },
     statoChiamateAzzerato: state => {
       state.chiamataAttiva = undefined;
       state.chiamataInArrivo = undefined;
@@ -299,26 +361,39 @@ const chiamateSlice = createSlice({
         GroupId,
         PartecipanteGruppoOnlineChiamata[]
       >;
+      state.chiamateAltriDispositivi = {};
       state.volumiPartecipanti = {};
       state.erroreChiamata = undefined;
     },
   },
   extraReducers: builder => {
-    builder.addCase(relayDisconnesso, state => {
-      state.chiamateGruppoAttive = {} as Record<
-        GroupId,
-        PartecipanteGruppoOnlineChiamata[]
-      >;
-      state.chiamataInArrivo = undefined;
-    });
+    builder
+      .addCase(presenzaDispositivoAggiornata, (state, { payload }) => {
+        if (!payload.online) {
+          delete state.chiamateAltriDispositivi[payload.deviceId];
+        }
+      })
+      .addCase(dispositivoRevocatoRegistrato, (state, { payload }) => {
+        delete state.chiamateAltriDispositivi[payload.targetDeviceId];
+      })
+      .addCase(relayDisconnesso, state => {
+        state.chiamateGruppoAttive = {} as Record<
+          GroupId,
+          PartecipanteGruppoOnlineChiamata[]
+        >;
+        state.chiamateAltriDispositivi = {};
+        state.chiamataInArrivo = undefined;
+      });
   },
 });
 
 export const {
+  chiamataAltroDispositivoAggiornata,
   chiamataAvviata,
   chiamataInArrivoAzzerata,
   chiamataInArrivoImpostata,
   chiamataTerminata,
+  chiamateAltroDispositivoRipulite,
   epocaChiaveAggiornata,
   erroreChiamataImpostato,
   iceServersImpostati,

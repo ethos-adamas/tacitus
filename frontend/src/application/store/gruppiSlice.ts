@@ -64,6 +64,9 @@ const initialState: GruppiState = {
   prontiPerGruppo: {},
 };
 
+const isPositiveSafeInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
 const resetVolatileState = (state: GruppiState) => {
   state.presenzePerGruppo = {};
   state.dispositiviOnlinePerMembro = {};
@@ -150,10 +153,22 @@ const gruppiSlice = createSlice({
       rimuoviReazioneNonLetta(gruppo, payload.messageId);
     },
     gruppoCreato: (state, { payload }: PayloadAction<Gruppo>) => {
-      state.perGruppo[payload.groupId] = {
+      const existing = state.perGruppo[payload.groupId];
+      const creatoIl = existing
+        ? existing.creatoIl
+        : isPositiveSafeInt(payload.creatoIl)
+          ? payload.creatoIl
+          : undefined;
+      const next: Gruppo = {
         ...payload,
         messaggiFissati: payload.messaggiFissati ?? [],
       };
+      if (creatoIl !== undefined) {
+        next.creatoIl = creatoIl;
+      } else {
+        delete next.creatoIl;
+      }
+      state.perGruppo[payload.groupId] = next;
     },
     invitoGruppoInviatoLocale: (
       state,
@@ -631,6 +646,11 @@ const gruppiSlice = createSlice({
           (max, rev) => Math.max(max, rev.epoca),
           0,
         );
+        const creatoIl = existing
+          ? existing.creatoIl
+          : isPositiveSafeInt(payload.creatoIl)
+            ? payload.creatoIl
+            : undefined;
 
         state.perGruppo[payload.groupId] = {
           groupId: payload.groupId,
@@ -656,6 +676,16 @@ const gruppiSlice = createSlice({
           ...(existing?.reazioniNonLette?.length
             ? { reazioniNonLette: existing.reazioniNonLette }
             : {}),
+          ...(existing?.silenziatoFinoA !== undefined
+            ? { silenziatoFinoA: existing.silenziatoFinoA }
+            : {}),
+          ...(existing?.notificaMenzioniQuandoSilenziato !== undefined
+            ? {
+                notificaMenzioniQuandoSilenziato:
+                  existing.notificaMenzioniQuandoSilenziato,
+              }
+            : {}),
+          ...(creatoIl !== undefined ? { creatoIl } : {}),
         };
         state.presenzePerGruppo[payload.groupId] = presenze;
         state.dispositiviOnlinePerMembro[payload.groupId] =

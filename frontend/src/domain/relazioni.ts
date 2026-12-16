@@ -33,6 +33,7 @@ export type Contatto = {
   nickname: string;
   nicknameLocale?: string;
   ricevutaRiconnessione?: RicevutaRiconnessione;
+  aggiuntoIl?: number;
 };
 
 export type Relazione = {

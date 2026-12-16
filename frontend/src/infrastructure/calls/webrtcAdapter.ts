@@ -1,8 +1,18 @@
 import type { IceServerChiamata } from '../../domain/chiamate';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 import { createSharedSpeakingMonitor } from './callAudioMixer';
-import type { SFrameMediaKind } from './sframeCodec';
-import type { SFrameWorkerControlMessage } from './sframeWorker';
+import type {
+  SFrameMediaKind,
+  VideoCodecHint,
+  VideoCodecPayloadTypeMap,
+} from './sframeCodec';
+import {
+  createSFrameWorkerRuntime,
+  type EncodedRtcFrameLike,
+  type SFrameWorkerControlMessage,
+} from './sframeWorker';
+
+export type { VideoCodecHint, VideoCodecPayloadTypeMap } from './sframeCodec';
 
 export const DEFLATE_B64_PREFIX = 'z1:';
 const MAX_DECOMPRESSED_CALL_PAYLOAD_BYTES = 256 * 1024;
@@ -24,9 +34,16 @@ export type SFrameTransformHandle = {
   setSenderKey: (epochSecret: Uint8Array, keyId: number) => void;
   setReceiverKey: (epochSecret: Uint8Array, keyId: number) => void;
   setPassthrough: (enabled: boolean) => void;
-  setVideoCodec?: (codec: string) => void;
-  attachToSender: (sender: RTCRtpSender) => boolean;
-  attachToReceiver: (receiver: RTCRtpReceiver) => boolean;
+  setVideoCodec?: (codec: VideoCodecHint) => void;
+  setVideoCodecMap?: (
+    codecMap: VideoCodecPayloadTypeMap,
+    primaryCodec?: VideoCodecHint,
+  ) => void;
+  attachToSender: (sender: RTCRtpSender, kind?: SFrameMediaKind) => boolean;
+  attachToReceiver: (
+    receiver: RTCRtpReceiver,
+    kind?: SFrameMediaKind,
+  ) => boolean;
   close: () => void;
 };
 
@@ -60,6 +77,7 @@ export type WebRtcPeerConnectionPort = {
       track: MediaStreamTrack,
       streams: readonly MediaStream[],
       receiver?: RTCRtpReceiver,
+      transceiver?: RTCRtpTransceiver,
     ) => void,
   ) => void;
   onConnectionStateChange: (
@@ -156,6 +174,17 @@ type TransformableRtpEndpoint = {
   transform?: unknown;
 };
 
+type EncodedStreamsRtpEndpoint = {
+  createEncodedStreams?: () => {
+    readable: ReadableStream<EncodedRtcFrameLike>;
+    writable: WritableStream<EncodedRtcFrameLike>;
+  };
+};
+
+type LegacyEncodedStreamsRtcConfiguration = RTCConfiguration & {
+  encodedInsertableStreams?: boolean;
+};
+
 const getRtcRtpScriptTransformCtor = ():
   RtcRtpScriptTransformCtor | undefined => {
   const ctor = (
@@ -166,8 +195,24 @@ const getRtcRtpScriptTransformCtor = ():
   return typeof ctor === 'function' ? ctor : undefined;
 };
 
-export const isSFrameTransformSupported = (): boolean =>
+const isScriptTransformSupported = (): boolean =>
   typeof Worker !== 'undefined' && getRtcRtpScriptTransformCtor() !== undefined;
+
+const isLegacyEncodedStreamsSupported = (): boolean => {
+  const globalScope = globalThis as unknown as {
+    RTCRtpSender?: { prototype?: EncodedStreamsRtpEndpoint };
+    RTCRtpReceiver?: { prototype?: EncodedStreamsRtpEndpoint };
+  };
+  return (
+    typeof globalScope.RTCRtpSender?.prototype?.createEncodedStreams ===
+      'function' &&
+    typeof globalScope.RTCRtpReceiver?.prototype?.createEncodedStreams ===
+      'function'
+  );
+};
+
+export const isSFrameTransformSupported = (): boolean =>
+  isScriptTransformSupported() || isLegacyEncodedStreamsSupported();
 
 export const isDisplayMediaSupported = (): boolean =>
   typeof navigator !== 'undefined' &&
@@ -364,19 +409,10 @@ const resolveEndpointMediaKind = (
   track: MediaStreamTrack | null | undefined,
 ): SFrameMediaKind => (track?.kind === 'audio' ? 'audio' : 'video');
 
-const createBrowserSFrameTransform = (): SFrameTransformHandle | undefined => {
-  const TransformCtor = getRtcRtpScriptTransformCtor();
-  if (typeof Worker === 'undefined' || !TransformCtor) return undefined;
-
-  let worker: Worker;
-  try {
-    worker = new Worker(new URL('./sframeWorker.ts', import.meta.url), {
-      type: 'module',
-    });
-  } catch {
-    return undefined;
-  }
-
+const createWorkerScriptTransformHandle = (
+  worker: Worker,
+  TransformCtor: RtcRtpScriptTransformCtor,
+): SFrameTransformHandle => {
   const attachedSenders = new WeakSet<RTCRtpSender>();
   const attachedReceivers = new WeakSet<RTCRtpReceiver>();
   let closed = false;
@@ -413,14 +449,21 @@ const createBrowserSFrameTransform = (): SFrameTransformHandle | undefined => {
         codec,
       });
     },
-    attachToSender: sender => {
+    setVideoCodecMap: (codecMap, primaryCodec) => {
+      post({
+        type: 'set-video-codec-map',
+        codecMap: { ...codecMap },
+        ...(primaryCodec !== undefined ? { primaryCodec } : {}),
+      });
+    },
+    attachToSender: (sender, kind) => {
       if (closed) return false;
       if (attachedSenders.has(sender)) return true;
       try {
         (sender as unknown as TransformableRtpEndpoint).transform =
           new TransformCtor(worker, {
             operation: 'encrypt',
-            kind: resolveEndpointMediaKind(sender.track),
+            kind: kind ?? resolveEndpointMediaKind(sender.track),
           });
         attachedSenders.add(sender);
         return true;
@@ -428,14 +471,14 @@ const createBrowserSFrameTransform = (): SFrameTransformHandle | undefined => {
         return false;
       }
     },
-    attachToReceiver: receiver => {
+    attachToReceiver: (receiver, kind) => {
       if (closed) return false;
       if (attachedReceivers.has(receiver)) return true;
       try {
         (receiver as unknown as TransformableRtpEndpoint).transform =
           new TransformCtor(worker, {
             operation: 'decrypt',
-            kind: resolveEndpointMediaKind(receiver.track),
+            kind: kind ?? resolveEndpointMediaKind(receiver.track),
           });
         attachedReceivers.add(receiver);
         return true;
@@ -456,6 +499,124 @@ const createBrowserSFrameTransform = (): SFrameTransformHandle | undefined => {
       worker.terminate();
     },
   };
+};
+
+const createLegacyEncodedStreamsSFrameTransform = (): SFrameTransformHandle => {
+  const runtime = createSFrameWorkerRuntime();
+  const attachedSenders = new WeakSet<RTCRtpSender>();
+  const attachedReceivers = new WeakSet<RTCRtpReceiver>();
+  let closed = false;
+
+  const dispatch = (message: SFrameWorkerControlMessage) => {
+    if (closed) return;
+    void runtime.handleMessage(message);
+  };
+
+  const attachLegacyEndpoint = <T extends RTCRtpSender | RTCRtpReceiver>(
+    endpoint: T,
+    attached: WeakSet<T>,
+    operation: 'encrypt' | 'decrypt',
+    kind: SFrameMediaKind,
+  ): boolean => {
+    if (closed) return false;
+    if (attached.has(endpoint)) return true;
+    const legacyEndpoint = endpoint as unknown as EncodedStreamsRtpEndpoint;
+    if (typeof legacyEndpoint.createEncodedStreams !== 'function') {
+      return false;
+    }
+    try {
+      const streams = legacyEndpoint.createEncodedStreams();
+      if (!streams?.readable || !streams?.writable) {
+        return false;
+      }
+      attached.add(endpoint);
+      void runtime.handleRtcTransform({
+        readable: streams.readable,
+        writable: streams.writable,
+        options: { operation, kind },
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  return {
+    setSenderKey: (epochSecret, keyId) => {
+      dispatch({
+        type: 'set-sender-key',
+        epochSecretB64: toBase64Url(epochSecret),
+        keyId,
+      });
+    },
+    setReceiverKey: (epochSecret, keyId) => {
+      dispatch({
+        type: 'set-receiver-key',
+        epochSecretB64: toBase64Url(epochSecret),
+        keyId,
+      });
+    },
+    setPassthrough: enabled => {
+      dispatch({
+        type: 'set-passthrough',
+        enabled,
+      });
+    },
+    setVideoCodec: codec => {
+      dispatch({
+        type: 'set-video-codec',
+        codec,
+      });
+    },
+    setVideoCodecMap: (codecMap, primaryCodec) => {
+      dispatch({
+        type: 'set-video-codec-map',
+        codecMap: { ...codecMap },
+        ...(primaryCodec !== undefined ? { primaryCodec } : {}),
+      });
+    },
+    attachToSender: (sender, kind) =>
+      attachLegacyEndpoint(
+        sender,
+        attachedSenders,
+        'encrypt',
+        kind ?? resolveEndpointMediaKind(sender.track),
+      ),
+    attachToReceiver: (receiver, kind) =>
+      attachLegacyEndpoint(
+        receiver,
+        attachedReceivers,
+        'decrypt',
+        kind ?? resolveEndpointMediaKind(receiver.track),
+      ),
+    close: () => {
+      if (closed) return;
+      closed = true;
+      runtime.dispose();
+    },
+  };
+};
+
+const createBrowserSFrameTransform = (): SFrameTransformHandle | undefined => {
+  const TransformCtor = getRtcRtpScriptTransformCtor();
+  if (typeof Worker !== 'undefined' && TransformCtor) {
+    let worker: Worker | undefined;
+    try {
+      worker = new Worker(new URL('./sframeWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch {
+      worker = undefined;
+    }
+    if (worker) {
+      return createWorkerScriptTransformHandle(worker, TransformCtor);
+    }
+  }
+
+  if (isLegacyEncodedStreamsSupported()) {
+    return createLegacyEncodedStreamsSFrameTransform();
+  }
+  return undefined;
 };
 
 const wrapBrowserPeerConnection = (
@@ -496,7 +657,7 @@ const wrapBrowserPeerConnection = (
   },
   onTrack: listener => {
     pc.ontrack = event => {
-      listener(event.track, event.streams, event.receiver);
+      listener(event.track, event.streams, event.receiver, event.transceiver);
     };
   },
   onConnectionStateChange: listener => {
@@ -522,7 +683,9 @@ export const createBrowserWebRtcAdapter = (): WebRtcAdapter => ({
   supportsSFrame: isSFrameTransformSupported,
   supportsDisplayMedia: isDisplayMediaSupported,
   createPeerConnection: iceServers => {
-    const config: RTCConfiguration = {
+    const useLegacyInsertableStreams =
+      !isScriptTransformSupported() && isLegacyEncodedStreamsSupported();
+    const config: LegacyEncodedStreamsRtcConfiguration = {
       iceServers: iceServers.map(server => ({
         urls: [...server.urls],
         ...(server.username !== undefined ? { username: server.username } : {}),
@@ -530,6 +693,7 @@ export const createBrowserWebRtcAdapter = (): WebRtcAdapter => ({
           ? { credential: server.credential }
           : {}),
       })),
+      ...(useLegacyInsertableStreams ? { encodedInsertableStreams: true } : {}),
     };
     return wrapBrowserPeerConnection(new RTCPeerConnection(config));
   },

@@ -313,4 +313,80 @@ describe('ChatContextMenu', () => {
     expect(menu.style.left).toBe('44px');
     expect(menu.style.top).toBe('240px');
   });
+
+  it('mostra Archivia chat su chat non archiviate e Rimuovi dall archivio (nascondendo Fissa/Sposta) su chat archiviate', () => {
+    // Given: una chat non archiviata e callback onToggleArchive
+    const onTogglePin = vi.fn();
+    const onToggleArchive = vi.fn();
+    const onReorder = vi.fn();
+    const onClose = vi.fn();
+    const normalTarget: ChatContextTarget = {
+      chiave: bobKey,
+      label: 'Bob',
+      fissata: false,
+      archiviata: false,
+      pinnedIndex: -1,
+      pinnedCount: 0,
+      x: 80,
+      y: 90,
+      triggerEl: null,
+    };
+
+    // When: renderizza per chat non archiviata
+    const { rerender } = render(
+      <ChatContextMenu
+        target={normalTarget}
+        onTogglePin={onTogglePin}
+        onToggleArchive={onToggleArchive}
+        onReorder={onReorder}
+        onClose={onClose}
+      />,
+    );
+
+    // Then: mostra sia Fissa in alto sia Archivia chat
+    expect(
+      screen.getByRole('menuitem', { name: 'Fissa in alto' }),
+    ).toBeDefined();
+    const archiveItem = screen.getByRole('menuitem', {
+      name: 'Archivia chat',
+    });
+    fireEvent.click(archiveItem);
+    expect(onToggleArchive).toHaveBeenCalledWith(bobKey);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // When: renderizza per chat archiviata
+    onToggleArchive.mockClear();
+    onClose.mockClear();
+    rerender(
+      <ChatContextMenu
+        target={{
+          ...normalTarget,
+          fissata: true,
+          archiviata: true,
+          pinnedIndex: 0,
+          pinnedCount: 2,
+        }}
+        onTogglePin={onTogglePin}
+        onToggleArchive={onToggleArchive}
+        onReorder={onReorder}
+        onClose={onClose}
+      />,
+    );
+
+    // Then: nasconde Fissa/Rimuovi dai fissati/Sposta e mostra solo Rimuovi dall'archivio
+    expect(
+      screen.queryByRole('menuitem', { name: 'Fissa in alto' }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('menuitem', { name: 'Rimuovi dai fissati' }),
+    ).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Sposta su' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Sposta giù' })).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: "Rimuovi dall'archivio" }),
+    );
+    expect(onToggleArchive).toHaveBeenCalledWith(bobKey);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

@@ -2,8 +2,13 @@ import { cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { Provider } from 'react-redux';
+import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+} from '../../../domain/elencoChat';
 import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import { chatArchiviataAlternata } from '../../store/chatArchiviateSlice';
 import {
   contattoAssociato,
   messaggioGruppoRicevuto,
@@ -481,5 +486,103 @@ describe('inizializzazione notifiche', () => {
     expect(
       store.getState().conversazioni.idConversazioneAttiva,
     ).toBeUndefined();
+  });
+
+  it('trovaChatNonLettaPiuRecente preferisce le chat non archiviate e ricorre alle archiviate solo in assenza di altri non letti', async () => {
+    // Given: un gruppo archiviato con messaggio più recente (500) e un contatto principale con messaggio (100)
+    const aliceId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    let swClickHandler: (() => void) | undefined;
+    notificationPermissionMock.mockResolvedValue('granted');
+    notificationsEnabledMock.mockReturnValue(true);
+    notificationSoundEnabledMock.mockReturnValue(false);
+    listenForServiceWorkerNotificationClicksMock.mockImplementation(
+      (handler: () => void) => {
+        swClickHandler = handler;
+        return () => undefined;
+      },
+    );
+
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: aliceId,
+        nickname: 'alice',
+        online: true,
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Archiviato',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {},
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(chatArchiviataAlternata(chiaveChatGruppo(groupId)));
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: aliceId,
+        messaggio: {
+          id: 'm-main',
+          direzione: 'ricevuto',
+          testo: 'principale',
+          creatoIl: 100,
+        },
+      }),
+    );
+    store.dispatch(
+      messaggioGruppoRicevuto({
+        groupId,
+        messaggio: {
+          id: 'gm-arch',
+          mittenteId: aliceId,
+          mittenteNickname: 'alice',
+          direzione: 'ricevuto',
+          testo: 'archiviato più recente',
+          creatoIl: 500,
+        },
+      }),
+    );
+
+    render(
+      <Provider store={store}>
+        <Probe />
+      </Provider>,
+    );
+    await waitFor(() => expect(swClickHandler).toBeDefined());
+
+    // When: scatta il click su notifica
+    swClickHandler!();
+
+    // Then: apre la chat principale (Alice) anche se il gruppo archiviato ha timestamp più alto
+    await waitFor(() =>
+      expect(store.getState().conversazioni.idConversazioneAttiva).toBe(
+        aliceId,
+      ),
+    );
+    expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
+
+    // When: ora anche Alice ha 0 non letti (selezionata sopra) e resta solo il gruppo archiviato non letto
+    store.dispatch(chatArchiviataAlternata(chiaveChatContatto(aliceId)));
+    swClickHandler!();
+
+    // Then: fallback sul gruppo archiviato non letto
+    await waitFor(() =>
+      expect(store.getState().gruppi.idGruppoAttivo).toBe(groupId),
+    );
   });
 });

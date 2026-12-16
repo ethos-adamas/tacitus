@@ -454,4 +454,45 @@ describe('trasferimentiAlbum (1:1)', () => {
     expect(sentTypes).toEqual(['album.cancel']);
     expect(store.getState().album.progresso[BOB_ID]).toBeUndefined();
   });
+
+  it('rifiuta in uscita WebP contenenti chunk ICCP (allowIccp: false) garantendo zero metadati', async () => {
+    // Given: WebP con VP8X + ICCP + VP8L
+    setup();
+    vi.spyOn(sessioniSicureAttive, 'pronta').mockReturnValue(true);
+    const vp8x = new Uint8Array(10);
+    vp8x[0] = 0x20;
+    vp8x[4] = 15;
+    vp8x[7] = 15;
+    const iccp = new TextEncoder().encode('P3PROFILE!');
+    const vp8l = new Uint8Array(8);
+    vp8l[0] = 0x2f;
+    new DataView(vp8l.buffer).setUint32(1, 15 | (15 << 14), true);
+    const makeChunk = (tag: string, data: Uint8Array) => {
+      const out = new Uint8Array(8 + data.length + (data.length % 2));
+      out.set(new TextEncoder().encode(tag), 0);
+      new DataView(out.buffer).setUint32(4, data.length, true);
+      out.set(data, 8);
+      return out;
+    };
+    const c1 = makeChunk('VP8X', vp8x);
+    const c2 = makeChunk('ICCP', iccp);
+    const c3 = makeChunk('VP8L', vp8l);
+    const webpWithIccp = new Uint8Array(12 + c1.length + c2.length + c3.length);
+    webpWithIccp.set(new TextEncoder().encode('RIFF'), 0);
+    new DataView(webpWithIccp.buffer).setUint32(
+      4,
+      4 + c1.length + c2.length + c3.length,
+      true,
+    );
+    webpWithIccp.set(new TextEncoder().encode('WEBP'), 8);
+    webpWithIccp.set(c1, 12);
+    webpWithIccp.set(c2, 12 + c1.length);
+    webpWithIccp.set(c3, 12 + c1.length + c2.length);
+
+    // When / Then
+    await expect(inviaAlbum(BOB_ID, [webpWithIccp])).rejects.toThrow(
+      'Album ricevuto non valido.',
+    );
+    expect(saveAlbum).not.toHaveBeenCalled();
+  });
 });

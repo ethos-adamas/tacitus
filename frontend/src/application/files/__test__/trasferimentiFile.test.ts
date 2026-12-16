@@ -856,4 +856,48 @@ describe('trasferimentiFile', () => {
       'Troppi messaggi in attesa',
     );
   });
+
+  it('accetta file di gruppo inviato da un dispositivo gemello (fromId === ALICE_ID && fromDeviceId !== localDeviceId) con direzione inviato', async () => {
+    // Given
+    const { store, groupNotifications } = setup();
+    const bytes = new Uint8Array([10, 20, 30, 40]);
+    const siblingFileId = crypto.randomUUID();
+
+    // When
+    await riceviFrameFileGruppo(
+      GROUP_ID,
+      ALICE_ID,
+      'alice',
+      {
+        type: 'group.file.start',
+        id: siblingFileId,
+        name: 'gemello.txt',
+        mimeType: 'text/plain',
+        size: bytes.length,
+      },
+      false,
+      'dev_sibling_2',
+    );
+    await riceviFrameFileGruppo(
+      GROUP_ID,
+      ALICE_ID,
+      'alice',
+      {
+        type: 'group.file.chunk',
+        id: siblingFileId,
+        offset: 0,
+        data: toBase64Url(bytes),
+      },
+      false,
+      'dev_sibling_2',
+    );
+
+    // Then: salvato in ASSET_STORE con direzione 'inviato' e zero notifiche
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    const msgs = store.getState().gruppi.perGruppo[GROUP_ID].messaggi;
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].direzione).toBe('inviato');
+    expect(msgs[0].file?.id).toBe(siblingFileId);
+    expect(groupNotifications).toEqual([]);
+  });
 });

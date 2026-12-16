@@ -13,16 +13,19 @@ import {
   unregisterCallManager,
 } from '../../../application/hooks/useChiamate';
 import {
+  chiamataAltroDispositivoAggiornata,
   chiamataAvviata,
   chiamataInArrivoImpostata,
   erroreChiamataImpostato,
 } from '../../../application/store/chiamateSlice';
 import { conversazioneSelezionata } from '../../../application/store/conversazioniSlice';
+import { dispositivoCollegatoAggiunto } from '../../../application/store/dispositiviSlice';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
 import {
   contattoAssociato,
   gruppoSelezionato,
   messaggiSalvatiSelezionati,
+  relayConnesso,
 } from '../../../application/store/eventi';
 import { gruppoCreato } from '../../../application/store/gruppiSlice';
 import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
@@ -1082,5 +1085,80 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     expect(store.getState().feedback.errore).toBe('Permesso microfono negato.');
     expect(store.getState().feedback.erroreSequenza).toBe(1);
     expect(store.getState().chiamate.erroreChiamata).toBeUndefined();
+  });
+
+  it('mostra SiblingCallBanner globale in cima alla shell fuori dalla chat della chiamata gemella e naviga nella chat al trasferimento', async () => {
+    // Given: chiamata attiva su altro dispositivo "Portatile" con Bob mentre l'utente guarda Messaggi salvati
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const uniscitiChiamataAltroDispositivo = vi.fn(async () => true);
+    registerCallManager({
+      uniscitiChiamataAltroDispositivo,
+      alternaMicrofono: vi.fn(async () => undefined),
+      alternaWebcam: vi.fn(async () => undefined),
+      terminaChiamata: vi.fn(),
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 0,
+      getLocalStream: () => undefined,
+      getRemoteStream: () => undefined,
+    } as unknown as CallManager);
+
+    const { store } = renderShell(1440);
+    act(() => {
+      store.dispatch(relayConnesso());
+      store.dispatch(
+        contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+      );
+      store.dispatch(
+        dispositivoCollegatoAggiunto({
+          deviceId: 'dev-laptop',
+          label: 'Portatile',
+          devicePublicKey: 'pk-laptop',
+          epoch: 1,
+          online: true,
+        }),
+      );
+      store.dispatch(
+        chiamataAltroDispositivoAggiornata({
+          ownerDeviceId: 'dev-laptop',
+          callId: 'call-global-sibling',
+          scopeKind: 'contatto',
+          scopeId: bobId,
+          videoActive: false,
+          iniziataIl: 1_000,
+        }),
+      );
+      store.dispatch(messaggiSalvatiSelezionati(true));
+    });
+
+    // Then: il banner globale appare con nome dispositivo e nome contatto
+    const globalBanner = screen.getByRole('region', {
+      name: 'Chiamata attiva su Portatile con Bob',
+    });
+    expect(globalBanner.className).toContain('is-global');
+    expect(globalBanner.textContent).toContain(
+      'Chiamata attiva su Portatile · Bob',
+    );
+
+    // When: clicca Trasferisci su questo dispositivo
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: 'Trasferisci su questo dispositivo',
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    // Then: chiama il trasferimento e naviga automaticamente nella conversazione di Bob (nascondendo il banner globale duplicato)
+    expect(uniscitiChiamataAltroDispositivo).toHaveBeenCalledWith(
+      'dev-laptop',
+      'transfer',
+    );
+    expect(store.getState().conversazioni.idConversazioneAttiva).toBe(bobId);
+    expect(
+      screen.queryByRole('region', {
+        name: 'Chiamata attiva su Portatile con Bob',
+      }),
+    ).toBeNull();
   });
 });

@@ -9,6 +9,9 @@ export const DEFAULT_VOLUME_PARTECIPANTE = 100;
 export const MAX_VOLUME_PARTECIPANTE = 200;
 
 export type TipoAmbitoChiamata = 'contatto' | 'gruppo';
+export type ScopeChiamata = TipoAmbitoChiamata;
+
+export type ModalitaAccessoChiamata = 'standard' | 'companion' | 'transfer';
 
 export type StatoChiamata = 'in-uscita' | 'connessione' | 'attiva';
 
@@ -39,6 +42,7 @@ export type ChiamataAttiva = {
   scopeKind: TipoAmbitoChiamata;
   scopeId: TacitusId | GroupId;
   peerDeviceId?: string;
+  remoteSupportsMultiDevice?: boolean;
   stato: StatoChiamata;
   videoLocale: boolean;
   condivisioneSchermoLocale?: boolean;
@@ -92,6 +96,44 @@ export type PartecipanteGruppoOnlineChiamata = {
   tacitusId: TacitusId;
   deviceId?: string;
   video: boolean;
+};
+
+export type ChiamataAltroDispositivo = {
+  ownerDeviceId: string;
+  callId: string;
+  scopeKind: ScopeChiamata;
+  scopeId: TacitusId | GroupId;
+  remotePeerDevices?: string[];
+  remoteSupportsMultiDevice?: boolean;
+  videoActive: boolean;
+  screenShareActive?: boolean;
+  iniziataIl: number;
+  connessaIl?: number;
+};
+
+export type PartecipanteRaggruppabile = {
+  chiave: string;
+  tacitusId: TacitusId;
+  deviceId?: string;
+  video: boolean;
+  condivisioneSchermo?: boolean;
+  audioMuto: boolean;
+  parlando: boolean;
+  connesso: boolean;
+};
+
+export type GruppoIdentitaChiamata<
+  T extends PartecipanteRaggruppabile = PartecipanteChiamata,
+> = {
+  tacitusId: TacitusId;
+  principale: T;
+  dispositivi: T[];
+  numeroDispositivi: number;
+  parlando: boolean;
+  audioMuto: boolean;
+  connesso: boolean;
+  haVideo: boolean;
+  haCondivisioneSchermo: boolean;
 };
 
 const VALID_CALL_ID_PATTERN = /^[^\p{Cc}\s]{1,128}$/u;
@@ -178,4 +220,72 @@ export const clampVolumePartecipante = (value: number): number => {
 
 export const contaPartecipantiChiamata = (
   chiamata: Pick<ChiamataAttiva, 'partecipanti'>,
-): number => 1 + Object.keys(chiamata.partecipanti).length;
+  localTacitusId?: TacitusId,
+): number => {
+  const uniqueIdentities = new Set<TacitusId>();
+  if (localTacitusId !== undefined) {
+    uniqueIdentities.add(localTacitusId);
+  }
+  for (const partecipante of Object.values(chiamata.partecipanti)) {
+    uniqueIdentities.add(partecipante.tacitusId);
+  }
+  return localTacitusId !== undefined
+    ? uniqueIdentities.size
+    : 1 + uniqueIdentities.size;
+};
+
+export const contaPartecipantiGruppoUnici = (
+  partecipanti: readonly PartecipanteGruppoOnlineChiamata[],
+): number => new Set(partecipanti.map(p => p.tacitusId)).size;
+
+const participantMediaPriority = (item: PartecipanteRaggruppabile): number => {
+  let score = 0;
+  if (item.condivisioneSchermo) score += 8;
+  if (item.video) score += 4;
+  if (item.connesso) score += 2;
+  if (item.parlando) score += 1;
+  return score;
+};
+
+export const raggruppaPartecipantiPerIdentita = <
+  T extends PartecipanteRaggruppabile,
+>(
+  partecipanti: readonly T[],
+): GruppoIdentitaChiamata<T>[] => {
+  const byIdentity = new Map<TacitusId, T[]>();
+  for (const item of partecipanti) {
+    const existing = byIdentity.get(item.tacitusId);
+    if (existing) {
+      existing.push(item);
+    } else {
+      byIdentity.set(item.tacitusId, [item]);
+    }
+  }
+  const result: GruppoIdentitaChiamata<T>[] = [];
+  for (const [tacitusId, dispositivi] of byIdentity.entries()) {
+    let principale = dispositivi[0];
+    let bestScore = participantMediaPriority(principale);
+    for (let i = 1; i < dispositivi.length; i += 1) {
+      const candidate = dispositivi[i];
+      const score = participantMediaPriority(candidate);
+      if (score > bestScore) {
+        principale = candidate;
+        bestScore = score;
+      }
+    }
+    result.push({
+      tacitusId,
+      principale,
+      dispositivi,
+      numeroDispositivi: dispositivi.length,
+      parlando: dispositivi.some(d => d.parlando),
+      audioMuto: dispositivi.every(d => d.audioMuto),
+      connesso: dispositivi.some(d => d.connesso),
+      haVideo: dispositivi.some(d => d.video),
+      haCondivisioneSchermo: dispositivi.some(d =>
+        Boolean(d.condivisioneSchermo),
+      ),
+    });
+  }
+  return result;
+};

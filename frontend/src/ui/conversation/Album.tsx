@@ -1,5 +1,14 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+} from 'react';
 import { X } from 'lucide-react';
+import { ReactReduxContext } from 'react-redux';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
@@ -15,12 +24,62 @@ import {
 } from '../../application/files/trasferimentiFile';
 import { formatFileSize } from '../../domain/messaggi';
 import { consensoFotoCambiato } from '../../application/store/albumSlice';
+import { chiaveRevisioneAssetSync } from '../../application/store/dispositiviSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import { MAX_IMAGES } from '../../infrastructure/album/album';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import {
+  isSyncedAssetInFlight,
+  requestMissingSyncedAsset,
+} from '../../infrastructure/media/assetSyncBridge';
 import { loadAlbum } from '../../infrastructure/persistence/localPersistence';
 import { SelectField } from '../kit/Fields';
 import { Button } from '../kit/Button';
+
+const EMPTY_SUBSCRIBE = () => () => {};
+const ZERO_SNAPSHOT = () => 0;
+const FALSE_SNAPSHOT = () => false;
+
+const useOptionalAlbumSync = (
+  scopeId: string,
+  albumId: string,
+): { hasLinkedDevices: boolean; syncRevision: number } => {
+  const reduxContext = useContext(ReactReduxContext);
+  const store = reduxContext?.store;
+  const revisionKey = chiaveRevisioneAssetSync('album', scopeId, albumId);
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      store ? store.subscribe(onStoreChange) : EMPTY_SUBSCRIBE(),
+    [store],
+  );
+  const getRevision = useCallback((): number => {
+    if (!store) return 0;
+    const state = store.getState() as {
+      dispositivi?: { assetSyncRevision?: Record<string, number> };
+    };
+    return state.dispositivi?.assetSyncRevision?.[revisionKey] ?? 0;
+  }, [revisionKey, store]);
+  const getHasLinkedDevices = useCallback((): boolean => {
+    if (!store) return false;
+    const state = store.getState() as {
+      dispositivi?: { dispositivi?: readonly unknown[] };
+    };
+    return (state.dispositivi?.dispositivi?.length ?? 0) > 1;
+  }, [store]);
+
+  const syncRevision = useSyncExternalStore(
+    subscribe,
+    getRevision,
+    ZERO_SNAPSHOT,
+  );
+  const hasLinkedDevices = useSyncExternalStore(
+    subscribe,
+    getHasLinkedDevices,
+    FALSE_SNAPSHOT,
+  );
+  return { hasLinkedDevices, syncRevision };
+};
 
 type AlbumThumbnailProps = {
   src: string;
@@ -53,6 +112,7 @@ type LoadedAlbumState = Readonly<{
   key: string;
   images: readonly string[];
   error: string;
+  syncing: boolean;
 }>;
 
 export const AlbumGallery = ({
@@ -62,37 +122,112 @@ export const AlbumGallery = ({
   tacitusId,
 }: AlbumGalleryProps) => {
   const albumKey = `${tacitusId}:${id}`;
+  const { hasLinkedDevices, syncRevision } = useOptionalAlbumSync(
+    tacitusId,
+    id,
+  );
+  const requestedKeyRef = useRef<string | undefined>(undefined);
+  const syncRevisionRef = useRef(syncRevision);
+  useEffect(() => {
+    syncRevisionRef.current = syncRevision;
+  }, [syncRevision]);
   const [loaded, setLoaded] = useState<LoadedAlbumState>({
     key: albumKey,
     images: [],
     error: '',
+    syncing: false,
   });
+
   useEffect(() => {
     let active = true;
     void loadAlbum(leggiIdentitaLocale(), tacitusId, id)
       .then(value => {
         if (!active) return;
-        setLoaded({ key: albumKey, images: value, error: '' });
+        setLoaded({ key: albumKey, images: value, error: '', syncing: false });
         onLoaded(id, value);
       })
       .catch(() => {
-        if (active) {
+        if (!active) return;
+        if (!hasLinkedDevices) {
           setLoaded({
             key: albumKey,
             images: [],
             error: 'Foto non disponibili.',
+            syncing: false,
           });
+          return;
         }
+        if (requestedKeyRef.current !== albumKey) {
+          requestedKeyRef.current = albumKey;
+          const revBefore = syncRevisionRef.current;
+          setLoaded({
+            key: albumKey,
+            images: [],
+            error: '',
+            syncing: true,
+          });
+          void requestMissingSyncedAsset('album', tacitusId, id)
+            .then(requested => {
+              if (!active || syncRevisionRef.current > revBefore) return;
+              if (
+                !requested &&
+                !isSyncedAssetInFlight('album', tacitusId, id)
+              ) {
+                setLoaded(prev =>
+                  prev.key === albumKey && prev.images.length === 0
+                    ? {
+                        key: albumKey,
+                        images: [],
+                        error: 'Foto non disponibili.',
+                        syncing: false,
+                      }
+                    : prev,
+                );
+              }
+            })
+            .catch(() => {
+              if (!active || syncRevisionRef.current > revBefore) return;
+              setLoaded({
+                key: albumKey,
+                images: [],
+                error: 'Foto non disponibili.',
+                syncing: false,
+              });
+            });
+          return;
+        }
+        if (isSyncedAssetInFlight('album', tacitusId, id)) {
+          setLoaded({
+            key: albumKey,
+            images: [],
+            error: '',
+            syncing: true,
+          });
+          return;
+        }
+        setLoaded({
+          key: albumKey,
+          images: [],
+          error: 'Foto non disponibili.',
+          syncing: false,
+        });
       });
     return () => {
       active = false;
     };
-  }, [albumKey, tacitusId, id, onLoaded]);
+  }, [albumKey, hasLinkedDevices, id, onLoaded, syncRevision, tacitusId]);
+
   const images = loaded.key === albumKey ? loaded.images : [];
   const error = loaded.key === albumKey ? loaded.error : '';
+  const syncing = loaded.key === albumKey ? loaded.syncing : false;
   const openPhoto = (index: number) => onOpen(id, index);
   return (
     <div className="album-gallery">
+      {syncing && images.length === 0 && (
+        <p role="status" className="media-sync-status">
+          Sincronizzazione foto…
+        </p>
+      )}
       {error && <p role="alert">{error}</p>}
       {images.map((src, index) => (
         <AlbumThumbnail

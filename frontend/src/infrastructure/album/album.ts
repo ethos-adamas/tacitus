@@ -1,4 +1,4 @@
-import { encodeWebP } from '../protocol/protocolAdapter';
+import { encodeWebP, stripImageMetadata } from '../protocol/protocolAdapter';
 import { base64UrlDecodedByteLength } from '../encoding/base64Url';
 
 export const MAX_IMAGES = 10;
@@ -87,7 +87,12 @@ export const parseAlbumFrame = (content: string): AlbumFrame => {
 };
 
 // Only bounded, static WebP bitstreams; metadata and animation chunks are rejected.
-export const validateWebP = (bytes: Uint8Array): void => {
+export const validateWebP = (
+  bytes: Uint8Array,
+  options?: { allowIccp?: boolean },
+): void => {
+  const allowIccp = options?.allowIccp ?? true;
+  const allowedVp8xFlags = allowIccp ? 0x30 : 0x10;
   const text = (offset: number, length: number) =>
     new TextDecoder().decode(bytes.subarray(offset, offset + length));
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -121,7 +126,11 @@ export const validateWebP = (bytes: Uint8Array): void => {
       const bits = view.getUint32(start + 1, true);
       width = (bits & 0x3fff) + 1;
       height = ((bits >>> 14) & 0x3fff) + 1;
-    } else if (kind === 'VP8X' && size === 10 && (bytes[start] & ~0x30) === 0) {
+    } else if (
+      kind === 'VP8X' &&
+      size === 10 &&
+      (bytes[start] & ~allowedVp8xFlags) === 0
+    ) {
       width =
         1 +
         bytes[start + 4] +
@@ -132,7 +141,10 @@ export const validateWebP = (bytes: Uint8Array): void => {
         bytes[start + 7] +
         (bytes[start + 8] << 8) +
         (bytes[start + 9] << 16);
-    } else if (kind !== 'ALPH' && !(kind === 'ICCP' && size <= 4096))
+    } else if (
+      kind !== 'ALPH' &&
+      !(allowIccp && kind === 'ICCP' && size <= 4096)
+    )
       return invalid();
     if (
       kind !== 'ALPH' &&
@@ -150,6 +162,17 @@ export const validateWebP = (bytes: Uint8Array): void => {
   if (!image) return invalid();
 };
 
+const decodeImageBitmap = async (file: File): Promise<ImageBitmap> => {
+  try {
+    return await createImageBitmap(file, {
+      imageOrientation: 'from-image',
+      colorSpaceConversion: 'default',
+    });
+  } catch {
+    return createImageBitmap(file);
+  }
+};
+
 export const prepareImages = async (files: File[]): Promise<Uint8Array[]> => {
   if (!files.length || files.length > MAX_IMAGES)
     throw new Error('Scegli da 1 a 10 foto.');
@@ -161,7 +184,7 @@ export const prepareImages = async (files: File[]): Promise<Uint8Array[]> => {
       throw new Error('Foto troppo grande: massimo 20 MiB per file originale.');
     let bitmap: ImageBitmap;
     try {
-      bitmap = await createImageBitmap(file);
+      bitmap = await decodeImageBitmap(file);
     } catch {
       throw new Error('Impossibile leggere la foto.');
     }
@@ -172,13 +195,15 @@ export const prepareImages = async (files: File[]): Promise<Uint8Array[]> => {
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));
       canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      const context = canvas.getContext('2d');
+      const context =
+        canvas.getContext('2d', { colorSpace: 'srgb' }) ??
+        canvas.getContext('2d');
       if (!context) throw new Error('Conversione foto non disponibile.');
       context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise<Blob | null>(resolve =>
         canvas.toBlob(resolve, 'image/webp', 0.85),
       );
-      const image =
+      const rawImage =
         blob?.type === 'image/webp'
           ? new Uint8Array(await blob.arrayBuffer())
           : encodeWebP(
@@ -188,11 +213,17 @@ export const prepareImages = async (files: File[]): Promise<Uint8Array[]> => {
               canvas.width,
               canvas.height,
             );
+      let image: Uint8Array;
+      try {
+        image = stripImageMetadata(rawImage);
+      } catch {
+        throw new Error('Impossibile rimuovere i metadati dalla foto.');
+      }
       if (image.length > MAX_IMAGE_BYTES)
         throw new Error(
           'Foto troppo grande: massimo 5 MiB dopo la conversione.',
         );
-      validateWebP(image);
+      validateWebP(image, { allowIccp: false });
       images.push(image);
     } finally {
       bitmap.close();

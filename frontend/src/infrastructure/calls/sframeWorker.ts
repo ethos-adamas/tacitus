@@ -13,11 +13,20 @@ import {
   type SFrameMediaKind,
   type SFrameReceiverState,
   type SFrameSenderState,
+  type VideoCodecHint,
+  type VideoCodecPayloadTypeMap,
 } from './sframeCodec';
+
+export type { VideoCodecHint, VideoCodecPayloadTypeMap } from './sframeCodec';
+
+export type EncodedRtcFrameMetadataLike = {
+  payloadType?: number;
+};
 
 export type EncodedRtcFrameLike = {
   data: ArrayBuffer;
   type?: 'key' | 'delta' | 'empty';
+  getMetadata?: () => EncodedRtcFrameMetadataLike | undefined;
 };
 
 export type RtcTransformOperation = 'encrypt' | 'decrypt';
@@ -54,7 +63,12 @@ export type SFrameWorkerControlMessage =
     }
   | {
       type: 'set-video-codec';
-      codec: string;
+      codec: VideoCodecHint;
+    }
+  | {
+      type: 'set-video-codec-map';
+      codecMap: VideoCodecPayloadTypeMap;
+      primaryCodec?: VideoCodecHint;
     }
   | {
       type: 'clear-keys';
@@ -88,6 +102,52 @@ type DecryptStreamSlot = {
 
 const KEY_ID_MASK = 0x07;
 const KEYFRAME_REQUEST_MIN_INTERVAL_MS = 1000;
+const RTP_PAYLOAD_TYPE_PATTERN = /^\d+$/;
+const MAX_RTP_PAYLOAD_TYPE = 127;
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isValidCodecMapRecord = (
+  value: unknown,
+): value is VideoCodecPayloadTypeMap => {
+  if (!isPlainRecord(value)) return false;
+  for (const entryValue of Object.values(value)) {
+    if (typeof entryValue !== 'string') return false;
+  }
+  return true;
+};
+
+const populateVideoCodecMap = (
+  target: Map<number, VideoCodecHint>,
+  codecMap: VideoCodecPayloadTypeMap,
+): void => {
+  target.clear();
+  for (const [rawPt, rawCodec] of Object.entries(codecMap)) {
+    if (!RTP_PAYLOAD_TYPE_PATTERN.test(rawPt)) continue;
+    const pt = Number(rawPt);
+    if (!Number.isInteger(pt) || pt < 0 || pt > MAX_RTP_PAYLOAD_TYPE) {
+      continue;
+    }
+    const trimmed = rawCodec.trim();
+    if (!trimmed) continue;
+    target.set(pt, trimmed);
+  }
+};
+
+const readFramePayloadType = (
+  frame: EncodedRtcFrameLike,
+): number | undefined => {
+  if (typeof frame.getMetadata !== 'function') return undefined;
+  try {
+    const payloadType = frame.getMetadata()?.payloadType;
+    return typeof payloadType === 'number' && Number.isInteger(payloadType)
+      ? payloadType
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 const constantTimeEqual = (a: Uint8Array, b: Uint8Array): boolean => {
   if (a.byteLength !== b.byteLength) return false;
@@ -176,6 +236,14 @@ const isControlMessage = (
     return true;
   }
   if (
+    record.type === 'set-video-codec-map' &&
+    isValidCodecMapRecord(record.codecMap) &&
+    (record.primaryCodec === undefined ||
+      typeof record.primaryCodec === 'string')
+  ) {
+    return true;
+  }
+  if (
     (record.type === 'set-sender-key' || record.type === 'set-receiver-key') &&
     typeof record.epochSecretB64 === 'string' &&
     typeof record.keyId === 'number' &&
@@ -205,7 +273,8 @@ export const createSFrameWorkerRuntime = (
   let audioSender: SFrameSenderState | undefined;
   let videoSender: SFrameSenderState | undefined;
   let passthrough = false;
-  let hintedVideoCodec: string | undefined;
+  let hintedVideoCodec: VideoCodecHint | undefined;
+  const videoCodecByPayloadType = new Map<number, VideoCodecHint>();
   let disposed = false;
   let receiverKeyHistory: StoredReceiverEpochKey[] = [];
   const decryptStreams = new Set<DecryptStreamSlot>();
@@ -302,11 +371,60 @@ export const createSFrameWorkerRuntime = (
     return keyUpdateQueue;
   };
 
-  const applyMessage = async (message: SFrameWorkerControlMessage) => {
+  type QueuedControlMessage = Exclude<
+    SFrameWorkerControlMessage,
+    { type: 'set-video-codec' | 'set-video-codec-map' }
+  >;
+
+  type SyncVideoCodecControlMessage = Extract<
+    SFrameWorkerControlMessage,
+    { type: 'set-video-codec' | 'set-video-codec-map' }
+  >;
+
+  const resolveVideoCodecHint = (
+    frame: EncodedRtcFrameLike,
+  ): VideoCodecHint | undefined => {
+    const pt = readFramePayloadType(frame);
+    return (
+      (pt !== undefined ? videoCodecByPayloadType.get(pt) : undefined) ??
+      hintedVideoCodec
+    );
+  };
+
+  const applyVideoCodecHintSync = (
+    message: SyncVideoCodecControlMessage,
+  ): void => {
+    if (disposed) return;
+    const hadHintedCodec = hintedVideoCodec !== undefined;
+    const hadCodecMap = videoCodecByPayloadType.size > 0;
+
+    if (message.type === 'set-video-codec') {
+      hintedVideoCodec = message.codec.trim() || undefined;
+    } else {
+      populateVideoCodecMap(videoCodecByPayloadType, message.codecMap);
+      if (message.primaryCodec !== undefined) {
+        hintedVideoCodec = message.primaryCodec.trim() || undefined;
+      }
+    }
+
+    const hasHintedCodec = hintedVideoCodec !== undefined;
+    const hasCodecMap = videoCodecByPayloadType.size > 0;
+    const transitionedFromEmpty =
+      (!hadHintedCodec && hasHintedCodec) || (!hadCodecMap && hasCodecMap);
+
+    if (transitionedFromEmpty && videoSender !== undefined) {
+      for (const transformer of videoEncryptTransformers) {
+        triggerGenerateKeyFrame(transformer);
+      }
+    }
+  };
+
+  const applyMessage = async (message: QueuedControlMessage) => {
     if (disposed) return;
     if (message.type === 'clear-keys') {
       passthrough = false;
       hintedVideoCodec = undefined;
+      videoCodecByPayloadType.clear();
       audioSender?.dispose();
       audioSender = undefined;
       videoSender?.dispose();
@@ -317,10 +435,6 @@ export const createSFrameWorkerRuntime = (
     }
     if (message.type === 'set-passthrough') {
       passthrough = message.enabled;
-      return;
-    }
-    if (message.type === 'set-video-codec') {
-      hintedVideoCodec = message.codec.trim() || undefined;
       return;
     }
 
@@ -419,7 +533,11 @@ export const createSFrameWorkerRuntime = (
   };
 
   const handleMessage = (raw: unknown): Promise<void> => {
-    if (!isControlMessage(raw)) return Promise.resolve();
+    if (disposed || !isControlMessage(raw)) return Promise.resolve();
+    if (raw.type === 'set-video-codec' || raw.type === 'set-video-codec-map') {
+      applyVideoCodecHintSync(raw);
+      return Promise.resolve();
+    }
     return enqueueControl(() => applyMessage(raw));
   };
 
@@ -493,13 +611,19 @@ export const createSFrameWorkerRuntime = (
       transform: async (frame, controller) => {
         const frameKind = resolveFrameMediaKind(frame, optionKind);
 
-        if (operation === 'encrypt' && frameKind === 'video') {
-          videoEncryptTransformers.add(transformer);
+        if (operation === 'encrypt') {
+          if (frameKind === 'video') {
+            videoEncryptTransformers.add(transformer);
+          } else {
+            videoEncryptTransformers.delete(transformer);
+          }
         }
         if (decryptSlot) {
           decryptSlot.kind = frameKind;
           if (frameKind === 'video') {
             videoDecryptSlots.add(decryptSlot);
+          } else {
+            videoDecryptSlots.delete(decryptSlot);
           }
         }
 
@@ -519,7 +643,10 @@ export const createSFrameWorkerRuntime = (
             const raw = new Uint8Array(frame.data);
             let encrypted: Uint8Array<ArrayBuffer>;
             if (frameKind === 'video') {
-              const codecKind = detectVideoCodecKind(raw, hintedVideoCodec);
+              const codecKind = detectVideoCodecKind(
+                raw,
+                resolveVideoCodecHint(frame),
+              );
               if (codecKind === 'h264') {
                 encrypted = await encryptH264AnnexBFrame(activeSender, raw);
               } else if (codecKind === 'vp8') {
@@ -554,7 +681,10 @@ export const createSFrameWorkerRuntime = (
           const raw = new Uint8Array(frame.data);
           let decrypted: Uint8Array<ArrayBuffer>;
           if (frameKind === 'video') {
-            const codecKind = detectVideoCodecKind(raw, hintedVideoCodec);
+            const codecKind = detectVideoCodecKind(
+              raw,
+              resolveVideoCodecHint(frame),
+            );
             if (codecKind === 'h264') {
               decrypted = await decryptH264AnnexBFrame(activeReceiver, raw);
             } else if (codecKind === 'vp8') {
@@ -607,6 +737,7 @@ export const createSFrameWorkerRuntime = (
     disposed = true;
     passthrough = false;
     hintedVideoCodec = undefined;
+    videoCodecByPayloadType.clear();
     audioSender?.dispose();
     audioSender = undefined;
     videoSender?.dispose();

@@ -963,6 +963,22 @@ impl FrameServer {
                 group_id: GroupId::from_str(&group_id).ok()?,
                 firma: URL_SAFE_NO_PAD.decode(dissolution_signature).ok()?,
             }),
+            Self::SyncDispositivoRicevuto {
+                v,
+                from_device_id,
+                sync_kind,
+                body,
+            } if v == VERSIONE_PROTOCOLLO => {
+                let tipo = TipoSyncDispositivo::parse(sync_kind)?;
+                if tipo != TipoSyncDispositivo::Delta {
+                    return None;
+                }
+                Some(EventoSessione::SyncDispositivoRicevuto {
+                    mittente_device_id: DeviceId::parse(&from_device_id).ok()?,
+                    tipo,
+                    corpo: CorpoCifrato::new(body.as_ref().to_owned()).ok()?,
+                })
+            }
             _ => None,
         }
     }

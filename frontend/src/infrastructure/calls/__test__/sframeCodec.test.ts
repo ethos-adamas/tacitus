@@ -1193,4 +1193,669 @@ describe('sframeCodec — codec-aware video framing (H.264 Annex-B EBSP, VP8, co
       'Condivisione schermo annullata o non consentita.',
     );
   });
+
+  it('risolve il codec video per-frame tramite payloadType (PT 96 VP8, PT 98 VP9, PT 45 AV1, PT 102 H264) senza corrompere VP9/AV1 anche con primaryCodec VP8 (A3)', async () => {
+    // Given: worker con chiavi sender/receiver e mappa PT completa con primaryCodec='VP8'
+    const worker = createSFrameWorkerRuntime();
+    const secret = new Uint8Array(32).fill(0x5c);
+
+    await worker.handleMessage({
+      type: 'set-sender-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 2,
+    });
+    await worker.handleMessage({
+      type: 'set-receiver-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 2,
+    });
+    await worker.handleMessage({
+      type: 'set-video-codec-map',
+      codecMap: {
+        96: 'VP8',
+        98: 'VP9',
+        45: 'AV1',
+        102: 'H264',
+      },
+      primaryCodec: 'VP8',
+    });
+
+    const vp8Key = new Uint8Array([
+      0x10,
+      0x00,
+      0x00,
+      0x9d,
+      0x01,
+      0x2a,
+      0x80,
+      0x02,
+      0xe0,
+      0x01,
+      ...utf8('vp8-pt96-keyframe-payload'),
+    ]);
+    const vp9Key = new Uint8Array([
+      0x82,
+      0x49,
+      0x83,
+      0x42,
+      0x00,
+      0x77,
+      0xf0,
+      0x43,
+      0x71,
+      0xaa,
+      ...utf8('vp9-pt98-keyframe-untouched'),
+    ]);
+    const av1Key = new Uint8Array([
+      0x12,
+      0x00,
+      0x0a,
+      0x0b,
+      0x00,
+      0x00,
+      0x00,
+      0x42,
+      ...utf8('av1-pt45-obu-untouched'),
+    ]);
+    const h264Key = concatBytes(
+      new Uint8Array([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1e]),
+      new Uint8Array([0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80]),
+      new Uint8Array([
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x65,
+        0x88,
+        0x84,
+        ...utf8('h264-pt102-idr-slice'),
+      ]),
+    );
+    const vp8Delta = new Uint8Array([
+      0x11,
+      0x02,
+      0x03,
+      ...utf8('vp8-pt96-delta-payload'),
+    ]);
+    const vp9Delta = new Uint8Array([
+      0x87,
+      0x10,
+      0x20,
+      0x30,
+      ...utf8('vp9-pt98-delta-untouched'),
+    ]);
+    const fallbackVp8UnmappedPt = new Uint8Array([
+      0x11,
+      0x04,
+      0x05,
+      ...utf8('vp8-fallback-unmapped-pt'),
+    ]);
+    const fallbackVp8NoMetadata = new Uint8Array([
+      0x11,
+      0x06,
+      0x07,
+      ...utf8('vp8-fallback-no-metadata'),
+    ]);
+
+    const makeFrame = (
+      bytes: Uint8Array,
+      type: 'key' | 'delta',
+      payloadType?: number,
+    ): EncodedRtcFrameLike => ({
+      data: toArrayBuffer(bytes),
+      type,
+      ...(payloadType !== undefined
+        ? { getMetadata: () => ({ payloadType }) }
+        : {}),
+    });
+
+    const inputFrames: Array<{
+      bytes: Uint8Array;
+      type: 'key' | 'delta';
+      pt?: number;
+    }> = [
+      { bytes: vp8Key, type: 'key', pt: 96 },
+      { bytes: vp9Key, type: 'key', pt: 98 },
+      { bytes: av1Key, type: 'key', pt: 45 },
+      { bytes: h264Key, type: 'key', pt: 102 },
+      { bytes: vp8Delta, type: 'delta', pt: 96 },
+      { bytes: vp9Delta, type: 'delta', pt: 98 },
+      { bytes: fallbackVp8UnmappedPt, type: 'delta', pt: 111 },
+      { bytes: fallbackVp8NoMetadata, type: 'delta' },
+    ];
+
+    // When: tutti i frame misti attraversano encrypt e poi decrypt sullo stesso stream video
+    const encrypted = await collectStreamFrames(
+      inputFrames.map(entry => makeFrame(entry.bytes, entry.type, entry.pt)),
+      (readable, writable) =>
+        worker.handleRtcTransform({
+          readable,
+          writable,
+          options: { operation: 'encrypt', kind: 'video' },
+        }),
+    );
+
+    // Then: VP8 (PT 96 + fallback) e H.264 (PT 102) sono cifrati preservando gli header; VP9 (PT 98) e AV1 (PT 45) passano intatti
+    expect(encrypted).toHaveLength(inputFrames.length);
+    // PT 96 VP8 keyframe
+    expect(encrypted[0].subarray(0, 10)).toEqual(vp8Key.subarray(0, 10));
+    expect(encrypted[0].subarray(10)).not.toEqual(vp8Key.subarray(10));
+    // PT 98 VP9 keyframe -> passthrough integrale (nessuna corruzione!)
+    expect(encrypted[1]).toEqual(vp9Key);
+    // PT 45 AV1 keyframe -> passthrough integrale (nessuna corruzione!)
+    expect(encrypted[2]).toEqual(av1Key);
+    // PT 102 H.264 Annex-B -> SPS/PPS + 0x65 preservati, payload IDR cifrato senza start-code spurie
+    const h264PrefixLen = 8 + 8 + 5;
+    expect(encrypted[3].subarray(0, h264PrefixLen)).toEqual(
+      h264Key.subarray(0, h264PrefixLen),
+    );
+    expect(encrypted[3].subarray(h264PrefixLen)).not.toEqual(
+      h264Key.subarray(h264PrefixLen),
+    );
+    expect(
+      hasForbiddenStartCodeSequence(encrypted[3].subarray(h264PrefixLen)),
+    ).toBe(false);
+    // PT 96 VP8 delta
+    expect(encrypted[4].subarray(0, 3)).toEqual(vp8Delta.subarray(0, 3));
+    expect(encrypted[4].subarray(3)).not.toEqual(vp8Delta.subarray(3));
+    // PT 98 VP9 delta -> passthrough integrale
+    expect(encrypted[5]).toEqual(vp9Delta);
+    // PT 111 non mappato -> fallback su primaryCodec='VP8'
+    expect(encrypted[6].subarray(0, 3)).toEqual(
+      fallbackVp8UnmappedPt.subarray(0, 3),
+    );
+    expect(encrypted[6].subarray(3)).not.toEqual(
+      fallbackVp8UnmappedPt.subarray(3),
+    );
+    // Senza getMetadata -> fallback su primaryCodec='VP8'
+    expect(encrypted[7].subarray(0, 3)).toEqual(
+      fallbackVp8NoMetadata.subarray(0, 3),
+    );
+    expect(encrypted[7].subarray(3)).not.toEqual(
+      fallbackVp8NoMetadata.subarray(3),
+    );
+
+    const decrypted = await collectStreamFrames(
+      encrypted.map((bytes, index) =>
+        makeFrame(bytes, inputFrames[index].type, inputFrames[index].pt),
+      ),
+      (readable, writable) =>
+        worker.handleRtcTransform({
+          readable,
+          writable,
+          options: { operation: 'decrypt', kind: 'video' },
+        }),
+    );
+
+    // Then: il ricevitore decifra/ricostruisce bit-per-bit tutti e 8 i frame
+    expect(decrypted).toEqual(inputFrames.map(entry => entry.bytes));
+
+    // And: detectVideoCodecKind mantiene VP9 e AV1 in passthrough anche su buffer con prefisso 00 00 01
+    const trickyBytes = new Uint8Array([0x00, 0x00, 0x01, 0x65, 0xaa]);
+    expect(detectVideoCodecKind(trickyBytes, 'VP9')).toBe('passthrough');
+    expect(detectVideoCodecKind(trickyBytes, 'AV1')).toBe('passthrough');
+
+    // When: una rinegoziazione sostituisce la mappa PT (es. PT 96 ora è VP9) -> le vecchie voci non restano stale
+    await worker.handleMessage({
+      type: 'set-video-codec-map',
+      codecMap: { 96: 'VP9' },
+      primaryCodec: 'VP9',
+    });
+    const renegotiatedPt96 = await collectStreamFrames(
+      [makeFrame(vp9Key, 'key', 96)],
+      (readable, writable) =>
+        worker.handleRtcTransform({
+          readable,
+          writable,
+          options: { operation: 'encrypt', kind: 'video' },
+        }),
+    );
+    expect(renegotiatedPt96).toEqual([vp9Key]);
+    worker.dispose();
+  });
+
+  it('applica set-video-codec-map in modo sincrono eliminando la race con set-sender-key e invocando generateKeyFrame in entrambi gli ordini (A3)', async () => {
+    // Given (Ordine 1): set-sender-key avviato (HKDF async) e set-video-codec-map arrivato prima che HKDF completi
+    const secret = new Uint8Array(32).fill(0x6d);
+    const vp8Key = new Uint8Array([
+      0x10,
+      0x00,
+      0x00,
+      0x9d,
+      0x01,
+      0x2a,
+      0x80,
+      0x02,
+      0xe0,
+      0x01,
+      ...utf8('first-keyframe-must-be-encrypted'),
+    ]);
+
+    const workerRaceFirst = createSFrameWorkerRuntime();
+    let raceEncCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+    const raceEncOut: Uint8Array[] = [];
+    const generateKeyFrameRace = vi.fn(() => {
+      // Simula l'encoder WebRTC che emette immediatamente il primo keyframe appena set-sender-key lo richiede
+      raceEncCtrl.enqueue({
+        data: toArrayBuffer(vp8Key),
+        type: 'key',
+        getMetadata: () => ({ payloadType: 96 }),
+      });
+    });
+
+    const raceEncTask = workerRaceFirst.handleRtcTransform({
+      readable: new ReadableStream({
+        start: ctrl => {
+          raceEncCtrl = ctrl;
+        },
+      }),
+      writable: new WritableStream({
+        write: frame => {
+          raceEncOut.push(new Uint8Array(frame.data));
+        },
+      }),
+      options: { operation: 'encrypt', kind: 'video' },
+      generateKeyFrame: generateKeyFrameRace,
+    });
+
+    // When: set-sender-key parte senza await e subito dopo (stesso tick) arriva set-video-codec-map
+    const pendingSenderKey = workerRaceFirst.handleMessage({
+      type: 'set-sender-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 3,
+    });
+    void workerRaceFirst.handleMessage({
+      type: 'set-video-codec-map',
+      codecMap: { 96: 'VP8', 98: 'VP9' },
+      primaryCodec: 'VP8',
+    });
+    await pendingSenderKey;
+    raceEncCtrl.close();
+    await raceEncTask;
+
+    // Then: generateKeyFrame è stato invocato 1 volta e il primo keyframe è già cifrato VP8 (mai passthrough in chiaro)
+    expect(generateKeyFrameRace).toHaveBeenCalledTimes(1);
+    expect(raceEncOut).toHaveLength(1);
+    expect(raceEncOut[0].subarray(0, 10)).toEqual(vp8Key.subarray(0, 10));
+    expect(raceEncOut[0].subarray(10)).not.toEqual(vp8Key.subarray(10));
+
+    // And: un receiver con la stessa chiave e mappa codec decifra quel primo keyframe bit-per-bit
+    await workerRaceFirst.handleMessage({
+      type: 'set-receiver-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 3,
+    });
+    const raceDecrypted = await collectStreamFrames(
+      [
+        {
+          data: toArrayBuffer(raceEncOut[0]),
+          type: 'key',
+          getMetadata: () => ({ payloadType: 96 }),
+        },
+      ],
+      (readable, writable) =>
+        workerRaceFirst.handleRtcTransform({
+          readable,
+          writable,
+          options: { operation: 'decrypt', kind: 'video' },
+        }),
+    );
+    expect(raceDecrypted).toEqual([vp8Key]);
+    workerRaceFirst.dispose();
+
+    // Given (Ordine 2): set-sender-key completa PRIMA che arrivi alcun codec hint
+    const workerKeyFirst = createSFrameWorkerRuntime();
+    let lateEncCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+    const generateKeyFrameLate = vi.fn().mockResolvedValue(1);
+    const lateEncTask = workerKeyFirst.handleRtcTransform({
+      readable: new ReadableStream({
+        start: ctrl => {
+          lateEncCtrl = ctrl;
+        },
+      }),
+      writable: new WritableStream({}),
+      options: { operation: 'encrypt', kind: 'video' },
+      generateKeyFrame: generateKeyFrameLate,
+    });
+
+    await workerKeyFirst.handleMessage({
+      type: 'set-sender-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 4,
+    });
+    expect(generateKeyFrameLate).toHaveBeenCalledTimes(1);
+
+    // When: set-video-codec-map transita da vuoto a codec reale con videoSender già installato
+    void workerKeyFirst.handleMessage({
+      type: 'set-video-codec-map',
+      codecMap: { 96: 'VP8', 98: 'VP9' },
+      primaryCodec: 'VP8',
+    });
+
+    // Then: generateKeyFrame viene invocato sincronamente per produrre un keyframe pulito sotto il nuovo codec
+    expect(generateKeyFrameLate).toHaveBeenCalledTimes(2);
+
+    // When: un secondo set-video-codec-map aggiorna una mappa già popolata -> nessuno spam di generateKeyFrame
+    void workerKeyFirst.handleMessage({
+      type: 'set-video-codec-map',
+      codecMap: { 96: 'VP8', 98: 'VP9', 102: 'H264' },
+      primaryCodec: 'VP8',
+    });
+    expect(generateKeyFrameLate).toHaveBeenCalledTimes(2);
+
+    lateEncCtrl.close();
+    await lateEncTask;
+    workerKeyFirst.dispose();
+
+    // Given (Ordine 3): legacy set-video-codec dopo set-sender-key
+    const workerLegacyCodec = createSFrameWorkerRuntime();
+    let legacyCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+    const generateKeyFrameLegacy = vi.fn().mockResolvedValue(1);
+    const legacyTask = workerLegacyCodec.handleRtcTransform({
+      readable: new ReadableStream({
+        start: ctrl => {
+          legacyCtrl = ctrl;
+        },
+      }),
+      writable: new WritableStream({}),
+      options: { operation: 'encrypt', kind: 'video' },
+      generateKeyFrame: generateKeyFrameLegacy,
+    });
+    await workerLegacyCodec.handleMessage({
+      type: 'set-sender-key',
+      epochSecretB64: toBase64Url(secret),
+      keyId: 5,
+    });
+    expect(generateKeyFrameLegacy).toHaveBeenCalledTimes(1);
+
+    // When: set-video-codec transita da undefined a 'VP8'
+    void workerLegacyCodec.handleMessage({
+      type: 'set-video-codec',
+      codec: 'VP8',
+    });
+
+    // Then: generateKeyFrame scatta subito in modo sincrono
+    expect(generateKeyFrameLegacy).toHaveBeenCalledTimes(2);
+    legacyCtrl.close();
+    await legacyTask;
+    workerLegacyCodec.dispose();
+  });
+
+  it('inoltra event.transceiver come 4° argomento di onTrack, invia setVideoCodecMap e impedisce assegnazioni doppie su sender.transform (A3)', () => {
+    // Given: RTCPeerConnection, Worker e RTCRtpScriptTransform finti (con sender.transform write-once come Chromium/Safari)
+    const capturedConfigs: unknown[] = [];
+    const pcCallbacks: {
+      ontrack: ((event: RTCTrackEvent) => void) | null;
+    } = { ontrack: null };
+    class FakePeerConnection {
+      connectionState: RTCPeerConnectionState = 'new';
+      signalingState: RTCSignalingState = 'stable';
+      onicecandidate: ((event: RTCPeerConnectionIceEvent) => void) | null =
+        null;
+      onconnectionstatechange: (() => void) | null = null;
+      onnegotiationneeded: (() => void) | null = null;
+      set ontrack(handler: ((event: RTCTrackEvent) => void) | null) {
+        pcCallbacks.ontrack = handler;
+      }
+      constructor(config: RTCConfiguration) {
+        capturedConfigs.push(config);
+      }
+      close = vi.fn();
+    }
+
+    const postedMessages: unknown[] = [];
+    class FakeWorker {
+      postMessage = (msg: unknown) => {
+        postedMessages.push(msg);
+      };
+      terminate = vi.fn();
+    }
+    class FakeRtcRtpScriptTransform {
+      readonly worker: unknown;
+      readonly options: { operation: string; kind?: string } | undefined;
+      constructor(
+        worker: unknown,
+        options?: { operation: string; kind?: string },
+      ) {
+        this.worker = worker;
+        this.options = options;
+      }
+    }
+
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('RTCRtpScriptTransform', FakeRtcRtpScriptTransform);
+
+    const adapter = createBrowserWebRtcAdapter();
+    const pcPort = adapter.createPeerConnection([]);
+    const onTrackSpy = vi.fn();
+    pcPort.onTrack(onTrackSpy);
+
+    const fakeTrack = { kind: 'video', id: 'remote-v1' } as MediaStreamTrack;
+    const fakeStreams = [{} as MediaStream];
+    const fakeReceiver = { track: fakeTrack } as RTCRtpReceiver;
+    let transformAssignments = 0;
+    const writeOnceSender = {
+      track: null as MediaStreamTrack | null,
+      _transform: undefined as unknown,
+      get transform() {
+        return this._transform;
+      },
+      set transform(value: unknown) {
+        if (transformAssignments > 0) {
+          throw new DOMException(
+            'Transform already set on RTCRtpSender',
+            'InvalidStateError',
+          );
+        }
+        transformAssignments += 1;
+        this._transform = value;
+      },
+    };
+    const fakeTransceiver = {
+      mid: '1',
+      sender: writeOnceSender as unknown as RTCRtpSender,
+      receiver: fakeReceiver,
+    } as unknown as RTCRtpTransceiver;
+
+    // When: il browser emette ontrack con transceiver e attacchiamo SFrame prima e dopo replaceTrack
+    pcCallbacks.ontrack?.({
+      track: fakeTrack,
+      streams: fakeStreams,
+      receiver: fakeReceiver,
+      transceiver: fakeTransceiver,
+    } as unknown as RTCTrackEvent);
+
+    const handle = adapter.createSFrameTransform();
+    expect(handle).toBeDefined();
+    handle!.setVideoCodecMap?.(
+      { 96: 'VP8', 98: 'VP9', 45: 'AV1', 102: 'H264' },
+      'VP8',
+    );
+    const firstAttach = handle!.attachToSender(fakeTransceiver.sender, 'video');
+    // Simula replaceTrack tardivo seguito da un secondo attachToSender sullo stesso sender
+    writeOnceSender.track = {
+      kind: 'video',
+      id: 'local-v1',
+    } as MediaStreamTrack;
+    const secondAttach = handle!.attachToSender(
+      fakeTransceiver.sender,
+      'video',
+    );
+
+    // Then: onTrack riceve transceiver come 4° argomento, encodedInsertableStreams NON è abilitato con RTCRtpScriptTransform,
+    // set-video-codec-map viene postato al worker e sender.transform viene assegnato una sola volta senza InvalidStateError
+    expect(onTrackSpy).toHaveBeenCalledTimes(1);
+    expect(onTrackSpy).toHaveBeenCalledWith(
+      fakeTrack,
+      fakeStreams,
+      fakeReceiver,
+      fakeTransceiver,
+    );
+    expect(capturedConfigs[0]).not.toHaveProperty('encodedInsertableStreams');
+    expect(postedMessages).toContainEqual({
+      type: 'set-video-codec-map',
+      codecMap: { 96: 'VP8', 98: 'VP9', 45: 'AV1', 102: 'H264' },
+      primaryCodec: 'VP8',
+    });
+    expect(firstAttach).toBe(true);
+    expect(secondAttach).toBe(true);
+    expect(transformAssignments).toBe(1);
+
+    handle!.close();
+    pcPort.close();
+  });
+
+  it('supporta il fallback legacy createEncodedStreams in modo idempotente con setVideoCodecMap quando RTCRtpScriptTransform manca (A3)', async () => {
+    // Given: ambiente senza RTCRtpScriptTransform ma con RTCRtpSender/Receiver.prototype.createEncodedStreams
+    const capturedConfigs: unknown[] = [];
+    class FakeLegacyPeerConnection {
+      connectionState: RTCPeerConnectionState = 'new';
+      signalingState: RTCSignalingState = 'stable';
+      constructor(config: RTCConfiguration) {
+        capturedConfigs.push(config);
+      }
+      close = vi.fn();
+    }
+    class FakeLegacyRtpSender {
+      createEncodedStreams() {
+        return {
+          readable: new ReadableStream<EncodedRtcFrameLike>(),
+          writable: new WritableStream<EncodedRtcFrameLike>(),
+        };
+      }
+    }
+    class FakeLegacyRtpReceiver {
+      createEncodedStreams() {
+        return {
+          readable: new ReadableStream<EncodedRtcFrameLike>(),
+          writable: new WritableStream<EncodedRtcFrameLike>(),
+        };
+      }
+    }
+
+    vi.stubGlobal('RTCPeerConnection', FakeLegacyPeerConnection);
+    vi.stubGlobal('RTCRtpScriptTransform', undefined);
+    vi.stubGlobal('RTCRtpSender', FakeLegacyRtpSender);
+    vi.stubGlobal('RTCRtpReceiver', FakeLegacyRtpReceiver);
+
+    const adapter = createBrowserWebRtcAdapter();
+    expect(adapter.supportsSFrame()).toBe(true);
+    const pcPort = adapter.createPeerConnection([]);
+    expect(capturedConfigs[0]).toMatchObject({
+      encodedInsertableStreams: true,
+    });
+
+    const handle = adapter.createSFrameTransform();
+    expect(handle).toBeDefined();
+
+    const secret = new Uint8Array(32).fill(0x7e);
+    const vp8Key = new Uint8Array([
+      0x10,
+      0x00,
+      0x00,
+      0x9d,
+      0x01,
+      0x2a,
+      0x80,
+      0x02,
+      0xe0,
+      0x01,
+      ...utf8('legacy-vp8-frame'),
+    ]);
+    const vp9Key = new Uint8Array([
+      0x82,
+      0x49,
+      0x83,
+      0x42,
+      0x00,
+      ...utf8('legacy-vp9-frame'),
+    ]);
+
+    let txCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+    const wirePayloads: Uint8Array[] = [];
+    let rxCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+    const decodedPayloads: Uint8Array[] = [];
+
+    const createSenderStreams = vi.fn(() => ({
+      readable: new ReadableStream<EncodedRtcFrameLike>({
+        start: ctrl => {
+          txCtrl = ctrl;
+        },
+      }),
+      writable: new WritableStream<EncodedRtcFrameLike>({
+        write: frame => {
+          const snapshot = new Uint8Array(frame.data).slice();
+          wirePayloads.push(snapshot);
+          rxCtrl.enqueue({
+            data: toArrayBuffer(snapshot),
+            type: frame.type,
+            getMetadata: frame.getMetadata,
+          });
+        },
+      }),
+    }));
+    const createReceiverStreams = vi.fn(() => ({
+      readable: new ReadableStream<EncodedRtcFrameLike>({
+        start: ctrl => {
+          rxCtrl = ctrl;
+        },
+      }),
+      writable: new WritableStream<EncodedRtcFrameLike>({
+        write: frame => {
+          decodedPayloads.push(new Uint8Array(frame.data));
+        },
+      }),
+    }));
+
+    const legacySender = {
+      track: { kind: 'video' },
+      createEncodedStreams: createSenderStreams,
+    } as unknown as RTCRtpSender;
+    const legacyReceiver = {
+      track: { kind: 'video' },
+      createEncodedStreams: createReceiverStreams,
+    } as unknown as RTCRtpReceiver;
+
+    // When: configuriamo chiavi, mappa codec e agganciamo sender/receiver due volte ciascuno
+    handle!.setSenderKey(secret, 1);
+    handle!.setReceiverKey(secret, 1);
+    handle!.setVideoCodecMap?.({ 96: 'VP8', 98: 'VP9' }, 'VP8');
+    expect(handle!.attachToSender(legacySender)).toBe(true);
+    expect(handle!.attachToSender(legacySender)).toBe(true);
+    expect(handle!.attachToReceiver(legacyReceiver)).toBe(true);
+    expect(handle!.attachToReceiver(legacyReceiver)).toBe(true);
+
+    // Attendi il completamento dell'HKDF async di setSenderKey/setReceiverKey
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    txCtrl.enqueue({
+      data: toArrayBuffer(vp8Key),
+      type: 'key',
+      getMetadata: () => ({ payloadType: 96 }),
+    });
+    txCtrl.enqueue({
+      data: toArrayBuffer(vp9Key),
+      type: 'key',
+      getMetadata: () => ({ payloadType: 98 }),
+    });
+    txCtrl.close();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    rxCtrl.close();
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    // Then: createEncodedStreams è stato invocato 1 sola volta per endpoint, VP8 cifrato e decifrato, VP9 intatto
+    expect(createSenderStreams).toHaveBeenCalledTimes(1);
+    expect(createReceiverStreams).toHaveBeenCalledTimes(1);
+    expect(wirePayloads).toHaveLength(2);
+    expect(wirePayloads[0].subarray(0, 10)).toEqual(vp8Key.subarray(0, 10));
+    expect(wirePayloads[0].subarray(10)).not.toEqual(vp8Key.subarray(10));
+    expect(wirePayloads[1]).toEqual(vp9Key);
+    expect(decodedPayloads).toEqual([vp8Key, vp9Key]);
+
+    handle!.close();
+    expect(handle!.attachToSender(legacySender)).toBe(false);
+    expect(handle!.attachToReceiver(legacyReceiver)).toBe(false);
+    pcPort.close();
+  });
 });

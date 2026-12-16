@@ -18,12 +18,20 @@ import {
   useSelector,
   useStore,
 } from '../../application/store/hooks';
+import { selectChiamateAltriDispositivi } from '../../application/store/selectors';
+import type {
+  ChiamataAltroDispositivo,
+  ChiamataAttiva,
+  PartecipanteGruppoOnlineChiamata,
+  ScopeChiamata,
+} from '../../domain/chiamate';
 import type { GroupId } from '../../domain/gruppi';
 import { nomeVisualizzatoContatto } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import CallAudioHost from '../calls/CallAudioHost';
 import IncomingCallBanner from '../calls/IncomingCallBanner';
 import MiniCallBar from '../calls/MiniCallBar';
+import SiblingCallBanner from '../calls/SiblingCallBanner';
 import Conversation from '../conversation/Conversation';
 import SavedMessagesConversation from '../conversation/SavedMessagesConversation';
 import ConversationList from '../contacts/ConversationList';
@@ -38,6 +46,49 @@ import {
 } from './useMobileSwipeNavigation';
 import { useSidebarResizer } from './useSidebarResizer';
 import { useVisualViewportLayout } from './useVisualViewportLayout';
+
+type ActiveSiblingCallSummary = {
+  ownerDeviceId: string;
+  scopeKind: ScopeChiamata;
+  scopeId: TacitusId | GroupId;
+};
+
+const findActiveSiblingCall = (
+  chiamataAttiva: ChiamataAttiva | undefined,
+  chiamateAltriDispositivi: Readonly<Record<string, ChiamataAltroDispositivo>>,
+  chiamateGruppoAttive: Readonly<
+    Record<GroupId, readonly PartecipanteGruppoOnlineChiamata[]>
+  >,
+  ownId: TacitusId | undefined,
+  localDeviceId: string,
+): ActiveSiblingCallSummary | undefined => {
+  if (chiamataAttiva !== undefined) return undefined;
+  const direct = Object.values(chiamateAltriDispositivi)[0];
+  if (direct) {
+    return {
+      ownerDeviceId: direct.ownerDeviceId,
+      scopeKind: direct.scopeKind,
+      scopeId: direct.scopeId,
+    };
+  }
+  if (!ownId) return undefined;
+  for (const [groupId, roster] of Object.entries(chiamateGruppoAttive)) {
+    const ownSibling = roster.find(
+      participant =>
+        participant.tacitusId === ownId &&
+        participant.deviceId !== undefined &&
+        participant.deviceId !== localDeviceId,
+    );
+    if (ownSibling?.deviceId) {
+      return {
+        ownerDeviceId: ownSibling.deviceId,
+        scopeKind: 'gruppo',
+        scopeId: groupId as GroupId,
+      };
+    }
+  }
+  return undefined;
+};
 
 const AuthenticatedApplication = () => {
   usePhotoDropProtection();
@@ -125,15 +176,27 @@ const AuthenticatedApplication = () => {
   );
   const {
     accettaChiamataInArrivo,
+    aggiungiQuestoDispositivoAChiamata,
     alternaMicrofono,
     alternaWebcam,
     chiamataAttiva,
     chiamataInArrivo,
+    chiamateGruppoAttive,
     chiudiErroreChiamata,
     erroreChiamata,
     rifiutaChiamataInArrivo,
     terminaChiamata,
+    trasferisciChiamataSuQuestoDispositivo,
   } = useChiamate();
+  const chiamateAltriDispositivi = useSelector(selectChiamateAltriDispositivi);
+  const dispositivi = useSelector(state => state.dispositivi.dispositivi);
+  const localDeviceId = useSelector(state => state.dispositivi.deviceIdLocale);
+  const ownId = useSelector(state =>
+    state.identitaLocale.stato === 'pronta'
+      ? state.identitaLocale.identita.tacitusId
+      : undefined,
+  );
+  const connection = useSelector(state => state.connessioneRelay);
 
   useEffect(() => {
     if (!erroreChiamata) return;
@@ -169,6 +232,46 @@ const AuthenticatedApplication = () => {
         !activeGroupOpen &&
         activeConversationId === chiamataAttiva.scopeId));
   const showMiniCallBar = chiamataAttiva !== undefined && !isViewingCallScope;
+
+  const activeSiblingCall = findActiveSiblingCall(
+    chiamataAttiva,
+    chiamateAltriDispositivi,
+    chiamateGruppoAttive,
+    ownId,
+    localDeviceId,
+  );
+  const siblingOwnerDeviceId = activeSiblingCall?.ownerDeviceId;
+  const siblingScopeKind = activeSiblingCall?.scopeKind;
+  const siblingScopeId = activeSiblingCall?.scopeId;
+
+  const siblingCallTitle = useSelector(state => {
+    if (!siblingScopeKind || !siblingScopeId) return undefined;
+    if (siblingScopeKind === 'gruppo') {
+      return (
+        state.gruppi.perGruppo[siblingScopeId as GroupId]?.nome ??
+        siblingScopeId
+      );
+    }
+    const contact = state.relazioni.contatti[siblingScopeId as TacitusId];
+    return contact ? nomeVisualizzatoContatto(contact) : siblingScopeId;
+  });
+
+  const siblingCallDeviceName = siblingOwnerDeviceId
+    ? dispositivi.find(item => item.deviceId === siblingOwnerDeviceId)?.label
+    : undefined;
+
+  const isViewingSiblingCallScope =
+    siblingScopeKind !== undefined &&
+    siblingScopeId !== undefined &&
+    !savedMessagesOpen &&
+    ((siblingScopeKind === 'gruppo' && activeGroupId === siblingScopeId) ||
+      (siblingScopeKind === 'contatto' &&
+        !activeGroupOpen &&
+        activeConversationId === siblingScopeId));
+  const showGlobalSiblingBanner =
+    siblingOwnerDeviceId !== undefined &&
+    siblingScopeId !== undefined &&
+    !isViewingSiblingCallScope;
 
   const handleAcceptIncomingAudio = useCallback(() => {
     const fromId = chiamataInArrivo?.fromId;
@@ -213,6 +316,59 @@ const AuthenticatedApplication = () => {
     terminaChiamata('hangup');
   }, [terminaChiamata]);
 
+  const navigateToSiblingCallScope = useCallback(
+    (call: ActiveSiblingCallSummary) => {
+      if (call.scopeKind === 'gruppo') {
+        dispatch(gruppoSelezionato(call.scopeId as GroupId));
+      } else {
+        dispatch(conversazioneSelezionata(call.scopeId as TacitusId));
+      }
+    },
+    [dispatch],
+  );
+
+  const handleTransferGlobalSiblingCall = useCallback(() => {
+    if (!siblingOwnerDeviceId || !siblingScopeKind || !siblingScopeId) return;
+    void trasferisciChiamataSuQuestoDispositivo(siblingOwnerDeviceId).then(
+      joined => {
+        if (joined) {
+          navigateToSiblingCallScope({
+            ownerDeviceId: siblingOwnerDeviceId,
+            scopeKind: siblingScopeKind,
+            scopeId: siblingScopeId,
+          });
+        }
+      },
+    );
+  }, [
+    navigateToSiblingCallScope,
+    siblingOwnerDeviceId,
+    siblingScopeId,
+    siblingScopeKind,
+    trasferisciChiamataSuQuestoDispositivo,
+  ]);
+
+  const handleJoinGlobalSiblingCallCompanion = useCallback(() => {
+    if (!siblingOwnerDeviceId || !siblingScopeKind || !siblingScopeId) return;
+    void aggiungiQuestoDispositivoAChiamata(siblingOwnerDeviceId).then(
+      joined => {
+        if (joined) {
+          navigateToSiblingCallScope({
+            ownerDeviceId: siblingOwnerDeviceId,
+            scopeKind: siblingScopeKind,
+            scopeId: siblingScopeId,
+          });
+        }
+      },
+    );
+  }, [
+    aggiungiQuestoDispositivoAChiamata,
+    navigateToSiblingCallScope,
+    siblingOwnerDeviceId,
+    siblingScopeId,
+    siblingScopeKind,
+  ]);
+
   const shellStyle = {
     '--sidebar-width': `${resizer.effectiveSidebarWidth}px`,
   } as CSSProperties;
@@ -246,6 +402,16 @@ const AuthenticatedApplication = () => {
           onToggleMute={handleToggleCallMute}
           onToggleVideo={handleToggleCallVideo}
           onHangUp={handleHangUpCall}
+        />
+      )}
+      {showGlobalSiblingBanner && activeSiblingCall && (
+        <SiblingCallBanner
+          variant="global"
+          titoloChat={siblingCallTitle ?? activeSiblingCall.scopeId}
+          nomeDispositivo={siblingCallDeviceName}
+          disabled={connection !== 'online'}
+          onTransfer={handleTransferGlobalSiblingCall}
+          onJoinCompanion={handleJoinGlobalSiblingCallCompanion}
         />
       )}
       <section

@@ -9,7 +9,9 @@ use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use serde_json::{Value, json};
 use tacitus_backend::{
     application::ports::coordinatore_relay::CoordinatoreRelay,
-    domain::relay::{MAX_VOICE_BLOB_BYTES, VOICE_BLOB_TTL_SECS},
+    domain::relay::{
+        MAX_SYNC_BLOB_BYTES, MAX_VOICE_BLOB_BYTES, SYNC_BLOB_TTL_SECS, VOICE_BLOB_TTL_SECS,
+    },
     infrastructure::{
         actors::{RelayHandle, avvia_relay_actor_con_persistenza},
         configurazione::{Configurazione, TurnConfig},
@@ -1267,6 +1269,535 @@ async fn voice_blob_download_applica_rate_limit_per_identita_con_retry_after() {
     assert_eq!(alice_upload_after.status(), 201);
 
     let _ = alice_ws.close(None).await;
+    let _ = bob_ws.close(None).await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn accettazione_invito_gruppo_consegna_subito_stato_chiamata_gruppo_attiva() {
+    // Given: Alice and Bob are members of group G and both are in an active group call (Alice audio-only, Bob video)
+    let srv = TestServer::start(|_| {}).await;
+    let gid = generate_group_id().unwrap();
+    let group_name = "InviteCallRoom";
+
+    let dev_a = generate_device_id().unwrap();
+    let dev_b = generate_device_id().unwrap();
+    let dev_c = generate_device_id().unwrap();
+
+    let (mut alice_ws, alice_key, alice_doc, alice_tid, _) =
+        connect_auth(srv.address, "alice", 71, Some(&dev_a), vec!["groups"]).await;
+    let (mut bob_ws, _, bob_doc, bob_tid, _) =
+        connect_auth(srv.address, "bob", 72, Some(&dev_b), vec!["groups"]).await;
+    let (mut carol_ws, _, carol_doc, carol_tid, _) =
+        connect_auth(srv.address, "carol", 73, Some(&dev_c), vec!["groups"]).await;
+
+    let _ = join_group_as_member(
+        &mut alice_ws,
+        &alice_key,
+        &alice_doc,
+        &alice_doc,
+        &gid,
+        group_name,
+    )
+    .await;
+    let _ = join_group_as_member(
+        &mut bob_ws,
+        &alice_key,
+        &alice_doc,
+        &bob_doc,
+        &gid,
+        group_name,
+    )
+    .await;
+    let _ = drain_until_type(&mut alice_ws, "group.member.online").await;
+
+    send_json(
+        &mut alice_ws,
+        json!({ "v": 4, "type": "group.call.join", "request_id": "inv-gcj-a", "group_id": gid, "video": false }),
+    )
+    .await;
+    let _ = drain_until_type(&mut alice_ws, "group.call.state").await;
+    let _ = drain_until_type(&mut bob_ws, "group.call.participant_joined").await;
+
+    send_json(
+        &mut bob_ws,
+        json!({ "v": 4, "type": "group.call.join", "request_id": "inv-gcj-b", "group_id": gid, "video": true }),
+    )
+    .await;
+    let _ = drain_until_type(&mut bob_ws, "group.call.state").await;
+    let _ = drain_until_type(&mut alice_ws, "group.call.participant_joined").await;
+
+    // When: Alice invites Carol and Carol accepts the group invite while the call is active
+    let gid_bytes = parse_group_id(&gid).unwrap();
+    let carol_sig: Signature = alice_key.sign(
+        &group_member_payload(&gid_bytes, alice_doc.id(), carol_doc.id(), 1, group_name).unwrap(),
+    );
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 4,
+            "type": "group.invite.send",
+            "request_id": "inv-carol",
+            "group_id": gid,
+            "group_name": group_name,
+            "target_id": carol_tid,
+            "creator_nickname": alice_doc.nickname(),
+            "creator_public_key": URL_SAFE_NO_PAD.encode(alice_doc.public_key()),
+            "member_epoch": 1,
+            "member_signature": URL_SAFE_NO_PAD.encode(carol_sig.to_bytes()),
+        }),
+    )
+    .await;
+    let _ = drain_until_type(&mut alice_ws, "group.invite.sent").await;
+    let inv_rx = drain_until_type(&mut carol_ws, "group.invite.received").await;
+    assert_eq!(inv_rx["group_id"], gid);
+
+    send_json(
+        &mut carol_ws,
+        json!({
+            "v": 4,
+            "type": "group.invite.respond",
+            "request_id": "acc-carol",
+            "group_id": gid,
+            "accepted": true,
+        }),
+    )
+    .await;
+
+    // Then: Carol receives group.state followed immediately by unsolicited group.call.state listing Alice and Bob with their video flags
+    let state = read_frame(&mut carol_ws).await;
+    assert_eq!(state["type"], "group.state");
+    assert_eq!(state["request_id"], "acc-carol");
+
+    let call_state = read_frame(&mut carol_ws).await;
+    assert_eq!(call_state["type"], "group.call.state");
+    assert!(call_state.get("request_id").is_none());
+    assert_eq!(call_state["group_id"], gid);
+    let participants = call_state["participants"].as_array().unwrap();
+    assert_eq!(participants.len(), 2);
+    assert!(participants.contains(&json!({
+        "tacitus_id": alice_tid,
+        "device_id": dev_a,
+        "video": false,
+    })));
+    assert!(participants.contains(&json!({
+        "tacitus_id": bob_tid,
+        "device_id": dev_b,
+        "video": true,
+    })));
+
+    let _ = alice_ws.close(None).await;
+    let _ = bob_ws.close(None).await;
+    let _ = carol_ws.close(None).await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn device_sync_delta_accoda_offline_per_dispositivo_mentre_realtime_resta_online_only() {
+    // Given: Alice with 3 offline-capable devices (dev1 online, dev2 registered then offline, dev3 online)
+    let srv = TestServer::start(|_| {}).await;
+    let dev1 = generate_device_id().unwrap();
+    let dev2 = generate_device_id().unwrap();
+    let dev3 = generate_device_id().unwrap();
+    let unknown_dev = generate_device_id().unwrap();
+
+    let (mut ws1, alice_key, alice_doc, _, _) = connect_auth(
+        srv.address,
+        "alice",
+        81,
+        Some(&dev1),
+        vec!["offline_delivery"],
+    )
+    .await;
+    let _ = drain_until_type(&mut ws1, "queue.drained").await;
+
+    authorize_second_device(&mut ws1, &alice_key, &alice_doc, &dev2).await;
+    authorize_second_device(&mut ws1, &alice_key, &alice_doc, &dev3).await;
+
+    let (mut ws2, _, _, _, _) = connect_auth(
+        srv.address,
+        "alice",
+        81,
+        Some(&dev2),
+        vec!["offline_delivery"],
+    )
+    .await;
+    let _ = drain_until_type(&mut ws2, "queue.drained").await;
+    let _ = drain_until_type(&mut ws1, "device.presence").await;
+
+    let (mut ws3, _, _, _, _) = connect_auth(
+        srv.address,
+        "alice",
+        81,
+        Some(&dev3),
+        vec!["offline_delivery"],
+    )
+    .await;
+    let _ = drain_until_type(&mut ws3, "queue.drained").await;
+    let _ = drain_until_type(&mut ws1, "device.presence").await;
+    let _ = drain_until_type(&mut ws2, "device.presence").await;
+
+    // Disconnect dev2 so it becomes offline while remaining a registered linked device
+    let _ = ws2.close(None).await;
+    let _ = drain_until_type(&mut ws1, "device.presence").await;
+    let _ = drain_until_type(&mut ws3, "device.presence").await;
+
+    // When: dev1 sends a targeted delta to offline dev2
+    send_json(
+        &mut ws1,
+        json!({
+            "v": 4,
+            "type": "device.sync.send",
+            "request_id": "sync-targeted-1",
+            "to_device_id": dev2,
+            "sync_kind": "delta",
+            "body": "encrypted-delta-targeted",
+        }),
+    )
+    .await;
+    let sent_targeted = read_frame(&mut ws1).await;
+    assert_eq!(
+        sent_targeted,
+        json!({
+            "v": 4,
+            "type": "device.sync.sent",
+            "request_id": "sync-targeted-1",
+            "delivered": 1,
+        })
+    );
+    assert_eq!(srv.store.cached_offline_queue_depth(), 1);
+
+    // When: dev1 broadcasts a delta (no to_device_id) -> live to dev3 AND queued for offline dev2
+    send_json(
+        &mut ws1,
+        json!({
+            "v": 4,
+            "type": "device.sync.send",
+            "request_id": "sync-broadcast-1",
+            "sync_kind": "delta",
+            "body": "encrypted-delta-broadcast",
+        }),
+    )
+    .await;
+    let sent_broadcast = read_frame(&mut ws1).await;
+    assert_eq!(
+        sent_broadcast,
+        json!({
+            "v": 4,
+            "type": "device.sync.sent",
+            "request_id": "sync-broadcast-1",
+            "delivered": 2,
+        })
+    );
+    let live_on_dev3 = read_frame(&mut ws3).await;
+    assert_eq!(live_on_dev3["type"], "device.sync.received");
+    assert_eq!(live_on_dev3["from_device_id"], dev1);
+    assert_eq!(live_on_dev3["sync_kind"], "delta");
+    assert_eq!(live_on_dev3["body"], "encrypted-delta-broadcast");
+    assert_eq!(srv.store.cached_offline_queue_depth(), 2);
+
+    // When: dev1 sends online-only sync kinds (handshake, webrtc.*) to offline dev2, and delta to unknown device
+    for kind in ["handshake", "webrtc.offer", "webrtc.answer", "webrtc.ice"] {
+        send_json(
+            &mut ws1,
+            json!({
+                "v": 4,
+                "type": "device.sync.send",
+                "request_id": format!("sync-rt-{kind}"),
+                "to_device_id": dev2,
+                "sync_kind": kind,
+                "body": "realtime-only-body",
+            }),
+        )
+        .await;
+        let resp = read_frame(&mut ws1).await;
+        assert_eq!(resp["type"], "device.sync.sent");
+        assert_eq!(resp["delivered"], 0, "{kind} must never queue offline");
+    }
+    send_json(
+        &mut ws1,
+        json!({
+            "v": 4,
+            "type": "device.sync.send",
+            "request_id": "sync-unknown-dev",
+            "to_device_id": unknown_dev,
+            "sync_kind": "delta",
+            "body": "ignored-body",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut ws1).await["delivered"], 0);
+    assert_eq!(srv.store.cached_offline_queue_depth(), 2);
+
+    // When: dev2 reconnects with offline_delivery
+    let (mut ws2_reconn, _, _, _, _) = connect_auth(
+        srv.address,
+        "alice",
+        81,
+        Some(&dev2),
+        vec!["offline_delivery"],
+    )
+    .await;
+
+    // Then: dev2 drains BOTH queued deltas in FIFO order before queue.drained, and queue empties
+    let mut drained = Vec::new();
+    loop {
+        let frame = read_frame(&mut ws2_reconn).await;
+        if frame["type"] == "queue.drained" {
+            break;
+        }
+        drained.push(frame);
+    }
+    let sync_frames: Vec<&Value> = drained
+        .iter()
+        .filter(|f| f["type"] == "device.sync.received")
+        .collect();
+    assert_eq!(sync_frames.len(), 2);
+    assert_eq!(sync_frames[0]["from_device_id"], dev1);
+    assert_eq!(sync_frames[0]["sync_kind"], "delta");
+    assert_eq!(sync_frames[0]["body"], "encrypted-delta-targeted");
+    assert_eq!(sync_frames[1]["from_device_id"], dev1);
+    assert_eq!(sync_frames[1]["sync_kind"], "delta");
+    assert_eq!(sync_frames[1]["body"], "encrypted-delta-broadcast");
+
+    // Allow async queue ack confirmation to complete
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(srv.store.count_offline_queue().unwrap(), 0);
+
+    let _ = ws1.close(None).await;
+    let _ = ws2_reconn.close(None).await;
+    let _ = ws3.close(None).await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_blob_http_upload_download_isolamento_identita_limite_5mib_e_rate_limit() {
+    // Given: Alice on two sibling devices (dev_a1, dev_a2) and Bob (different tacitus_id)
+    let srv = TestServer::start(|_| {}).await;
+    let dev_a1 = generate_device_id().unwrap();
+    let dev_a2 = generate_device_id().unwrap();
+
+    let (mut alice_ws1, alice_key, alice_doc, _, alice_ready1) =
+        connect_auth(srv.address, "alice", 91, Some(&dev_a1), vec![]).await;
+    authorize_second_device(&mut alice_ws1, &alice_key, &alice_doc, &dev_a2).await;
+    let (mut alice_ws2, _, _, _, alice_ready2) =
+        connect_auth(srv.address, "alice", 91, Some(&dev_a2), vec![]).await;
+    let (mut bob_ws, _, _, _, bob_ready) = connect_auth(srv.address, "bob", 92, None, vec![]).await;
+
+    let alice_token_1 = alice_ready1["media_token"].as_str().unwrap().to_owned();
+    let alice_token_2 = alice_ready2["media_token"].as_str().unwrap().to_owned();
+    let bob_token = bob_ready["media_token"].as_str().unwrap().to_owned();
+
+    let http = reqwest::Client::new();
+    let base = format!("http://{}", srv.address);
+
+    // Security: missing / invalid token -> 401; bad Origin -> 403; empty -> 400
+    assert_eq!(
+        http.post(format!("{base}/ws/media/sync"))
+            .body(vec![1_u8; 16])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        http.post(format!("{base}/api/v4/media/sync"))
+            .header("authorization", "Bearer invalid.token")
+            .body(vec![1_u8; 16])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        http.post(format!("{base}/ws/media/sync"))
+            .header("authorization", format!("Bearer {alice_token_1}"))
+            .header("origin", "https://evil.example")
+            .body(vec![1_u8; 16])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        http.post(format!("{base}/ws/media/sync"))
+            .header("authorization", format!("Bearer {alice_token_1}"))
+            .body(Vec::<u8>::new())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+
+    // Size limit: > 5 MiB rejected with 413 on both routes
+    assert_eq!(
+        http.post(format!("{base}/ws/media/sync"))
+            .header("authorization", format!("Bearer {alice_token_1}"))
+            .body(vec![0x33_u8; MAX_SYNC_BLOB_BYTES + 1])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+    assert_eq!(
+        http.post(format!("{base}/api/v4/media/sync"))
+            .header("authorization", format!("Bearer {alice_token_1}"))
+            .body(vec![0x33_u8; MAX_SYNC_BLOB_BYTES + 4096])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+
+    // Happy path: Alice device 1 uploads exact 5 MiB encrypted sync blob on /ws/media/sync
+    let max_blob = vec![0x5A_u8; MAX_SYNC_BLOB_BYTES];
+    let upload_1 = http
+        .post(format!("{base}/ws/media/sync"))
+        .header("authorization", format!("Bearer {alice_token_1}"))
+        .header("origin", "https://tacitus.example")
+        .body(max_blob.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload_1.status(), 201);
+    let meta_1: Value = serde_json::from_slice(&upload_1.bytes().await.unwrap()).unwrap();
+    let blob_id_1 = meta_1["blob_id"].as_str().unwrap().to_owned();
+    assert_eq!(blob_id_1.len(), 43);
+    assert_eq!(meta_1["size_bytes"], MAX_SYNC_BLOB_BYTES);
+    let now = SqliteStore::now_unix_secs();
+    assert!((meta_1["expires_at"].as_i64().unwrap() - (now + SYNC_BLOB_TTL_SECS)).abs() <= 10);
+
+    // Sibling device (Alice device 2) downloads via /api/v4/media/sync/{blob_id} -> 200 OK
+    let sibling_dl = http
+        .get(format!("{base}/api/v4/media/sync/{blob_id_1}"))
+        .header("authorization", format!("Bearer {alice_token_2}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sibling_dl.status(), 200);
+    assert_eq!(
+        sibling_dl
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        sibling_dl.bytes().await.unwrap().as_ref(),
+        max_blob.as_slice()
+    );
+
+    // CRITICAL SECURITY CHECK: Bob (different tacitus_id) CANNOT download Alice's sync blob (404)
+    for url in [
+        format!("{base}/ws/media/sync/{blob_id_1}"),
+        format!("{base}/api/v4/media/sync/{blob_id_1}"),
+    ] {
+        let bob_attempt = http
+            .get(url)
+            .header("authorization", format!("Bearer {bob_token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bob_attempt.status(), 404);
+    }
+
+    // Reverse path: Alice device 2 uploads via /api/v4/media/sync and device 1 downloads via /ws/media/sync/{blob_id}
+    let small_blob = vec![0x7E_u8; 256];
+    let upload_2 = http
+        .post(format!("{base}/api/v4/media/sync"))
+        .header("authorization", format!("Bearer {alice_token_2}"))
+        .body(small_blob.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload_2.status(), 201);
+    let meta_2: Value = serde_json::from_slice(&upload_2.bytes().await.unwrap()).unwrap();
+    let blob_id_2 = meta_2["blob_id"].as_str().unwrap().to_owned();
+    let dl_2 = http
+        .get(format!("{base}/ws/media/sync/{blob_id_2}"))
+        .header("authorization", format!("Bearer {alice_token_1}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_2.status(), 200);
+    assert_eq!(dl_2.bytes().await.unwrap().as_ref(), small_blob.as_slice());
+
+    // Expiry purge -> 404
+    let purged = srv
+        .store
+        .pulisci_sync_blobs_scaduti(now + SYNC_BLOB_TTL_SECS + 60)
+        .unwrap();
+    assert_eq!(purged, 2);
+    assert_eq!(
+        http.get(format!("{base}/ws/media/sync/{blob_id_1}"))
+            .header("authorization", format!("Bearer {alice_token_1}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+
+    // Rate limit: 60 sync uploads/60s per tacitus_id -> 61st returns 429 with Retry-After: 60
+    // (Alice already reached the rate limiter 4 times above: empty, 5 MiB + 1, upload_1, upload_2 -> 56 more succeed, next returns 429)
+    for i in 0..56 {
+        let resp = http
+            .post(format!("{base}/api/v4/media/sync"))
+            .header("authorization", format!("Bearer {alice_token_1}"))
+            .body(vec![0x44_u8; 32])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 201, "sync upload #{i} should succeed");
+    }
+    let throttled = http
+        .post(format!("{base}/ws/media/sync"))
+        .header("authorization", format!("Bearer {alice_token_2}"))
+        .body(vec![0x44_u8; 32])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(throttled.status(), 429);
+    assert_eq!(
+        throttled
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
+        Some("60")
+    );
+
+    // Independent voice upload bucket & Bob's sync upload bucket remain unaffected!
+    assert_eq!(
+        http.post(format!("{base}/api/v4/media/voice"))
+            .header("authorization", format!("Bearer {alice_token_1}"))
+            .body(vec![0x55_u8; 32])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        201
+    );
+    assert_eq!(
+        http.post(format!("{base}/api/v4/media/sync"))
+            .header("authorization", format!("Bearer {bob_token}"))
+            .body(vec![0x66_u8; 32])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        201
+    );
+
+    let _ = alice_ws1.close(None).await;
+    let _ = alice_ws2.close(None).await;
     let _ = bob_ws.close(None).await;
     srv.shutdown().await;
 }

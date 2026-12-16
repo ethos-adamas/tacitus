@@ -10,7 +10,7 @@ use axum::{
 use serde_json::json;
 
 use crate::{
-    domain::relay::MAX_VOICE_BLOB_BYTES,
+    domain::relay::{MAX_SYNC_BLOB_BYTES, MAX_VOICE_BLOB_BYTES},
     infrastructure::{
         actors::RelayHandle,
         configurazione::Configurazione,
@@ -22,7 +22,7 @@ use crate::{
 
 use super::{
     connessione::{ContestoAuthConnessione, gestisci_connessione},
-    media::{LimitiUploadMedia, carica_voce, scarica_voce},
+    media::{LimitiUploadMedia, carica_sync, carica_voce, scarica_sync, scarica_voce},
 };
 
 #[derive(Clone)]
@@ -53,6 +53,7 @@ pub fn crea_router_con_metriche(
         _ => MediaTokenSigner::random(),
     };
     let voice_upload_limit = DefaultBodyLimit::max(MAX_VOICE_BLOB_BYTES + 1024);
+    let sync_upload_limit = DefaultBodyLimit::max(MAX_SYNC_BLOB_BYTES + 1024);
     Router::new()
         .route("/health", get(health))
         .route("/ws", any(websocket))
@@ -66,6 +67,13 @@ pub fn crea_router_con_metriche(
             post(carica_voce).layer(voice_upload_limit),
         )
         .route("/api/v4/media/voice/{blob_id}", get(scarica_voce))
+        .route("/ws/media/sync", post(carica_sync).layer(sync_upload_limit))
+        .route("/ws/media/sync/{blob_id}", get(scarica_sync))
+        .route(
+            "/api/v4/media/sync",
+            post(carica_sync).layer(sync_upload_limit),
+        )
+        .route("/api/v4/media/sync/{blob_id}", get(scarica_sync))
         .with_state(StatoHttp {
             relay,
             ingresso,

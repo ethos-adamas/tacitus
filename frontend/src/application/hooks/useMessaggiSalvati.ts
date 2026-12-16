@@ -3,6 +3,7 @@ import type { RiferimentoRisposta } from '../../domain/messaggi';
 import { prepareImages } from '../../infrastructure/album/album';
 import { registraEmojiReazione } from '../../infrastructure/emoji/reactionFrequency';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import { announceLocalSyncedAsset } from '../../infrastructure/media/assetSyncBridge';
 import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
 import { saveAlbum } from '../../infrastructure/persistence/localPersistence';
 import { salvaFileLocale } from '../files/trasferimentiFile';
@@ -94,6 +95,7 @@ export const useMessaggiSalvati = () => {
               album: { id, count: images.length },
             }),
           );
+          void announceLocalSyncedAsset('album', ownId, id);
         } catch (reason) {
           segnalaErroreAllegato(reason);
         }
@@ -117,6 +119,7 @@ export const useMessaggiSalvati = () => {
               file: meta,
             }),
           );
+          void announceLocalSyncedAsset('file', ownId, meta.id);
         } catch (reason) {
           segnalaErroreAllegato(reason);
         }
@@ -139,6 +142,7 @@ export const useMessaggiSalvati = () => {
           vocale,
         }),
       );
+      void announceLocalSyncedAsset('voice', ownId, vocale.blobId);
     },
     [dispatch, ownId],
   );

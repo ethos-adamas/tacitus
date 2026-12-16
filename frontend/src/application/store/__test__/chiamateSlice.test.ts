@@ -6,10 +6,12 @@ import {
 import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
+  chiamataAltroDispositivoAggiornata,
   chiamataAvviata,
   chiamataInArrivoAzzerata,
   chiamataInArrivoImpostata,
   chiamataTerminata,
+  chiamateAltroDispositivoRipulite,
   chiamateReducer,
   epocaChiaveAggiornata,
   erroreChiamataImpostato,
@@ -25,6 +27,10 @@ import {
   vistaEspansaMobileImpostata,
   volumePartecipanteImpostato,
 } from '../chiamateSlice';
+import {
+  dispositivoRevocatoRegistrato,
+  presenzaDispositivoAggiornata,
+} from '../dispositiviSlice';
 import { relayDisconnesso } from '../eventi';
 
 const ALICE_ID = parseTacitusId('01234-56789-ABCDE-FGHJK-MNPQR0');
@@ -413,5 +419,140 @@ describe('chiamateSlice', () => {
     ).toBe(false);
     expect(state.chiamataAttiva?.partecipanti[peerKey]?.video).toBe(true);
     expect(state.chiamataAttiva?.partecipanti[peerKey]?.parlando).toBe(true);
+  });
+
+  it('traccia chiamateAltriDispositivi, aggiorna remoteSupportsMultiDevice e ripulisce su offline, revoca e relayDisconnesso', () => {
+    // Given: una chiamata attiva con remoteSupportsMultiDevice e due chiamate su altri dispositivi propri
+    let state = chiamateReducer(
+      undefined,
+      chiamataAvviata(buildActiveCall({ callId: 'call-local' })),
+    );
+    state = chiamateReducer(
+      state,
+      statoChiamataAggiornato({
+        callId: 'call-local',
+        stato: 'attiva',
+        remoteSupportsMultiDevice: true,
+      }),
+    );
+    expect(state.chiamataAttiva?.remoteSupportsMultiDevice).toBe(true);
+
+    state = chiamateReducer(
+      state,
+      chiamataAltroDispositivoAggiornata({
+        ownerDeviceId: 'dev-phone',
+        callId: 'call-other-1',
+        scopeKind: 'contatto',
+        scopeId: BOB_ID,
+        remotePeerDevices: ['bob-dev-1'],
+        remoteSupportsMultiDevice: true,
+        videoActive: true,
+        screenShareActive: false,
+        iniziataIl: 1_000,
+        connessaIl: 1_200,
+      }),
+    );
+    state = chiamateReducer(
+      state,
+      chiamataAltroDispositivoAggiornata({
+        ownerDeviceId: 'dev-tablet',
+        callId: 'call-other-2',
+        scopeKind: 'gruppo',
+        scopeId: GROUP_ID,
+        videoActive: false,
+        iniziataIl: 2_000,
+      }),
+    );
+
+    // Then: entrambi gli altri dispositivi sono tracciati
+    expect(Object.keys(state.chiamateAltriDispositivi)).toEqual([
+      'dev-phone',
+      'dev-tablet',
+    ]);
+    expect(state.chiamateAltriDispositivi['dev-phone']?.videoActive).toBe(true);
+
+    // When: active: false con callId errato viene ignorato, poi con callId corretto rimuove la voce
+    state = chiamateReducer(
+      state,
+      chiamataAltroDispositivoAggiornata({
+        ownerDeviceId: 'dev-phone',
+        active: false,
+        callId: 'call-stale',
+      }),
+    );
+    expect(state.chiamateAltriDispositivi['dev-phone']).toBeDefined();
+
+    state = chiamateReducer(
+      state,
+      chiamataAltroDispositivoAggiornata({
+        ownerDeviceId: 'dev-phone',
+        active: false,
+        callId: 'call-other-1',
+      }),
+    );
+    expect(state.chiamateAltriDispositivi['dev-phone']).toBeUndefined();
+
+    // When: presenza offline rimuove il dispositivo, e dispositivoRevocatoRegistrato rimuove il revocato
+    state = chiamateReducer(
+      state,
+      chiamataAltroDispositivoAggiornata({
+        ownerDeviceId: 'dev-laptop',
+        callId: 'call-other-3',
+        scopeKind: 'contatto',
+        scopeId: ALICE_ID,
+        videoActive: false,
+        iniziataIl: 3_000,
+      }),
+    );
+    state = chiamateReducer(
+      state,
+      presenzaDispositivoAggiornata({
+        deviceId: 'dev-tablet',
+        label: 'Tablet',
+        online: false,
+      }),
+    );
+    expect(state.chiamateAltriDispositivi['dev-tablet']).toBeUndefined();
+    expect(state.chiamateAltriDispositivi['dev-laptop']).toBeDefined();
+
+    state = chiamateReducer(
+      state,
+      dispositivoRevocatoRegistrato({
+        targetDeviceId: 'dev-laptop',
+        epoch: 2,
+        authKind: 'passkey',
+        signature: 'sig',
+      }),
+    );
+    expect(state.chiamateAltriDispositivi['dev-laptop']).toBeUndefined();
+
+    // When: si ripopola e scattano chiamateAltroDispositivoRipulite e relayDisconnesso
+    state = chiamateReducer(
+      state,
+      chiamataAltroDispositivoAggiornata({
+        ownerDeviceId: 'dev-1',
+        callId: 'c1',
+        scopeKind: 'contatto',
+        scopeId: BOB_ID,
+        videoActive: false,
+        iniziataIl: 4_000,
+      }),
+    );
+    state = chiamateReducer(
+      state,
+      chiamataAltroDispositivoAggiornata({
+        ownerDeviceId: 'dev-2',
+        callId: 'c2',
+        scopeKind: 'contatto',
+        scopeId: ALICE_ID,
+        videoActive: false,
+        iniziataIl: 5_000,
+      }),
+    );
+    state = chiamateReducer(state, chiamateAltroDispositivoRipulite('dev-1'));
+    expect(Object.keys(state.chiamateAltriDispositivi)).toEqual(['dev-2']);
+
+    state = chiamateReducer(state, relayDisconnesso());
+    expect(state.chiamateAltriDispositivi).toEqual({});
   });
 });

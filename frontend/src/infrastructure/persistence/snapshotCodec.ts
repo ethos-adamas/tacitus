@@ -5,6 +5,7 @@ import {
 import {
   chiaveChatContatto,
   chiaveChatGruppo,
+  MAX_CHAT_ARCHIVIATE,
   MAX_CHAT_FISSATE,
   parseChiaveChat,
   type ChiaveChat,
@@ -43,6 +44,7 @@ import {
 import type {
   ConsensoFoto,
   OutboxItem,
+  PersistedChatArchiviate,
   PersistedChatFissate,
   PersistedDeviceSyncState,
   PersistedGroupSession,
@@ -51,6 +53,7 @@ import type {
   PersistedState,
   PreferenzeAlbum,
 } from '../../domain/persistenza';
+import type { SceltaTema } from '../../domain/preferenze';
 import {
   parseNicknameContestoGruppo,
   parseNicknameLocale,
@@ -436,6 +439,38 @@ const parsePersistedChatFissate = (value: unknown): PersistedChatFissate => {
   };
 };
 
+const parsePersistedChatArchiviate = (
+  value: unknown,
+): PersistedChatArchiviate => {
+  const item = record(value);
+  if (!Array.isArray(item.chiavi) || item.chiavi.length > MAX_CHAT_ARCHIVIATE) {
+    return invalidData();
+  }
+  const unique = new Set<ChiaveChat>();
+  for (const entry of item.chiavi) {
+    const parsed = parseChiaveChat(string(entry));
+    if (!parsed) return invalidData();
+    unique.add(
+      parsed.tipo === 'contatto'
+        ? chiaveChatContatto(parsed.id)
+        : chiaveChatGruppo(parsed.id),
+    );
+  }
+  const rimuoviAllArrivoMessaggio =
+    item.rimuoviAllArrivoMessaggio === undefined
+      ? true
+      : typeof item.rimuoviAllArrivoMessaggio === 'boolean'
+        ? item.rimuoviAllArrivoMessaggio
+        : invalidData();
+  return {
+    chiavi: [...unique],
+    rimuoviAllArrivoMessaggio,
+    ...(item.aggiornatoIl !== undefined
+      ? { aggiornatoIl: positiveInteger(item.aggiornatoIl) }
+      : {}),
+  };
+};
+
 const parseBase64UrlLengths = (
   value: unknown,
   expectedLengths: readonly number[],
@@ -652,6 +687,9 @@ const parseGroup = (
     ...(notificaMenzioniQuandoSilenziato !== undefined
       ? { notificaMenzioniQuandoSilenziato }
       : {}),
+    ...(value.creatoIl !== undefined
+      ? { creatoIl: positiveInteger(value.creatoIl) }
+      : {}),
   };
 };
 
@@ -785,6 +823,9 @@ const parseContactItem = (
             item.ricevutaRiconnessione,
           ),
         }
+      : {}),
+    ...(item.aggiuntoIl !== undefined
+      ? { aggiuntoIl: positiveInteger(item.aggiuntoIl) }
       : {}),
   };
 };
@@ -1065,6 +1106,9 @@ const parseSyncOperation = (value: unknown): OperazioneSync => {
         ...(notificaMenzioniQuandoSilenziato !== undefined
           ? { notificaMenzioniQuandoSilenziato }
           : {}),
+        ...(op.creatoIl !== undefined
+          ? { creatoIl: positiveInteger(op.creatoIl) }
+          : {}),
       };
     }
     case 'relazione.imposta': {
@@ -1122,6 +1166,9 @@ const parseSyncOperation = (value: unknown): OperazioneSync => {
         ...(notificaMenzioniQuandoSilenziato !== undefined
           ? { notificaMenzioniQuandoSilenziato }
           : {}),
+        ...(op.creatoIl !== undefined
+          ? { creatoIl: positiveInteger(op.creatoIl) }
+          : {}),
       };
     }
     case 'gruppo.rimosso': {
@@ -1154,6 +1201,104 @@ const parseSyncOperation = (value: unknown): OperazioneSync => {
         kind: 'chat.fissate',
         ordine: parsed.ordine,
         aggiornatoIl: parsed.aggiornatoIl,
+      };
+    }
+    case 'chat.archiviate': {
+      const parsed = parsePersistedChatArchiviate({
+        chiavi: op.chiavi,
+        ...(op.rimuoviAllArrivoMessaggio !== undefined
+          ? { rimuoviAllArrivoMessaggio: op.rimuoviAllArrivoMessaggio }
+          : {}),
+        aggiornatoIl: op.aggiornatoIl,
+      });
+      if (parsed.aggiornatoIl === undefined) return invalidData();
+      return {
+        kind: 'chat.archiviate',
+        chiavi: parsed.chiavi,
+        ...(op.rimuoviAllArrivoMessaggio !== undefined
+          ? { rimuoviAllArrivoMessaggio: parsed.rimuoviAllArrivoMessaggio }
+          : {}),
+        aggiornatoIl: parsed.aggiornatoIl,
+      };
+    }
+    case 'contatto.nickname_locale': {
+      let nicknameLocale: string | null;
+      if (op.nicknameLocale === null) {
+        nicknameLocale = null;
+      } else {
+        try {
+          nicknameLocale =
+            parseNicknameLocale(string(op.nicknameLocale)) ?? null;
+        } catch {
+          return invalidData();
+        }
+      }
+      return {
+        kind: 'contatto.nickname_locale',
+        contattoId: parseTacitusIdStrict(op.contattoId),
+        nicknameLocale,
+        ...(op.aggiornatoIl !== undefined
+          ? { aggiornatoIl: positiveInteger(op.aggiornatoIl) }
+          : {}),
+      };
+    }
+    case 'preferenze.aggiorna': {
+      let tema: SceltaTema | undefined;
+      if (op.tema !== undefined) {
+        if (
+          op.tema !== 'light' &&
+          op.tema !== 'dark' &&
+          op.tema !== 'retro' &&
+          op.tema !== 'evangelion' &&
+          op.tema !== 'system'
+        ) {
+          return invalidData();
+        }
+        tema = op.tema;
+      }
+      let albumAbilitate: boolean | undefined;
+      if (op.albumAbilitate !== undefined) {
+        if (typeof op.albumAbilitate !== 'boolean') return invalidData();
+        albumAbilitate = op.albumAbilitate;
+      }
+      let consensoFotoContatti: Record<TacitusId, ConsensoFoto> | undefined;
+      if (op.consensoFotoContatti !== undefined) {
+        consensoFotoContatti = {};
+        Object.entries(record(op.consensoFotoContatti)).forEach(
+          ([key, consent]) => {
+            if (
+              consent !== 'ask' &&
+              consent !== 'allow' &&
+              consent !== 'block'
+            ) {
+              return invalidData();
+            }
+            consensoFotoContatti![parseTacitusIdStrict(key)] = consent;
+          },
+        );
+      }
+      let suonoNotifiche: boolean | undefined;
+      if (op.suonoNotifiche !== undefined) {
+        if (typeof op.suonoNotifiche !== 'boolean') return invalidData();
+        suonoNotifiche = op.suonoNotifiche;
+      }
+      let rimuoviArchivioSuMessaggio: boolean | undefined;
+      if (op.rimuoviArchivioSuMessaggio !== undefined) {
+        if (typeof op.rimuoviArchivioSuMessaggio !== 'boolean') {
+          return invalidData();
+        }
+        rimuoviArchivioSuMessaggio = op.rimuoviArchivioSuMessaggio;
+      }
+      return {
+        kind: 'preferenze.aggiorna',
+        ...(tema !== undefined ? { tema } : {}),
+        ...(albumAbilitate !== undefined ? { albumAbilitate } : {}),
+        ...(consensoFotoContatti !== undefined ? { consensoFotoContatti } : {}),
+        ...(suonoNotifiche !== undefined ? { suonoNotifiche } : {}),
+        ...(rimuoviArchivioSuMessaggio !== undefined
+          ? { rimuoviArchivioSuMessaggio }
+          : {}),
+        aggiornatoIl: positiveInteger(op.aggiornatoIl),
       };
     }
     case 'tombstone': {
@@ -1249,6 +1394,11 @@ export const parsePersistedState = (value: unknown): PersistedState => {
   return {
     ...(snapshot.album !== undefined
       ? { album: parseAlbumPreferences(snapshot.album) }
+      : {}),
+    ...(snapshot.chatArchiviate !== undefined
+      ? {
+          chatArchiviate: parsePersistedChatArchiviate(snapshot.chatArchiviate),
+        }
       : {}),
     ...(snapshot.chatFissate !== undefined
       ? { chatFissate: parsePersistedChatFissate(snapshot.chatFissate) }

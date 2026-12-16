@@ -10,12 +10,17 @@ import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import { fromBase64Url } from '../../../infrastructure/encoding/base64Url';
 import { withVerifiedCreatorIdentity } from '../../../infrastructure/protocol/protocolAdapter';
 import {
+  encryptAccountSyncPayload,
   encryptSyncPayload,
+  getAccountSyncKeyForIdentity,
   getPeerSyncKey,
   resetDeviceSyncCrypto,
   resetDeviceSyncSession,
   type SyncHandshakeMessage,
 } from '../../../infrastructure/security/deviceSyncCrypto';
+import type { Messaggio } from '../../../domain/messaggi';
+import type { MessaggioGruppo } from '../../../domain/gruppi';
+import type { SyncedAssetKind } from '../../../infrastructure/media/assetSyncBridge';
 import { applyLocalNicknameUpdate } from '../../identity/applyLocalNicknameUpdate';
 import type { ApplicationPorts } from '../../runtime/applicationPorts';
 import type { RootState } from '../../store/store';
@@ -30,6 +35,52 @@ import {
   type DeviceSyncEnvelope,
 } from './envelopeCodec';
 
+export type AssetSyncEnvelope = Extract<
+  DeviceSyncEnvelope,
+  {
+    kind:
+      | 'sync.asset_blob'
+      | 'sync.asset_request'
+      | 'sync.asset_meta'
+      | 'sync.asset_chunk'
+      | 'sync.asset_ack';
+  }
+>;
+
+export type MediaSyncCoordinatorHandle = {
+  announceLocalAsset: (
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+  ) => Promise<void>;
+  requestAsset: (
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+  ) => Promise<boolean>;
+  isAssetSyncInFlight: (
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+  ) => boolean;
+  scheduleMissingMediaCheck: (
+    scopeId: string,
+    messages: ReadonlyArray<
+      | Pick<Messaggio, 'album' | 'file' | 'vocale'>
+      | Pick<MessaggioGruppo, 'album' | 'file' | 'vocale'>
+    >,
+    isSnapshot: boolean,
+  ) => void;
+  handleAssetEnvelope: (
+    fromDeviceId: string,
+    envelope: AssetSyncEnvelope,
+    dispatch: (action: UnknownAction) => unknown,
+    getState: () => unknown,
+  ) => Promise<void>;
+  onPeerDisconnected: (peerDeviceId: string) => void;
+  reset: (preserveAnnounced: boolean) => void;
+};
+
 export type DispositiviSyncContext = {
   ports: ApplicationPorts;
   hasCustomPorts: boolean;
@@ -39,6 +90,15 @@ export type DispositiviSyncContext = {
   migrationSendingToPeer: Set<string>;
   snapshotRequestedFromPeer: Set<string>;
   lastReadCursorByScope: Map<string, number>;
+  media?: MediaSyncCoordinatorHandle;
+  getLatestState: () => RootState | undefined;
+  getLatestDispatch: () => ((action: UnknownAction) => unknown) | undefined;
+  setStoreAccessors: (
+    getState: () => unknown,
+    dispatch: (action: UnknownAction) => unknown,
+  ) => void;
+  getLastPreferencesUpdatedAt: () => number;
+  setLastPreferencesUpdatedAt: (ts: number) => void;
   isApplyingRemoteSync: () => boolean;
   setApplyingRemoteSync: (value: boolean) => void;
   enqueuePeerTask: (
@@ -54,9 +114,33 @@ export type DispositiviSyncContext = {
   ) => void;
 };
 
+export const isPeerDeviceRevoked = (
+  state: RootState,
+  deviceId: string,
+): boolean => {
+  const revoca = state.dispositivi.revoche.find(
+    r => r.targetDeviceId === deviceId,
+  );
+  if (!revoca) return false;
+  const device = state.dispositivi.dispositivi.find(
+    d => d.deviceId === deviceId,
+  );
+  return !device || device.epoch <= revoca.epoch;
+};
+
 export const getOnlineSiblingDevices = (state: RootState) =>
   state.dispositivi.dispositivi.filter(
-    d => d.deviceId !== state.dispositivi.deviceIdLocale && d.online,
+    d =>
+      d.deviceId !== state.dispositivi.deviceIdLocale &&
+      d.online &&
+      !isPeerDeviceRevoked(state, d.deviceId),
+  );
+
+export const getAllSiblingDevices = (state: RootState) =>
+  state.dispositivi.dispositivi.filter(
+    d =>
+      d.deviceId !== state.dispositivi.deviceIdLocale &&
+      !isPeerDeviceRevoked(state, d.deviceId),
   );
 
 const isValidGroupCertificate = (cert?: CertificatoMembroGruppo): boolean =>
@@ -203,6 +287,39 @@ export const sendEncryptedEnvelope = async (
   }
 };
 
+export const sendEncryptedOrAccountEnvelope = async (
+  ctx: DispositiviSyncContext,
+  state: RootState,
+  targetDeviceId: string,
+  envelope: DeviceSyncEnvelope,
+): Promise<boolean> => {
+  if (state.connessioneRelay !== 'online') return false;
+  if (getPeerSyncKey(targetDeviceId)) {
+    return sendEncryptedEnvelope(ctx, targetDeviceId, envelope);
+  }
+  if (state.identitaLocale.stato !== 'pronta') return false;
+  const localIdentity = ctx.ports.getIdentity();
+  const localDeviceId =
+    state.dispositivi.deviceIdLocale || localIdentity?.deviceId;
+  if (!localIdentity || !localDeviceId) return false;
+  try {
+    const accountKey = await getAccountSyncKeyForIdentity(localIdentity);
+    if (!accountKey) return false;
+    const encrypted = await encryptAccountSyncPayload(accountKey, envelope, {
+      tacitusId: localIdentity.tacitusId,
+      fromDeviceId: localDeviceId,
+      toDeviceId: targetDeviceId,
+    });
+    if (utf8ByteLength(encrypted) > MAX_ENCRYPTED_BYTES) return false;
+    ctx.ports
+      .getRelay()
+      .inviaSyncDispositivo?.('delta', encrypted, targetDeviceId);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export const sendChunkedItems = async <T>(
   ctx: DispositiviSyncContext,
   targetDeviceId: string,
@@ -252,8 +369,11 @@ export const createDispositiviSyncContext = (
   const peerQueue = createSerialKeyedQueue();
   const lastReadCursorByScope = new Map<string, number>();
   let applyingRemoteSync = false;
+  let lastPreferencesUpdatedAt = 0;
+  let latestGetState: (() => unknown) | undefined;
+  let latestDispatch: ((action: UnknownAction) => unknown) | undefined;
 
-  return {
+  const ctx: DispositiviSyncContext = {
     ports,
     hasCustomPorts,
     handshakeSentToPeer,
@@ -262,6 +382,19 @@ export const createDispositiviSyncContext = (
     migrationSendingToPeer,
     snapshotRequestedFromPeer,
     lastReadCursorByScope,
+    getLatestState: () =>
+      latestGetState ? (latestGetState() as RootState) : undefined,
+    getLatestDispatch: () => latestDispatch,
+    setStoreAccessors: (getState, dispatch) => {
+      latestGetState = getState;
+      latestDispatch = dispatch;
+    },
+    getLastPreferencesUpdatedAt: () => lastPreferencesUpdatedAt,
+    setLastPreferencesUpdatedAt: ts => {
+      if (ts > lastPreferencesUpdatedAt) {
+        lastPreferencesUpdatedAt = ts;
+      }
+    },
     isApplyingRemoteSync: () => applyingRemoteSync,
     setApplyingRemoteSync: value => {
       applyingRemoteSync = value;
@@ -275,10 +408,12 @@ export const createDispositiviSyncContext = (
       migrationSendingToPeer.clear();
       snapshotRequestedFromPeer.clear();
       peerQueue.clear();
+      ctx.media?.reset(preserveReplayHistory);
       if (preserveReplayHistory) {
         resetDeviceSyncSession();
       } else {
         lastReadCursorByScope.clear();
+        lastPreferencesUpdatedAt = 0;
         resetDeviceSyncCrypto();
       }
     },
@@ -298,4 +433,5 @@ export const createDispositiviSyncContext = (
       });
     },
   };
+  return ctx;
 };

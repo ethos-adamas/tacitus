@@ -1,6 +1,10 @@
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
-import { sign, type LocalIdentity } from '../identity/identityProvider';
+import {
+  sign,
+  unsealIdentityPkcs8,
+  type LocalIdentity,
+} from '../identity/identityProvider';
 import {
   createMonotonicTimestampGenerator,
   createReplayGuard,
@@ -9,6 +13,7 @@ import {
   generateHandshakeNonce,
   openAesGcmBytes,
   sealAesGcmBytes,
+  toArrayBufferBytes,
   verifyEcdsaP256Signature,
 } from './signedEcdhChannel';
 
@@ -17,8 +22,17 @@ const HANDSHAKE_PREFIX = new TextEncoder().encode(
 );
 const HKDF_SALT = new TextEncoder().encode('tacitus/device-sync-salt/v2');
 const SYNC_AAD = new TextEncoder().encode('tacitus/device-sync-frame/v1');
+const ACCOUNT_SYNC_HKDF_SALT = new TextEncoder().encode(
+  'tacitus/account-sync/v1',
+);
 const PAIR_HKDF_SALT = new TextEncoder().encode('tacitus/device-pair/v2');
 const PAIR_MAX_KEY_BUNDLE_BYTES = 32 * 1024;
+
+export type AccountSyncContext = Readonly<{
+  tacitusId: TacitusId;
+  fromDeviceId: string;
+  toDeviceId: string;
+}>;
 
 export type SyncHandshakeMessage = {
   kind: 'sync.ecdh';
@@ -34,6 +48,12 @@ type EncryptedSyncFrame = {
   ct: string;
 };
 
+type EncryptedAccountSyncFrame = {
+  v: 'acct1';
+  iv: string;
+  ct: string;
+};
+
 type LocalHandshakeState = {
   privateKey: CryptoKey;
   publicKeyRaw: Uint8Array;
@@ -43,6 +63,7 @@ type LocalHandshakeState = {
 
 const localHandshakesByScope = new Map<string, Promise<LocalHandshakeState>>();
 const peerSyncKeys = new Map<string, CryptoKey>();
+let accountSyncKeyCache = new WeakMap<LocalIdentity, Promise<CryptoKey>>();
 const replayGuard = createReplayGuard();
 const monotonicTimestamps = createMonotonicTimestampGenerator();
 
@@ -107,6 +128,7 @@ export const resetDeviceSyncSession = (): void => {
 export const resetDeviceSyncCrypto = (): void => {
   localHandshakesByScope.clear();
   peerSyncKeys.clear();
+  accountSyncKeyCache = new WeakMap();
   replayGuard.clear();
   monotonicTimestamps.reset();
 };
@@ -123,6 +145,9 @@ export const deletePeerSyncKey = (peerDeviceId: string): void => {
 
 export const getPeerSyncKey = (peerDeviceId: string): CryptoKey | undefined =>
   peerSyncKeys.get(peerDeviceId);
+
+export const getActivePeerSyncDeviceIds = (): string[] =>
+  Array.from(peerSyncKeys.keys());
 
 export const createSignedSyncHandshake = async (
   identity: LocalIdentity,
@@ -346,6 +371,135 @@ export const decryptSyncPayload = async (
     SYNC_AAD,
   );
   return JSON.parse(new TextDecoder().decode(plaintext));
+};
+
+const buildAccountSyncAad = (context: AccountSyncContext): Uint8Array => {
+  const tacitusId = parseTacitusId(context.tacitusId);
+  if (!context.fromDeviceId.trim() || !context.toDeviceId.trim()) {
+    throw new Error('Contesto di sincronizzazione account non valido.');
+  }
+  return new TextEncoder().encode(
+    `${tacitusId}|${context.fromDeviceId}|${context.toDeviceId}`,
+  );
+};
+
+export const deriveAccountSyncKey = async (
+  identityPrivateKeyPkcs8: Uint8Array,
+  tacitusId: TacitusId,
+): Promise<CryptoKey> => {
+  if (identityPrivateKeyPkcs8.byteLength === 0) {
+    throw new Error('Chiave privata di identità non valida.');
+  }
+  const canonicalId = parseTacitusId(tacitusId);
+  const hkdfKey = await crypto.subtle.importKey(
+    'raw',
+    toArrayBufferBytes(identityPrivateKeyPkcs8),
+    'HKDF',
+    false,
+    ['deriveKey'],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: toArrayBufferBytes(ACCOUNT_SYNC_HKDF_SALT),
+      info: toArrayBufferBytes(new TextEncoder().encode(canonicalId)),
+    },
+    hkdfKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+};
+
+export const getAccountSyncKeyForIdentity = async (
+  identity: LocalIdentity,
+): Promise<CryptoKey | undefined> => {
+  if (!identity.sealedIdentityKey) return undefined;
+  let pending = accountSyncKeyCache.get(identity);
+  if (!pending) {
+    pending = (async () => {
+      const pkcs8 = await unsealIdentityPkcs8(identity);
+      try {
+        return await deriveAccountSyncKey(pkcs8, identity.tacitusId);
+      } finally {
+        pkcs8.fill(0);
+      }
+    })();
+    accountSyncKeyCache.set(identity, pending);
+    void pending.catch(() => {
+      if (accountSyncKeyCache.get(identity) === pending) {
+        accountSyncKeyCache.delete(identity);
+      }
+    });
+  }
+  return pending;
+};
+
+export const encryptAccountSyncPayload = async (
+  key: CryptoKey,
+  envelope: unknown,
+  context: AccountSyncContext,
+): Promise<string> => {
+  const aad = buildAccountSyncAad(context);
+  const plaintext = new TextEncoder().encode(JSON.stringify(envelope));
+  const { iv, ciphertext } = await sealAesGcmBytes(key, plaintext, aad);
+  const frame: EncryptedAccountSyncFrame = {
+    v: 'acct1',
+    iv: toBase64Url(iv),
+    ct: toBase64Url(ciphertext),
+  };
+  return JSON.stringify(frame);
+};
+
+export const decryptAccountSyncPayload = async (
+  key: CryptoKey,
+  raw: string,
+  context: AccountSyncContext,
+): Promise<unknown> => {
+  const parsed = JSON.parse(raw) as unknown;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Messaggio di sincronizzazione non valido.');
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (
+    obj.v !== 'acct1' ||
+    typeof obj.iv !== 'string' ||
+    typeof obj.ct !== 'string'
+  ) {
+    throw new Error('Messaggio di sincronizzazione non valido.');
+  }
+  const iv = fromBase64Url(obj.iv);
+  if (iv.byteLength !== 12) {
+    throw new Error('Messaggio di sincronizzazione non valido.');
+  }
+  const plaintext = await openAesGcmBytes(
+    key,
+    iv,
+    fromBase64Url(obj.ct),
+    buildAccountSyncAad(context),
+  );
+  return JSON.parse(new TextDecoder().decode(plaintext));
+};
+
+export const detectSyncEnvelopeVersion = (
+  raw: string,
+): 1 | 'acct1' | undefined => {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return undefined;
+    }
+    const v = (parsed as Record<string, unknown>).v;
+    if (v === 1 || v === 'acct1') return v;
+    return undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 type PairingKeyBundleEnvelope = {

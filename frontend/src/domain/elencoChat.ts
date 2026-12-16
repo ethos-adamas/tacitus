@@ -4,6 +4,7 @@ import { parseTacitusId, type TacitusId } from './tacitusId';
 export type ChiaveChat = `contatto:${TacitusId}` | `gruppo:${GroupId}`;
 
 export const MAX_CHAT_FISSATE = 64;
+export const MAX_CHAT_ARCHIVIATE = 512;
 
 const CONTATTO_PREFIX = 'contatto:';
 const GRUPPO_PREFIX = 'gruppo:';
@@ -43,12 +44,13 @@ export const parseChiaveChat = (
   return undefined;
 };
 
-export const normalizzaChatFissate = (
+const normalizzaChiaviChat = (
   chiavi: readonly string[],
+  max: number,
 ): ChiaveChat[] => {
   const unique = new Set<ChiaveChat>();
   for (const raw of chiavi) {
-    if (unique.size >= MAX_CHAT_FISSATE) break;
+    if (unique.size >= max) break;
     const parsed = parseChiaveChat(raw);
     if (!parsed) continue;
     unique.add(
@@ -59,6 +61,14 @@ export const normalizzaChatFissate = (
   }
   return [...unique];
 };
+
+export const normalizzaChatFissate = (
+  chiavi: readonly string[],
+): ChiaveChat[] => normalizzaChiaviChat(chiavi, MAX_CHAT_FISSATE);
+
+export const normalizzaChatArchiviate = (
+  chiavi: readonly string[],
+): ChiaveChat[] => normalizzaChiaviChat(chiavi, MAX_CHAT_ARCHIVIATE);
 
 export const ultimoTimestampChat = (
   messaggi: readonly { creatoIl: number }[],
@@ -81,6 +91,16 @@ export const alternaChatFissata = (
     return correnti.filter(item => item !== chiave);
   }
   return [chiave, ...correnti].slice(0, MAX_CHAT_FISSATE);
+};
+
+export const alternaChatArchiviata = (
+  correnti: readonly ChiaveChat[],
+  chiave: ChiaveChat,
+): ChiaveChat[] => {
+  if (correnti.includes(chiave)) {
+    return correnti.filter(item => item !== chiave);
+  }
+  return [chiave, ...correnti].slice(0, MAX_CHAT_ARCHIVIATE);
 };
 
 export const pulisciChatFissate = (
@@ -144,16 +164,19 @@ export const ordinaVociChat = <
 >(
   voci: readonly T[],
   chatFissate: readonly ChiaveChat[],
-): { fissate: T[]; recenti: T[] } => {
+  chatArchiviate: readonly ChiaveChat[] = [],
+): { fissate: T[]; recenti: T[]; archiviate: T[] } => {
   const byChiave = new Map<ChiaveChat, T>();
   for (const voce of voci) {
     byChiave.set(voce.chiave, voce);
   }
 
+  const archivedKeys = new Set<ChiaveChat>(chatArchiviate);
+
   const fissate: T[] = [];
   const pinnedKeys = new Set<ChiaveChat>();
   for (const chiave of chatFissate) {
-    if (pinnedKeys.has(chiave)) continue;
+    if (pinnedKeys.has(chiave) || archivedKeys.has(chiave)) continue;
     const match = byChiave.get(chiave);
     if (!match) continue;
     pinnedKeys.add(chiave);
@@ -161,14 +184,20 @@ export const ordinaVociChat = <
   }
 
   const recenti: T[] = [];
+  const archiviate: T[] = [];
   for (const voce of voci) {
-    if (!pinnedKeys.has(voce.chiave)) {
+    if (archivedKeys.has(voce.chiave)) {
+      archiviate.push(voce);
+    } else if (!pinnedKeys.has(voce.chiave)) {
       recenti.push(voce);
     }
   }
   recenti.sort(
     (a, b) => (b.ultimoMessaggioIl || 0) - (a.ultimoMessaggioIl || 0),
   );
+  archiviate.sort(
+    (a, b) => (b.ultimoMessaggioIl || 0) - (a.ultimoMessaggioIl || 0),
+  );
 
-  return { fissate, recenti };
+  return { fissate, recenti, archiviate };
 };

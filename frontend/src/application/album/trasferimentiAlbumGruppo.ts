@@ -9,6 +9,7 @@ import {
   fromBase64Url,
   toBase64Url,
 } from '../../infrastructure/encoding/base64Url';
+import { announceLocalSyncedAsset } from '../../infrastructure/media/assetSyncBridge';
 import {
   countGroupAlbumChunks,
   MAX_GROUP_ALBUM_CHUNKS,
@@ -118,7 +119,7 @@ const groupAlbumController = createGroupBroadcastTransferController<
     if (!images.length || images.length > MAX_IMAGES) {
       throw new Error(`Scegli da 1 a ${MAX_IMAGES} foto.`);
     }
-    images.forEach(validateWebP);
+    images.forEach(image => validateWebP(image, { allowIccp: false }));
     const sizes = images.map(image => image.length);
     if (countGroupAlbumChunks(sizes) > MAX_GROUP_ALBUM_CHUNKS) {
       throw new Error(
@@ -209,8 +210,12 @@ const groupAlbumController = createGroupBroadcastTransferController<
       progressText: `Ricezione foto ${Math.min(state.index + 1, state.sizes.length)}/${state.sizes.length}`,
     };
   },
-  saveIncoming: (identity, groupId, state) =>
-    saveAlbum(identity, groupId, state.id, state.images),
+  saveIncoming: async (identity, groupId, state, isOwnSibling) => {
+    await saveAlbum(identity, groupId, state.id, state.images);
+    if (!isOwnSibling) {
+      void announceLocalSyncedAsset('album', groupId, state.id);
+    }
+  },
   buildReceivedMessage: (state, fromId, nickname, creatoIl) => ({
     id: state.id,
     mittenteId: fromId,
@@ -244,6 +249,7 @@ export const riceviFrameAlbumGruppo = (
   nickname: string,
   frame: GroupAlbumFrame,
   suppressNotification: boolean,
+  fromDeviceId?: string,
 ): Promise<void> =>
   groupAlbumController.receive(
     groupId,
@@ -251,6 +257,7 @@ export const riceviFrameAlbumGruppo = (
     nickname,
     frame,
     suppressNotification,
+    fromDeviceId,
   );
 
 export const registerAlbumGruppoListeners = (

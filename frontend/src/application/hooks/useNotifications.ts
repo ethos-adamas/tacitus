@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { chiaveChatContatto, chiaveChatGruppo } from '../../domain/elencoChat';
 import { conversazioneSelezionata } from '../store/conversazioniSlice';
 import { erroreMostrato } from '../store/feedbackSlice';
 import { gruppoSelezionato } from '../store/gruppiSlice';
@@ -41,8 +42,14 @@ const trovaChatNonLettaPiuRecente = (
   | { tipo: 'contatto'; id: keyof RootState['conversazioni']['perContatto'] }
   | { tipo: 'gruppo'; id: keyof RootState['gruppi']['perGruppo'] }
   | undefined => {
-  let latestTimestamp = -1;
-  let candidate:
+  const archivedKeys = new Set(state.chatArchiviate?.chiavi ?? []);
+  let mainLatestTimestamp = -1;
+  let mainCandidate:
+    | { tipo: 'contatto'; id: keyof RootState['conversazioni']['perContatto'] }
+    | { tipo: 'gruppo'; id: keyof RootState['gruppi']['perGruppo'] }
+    | undefined;
+  let archivedLatestTimestamp = -1;
+  let archivedCandidate:
     | { tipo: 'contatto'; id: keyof RootState['conversazioni']['perContatto'] }
     | { tipo: 'gruppo'; id: keyof RootState['gruppi']['perGruppo'] }
     | undefined;
@@ -50,20 +57,34 @@ const trovaChatNonLettaPiuRecente = (
   for (const conversazione of Object.values(state.conversazioni.perContatto)) {
     if (conversazione.nonLetti <= 0) continue;
     const timestamp = conversazione.messaggi.at(-1)?.creatoIl ?? 0;
-    if (timestamp >= latestTimestamp) {
-      latestTimestamp = timestamp;
-      candidate = { tipo: 'contatto', id: conversazione.tacitusId };
+    const isArchived = archivedKeys.has(
+      chiaveChatContatto(conversazione.tacitusId),
+    );
+    if (isArchived) {
+      if (timestamp >= archivedLatestTimestamp) {
+        archivedLatestTimestamp = timestamp;
+        archivedCandidate = { tipo: 'contatto', id: conversazione.tacitusId };
+      }
+    } else if (timestamp >= mainLatestTimestamp) {
+      mainLatestTimestamp = timestamp;
+      mainCandidate = { tipo: 'contatto', id: conversazione.tacitusId };
     }
   }
   for (const gruppo of Object.values(state.gruppi.perGruppo)) {
     if (gruppo.nonLetti <= 0) continue;
     const timestamp = gruppo.messaggi.at(-1)?.creatoIl ?? 0;
-    if (timestamp >= latestTimestamp) {
-      latestTimestamp = timestamp;
-      candidate = { tipo: 'gruppo', id: gruppo.groupId };
+    const isArchived = archivedKeys.has(chiaveChatGruppo(gruppo.groupId));
+    if (isArchived) {
+      if (timestamp >= archivedLatestTimestamp) {
+        archivedLatestTimestamp = timestamp;
+        archivedCandidate = { tipo: 'gruppo', id: gruppo.groupId };
+      }
+    } else if (timestamp >= mainLatestTimestamp) {
+      mainLatestTimestamp = timestamp;
+      mainCandidate = { tipo: 'gruppo', id: gruppo.groupId };
     }
   }
-  return candidate;
+  return mainCandidate ?? archivedCandidate;
 };
 
 const apriChatNonLettaPiuRecente = (

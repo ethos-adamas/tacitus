@@ -219,6 +219,36 @@
   border: 1.5px dashed var(--line-strong);
 }
 
+:root[data-theme='evangelion'] .contact .avatar.archive-avatar {
+  color: var(--action);
+  background: var(--surface-2);
+  border: 1.5px solid var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .archived-chats-strip {
+  border-bottom-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+:root[data-theme='evangelion'] .archived-chats-strip:hover {
+  background: var(--hover);
+  color: var(--action);
+}
+
+:root[data-theme='evangelion'] .archived-settings-bar {
+  border-bottom-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+:root[data-theme='evangelion'] .archived-pull-slot {
+  color: var(--muted);
+}
+
+:root[data-theme='evangelion'] .archived-pull-slot[data-ready='true'] {
+  color: var(--action);
+}
+
 :root[data-theme='evangelion'] .contact-state::before,
 :root[data-theme='evangelion'] .connection::before {
   width: 7px;
@@ -712,7 +742,7 @@
   :root[data-theme='evangelion']
     button:not(:disabled):not(.contact):not(.local-identity-trigger):not(
       .changelog-release-toggle
-    ):not(.pinned-drag-handle):active,
+    ):not(.pinned-drag-handle):not(.archived-chats-strip):active,
   :root[data-theme='evangelion'] .download-link:active {
     transform: scale(0.97);
   }

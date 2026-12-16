@@ -48,6 +48,21 @@ const initialState: RelazioniState = {
   nicknamesIntentiSospesi: {},
 };
 
+const isPositiveSafeInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
+const mergeAddedAt = (
+  existing?: number,
+  incoming?: number,
+): number | undefined => {
+  const left = isPositiveSafeInt(existing) ? existing : undefined;
+  const right = isPositiveSafeInt(incoming) ? incoming : undefined;
+  if (left !== undefined && right !== undefined) {
+    return Math.min(left, right);
+  }
+  return left ?? right;
+};
+
 const relazioniSlice = createSlice({
   name: 'relazioni',
   initialState,
@@ -105,16 +120,30 @@ const relazioniSlice = createSlice({
       }: PayloadAction<{
         contatto: Contatto;
         relazione: Relazione;
+        nicknameLocale?: string | null;
       }>,
     ) => {
       const id = payload.contatto.tacitusId;
       if (state.blocchi[id]) return;
       const existingContact = state.contatti[id];
-      const nicknameLocale =
-        existingContact?.nicknameLocale ?? payload.contatto.nicknameLocale;
+      let nicknameLocale: string | undefined;
+      if (payload.nicknameLocale !== undefined) {
+        const normalized =
+          payload.nicknameLocale !== null
+            ? normalizzaNicknameLocale(payload.nicknameLocale)
+            : '';
+        nicknameLocale = normalized || undefined;
+      } else {
+        nicknameLocale =
+          existingContact?.nicknameLocale ?? payload.contatto.nicknameLocale;
+      }
       const ricevutaRiconnessione =
         payload.contatto.ricevutaRiconnessione ??
         existingContact?.ricevutaRiconnessione;
+      const aggiuntoIl = mergeAddedAt(
+        existingContact?.aggiuntoIl,
+        payload.contatto.aggiuntoIl,
+      );
       state.contatti[id] = {
         tacitusId: payload.contatto.tacitusId,
         nickname: payload.contatto.nickname,
@@ -124,6 +153,7 @@ const relazioniSlice = createSlice({
         ...(ricevutaRiconnessione !== undefined
           ? { ricevutaRiconnessione }
           : {}),
+        ...(aggiuntoIl !== undefined ? { aggiuntoIl } : {}),
       };
       const existingRelazione = state.relazioni[id];
       if (!existingRelazione) {
@@ -143,20 +173,56 @@ const relazioniSlice = createSlice({
       state,
       {
         payload,
-      }: PayloadAction<Array<{ tacitusId: TacitusId; nickname: string }>>,
+      }: PayloadAction<
+        Array<{
+          tacitusId: TacitusId;
+          nickname: string;
+          nicknameLocale?: string;
+          aggiuntoIl?: number;
+        }>
+      >,
     ) => {
       for (const item of payload) {
         if (state.blocchi[item.tacitusId]) continue;
         const existing = state.contatti[item.tacitusId];
+        const incomingNicknameLocale = item.nicknameLocale
+          ? normalizzaNicknameLocale(item.nicknameLocale)
+          : undefined;
+        const incomingAddedAt = isPositiveSafeInt(item.aggiuntoIl)
+          ? item.aggiuntoIl
+          : undefined;
         if (!existing) {
           state.contatti[item.tacitusId] = {
             tacitusId: item.tacitusId,
             nickname: item.nickname,
+            ...(incomingNicknameLocale &&
+            incomingNicknameLocale !== item.nickname
+              ? { nicknameLocale: incomingNicknameLocale }
+              : {}),
+            ...(incomingAddedAt !== undefined
+              ? { aggiuntoIl: incomingAddedAt }
+              : {}),
           };
-        } else if (existing.nickname !== item.nickname) {
-          existing.nickname = item.nickname;
-          if (existing.nicknameLocale === item.nickname) {
-            delete existing.nicknameLocale;
+        } else {
+          if (existing.nickname !== item.nickname) {
+            existing.nickname = item.nickname;
+            if (existing.nicknameLocale === item.nickname) {
+              delete existing.nicknameLocale;
+            }
+          }
+          if (
+            !existing.nicknameLocale &&
+            incomingNicknameLocale &&
+            incomingNicknameLocale !== existing.nickname
+          ) {
+            existing.nicknameLocale = incomingNicknameLocale;
+          }
+          const mergedAddedAt = mergeAddedAt(
+            existing.aggiuntoIl,
+            incomingAddedAt,
+          );
+          if (mergedAddedAt !== undefined) {
+            existing.aggiuntoIl = mergedAddedAt;
           }
         }
         if (!state.relazioni[item.tacitusId]) {
@@ -200,6 +266,24 @@ const relazioniSlice = createSlice({
         contatto.nicknameLocale = normalized;
       }
     },
+    contattoNicknameLocaleSincronizzato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{ tacitusId: TacitusId; nicknameLocale: string | null }>,
+    ) => {
+      const contatto = state.contatti[payload.tacitusId];
+      if (!contatto) return;
+      const normalized =
+        payload.nicknameLocale !== null
+          ? normalizzaNicknameLocale(payload.nicknameLocale)
+          : '';
+      if (!normalized || normalized === contatto.nickname) {
+        delete contatto.nicknameLocale;
+      } else {
+        contatto.nicknameLocale = normalized;
+      }
+    },
   },
   extraReducers: builder => {
     builder
@@ -237,6 +321,11 @@ const relazioniSlice = createSlice({
         const existingContact = state.contatti[payload.tacitusId];
         const ricevuta = existingContact?.ricevutaRiconnessione;
         const existingNicknameLocale = existingContact?.nicknameLocale;
+        const aggiuntoIl = existingContact
+          ? existingContact.aggiuntoIl
+          : isPositiveSafeInt(payload.associatoIl)
+            ? payload.associatoIl
+            : undefined;
         state.contatti[payload.tacitusId] = {
           tacitusId: payload.tacitusId,
           nickname: payload.nickname,
@@ -245,6 +334,7 @@ const relazioniSlice = createSlice({
             ? { nicknameLocale: existingNicknameLocale }
             : {}),
           ...(ricevuta ? { ricevutaRiconnessione: ricevuta } : {}),
+          ...(aggiuntoIl !== undefined ? { aggiuntoIl } : {}),
         };
         const offlineCapable =
           payload.peerFeatures?.includes(OFFLINE_DELIVERY_FEATURE) === true;
@@ -353,6 +443,7 @@ export const {
   contattiSincronizzatiUniti,
   contattoNicknameAggiornato,
   contattoNicknameLocaleImpostato,
+  contattoNicknameLocaleSincronizzato,
   intentoCreato,
   relazioneSincronizzataApplicata,
   relazioniCaricate,

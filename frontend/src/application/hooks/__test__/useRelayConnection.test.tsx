@@ -766,4 +766,66 @@ describe('useRelayConnection Web Push integration', () => {
     riparaSpy.mockRestore();
     decifraSpy.mockRestore();
   });
+
+  it('imposta associatoIl numerico quando arriva il frame contact.matched (contatto-associato)', async () => {
+    // Given
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    vi.stubGlobal('location', { host: 'localhost:5173', protocol: 'http:' });
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+    memorizzaIdentitaLocale({
+      provider: 'browser',
+      nickname: 'alice',
+      publicKey: new Uint8Array(32).fill(1),
+      privateKey: {} as CryptoKey,
+      storageKey: {} as CryptoKey,
+      tacitusId: aliceId,
+    });
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    render(
+      <Provider store={store}>
+        <RelayProbe />
+      </Provider>,
+    );
+    const socket = FakeWebSocket.instances[0];
+
+    // When: il relay notifica contact.matched per Bob
+    const before = Date.now();
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 4,
+        type: 'contact.matched',
+        tacitus_id: bobId,
+        nickname: 'bob',
+        online: true,
+        devices: ['dev-bob-1'],
+      }),
+    });
+    await flushEvents();
+    const after = Date.now();
+
+    // Then: contattoAssociato viene emesso con associatoIl valido e salvato nello store
+    const linkedCall = dispatchSpy.mock.calls.find(
+      ([action]) =>
+        typeof action === 'object' &&
+        action !== null &&
+        'type' in action &&
+        action.type === contattoAssociato.type,
+    );
+    expect(linkedCall).toBeDefined();
+    const payload = (linkedCall![0] as ReturnType<typeof contattoAssociato>)
+      .payload;
+    expect(payload.tacitusId).toBe(bobId);
+    expect(payload.associatoIl).toBeGreaterThanOrEqual(before);
+    expect(payload.associatoIl).toBeLessThanOrEqual(after);
+    expect(store.getState().relazioni.contatti[bobId]?.aggiuntoIl).toBe(
+      payload.associatoIl,
+    );
+    dispatchSpy.mockRestore();
+  });
 });

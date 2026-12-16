@@ -1,5 +1,8 @@
 import { Phone, Video } from 'lucide-react';
-import type { PartecipanteGruppoOnlineChiamata } from '../../domain/chiamate';
+import {
+  contaPartecipantiGruppoUnici,
+  type PartecipanteGruppoOnlineChiamata,
+} from '../../domain/chiamate';
 import { Button } from '../kit/Button';
 
 export type GroupCallActiveBarProps = {
@@ -17,7 +20,7 @@ const GroupCallActiveBar = ({
 }: GroupCallActiveBarProps) => {
   if (partecipanti.length === 0) return null;
 
-  const count = partecipanti.length;
+  const count = contaPartecipantiGruppoUnici(partecipanti);
   const countLabel = count === 1 ? '1 partecipante' : `${count} partecipanti`;
 
   return (
@@ -47,6 +50,8 @@ const GroupCallActiveBar = ({
           type="button"
           variant="secondary"
           className="group-call-video-button"
+          aria-label="Con video"
+          title="Unisciti con video"
           disabled={disabled}
           onClick={onJoinVideo}>
           <Video size={15} aria-hidden="true" />

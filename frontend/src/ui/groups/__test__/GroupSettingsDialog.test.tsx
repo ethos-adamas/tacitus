@@ -1149,4 +1149,33 @@ describe('GroupSettingsDialog', () => {
       expect(groupDialog.contains(document.activeElement)).toBe(true);
     });
   });
+
+  it('permette di archiviare e rimuovere dall archivio il gruppo tramite Archivia chat nel tab Impostazioni', () => {
+    // Given
+    const group = baseGroup();
+    const { store } = renderDialog({
+      group,
+      presences: { [aliceId]: true },
+      isCreator: true,
+    });
+    const chatKey = chiaveChatGruppo(groupId);
+    fireEvent.click(screen.getByRole('tab', { name: 'Impostazioni' }));
+    const checkbox = screen.getByRole('checkbox', { name: 'Archivia chat' });
+    expect(checkbox.getAttribute('aria-checked')).toBe('false');
+    expect(store.getState().chatArchiviate.chiavi).toEqual([]);
+
+    // When: attiva Archivia chat
+    fireEvent.click(checkbox);
+
+    // Then: il gruppo è archiviato in Redux
+    expect(checkbox.getAttribute('aria-checked')).toBe('true');
+    expect(store.getState().chatArchiviate.chiavi).toEqual([chatKey]);
+
+    // When: disattiva Archivia chat
+    fireEvent.click(checkbox);
+
+    // Then: rimosso dall'archivio
+    expect(checkbox.getAttribute('aria-checked')).toBe('false');
+    expect(store.getState().chatArchiviate.chiavi).toEqual([]);
+  });
 });

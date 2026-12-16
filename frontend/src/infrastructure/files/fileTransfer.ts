@@ -7,8 +7,55 @@ import {
   sanitizeFileName,
 } from '../../domain/messaggi';
 import { base64UrlDecodedByteLength } from '../encoding/base64Url';
+import {
+  readJpegExifOrientation,
+  stripImageMetadata,
+} from '../protocol/protocolAdapter';
 
 export const FILE_CHUNK_BYTES = 18_000;
+export const IMAGE_METADATA_STRIP_ERROR =
+  'Impossibile rimuovere i metadati dall’immagine selezionata.';
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const ISOBMFF_IMAGE_BRANDS = new Set([
+  'heic',
+  'heix',
+  'hevc',
+  'hevx',
+  'heim',
+  'heis',
+  'hevm',
+  'hevs',
+  'mif1',
+  'msf1',
+  'avif',
+  'avis',
+]);
+const IMAGE_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.jpe',
+  '.jfif',
+  '.png',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.avif',
+  '.heic',
+  '.heif',
+  '.tif',
+  '.tiff',
+  '.dng',
+  '.cr2',
+  '.nef',
+  '.arw',
+  '.orf',
+  '.rw2',
+  '.svg',
+  '.ico',
+  '.jxl',
+]);
+const MAX_REENCODE_PIXELS = 24_000_000;
 
 const UUID_V4 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -123,6 +170,244 @@ export type PreparedLocalFile = Readonly<{
   bytes: Uint8Array;
 }>;
 
+type DetectedImageMagic = 'jpeg' | 'png' | 'webp' | 'gif' | 'other-image';
+
+const readAscii = (
+  bytes: Uint8Array,
+  offset: number,
+  length: number,
+): string => {
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += String.fromCharCode(bytes[offset + i]);
+  }
+  return out;
+};
+
+const detectImageMagic = (
+  bytes: Uint8Array,
+): DetectedImageMagic | undefined => {
+  if (
+    bytes.length >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
+    return 'jpeg';
+  }
+  if (
+    bytes.length >= PNG_SIGNATURE.length &&
+    PNG_SIGNATURE.every((expected, index) => bytes[index] === expected)
+  ) {
+    return 'png';
+  }
+  if (
+    bytes.length >= 12 &&
+    readAscii(bytes, 0, 4) === 'RIFF' &&
+    readAscii(bytes, 8, 4) === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  if (bytes.length >= 6) {
+    const header = readAscii(bytes, 0, 6);
+    if (header === 'GIF87a' || header === 'GIF89a') {
+      return 'gif';
+    }
+  }
+  if (
+    bytes.length >= 4 &&
+    ((bytes[0] === 0x49 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x2a &&
+      bytes[3] === 0x00) ||
+      (bytes[0] === 0x4d &&
+        bytes[1] === 0x4d &&
+        bytes[2] === 0x00 &&
+        bytes[3] === 0x2a))
+  ) {
+    return 'other-image';
+  }
+  if (
+    bytes.length >= 12 &&
+    readAscii(bytes, 4, 4) === 'ftyp' &&
+    ISOBMFF_IMAGE_BRANDS.has(readAscii(bytes, 8, 4).toLowerCase())
+  ) {
+    return 'other-image';
+  }
+  if (
+    bytes.length >= 14 &&
+    bytes[0] === 0x42 &&
+    bytes[1] === 0x4d &&
+    new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(
+      2,
+      true,
+    ) === bytes.length
+  ) {
+    return 'other-image';
+  }
+  return undefined;
+};
+
+const hasImageExtension = (fileName: string): boolean => {
+  const dot = fileName.lastIndexOf('.');
+  if (dot < 0) return false;
+  return IMAGE_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
+};
+
+const replaceFileExtension = (fileName: string, nextExt: string): string => {
+  const dot = fileName.lastIndexOf('.');
+  const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
+  return sanitizeFileName(`${stem}${nextExt}`);
+};
+
+const decodeBitmapFromImageFile = async (
+  file: File,
+): Promise<ImageBitmap | undefined> => {
+  if (typeof createImageBitmap !== 'function') return undefined;
+  try {
+    return await createImageBitmap(file, {
+      imageOrientation: 'from-image',
+      colorSpaceConversion: 'default',
+    });
+  } catch {
+    try {
+      return await createImageBitmap(file);
+    } catch {
+      return undefined;
+    }
+  }
+};
+
+const canvasToBlob = (
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality?: number,
+): Promise<Blob | null> =>
+  new Promise(resolve => {
+    canvas.toBlob(resolve, mimeType, quality);
+  });
+
+const tryBakeJpegOrientation = async (
+  file: File,
+): Promise<Uint8Array | undefined> => {
+  if (
+    typeof createImageBitmap !== 'function' ||
+    typeof document === 'undefined'
+  ) {
+    return undefined;
+  }
+  const canvas = document.createElement('canvas');
+  const context =
+    canvas.getContext('2d', { colorSpace: 'srgb' }) ?? canvas.getContext('2d');
+  if (!context) return undefined;
+
+  const bitmap = await decodeBitmapFromImageFile(file);
+  if (!bitmap) return undefined;
+  try {
+    if (
+      bitmap.width < 1 ||
+      bitmap.height < 1 ||
+      bitmap.width * bitmap.height > MAX_REENCODE_PIXELS
+    ) {
+      return undefined;
+    }
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+    if (!blob || blob.type !== 'image/jpeg') return undefined;
+    return stripImageMetadata(new Uint8Array(await blob.arrayBuffer()));
+  } catch {
+    return undefined;
+  } finally {
+    bitmap.close();
+  }
+};
+
+const reencodeOtherImage = async (
+  file: File,
+  sanitizedName: string,
+  maxBytes: number,
+): Promise<{ bytes: Uint8Array; mimeType: string; name: string }> => {
+  if (
+    typeof createImageBitmap !== 'function' ||
+    typeof document === 'undefined'
+  ) {
+    throw new Error(IMAGE_METADATA_STRIP_ERROR);
+  }
+  const canvas = document.createElement('canvas');
+  const context =
+    canvas.getContext('2d', { colorSpace: 'srgb' }) ?? canvas.getContext('2d');
+  if (!context) {
+    throw new Error(IMAGE_METADATA_STRIP_ERROR);
+  }
+  const bitmap = await decodeBitmapFromImageFile(file);
+  if (!bitmap) {
+    throw new Error(IMAGE_METADATA_STRIP_ERROR);
+  }
+  try {
+    if (
+      bitmap.width < 1 ||
+      bitmap.height < 1 ||
+      bitmap.width * bitmap.height > MAX_REENCODE_PIXELS
+    ) {
+      throw new Error(IMAGE_METADATA_STRIP_ERROR);
+    }
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+
+    const pngBlob = await canvasToBlob(canvas, 'image/png');
+    if (pngBlob && pngBlob.type === 'image/png') {
+      const strippedPng = stripImageMetadata(
+        new Uint8Array(await pngBlob.arrayBuffer()),
+      );
+      if (strippedPng.length >= 1 && strippedPng.length <= maxBytes) {
+        return {
+          bytes: strippedPng,
+          mimeType: 'image/png',
+          name: replaceFileExtension(sanitizedName, '.png'),
+        };
+      }
+    }
+
+    const webpBlob = await canvasToBlob(canvas, 'image/webp', 0.9);
+    if (webpBlob && webpBlob.type === 'image/webp') {
+      const strippedWebp = stripImageMetadata(
+        new Uint8Array(await webpBlob.arrayBuffer()),
+      );
+      if (strippedWebp.length >= 1 && strippedWebp.length <= maxBytes) {
+        return {
+          bytes: strippedWebp,
+          mimeType: 'image/webp',
+          name: replaceFileExtension(sanitizedName, '.webp'),
+        };
+      }
+    }
+    throw new Error(IMAGE_METADATA_STRIP_ERROR);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === IMAGE_METADATA_STRIP_ERROR
+    ) {
+      throw error;
+    }
+    throw new Error(IMAGE_METADATA_STRIP_ERROR);
+  } finally {
+    bitmap.close();
+  }
+};
+
+const MAGIC_DEFAULT_MIME: Record<
+  Exclude<DetectedImageMagic, 'other-image'>,
+  string
+> = {
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+
 export const prepareLocalFile = async (
   file: File,
   maxBytes: number,
@@ -134,13 +419,69 @@ export const prepareLocalFile = async (
     throw new Error(`File troppo grande: massimo ${formatFileSize(maxBytes)}.`);
   }
   const buffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  if (bytes.length < 1 || bytes.length > maxBytes) {
+  const rawBytes = new Uint8Array(buffer);
+  if (rawBytes.length < 1 || rawBytes.length > maxBytes) {
     throw new Error(`File troppo grande: massimo ${formatFileSize(maxBytes)}.`);
   }
+
+  let name = sanitizeFileName(file.name);
+  let mimeType = sanitizeFileMimeType(file.type);
+  let bytes: Uint8Array = rawBytes;
+
+  const detectedMagic = detectImageMagic(rawBytes);
+  const looksLikeImage =
+    detectedMagic !== undefined ||
+    mimeType.startsWith('image/') ||
+    hasImageExtension(name);
+
+  if (looksLikeImage) {
+    if (detectedMagic === 'jpeg') {
+      const orientation = readJpegExifOrientation(rawBytes);
+      let scrubbed: Uint8Array | undefined;
+      if (orientation >= 2 && orientation <= 8) {
+        scrubbed = await tryBakeJpegOrientation(file);
+      }
+      if (!scrubbed) {
+        try {
+          scrubbed = stripImageMetadata(rawBytes);
+        } catch {
+          throw new Error(IMAGE_METADATA_STRIP_ERROR);
+        }
+      }
+      bytes = scrubbed;
+      if (mimeType === 'application/octet-stream') {
+        mimeType = MAGIC_DEFAULT_MIME.jpeg;
+      }
+    } else if (
+      detectedMagic === 'png' ||
+      detectedMagic === 'webp' ||
+      detectedMagic === 'gif'
+    ) {
+      try {
+        bytes = stripImageMetadata(rawBytes);
+      } catch {
+        throw new Error(IMAGE_METADATA_STRIP_ERROR);
+      }
+      if (mimeType === 'application/octet-stream') {
+        mimeType = MAGIC_DEFAULT_MIME[detectedMagic];
+      }
+    } else {
+      const reencoded = await reencodeOtherImage(file, name, maxBytes);
+      bytes = reencoded.bytes;
+      mimeType = reencoded.mimeType;
+      name = reencoded.name;
+    }
+
+    if (bytes.length < 1 || bytes.length > maxBytes) {
+      throw new Error(
+        `File troppo grande: massimo ${formatFileSize(maxBytes)}.`,
+      );
+    }
+  }
+
   return {
-    name: sanitizeFileName(file.name),
-    mimeType: sanitizeFileMimeType(file.type),
+    name,
+    mimeType,
     size: bytes.length,
     bytes,
   };

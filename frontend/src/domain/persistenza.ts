@@ -139,8 +139,15 @@ export type PersistedChatFissate = {
   aggiornatoIl?: number;
 };
 
+export type PersistedChatArchiviate = {
+  chiavi: ChiaveChat[];
+  rimuoviAllArrivoMessaggio: boolean;
+  aggiornatoIl?: number;
+};
+
 export type PersistedState = {
   album?: PreferenzeAlbum;
+  chatArchiviate?: PersistedChatArchiviate;
   chatFissate?: PersistedChatFissate;
   conversazioni: PersistedConversazioni;
   gruppi?: PersistedGruppi;

@@ -10,6 +10,7 @@ import {
   fromBase64Url,
   toBase64Url,
 } from '../../infrastructure/encoding/base64Url';
+import { announceLocalSyncedAsset } from '../../infrastructure/media/assetSyncBridge';
 import {
   deleteContactAlbums,
   saveAlbum,
@@ -107,7 +108,7 @@ const directAlbumController = createDirectOfferTransferController<
     if (!images.length || images.length > MAX_IMAGES) {
       throw new Error(`Scegli da 1 a ${MAX_IMAGES} foto.`);
     }
-    images.forEach(validateWebP);
+    images.forEach(image => validateWebP(image, { allowIccp: false }));
     return {
       id: crypto.randomUUID(),
       images,
@@ -223,8 +224,10 @@ const directAlbumController = createDirectOfferTransferController<
       },
     };
   },
-  saveIncoming: (identity, peer, state) =>
-    saveAlbum(identity, peer, state.id, state.images),
+  saveIncoming: async (identity, peer, state) => {
+    await saveAlbum(identity, peer, state.id, state.images);
+    void announceLocalSyncedAsset('album', peer, state.id);
+  },
   buildReceivedMessage: (state, creatoIl) => ({
     id: state.id,
     direzione: 'ricevuto',

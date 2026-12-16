@@ -13,6 +13,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
+  ArrowLeft,
   BellOff,
   GripVertical,
   PanelLeftClose,
@@ -27,6 +28,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { useChatArchiviate } from '../../application/hooks/useChatArchiviate';
 import { useChatFissate } from '../../application/hooks/useChatFissate';
 import { useElencoConversazioni } from '../../application/hooks/useElencoConversazioni';
 import { useAzioniGruppi } from '../../application/hooks/useGruppi';
@@ -46,6 +48,7 @@ import {
   selectRichiesteContattoRicevute,
   type VoceChatElenco,
 } from '../../application/store/selectors';
+import { contaPartecipantiGruppoUnici } from '../../domain/chiamate';
 import type { ChiaveChat } from '../../domain/elencoChat';
 import {
   parseGroupId,
@@ -62,14 +65,26 @@ import {
   clearPendingContactLink,
   readPendingContactLink,
 } from '../../infrastructure/contacts/contactLink';
+import {
+  readArchiveRowCollapsed,
+  writeArchiveRowCollapsed,
+} from '../../infrastructure/layout/archiveRowPreference';
 import type { SearchChatKind } from '../../infrastructure/search/messageSearchIndex';
 import GlobalSearchPanel from '../conversation/GlobalSearchPanel';
 import { Button } from '../kit/Button';
+import { CheckboxField } from '../kit/Fields';
+import ArchivedChatsRow from './ArchivedChatsRow';
 import ChatContextMenu from './ChatContextMenu';
 import { contactField } from './contactField';
 import { contactStatusLabel, groupStatusPresentation } from './statusLabels';
+import { useArchivePullReveal } from './useArchivePullReveal';
 import { useChatContextTrigger } from './useChatContextTrigger';
 import { usePinnedChatDrag } from './usePinnedChatDrag';
+
+const MOBILE_MAX_WIDTH_PX = 720;
+
+const readIsMobileViewport = (): boolean =>
+  typeof window !== 'undefined' && window.innerWidth <= MOBILE_MAX_WIDTH_PX;
 
 const CreateGroupDialog = lazy(() => import('../groups/CreateGroupDialog'));
 const AddContactDialog = lazy(() => import('./AddContactDialog'));
@@ -320,9 +335,10 @@ const GroupRow = memo(
     silenziato,
     stato,
   }: GroupRowProps) => {
-    const callParticipantsCount = useSelector(
-      state => state.chiamate?.chiamateGruppoAttive[groupId]?.length ?? 0,
-    );
+    const callParticipantsCount = useSelector(state => {
+      const roster = state.chiamate?.chiamateGruppoAttive[groupId];
+      return roster ? contaPartecipantiGruppoUnici(roster) : 0;
+    });
     const { label, stateClass } = groupStatusPresentation(
       stato,
       onlineCount,
@@ -608,14 +624,64 @@ const ConversationList = () => {
     useRelazioni();
   const { alternaFissaChat, fissate, recenti, riordinaChatFissate } =
     useChatFissate();
+  const {
+    alternaArchiviaChat,
+    archiviate,
+    archivioAperto,
+    impostaRimuoviSuMessaggio,
+    impostaVistaArchivio,
+    riepilogo: riepilogoArchivio,
+    rimuoviAllArrivoMessaggio,
+  } = useChatArchiviate();
   const richiesteRicevute = useSelector(selectRichiesteContattoRicevute);
   const blocchi = useSelector(selectIdentitaBloccate);
+
+  const listRef = useRef<HTMLElement | null>(null);
+  const [archivioRidotto, setArchivioRidotto] = useState<boolean>(
+    readArchiveRowCollapsed,
+  );
+  const [isMobile, setIsMobile] = useState<boolean>(readIsMobileViewport);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      const next = readIsMobileViewport();
+      setIsMobile(current => (current === next ? current : next));
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (archivioAperto && archiviate.length === 0) {
+      impostaVistaArchivio(false);
+    }
+  }, [archiviate.length, archivioAperto, impostaVistaArchivio]);
+
+  const showArchivedView = archivioAperto && archiviate.length > 0;
+  const mobilePullEnabled =
+    isMobile && archivioRidotto && !showArchivedView && archiviate.length > 0;
+
+  const {
+    pulling: archivePulling,
+    readyToReveal: archiveReadyToReveal,
+    resetReveal: resetArchivePullReveal,
+    revealed: archiveMobileRevealed,
+  } = useArchivePullReveal({
+    containerRef: listRef,
+    enabled: mobilePullEnabled,
+  });
 
   const intenti = useMemo(
     () => voci.filter(voce => voce.tipo === 'intento'),
     [voci],
   );
-  const allChats = useMemo(() => [...fissate, ...recenti], [fissate, recenti]);
+  const allChats = useMemo(
+    () => [...fissate, ...recenti, ...archiviate],
+    [archiviate, fissate, recenti],
+  );
   const pinnedKeys = useMemo(() => fissate.map(voce => voce.chiave), [fissate]);
 
   const isDraggingRef = useRef<() => boolean>(() => false);
@@ -630,7 +696,7 @@ const ConversationList = () => {
     handleRowPointerDown,
     handleRowPointerMove,
     handleRowPointerUp,
-  } = useChatContextTrigger({ fissate, isDragActive, recenti });
+  } = useChatContextTrigger({ archiviate, fissate, isDragActive, recenti });
 
   const {
     announcement,
@@ -790,143 +856,64 @@ const ConversationList = () => {
     () => dispatch(pannelloContattiAlternato()),
     [dispatch],
   );
+  const handleOpenArchiveView = useCallback(() => {
+    if (collapsed) {
+      dispatch(pannelloContattiImpostato(false));
+    }
+    resetArchivePullReveal();
+    impostaVistaArchivio(true);
+  }, [collapsed, dispatch, impostaVistaArchivio, resetArchivePullReveal]);
+  const handleCloseArchiveView = useCallback(() => {
+    impostaVistaArchivio(false);
+  }, [impostaVistaArchivio]);
+  const handleToggleArchiveRowCollapsed = useCallback(() => {
+    setArchivioRidotto(current => {
+      const next = !current;
+      writeArchiveRowCollapsed(next);
+      return next;
+    });
+    resetArchivePullReveal();
+  }, [resetArchivePullReveal]);
 
   const isEmpty =
     richiesteRicevute.length === 0 &&
     invitiRicevuti.length === 0 &&
     intenti.length === 0 &&
     fissate.length === 0 &&
-    recenti.length === 0;
+    recenti.length === 0 &&
+    archiviate.length === 0;
 
   const canReorderPinned = fissate.length >= 2;
 
   return (
     <aside
+      ref={listRef}
       id="conversation-list"
       className="conversation-list"
-      aria-label="Conversazioni">
-      <div className="panel-title">
-        <h1>Conversazioni</h1>
-        <Button
-          variant="ghost"
-          className="sidebar-toggle icon-button"
-          onClick={toggleContacts}
-          aria-controls="conversation-list"
-          aria-expanded={!collapsed}
-          aria-label={collapsed ? 'Espandi contatti' : 'Riduci contatti'}
-          title={collapsed ? 'Espandi contatti' : 'Riduci contatti'}>
-          <PanelLeftClose size={22} aria-hidden="true" />
-        </Button>
-        <Button
-          variant="ghost"
-          className="global-search-trigger icon-button"
-          onClick={openGlobalSearch}
-          aria-label="Cerca in tutte le chat"
-          title="Cerca in tutte le chat (Ctrl+K)">
-          <Search size={20} aria-hidden="true" />
-        </Button>
-        <Button
-          className="create-group icon-button"
-          variant="ghost"
-          onClick={openGroupDialog}
-          aria-label="Crea gruppo"
-          title="Crea gruppo">
-          <Users size={22} aria-hidden="true" />
-        </Button>
-        <Button
-          className="add icon-button"
-          variant="ghost"
-          onClick={openDialog}
-          aria-label="Aggiungi contatto"
-          title="Aggiungi contatto">
-          <Plus size={24} aria-hidden="true" />
-        </Button>
-      </div>
-      {groupDialogOpen && (
-        <Suspense fallback={null}>
-          <CreateGroupDialog
-            open={groupDialogOpen}
-            onClose={closeGroupDialog}
-          />
-        </Suspense>
-      )}
-      {dialogOpen && (
-        <Suspense fallback={null}>
-          <AddContactDialog
-            key={prefilledTacitusId ?? 'manual'}
-            initialTacitusId={prefilledTacitusId}
-            open={dialogOpen}
-            onClose={closeDialog}
-          />
-        </Suspense>
-      )}
-      {!collapsed && globalSearchOpen && (
-        <GlobalSearchPanel
-          open={globalSearchOpen}
-          focusTrigger={globalSearchFocusTrigger}
-          onClose={closeGlobalSearch}
-          onSelectChat={handleGlobalSelectChat}
-          onSelectMessage={handleGlobalSelectMessage}
-        />
-      )}
-      {isEmpty ? (
-        <p className="empty">
-          Condividi il tuo QR o aggiungi il Tacitus ID di una persona.
-        </p>
-      ) : (
+      aria-label={showArchivedView ? 'Chat archiviate' : 'Conversazioni'}>
+      {showArchivedView ? (
         <>
-          {richiesteRicevute.map(richiesta => (
-            <ContactRequestRow
-              key={richiesta.tacitusId}
-              collapsed={collapsed}
-              richiesta={richiesta}
-              onAccept={accettaRichiesta}
-              onDecline={rifiutaRichiesta}
-              onBlock={bloccaRichiesta}
-              onExpand={toggleContacts}
+          <div className="panel-title archived-panel-title">
+            <Button
+              type="button"
+              variant="ghost"
+              className="archive-back icon-button"
+              onClick={handleCloseArchiveView}
+              aria-label="Torna alle conversazioni"
+              title="Torna alle conversazioni">
+              <ArrowLeft size={20} aria-hidden="true" />
+            </Button>
+            <h1>Chat archiviate</h1>
+          </div>
+          <div className="archived-settings-bar">
+            <CheckboxField
+              id="archive-unarchive-on-message"
+              label="Rimuovi dall'archivio all'arrivo di un messaggio"
+              checked={rimuoviAllArrivoMessaggio}
+              onCheckedChange={impostaRimuoviSuMessaggio}
             />
-          ))}
-          {invitiRicevuti.map(invito => (
-            <GroupInviteRow
-              key={invito.groupId}
-              collapsed={collapsed}
-              invito={invito}
-              onAccept={accettaInvito}
-              onDecline={rifiutaInvito}
-              onExpand={toggleContacts}
-            />
-          ))}
-          {intenti.map(voce => (
-            <IntentRow key={voce.tacitusId} tacitusId={voce.tacitusId} />
-          ))}
-          {fissate.length > 0 && (
-            <div
-              ref={pinnedListRef}
-              className={`pinned-chat-list${recenti.length > 0 ? ' has-recent' : ''}`}
-              role="list"
-              aria-label="Chat fissate">
-              {fissate.map(voce => (
-                <PinnedChatItem
-                  key={voce.chiave}
-                  voce={voce}
-                  connection={connection}
-                  collapsed={collapsed}
-                  canReorder={canReorderPinned}
-                  onSelectContact={seleziona}
-                  onSelectGroup={selezionaGruppo}
-                  onContextMenu={handleRowContextMenu}
-                  onRowPointerDown={handleRowPointerDown}
-                  onRowPointerMove={handleRowPointerMove}
-                  onRowPointerUp={handleRowPointerUp}
-                  onRowPointerCancel={handleRowPointerCancel}
-                  registerItemRef={registerItemRef}
-                  onItemPointerDown={handleItemPointerDown}
-                  onItemKeyDown={handleItemKeyDown}
-                />
-              ))}
-            </div>
-          )}
-          {recenti.map(voce =>
+          </div>
+          {archiviate.map(voce =>
             voce.tipo === 'gruppo' ? (
               <GroupRow
                 key={voce.chiave}
@@ -953,14 +940,178 @@ const ConversationList = () => {
             ),
           )}
         </>
-      )}
-      {blocchi.length > 0 && (
-        <section className="blocked-identities">
-          <h2>Identità bloccate</h2>
-          {blocchi.map(({ tacitusId }) => (
-            <BlockedRow key={tacitusId} tacitusId={tacitusId} />
-          ))}
-        </section>
+      ) : (
+        <>
+          <div className="panel-title">
+            <h1>Conversazioni</h1>
+            <Button
+              variant="ghost"
+              className="sidebar-toggle icon-button"
+              onClick={toggleContacts}
+              aria-controls="conversation-list"
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? 'Espandi contatti' : 'Riduci contatti'}
+              title={collapsed ? 'Espandi contatti' : 'Riduci contatti'}>
+              <PanelLeftClose size={22} aria-hidden="true" />
+            </Button>
+            <Button
+              variant="ghost"
+              className="global-search-trigger icon-button"
+              onClick={openGlobalSearch}
+              aria-label="Cerca in tutte le chat"
+              title="Cerca in tutte le chat (Ctrl+K)">
+              <Search size={20} aria-hidden="true" />
+            </Button>
+            <Button
+              className="create-group icon-button"
+              variant="ghost"
+              onClick={openGroupDialog}
+              aria-label="Crea gruppo"
+              title="Crea gruppo">
+              <Users size={22} aria-hidden="true" />
+            </Button>
+            <Button
+              className="add icon-button"
+              variant="ghost"
+              onClick={openDialog}
+              aria-label="Aggiungi contatto"
+              title="Aggiungi contatto">
+              <Plus size={24} aria-hidden="true" />
+            </Button>
+          </div>
+          {groupDialogOpen && (
+            <Suspense fallback={null}>
+              <CreateGroupDialog
+                open={groupDialogOpen}
+                onClose={closeGroupDialog}
+              />
+            </Suspense>
+          )}
+          {dialogOpen && (
+            <Suspense fallback={null}>
+              <AddContactDialog
+                key={prefilledTacitusId ?? 'manual'}
+                initialTacitusId={prefilledTacitusId}
+                open={dialogOpen}
+                onClose={closeDialog}
+              />
+            </Suspense>
+          )}
+          {!collapsed && globalSearchOpen && (
+            <GlobalSearchPanel
+              open={globalSearchOpen}
+              focusTrigger={globalSearchFocusTrigger}
+              onClose={closeGlobalSearch}
+              onSelectChat={handleGlobalSelectChat}
+              onSelectMessage={handleGlobalSelectMessage}
+            />
+          )}
+          {archiviate.length > 0 && (
+            <ArchivedChatsRow
+              riepilogo={riepilogoArchivio}
+              archivioRidotto={archivioRidotto}
+              isMobile={isMobile}
+              mobileRevealed={archiveMobileRevealed}
+              pulling={archivePulling}
+              readyToReveal={archiveReadyToReveal}
+              onOpenArchive={handleOpenArchiveView}
+              onToggleCollapsed={handleToggleArchiveRowCollapsed}
+            />
+          )}
+          {isEmpty ? (
+            <p className="empty">
+              Condividi il tuo QR o aggiungi il Tacitus ID di una persona.
+            </p>
+          ) : (
+            <>
+              {richiesteRicevute.map(richiesta => (
+                <ContactRequestRow
+                  key={richiesta.tacitusId}
+                  collapsed={collapsed}
+                  richiesta={richiesta}
+                  onAccept={accettaRichiesta}
+                  onDecline={rifiutaRichiesta}
+                  onBlock={bloccaRichiesta}
+                  onExpand={toggleContacts}
+                />
+              ))}
+              {invitiRicevuti.map(invito => (
+                <GroupInviteRow
+                  key={invito.groupId}
+                  collapsed={collapsed}
+                  invito={invito}
+                  onAccept={accettaInvito}
+                  onDecline={rifiutaInvito}
+                  onExpand={toggleContacts}
+                />
+              ))}
+              {intenti.map(voce => (
+                <IntentRow key={voce.tacitusId} tacitusId={voce.tacitusId} />
+              ))}
+              {fissate.length > 0 && (
+                <div
+                  ref={pinnedListRef}
+                  className={`pinned-chat-list${recenti.length > 0 ? ' has-recent' : ''}`}
+                  role="list"
+                  aria-label="Chat fissate">
+                  {fissate.map(voce => (
+                    <PinnedChatItem
+                      key={voce.chiave}
+                      voce={voce}
+                      connection={connection}
+                      collapsed={collapsed}
+                      canReorder={canReorderPinned}
+                      onSelectContact={seleziona}
+                      onSelectGroup={selezionaGruppo}
+                      onContextMenu={handleRowContextMenu}
+                      onRowPointerDown={handleRowPointerDown}
+                      onRowPointerMove={handleRowPointerMove}
+                      onRowPointerUp={handleRowPointerUp}
+                      onRowPointerCancel={handleRowPointerCancel}
+                      registerItemRef={registerItemRef}
+                      onItemPointerDown={handleItemPointerDown}
+                      onItemKeyDown={handleItemKeyDown}
+                    />
+                  ))}
+                </div>
+              )}
+              {recenti.map(voce =>
+                voce.tipo === 'gruppo' ? (
+                  <GroupRow
+                    key={voce.chiave}
+                    {...voce}
+                    connection={connection}
+                    onSelect={selezionaGruppo}
+                    onContextMenu={handleRowContextMenu}
+                    onRowPointerDown={handleRowPointerDown}
+                    onRowPointerMove={handleRowPointerMove}
+                    onRowPointerUp={handleRowPointerUp}
+                    onRowPointerCancel={handleRowPointerCancel}
+                  />
+                ) : (
+                  <ConversationRow
+                    key={voce.chiave}
+                    {...voce}
+                    onSelect={seleziona}
+                    onContextMenu={handleRowContextMenu}
+                    onRowPointerDown={handleRowPointerDown}
+                    onRowPointerMove={handleRowPointerMove}
+                    onRowPointerUp={handleRowPointerUp}
+                    onRowPointerCancel={handleRowPointerCancel}
+                  />
+                ),
+              )}
+            </>
+          )}
+          {blocchi.length > 0 && (
+            <section className="blocked-identities">
+              <h2>Identità bloccate</h2>
+              {blocchi.map(({ tacitusId }) => (
+                <BlockedRow key={tacitusId} tacitusId={tacitusId} />
+              ))}
+            </section>
+          )}
+        </>
       )}
       <div className="sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
@@ -968,6 +1119,7 @@ const ConversationList = () => {
       <ChatContextMenu
         target={contextMenuTarget}
         onTogglePin={alternaFissaChat}
+        onToggleArchive={alternaArchiviaChat}
         onReorder={riordinaChatFissate}
         onClose={closeContextMenu}
       />

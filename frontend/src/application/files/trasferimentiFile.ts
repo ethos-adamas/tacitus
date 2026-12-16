@@ -16,6 +16,7 @@ import {
   type DirectFileFrame,
 } from '../../infrastructure/files/fileTransfer';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import { announceLocalSyncedAsset } from '../../infrastructure/media/assetSyncBridge';
 import type { ContenutoMessaggio } from '../../infrastructure/messaging/contenutiMessaggio';
 import {
   deleteContactAlbums,
@@ -275,11 +276,12 @@ const directFileController = createDirectOfferTransferController<
       },
     };
   },
-  saveIncoming: (identity, peer, state) => {
+  saveIncoming: async (identity, peer, state) => {
     if (!state.buffer) {
       throw new Error('File ricevuto non valido.');
     }
-    return saveFile(identity, peer, state.meta, state.buffer);
+    await saveFile(identity, peer, state.meta, state.buffer);
+    void announceLocalSyncedAsset('file', peer, state.meta.id);
   },
   buildReceivedMessage: (state, creatoIl) => ({
     id: state.meta.id,
@@ -378,11 +380,14 @@ const groupFileController = createGroupBroadcastTransferController<
       progressText: result.progressText,
     };
   },
-  saveIncoming: (identity, groupId, state) => {
+  saveIncoming: async (identity, groupId, state, isOwnSibling) => {
     if (!state.buffer) {
       throw new Error('File ricevuto nel gruppo non valido.');
     }
-    return saveFile(identity, groupId, state.meta, state.buffer);
+    await saveFile(identity, groupId, state.meta, state.buffer);
+    if (!isOwnSibling) {
+      void announceLocalSyncedAsset('file', groupId, state.meta.id);
+    }
   },
   buildReceivedMessage: (state, fromId, nickname, creatoIl) => ({
     id: state.meta.id,
@@ -431,6 +436,7 @@ export const riceviFrameFileGruppo = (
   nickname: string,
   frame: GroupFileFrame,
   suppressNotification: boolean,
+  fromDeviceId?: string,
 ): Promise<void> =>
   groupFileController.receive(
     groupId,
@@ -438,6 +444,7 @@ export const riceviFrameFileGruppo = (
     nickname,
     frame,
     suppressNotification,
+    fromDeviceId,
   );
 
 export const salvaFileLocale = async (

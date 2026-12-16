@@ -120,6 +120,7 @@ export type GroupTransferStrategy<
     identity: LocalIdentity,
     groupId: GroupId,
     state: TIncomingState,
+    isOwnSibling?: boolean,
   ) => Promise<void>;
   buildReceivedMessage: (
     state: TIncomingState,
@@ -141,6 +142,7 @@ export type GroupBroadcastTransferController<
     nickname: string,
     frame: TFrame,
     suppressNotification: boolean,
+    fromDeviceId?: string,
   ) => Promise<void>;
   cancel: (groupId?: GroupId, fromId?: TacitusId) => void;
   registerListeners: (
@@ -166,6 +168,8 @@ export const createGroupBroadcastTransferController = <
     key: string;
     groupId: GroupId;
     fromId: TacitusId;
+    fromDeviceId?: string;
+    isOwnSibling: boolean;
     nickname: string;
     state: TIncomingState;
     timer?: ReturnType<typeof setTimeout>;
@@ -267,15 +271,46 @@ export const createGroupBroadcastTransferController = <
       ? state.identitaLocale.identita.tacitusId
       : leggiIdentitaLocale().tacitusId;
 
+  const localDeviceIdFromState = (
+    state: Partial<RootState>,
+  ): string | undefined => {
+    if (state.dispositivi?.deviceIdLocale) {
+      return state.dispositivi.deviceIdLocale;
+    }
+    try {
+      return leggiIdentitaLocale().deviceId;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const isOwnSiblingSender = (
+    state: Partial<RootState>,
+    fromId: TacitusId,
+    fromDeviceId?: string,
+  ): boolean => {
+    if (fromId !== ownIdFromState(state)) return false;
+    if (!fromDeviceId || fromDeviceId === 'legacy') return false;
+    const localDeviceId = localDeviceIdFromState(state);
+    return !localDeviceId || fromDeviceId !== localDeviceId;
+  };
+
   const allowedIncoming = (
     state: Partial<RootState> & Pick<RootState, 'album' | 'gruppi'>,
     groupId: GroupId,
     fromId: TacitusId,
+    fromDeviceId?: string,
   ): boolean => {
-    if (!state.album?.preferenze?.abilitate) return false;
     const gruppo = state.gruppi?.perGruppo?.[groupId];
     if (!gruppo || gruppo.stato !== 'attivo') return false;
-    if (fromId === ownIdFromState(state)) return false;
+    const ownId = ownIdFromState(state);
+    if (fromId === ownId) {
+      if (!isOwnSiblingSender(state, fromId, fromDeviceId)) return false;
+      const member = gruppo.membri[fromId];
+      const revoked = gruppo.revoche[fromId];
+      return Boolean(member && (!revoked || revoked.epoca < member.epoca));
+    }
+    if (!state.album?.preferenze?.abilitate) return false;
     if (state.relazioni?.blocchi?.[fromId]) return false;
     const member = gruppo.membri[fromId];
     const revoked = gruppo.revoche[fromId];
@@ -456,10 +491,11 @@ export const createGroupBroadcastTransferController = <
     nickname: string,
     frame: TFrame,
     suppressNotification: boolean,
+    fromDeviceId?: string,
   ): Promise<void> => {
     if (!store) return;
     const state = store.getState();
-    if (!allowedIncoming(state, groupId, fromId)) return;
+    if (!allowedIncoming(state, groupId, fromId, fromDeviceId)) return;
     const key = transferKey(groupId, fromId, frame.id);
     const kind = strategy.classifyFrame(frame);
 
@@ -475,6 +511,8 @@ export const createGroupBroadcastTransferController = <
         key,
         groupId,
         fromId,
+        ...(fromDeviceId !== undefined ? { fromDeviceId } : {}),
+        isOwnSibling: isOwnSiblingSender(state, fromId, fromDeviceId),
         nickname,
         state: transferState,
       };
@@ -495,7 +533,15 @@ export const createGroupBroadcastTransferController = <
     try {
       const isStillActive = () =>
         incoming.get(key) === transfer &&
-        Boolean(store && allowedIncoming(store.getState(), groupId, fromId));
+        Boolean(
+          store &&
+          allowedIncoming(
+            store.getState(),
+            groupId,
+            fromId,
+            transfer.fromDeviceId,
+          ),
+        );
       const applied = await strategy.applyIncomingChunk(
         transfer.state,
         frame,
@@ -510,6 +556,7 @@ export const createGroupBroadcastTransferController = <
           leggiIdentitaLocale(),
           groupId,
           transfer.state,
+          transfer.isOwnSibling,
         );
         if (!isStillActive()) {
           await strategy
@@ -517,18 +564,21 @@ export const createGroupBroadcastTransferController = <
             .catch(() => undefined);
           return;
         }
+        const receivedMessage = strategy.buildReceivedMessage(
+          transfer.state,
+          fromId,
+          nickname,
+          Date.now(),
+        );
         store.dispatch(
           messaggioGruppoRicevuto({
             groupId,
-            messaggio: strategy.buildReceivedMessage(
-              transfer.state,
-              fromId,
-              nickname,
-              Date.now(),
-            ),
+            messaggio: transfer.isOwnSibling
+              ? { ...receivedMessage, direzione: 'inviato' }
+              : receivedMessage,
           }),
         );
-        if (!suppressNotification) {
+        if (!suppressNotification && !transfer.isOwnSibling) {
           store.dispatch(notificaGruppoRichiesta(groupId));
         }
         removeIncoming(transfer);
@@ -629,7 +679,9 @@ export const createGroupBroadcastTransferController = <
       effect: ({ payload: enabled }) => {
         if (!enabled) {
           for (const transfer of [...incoming.values()]) {
-            removeIncoming(transfer);
+            if (!transfer.isOwnSibling) {
+              removeIncoming(transfer);
+            }
           }
         }
       },

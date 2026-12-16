@@ -8,6 +8,7 @@ import { parseTacitusId } from '../../../domain/tacitusId';
 import GroupCallActiveBar from '../GroupCallActiveBar';
 import IncomingCallBanner from '../IncomingCallBanner';
 import MiniCallBar from '../MiniCallBar';
+import SiblingCallBanner from '../SiblingCallBanner';
 
 const ALICE_ID = parseTacitusId('01234-56789-ABCDE-FGHJK-MNPQR0');
 const BOB_ID = parseTacitusId('11234-56789-ABCDE-FGHJK-MNPQR1');
@@ -186,8 +187,106 @@ describe('MiniCallBar, IncomingCallBanner & GroupCallActiveBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Unisciti' }));
     fireEvent.click(screen.getByRole('button', { name: 'Con video' }));
 
-    // Then: entrambi i pulsanti invocano i rispettivi callback
+    // Then: entrambi i pulsanti invocano i rispettivi callback e il pulsante video preserva aria-label su mobile
+    expect(
+      screen
+        .getByRole('button', { name: 'Con video' })
+        .getAttribute('aria-label'),
+    ).toBe('Con video');
     expect(onJoinAudio).toHaveBeenCalledTimes(1);
     expect(onJoinVideo).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplica i partecipanti multi-dispositivo in GroupCallActiveBar usando le identità uniche', () => {
+    // Given: Alice presente con 2 dispositivi e Bob con 1 dispositivo nella stanza di gruppo
+    render(
+      <GroupCallActiveBar
+        partecipanti={[
+          { tacitusId: ALICE_ID, deviceId: 'dev-1', video: false },
+          { tacitusId: ALICE_ID, deviceId: 'dev-2', video: true },
+          { tacitusId: BOB_ID, deviceId: 'dev-3', video: false },
+        ]}
+        onJoinAudio={vi.fn()}
+        onJoinVideo={vi.fn()}
+      />,
+    );
+
+    // Then: conta 2 partecipanti unici (non 3 dispositivi)
+    expect(
+      screen.getByText('Chiamata vocale attiva · 2 partecipanti'),
+    ).toBeTruthy();
+  });
+
+  it('renderizza SiblingCallBanner in stile Teams con Trasferisci e Aggiungi questo dispositivo, nome dispositivo e variante globale', () => {
+    // Given: chiamata attiva su altro dispositivo senza nome noto, poi con nome Portatile e variante globale
+    const onTransfer = vi.fn();
+    const onJoinCompanion = vi.fn();
+
+    const { rerender } = render(
+      <SiblingCallBanner
+        onTransfer={onTransfer}
+        onJoinCompanion={onJoinCompanion}
+      />,
+    );
+
+    // Then: testo predefinito e pulsanti chiari senza badge decorativi
+    expect(
+      screen.getByText('Chiamata attiva su un altro dispositivo'),
+    ).toBeTruthy();
+    const transferBtn = screen.getByRole('button', {
+      name: 'Trasferisci su questo dispositivo',
+    });
+    const companionBtn = screen.getByRole('button', {
+      name: 'Aggiungi questo dispositivo',
+    });
+    expect(companionBtn.getAttribute('title')).toBe(
+      'Microfono e fotocamera disattivati',
+    );
+
+    // When: clicca Trasferisci e Aggiungi
+    fireEvent.click(transferBtn);
+    fireEvent.click(companionBtn);
+
+    // Then: invoca i rispettivi callback
+    expect(onTransfer).toHaveBeenCalledTimes(1);
+    expect(onJoinCompanion).toHaveBeenCalledTimes(1);
+
+    // When: passa nome dispositivo, titolo chat, partecipanti e variante global
+    rerender(
+      <SiblingCallBanner
+        variant="global"
+        titoloChat="Sala Team"
+        nomeDispositivo="Portatile"
+        numeroPartecipanti={2}
+        disabled
+        onTransfer={onTransfer}
+        onJoinCompanion={onJoinCompanion}
+      />,
+    );
+
+    // Then: mostra intestazione completa con classe is-global e pulsanti disabilitati
+    const region = screen.getByRole('region', {
+      name: 'Chiamata attiva su Portatile con Sala Team',
+    });
+    expect(region.className).toContain('is-global');
+    expect(
+      screen.getByText(
+        'Chiamata attiva su Portatile · Sala Team · 2 partecipanti',
+      ),
+    ).toBeTruthy();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Trasferisci su questo dispositivo',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Aggiungi questo dispositivo',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
   });
 });

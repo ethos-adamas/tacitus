@@ -19,8 +19,10 @@ import initWasm, {
   normalizeGroupName,
   normalizeNickname,
   parseGroupId as parseProtocolGroupId,
+  readJpegExifOrientation as wasmReadJpegExifOrientation,
   reconnectReceiptPayload,
   solveContactRequestPow,
+  stripImageMetadata as wasmStripImageMetadata,
   verifyContactRequestPow,
   verifyDeviceCertificate,
   verifyDeviceRevocation,
@@ -74,6 +76,12 @@ export const initProtocol = (
 export const initProtocolSync = (
   module: { module: SyncInitInput } | SyncInitInput,
 ): InitOutput => initSync(module);
+
+export const stripImageMetadata = (bytes: Uint8Array): Uint8Array =>
+  wasmStripImageMetadata(bytes);
+
+export const readJpegExifOrientation = (bytes: Uint8Array): number =>
+  wasmReadJpegExifOrientation(bytes);
 
 /**
  * Allocates an owned WASM IdentityDocument for APIs that take ownership (e.g. PeerSession).

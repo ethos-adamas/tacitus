@@ -8,6 +8,7 @@ import { erroreMostrato } from '../../application/store/feedbackSlice';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import {
   selectBozzaConversazione,
+  selectChiamateAltriDispositivi,
   selectStatoContatto,
   type ConversazioneAttivaView,
 } from '../../application/store/selectors';
@@ -30,6 +31,7 @@ import {
 import type { TacitusId } from '../../domain/tacitusId';
 import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
 import CallStage from '../calls/CallStage';
+import SiblingCallBanner from '../calls/SiblingCallBanner';
 import { useCallStageControls } from '../calls/useCallStageControls';
 import { contactField } from '../contacts/contactField';
 import { contactStatusLabel } from '../contacts/statusLabels';
@@ -205,6 +207,7 @@ const ConversationContent = ({
     visitaReazione,
   } = useScambioMessaggi(contact.tacitusId);
   const {
+    aggiungiQuestoDispositivoAChiamata,
     availableDevices,
     avviaChiamataContatto,
     chiamataAttiva,
@@ -223,13 +226,36 @@ const ConversationContent = ({
     selectedVideoDeviceId,
     streamsVersion,
     supportsScreenShare,
+    trasferisciChiamataSuQuestoDispositivo,
     volumiPartecipanti,
   } = useCallStageControls();
+  const chiamateAltriDispositivi = useSelector(selectChiamateAltriDispositivi);
+  const dispositivi = useSelector(state => state.dispositivi.dispositivi);
+  const siblingCall = useMemo(
+    () =>
+      !chiamataAttiva
+        ? Object.values(chiamateAltriDispositivi).find(
+            item =>
+              item.scopeKind === 'contatto' &&
+              item.scopeId === contact.tacitusId,
+          )
+        : undefined,
+    [chiamataAttiva, chiamateAltriDispositivi, contact.tacitusId],
+  );
+  const siblingDeviceName = useMemo(
+    () =>
+      siblingCall
+        ? dispositivi.find(item => item.deviceId === siblingCall.ownerDeviceId)
+            ?.label
+        : undefined,
+    [dispositivi, siblingCall],
+  );
   const displayName = nomeVisualizzatoContatto(contact);
   const isRenamed = haNicknameLocale(contact);
   const headerField = contactField(contact.tacitusId);
   const callDisabledReason = (() => {
     if (chiamataAttiva) return 'Hai già una chiamata attiva';
+    if (siblingCall) return 'Chiamata già attiva su un altro dispositivo';
     if (connection !== 'online') return 'Connessione al server assente';
     if (!contactOnline) return 'Il contatto deve essere online per chiamare';
     if (secureSession !== 'pronta') return 'Sessione sicura non ancora pronta';
@@ -331,6 +357,16 @@ const ConversationContent = ({
   const handleStartVideoCall = useCallback(() => {
     void avviaChiamataContatto(contact.tacitusId, { video: true });
   }, [avviaChiamataContatto, contact.tacitusId]);
+
+  const handleTransferSiblingCall = useCallback(() => {
+    if (!siblingCall) return;
+    void trasferisciChiamataSuQuestoDispositivo(siblingCall.ownerDeviceId);
+  }, [siblingCall, trasferisciChiamataSuQuestoDispositivo]);
+
+  const handleJoinSiblingCallCompanion = useCallback(() => {
+    if (!siblingCall) return;
+    void aggiungiQuestoDispositivoAChiamata(siblingCall.ownerDeviceId);
+  }, [aggiungiQuestoDispositivoAChiamata, siblingCall]);
 
   const resolveCallParticipantName = useCallback(
     (tacitusId: TacitusId) =>
@@ -480,6 +516,13 @@ const ConversationContent = ({
             onSelectAudioDevice={handleSelectAudioDevice}
             onSelectVideoDevice={handleSelectVideoDevice}
             onChangeParticipantVolume={handleChangeParticipantVolume}
+          />
+        ) : siblingCall && relationship.stato === 'attiva' ? (
+          <SiblingCallBanner
+            nomeDispositivo={siblingDeviceName}
+            disabled={connection !== 'online' || secureSession !== 'pronta'}
+            onTransfer={handleTransferSiblingCall}
+            onJoinCompanion={handleJoinSiblingCallCompanion}
           />
         ) : undefined
       }

@@ -28,6 +28,10 @@ import {
   type CallManager,
 } from '../callManager';
 import type {
+  SiblingCallReceiver,
+  SiblingCallTransport,
+} from '../siblingCallBridge';
+import type {
   SFrameTransformHandle,
   WebRtcAdapter,
   WebRtcPeerConnectionPort,
@@ -206,6 +210,7 @@ const createStatefulUnifiedPlanPc = (
         t: MediaStreamTrack,
         s: readonly MediaStream[],
         r?: RTCRtpReceiver,
+        tx?: RTCRtpTransceiver,
       ) => void)
     | undefined;
   let connCb: ((s: RTCPeerConnectionState) => void) | undefined;
@@ -479,7 +484,7 @@ const createStatefulUnifiedPlanPc = (
 
           signalingState = 'have-remote-offer';
           for (const t of tracksToEmit) {
-            trackCb?.(t.receiver.track, [], t.receiver);
+            trackCb?.(t.receiver.track, [], t.receiver, t);
           }
           return;
         }
@@ -515,7 +520,7 @@ const createStatefulUnifiedPlanPc = (
           rollbackSnapshots = undefined;
           signalingState = 'stable';
           for (const t of tracksToEmit) {
-            trackCb?.(t.receiver.track, [], t.receiver);
+            trackCb?.(t.receiver.track, [], t.receiver, t);
           }
         }
       }),
@@ -649,6 +654,7 @@ type ChaosNode = {
     peerId: TacitusId;
     deviceId?: string;
   }>;
+  siblingReceiver?: SiblingCallReceiver;
   dispose: () => void;
 };
 
@@ -729,6 +735,7 @@ const createDistributedChaosNetwork = () => {
     deviceId: string;
     fingerprint: string;
     supportsDisplayMedia?: boolean;
+    failGetUserMediaAudio?: boolean;
   }): ChaosNode => {
     const key = chiavePartecipanteChiamata(params.tacitusId, params.deviceId);
     const store = createNodeStore(params.deviceId);
@@ -795,6 +802,11 @@ const createDistributedChaosNetwork = () => {
         return handle;
       },
       getUserMedia: async constraints => {
+        if (constraints.audio && params.failGetUserMediaAudio) {
+          const err = new Error('Microphone not found');
+          err.name = 'NotFoundError';
+          throw err;
+        }
         const tracks: FakeTrack[] = [];
         if (constraints.audio) {
           tracks.push(
@@ -1057,6 +1069,47 @@ const createDistributedChaosNetwork = () => {
       stop: vi.fn(),
     };
 
+    let registeredSiblingReceiver: SiblingCallReceiver | undefined;
+
+    const siblingTransport: SiblingCallTransport = {
+      sendControl: async (envelope, toDeviceId) => {
+        const siblings = (nodesByTacitusId.get(params.tacitusId) ?? []).filter(
+          candidate =>
+            candidate.deviceId !== params.deviceId &&
+            (toDeviceId === undefined || candidate.deviceId === toDeviceId),
+        );
+        for (const sibling of siblings) {
+          enqueue({
+            fromNodeKey: key,
+            toNodeKey: sibling.key,
+            label: `sibling.${envelope.kind}`,
+            deliver: () =>
+              sibling.siblingReceiver?.onControlEnvelope(
+                params.deviceId,
+                envelope,
+              ),
+          });
+        }
+      },
+      sendWebRtcSignal: async (toDeviceId, signalKind, payload) => {
+        const sibling = (nodesByTacitusId.get(params.tacitusId) ?? []).find(
+          candidate => candidate.deviceId === toDeviceId,
+        );
+        if (!sibling) return;
+        enqueue({
+          fromNodeKey: key,
+          toNodeKey: sibling.key,
+          label: `sibling.${signalKind}`,
+          deliver: () =>
+            sibling.siblingReceiver?.onWebRtcSignal(
+              params.deviceId,
+              signalKind,
+              payload,
+            ),
+        });
+      },
+    };
+
     const manager = createCallManager({
       dispatch: store.dispatch,
       getState: store.getState,
@@ -1081,6 +1134,13 @@ const createDistributedChaosNetwork = () => {
           ...(deviceId ? { deviceId } : {}),
         });
       },
+      siblingTransport,
+      registerSiblingReceiver: receiver => {
+        registeredSiblingReceiver = receiver;
+        if (nodeRef) {
+          nodeRef.siblingReceiver = receiver;
+        }
+      },
     });
 
     nodeRef = {
@@ -1096,6 +1156,7 @@ const createDistributedChaosNetwork = () => {
       sent1to1Ice,
       sentGroupJoinCalls,
       pairwiseRepairRequests,
+      siblingReceiver: registeredSiblingReceiver,
       dispose: () => manager.dispose(),
     };
 
@@ -1922,5 +1983,217 @@ describe('Layer 1 — Distributed Multi-Node Call Chaos Simulator', () => {
       net.disposeAll();
       vi.useRealTimers();
     }
+  });
+
+  it('10. Joiner audio-only in chiamata di gruppo riceve il video del partecipante esistente al PRIMO round-trip (recvonly) e promuove lo stesso transceiver accendendo la webcam (B3, B4)', async () => {
+    // Given: Bob è già in chiamata di gruppo con video ON; Alice (ALICE_ID < BOB_ID -> offerer!) entra solo audio
+    const net = createDistributedChaosNetwork();
+    const bob = net.addNode({
+      name: 'bob',
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: makeFingerprint('B0'),
+    });
+    const alice = net.addNode({
+      name: 'alice',
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: makeFingerprint('A0'),
+    });
+
+    await bob.manager.entraChiamataGruppo(GROUP_ID, { video: true });
+    await net.drain();
+
+    // When: Alice entra con video: false -> la sua prima offerta include m=video recvonly
+    await alice.manager.entraChiamataGruppo(GROUP_ID, { video: false });
+    await net.drain();
+
+    // Then: 1 solo offer/answer round-trip (zero rinegoziazioni extra!), Alice vede già il video di Bob!
+    expect(alice.peerConnections).toHaveLength(1);
+    expect(alice.peerConnections[0].localDescriptions).toHaveLength(1);
+    expect(alice.peerConnections[0].port.getSignalingState()).toBe('stable');
+    expect(bob.peerConnections[0].port.getSignalingState()).toBe('stable');
+    expect(
+      alice.manager.getRemoteStream(bob.key)?.getVideoTracks() ?? [],
+    ).toHaveLength(1);
+    const aliceVideoTxBefore = alice.peerConnections[0].transceivers.find(
+      t => t.kind === 'video',
+    );
+    expect(aliceVideoTxBefore).toBeDefined();
+    expect(aliceVideoTxBefore!.currentDirection).toBe('recvonly');
+    // SFrame è stato agganciato proattivamente anche al sender del transceiver recvonly
+    expect(
+      alice.sframeRecords[0].attachedSenders.has(aliceVideoTxBefore!.sender),
+    ).toBe(true);
+
+    // When: Alice accende la webcam mid-call -> riusa lo stesso transceiver (stesso mid, zero duplicati)
+    await alice.manager.alternaWebcam();
+    await net.drain();
+
+    // Then: entrambi ricevono video bidirezionale sullo stesso mid senza transceiver video duplicati
+    const aliceVideoTransceivers = alice.peerConnections[0].transceivers.filter(
+      t => t.kind === 'video' && !t.stopped,
+    );
+    expect(aliceVideoTransceivers).toHaveLength(1);
+    expect(aliceVideoTransceivers[0].mid).toBe(aliceVideoTxBefore!.mid);
+    expect(aliceVideoTransceivers[0].currentDirection).toBe('sendrecv');
+    expect(
+      bob.manager.getRemoteStream(alice.key)?.getVideoTracks() ?? [],
+    ).toHaveLength(1);
+
+    net.disposeAll();
+  });
+
+  it('11. Chiamata 1:1 Teams-style: Companion senza mic + sibling WebRTC PC + camera handoff + device_leave + Transfer su 3° dispositivo + hangup finale', async () => {
+    // Given: Alice Phone, Alice Laptop (senza microfono -> fallback receive-only), Alice Tablet, e Bob Desktop
+    const net = createDistributedChaosNetwork();
+    const alicePhone = net.addNode({
+      name: 'alice-phone',
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-phone',
+      fingerprint: makeFingerprint('A1'),
+    });
+    const aliceLaptop = net.addNode({
+      name: 'alice-laptop',
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-laptop',
+      fingerprint: makeFingerprint('A2'),
+      failGetUserMediaAudio: true,
+    });
+    const aliceTablet = net.addNode({
+      name: 'alice-tablet',
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-tablet',
+      fingerprint: makeFingerprint('A3'),
+    });
+    const bobDesktop = net.addNode({
+      name: 'bob-desktop',
+      tacitusId: BOB_ID,
+      deviceId: 'dev-bob',
+      fingerprint: makeFingerprint('B1'),
+    });
+
+    // When: Alice Phone chiama Bob Desktop (con supporto multi-dispositivo)
+    await alicePhone.manager.avviaChiamataContatto(BOB_ID, { video: false });
+    await net.drain();
+    await bobDesktop.manager.accettaChiamataInArrivo({ video: false });
+    await net.drain();
+    net.markAllPeersConnected();
+
+    // Then: Alice Laptop ha ricevuto call.sibling_state da Alice Phone
+    expect(
+      aliceLaptop.store.getState().chiamate.chiamateAltriDispositivi[
+        'dev-phone'
+      ],
+    ).toMatchObject({
+      scopeKind: 'contatto',
+      scopeId: BOB_ID,
+      remoteSupportsMultiDevice: true,
+      remotePeerDevices: ['dev-bob'],
+    });
+
+    // When: Alice Laptop si unisce come Companion (senza mic -> receive-only)
+    const joinedCompanion =
+      await aliceLaptop.manager.uniscitiChiamataAltroDispositivo(
+        'dev-phone',
+        'companion',
+      );
+    expect(joinedCompanion).toBe(true);
+    await net.drain();
+    net.markAllPeersConnected();
+
+    // Then: Alice Laptop è muto, connesso sia a Bob Desktop sia ad Alice Phone via sibling WebRTC PC
+    expect(
+      aliceLaptop.store.getState().chiamate.chiamataAttiva?.audioMuto,
+    ).toBe(true);
+    expect(
+      aliceLaptop.manager.getRemoteStream(bobDesktop.key)?.getAudioTracks() ??
+        [],
+    ).toHaveLength(1);
+    expect(
+      Object.keys(
+        bobDesktop.store.getState().chiamate.chiamataAttiva?.partecipanti ?? {},
+      ),
+    ).toHaveLength(2);
+
+    // When: Alice Phone accende la webcam -> sia Bob sia Alice Laptop ricevono il video di Alice Phone
+    net.advanceClock(1_000);
+    await alicePhone.manager.alternaWebcam();
+    await net.drain();
+
+    expect(
+      bobDesktop.manager.getRemoteStream(alicePhone.key)?.getVideoTracks() ??
+        [],
+    ).toHaveLength(1);
+    expect(
+      aliceLaptop.manager.getRemoteStream(alicePhone.key)?.getVideoTracks() ??
+        [],
+    ).toHaveLength(1);
+
+    // When: Alice Laptop accende la webcam più tardi -> camera handoff spegne Alice Phone e invia video a Bob + Alice Phone
+    net.advanceClock(1_000);
+    await aliceLaptop.manager.alternaWebcam();
+    await net.drain();
+
+    expect(
+      alicePhone.store.getState().chiamate.chiamataAttiva?.videoLocale,
+    ).toBe(false);
+    expect(
+      aliceLaptop.store.getState().chiamate.chiamataAttiva?.videoLocale,
+    ).toBe(true);
+    expect(
+      bobDesktop.manager.getRemoteStream(aliceLaptop.key)?.getVideoTracks() ??
+        [],
+    ).toHaveLength(1);
+    expect(
+      alicePhone.manager.getRemoteStream(aliceLaptop.key)?.getVideoTracks() ??
+        [],
+    ).toHaveLength(1);
+
+    // When: Alice Phone lascia la chiamata -> invia call.device_leave (Bob e Alice Laptop restano in chiamata!)
+    alicePhone.manager.terminaChiamata('hangup');
+    await net.drain();
+
+    expect(alicePhone.store.getState().chiamate.chiamataAttiva).toBeUndefined();
+    expect(bobDesktop.store.getState().chiamate.chiamataAttiva).toBeDefined();
+    expect(aliceLaptop.store.getState().chiamate.chiamataAttiva).toBeDefined();
+    expect(
+      Object.keys(
+        bobDesktop.store.getState().chiamate.chiamataAttiva?.partecipanti ?? {},
+      ),
+    ).toEqual([aliceLaptop.key]);
+
+    // When: Alice Tablet trasferisce la chiamata da Alice Laptop -> Laptop riceve transfer_request ed esce via device_leave
+    aliceLaptop.siblingReceiver?.onSiblingDeviceReady('dev-tablet');
+    await net.drain();
+    const transferred =
+      await aliceTablet.manager.uniscitiChiamataAltroDispositivo(
+        'dev-laptop',
+        'transfer',
+      );
+    expect(transferred).toBe(true);
+    await net.drain();
+
+    expect(
+      aliceLaptop.store.getState().chiamate.chiamataAttiva,
+    ).toBeUndefined();
+    expect(aliceTablet.store.getState().chiamate.chiamataAttiva).toBeDefined();
+    expect(bobDesktop.store.getState().chiamate.chiamataAttiva).toBeDefined();
+    expect(
+      Object.keys(
+        bobDesktop.store.getState().chiamate.chiamataAttiva?.partecipanti ?? {},
+      ),
+    ).toEqual([aliceTablet.key]);
+
+    // When: Alice Tablet (ultimo dispositivo) riaggancia -> Bob termina completamente la chiamata
+    aliceTablet.manager.terminaChiamata('hangup');
+    await net.drain();
+
+    expect(
+      aliceTablet.store.getState().chiamate.chiamataAttiva,
+    ).toBeUndefined();
+    expect(bobDesktop.store.getState().chiamate.chiamataAttiva).toBeUndefined();
+
+    net.disposeAll();
   });
 });

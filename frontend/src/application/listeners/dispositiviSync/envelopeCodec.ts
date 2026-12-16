@@ -2,6 +2,7 @@ import { unisciMessaggiFissati } from '../../../domain/conversazioni';
 import {
   chiaveChatContatto,
   chiaveChatGruppo,
+  MAX_CHAT_ARCHIVIATE,
   MAX_CHAT_FISSATE,
   parseChiaveChat,
   type ChiaveChat,
@@ -26,13 +27,20 @@ import {
 } from '../../../domain/identitaLocale';
 import type { ContattoMigrazione } from '../../../domain/mergeIdentita';
 import {
+  isValidFileMimeType,
+  isValidFileName,
   isValidPinTargetMessageId,
   isValidReactionEmoji,
+  isValidVoiceMimeType,
+  MAX_FILE_BYTES,
   MAX_PINNED_MESSAGES_PER_CHAT,
+  MAX_VOICE_BLOB_BYTES,
   parseMessaggio,
   type Messaggio,
   type MessaggioFissato,
 } from '../../../domain/messaggi';
+import type { ConsensoFoto } from '../../../domain/persistenza';
+import type { SceltaTema } from '../../../domain/preferenze';
 import {
   parseNicknameLocale,
   type Contatto,
@@ -46,12 +54,30 @@ import type {
   VettoreStatoSync,
 } from '../../../domain/sincronizzazioneDispositivi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
-import { fromBase64Url } from '../../../infrastructure/encoding/base64Url';
+import {
+  base64UrlDecodedByteLength,
+  fromBase64Url,
+} from '../../../infrastructure/encoding/base64Url';
+import type { SyncedAssetKind } from '../../../infrastructure/media/assetSyncBridge';
 
 export type SnapshotContactEntry = ContattoMigrazione & {
+  nicknameLocale?: string;
+  aggiuntoIl?: number;
   ricevutaRiconnessione?: Contatto['ricevutaRiconnessione'];
   offlineCapable?: boolean;
 };
+
+export type SnapshotReadCursor = Readonly<{
+  scopeKind: 'contatto' | 'gruppo';
+  scopeId: string;
+  lettoFinoA: number;
+}>;
+
+export const SYNC_ASSET_CHUNK_BYTES = 16_000;
+const SYNC_ALBUM_MAX_IMAGES = 10;
+const SYNC_ALBUM_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_SYNC_ALBUM_PACKED_BYTES =
+  4 + SYNC_ALBUM_MAX_IMAGES * (4 + SYNC_ALBUM_MAX_IMAGE_BYTES);
 
 export type DeviceSyncEnvelope =
   | { kind: 'sync.vector'; vector: VettoreStatoSync }
@@ -66,6 +92,24 @@ export type DeviceSyncEnvelope =
       kind: 'sync.snapshot_pinned';
       ordine: ChiaveChat[];
       aggiornatoIl: number;
+    }
+  | {
+      kind: 'sync.snapshot_archived';
+      chiavi: ChiaveChat[];
+      rimuoviAllArrivoMessaggio: boolean;
+      aggiornatoIl: number;
+    }
+  | {
+      kind: 'sync.snapshot_preferences';
+      albumAbilitate: boolean;
+      consensoFotoContatti: Record<TacitusId, ConsensoFoto>;
+      tema?: SceltaTema;
+      suonoNotifiche?: boolean;
+      aggiornatoIl?: number;
+    }
+  | {
+      kind: 'sync.snapshot_read';
+      cursori: SnapshotReadCursor[];
     }
   | { kind: 'sync.snapshot_contacts'; contatti: SnapshotContactEntry[] }
   | {
@@ -89,11 +133,53 @@ export type DeviceSyncEnvelope =
       messaggiFissati?: MessaggioFissato[];
       silenziatoFinoA?: MuteGruppo | null;
       notificaMenzioniQuandoSilenziato?: boolean;
+      creatoIl?: number;
     }
   | {
       kind: 'sync.snapshot_saved';
       messaggi: Messaggio[];
       messaggiFissati?: MessaggioFissato[];
+    }
+  | {
+      kind: 'sync.asset_blob';
+      assetKind: SyncedAssetKind;
+      scopeId: string;
+      assetId: string;
+      blobId: string;
+      key: string;
+      iv: string;
+      sha256: string;
+      mimeType?: string;
+      fileName?: string;
+    }
+  | {
+      kind: 'sync.asset_request';
+      assetKind: SyncedAssetKind;
+      scopeId: string;
+      assetId: string;
+    }
+  | {
+      kind: 'sync.asset_meta';
+      transferId: string;
+      assetKind: SyncedAssetKind;
+      scopeId: string;
+      assetId: string;
+      totalBytes: number;
+      totalChunks: number;
+      sha256: string;
+      mimeType?: string;
+      fileName?: string;
+    }
+  | {
+      kind: 'sync.asset_chunk';
+      transferId: string;
+      index: number;
+      data: string;
+    }
+  | {
+      kind: 'sync.asset_ack';
+      transferId: string;
+      ackedIndex: number;
     }
   | { kind: 'sync.migration_contacts'; contatti: ContattoMigrazione[] }
   | {
@@ -124,6 +210,13 @@ export const MAX_ENCRYPTED_BYTES = 48_000;
 
 const utf8Encoder = new TextEncoder();
 const BASE64URL_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const SYNC_BLOB_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
+const SYNC_KEY_32B_RE = /^[A-Za-z0-9_-]{43}$/;
+const SYNC_IV_12B_RE = /^[A-Za-z0-9_-]{16}$/;
+const SYNC_SHA256_32B_RE = /^[A-Za-z0-9_-]{43}$/;
+const SAFE_ASSET_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const SAFE_TRANSFER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_SYNC_ASSET_CHUNKS = 4_096;
 
 export const utf8ByteLength = (value: string): number =>
   utf8Encoder.encode(value).length;
@@ -167,8 +260,11 @@ const tryParseGroupName = (value: unknown): string | undefined => {
   }
 };
 
-const parsePinnedChatList = (value: unknown): ChiaveChat[] | undefined => {
-  if (!Array.isArray(value) || value.length > MAX_CHAT_FISSATE) {
+const parseChatKeyList = (
+  value: unknown,
+  maxItems: number,
+): ChiaveChat[] | undefined => {
+  if (!Array.isArray(value) || value.length > maxItems) {
     return undefined;
   }
   const unique = new Set<ChiaveChat>();
@@ -183,6 +279,65 @@ const parsePinnedChatList = (value: unknown): ChiaveChat[] | undefined => {
     );
   }
   return [...unique];
+};
+
+const parsePinnedChatList = (value: unknown): ChiaveChat[] | undefined =>
+  parseChatKeyList(value, MAX_CHAT_FISSATE);
+
+const parseArchivedChatList = (value: unknown): ChiaveChat[] | undefined =>
+  parseChatKeyList(value, MAX_CHAT_ARCHIVIATE);
+
+const isSceltaTema = (value: unknown): value is SceltaTema =>
+  value === 'system' ||
+  value === 'light' ||
+  value === 'dark' ||
+  value === 'retro' ||
+  value === 'evangelion';
+
+const isConsensoFoto = (value: unknown): value is ConsensoFoto =>
+  value === 'ask' || value === 'allow' || value === 'block';
+
+const parseConsensoFotoMap = (
+  value: unknown,
+): Record<TacitusId, ConsensoFoto> | undefined => {
+  if (!isRecord(value)) return undefined;
+  const result: Record<TacitusId, ConsensoFoto> = {};
+  for (const [rawId, rawConsent] of Object.entries(value)) {
+    const id = tryParseTacitusId(rawId);
+    if (!id || !isConsensoFoto(rawConsent)) return undefined;
+    result[id] = rawConsent;
+  }
+  return result;
+};
+
+const isSyncedAssetKind = (value: unknown): value is SyncedAssetKind =>
+  value === 'album' || value === 'file' || value === 'voice';
+
+const tryParseAssetScopeId = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  return tryParseTacitusId(value) ?? tryParseGroupId(value);
+};
+
+const maxBytesForSyncedAssetKind = (assetKind: SyncedAssetKind): number => {
+  switch (assetKind) {
+    case 'voice':
+      return MAX_VOICE_BLOB_BYTES;
+    case 'file':
+      return MAX_FILE_BYTES;
+    case 'album':
+      return MAX_SYNC_ALBUM_PACKED_BYTES;
+  }
+};
+
+const isValidOptionalAssetMime = (
+  assetKind: SyncedAssetKind,
+  value: unknown,
+): value is string | undefined => {
+  if (value === undefined) return true;
+  if (typeof value !== 'string') return false;
+  return assetKind === 'voice'
+    ? isValidVoiceMimeType(value) || isValidFileMimeType(value)
+    : isValidFileMimeType(value);
 };
 
 const isStatoGruppo = (value: unknown): value is StatoGruppo =>
@@ -387,6 +542,11 @@ const parseContactRecord = (value: unknown): Contatto | undefined => {
     ricevutaRiconnessione = parseReconnectReceipt(value.ricevutaRiconnessione);
     if (!ricevutaRiconnessione) return undefined;
   }
+  let aggiuntoIl: number | undefined;
+  if (value.aggiuntoIl !== undefined) {
+    if (!isPositiveSafeInt(value.aggiuntoIl)) return undefined;
+    aggiuntoIl = value.aggiuntoIl;
+  }
   return {
     tacitusId,
     nickname: value.nickname,
@@ -394,6 +554,7 @@ const parseContactRecord = (value: unknown): Contatto | undefined => {
       ? { nicknameLocale }
       : {}),
     ...(ricevutaRiconnessione ? { ricevutaRiconnessione } : {}),
+    ...(aggiuntoIl !== undefined ? { aggiuntoIl } : {}),
   };
 };
 
@@ -605,6 +766,11 @@ const parseSyncOperation = (value: unknown): OperazioneSync | undefined => {
       ) {
         return undefined;
       }
+      let creatoIl: number | undefined;
+      if (value.creatoIl !== undefined) {
+        if (!isPositiveSafeInt(value.creatoIl)) return undefined;
+        creatoIl = value.creatoIl;
+      }
       return {
         kind: 'gruppo.stato',
         groupId,
@@ -623,6 +789,7 @@ const parseSyncOperation = (value: unknown): OperazioneSync | undefined => {
                 value.notificaMenzioniQuandoSilenziato,
             }
           : {}),
+        ...(creatoIl !== undefined ? { creatoIl } : {}),
       };
     }
     case 'gruppo.rimosso': {
@@ -657,6 +824,101 @@ const parseSyncOperation = (value: unknown): OperazioneSync | undefined => {
       return {
         kind: 'chat.fissate',
         ordine,
+        aggiornatoIl: value.aggiornatoIl,
+      };
+    }
+    case 'chat.archiviate': {
+      if (!isPositiveSafeInt(value.aggiornatoIl)) return undefined;
+      const chiavi = parseArchivedChatList(value.chiavi);
+      if (!chiavi) return undefined;
+      if (
+        value.rimuoviAllArrivoMessaggio !== undefined &&
+        typeof value.rimuoviAllArrivoMessaggio !== 'boolean'
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'chat.archiviate',
+        chiavi,
+        ...(value.rimuoviAllArrivoMessaggio !== undefined
+          ? { rimuoviAllArrivoMessaggio: value.rimuoviAllArrivoMessaggio }
+          : {}),
+        aggiornatoIl: value.aggiornatoIl,
+      };
+    }
+    case 'contatto.nickname_locale': {
+      const contattoId = tryParseTacitusId(value.contattoId);
+      if (!contattoId) return undefined;
+      let nicknameLocale: string | null;
+      if (value.nicknameLocale === null) {
+        nicknameLocale = null;
+      } else if (typeof value.nicknameLocale === 'string') {
+        try {
+          nicknameLocale = parseNicknameLocale(value.nicknameLocale) ?? null;
+        } catch {
+          return undefined;
+        }
+      } else {
+        return undefined;
+      }
+      if (
+        value.aggiornatoIl !== undefined &&
+        !isPositiveSafeInt(value.aggiornatoIl)
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'contatto.nickname_locale',
+        contattoId,
+        nicknameLocale,
+        ...(value.aggiornatoIl !== undefined
+          ? { aggiornatoIl: value.aggiornatoIl }
+          : {}),
+      };
+    }
+    case 'preferenze.aggiorna': {
+      if (!isPositiveSafeInt(value.aggiornatoIl)) return undefined;
+      let tema: SceltaTema | undefined;
+      if (value.tema !== undefined) {
+        if (!isSceltaTema(value.tema)) return undefined;
+        tema = value.tema;
+      }
+      if (
+        value.albumAbilitate !== undefined &&
+        typeof value.albumAbilitate !== 'boolean'
+      ) {
+        return undefined;
+      }
+      let consensoFotoContatti: Record<TacitusId, ConsensoFoto> | undefined;
+      if (value.consensoFotoContatti !== undefined) {
+        consensoFotoContatti = parseConsensoFotoMap(value.consensoFotoContatti);
+        if (!consensoFotoContatti) return undefined;
+      }
+      if (
+        value.suonoNotifiche !== undefined &&
+        typeof value.suonoNotifiche !== 'boolean'
+      ) {
+        return undefined;
+      }
+      if (
+        value.rimuoviArchivioSuMessaggio !== undefined &&
+        typeof value.rimuoviArchivioSuMessaggio !== 'boolean'
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'preferenze.aggiorna',
+        ...(tema !== undefined ? { tema } : {}),
+        ...(value.albumAbilitate !== undefined
+          ? { albumAbilitate: value.albumAbilitate }
+          : {}),
+        ...(consensoFotoContatti !== undefined ? { consensoFotoContatti } : {}),
+        ...(value.suonoNotifiche !== undefined
+          ? { suonoNotifiche: value.suonoNotifiche }
+          : {}),
+        ...(value.rimuoviArchivioSuMessaggio !== undefined
+          ? { rimuoviArchivioSuMessaggio: value.rimuoviArchivioSuMessaggio }
+          : {}),
         aggiornatoIl: value.aggiornatoIl,
       };
     }
@@ -773,6 +1035,20 @@ const parseSnapshotContactsArray = (
     if (!isRecord(item)) return undefined;
     const tacitusId = tryParseTacitusId(item.tacitusId);
     if (!tacitusId || !isNonEmptyString(item.nickname)) return undefined;
+    let nicknameLocale: string | undefined;
+    if (item.nicknameLocale !== undefined) {
+      if (typeof item.nicknameLocale !== 'string') return undefined;
+      try {
+        nicknameLocale = parseNicknameLocale(item.nicknameLocale);
+      } catch {
+        return undefined;
+      }
+    }
+    let aggiuntoIl: number | undefined;
+    if (item.aggiuntoIl !== undefined) {
+      if (!isPositiveSafeInt(item.aggiuntoIl)) return undefined;
+      aggiuntoIl = item.aggiuntoIl;
+    }
     let ricevutaRiconnessione: RicevutaRiconnessione | undefined;
     if (item.ricevutaRiconnessione !== undefined) {
       ricevutaRiconnessione = parseReconnectReceipt(item.ricevutaRiconnessione);
@@ -787,6 +1063,10 @@ const parseSnapshotContactsArray = (
     contatti.push({
       tacitusId,
       nickname: item.nickname,
+      ...(nicknameLocale && nicknameLocale !== item.nickname
+        ? { nicknameLocale }
+        : {}),
+      ...(aggiuntoIl !== undefined ? { aggiuntoIl } : {}),
       ...(ricevutaRiconnessione ? { ricevutaRiconnessione } : {}),
       ...(item.offlineCapable !== undefined
         ? { offlineCapable: item.offlineCapable }
@@ -794,6 +1074,26 @@ const parseSnapshotContactsArray = (
     });
   }
   return contatti;
+};
+
+const parseSnapshotReadCursors = (
+  value: unknown,
+): SnapshotReadCursor[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const result: SnapshotReadCursor[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) return undefined;
+    const { scopeKind, lettoFinoA } = item;
+    if (scopeKind !== 'contatto' && scopeKind !== 'gruppo') return undefined;
+    if (!isPositiveSafeInt(lettoFinoA)) return undefined;
+    const scopeId =
+      scopeKind === 'contatto'
+        ? tryParseTacitusId(item.scopeId)
+        : tryParseGroupId(item.scopeId);
+    if (!scopeId) return undefined;
+    result.push({ scopeKind, scopeId, lettoFinoA });
+  }
+  return result;
 };
 
 export const parseDecryptedEnvelope = (
@@ -841,6 +1141,62 @@ export const parseDecryptedEnvelope = (
         ordine,
         aggiornatoIl: value.aggiornatoIl,
       };
+    }
+    case 'sync.snapshot_archived': {
+      if (
+        !isPositiveSafeInt(value.aggiornatoIl) ||
+        typeof value.rimuoviAllArrivoMessaggio !== 'boolean'
+      ) {
+        return undefined;
+      }
+      const chiavi = parseArchivedChatList(value.chiavi);
+      if (!chiavi) return undefined;
+      return {
+        kind: 'sync.snapshot_archived',
+        chiavi,
+        rimuoviAllArrivoMessaggio: value.rimuoviAllArrivoMessaggio,
+        aggiornatoIl: value.aggiornatoIl,
+      };
+    }
+    case 'sync.snapshot_preferences': {
+      if (typeof value.albumAbilitate !== 'boolean') return undefined;
+      const consensoFotoContatti = parseConsensoFotoMap(
+        value.consensoFotoContatti ?? {},
+      );
+      if (!consensoFotoContatti) return undefined;
+      let tema: SceltaTema | undefined;
+      if (value.tema !== undefined) {
+        if (!isSceltaTema(value.tema)) return undefined;
+        tema = value.tema;
+      }
+      if (
+        value.suonoNotifiche !== undefined &&
+        typeof value.suonoNotifiche !== 'boolean'
+      ) {
+        return undefined;
+      }
+      if (
+        value.aggiornatoIl !== undefined &&
+        !isPositiveSafeInt(value.aggiornatoIl)
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'sync.snapshot_preferences',
+        albumAbilitate: value.albumAbilitate,
+        consensoFotoContatti,
+        ...(tema !== undefined ? { tema } : {}),
+        ...(value.suonoNotifiche !== undefined
+          ? { suonoNotifiche: value.suonoNotifiche }
+          : {}),
+        ...(value.aggiornatoIl !== undefined
+          ? { aggiornatoIl: value.aggiornatoIl }
+          : {}),
+      };
+    }
+    case 'sync.snapshot_read': {
+      const cursori = parseSnapshotReadCursors(value.cursori);
+      return cursori ? { kind: 'sync.snapshot_read', cursori } : undefined;
     }
     case 'sync.snapshot_contacts': {
       const contatti = parseSnapshotContactsArray(value.contatti);
@@ -922,6 +1278,11 @@ export const parseDecryptedEnvelope = (
         messaggiFissati = parsePinnedMessagesArray(value.messaggiFissati);
         if (!messaggiFissati) return undefined;
       }
+      let creatoIl: number | undefined;
+      if (value.creatoIl !== undefined) {
+        if (!isPositiveSafeInt(value.creatoIl)) return undefined;
+        creatoIl = value.creatoIl;
+      }
       return {
         kind: 'sync.snapshot_group',
         groupId,
@@ -942,6 +1303,7 @@ export const parseDecryptedEnvelope = (
                 value.notificaMenzioniQuandoSilenziato,
             }
           : {}),
+        ...(creatoIl !== undefined ? { creatoIl } : {}),
       };
     }
     case 'sync.snapshot_saved': {
@@ -956,6 +1318,138 @@ export const parseDecryptedEnvelope = (
         kind: 'sync.snapshot_saved',
         messaggi,
         ...(messaggiFissati !== undefined ? { messaggiFissati } : {}),
+      };
+    }
+    case 'sync.asset_blob': {
+      if (!isSyncedAssetKind(value.assetKind)) return undefined;
+      const scopeId = tryParseAssetScopeId(value.scopeId);
+      if (
+        !scopeId ||
+        typeof value.assetId !== 'string' ||
+        !SAFE_ASSET_ID_RE.test(value.assetId) ||
+        typeof value.blobId !== 'string' ||
+        !SYNC_BLOB_ID_RE.test(value.blobId) ||
+        typeof value.key !== 'string' ||
+        !SYNC_KEY_32B_RE.test(value.key) ||
+        typeof value.iv !== 'string' ||
+        !SYNC_IV_12B_RE.test(value.iv) ||
+        typeof value.sha256 !== 'string' ||
+        !SYNC_SHA256_32B_RE.test(value.sha256) ||
+        !isValidOptionalAssetMime(value.assetKind, value.mimeType) ||
+        (value.fileName !== undefined &&
+          (typeof value.fileName !== 'string' ||
+            !isValidFileName(value.fileName)))
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'sync.asset_blob',
+        assetKind: value.assetKind,
+        scopeId,
+        assetId: value.assetId,
+        blobId: value.blobId,
+        key: value.key,
+        iv: value.iv,
+        sha256: value.sha256,
+        ...(value.mimeType !== undefined ? { mimeType: value.mimeType } : {}),
+        ...(value.fileName !== undefined ? { fileName: value.fileName } : {}),
+      };
+    }
+    case 'sync.asset_request': {
+      if (!isSyncedAssetKind(value.assetKind)) return undefined;
+      const scopeId = tryParseAssetScopeId(value.scopeId);
+      if (
+        !scopeId ||
+        typeof value.assetId !== 'string' ||
+        !SAFE_ASSET_ID_RE.test(value.assetId)
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'sync.asset_request',
+        assetKind: value.assetKind,
+        scopeId,
+        assetId: value.assetId,
+      };
+    }
+    case 'sync.asset_meta': {
+      if (!isSyncedAssetKind(value.assetKind)) return undefined;
+      const scopeId = tryParseAssetScopeId(value.scopeId);
+      const maxBytes = maxBytesForSyncedAssetKind(value.assetKind);
+      if (
+        !scopeId ||
+        typeof value.transferId !== 'string' ||
+        !SAFE_TRANSFER_ID_RE.test(value.transferId) ||
+        typeof value.assetId !== 'string' ||
+        !SAFE_ASSET_ID_RE.test(value.assetId) ||
+        !isPositiveSafeInt(value.totalBytes) ||
+        value.totalBytes > maxBytes ||
+        !isPositiveSafeInt(value.totalChunks) ||
+        value.totalChunks > MAX_SYNC_ASSET_CHUNKS ||
+        value.totalChunks !==
+          Math.ceil(value.totalBytes / SYNC_ASSET_CHUNK_BYTES) ||
+        typeof value.sha256 !== 'string' ||
+        !SYNC_SHA256_32B_RE.test(value.sha256) ||
+        !isValidOptionalAssetMime(value.assetKind, value.mimeType) ||
+        (value.fileName !== undefined &&
+          (typeof value.fileName !== 'string' ||
+            !isValidFileName(value.fileName)))
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'sync.asset_meta',
+        transferId: value.transferId,
+        assetKind: value.assetKind,
+        scopeId,
+        assetId: value.assetId,
+        totalBytes: value.totalBytes,
+        totalChunks: value.totalChunks,
+        sha256: value.sha256,
+        ...(value.mimeType !== undefined ? { mimeType: value.mimeType } : {}),
+        ...(value.fileName !== undefined ? { fileName: value.fileName } : {}),
+      };
+    }
+    case 'sync.asset_chunk': {
+      if (
+        typeof value.transferId !== 'string' ||
+        !SAFE_TRANSFER_ID_RE.test(value.transferId) ||
+        !isNonNegativeSafeInt(value.index) ||
+        value.index >= MAX_SYNC_ASSET_CHUNKS ||
+        typeof value.data !== 'string' ||
+        value.data.length < 2 ||
+        value.data.length > 22_000
+      ) {
+        return undefined;
+      }
+      const decodedLen = base64UrlDecodedByteLength(value.data);
+      if (
+        decodedLen === undefined ||
+        decodedLen < 1 ||
+        decodedLen > SYNC_ASSET_CHUNK_BYTES
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'sync.asset_chunk',
+        transferId: value.transferId,
+        index: value.index,
+        data: value.data,
+      };
+    }
+    case 'sync.asset_ack': {
+      if (
+        typeof value.transferId !== 'string' ||
+        !SAFE_TRANSFER_ID_RE.test(value.transferId) ||
+        !isNonNegativeSafeInt(value.ackedIndex) ||
+        value.ackedIndex >= MAX_SYNC_ASSET_CHUNKS
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'sync.asset_ack',
+        transferId: value.transferId,
+        ackedIndex: value.ackedIndex,
       };
     }
     case 'sync.migration_contacts': {

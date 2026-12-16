@@ -1,6 +1,6 @@
 import { configureStore } from '@reduxjs/toolkit';
 import { act, cleanup, render } from '@testing-library/react';
-import { createElement } from 'react';
+import { createElement, type ComponentType } from 'react';
 import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DiagnosticaChiamata } from '../../../domain/chiamate';
@@ -14,7 +14,10 @@ import {
 } from '../../../infrastructure/identity/identitaLocaleCorrente';
 import { sessioniGruppoAttive } from '../../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../../infrastructure/secure-session/sessioniSicureAttive';
-import { chiamateReducer } from '../../store/chiamateSlice';
+import {
+  chiamataAltroDispositivoAggiornata,
+  chiamateReducer,
+} from '../../store/chiamateSlice';
 import {
   CallManagerContext,
   createDefaultCallCryptoPort,
@@ -272,6 +275,7 @@ describe('useChiamate hook contract', () => {
       accettaChiamataInArrivo: vi.fn(async () => true),
       rifiutaChiamataInArrivo: vi.fn(),
       entraChiamataGruppo: vi.fn(async () => true),
+      uniscitiChiamataAltroDispositivo: vi.fn(async () => true),
       alternaMicrofono: vi.fn(async () => {}),
       alternaWebcam: vi.fn(async () => {}),
       alternaCondivisioneSchermo: vi.fn(async () => {}),
@@ -306,27 +310,64 @@ describe('useChiamate hook contract', () => {
       { value: mockManager },
       createElement(Probe),
     );
-    render(createElement(Provider, { store, children: tree }));
+    const StoreProvider = Provider as unknown as ComponentType<{
+      store: typeof store;
+    }>;
+    render(createElement(StoreProvider, { store }, tree));
 
-    // When: impostiamo il volume di un partecipante (con clamping 0..200), condividiamo schermo, leggiamo diagnostica e avviamo chiamate
+    // When: impostiamo il volume di un partecipante (con clamping 0..200), condividiamo schermo, leggiamo diagnostica, avviamo chiamate e trasferiamo/aggiungiamo dispositivo
     act(() => {
       captured.impostaVolumePartecipante(`${bobId}::dev-1`, 175);
       captured.impostaVolumePartecipante(`${aliceId}::dev-2`, 999);
+      store.dispatch(
+        chiamataAltroDispositivoAggiornata({
+          ownerDeviceId: 'dev-phone',
+          callId: 'call-sibling-1',
+          scopeKind: 'contatto',
+          scopeId: bobId,
+          remotePeerDevices: ['dev-bob-1'],
+          remoteSupportsMultiDevice: true,
+          videoActive: false,
+          iniziataIl: 5_000,
+        }),
+      );
     });
     await captured.alternaCondivisioneSchermo();
     const diag = await captured.ottieniDiagnosticaChiamata();
     await captured.avviaChiamataContatto(bobId, { video: false });
     await captured.accettaChiamataInArrivo({ video: true });
-    await captured.entraChiamataGruppo(groupId, { video: false });
+    await captured.entraChiamataGruppo(groupId, {
+      video: false,
+      initialAudioMuted: true,
+      mode: 'companion',
+    });
+    await captured.trasferisciChiamataSuQuestoDispositivo('dev-phone');
+    await captured.aggiungiQuestoDispositivoAChiamata('dev-phone');
 
-    // Then: contratto congelato pienamente rispettato e AudioContext ripreso sui 3 gesti
+    // Then: contratto pienamente rispettato, chiamateAltriDispositivi esposto e AudioContext ripreso sui 5 gesti
     expect(captured.supportsScreenShare).toBe(true);
     expect(captured.volumiPartecipanti).toEqual({
       [`${bobId}::dev-1`]: 175,
       [`${aliceId}::dev-2`]: 200,
     });
+    expect(captured.chiamateAltriDispositivi['dev-phone']).toMatchObject({
+      ownerDeviceId: 'dev-phone',
+      callId: 'call-sibling-1',
+      remoteSupportsMultiDevice: true,
+    });
+    expect(mockManager.entraChiamataGruppo).toHaveBeenCalledWith(groupId, {
+      video: false,
+      initialAudioMuted: true,
+      mode: 'companion',
+    });
+    expect(
+      mockManager.uniscitiChiamataAltroDispositivo,
+    ).toHaveBeenNthCalledWith(1, 'dev-phone', 'transfer');
+    expect(
+      mockManager.uniscitiChiamataAltroDispositivo,
+    ).toHaveBeenNthCalledWith(2, 'dev-phone', 'companion');
     expect(mockManager.alternaCondivisioneSchermo).toHaveBeenCalledTimes(1);
     expect(diag).toEqual(fakeDiag);
-    expect(resumeAudioSpy).toHaveBeenCalledTimes(3);
+    expect(resumeAudioSpy).toHaveBeenCalledTimes(5);
   });
 });

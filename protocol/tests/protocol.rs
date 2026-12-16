@@ -1178,3 +1178,408 @@ fn peer_session_own_id_remains_accessible_after_failed_handshake_poisoning() {
     assert!(!initiator.is_ready());
     assert!(!responder.is_ready());
 }
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn jpeg_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + payload.len());
+    out.push(0xFF);
+    out.push(marker);
+    out.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+fn build_exif_app1(little_endian: bool, orientation: u16, gps_sentinel: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(b"Exif\0\0");
+    let push_u16 = |buf: &mut Vec<u8>, v: u16| {
+        if little_endian {
+            buf.extend_from_slice(&v.to_le_bytes());
+        } else {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+    };
+    let push_u32 = |buf: &mut Vec<u8>, v: u32| {
+        if little_endian {
+            buf.extend_from_slice(&v.to_le_bytes());
+        } else {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+    };
+    payload.extend_from_slice(if little_endian { b"II" } else { b"MM" });
+    push_u16(&mut payload, 0x002A);
+    push_u32(&mut payload, 8); // IFD0 starts immediately after 8-byte TIFF header
+    push_u16(&mut payload, 2); // 2 IFD0 entries: Make (sentinel) + Orientation
+    // Entry 0: Make (0x010F), ASCII (2), pointing past IFD0
+    let sentinel_offset = 8 + 2 + 2 * 12 + 4;
+    push_u16(&mut payload, 0x010F);
+    push_u16(&mut payload, 2);
+    push_u32(&mut payload, gps_sentinel.len() as u32);
+    push_u32(&mut payload, sentinel_offset as u32);
+    // Entry 1: Orientation (0x0112), SHORT (3), count=1
+    push_u16(&mut payload, 0x0112);
+    push_u16(&mut payload, 3);
+    push_u32(&mut payload, 1);
+    push_u16(&mut payload, orientation);
+    push_u16(&mut payload, 0);
+    // Next IFD offset = 0
+    push_u32(&mut payload, 0);
+    payload.extend_from_slice(gps_sentinel);
+    jpeg_segment(0xE1, &payload)
+}
+
+fn png_chunk(chunk_type: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &b in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    let crc = !crc;
+    let mut out = Vec::with_capacity(12 + data.len());
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&crc.to_be_bytes());
+    out
+}
+
+fn webp_chunk(fourcc: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + data.len() + (data.len() & 1));
+    out.extend_from_slice(fourcc);
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+    if (data.len() & 1) == 1 {
+        out.push(0);
+    }
+    out
+}
+
+#[test]
+fn jpeg_metadata_scrubber_strips_all_metadata_and_reads_exif_orientation() {
+    // Given: a JPEG containing JFIF thumbnail, XMP APP1, EXIF APP1 (orientation=6 + GPS sentinel),
+    // ICC APP2, IPTC APP13, Adobe APP14 (transform=0), APP15, COM, structural markers,
+    // byte-stuffed entropy scan with RST0, EOI, and trailing bytes
+    let mut jfif_with_thumb = b"JFIF\0\x01\x01\x01\x00\x48\x00\x48\x02\x01".to_vec();
+    jfif_with_thumb.extend_from_slice(b"THMB01"); // 2*1*3 = 6 bytes thumbnail sentinel
+
+    let mut jpeg = Vec::new();
+    jpeg.extend_from_slice(&[0xFF, 0xD8]); // SOI
+    jpeg.extend_from_slice(&jpeg_segment(0xE0, &jfif_with_thumb));
+    jpeg.extend_from_slice(&jpeg_segment(
+        0xE1,
+        b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>SECRET_XMP</x:xmpmeta>",
+    ));
+    jpeg.extend_from_slice(&build_exif_app1(true, 6, b"GPS_LAT_45_999\0"));
+    jpeg.extend_from_slice(&jpeg_segment(0xE2, b"ICC_PROFILE\0SECRET_ICC"));
+    jpeg.extend_from_slice(&jpeg_segment(0xED, b"Photoshop 3.0\0SECRET_IPTC"));
+    // Adobe APP14 with transform=0 must be stripped
+    jpeg.extend_from_slice(&jpeg_segment(0xEE, b"Adobe\x00\x64\x00\x00\x00\x00\x00"));
+    jpeg.extend_from_slice(&jpeg_segment(0xEF, b"SECRET_APP15"));
+    jpeg.extend_from_slice(&jpeg_segment(0xFE, b"SECRET_COMMENT"));
+    // Structural markers
+    let dqt = jpeg_segment(0xDB, &[0x00, 0x10, 0x11, 0x12]);
+    let sof0 = jpeg_segment(
+        0xC0,
+        &[0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00],
+    );
+    let dht = jpeg_segment(0xC4, &[0x00, 0x01, 0x00, 0x00]);
+    let dri = jpeg_segment(0xDD, &[0x00, 0x04]);
+    let sos = jpeg_segment(0xDA, &[0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+    let scan = [0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0x78];
+    jpeg.extend_from_slice(&dqt);
+    jpeg.extend_from_slice(&sof0);
+    jpeg.extend_from_slice(&dht);
+    jpeg.extend_from_slice(&dri);
+    jpeg.extend_from_slice(&sos);
+    jpeg.extend_from_slice(&scan);
+    // Progressive-style COM between scans must also be stripped
+    jpeg.extend_from_slice(&jpeg_segment(0xFE, b"MID_SCAN_SECRET"));
+    jpeg.extend_from_slice(&sos);
+    jpeg.extend_from_slice(&[0x9A, 0xBC]);
+    jpeg.extend_from_slice(&[0xFF, 0xD9]); // EOI
+    jpeg.extend_from_slice(b"SECRET_TRAILING_PAYLOAD");
+
+    // When: reading EXIF orientation (LE & BE) and stripping metadata
+    assert_eq!(tacitus_protocol::read_jpeg_exif_orientation(&jpeg), 6);
+    let mut be_jpeg = vec![0xFF, 0xD8];
+    be_jpeg.extend_from_slice(&build_exif_app1(false, 8, b"BE_CAMERA\0"));
+    be_jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    assert_eq!(tacitus_protocol::read_jpeg_exif_orientation(&be_jpeg), 8);
+
+    let stripped = tacitus_protocol::strip_image_metadata(&jpeg).unwrap();
+
+    // Then: ZERO metadata sentinels survive, EXIF orientation resets to 1, structural segments + scan survive
+    for sentinel in [
+        b"THMB01".as_slice(),
+        b"SECRET_XMP",
+        b"GPS_LAT_45_999",
+        b"SECRET_ICC",
+        b"SECRET_IPTC",
+        b"Adobe",
+        b"SECRET_APP15",
+        b"SECRET_COMMENT",
+        b"MID_SCAN_SECRET",
+        b"SECRET_TRAILING_PAYLOAD",
+    ] {
+        assert!(
+            !contains_bytes(&stripped, sentinel),
+            "sentinel {:?} survived JPEG stripping",
+            std::str::from_utf8(sentinel)
+        );
+    }
+    assert_eq!(tacitus_protocol::read_jpeg_exif_orientation(&stripped), 1);
+    assert_eq!(&stripped[..2], &[0xFF, 0xD8]);
+    assert_eq!(&stripped[stripped.len() - 2..], &[0xFF, 0xD9]);
+    assert!(contains_bytes(
+        &stripped,
+        b"JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    ));
+    assert!(contains_bytes(&stripped, &dqt));
+    assert!(contains_bytes(&stripped, &sof0));
+    assert!(contains_bytes(&stripped, &dht));
+    assert!(contains_bytes(&stripped, &dri));
+    assert!(contains_bytes(&stripped, &scan));
+
+    // Given / When: Adobe APP14 with non-zero transform (e.g. 2 = YCCK)
+    let mut cmyk_jpeg = vec![0xFF, 0xD8];
+    let adobe_ycck = jpeg_segment(0xEE, b"Adobe\x00\x64\x00\x00\x00\x00\x02");
+    cmyk_jpeg.extend_from_slice(&adobe_ycck);
+    cmyk_jpeg.extend_from_slice(&sof0);
+    cmyk_jpeg.extend_from_slice(&sos);
+    cmyk_jpeg.extend_from_slice(&[0x42]);
+    cmyk_jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    let stripped_cmyk = tacitus_protocol::strip_image_metadata(&cmyk_jpeg).unwrap();
+
+    // Then: non-zero Adobe APP14 is preserved for CMYK/YCCK decoding
+    assert!(contains_bytes(&stripped_cmyk, &adobe_ycck));
+}
+
+#[test]
+fn png_metadata_scrubber_preserves_structural_chunks_and_strips_metadata_and_trailing_bytes() {
+    // Given: a PNG containing IHDR, PLTE, tRNS, eXIf, tEXt, iTXt, zTXt, tIME, iCCP, pHYs, IDAT, IEND + trailing bytes
+    let ihdr = png_chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 3, 0, 0, 0]);
+    let plte = png_chunk(b"PLTE", &[255, 0, 0, 0, 255, 0]);
+    let trns = png_chunk(b"tRNS", &[255, 128]);
+    let idat = png_chunk(
+        b"IDAT",
+        &[0x78, 0x9C, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01],
+    );
+    let iend = png_chunk(b"IEND", &[]);
+
+    let mut png = Vec::new();
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png.extend_from_slice(&ihdr);
+    png.extend_from_slice(&png_chunk(b"iCCP", b"SECRET_ICCP_PROFILE"));
+    png.extend_from_slice(&png_chunk(b"eXIf", b"II*\0SECRET_PNG_EXIF"));
+    png.extend_from_slice(&png_chunk(b"tEXt", b"Author\0SECRET_TEXT"));
+    png.extend_from_slice(&png_chunk(
+        b"iTXt",
+        b"XML:com.adobe.xmp\0\0\0\0\0SECRET_ITXT",
+    ));
+    png.extend_from_slice(&png_chunk(b"zTXt", b"Comment\0\0SECRET_ZTXT"));
+    png.extend_from_slice(&png_chunk(
+        b"tIME",
+        &[0x07, 0xEA, 0x0C, 0x0F, 0x16, 0x14, 0x00],
+    ));
+    png.extend_from_slice(&png_chunk(
+        b"pHYs",
+        &[0, 0, 0x0B, 0x13, 0, 0, 0x0B, 0x13, 1],
+    ));
+    png.extend_from_slice(&plte);
+    png.extend_from_slice(&trns);
+    png.extend_from_slice(&idat);
+    png.extend_from_slice(&iend);
+    png.extend_from_slice(b"SECRET_PNG_TRAILING");
+
+    // When: stripping metadata
+    let stripped = tacitus_protocol::strip_image_metadata(&png).unwrap();
+
+    // Then: ONLY IHDR, PLTE, tRNS, IDAT, IEND survive in order with zero metadata or trailing bytes
+    let mut expected = Vec::new();
+    expected.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    expected.extend_from_slice(&ihdr);
+    expected.extend_from_slice(&plte);
+    expected.extend_from_slice(&trns);
+    expected.extend_from_slice(&idat);
+    expected.extend_from_slice(&iend);
+    assert_eq!(stripped, expected);
+    for sentinel in [
+        b"SECRET_ICCP_PROFILE".as_slice(),
+        b"SECRET_PNG_EXIF",
+        b"SECRET_TEXT",
+        b"SECRET_ITXT",
+        b"SECRET_ZTXT",
+        b"tIME",
+        b"pHYs",
+        b"SECRET_PNG_TRAILING",
+    ] {
+        assert!(!contains_bytes(&stripped, sentinel));
+    }
+
+    // Given / When: corrupted CRC on IDAT -> Err
+    let mut bad_crc_png = expected;
+    let last_idat_crc_byte = bad_crc_png.len() - iend.len() - 1;
+    bad_crc_png[last_idat_crc_byte] ^= 0xFF;
+    assert!(tacitus_protocol::strip_image_metadata(&bad_crc_png).is_err());
+}
+
+#[test]
+fn webp_metadata_scrubber_strips_metadata_rebuilds_vp8x_and_preserves_pixels() {
+    // Given: a real encoded 2x1 RGBA WebP (VP8L) wrapped in an extended VP8X container with ICCP, EXIF, XMP, and trailing bytes
+    let pixels = [255, 0, 0, 255, 0, 255, 0, 128];
+    let simple_webp = tacitus_protocol::encode_webp(&pixels, 2, 1).unwrap();
+    let vp8l_chunk_raw = &simple_webp[12..]; // VP8L chunk + size + payload (+ pad)
+
+    let mut body = Vec::new();
+    // VP8X flags = ICCP(0x20) | ALPH(0x10) | EXIF(0x08) | XMP(0x04) = 0x3C, canvas 2x1 -> (1, 0)
+    body.extend_from_slice(&webp_chunk(b"VP8X", &[0x3C, 0, 0, 0, 1, 0, 0, 0, 0, 0]));
+    body.extend_from_slice(&webp_chunk(b"ICCP", b"SECRET_WEBP_ICCP"));
+    body.extend_from_slice(vp8l_chunk_raw);
+    body.extend_from_slice(&webp_chunk(b"EXIF", b"SECRET_WEBP_EXIF_GPS"));
+    body.extend_from_slice(&webp_chunk(b"XMP ", b"SECRET_WEBP_XMP"));
+
+    let mut extended_vp8l = Vec::new();
+    extended_vp8l.extend_from_slice(b"RIFF");
+    extended_vp8l.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+    extended_vp8l.extend_from_slice(b"WEBP");
+    extended_vp8l.extend_from_slice(&body);
+    extended_vp8l.extend_from_slice(b"SECRET_WEBP_TRAILING");
+
+    // When: stripping metadata from the extended VP8L WebP (no ALPH/ANIM chunks)
+    let stripped_simple = tacitus_protocol::strip_image_metadata(&extended_vp8l).unwrap();
+
+    // Then: VP8X is omitted completely, all metadata/trailing stripped, RIFF size exact, and pixels decode identically
+    assert!(!contains_bytes(&stripped_simple, b"VP8X"));
+    for sentinel in [
+        b"SECRET_WEBP_ICCP".as_slice(),
+        b"SECRET_WEBP_EXIF_GPS",
+        b"SECRET_WEBP_XMP",
+        b"SECRET_WEBP_TRAILING",
+    ] {
+        assert!(!contains_bytes(&stripped_simple, sentinel));
+    }
+    let riff_size = u32::from_le_bytes(stripped_simple[4..8].try_into().unwrap()) as usize;
+    assert_eq!(riff_size, stripped_simple.len() - 8);
+    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(&stripped_simple)).unwrap();
+    let mut decoded = vec![0; decoder.output_buffer_size().unwrap()];
+    decoder.read_image(&mut decoded).unwrap();
+    assert_eq!(decoded, pixels);
+
+    // Given: an extended WebP WITH ALPH + odd-length VP8  + ICCP + EXIF + XMP
+    let mut alph_body = Vec::new();
+    // flags = ICCP(0x20) | ALPH(0x10) | EXIF(0x08) | XMP(0x04) = 0x3C
+    alph_body.extend_from_slice(&webp_chunk(b"VP8X", &[0x3C, 0, 0, 0, 1, 0, 0, 0, 0, 0]));
+    alph_body.extend_from_slice(&webp_chunk(b"ICCP", b"SECRET_ALPH_ICCP"));
+    alph_body.extend_from_slice(&webp_chunk(b"ALPH", &[0x00, 0xFF, 0x80]));
+    alph_body.extend_from_slice(&webp_chunk(b"VP8 ", &[0x9D, 0x01, 0x2A, 0x01, 0x02]));
+    alph_body.extend_from_slice(&webp_chunk(b"EXIF", b"SECRET_ALPH_EXIF"));
+    alph_body.extend_from_slice(&webp_chunk(b"XMP ", b"SECRET_ALPH_XMP"));
+
+    let mut extended_alph = Vec::new();
+    extended_alph.extend_from_slice(b"RIFF");
+    extended_alph.extend_from_slice(&((alph_body.len() + 4) as u32).to_le_bytes());
+    extended_alph.extend_from_slice(b"WEBP");
+    extended_alph.extend_from_slice(&alph_body);
+
+    // When: stripping metadata
+    let stripped_alph = tacitus_protocol::strip_image_metadata(&extended_alph).unwrap();
+
+    // Then: VP8X is rebuilt with flags masked strictly to 0x10 (Alpha only), ALPH + VP8  preserved, RIFF size exact
+    assert_eq!(&stripped_alph[12..16], b"VP8X");
+    assert_eq!(stripped_alph[20], 0x10);
+    assert!(contains_bytes(&stripped_alph, b"ALPH"));
+    assert!(contains_bytes(&stripped_alph, b"VP8 "));
+    for sentinel in [
+        b"SECRET_ALPH_ICCP".as_slice(),
+        b"SECRET_ALPH_EXIF",
+        b"SECRET_ALPH_XMP",
+    ] {
+        assert!(!contains_bytes(&stripped_alph, sentinel));
+    }
+    let alph_riff_size = u32::from_le_bytes(stripped_alph[4..8].try_into().unwrap()) as usize;
+    assert_eq!(alph_riff_size, stripped_alph.len() - 8);
+}
+
+#[test]
+fn gif_metadata_scrubber_strips_comments_and_xmp_while_keeping_animation_and_frames() {
+    // Given: a GIF89a with GCT, NETSCAPE2.0 loop ext, XMP AppExt, Comment ext, GCE, Image Descriptor, Plain Text, Trailer + trailing junk
+    let mut gif = Vec::new();
+    gif.extend_from_slice(b"GIF89a");
+    // LSD: 1x1, packed=0x80 (GCT present, 2 entries = 6 bytes), bg=0, aspect=0
+    gif.extend_from_slice(&[0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00]);
+    // GCT: 2 RGB entries
+    gif.extend_from_slice(&[0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF]);
+    // NETSCAPE2.0 loop control (must be kept)
+    let netscape = [
+        0x21, 0xFF, 0x0B, b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0', 0x03,
+        0x01, 0x00, 0x00, 0x00,
+    ];
+    gif.extend_from_slice(&netscape);
+    // Comment Extension (must be stripped)
+    gif.extend_from_slice(&[0x21, 0xFE, 14]);
+    gif.extend_from_slice(b"SECRET_GIF_COM");
+    gif.push(0x00);
+    // XMP Application Extension (must be stripped)
+    gif.extend_from_slice(&[0x21, 0xFF, 0x0B]);
+    gif.extend_from_slice(b"XMP DataXMP");
+    gif.push(14);
+    gif.extend_from_slice(b"SECRET_GIF_XMP");
+    gif.push(0x00);
+    // Graphic Control Extension (must be kept)
+    let gce = [0x21, 0xF9, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00];
+    gif.extend_from_slice(&gce);
+    // Image Descriptor + LZW min code size + 1 sub-block (must be kept)
+    let img = [
+        0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x4C, 0x01, 0x00,
+    ];
+    gif.extend_from_slice(&img);
+    // Trailer + trailing junk
+    gif.push(0x3B);
+    gif.extend_from_slice(b"SECRET_GIF_TRAILING");
+
+    // When: stripping metadata
+    let stripped = tacitus_protocol::strip_image_metadata(&gif).unwrap();
+
+    // Then: NETSCAPE2.0, GCE, image data, and trailer survive; Comment, XMP, and trailing bytes are removed
+    assert!(contains_bytes(&stripped, &netscape));
+    assert!(contains_bytes(&stripped, &gce));
+    assert!(contains_bytes(&stripped, &img));
+    assert_eq!(*stripped.last().unwrap(), 0x3B);
+    for sentinel in [
+        b"SECRET_GIF_COM".as_slice(),
+        b"SECRET_GIF_XMP",
+        b"XMP DataXMP",
+        b"SECRET_GIF_TRAILING",
+    ] {
+        assert!(!contains_bytes(&stripped, sentinel));
+    }
+}
+
+#[test]
+fn image_metadata_scrubber_rejects_unrecognized_or_corrupted_containers() {
+    // Given / When / Then: unrecognized or truncated/corrupted inputs always return Err (never pass through silently)
+    assert!(tacitus_protocol::strip_image_metadata(b"").is_err());
+    assert!(tacitus_protocol::strip_image_metadata(b"NOT_AN_IMAGE_1234").is_err());
+    assert!(tacitus_protocol::strip_image_metadata(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err()); // JPEG missing SOF/SOS
+    assert!(tacitus_protocol::strip_image_metadata(&[0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x10]).is_err()); // truncated JPEG
+    assert!(tacitus_protocol::strip_image_metadata(b"\x89PNG\r\n\x1a\n").is_err()); // PNG missing chunks
+    assert!(tacitus_protocol::strip_image_metadata(b"RIFF\x04\x00\x00\x00WEBP").is_err()); // WebP missing bitstream
+    assert!(tacitus_protocol::strip_image_metadata(b"RIFF\xFF\x00\x00\x00WEBP").is_err()); // WebP truncated RIFF
+    assert!(
+        tacitus_protocol::strip_image_metadata(b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x3B").is_err()
+    ); // GIF missing image
+    assert_eq!(
+        tacitus_protocol::read_jpeg_exif_orientation(b"not-a-jpeg"),
+        1
+    );
+    assert_eq!(
+        tacitus_protocol::read_jpeg_exif_orientation(&[0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x04]),
+        1
+    );
+}

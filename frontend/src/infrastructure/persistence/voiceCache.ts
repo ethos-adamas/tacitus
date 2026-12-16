@@ -4,8 +4,8 @@ import type { LocalIdentity } from '../identity/localIdentityTypes';
 export const VOICE_CACHE_DB = 'tacitus-voice-cache-v1';
 export const VOICE_CACHE_STORE = 'blobs';
 export const VOICE_CACHE_DB_VERSION = 1;
-export const MAX_CACHED_VOICE_BLOBS = 50;
-export const MAX_CACHED_VOICE_BYTES = 40 * 1024 * 1024;
+export const MAX_CACHED_VOICE_BLOBS = 500;
+export const MAX_CACHED_VOICE_BYTES = 256 * 1024 * 1024;
 
 const VOICE_BLOB_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const VOICE_CACHE_IV_BYTES = 12;

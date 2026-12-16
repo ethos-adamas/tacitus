@@ -41,6 +41,7 @@ import {
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { clearPendingContactLink } from '../../../infrastructure/contacts/contactLink';
+import { ARCHIVE_ROW_COLLAPSED_KEY } from '../../../infrastructure/layout/archiveRowPreference';
 import {
   registraRelay,
   rimuoviRelay,
@@ -1175,5 +1176,243 @@ describe('elenco delle Conversazioni', () => {
     expect(endedGroupButton.getAttribute('aria-label')).not.toContain(
       'chiamata attiva',
     );
+  });
+
+  it('deduplica i dispositivi multipli dello stesso partecipante nel conteggio chiamata di gruppo su GroupRow', () => {
+    // Given: un gruppo con chiamata in cui Alice partecipa con 2 dispositivi e Bob con 1 dispositivo
+    const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
+    const store = createTestStore();
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'Sala Multi',
+        creatoreId: aliceId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk-alice',
+          epoca: 1,
+          firma: 'sig-self',
+        },
+        membri: {
+          [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+          [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      statoChiamataGruppoImpostato({
+        groupId,
+        participants: [
+          { tacitusId: aliceId, deviceId: 'dev-1', video: false },
+          { tacitusId: aliceId, deviceId: 'dev-2', video: true },
+          { tacitusId: bobId, deviceId: 'dev-3', video: false },
+        ],
+      }),
+    );
+
+    // When
+    render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    // Then: conta 2 partecipanti unici (non 3 dispositivi)
+    expect(
+      screen.getByRole('button', { name: /Sala Multi.*chiamata attiva \(2\)/ }),
+    ).toBeDefined();
+  });
+
+  it('gestisce le Chat archiviate in stile Telegram (riga in cima, vista dedicata con checkbox, uscita automatica, riduzione desktop e pull-down mobile)', () => {
+    // Given: Bob (con 2 messaggi non letti) e Carol come contatti attivi, localStorage stubbed e viewport desktop
+    const storage = new Map<string, string>();
+    const origLocalStorage = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'localStorage',
+    );
+    const origInnerWidth = Object.getOwnPropertyDescriptor(
+      window,
+      'innerWidth',
+    );
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+      clear: () => storage.clear(),
+    });
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 1280,
+    });
+
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+    );
+    store.dispatch(sessioneSicuraStabilita(bobId));
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: 'arch-m1',
+          direzione: 'ricevuto',
+          testo: 'uno',
+          creatoIl: 1_000,
+        },
+      }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: bobId,
+        messaggio: {
+          id: 'arch-m2',
+          direzione: 'ricevuto',
+          testo: 'due',
+          creatoIl: 2_000,
+        },
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: carolId,
+        nickname: 'Carol',
+        online: true,
+      }),
+    );
+    store.dispatch(sessioneSicuraStabilita(carolId));
+
+    try {
+      const { container } = render(
+        <Provider store={store}>
+          <ConversationList />
+        </Provider>,
+      );
+
+      // When: archivia Bob dal menu contestuale
+      fireEvent.contextMenu(
+        screen.getByRole('button', { name: 'Bob, Online, 2 non letti' }),
+        { clientX: 80, clientY: 120 },
+      );
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Archivia chat' }));
+
+      // Then: Bob esce dall'elenco principale e compare ArchivedChatsRow in cima con anteprima e badge muted = 2
+      expect(screen.queryByRole('button', { name: /Bob, Online/ })).toBeNull();
+      const archiveRow = screen.getByRole('button', {
+        name: /Chat archiviate, 1 chat: Bob, 2 non letti/,
+      });
+      expect(archiveRow.className).toContain('archived-chats-row');
+      expect(
+        archiveRow.querySelector('.archived-chats-preview')?.textContent,
+      ).toBe('Bob');
+      expect(archiveRow.querySelector('.unread.muted')?.textContent).toBe('2');
+
+      // When: archivia anche Carol -> TUTTE le chat sono archiviate ma non mostra stato vuoto onboarding
+      fireEvent.contextMenu(
+        screen.getByRole('button', { name: 'Carol, Online' }),
+        { clientX: 80, clientY: 180 },
+      );
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Archivia chat' }));
+      expect(container.querySelector('.empty')).toBeNull();
+
+      // When: tasto destro su ArchivedChatsRow su desktop -> "Riduci in alto"
+      fireEvent.contextMenu(
+        screen.getByRole('button', { name: /Chat archiviate/ }),
+        { clientX: 60, clientY: 80 },
+      );
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Riduci in alto' }));
+
+      // Then: passa a .archived-chats-strip e salva in localStorage
+      const strip = container.querySelector('.archived-chats-strip');
+      expect(strip).not.toBeNull();
+      expect(storage.get(ARCHIVE_ROW_COLLAPSED_KEY)).toBe('true');
+
+      // When: passa a viewport mobile (390px) con archivioRidotto=true -> nasconde strip e mostra .archived-pull-slot + sr-only button
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: 390,
+      });
+      fireEvent(window, new Event('resize'));
+      expect(container.querySelector('.archived-chats-strip')).toBeNull();
+      expect(container.querySelector('.archived-pull-slot')).not.toBeNull();
+      expect(
+        screen.getByRole('button', { name: 'Apri chat archiviate' }),
+      ).toBeDefined();
+
+      // When: trascina in basso sull'aside #conversation-list >= 56px -> rivela temporaneamente ArchivedChatsRow
+      const aside = container.querySelector(
+        '#conversation-list',
+      ) as HTMLElement;
+      Object.defineProperty(aside, 'scrollTop', {
+        configurable: true,
+        writable: true,
+        value: 0,
+      });
+      fireEvent.touchStart(aside, { touches: [{ clientX: 100, clientY: 80 }] });
+      fireEvent.touchMove(aside, { touches: [{ clientX: 100, clientY: 148 }] });
+      expect(
+        container.querySelector('.archived-pull-slot')?.textContent,
+      ).toContain("Rilascia per mostrare l'archivio");
+      fireEvent.touchEnd(aside);
+      expect(container.querySelector('.archived-chats-row')).not.toBeNull();
+
+      // When: clicca sulla riga Chat archiviate -> apre vista dedicata con checkbox e back
+      fireEvent.click(screen.getByRole('button', { name: /Chat archiviate/ }));
+      expect(
+        screen.getByRole('heading', { name: 'Chat archiviate' }),
+      ).toBeDefined();
+      const autoUnarchiveCheckbox = screen.getByRole('checkbox', {
+        name: "Rimuovi dall'archivio all'arrivo di un messaggio",
+      });
+      expect(autoUnarchiveCheckbox.getAttribute('aria-checked')).toBe('true');
+      fireEvent.click(autoUnarchiveCheckbox);
+      expect(store.getState().chatArchiviate.rimuoviAllArrivoMessaggio).toBe(
+        false,
+      );
+
+      // When: rimuove Bob e Carol dall'archivio -> esce automaticamente alla vista Conversazioni
+      fireEvent.contextMenu(
+        screen.getByRole('button', { name: 'Bob, Online, 2 non letti' }),
+        { clientX: 80, clientY: 140 },
+      );
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: "Rimuovi dall'archivio" }),
+      );
+      fireEvent.contextMenu(
+        screen.getByRole('button', { name: 'Carol, Online' }),
+        { clientX: 80, clientY: 140 },
+      );
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: "Rimuovi dall'archivio" }),
+      );
+
+      // Then: ritorna automaticamente a Conversazioni senza riga archivio
+      expect(
+        screen.getByRole('heading', { name: 'Conversazioni' }),
+      ).toBeDefined();
+      expect(store.getState().navigazione.archivioAperto).toBe(false);
+      expect(
+        screen.queryByRole('button', { name: /Chat archiviate/ }),
+      ).toBeNull();
+    } finally {
+      if (origLocalStorage) {
+        Object.defineProperty(globalThis, 'localStorage', origLocalStorage);
+      } else {
+        vi.unstubAllGlobals();
+      }
+      if (origInnerWidth) {
+        Object.defineProperty(window, 'innerWidth', origInnerWidth);
+      }
+    }
   });
 });

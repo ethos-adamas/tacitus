@@ -1,10 +1,27 @@
 import { isAnyOf } from '@reduxjs/toolkit';
 import {
+  getSiblingCallReceiver,
+  isSiblingCallControlKind,
+  registerSiblingCallTransport,
+  type SiblingCallControlEnvelope,
+  type SiblingCallWebRtcSignalKind,
+} from '../../infrastructure/calls/siblingCallBridge';
+import { registerAssetSyncRequester } from '../../infrastructure/media/assetSyncBridge';
+import {
+  decryptAccountSyncPayload,
   decryptSyncPayload,
   deletePeerSyncKey,
+  detectSyncEnvelopeVersion,
+  encryptSyncPayload,
+  getAccountSyncKeyForIdentity,
+  getActivePeerSyncDeviceIds,
   getPeerSyncKey,
   parseSyncHandshake,
 } from '../../infrastructure/security/deviceSyncCrypto';
+import {
+  clearPendingSavedVoiceUploads,
+  flushPendingSavedVoiceUploads,
+} from '../media/voiceMessaging';
 import {
   resolveApplicationPorts,
   type ApplicationPorts,
@@ -29,10 +46,17 @@ import {
   handleLocalSyncableEvent,
   isSyncableLocalEvent,
 } from './dispositiviSync/deltaApplier';
-import { parseDecryptedEnvelope } from './dispositiviSync/envelopeCodec';
+import {
+  isRecord,
+  MAX_ENCRYPTED_BYTES,
+  parseDecryptedEnvelope,
+  utf8ByteLength,
+} from './dispositiviSync/envelopeCodec';
+import { createMediaSyncCoordinator } from './dispositiviSync/mediaSyncCoordinator';
 import {
   createDispositiviSyncContext,
   getOnlineSiblingDevices,
+  isPeerDeviceRevoked,
 } from './dispositiviSync/shared';
 import {
   initiateHandshakeWithPeer,
@@ -42,6 +66,13 @@ import {
 
 export { parseDecryptedEnvelope };
 
+const isWebRtcSignalKind = (
+  syncKind: string,
+): syncKind is SiblingCallWebRtcSignalKind =>
+  syncKind === 'webrtc.offer' ||
+  syncKind === 'webrtc.answer' ||
+  syncKind === 'webrtc.ice';
+
 export const registerDispositiviSyncListeners = (
   startListening: StartListening,
   ports?: Partial<ApplicationPorts>,
@@ -50,6 +81,74 @@ export const registerDispositiviSyncListeners = (
     resolveApplicationPorts(ports),
     ports !== undefined,
   );
+  const mediaCoordinator = createMediaSyncCoordinator(ctx);
+  ctx.media = mediaCoordinator;
+  registerAssetSyncRequester(mediaCoordinator);
+
+  const sendSiblingCallControl = async (
+    envelope: SiblingCallControlEnvelope,
+    toDeviceId?: string,
+  ): Promise<void> => {
+    const latestState = ctx.getLatestState();
+    const localDeviceId =
+      latestState?.dispositivi?.deviceIdLocale ||
+      ctx.ports.getIdentity()?.deviceId;
+    const targets = new Set<string>();
+    if (toDeviceId) {
+      targets.add(toDeviceId);
+    } else {
+      if (latestState) {
+        for (const peer of getOnlineSiblingDevices(latestState)) {
+          targets.add(peer.deviceId);
+        }
+      }
+      for (const peerId of getActivePeerSyncDeviceIds()) {
+        if (peerId === localDeviceId) continue;
+        if (latestState && isPeerDeviceRevoked(latestState, peerId)) continue;
+        targets.add(peerId);
+      }
+    }
+    for (const targetId of targets) {
+      if (targetId === localDeviceId) continue;
+      if (latestState && isPeerDeviceRevoked(latestState, targetId)) continue;
+      const peerKey = getPeerSyncKey(targetId);
+      if (!peerKey) continue;
+      try {
+        const encrypted = await encryptSyncPayload(peerKey, envelope);
+        if (utf8ByteLength(encrypted) > MAX_ENCRYPTED_BYTES) continue;
+        ctx.ports
+          .getRelay()
+          .inviaSyncDispositivo?.('delta', encrypted, targetId);
+      } catch {
+        // Best-effort real-time sibling call control delivery.
+      }
+    }
+  };
+
+  const sendSiblingCallWebRtcSignal = async (
+    toDeviceId: string,
+    signalKind: SiblingCallWebRtcSignalKind,
+    payload: unknown,
+  ): Promise<void> => {
+    const latestState = ctx.getLatestState();
+    if (latestState && isPeerDeviceRevoked(latestState, toDeviceId)) return;
+    const peerKey = getPeerSyncKey(toDeviceId);
+    if (!peerKey) return;
+    try {
+      const encrypted = await encryptSyncPayload(peerKey, payload);
+      if (utf8ByteLength(encrypted) > MAX_ENCRYPTED_BYTES) return;
+      ctx.ports
+        .getRelay()
+        .inviaSyncDispositivo?.(signalKind, encrypted, toDeviceId);
+    } catch {
+      // Best-effort real-time sibling WebRTC signaling.
+    }
+  };
+
+  registerSiblingCallTransport({
+    sendControl: sendSiblingCallControl,
+    sendWebRtcSignal: sendSiblingCallWebRtcSignal,
+  });
 
   startListening({
     actionCreator: relayDisconnesso,
@@ -62,12 +161,14 @@ export const registerDispositiviSyncListeners = (
     matcher: isAnyOf(statoApplicazioneBloccato, statoDispositiviResettato),
     effect: () => {
       ctx.resetSyncSessionState(false);
+      clearPendingSavedVoiceUploads();
     },
   });
 
   startListening({
     actionCreator: codaDrenata,
-    effect: (_action, { getState }) => {
+    effect: (_action, { dispatch, getState }) => {
+      ctx.setStoreAccessors(getState, dispatch);
       const state = getState() as RootState;
       if (state.identitaLocale.stato !== 'pronta') return;
       try {
@@ -75,12 +176,17 @@ export const registerDispositiviSyncListeners = (
       } catch {
         // Best-effort device directory refresh.
       }
+      const identity = ctx.ports.getIdentity();
+      if (identity) {
+        void flushPendingSavedVoiceUploads(identity);
+      }
     },
   });
 
   startListening({
     actionCreator: sincronizzazioneManualeRichiesta,
     effect: async (_action, { dispatch, getState }) => {
+      ctx.setStoreAccessors(getState, dispatch);
       const state = getState() as RootState;
       if (state.connessioneRelay !== 'online') return;
       try {
@@ -108,7 +214,8 @@ export const registerDispositiviSyncListeners = (
 
   startListening({
     matcher: isAnyOf(statoDispositiviAggiornato, presenzaDispositivoAggiornata),
-    effect: async (action, { getState }) => {
+    effect: async (action, { dispatch, getState }) => {
+      ctx.setStoreAccessors(getState, dispatch);
       const state = getState() as RootState;
       if (presenzaDispositivoAggiornata.match(action)) {
         const peerDeviceId = action.payload.deviceId;
@@ -129,11 +236,13 @@ export const registerDispositiviSyncListeners = (
               }
             }
             deletePeerSyncKey(peerDeviceId);
+            mediaCoordinator.onPeerDisconnected(peerDeviceId);
             ctx.handshakeSentToPeer.delete(peerDeviceId);
             ctx.snapshotRequestedFromPeer.delete(peerDeviceId);
             await initiateHandshakeWithPeer(ctx, latest, peerDeviceId, true);
           } else {
             deletePeerSyncKey(peerDeviceId);
+            mediaCoordinator.onPeerDisconnected(peerDeviceId);
             ctx.handshakeSentToPeer.delete(peerDeviceId);
             ctx.migrationSendingToPeer.delete(peerDeviceId);
             ctx.snapshotRequestedFromPeer.delete(peerDeviceId);
@@ -147,6 +256,7 @@ export const registerDispositiviSyncListeners = (
         if (!device.online) {
           await ctx.enqueuePeerTask(device.deviceId, async () => {
             deletePeerSyncKey(device.deviceId);
+            mediaCoordinator.onPeerDisconnected(device.deviceId);
             ctx.handshakeSentToPeer.delete(device.deviceId);
             ctx.migrationSendingToPeer.delete(device.deviceId);
             ctx.snapshotRequestedFromPeer.delete(device.deviceId);
@@ -185,6 +295,15 @@ export const registerDispositiviSyncListeners = (
           }
         });
       }
+
+      const identity = ctx.ports.getIdentity();
+      if (
+        identity &&
+        latestState.connessioneRelay === 'online' &&
+        latestState.dispositivi.dispositivi.length > 1
+      ) {
+        void flushPendingSavedVoiceUploads(identity);
+      }
     },
   });
 
@@ -204,7 +323,11 @@ export const registerDispositiviSyncListeners = (
   startListening({
     actionCreator: syncDispositivoRicevuto,
     effect: ({ payload }, { dispatch, getState }) => {
+      ctx.setStoreAccessors(getState, dispatch);
       void ctx.enqueuePeerTask(payload.fromDeviceId, async () => {
+        const state = getState() as RootState;
+        if (isPeerDeviceRevoked(state, payload.fromDeviceId)) return;
+
         if (payload.syncKind === 'handshake') {
           const handshake = parseSyncHandshake(payload.body);
           if (!handshake) return;
@@ -216,26 +339,91 @@ export const registerDispositiviSyncListeners = (
           );
           return;
         }
-        if (payload.syncKind !== 'delta') return;
 
-        const peerKey = getPeerSyncKey(payload.fromDeviceId);
-        if (!peerKey) {
-          const state = getState() as RootState;
-          await initiateHandshakeWithPeer(
-            ctx,
-            state,
+        if (isWebRtcSignalKind(payload.syncKind)) {
+          const peerKey = getPeerSyncKey(payload.fromDeviceId);
+          if (!peerKey) {
+            await initiateHandshakeWithPeer(
+              ctx,
+              state,
+              payload.fromDeviceId,
+              true,
+            );
+            return;
+          }
+          let decryptedSignal: unknown;
+          try {
+            decryptedSignal = await decryptSyncPayload(peerKey, payload.body);
+          } catch {
+            return;
+          }
+          await getSiblingCallReceiver()?.onWebRtcSignal(
             payload.fromDeviceId,
-            true,
+            payload.syncKind,
+            decryptedSignal,
           );
           return;
         }
 
+        if (payload.syncKind !== 'delta') return;
+
+        const version = detectSyncEnvelopeVersion(payload.body);
         let decrypted: unknown;
-        try {
-          decrypted = await decryptSyncPayload(peerKey, payload.body);
-        } catch {
+        let decryptedViaAccountKey = false;
+
+        if (version === 'acct1') {
+          if (state.identitaLocale.stato !== 'pronta') return;
+          const localIdentity = ctx.ports.getIdentity();
+          const localDeviceId =
+            state.dispositivi.deviceIdLocale || localIdentity?.deviceId;
+          if (!localIdentity || !localDeviceId) return;
+          try {
+            const accountKey =
+              await getAccountSyncKeyForIdentity(localIdentity);
+            if (!accountKey) return;
+            decrypted = await decryptAccountSyncPayload(
+              accountKey,
+              payload.body,
+              {
+                tacitusId: localIdentity.tacitusId,
+                fromDeviceId: payload.fromDeviceId,
+                toDeviceId: localDeviceId,
+              },
+            );
+            decryptedViaAccountKey = true;
+          } catch {
+            return;
+          }
+        } else {
+          const peerKey = getPeerSyncKey(payload.fromDeviceId);
+          if (!peerKey) {
+            await initiateHandshakeWithPeer(
+              ctx,
+              state,
+              payload.fromDeviceId,
+              true,
+            );
+            return;
+          }
+          try {
+            decrypted = await decryptSyncPayload(peerKey, payload.body);
+          } catch {
+            return;
+          }
+        }
+
+        if (
+          !decryptedViaAccountKey &&
+          isRecord(decrypted) &&
+          isSiblingCallControlKind(decrypted.kind)
+        ) {
+          await getSiblingCallReceiver()?.onControlEnvelope(
+            payload.fromDeviceId,
+            decrypted as SiblingCallControlEnvelope,
+          );
           return;
         }
+
         const envelope = parseDecryptedEnvelope(decrypted);
         if (!envelope) return;
 

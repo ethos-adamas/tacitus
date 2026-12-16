@@ -10,6 +10,7 @@ import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
 import { registerAlbumListeners } from '../album/trasferimentiAlbum';
 import { registerAlbumGruppoListeners } from '../album/trasferimentiAlbumGruppo';
 import { registerFileListeners } from '../files/trasferimentiFile';
+import { registerChatArchiviateListeners } from '../listeners/chatArchiviateListeners';
 import { registerDispositiviSyncListeners } from '../listeners/dispositiviSyncListeners';
 import { registerGruppiListeners } from '../listeners/gruppiListeners';
 import { registerMessaggiListeners } from '../listeners/messaggiListeners';
@@ -22,6 +23,7 @@ import {
 } from '../runtime/applicationPorts';
 import { albumReducer } from './albumSlice';
 import { changelogReducer } from './changelogSlice';
+import { chatArchiviateReducer } from './chatArchiviateSlice';
 import { chatFissateReducer } from './chatFissateSlice';
 import { chiamateReducer } from './chiamateSlice';
 import { connessioneRelayReducer } from './connessioneRelaySlice';
@@ -44,6 +46,7 @@ import { temaReducer } from './temaSlice';
 const reducers = {
   album: albumReducer,
   changelog: changelogReducer,
+  chatArchiviate: chatArchiviateReducer,
   chatFissate: chatFissateReducer,
   chiamate: chiamateReducer,
   connessioneRelay: connessioneRelayReducer,
@@ -117,6 +120,7 @@ const registerCoreListeners = (
     resolved.getRelay,
     resolved,
   );
+  registerChatArchiviateListeners(startListening);
   registerNotificheListeners(startListening);
   registerDispositiviSyncListeners(startListening, resolved);
   registerPersistenzaListeners(
@@ -171,6 +175,7 @@ registerGruppiListeners(
   listenerMiddleware.startListening,
   sessioniGruppoAttive,
 );
+registerChatArchiviateListeners(listenerMiddleware.startListening);
 registerNotificheListeners(listenerMiddleware.startListening);
 registerDispositiviSyncListeners(listenerMiddleware.startListening);
 registerPersistenzaListeners(listenerMiddleware.startListening);

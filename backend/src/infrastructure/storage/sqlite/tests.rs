@@ -1754,3 +1754,259 @@ fn voice_blobs_rispetta_ttl_cap_globale_e_pulizia_scadenze() {
         0
     );
 }
+
+#[test]
+fn sync_blobs_rispetta_isolamento_identita_ttl_limite_5mib_e_lru_eviction() {
+    use crate::domain::relay::{MAX_SYNC_BLOB_BYTES, SYNC_BLOB_TTL_SECS};
+
+    // Given: an in-memory SQLite store, Alice and Bob identities, and a 150-byte cap
+    let store = SqliteStore::in_memory().unwrap();
+    let alice = TacitusId::from_bytes([0xA1; 16]);
+    let bob = TacitusId::from_bytes([0xB2; 16]);
+    let t0 = 1_760_000_000_i64;
+    let p1 = vec![0x11_u8; 60];
+    let p2 = vec![0x22_u8; 60];
+    let p3 = vec![0x33_u8; 60];
+    let p4 = vec![0x44_u8; 130];
+
+    // When: Alice stores two 60-byte sync blobs (120 <= 150) and one voice blob (independent quota!)
+    store
+        .salva_voice_blob("voice-independent-01", &[0x99_u8; 100], t0, t0 + 3600)
+        .unwrap();
+    store
+        .salva_sync_blob_con_cap("sync-01", &alice, &p1, t0, t0 + SYNC_BLOB_TTL_SECS, 150)
+        .unwrap();
+    store
+        .salva_sync_blob_con_cap("sync-02", &alice, &p2, t0 + 1, t0 + SYNC_BLOB_TTL_SECS, 150)
+        .unwrap();
+
+    // Then: Alice reads both; Bob CANNOT read Alice's sync blobs
+    assert_eq!(
+        store.leggi_sync_blob("sync-01", &alice, t0 + 1).unwrap(),
+        Some(p1.clone())
+    );
+    assert_eq!(
+        store.leggi_sync_blob("sync-02", &alice, t0 + 1).unwrap(),
+        Some(p2.clone())
+    );
+    assert_eq!(
+        store.leggi_sync_blob("sync-01", &bob, t0 + 1).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.leggi_sync_blob("sync-02", &bob, t0 + 1).unwrap(),
+        None
+    );
+
+    // When: Alice inserts sync-03 (60 bytes; 120 + 60 = 180 > 150) -> oldest sync-01 is LRU-evicted
+    store
+        .salva_sync_blob_con_cap("sync-03", &alice, &p3, t0 + 2, t0 + SYNC_BLOB_TTL_SECS, 150)
+        .unwrap();
+    assert_eq!(
+        store.leggi_sync_blob("sync-01", &alice, t0 + 2).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.leggi_sync_blob("sync-02", &alice, t0 + 2).unwrap(),
+        Some(p2)
+    );
+    assert_eq!(
+        store.leggi_sync_blob("sync-03", &alice, t0 + 2).unwrap(),
+        Some(p3)
+    );
+
+    // When: Alice inserts sync-04 (130 bytes; requires evicting BOTH sync-02 and sync-03)
+    store
+        .salva_sync_blob_con_cap("sync-04", &alice, &p4, t0 + 3, t0 + SYNC_BLOB_TTL_SECS, 150)
+        .unwrap();
+    assert_eq!(
+        store.leggi_sync_blob("sync-02", &alice, t0 + 3).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.leggi_sync_blob("sync-03", &alice, t0 + 3).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.leggi_sync_blob("sync-04", &alice, t0 + 3).unwrap(),
+        Some(p4)
+    );
+    // Independent voice blob was untouched!
+    assert!(
+        store
+            .leggi_voice_blob("voice-independent-01", t0 + 3)
+            .unwrap()
+            .is_some()
+    );
+
+    // Validation: empty -> InvalidData; > 5 MiB -> PayloadTooLarge; > cap -> PayloadTooLarge
+    assert_eq!(
+        store.salva_sync_blob("sync-empty", &alice, &[], t0, t0 + 60),
+        Err(ErroreStorage::InvalidData)
+    );
+    let oversized = vec![0_u8; MAX_SYNC_BLOB_BYTES + 1];
+    assert_eq!(
+        store.salva_sync_blob("sync-too-big", &alice, &oversized, t0, t0 + 60),
+        Err(ErroreStorage::PayloadTooLarge)
+    );
+    assert_eq!(
+        store.salva_sync_blob_con_cap("sync-over-cap", &alice, &[0_u8; 200], t0, t0 + 60, 150),
+        Err(ErroreStorage::PayloadTooLarge)
+    );
+
+    // Expiry: purge_expired_detailed removes expired sync_blobs too
+    assert_eq!(
+        store
+            .leggi_sync_blob("sync-04", &alice, t0 + SYNC_BLOB_TTL_SECS)
+            .unwrap(),
+        None
+    );
+    store
+        .purge_expired_detailed(t0 + SYNC_BLOB_TTL_SECS + 10)
+        .unwrap();
+    assert_eq!(
+        store
+            .pulisci_sync_blobs_scaduti(t0 + SYNC_BLOB_TTL_SECS + 10)
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn migra_offline_queue_legacy_check_constraint_per_abilitare_sync_con_quota_indipendente() {
+    use crate::domain::dispositivi::TipoSyncDispositivo;
+
+    // Given: an on-disk SQLite DB created with the legacy CHECK (kind IN ('message', 'control')) constraint
+    let unique = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let db_path = std::env::temp_dir().join(format!("tacitus_legacy_sync_mig_{unique}.db"));
+    let _ = std::fs::remove_file(&db_path);
+
+    let alice = TacitusId::from_bytes([0x55; 16]);
+    let dev_a = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+    let dev_b = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+    let now = 1_760_000_000_i64;
+    let msg_event = EventoSessione::PayloadRicevuto {
+        mittente: TacitusId::from_bytes([0x66; 16]),
+        mittente_device_id: None,
+        tipo: TipoPayload::Messaggio,
+        corpo: CorpoCifrato::new("legacy-msg-body").unwrap(),
+    };
+    let msg_json = serde_json::to_string(&FrameServer::from(msg_event)).unwrap();
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE offline_queue (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 recipient_id TEXT NOT NULL,
+                 target_device_id TEXT,
+                 kind TEXT NOT NULL CHECK (kind IN ('message', 'control')),
+                 payload_json TEXT NOT NULL,
+                 sender_id TEXT,
+                 group_id TEXT,
+                 created_at INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO offline_queue (recipient_id, target_device_id, kind, payload_json, created_at, expires_at)
+             VALUES (?1, ?2, 'message', ?3, ?4, ?5)",
+            params![alice.as_str(), dev_b.as_str(), msg_json, now, now + OFFLINE_QUEUE_TTL_SECS],
+        )
+        .unwrap();
+    }
+
+    // When: opening via SqliteStore::open (which runs migra_schema_conn) and queueing a Delta sync event
+    let store = SqliteStore::open(Some(&db_path)).unwrap();
+    let delta_event = EventoSessione::SyncDispositivoRicevuto {
+        mittente_device_id: dev_a.clone(),
+        tipo: TipoSyncDispositivo::Delta,
+        corpo: CorpoCifrato::new("delta-after-migration").unwrap(),
+    };
+    let handshake_event = EventoSessione::SyncDispositivoRicevuto {
+        mittente_device_id: dev_a.clone(),
+        tipo: TipoSyncDispositivo::Handshake,
+        corpo: CorpoCifrato::new("hs-must-not-queue").unwrap(),
+    };
+
+    assert!(
+        store
+            .accoda_offline_dispositivo(&alice, Some(&dev_b), &handshake_event, now)
+            .is_err()
+    );
+    assert!(matches!(
+        store
+            .accoda_offline_dispositivo(&alice, Some(&dev_b), &delta_event, now)
+            .unwrap(),
+        EsitoAccodamentoOffline::Accodato { .. }
+    ));
+
+    // Then: both the preserved legacy message AND the new sync delta drain for dev_b (and NOT for dev_a)
+    let (voci_a, _) = store
+        .drena_coda_offline_dispositivo(&alice, Some(&dev_a), now)
+        .unwrap();
+    assert!(voci_a.is_empty());
+
+    let (voci_b, _) = store
+        .drena_coda_offline_dispositivo(&alice, Some(&dev_b), now)
+        .unwrap();
+    assert_eq!(voci_b.len(), 2);
+    assert!(matches!(
+        &voci_b[0].evento,
+        EventoSessione::PayloadRicevuto {
+            tipo: TipoPayload::Messaggio,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &voci_b[1].evento,
+        EventoSessione::SyncDispositivoRicevuto {
+            mittente_device_id,
+            tipo: TipoSyncDispositivo::Delta,
+            corpo,
+        } if *mittente_device_id == dev_a && corpo.as_str() == "delta-after-migration"
+    ));
+
+    // Independent cap: filling Sync queue up to 200 does not block Message queue!
+    for i in 1..MAX_OFFLINE_SYNC_PER_DEVICE {
+        store
+            .enqueue_offline_for_device_raw(
+                &alice,
+                Some(&dev_b),
+                QueueKind::Sync,
+                &format!("sync-{i}"),
+                now,
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        store.enqueue_offline_for_device_raw(
+            &alice,
+            Some(&dev_b),
+            QueueKind::Sync,
+            "sync-overflow",
+            now,
+        ),
+        Err(ErroreStorage::QueueFull { .. })
+    ));
+    assert!(
+        store
+            .enqueue_offline_for_device_raw(
+                &alice,
+                Some(&dev_b),
+                QueueKind::Message,
+                "msg-still-allowed",
+                now,
+            )
+            .is_ok()
+    );
+
+    drop(store);
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}

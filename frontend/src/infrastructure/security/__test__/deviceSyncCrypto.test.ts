@@ -4,8 +4,12 @@ import { toBase64Url } from '../../encoding/base64Url';
 import type { LocalIdentity } from '../../identity/identityProvider';
 import {
   createSignedSyncHandshake,
+  decryptAccountSyncPayload,
   decryptPairingKeyBundle,
   decryptSyncPayload,
+  deriveAccountSyncKey,
+  detectSyncEnvelopeVersion,
+  encryptAccountSyncPayload,
   encryptPairingKeyBundle,
   encryptSyncPayload,
   resetDeviceSyncCrypto,
@@ -226,5 +230,48 @@ describe('deviceSyncCrypto', () => {
     expect(generateKeySpy).toHaveBeenCalledTimes(2);
     expect(retryHandshake.kind).toBe('sync.ecdh');
     expect(retryHandshake.ephemeralPublicKey.length).toBeGreaterThan(0);
+  });
+
+  it('deriva accountSyncKey via HKDF-SHA256 e cifra/decifra payload offline v: acct1 con AAD legato a tacitusId|fromDeviceId|toDeviceId', async () => {
+    // Given
+    const tid = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const otherTid = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const pkcs8 = new Uint8Array(64).fill(0x42);
+
+    // When
+    const key1 = await deriveAccountSyncKey(pkcs8, tid);
+    const key2 = await deriveAccountSyncKey(pkcs8, tid);
+    const otherKey = await deriveAccountSyncKey(pkcs8, otherTid);
+    const encrypted = await encryptAccountSyncPayload(
+      key1,
+      { kind: 'sync.delta', entries: [{ seq: 1 }] },
+      { tacitusId: tid, fromDeviceId: 'dev_alpha', toDeviceId: 'dev_beta' },
+    );
+
+    // Then: detectSyncEnvelopeVersion riconosce 'acct1' e decifra con chiave derivata dallo stesso account + contesto
+    expect(detectSyncEnvelopeVersion(encrypted)).toBe('acct1');
+    expect(encrypted).not.toContain('sync.delta');
+    const decrypted = await decryptAccountSyncPayload(key2, encrypted, {
+      tacitusId: tid,
+      fromDeviceId: 'dev_alpha',
+      toDeviceId: 'dev_beta',
+    });
+    expect(decrypted).toEqual({ kind: 'sync.delta', entries: [{ seq: 1 }] });
+
+    // And: AAD mismatch su fromDeviceId/toDeviceId o tacitusId diverso fallisce
+    await expect(
+      decryptAccountSyncPayload(key2, encrypted, {
+        tacitusId: tid,
+        fromDeviceId: 'dev_alpha',
+        toDeviceId: 'dev_wrong',
+      }),
+    ).rejects.toThrow();
+    await expect(
+      decryptAccountSyncPayload(otherKey, encrypted, {
+        tacitusId: otherTid,
+        fromDeviceId: 'dev_alpha',
+        toDeviceId: 'dev_beta',
+      }),
+    ).rejects.toThrow();
   });
 });

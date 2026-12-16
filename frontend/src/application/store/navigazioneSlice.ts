@@ -8,12 +8,14 @@ export type MessaggioDaRaggiungere = {
 
 type NavigazioneState = {
   contattiRidotti: boolean;
+  archivioAperto: boolean;
   messaggioDaRaggiungere?: MessaggioDaRaggiungere;
   prossimoNonceNavigazione: number;
 };
 
 const initialState: NavigazioneState = {
   contattiRidotti: false,
+  archivioAperto: false,
   prossimoNonceNavigazione: 1,
 };
 
@@ -26,6 +28,9 @@ const navigazioneSlice = createSlice({
     },
     pannelloContattiImpostato: (state, action: PayloadAction<boolean>) => {
       state.contattiRidotti = action.payload;
+    },
+    vistaArchivioImpostata: (state, action: PayloadAction<boolean>) => {
+      state.archivioAperto = action.payload;
     },
     navigazioneMessaggioRichiesta: (
       state,
@@ -49,5 +54,6 @@ export const {
   navigazioneMessaggioRichiesta,
   pannelloContattiAlternato,
   pannelloContattiImpostato,
+  vistaArchivioImpostata,
 } = navigazioneSlice.actions;
 export const navigazioneReducer = navigazioneSlice.reducer;

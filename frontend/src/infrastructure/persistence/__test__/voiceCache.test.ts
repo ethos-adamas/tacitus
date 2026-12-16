@@ -4,6 +4,8 @@ import type { LocalIdentity } from '../../identity/localIdentityTypes';
 import {
   clearCachedVoiceBlobs,
   loadCachedVoiceBlob,
+  MAX_CACHED_VOICE_BLOBS,
+  MAX_CACHED_VOICE_BYTES,
   resetVoiceCacheConnection,
   saveCachedVoiceBlob,
   VOICE_CACHE_STORE,
@@ -270,5 +272,11 @@ describe('voiceCache', () => {
       loadCachedVoiceBlob(identity, blobId),
     ).resolves.toBeUndefined();
     await expect(clearCachedVoiceBlobs()).resolves.toBeUndefined();
+  });
+
+  it('espone limiti LRU estesi (500 vocali / 256 MiB) per non sfrattare prematuramente i vocali sincronizzati', () => {
+    // Given / When / Then
+    expect(MAX_CACHED_VOICE_BLOBS).toBe(500);
+    expect(MAX_CACHED_VOICE_BYTES).toBe(256 * 1024 * 1024);
   });
 });

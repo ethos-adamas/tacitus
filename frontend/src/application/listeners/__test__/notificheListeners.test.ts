@@ -1,9 +1,18 @@
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+} from '../../../domain/elencoChat';
 import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
+  chatArchiviataAlternata,
+  chatArchiviateReducer,
+} from '../../store/chatArchiviateSlice';
+import {
   notificaGruppoRichiesta,
+  notificaMenzioneGruppoRichiesta,
   notificaMessaggioRichiesta,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
@@ -48,6 +57,7 @@ const setupStore = () => {
   registerNotificheListeners(middleware.startListening as StartListening);
   return configureStore({
     reducer: {
+      chatArchiviate: chatArchiviateReducer,
       feedback: feedbackReducer,
       gruppi: gruppiReducer,
       notifiche: notificheReducer,
@@ -158,5 +168,30 @@ describe('listener delle notifiche', () => {
     // Then
     expect(showGroupNotificationMock).toHaveBeenCalledTimes(1);
     expect(playNotificationSoundMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sopprime notifiche desktop e suono per contatti, gruppi e menzioni ancora archiviati', async () => {
+    // Given: contatto e gruppo sono in chatArchiviate.chiavi
+    const store = setupStore();
+    store.dispatch(
+      notificheConfigurate({
+        abilitate: true,
+        permesso: 'granted',
+        suonoAbilitato: true,
+      }),
+    );
+    store.dispatch(chatArchiviataAlternata(chiaveChatContatto(ALICE_ID)));
+    store.dispatch(chatArchiviataAlternata(chiaveChatGruppo(GROUP_ID)));
+
+    // When
+    store.dispatch(notificaMessaggioRichiesta(ALICE_ID));
+    store.dispatch(notificaGruppoRichiesta(GROUP_ID));
+    store.dispatch(notificaMenzioneGruppoRichiesta(GROUP_ID));
+    await Promise.resolve();
+
+    // Then: nessuna notifica desktop e nessun suono
+    expect(showMessageNotificationMock).not.toHaveBeenCalled();
+    expect(showGroupNotificationMock).not.toHaveBeenCalled();
+    expect(playNotificationSoundMock).not.toHaveBeenCalled();
   });
 });

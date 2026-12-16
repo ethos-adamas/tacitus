@@ -26,6 +26,7 @@ import {
   contattiSincronizzatiUniti,
   contattoNicknameAggiornato,
   contattoNicknameLocaleImpostato,
+  contattoNicknameLocaleSincronizzato,
   relazioneSincronizzataApplicata,
   relazioniReducer,
 } from '../relazioniSlice';
@@ -515,5 +516,135 @@ describe('nickname locale dei contatti — store, selettori, hook, ricerca e per
       tacitusId: BOB_ID,
       nickname: 'bob',
     });
+  });
+
+  it('imposta aggiuntoIl solo per contatti nuovi, lo preserva su riconnessione e fonde aggiuntoIl/nicknameLocale via sync', () => {
+    // Given: Bob è aggiunto per la prima volta con associatoIl, Carol è legacy senza associatoIl
+    const store = createTestStore();
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: BOB_ID,
+        nickname: 'bob',
+        online: true,
+        associatoIl: 5_000,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: CAROL_ID,
+        nickname: 'carol',
+        online: true,
+      }),
+    );
+    expect(store.getState().relazioni.contatti[BOB_ID].aggiuntoIl).toBe(5_000);
+    expect(
+      store.getState().relazioni.contatti[CAROL_ID].aggiuntoIl,
+    ).toBeUndefined();
+
+    // When: entrambi si riconnettono con nuovi associatoIl
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: BOB_ID,
+        nickname: 'bob',
+        online: true,
+        associatoIl: 9_999,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: CAROL_ID,
+        nickname: 'carol',
+        online: true,
+        associatoIl: 9_999,
+      }),
+    );
+
+    // Then: Bob preserva 5_000 e Carol legacy resta undefined (nessun salto in cima su riconnessione)
+    expect(store.getState().relazioni.contatti[BOB_ID].aggiuntoIl).toBe(5_000);
+    expect(
+      store.getState().relazioni.contatti[CAROL_ID].aggiuntoIl,
+    ).toBeUndefined();
+
+    // When: relazioneSincronizzataApplicata fonde aggiuntoIl con Math.min e aggiorna/pulisce nicknameLocale
+    store.dispatch(
+      relazioneSincronizzataApplicata({
+        contatto: {
+          tacitusId: BOB_ID,
+          nickname: 'bob',
+          aggiuntoIl: 3_000,
+        },
+        relazione: { tacitusId: BOB_ID, stato: 'attiva' },
+        nicknameLocale: '  Rob  ',
+      }),
+    );
+    expect(store.getState().relazioni.contatti[BOB_ID]).toEqual({
+      tacitusId: BOB_ID,
+      nickname: 'bob',
+      nicknameLocale: 'Rob',
+      aggiuntoIl: 3_000,
+    });
+
+    store.dispatch(
+      relazioneSincronizzataApplicata({
+        contatto: {
+          tacitusId: BOB_ID,
+          nickname: 'bob',
+          aggiuntoIl: 7_000,
+        },
+        relazione: { tacitusId: BOB_ID, stato: 'attiva' },
+        nicknameLocale: null,
+      }),
+    );
+    expect(store.getState().relazioni.contatti[BOB_ID]).toEqual({
+      tacitusId: BOB_ID,
+      nickname: 'bob',
+      aggiuntoIl: 3_000,
+    });
+
+    // When: contattoNicknameLocaleSincronizzato imposta e poi rimuove nicknameLocale
+    store.dispatch(
+      contattoNicknameLocaleSincronizzato({
+        tacitusId: BOB_ID,
+        nicknameLocale: 'Roberto Sync',
+      }),
+    );
+    expect(store.getState().relazioni.contatti[BOB_ID].nicknameLocale).toBe(
+      'Roberto Sync',
+    );
+    store.dispatch(
+      contattoNicknameLocaleSincronizzato({
+        tacitusId: BOB_ID,
+        nicknameLocale: null,
+      }),
+    );
+    expect(
+      store.getState().relazioni.contatti[BOB_ID].nicknameLocale,
+    ).toBeUndefined();
+
+    // When: contattiSincronizzatiUniti unisce aggiuntoIl (Math.min) e nicknameLocale
+    store.dispatch(
+      contattiSincronizzatiUniti([
+        {
+          tacitusId: BOB_ID,
+          nickname: 'bob',
+          aggiuntoIl: 2_000,
+          nicknameLocale: 'Bob Ufficio',
+        },
+        {
+          tacitusId: CAROL_ID,
+          nickname: 'carol',
+          aggiuntoIl: 4_000,
+        },
+      ]),
+    );
+    expect(store.getState().relazioni.contatti[BOB_ID]).toEqual({
+      tacitusId: BOB_ID,
+      nickname: 'bob',
+      nicknameLocale: 'Bob Ufficio',
+      aggiuntoIl: 2_000,
+    });
+    expect(store.getState().relazioni.contatti[CAROL_ID].aggiuntoIl).toBe(
+      4_000,
+    );
   });
 });

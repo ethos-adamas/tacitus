@@ -856,16 +856,84 @@
   color: #ffffff;
 }
 
+/* ---------- SiblingCallBanner (fixed explicit metrics -> zero layout shift) ---------- */
+.sibling-call-banner {
+  min-height: 48px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--secure) 12%, var(--surface));
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+.sibling-call-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sibling-call-icon {
+  color: var(--secure);
+  flex-shrink: 0;
+}
+
+.sibling-call-text {
+  min-width: 0;
+  font: 600 calc(13px * var(--ui))/18px var(--font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sibling-call-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sibling-call-transfer-button,
+.sibling-call-companion-button {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 12px;
+  font: 600 calc(13px * var(--ui))/18px var(--font-ui);
+  white-space: nowrap;
+}
+
+.sibling-call-transfer-button {
+  border-color: #1f736c;
+  background: #1f736c;
+  color: #ffffff;
+}
+
+.sibling-call-transfer-button:hover:not(:disabled) {
+  border-color: #185c56;
+  background: #185c56;
+  color: #ffffff;
+}
+
 /* ---------- Dark theme WCAG AA contrast calibration ---------- */
 :root[data-theme='dark'] .incoming-call-accept,
-:root[data-theme='dark'] .group-call-join-button {
+:root[data-theme='dark'] .group-call-join-button,
+:root[data-theme='dark'] .sibling-call-transfer-button {
   border-color: #4fb0a7;
   background: #4fb0a7;
   color: #0e1d1c;
 }
 
 :root[data-theme='dark'] .incoming-call-accept:hover:not(:disabled),
-:root[data-theme='dark'] .group-call-join-button:hover:not(:disabled) {
+:root[data-theme='dark'] .group-call-join-button:hover:not(:disabled),
+:root[data-theme='dark'] .sibling-call-transfer-button:hover:not(:disabled) {
   border-color: #64c4bb;
   background: #64c4bb;
   color: #0e1d1c;
@@ -888,29 +956,51 @@
 }
 
 :root[data-surface='glass'] .mini-call-bar,
-:root[data-surface='glass'] .group-call-active-bar {
+:root[data-surface='glass'] .group-call-active-bar,
+:root[data-surface='glass'] .sibling-call-banner {
   background: color-mix(in srgb, var(--secure) 14%, var(--glass-surface));
   -webkit-backdrop-filter: blur(18px) saturate(180%);
   backdrop-filter: blur(18px) saturate(180%);
   border-bottom-color: var(--glass-border);
 }
 
+:root[data-surface='glass'] .sibling-call-banner:not(.is-global) {
+  margin-top: 64px;
+  position: relative;
+  z-index: 3;
+}
+
+:root[data-surface='glass']
+  .sibling-call-banner:not(.is-global)
+  + :is(.pinned-message-banner, .chat-search-bar) {
+  margin-top: 0;
+}
+
+:root[data-surface='glass']
+  .messages-area:has(.sibling-call-banner:not(.is-global))
+  > .messages {
+  padding-top: 16px;
+}
+
 /* ---------- Retro theme calibration ---------- */
 :root[data-theme='retro'] .call-tile-pill,
 :root[data-theme='retro'] .mini-call-summary,
-:root[data-theme='retro'] .group-call-active-text {
+:root[data-theme='retro'] .group-call-active-text,
+:root[data-theme='retro'] .sibling-call-text {
   letter-spacing: 0.02em;
 }
 
 :root[data-theme='retro'] .incoming-call-accept,
-:root[data-theme='retro'] .group-call-join-button {
+:root[data-theme='retro'] .group-call-join-button,
+:root[data-theme='retro'] .sibling-call-transfer-button {
   border-color: var(--secure);
   background: var(--secure);
   color: var(--field-ink-2);
 }
 
 :root[data-theme='retro'] .incoming-call-accept:hover:not(:disabled),
-:root[data-theme='retro'] .group-call-join-button:hover:not(:disabled) {
+:root[data-theme='retro'] .group-call-join-button:hover:not(:disabled),
+:root[data-theme='retro'] .sibling-call-transfer-button:hover:not(:disabled) {
   border-color: #7dff7d;
   background: #7dff7d;
   color: var(--field-ink-2);
@@ -956,7 +1046,8 @@
 }
 
 :root[data-theme='evangelion'] .mini-call-bar,
-:root[data-theme='evangelion'] .group-call-active-bar {
+:root[data-theme='evangelion'] .group-call-active-bar,
+:root[data-theme='evangelion'] .sibling-call-banner {
   background: var(--surface-2);
   border-bottom-color: var(--secure);
   box-shadow:
@@ -973,7 +1064,8 @@
 }
 
 :root[data-theme='evangelion'] .incoming-call-accept,
-:root[data-theme='evangelion'] .group-call-join-button {
+:root[data-theme='evangelion'] .group-call-join-button,
+:root[data-theme='evangelion'] .sibling-call-transfer-button {
   border-color: var(--secure);
   background: var(--secure);
   color: var(--on-action);
@@ -982,7 +1074,9 @@
 }
 
 :root[data-theme='evangelion'] .incoming-call-accept:hover:not(:disabled),
-:root[data-theme='evangelion'] .group-call-join-button:hover:not(:disabled) {
+:root[data-theme='evangelion'] .group-call-join-button:hover:not(:disabled),
+:root[data-theme='evangelion']
+  .sibling-call-transfer-button:hover:not(:disabled) {
   border-color: #7eefb2;
   background: #7eefb2;
   color: var(--on-action);
@@ -1010,7 +1104,8 @@
   :root[data-surface='glass'] .call-stage:not(.expanded),
   :root[data-surface='glass'] .mini-call-bar,
   :root[data-surface='glass'] .incoming-call-banner,
-  :root[data-surface='glass'] .group-call-active-bar {
+  :root[data-surface='glass'] .group-call-active-bar,
+  :root[data-surface='glass'] .sibling-call-banner {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -1021,7 +1116,8 @@
 
   :root[data-surface='glass'] .mini-call-bar,
   :root[data-surface='glass'] .incoming-call-banner,
-  :root[data-surface='glass'] .group-call-active-bar {
+  :root[data-surface='glass'] .group-call-active-bar,
+  :root[data-surface='glass'] .sibling-call-banner {
     background: var(--surface);
   }
 }
@@ -1030,7 +1126,8 @@
   .call-stage,
   .mini-call-bar,
   .incoming-call-banner,
-  .group-call-active-bar {
+  .group-call-active-bar,
+  .sibling-call-banner {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     background: Canvas;
@@ -1040,7 +1137,8 @@
 
   .call-stage,
   .mini-call-bar,
-  .group-call-active-bar {
+  .group-call-active-bar,
+  .sibling-call-banner {
     border-bottom: 1px solid CanvasText;
   }
 
@@ -1158,5 +1256,27 @@
 
   .group-call-video-button span {
     display: none;
+  }
+
+  :root[data-surface='glass'] .sibling-call-banner:not(.is-global) {
+    margin-top: calc(env(safe-area-inset-top, 0px) + 60px);
+  }
+
+  .sibling-call-banner {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .sibling-call-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .sibling-call-transfer-button,
+  .sibling-call-companion-button {
+    height: 36px;
+    min-height: 36px;
+    flex: 1 1 auto;
   }
 }

@@ -52,6 +52,7 @@
   --radius-circle: 50%;
   --radius-checkbox: 6px;
   --sidebar-width: 340px;
+  --archive-pull-height: 0px;
   /* Option 1 ("Vetro Satinato") frosted Liquid Glass tokens for Light & Dark themes only. */
   --glass-header-tint: 74%;
   --glass-header-filter: blur(20px) saturate(195%);

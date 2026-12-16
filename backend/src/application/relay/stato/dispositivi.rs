@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tacitus_protocol::{
     DeviceAuthProof, DeviceCertificateCheck, DeviceRevocationCheck, parse_device_id,
@@ -6,7 +6,10 @@ use tacitus_protocol::{
 };
 
 use crate::{
-    application::relay::{ErroreRelay, EventoRelay, EventoSessione, MotivoChiusura},
+    application::{
+        ports::archivio_relay::EsitoAccodamentoOffline,
+        relay::{ErroreRelay, EventoRelay, EventoSessione, MotivoChiusura},
+    },
     domain::{
         dispositivi::{
             CertificatoDispositivo, DeviceId, FirmaAutorizzazione, MAX_DISPOSITIVI_PER_IDENTITA,
@@ -19,7 +22,7 @@ use crate::{
     },
 };
 
-use super::{KeyBundlePendente, Relay};
+use super::{EsitoCodaRelay, KeyBundlePendente, Relay};
 
 #[derive(Clone, Debug)]
 pub(super) struct DispositivoCollegatoRuntime {
@@ -417,17 +420,19 @@ impl Relay {
     }
 
     pub(super) fn instrada_sync_dispositivo(
-        &self,
+        &mut self,
         sessione: &SessionId,
         richiesta: RichiestaId,
         destinatario_device_id: Option<DeviceId>,
         tipo: TipoSyncDispositivo,
         corpo: CorpoCifrato,
+        esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let identita = self.identita_della_sessione(sessione)?.clone();
         let mittente_device_id = self.device_id_della_sessione(sessione);
 
         let mut target_sessions = Vec::new();
+        let mut offline_targets: Vec<DeviceId> = Vec::new();
         match destinatario_device_id {
             Some(ref target_id) => {
                 if *target_id == mittente_device_id {
@@ -435,33 +440,112 @@ impl Relay {
                 }
                 if let Ok(dev_session) = self.sessione_dispositivo_attiva(&identita, target_id) {
                     target_sessions.push(dev_session.clone());
+                } else if tipo == TipoSyncDispositivo::Delta
+                    && !self.dispositivo_revocato(&identita, target_id)
+                    && self
+                        .dispositivi_per_identita
+                        .get(&identita)
+                        .is_some_and(|map| map.contains_key(target_id))
+                {
+                    offline_targets.push(target_id.clone());
                 }
             }
             None => {
-                for attiva in self.tutte_sessioni_attive_identita(&identita) {
-                    if attiva != *sessione {
-                        target_sessions.push(attiva);
+                let mut online_device_ids = HashSet::new();
+                if let Some(runtime) = self.identita.get(&identita) {
+                    for conn in runtime.connessioni.values() {
+                        if conn.sessione != *sessione {
+                            online_device_ids.insert(conn.device_id.clone());
+                            target_sessions.push(conn.sessione.clone());
+                        }
+                    }
+                }
+                if tipo == TipoSyncDispositivo::Delta
+                    && let Some(linked) = self.dispositivi_per_identita.get(&identita)
+                {
+                    for dev_id in linked.keys() {
+                        if *dev_id != mittente_device_id
+                            && !online_device_ids.contains(dev_id)
+                            && !self.dispositivo_revocato(&identita, dev_id)
+                        {
+                            offline_targets.push(dev_id.clone());
+                        }
+                    }
+                    offline_targets.sort();
+                }
+            }
+        }
+
+        let evento_ricevuto = EventoSessione::SyncDispositivoRicevuto {
+            mittente_device_id,
+            tipo,
+            corpo,
+        };
+
+        let mut accodati = 0_u32;
+        let mut rifiutati_pieni = 0_u32;
+        if !offline_targets.is_empty()
+            && let Some(archivio) = self.archivio.as_ref()
+        {
+            let ora = self.ora_unix_corrente();
+            let destinatari_offline: Vec<(TacitusId, Option<DeviceId>)> = offline_targets
+                .into_iter()
+                .map(|dev_id| (identita.clone(), Some(dev_id)))
+                .collect();
+            match archivio.accoda_eventi_offline_batch(&destinatari_offline, &evento_ricevuto, ora)
+            {
+                Ok(esiti) => {
+                    for esito in esiti {
+                        match esito {
+                            EsitoAccodamentoOffline::Accodato {
+                                scaduti_rimossi, ..
+                            } => {
+                                if scaduti_rimossi > 0 {
+                                    esito_coda.expired += scaduti_rimossi as u64;
+                                }
+                                esito_coda.enqueued += 1;
+                                esito_coda.queue_changed = true;
+                                accodati += 1;
+                            }
+                            EsitoAccodamentoOffline::CodaPiena { scaduti_rimossi } => {
+                                if scaduti_rimossi > 0 {
+                                    esito_coda.expired += scaduti_rimossi as u64;
+                                    esito_coda.queue_changed = true;
+                                }
+                                esito_coda.rejected_full += 1;
+                                rifiutati_pieni += 1;
+                            }
+                            EsitoAccodamentoOffline::PayloadTroppoGrande => {
+                                return Err(ErroreRelay::PayloadTroppoGrande);
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    tracing::warn!(evento = "errore_archivio_accoda_sync_offline");
+                    if target_sessions.is_empty() {
+                        return Err(ErroreRelay::ServizioNonDisponibile);
                     }
                 }
             }
+        }
+
+        if target_sessions.is_empty() && accodati == 0 && rifiutati_pieni > 0 {
+            return Err(ErroreRelay::CodaOfflinePiena);
         }
 
         let mut eventi = Vec::with_capacity(target_sessions.len() + 1);
         for dest in &target_sessions {
             eventi.push(EventoRelay::Consegna {
                 sessione: dest.clone(),
-                evento: EventoSessione::SyncDispositivoRicevuto {
-                    mittente_device_id: mittente_device_id.clone(),
-                    tipo,
-                    corpo: corpo.clone(),
-                },
+                evento: evento_ricevuto.clone(),
             });
         }
         eventi.push(EventoRelay::Consegna {
             sessione: sessione.clone(),
             evento: EventoSessione::SyncDispositivoInviato {
                 richiesta,
-                consegnati: target_sessions.len() as u32,
+                consegnati: target_sessions.len() as u32 + accodati,
             },
         });
         Ok(eventi)

@@ -16,6 +16,7 @@ import {
   flushPendingPersistence,
 } from '../listeners/persistenzaListeners';
 import { preferenzeAlbumCaricate } from '../store/albumSlice';
+import { chatArchiviateCaricate } from '../store/chatArchiviateSlice';
 import { chatFissateCaricate } from '../store/chatFissateSlice';
 import { conversazioniCaricate } from '../store/conversazioniSlice';
 import {
@@ -105,6 +106,9 @@ const hydratePersistedState = async (
   dispatch(dispositivoLocaleImpostato(identity.deviceId!));
   if (persisted) {
     if (persisted.album) dispatch(preferenzeAlbumCaricate(persisted.album));
+    if (persisted.chatArchiviate) {
+      dispatch(chatArchiviateCaricate(persisted.chatArchiviate));
+    }
     if (persisted.chatFissate) {
       dispatch(chatFissateCaricate(persisted.chatFissate));
     }
@@ -313,7 +317,13 @@ export const useGestioneIdentitaLocale = () => {
       Object.entries(currentPersisted.relazioni.contatti).map(
         ([id, contatto]) => [
           id,
-          { tacitusId: contatto.tacitusId, nickname: contatto.nickname },
+          {
+            tacitusId: contatto.tacitusId,
+            nickname: contatto.nickname,
+            ...(contatto.aggiuntoIl !== undefined
+              ? { aggiuntoIl: contatto.aggiuntoIl }
+              : {}),
+          },
         ],
       ),
     );
@@ -333,6 +343,7 @@ export const useGestioneIdentitaLocale = () => {
         ),
       },
       gruppi: { perGruppo: nextPerGruppo },
+      chatArchiviate: undefined,
       chatFissate: undefined,
       outbox: undefined,
       sessioniSicure: undefined,
@@ -351,6 +362,9 @@ export const useGestioneIdentitaLocale = () => {
     await savePendingMigration(identity, bundle);
     dispatch(relazioniCaricate(preservedState.relazioni));
     dispatch(gruppiCaricati({ perGruppo: nextPerGruppo }));
+    dispatch(
+      chatArchiviateCaricate({ chiavi: [], rimuoviAllArrivoMessaggio: true }),
+    );
     dispatch(chatFissateCaricate({ ordine: [] }));
     dispatch(outboxSvuotata());
     dispatch(sessioniSicureRipristinate([]));

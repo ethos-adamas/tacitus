@@ -210,11 +210,7 @@ export const idbWrite = (
         transaction.error ??
           new DOMException('Salvataggio interrotto.', 'AbortError'),
       );
-    if (store === ASSET_STORE) {
-      transaction.objectStore(store).add(value, key);
-    } else {
-      transaction.objectStore(store).put(value, key);
-    }
+    transaction.objectStore(store).put(value, key);
   });
 
 export const idbDelete = (

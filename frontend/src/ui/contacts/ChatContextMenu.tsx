@@ -8,7 +8,14 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ArrowUp, Pin, PinOff } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
+  Pin,
+  PinOff,
+} from 'lucide-react';
 import type { ChiaveChat } from '../../domain/elencoChat';
 import { Button } from '../kit/Button';
 
@@ -20,6 +27,7 @@ export type ChatContextTarget = {
   chiave: ChiaveChat;
   label: string;
   fissata: boolean;
+  archiviata?: boolean;
   pinnedIndex: number;
   pinnedCount: number;
   x: number;
@@ -30,6 +38,7 @@ export type ChatContextTarget = {
 type ChatContextMenuProps = {
   target: ChatContextTarget | undefined;
   onTogglePin: (chiave: ChiaveChat) => void;
+  onToggleArchive?: (chiave: ChiaveChat) => void;
   onReorder: (chiave: ChiaveChat, nuovoIndice: number) => void;
   onClose: () => void;
 };
@@ -48,6 +57,7 @@ const focusChatRow = (chiave: ChiaveChat, triggerEl: HTMLElement | null) => {
 const ChatContextMenu = ({
   onClose,
   onReorder,
+  onToggleArchive,
   onTogglePin,
   target,
 }: ChatContextMenuProps) => {
@@ -67,6 +77,7 @@ const ChatContextMenu = ({
   const targetX = target?.x;
   const targetY = target?.y;
   const targetPinned = target?.fissata;
+  const targetArchived = Boolean(target?.archiviata);
   const targetPinnedCount = target?.pinnedCount;
 
   const restoreFocusToRow = useCallback((current: ChatContextTarget) => {
@@ -99,7 +110,15 @@ const ChatContextMenu = ({
       left: Math.min(Math.max(VIEWPORT_MARGIN_PX, targetX), maxLeft),
       top: Math.min(Math.max(VIEWPORT_MARGIN_PX, targetY), maxTop),
     });
-  }, [open, targetChiave, targetPinned, targetPinnedCount, targetX, targetY]);
+  }, [
+    open,
+    targetArchived,
+    targetChiave,
+    targetPinned,
+    targetPinnedCount,
+    targetX,
+    targetY,
+  ]);
 
   // Focus menu only when opening (or switching target chat), never on background sidebar updates.
   useEffect(() => {
@@ -199,6 +218,14 @@ const ChatContextMenu = ({
     onClose();
   }, [onClose, onTogglePin, restoreFocusToRow]);
 
+  const handleToggleArchive = useCallback(() => {
+    const current = targetRef.current;
+    if (!current || !onToggleArchive) return;
+    onToggleArchive(current.chiave);
+    restoreFocusToRow(current);
+    onClose();
+  }, [onClose, onToggleArchive, restoreFocusToRow]);
+
   const handleMoveUp = useCallback(() => {
     const current = targetRef.current;
     if (!current || current.pinnedIndex <= 0) return;
@@ -217,7 +244,9 @@ const ChatContextMenu = ({
 
   if (!open || !target) return null;
 
-  const showReorderActions = target.fissata && target.pinnedCount > 1;
+  const isArchived = Boolean(target.archiviata);
+  const showReorderActions =
+    !isArchived && target.fissata && target.pinnedCount > 1;
   const menuStyle: CSSProperties = {
     left: `${coords.left}px`,
     top: `${coords.top}px`,
@@ -232,24 +261,26 @@ const ChatContextMenu = ({
       tabIndex={-1}
       style={menuStyle}
       onKeyDown={handleMenuKeyDown}>
-      <Button
-        type="button"
-        variant="ghost"
-        role="menuitem"
-        className="chat-context-menu-item"
-        onClick={handleTogglePin}>
-        {target.fissata ? (
-          <>
-            <PinOff size={16} aria-hidden="true" />
-            <span>Rimuovi dai fissati</span>
-          </>
-        ) : (
-          <>
-            <Pin size={16} aria-hidden="true" />
-            <span>Fissa in alto</span>
-          </>
-        )}
-      </Button>
+      {!isArchived && (
+        <Button
+          type="button"
+          variant="ghost"
+          role="menuitem"
+          className="chat-context-menu-item"
+          onClick={handleTogglePin}>
+          {target.fissata ? (
+            <>
+              <PinOff size={16} aria-hidden="true" />
+              <span>Rimuovi dai fissati</span>
+            </>
+          ) : (
+            <>
+              <Pin size={16} aria-hidden="true" />
+              <span>Fissa in alto</span>
+            </>
+          )}
+        </Button>
+      )}
       {showReorderActions && (
         <>
           <Button
@@ -273,6 +304,26 @@ const ChatContextMenu = ({
             <span>Sposta giù</span>
           </Button>
         </>
+      )}
+      {onToggleArchive && (
+        <Button
+          type="button"
+          variant="ghost"
+          role="menuitem"
+          className="chat-context-menu-item"
+          onClick={handleToggleArchive}>
+          {isArchived ? (
+            <>
+              <ArchiveRestore size={16} aria-hidden="true" />
+              <span>Rimuovi dall&apos;archivio</span>
+            </>
+          ) : (
+            <>
+              <Archive size={16} aria-hidden="true" />
+              <span>Archivia chat</span>
+            </>
+          )}
+        </Button>
       )}
     </div>,
     document.body,

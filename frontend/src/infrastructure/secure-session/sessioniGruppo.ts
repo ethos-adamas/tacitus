@@ -39,6 +39,7 @@ import {
 } from './sessioniSicure';
 
 const MAX_RECEIVER_KEYS_PER_SENDER = 2;
+const PAIRWISE_STALL_TIMEOUT_MS = 5_000;
 
 export class ChiaveRicezioneGruppoAssenteError extends Error {
   constructor() {
@@ -51,6 +52,9 @@ export type { PersistedGroupSession };
 type SiblingPairwiseSession = {
   ready: boolean;
   initiating: boolean;
+  startedAt?: number;
+  lastOfferSentAt?: number;
+  offerEnvelope?: string;
   ephPrivateKey?: CryptoKey;
   ephPublicRaw?: Uint8Array;
   offerNonce?: string;
@@ -63,6 +67,7 @@ type GroupSessionState = {
   ownId?: TacitusId;
   ownDeviceId?: string;
   pairwise: Map<string, PeerSession>;
+  pairwiseStartedAt: Map<string, number>;
   siblingPairwise: Map<string, SiblingPairwiseSession>;
   siblingReplayGuard: ReplayGuard;
   senderKey?: GroupSenderKey;
@@ -285,6 +290,7 @@ export const createSessioniGruppo = (
   const eliminaPeerDevice = (state: GroupSessionState, targetKey: string) => {
     state.pairwise.get(targetKey)?.free();
     state.pairwise.delete(targetKey);
+    state.pairwiseStartedAt.delete(targetKey);
     const parsed = parseCompositePeerKey(targetKey);
     state.siblingPairwise.delete(parsed.deviceId);
     state.distributedKeyIds.delete(targetKey);
@@ -298,6 +304,7 @@ export const createSessioniGruppo = (
       if (key.startsWith(prefix)) {
         state.pairwise.get(key)?.free();
         state.pairwise.delete(key);
+        state.pairwiseStartedAt.delete(key);
       }
     }
     for (const key of Array.from(state.distributedKeyIds.keys())) {
@@ -318,6 +325,7 @@ export const createSessioniGruppo = (
     if (!state) return;
     state.pairwise.forEach(sessione => sessione.free());
     state.pairwise.clear();
+    state.pairwiseStartedAt.clear();
     state.siblingPairwise.clear();
     state.siblingReplayGuard.clear();
     state.senderKey?.free();
@@ -431,6 +439,7 @@ export const createSessioniGruppo = (
     const session: SiblingPairwiseSession = {
       ready: false,
       initiating: true,
+      startedAt: Date.now(),
     };
     state.siblingPairwise.set(siblingDeviceId, session);
     void (async () => {
@@ -458,23 +467,26 @@ export const createSessioniGruppo = (
         ) {
           return;
         }
+        const offerEnvelope = JSON.stringify({
+          v: 2,
+          type: 'sibling.offer',
+          ephPublicKey: ephPubB64,
+          handshakeNonce,
+          sessionTimestamp,
+          signature: toBase64Url(signature),
+        });
         session.ephPrivateKey = ephPair.privateKey;
         session.ephPublicRaw = ephPubRaw;
         session.offerNonce = handshakeNonce;
         session.offerTimestamp = sessionTimestamp;
+        session.offerEnvelope = offerEnvelope;
+        session.lastOfferSentAt = Date.now();
         sendPairwiseToDevice(
           groupId,
           identita.tacitusId,
           siblingDeviceId,
           'handshake',
-          JSON.stringify({
-            v: 2,
-            type: 'sibling.offer',
-            ephPublicKey: ephPubB64,
-            handshakeNonce,
-            sessionTimestamp,
-            signature: toBase64Url(signature),
-          }),
+          offerEnvelope,
         );
       } catch {
         if (state.siblingPairwise.get(siblingDeviceId) === session) {
@@ -574,6 +586,20 @@ export const createSessioniGruppo = (
         existing.initiating &&
         shouldInitiatePairwise(identita, identita.tacitusId, fromDeviceId)
       ) {
+        const now = Date.now();
+        if (
+          existing.offerEnvelope &&
+          now - (existing.lastOfferSentAt ?? 0) >= 150
+        ) {
+          existing.lastOfferSentAt = now;
+          sendPairwiseToDevice(
+            groupId,
+            identita.tacitusId,
+            fromDeviceId,
+            'handshake',
+            existing.offerEnvelope,
+          );
+        }
         return { prontaPairwise: false, pronto: isReady(state) };
       }
       const nonceKey = `${fromDeviceId}:${parsed.handshakeNonce}`;
@@ -732,6 +758,7 @@ export const createSessioniGruppo = (
       session.peerEphPublicKeyB64 = parsed.ephPublicKey;
       session.ephPrivateKey = undefined;
       session.ephPublicRaw = undefined;
+      session.offerEnvelope = undefined;
       await distribuisciChiaveSibling(groupId, state, identita, fromDeviceId);
       return { prontaPairwise: true, pronto: isReady(state) };
     }
@@ -853,6 +880,7 @@ export const createSessioniGruppo = (
         ownId: identita.tacitusId,
         ownDeviceId: localDevice,
         pairwise: new Map(),
+        pairwiseStartedAt: new Map(),
         siblingPairwise: new Map(),
         siblingReplayGuard: createReplayGuard(),
         distributedKeyIds: new Map(),
@@ -964,6 +992,7 @@ export const createSessioniGruppo = (
             peerId,
           );
           state.pairwise.set(targetKey, sessione);
+          state.pairwiseStartedAt.set(targetKey, Date.now());
           inviaHandshakeInUscita(groupId, peerId, deviceId, sessione);
         } catch {
           eliminaPeerDevice(state, targetKey);
@@ -1054,6 +1083,7 @@ export const createSessioniGruppo = (
         state.distributedKeyIds.delete(senderCompositeKey);
         sessione = nextSessione;
         state.pairwise.set(senderCompositeKey, sessione);
+        state.pairwiseStartedAt.set(senderCompositeKey, Date.now());
         shouldCleanupOnFailure = true;
       } else if (!sessione) {
         throw new Error('Offerta di handshake inattesa.');
@@ -1082,6 +1112,7 @@ export const createSessioniGruppo = (
 
       inviaHandshakeInUscita(groupId, fromId, fromDeviceId, sessione);
       if (sessione.ready) {
+        state.pairwiseStartedAt.delete(senderCompositeKey);
         distribuisciChiave(groupId, state, fromId, fromDeviceId);
       }
       return { prontaPairwise: sessione.ready, pronto: isReady(state) };
@@ -1093,6 +1124,7 @@ export const createSessioniGruppo = (
       ) {
         sessione?.free();
         state.pairwise.delete(senderCompositeKey);
+        state.pairwiseStartedAt.delete(senderCompositeKey);
         state.distributedKeyIds.delete(senderCompositeKey);
       }
       throw reason;
@@ -1148,28 +1180,51 @@ export const createSessioniGruppo = (
     state.ownDeviceId = localDeviceIdOf(identita);
     const targetKey = formatCompositePeerKey(peerId, deviceId);
     if (isOwnSiblingDevice(identita, peerId, deviceId)) {
-      if (state.siblingPairwise.has(deviceId)) {
+      const existingSibling = state.siblingPairwise.get(deviceId);
+      if (existingSibling) {
         if (!force) return false;
+        if (!existingSibling.ready) {
+          const startedAt = existingSibling.startedAt;
+          if (
+            startedAt !== undefined &&
+            Date.now() - startedAt < PAIRWISE_STALL_TIMEOUT_MS
+          ) {
+            return false;
+          }
+        }
         state.siblingPairwise.delete(deviceId);
         state.distributedKeyIds.delete(targetKey);
       }
       ensureSiblingHandshake(identita, groupId, state, deviceId, true);
       return true;
     }
-    if (state.pairwise.has(targetKey)) {
+    const existing = state.pairwise.get(targetKey);
+    if (existing) {
       if (!force) return false;
-      state.pairwise.get(targetKey)?.free();
+      if (!existing.ready) {
+        const startedAt = state.pairwiseStartedAt.get(targetKey);
+        if (
+          startedAt !== undefined &&
+          Date.now() - startedAt < PAIRWISE_STALL_TIMEOUT_MS
+        ) {
+          return false;
+        }
+      }
+      existing.free();
       state.pairwise.delete(targetKey);
+      state.pairwiseStartedAt.delete(targetKey);
       state.distributedKeyIds.delete(targetKey);
     }
     try {
       const sessione = PeerSession.start(identityDocument(identita), peerId);
       state.pairwise.set(targetKey, sessione);
+      state.pairwiseStartedAt.set(targetKey, Date.now());
       inviaHandshakeInUscita(groupId, peerId, deviceId, sessione);
       return true;
     } catch {
       state.pairwise.get(targetKey)?.free();
       state.pairwise.delete(targetKey);
+      state.pairwiseStartedAt.delete(targetKey);
       return false;
     }
   };
@@ -1244,6 +1299,7 @@ export const createSessioniGruppo = (
         ownId: identita.tacitusId,
         ownDeviceId: localDeviceIdOf(identita),
         pairwise: new Map(),
+        pairwiseStartedAt: new Map(),
         siblingPairwise: new Map(),
         siblingReplayGuard: createReplayGuard(),
         distributedKeyIds: new Map(),

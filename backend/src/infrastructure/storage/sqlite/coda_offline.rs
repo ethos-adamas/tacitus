@@ -9,7 +9,12 @@ use crate::{
         },
         relay::EventoSessione,
     },
-    domain::{dispositivi::DeviceId, gruppi::GroupId, identita::TacitusId, relay::TipoPayload},
+    domain::{
+        dispositivi::{DeviceId, TipoSyncDispositivo},
+        gruppi::GroupId,
+        identita::TacitusId,
+        relay::TipoPayload,
+    },
     infrastructure::protocol_v3::FrameServer,
 };
 
@@ -18,6 +23,7 @@ use super::{ErroreOp, ErroreStorage, SqliteStore, esegui_archivio};
 pub const OFFLINE_QUEUE_TTL_SECS: i64 = 604_800;
 pub const MAX_OFFLINE_MESSAGES_PER_RECIPIENT: usize = 200;
 pub const MAX_OFFLINE_CONTROL_PER_RECIPIENT: usize = 64;
+pub const MAX_OFFLINE_SYNC_PER_DEVICE: usize = 200;
 /// Envelope ceiling wrapping up to 48 KiB `CorpoCifrato` payloads plus `FrameServer` JSON metadata.
 pub const MAX_OFFLINE_PAYLOAD_BYTES: usize = 64 * 1024;
 
@@ -27,6 +33,7 @@ const DELETE_BATCH_CHUNK_SIZE: usize = 500;
 pub enum QueueKind {
     Message,
     Control,
+    Sync,
 }
 
 impl QueueKind {
@@ -34,6 +41,7 @@ impl QueueKind {
         match self {
             Self::Message => "message",
             Self::Control => "control",
+            Self::Sync => "sync",
         }
     }
 
@@ -41,6 +49,7 @@ impl QueueKind {
         match raw {
             "message" => Ok(Self::Message),
             "control" => Ok(Self::Control),
+            "sync" => Ok(Self::Sync),
             _ => Err(ErroreStorage::InvalidData),
         }
     }
@@ -49,6 +58,7 @@ impl QueueKind {
         match self {
             Self::Message => MAX_OFFLINE_MESSAGES_PER_RECIPIENT,
             Self::Control => MAX_OFFLINE_CONTROL_PER_RECIPIENT,
+            Self::Sync => MAX_OFFLINE_SYNC_PER_DEVICE,
         }
     }
 }
@@ -98,6 +108,10 @@ fn classifica_evento_offline(evento: &EventoSessione) -> Option<(QueueKind, Fram
             richiesta: None, ..
         }
         | EventoSessione::GruppoSciolto { .. } => QueueKind::Control,
+        EventoSessione::SyncDispositivoRicevuto {
+            tipo: TipoSyncDispositivo::Delta,
+            ..
+        } => QueueKind::Sync,
         _ => return None,
     };
     Some((kind, FrameServer::from(evento.clone())))

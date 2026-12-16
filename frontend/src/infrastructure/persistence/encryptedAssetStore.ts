@@ -151,7 +151,7 @@ export const saveAlbum = (
       if (!validAlbumId(id) || !images.length || images.length > 10) {
         return invalidData();
       }
-      images.forEach(validateWebP);
+      images.forEach(image => validateWebP(image));
       const encrypted = await sealValue(identity, {
         scopeId: normalizedScopeId,
         id,

@@ -3,6 +3,7 @@ import { Volume2 } from 'lucide-react';
 import { useSelector as useReduxSelector } from 'react-redux';
 import { useChiamate } from '../../application/hooks/useChiamate';
 import type { ChiamateState } from '../../application/store/chiamateSlice';
+import type { IdentitaLocaleState } from '../../application/store/identitaLocaleSlice';
 import {
   clampVolumePartecipante,
   DEFAULT_VOLUME_PARTECIPANTE,
@@ -19,6 +20,7 @@ import { Button } from '../kit/Button';
 
 type StateWithChiamate = {
   chiamate?: ChiamateState;
+  identitaLocale?: IdentitaLocaleState;
 };
 
 type ChiamateWithVolumes = ReturnType<typeof useChiamate> & {
@@ -265,6 +267,11 @@ const CallAudioHost = () => {
   const storeVolumes = useReduxSelector(
     (state: StateWithChiamate) => state.chiamate?.volumiPartecipanti,
   );
+  const localTacitusId = useReduxSelector((state: StateWithChiamate) =>
+    state.identitaLocale && 'identita' in state.identitaLocale
+      ? state.identitaLocale.identita.tacitusId
+      : undefined,
+  );
   const volumiPartecipanti =
     chiamate.volumiPartecipanti ?? storeVolumes ?? EMPTY_VOLUMES;
 
@@ -336,7 +343,10 @@ const CallAudioHost = () => {
 
   if (!chiamataAttiva) return null;
 
-  const remoteParticipants = Object.values(chiamataAttiva.partecipanti);
+  const remoteParticipants = Object.values(chiamataAttiva.partecipanti).filter(
+    participant =>
+      localTacitusId === undefined || participant.tacitusId !== localTacitusId,
+  );
   if (remoteParticipants.length === 0) return null;
 
   const blockedByKey =
@@ -356,7 +366,8 @@ const CallAudioHost = () => {
           stream={getRemoteStream(participant.chiave)}
           streamsVersion={streamsVersion}
           volume={clampVolumePartecipante(
-            volumiPartecipanti[participant.chiave] ??
+            volumiPartecipanti[participant.tacitusId] ??
+              volumiPartecipanti[participant.chiave] ??
               DEFAULT_VOLUME_PARTECIPANTE,
           )}
           audioContextRunning={audioContextRunning}

@@ -1,3 +1,8 @@
+import {
+  chiaveChatContatto,
+  chiaveChatGruppo,
+  type ChiaveChat,
+} from '../../domain/elencoChat';
 import { isGruppoSilenziato } from '../../domain/gruppi';
 import { conversazioneSelezionata } from '../store/conversazioniSlice';
 import {
@@ -16,6 +21,11 @@ import {
   showMessageNotification,
 } from '../../infrastructure/notifications/notifications';
 import { playNotificationSound } from '../../infrastructure/notifications/notificationSound';
+
+const isChatArchiviata = (
+  state: Partial<RootState>,
+  chiave: ChiaveChat,
+): boolean => state.chatArchiviate?.chiavi.includes(chiave) === true;
 
 const inviaNotifica = async (
   state: Partial<RootState>,
@@ -48,6 +58,9 @@ export const registerNotificheListeners = (
     actionCreator: notificaMessaggioRichiesta,
     effect: async ({ payload }, { dispatch, getState }) => {
       const state = getState() as Partial<RootState>;
+      if (isChatArchiviata(state, chiaveChatContatto(payload))) {
+        return;
+      }
       await inviaNotifica(
         state,
         () =>
@@ -63,6 +76,9 @@ export const registerNotificheListeners = (
     actionCreator: notificaGruppoRichiesta,
     effect: async ({ payload: groupId }, { dispatch, getState }) => {
       const state = getState() as Partial<RootState>;
+      if (isChatArchiviata(state, chiaveChatGruppo(groupId))) {
+        return;
+      }
       const gruppo = state.gruppi?.perGruppo[groupId];
       if (gruppo && isGruppoSilenziato(gruppo)) {
         return;
@@ -79,6 +95,9 @@ export const registerNotificheListeners = (
     actionCreator: notificaMenzioneGruppoRichiesta,
     effect: async ({ payload: groupId }, { dispatch, getState }) => {
       const state = getState() as Partial<RootState>;
+      if (isChatArchiviata(state, chiaveChatGruppo(groupId))) {
+        return;
+      }
       const gruppo = state.gruppi?.perGruppo[groupId];
       if (
         gruppo &&

@@ -18,7 +18,9 @@ use tokio::time::Instant;
 use crate::{
     domain::{
         identita::TacitusId,
-        relay::{MAX_VOICE_BLOB_BYTES, VOICE_BLOB_TTL_SECS},
+        relay::{
+            MAX_SYNC_BLOB_BYTES, MAX_VOICE_BLOB_BYTES, SYNC_BLOB_TTL_SECS, VOICE_BLOB_TTL_SECS,
+        },
     },
     infrastructure::storage::{ErroreStorage, SqliteStore},
 };
@@ -29,6 +31,10 @@ const MASSIMI_UPLOAD_VOCALI_PER_FINESTRA: usize = 20;
 const FINESTRA_UPLOAD_VOCALI: Duration = Duration::from_secs(60);
 const MASSIMI_DOWNLOAD_VOCALI_PER_FINESTRA: usize = 120;
 const FINESTRA_DOWNLOAD_VOCALI: Duration = Duration::from_secs(60);
+const MASSIMI_UPLOAD_SYNC_PER_FINESTRA: usize = 60;
+const FINESTRA_UPLOAD_SYNC: Duration = Duration::from_secs(60);
+const MASSIMI_DOWNLOAD_SYNC_PER_FINESTRA: usize = 180;
+const FINESTRA_DOWNLOAD_SYNC: Duration = Duration::from_secs(60);
 const MASSIME_IDENTITA_TRACCIATE_MEDIA: usize = 4_096;
 
 #[derive(Clone, Default)]
@@ -79,6 +85,8 @@ impl LimitiFinestraPerIdentita {
 pub(super) struct LimitiUploadMedia {
     upload: LimitiFinestraPerIdentita,
     download: LimitiFinestraPerIdentita,
+    sync_upload: LimitiFinestraPerIdentita,
+    sync_download: LimitiFinestraPerIdentita,
 }
 
 impl LimitiUploadMedia {
@@ -101,6 +109,32 @@ impl LimitiUploadMedia {
             ora,
             FINESTRA_DOWNLOAD_VOCALI,
             MASSIMI_DOWNLOAD_VOCALI_PER_FINESTRA,
+        )
+    }
+
+    pub(super) fn ammetti_upload_sync(
+        &self,
+        identita: &TacitusId,
+        ora: Instant,
+    ) -> Result<(), StatusCode> {
+        self.sync_upload.ammetti(
+            identita,
+            ora,
+            FINESTRA_UPLOAD_SYNC,
+            MASSIMI_UPLOAD_SYNC_PER_FINESTRA,
+        )
+    }
+
+    pub(super) fn ammetti_download_sync(
+        &self,
+        identita: &TacitusId,
+        ora: Instant,
+    ) -> Result<(), StatusCode> {
+        self.sync_download.ammetti(
+            identita,
+            ora,
+            FINESTRA_DOWNLOAD_SYNC,
+            MASSIMI_DOWNLOAD_SYNC_PER_FINESTRA,
         )
     }
 }
@@ -244,6 +278,126 @@ pub(super) async fn scarica_voce(
     }
 }
 
+pub(super) async fn carica_sync(
+    State(stato): State<StatoHttp>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !stato.relay.operativo() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !origine_opzionale_valida(&headers, &stato.configurazione) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let now = SqliteStore::now_unix_secs();
+    let Some(token) = estrai_bearer_token(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(tacitus_id) = stato.media_tokens.verifica(token, now) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if let Err(status) = stato
+        .limiti_media
+        .ammetti_upload_sync(&tacitus_id, Instant::now())
+    {
+        return if status == StatusCode::TOO_MANY_REQUESTS {
+            (status, [("retry-after", "60")]).into_response()
+        } else {
+            status.into_response()
+        };
+    }
+    if body.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if body.len() > MAX_SYNC_BLOB_BYTES {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+
+    let blob_id = genera_blob_id();
+    let expires_at = now.saturating_add(SYNC_BLOB_TTL_SECS);
+    let size_bytes = body.len();
+    let store = stato.relay.store().clone();
+    let blob_id_db = blob_id.clone();
+
+    let risultato = tokio::task::spawn_blocking(move || {
+        store.salva_sync_blob(&blob_id_db, &tacitus_id, &body, now, expires_at)
+    })
+    .await;
+
+    match risultato {
+        Ok(Ok(())) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "blob_id": blob_id,
+                "expires_at": expires_at,
+                "size_bytes": size_bytes,
+            })),
+        )
+            .into_response(),
+        Ok(Err(ErroreStorage::PayloadTooLarge)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Ok(Err(ErroreStorage::InvalidData)) => StatusCode::BAD_REQUEST.into_response(),
+        Ok(Err(_)) | Err(_) => {
+            tracing::warn!(evento = "errore_salvataggio_sync_blob");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+pub(super) async fn scarica_sync(
+    State(stato): State<StatoHttp>,
+    Path(blob_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !stato.relay.operativo() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !origine_opzionale_valida(&headers, &stato.configurazione) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let now = SqliteStore::now_unix_secs();
+    let Some(token) = estrai_bearer_token(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(tacitus_id) = stato.media_tokens.verifica(token, now) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if let Err(status) = stato
+        .limiti_media
+        .ammetti_download_sync(&tacitus_id, Instant::now())
+    {
+        return if status == StatusCode::TOO_MANY_REQUESTS {
+            (status, [("retry-after", "60")]).into_response()
+        } else {
+            status.into_response()
+        };
+    }
+    if !blob_id_valido(&blob_id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let store = stato.relay.store().clone();
+    let risultato =
+        tokio::task::spawn_blocking(move || store.leggi_sync_blob(&blob_id, &tacitus_id, now))
+            .await;
+
+    match risultato {
+        Ok(Ok(Some(bytes))) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/octet-stream"),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(_)) | Err(_) => {
+            tracing::warn!(evento = "errore_lettura_sync_blob");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,5 +454,38 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(mappa.len(), 1);
+    }
+
+    #[test]
+    fn il_rate_limit_sync_applica_60_upload_e_180_download_indipendenti_dai_vocali() {
+        // Given: a fresh media limiter at t0
+        let limiti = LimitiUploadMedia::default();
+        let t0 = Instant::now();
+        let alice = identita_da_indice(7);
+
+        // When / Then: 60 sync uploads allowed, 61st rejected with 429, voice upload unaffected
+        for _ in 0..MASSIMI_UPLOAD_SYNC_PER_FINESTRA {
+            assert_eq!(limiti.ammetti_upload_sync(&alice, t0), Ok(()));
+        }
+        assert_eq!(
+            limiti.ammetti_upload_sync(&alice, t0),
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        );
+        assert_eq!(limiti.ammetti(&alice, t0), Ok(()));
+
+        // When / Then: 180 sync downloads allowed, 181st rejected with 429, voice download unaffected
+        for _ in 0..MASSIMI_DOWNLOAD_SYNC_PER_FINESTRA {
+            assert_eq!(limiti.ammetti_download_sync(&alice, t0), Ok(()));
+        }
+        assert_eq!(
+            limiti.ammetti_download_sync(&alice, t0),
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        );
+        assert_eq!(limiti.ammetti_download(&alice, t0), Ok(()));
+
+        // When: window elapses (t0 + 60s) -> both sync upload and sync download reset
+        let t1 = t0 + FINESTRA_DOWNLOAD_SYNC;
+        assert_eq!(limiti.ammetti_upload_sync(&alice, t1), Ok(()));
+        assert_eq!(limiti.ammetti_download_sync(&alice, t1), Ok(()));
     }
 }

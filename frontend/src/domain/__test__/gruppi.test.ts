@@ -286,4 +286,66 @@ describe('riconciliaGruppoSincronizzato', () => {
     expect(result.gruppo.nonLetti).toBe(0);
     expect(result.gruppo.messaggi).toHaveLength(1);
   });
+
+  it('fonde creatoIl con Math.min in modo commutativo e ignora timestamp non validi', () => {
+    // Given: un nuovo gruppo sincronizzato con creatoIl
+    const created = riconciliaGruppoSincronizzato(
+      undefined,
+      {
+        groupId: GROUP_ID,
+        nome: 'Sync',
+        creatoreId: ALICE_ID,
+        autorevole: true,
+        stato: 'attivo',
+        certificatoMembro: VALID_CERT,
+        creatoIl: 5_000,
+        messaggi: [],
+      },
+      false,
+    );
+    expect(created.gruppo.creatoIl).toBe(5_000);
+
+    // When: arriva un aggiornamento con creatoIl più vecchio e poi uno più recente o invalido
+    const mergedEarlier = riconciliaGruppoSincronizzato(
+      created.gruppo,
+      {
+        groupId: GROUP_ID,
+        nome: 'Sync',
+        creatoreId: ALICE_ID,
+        autorevole: true,
+        creatoIl: 2_000,
+        messaggi: [],
+      },
+      false,
+    );
+    const mergedLater = riconciliaGruppoSincronizzato(
+      mergedEarlier.gruppo,
+      {
+        groupId: GROUP_ID,
+        nome: 'Sync',
+        creatoreId: ALICE_ID,
+        autorevole: false,
+        creatoIl: 9_000,
+        messaggi: [],
+      },
+      false,
+    );
+    const mergedInvalid = riconciliaGruppoSincronizzato(
+      mergedLater.gruppo,
+      {
+        groupId: GROUP_ID,
+        nome: 'Sync',
+        creatoreId: ALICE_ID,
+        autorevole: true,
+        creatoIl: 0,
+        messaggi: [],
+      },
+      false,
+    );
+
+    // Then: converge sempre al minimo timestamp valido
+    expect(mergedEarlier.gruppo.creatoIl).toBe(2_000);
+    expect(mergedLater.gruppo.creatoIl).toBe(2_000);
+    expect(mergedInvalid.gruppo.creatoIl).toBe(2_000);
+  });
 });

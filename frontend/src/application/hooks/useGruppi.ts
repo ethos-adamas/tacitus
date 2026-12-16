@@ -195,6 +195,7 @@ export const useAzioniGruppi = () => {
           messaggi: [],
           bozza: '',
           nonLetti: 0,
+          creatoIl: Date.now(),
         };
         dispatch(gruppoCreato(gruppo));
         dispatch(gruppoSelezionato(groupId));

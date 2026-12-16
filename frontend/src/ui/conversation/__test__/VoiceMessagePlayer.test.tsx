@@ -4,9 +4,15 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from '@testing-library/react';
+import { Provider } from 'react-redux';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dispositivoCollegatoAggiunto } from '../../../application/store/dispositiviSlice';
+import { assetSincronizzato } from '../../../application/store/eventi';
+import { createTestStore } from '../../../application/store/store';
 import type { MessaggioVocale } from '../../../domain/messaggi';
+import { registerAssetSyncRequester } from '../../../infrastructure/media/assetSyncBridge';
 import { pauseAllVoicePlayers } from '../../../infrastructure/media/voicePlaybackCoordinator';
 import { VoiceMessagePlayer } from '../VoiceMessagePlayer';
 
@@ -93,6 +99,7 @@ describe('VoiceMessagePlayer', () => {
 
   afterEach(() => {
     pauseAllVoicePlayers();
+    registerAssetSyncRequester(undefined);
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -348,6 +355,93 @@ describe('VoiceMessagePlayer', () => {
     expect(screen.getByText('0:00 / 0:20')).toBeDefined();
     expect(
       screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+    ).toBeDefined();
+  });
+
+  it('richiede il vocale mancante ai dispositivi collegati, mostra Sincronizzazione vocale… e avvia automaticamente la riproduzione su assetSincronizzato', async () => {
+    // Given: 2 dispositivi collegati, vocale inizialmente 404/non disponibile poi disponibile dopo sync
+    const store = createTestStore();
+    store.dispatch(
+      dispositivoCollegatoAggiunto({
+        deviceId: 'dev-1',
+        label: 'Principale',
+        devicePublicKey: 'pk-1',
+        epoch: 1,
+        online: true,
+      }),
+    );
+    store.dispatch(
+      dispositivoCollegatoAggiunto({
+        deviceId: 'dev-2',
+        label: 'Secondario',
+        devicePublicKey: 'pk-2',
+        epoch: 1,
+        online: true,
+      }),
+    );
+
+    const requestAsset = vi.fn(async () => true);
+    let inFlight = true;
+    registerAssetSyncRequester({
+      requestAsset,
+      announceLocalAsset: vi.fn(async () => undefined),
+      isAssetSyncInFlight: () => inFlight,
+    });
+
+    const vocale = createSampleVocale('voice_blob_sync_00000001');
+    const loadAudioBytes = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Messaggio vocale non trovato (404).'))
+      .mockResolvedValueOnce(new Uint8Array([10, 20, 30]));
+
+    const { container } = render(
+      <Provider store={store}>
+        <VoiceMessagePlayer
+          vocale={vocale}
+          direction="ricevuto"
+          loadAudioBytes={loadAudioBytes}
+        />
+      </Provider>,
+    );
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    const { playSpy } = stubAudioPlayback(audio);
+
+    // When: clicca Play mentre il vocale manca su questo dispositivo
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+
+    // Then: richiede l'asset vocale una volta e mostra Sincronizzazione vocale…
+    expect((await screen.findByRole('status')).textContent).toBe(
+      'Sincronizzazione vocale…',
+    );
+    expect(requestAsset).toHaveBeenCalledTimes(1);
+    expect(requestAsset).toHaveBeenCalledWith(
+      'voice',
+      'voice',
+      'voice_blob_sync_00000001',
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // When: arriva assetSincronizzato dal dispositivo gemello
+    inFlight = false;
+    await act(async () => {
+      store.dispatch(
+        assetSincronizzato({
+          assetKind: 'voice',
+          scopeId: 'voice',
+          assetId: 'voice_blob_sync_00000001',
+        }),
+      );
+    });
+
+    // Then: ricarica automaticamente i byte audio e avvia la riproduzione
+    await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Metti in pausa messaggio vocale' }),
     ).toBeDefined();
   });
 });

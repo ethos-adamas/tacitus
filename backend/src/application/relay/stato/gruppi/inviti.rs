@@ -542,6 +542,18 @@ impl Relay {
             },
         }];
 
+        let partecipanti_chiamata = self.partecipanti_chiamata_gruppo(&group_id);
+        if !partecipanti_chiamata.is_empty() {
+            eventi.push(EventoRelay::Consegna {
+                sessione: sessione.clone(),
+                evento: EventoSessione::StatoChiamataGruppo {
+                    richiesta: None,
+                    group_id: group_id.clone(),
+                    partecipanti: partecipanti_chiamata,
+                },
+            });
+        }
+
         self.consegna_o_accoda_gruppo(
             &mittente,
             &creatore_id,

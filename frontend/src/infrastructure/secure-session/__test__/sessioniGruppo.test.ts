@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { initProtocolForTest } from '../../protocol/initProtocolForTest';
 import { generateGroupId } from '../../protocol/protocolAdapter';
 import { parseGroupId, type GroupId } from '../../../domain/gruppi';
@@ -1477,5 +1477,244 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
 
     dev1Mgr.eliminaTutti();
     dev2Mgr.eliminaTutti();
+  });
+
+  it('non distrugge un handshake pairwise in corso con riparaPairwise(force=true) prima di 5s e lo sostituisce solo dopo stallo >= 5s (B2)', async () => {
+    // Given: Alice (dev_a1) e Bob (dev_b1) avviano un handshake pairwise in corso (!ready)
+    const identities = await Promise.all([
+      createIdentity('b2_alice'),
+      createIdentity('b2_bob'),
+    ]);
+    identities.sort((a, b) => (a.tacitusId < b.tacitusId ? -1 : 1));
+    const [first, second] = identities;
+    const firstDev: LocalIdentity = { ...first, deviceId: 'dev_a1' };
+    const secondDev: LocalIdentity = { ...second, deviceId: 'dev_b1' };
+    const groupId = parseGroupId(generateGroupId());
+
+    const sentFirst: Array<{
+      toId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+      toDeviceId?: string;
+    }> = [];
+    const sentSecond: typeof sentFirst = [];
+    const firstMgr = createSessioniGruppo(
+      (_g, toId, kind, body, toDeviceId) => {
+        sentFirst.push({ toId, kind, body, toDeviceId });
+      },
+    );
+    const secondMgr = createSessioniGruppo(
+      (_g, toId, kind, body, toDeviceId) => {
+        sentSecond.push({ toId, kind, body, toDeviceId });
+      },
+    );
+
+    let now = 100_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const online = {
+        [first.tacitusId]: ['dev_a1'],
+        [second.tacitusId]: ['dev_b1'],
+      };
+      firstMgr.sincronizzaMembri(
+        firstDev,
+        groupId,
+        [first.tacitusId, second.tacitusId],
+        online,
+      );
+      secondMgr.sincronizzaMembri(
+        secondDev,
+        groupId,
+        [first.tacitusId, second.tacitusId],
+        online,
+      );
+      expect(sentFirst).toHaveLength(1);
+      const initialOffer = sentFirst.shift()!;
+
+      // When: riparaPairwise(..., force=true) viene chiamato mentre l'handshake è in volo (< 5000ms)
+      now += 2_000;
+      const repairedTooEarly = firstMgr.riparaPairwise(
+        firstDev,
+        groupId,
+        second.tacitusId,
+        'dev_b1',
+        true,
+      );
+
+      // Then: NON distrugge l'handshake in corso e non reinvia offerte duplicate
+      expect(repairedTooEarly).toBe(false);
+      expect(sentFirst).toHaveLength(0);
+
+      // When: la risposta di Bob torna per l'offerta originale -> l'handshake in volo completa pulito
+      await secondMgr.riceviPairwise(
+        secondDev,
+        groupId,
+        first.tacitusId,
+        initialOffer.kind,
+        initialOffer.body,
+        'dev_a1',
+      );
+      for (const pkt of sentSecond.splice(0)) {
+        await firstMgr.riceviPairwise(
+          firstDev,
+          groupId,
+          second.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_b1',
+        );
+      }
+      for (const pkt of sentFirst.splice(0)) {
+        await secondMgr.riceviPairwise(
+          secondDev,
+          groupId,
+          first.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a1',
+        );
+      }
+      expect(firstMgr.prontaPairwise(groupId, second.tacitusId, 'dev_b1')).toBe(
+        true,
+      );
+
+      // When: un altro handshake rimane in stallo >= 5000ms senza completarsi
+      const staleGroupId = parseGroupId(generateGroupId());
+      sentFirst.length = 0;
+      firstMgr.sincronizzaMembri(
+        firstDev,
+        staleGroupId,
+        [first.tacitusId, second.tacitusId],
+        online,
+      );
+      expect(sentFirst).toHaveLength(1);
+      sentFirst.length = 0;
+
+      now += 5_500;
+      const repairedAfterStall = firstMgr.riparaPairwise(
+        firstDev,
+        staleGroupId,
+        second.tacitusId,
+        'dev_b1',
+        true,
+      );
+
+      // Then: dopo >= 5s di stallo riparaPairwise(force=true) sostituisce la sessione bloccata
+      expect(repairedAfterStall).toBe(true);
+      expect(sentFirst).toHaveLength(1);
+    } finally {
+      dateNowSpy.mockRestore();
+      firstMgr.eliminaTutti();
+      secondMgr.eliminaTutti();
+    }
+  });
+
+  it('reinvia subito sibling.offer quando il gemello iniziatore riceve un offer di recovery dopo un invio precoce perso (evita stallo di 5s)', async () => {
+    // Given: dev_a1 (< dev_a2, iniziatore) invia sibling.offer prima che dev_a2 abbia il gruppo sincronizzato (offerta persa)
+    const aliceDev1: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const aliceDev2: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+    const groupId = parseGroupId(generateGroupId());
+    let now = 5_000_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const sentDev1: Array<{
+      kind: 'handshake' | 'sender_key';
+      body: string;
+      toDeviceId?: string;
+    }> = [];
+    const sentDev2: typeof sentDev1 = [];
+    const dev1Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      if (toId === alice.tacitusId) {
+        sentDev1.push({ kind, body, toDeviceId });
+      }
+    });
+    const dev2Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      if (toId === alice.tacitusId) {
+        sentDev2.push({ kind, body, toDeviceId });
+      }
+    });
+
+    try {
+      const online = {
+        [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+        [bob.tacitusId]: ['dev_b1'],
+      };
+      dev1Mgr.sincronizzaMembri(
+        aliceDev1,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a2'],
+      );
+      await new Promise(resolve => setTimeout(resolve, 25));
+
+      // Simula perdita della prima sibling.offer (dev_a2 non aveva ancora il gruppo)
+      expect(sentDev1.some(p => p.kind === 'handshake')).toBe(true);
+      sentDev1.length = 0;
+
+      // When: 300ms dopo dev_a2 sincronizza il gruppo e invia una sibling.offer forzata verso dev_a1
+      now += 300;
+      dev2Mgr.sincronizzaMembri(
+        aliceDev2,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a1'],
+      );
+      dev2Mgr.riparaPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        'dev_a1',
+        true,
+      );
+      await new Promise(resolve => setTimeout(resolve, 25));
+      const dev2Offer = sentDev2.shift();
+      expect(dev2Offer?.kind).toBe('handshake');
+
+      await dev1Mgr.riceviPairwise(
+        aliceDev1,
+        groupId,
+        alice.tacitusId,
+        dev2Offer!.kind,
+        dev2Offer!.body,
+        'dev_a2',
+      );
+
+      // Then: dev_a1 reinvia immediatamente la propria sibling.offer (senza attendere 5s di stall timeout)
+      const resentOffer = sentDev1.find(p => p.kind === 'handshake');
+      expect(resentOffer).toBeDefined();
+
+      // And: completando il round-trip entrambi i gemelli risultano subito pronti
+      await dev2Mgr.riceviPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        resentOffer!.kind,
+        resentOffer!.body,
+        'dev_a1',
+      );
+      await new Promise(resolve => setTimeout(resolve, 25));
+      for (const pkt of sentDev2.splice(0)) {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a2',
+        );
+      }
+      expect(dev1Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a2')).toBe(
+        true,
+      );
+      expect(dev2Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(
+        true,
+      );
+    } finally {
+      dateNowSpy.mockRestore();
+      dev1Mgr.eliminaTutti();
+      dev2Mgr.eliminaTutti();
+    }
   });
 });

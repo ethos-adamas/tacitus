@@ -397,3 +397,29 @@ it('non ruba il focus dal tab Generali al rientro da tastiera mentre l’editor 
   expect(document.activeElement).toBe(generalTab);
   expect(screen.getByLabelText('Nome locale')).toBeDefined();
 });
+
+it('permette di archiviare e rimuovere dall archivio la chat del contatto tramite la casella Archivia chat', () => {
+  // Given
+  const store = renderDialog();
+  const chatKey = chiaveChatContatto(tacitusId);
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Impostazioni del contatto' }),
+  );
+  const checkbox = screen.getByRole('checkbox', { name: 'Archivia chat' });
+  expect(checkbox.getAttribute('aria-checked')).toBe('false');
+  expect(store.getState().chatArchiviate.chiavi).toEqual([]);
+
+  // When: attiva Archivia chat
+  fireEvent.click(checkbox);
+
+  // Then: la chat è archiviata in Redux
+  expect(checkbox.getAttribute('aria-checked')).toBe('true');
+  expect(store.getState().chatArchiviate.chiavi).toEqual([chatKey]);
+
+  // When: disattiva Archivia chat
+  fireEvent.click(checkbox);
+
+  // Then: rimossa dall'archivio
+  expect(checkbox.getAttribute('aria-checked')).toBe('false');
+  expect(store.getState().chatArchiviate.chiavi).toEqual([]);
+});

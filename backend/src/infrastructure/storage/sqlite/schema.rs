@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS offline_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     recipient_id TEXT NOT NULL,
     target_device_id TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('message', 'control')),
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'control', 'sync')),
     payload_json TEXT NOT NULL,
     sender_id TEXT,
     group_id TEXT,
@@ -186,6 +186,18 @@ CREATE TABLE IF NOT EXISTS voice_blobs (
     expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_voice_blobs_expires ON voice_blobs (expires_at);
+
+CREATE TABLE IF NOT EXISTS sync_blobs (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    blob_id TEXT NOT NULL UNIQUE,
+    uploader_id TEXT NOT NULL,
+    ciphertext BLOB NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sync_blobs_expires ON sync_blobs (expires_at);
+CREATE INDEX IF NOT EXISTS idx_sync_blobs_lru ON sync_blobs (created_at, seq);
 "#;
 
 fn ensure_column(
@@ -270,8 +282,13 @@ pub(super) fn migra_schema_conn(conn: &mut Connection) -> Result<(), ErroreStora
     if added_sender || added_group {
         backfill_offline_queue_metadata(conn)?;
     }
+    migra_offline_queue_check_sync(conn)?;
     conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient_device
+        "CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient
+            ON offline_queue (recipient_id, id);
+         CREATE INDEX IF NOT EXISTS idx_offline_queue_expires
+            ON offline_queue (expires_at);
+         CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient_device
             ON offline_queue (recipient_id, target_device_id, id);
          CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient_sender
             ON offline_queue (recipient_id, sender_id);
@@ -286,5 +303,40 @@ pub(super) fn migra_schema_conn(conn: &mut Connection) -> Result<(), ErroreStora
          CREATE INDEX IF NOT EXISTS idx_group_invites_creator_id
             ON group_invites (creator_id);",
     )?;
+    Ok(())
+}
+
+fn migra_offline_queue_check_sync(conn: &mut Connection) -> Result<(), ErroreStorage> {
+    let ddl: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'offline_queue'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    if ddl.as_deref().is_some_and(|sql| !sql.contains("'sync'")) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE offline_queue_v2 (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 recipient_id TEXT NOT NULL,
+                 target_device_id TEXT,
+                 kind TEXT NOT NULL CHECK (kind IN ('message', 'control', 'sync')),
+                 payload_json TEXT NOT NULL,
+                 sender_id TEXT,
+                 group_id TEXT,
+                 created_at INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL
+             );
+             INSERT INTO offline_queue_v2 (
+                 id, recipient_id, target_device_id, kind, payload_json, sender_id, group_id, created_at, expires_at
+             )
+             SELECT id, recipient_id, target_device_id, kind, payload_json, sender_id, group_id, created_at, expires_at
+             FROM offline_queue;
+             DROP TABLE offline_queue;
+             ALTER TABLE offline_queue_v2 RENAME TO offline_queue;",
+        )?;
+        tx.commit()?;
+    }
     Ok(())
 }

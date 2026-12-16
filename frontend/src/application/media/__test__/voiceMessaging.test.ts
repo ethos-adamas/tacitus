@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_VOICE_DURATION_MS,
   parseMessaggioVocale,
@@ -9,6 +9,9 @@ import type { LocalIdentity } from '../../../infrastructure/identity/localIdenti
 import { encryptVoiceBlob } from '../../../infrastructure/media/voiceCrypto';
 import type { RecordedVoiceClip } from '../../../infrastructure/media/voiceRecorder';
 import {
+  clearPendingSavedVoiceUploads,
+  flushPendingSavedVoiceUploads,
+  getPendingSavedVoiceUploadIds,
   loadAndDecryptVoiceMessage,
   prepareAndUploadVoiceMessage,
   prepareSavedVoiceMessage,
@@ -43,6 +46,10 @@ const createSampleClip = (): RecordedVoiceClip => ({
 });
 
 describe('voiceMessaging', () => {
+  afterEach(() => {
+    clearPendingSavedVoiceUploads();
+    vi.restoreAllMocks();
+  });
   it('cifra il clip audio, carica il ciphertext, salva in cache locale e restituisce un MessaggioVocale valido', async () => {
     // Given
     const identity = await createTestIdentity();
@@ -305,5 +312,90 @@ describe('voiceMessaging', () => {
       }),
     ).rejects.toThrow('Verifica integrità del messaggio vocale non riuscita.');
     expect(saveCachedVoiceBlob).not.toHaveBeenCalled();
+  });
+
+  it('prepareSavedVoiceMessage accoda i vocali salvati offline per il retry quando il dispositivo torna online', async () => {
+    // Given
+    const identity = await createTestIdentity();
+    const clip = createSampleClip();
+    const cached = new Map<string, Uint8Array>();
+    const saveCachedVoiceBlob = vi.fn(
+      async (_id: LocalIdentity, blobId: string, bytes: Uint8Array) => {
+        cached.set(blobId, bytes);
+      },
+    );
+    const loadCachedVoiceBlob = vi.fn(
+      async (_id: LocalIdentity, blobId: string) => cached.get(blobId),
+    );
+    const announceLocalSyncedAsset = vi.fn(async () => undefined);
+
+    // When: salvato offline
+    const vocale = await prepareSavedVoiceMessage(identity, clip, {
+      isOnline: () => false,
+      leggiMediaToken: () => undefined,
+      saveCachedVoiceBlob,
+    });
+
+    // Then: accodato nella lista retry pendente
+    expect(getPendingSavedVoiceUploadIds()).toContain(vocale.blobId);
+
+    // When: torna online con mediaToken e esegue flushPendingSavedVoiceUploads
+    const flushed = await flushPendingSavedVoiceUploads(identity, {
+      isOnline: () => true,
+      leggiMediaToken: () => 'fresh-media-token',
+      loadCachedVoiceBlob,
+      announceLocalSyncedAsset,
+    });
+
+    // Then: annunciato via sync asset bridge e rimosso dalla coda pendente
+    expect(flushed).toBe(1);
+    expect(announceLocalSyncedAsset).toHaveBeenCalledWith(
+      'voice',
+      identity.tacitusId,
+      vocale.blobId,
+    );
+    expect(getPendingSavedVoiceUploadIds()).toEqual([]);
+  });
+
+  it('loadAndDecryptVoiceMessage su 404 (scaduto >7g o offline) richiede il vocale P2P via requestMissingSyncedAsset e rilegge da voiceCache', async () => {
+    // Given
+    const identity = await createTestIdentity();
+    const clip = createSampleClip();
+    const encrypted = await encryptVoiceBlob(clip.bytes);
+    const vocale: MessaggioVocale = {
+      blobId: 'expired_voice_blob_0123456789abc',
+      key: encrypted.key,
+      iv: encrypted.iv,
+      sha256: encrypted.sha256,
+      mimeType: clip.mimeType,
+      durationMs: clip.durationMs,
+      sizeBytes: encrypted.sizeBytes,
+      waveform: clip.waveform,
+    };
+    let inCache: Uint8Array | undefined;
+    const loadCachedVoiceBlob = vi.fn(async () => inCache);
+    const downloadEncryptedVoiceBlob = vi.fn(async () => {
+      throw new Error('Messaggio vocale scaduto o non più disponibile.');
+    });
+    const requestMissingSyncedAsset = vi.fn(async () => {
+      inCache = new Uint8Array(clip.bytes);
+      return true;
+    });
+
+    // When
+    const bytes = await loadAndDecryptVoiceMessage(identity, vocale, {
+      scopeId: identity.tacitusId,
+      loadCachedVoiceBlob,
+      downloadEncryptedVoiceBlob,
+      requestMissingSyncedAsset,
+    });
+
+    // Then: ha invocato requestMissingSyncedAsset e recuperato l'audio dalla cache locale popolata dal peer
+    expect(requestMissingSyncedAsset).toHaveBeenCalledWith(
+      'voice',
+      identity.tacitusId,
+      vocale.blobId,
+    );
+    expect(Array.from(bytes)).toEqual(Array.from(clip.bytes));
   });
 });

@@ -42,6 +42,7 @@ export const contattoAssociato = createAction<{
   online: boolean;
   peerFeatures?: string[];
   devices?: string[];
+  associatoIl?: number;
 }>('relazioni/contattoAssociato');
 
 export const ricevutaRiconnessioneSalvata = createAction<{
@@ -221,6 +222,7 @@ export const statoGruppoRicevuto = createAction<{
   membri: Array<MembroGruppo & { online?: boolean; deviceIds?: string[] }>;
   membriAutoritativi?: boolean;
   revoche: RevocaGruppo[];
+  creatoIl?: number;
 }>('gruppi/statoGruppoRicevuto');
 
 export const statoGruppoApplicato = createAction<{
@@ -230,6 +232,7 @@ export const statoGruppoApplicato = createAction<{
   membri: Array<MembroGruppo & { online?: boolean; deviceIds?: string[] }>;
   membriAutoritativi?: boolean;
   revoche: RevocaGruppo[];
+  creatoIl?: number;
 }>('gruppi/statoGruppoApplicato');
 
 export const membroGruppoOnlineRicevuto = createAction<{
@@ -402,3 +405,9 @@ export const gruppoRecuperatoDaSync = createAction<GroupId>(
 export const sincronizzazioneManualeRichiesta = createAction(
   'dispositivi/sincronizzazioneManualeRichiesta',
 );
+
+export const assetSincronizzato = createAction<{
+  assetKind: 'album' | 'file' | 'voice';
+  scopeId: string;
+  assetId: string;
+}>('dispositivi/assetSincronizzato');

@@ -300,6 +300,7 @@ export const useRelayConnection = (): void => {
                 online: frame.online,
                 peerFeatures: frame.peerFeatures,
                 devices: frame.devices,
+                associatoIl: Date.now(),
               }),
             );
             break;

@@ -791,4 +791,42 @@ describe('Store Gruppi', () => {
       store.getState().gruppi.perGruppo[GROUP_ID].certificatoMembro,
     ).toEqual(fullGroup.certificatoMembro);
   });
+
+  it('imposta e preserva creatoIl su gruppoCreato, statoGruppoApplicato e converge con Math.min su sync', () => {
+    // Given: un gruppo creato con creatoIl
+    const store = createTestStore();
+    const initial = { ...createCreatorGroup(), creatoIl: 5_000 };
+    store.dispatch(gruppoCreato(initial));
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].creatoIl).toBe(5_000);
+
+    // When: arriva statoGruppoApplicato di riconnessione con un creatoIl più recente
+    store.dispatch(
+      statoGruppoApplicato({
+        groupId: GROUP_ID,
+        nome: initial.nome,
+        creatoreId: initial.creatoreId,
+        membri: Object.values(initial.membri),
+        revoche: [],
+        creatoIl: 9_000,
+      }),
+    );
+
+    // Then: preserva creatoIl originale
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].creatoIl).toBe(5_000);
+
+    // When: arriva gruppoSincronizzatoUnito con un creatoIl precedente
+    store.dispatch(
+      gruppoSincronizzatoUnito({
+        groupId: GROUP_ID,
+        nome: initial.nome,
+        creatoreId: initial.creatoreId,
+        autorevole: true,
+        creatoIl: 3_500,
+        messaggi: [],
+      }),
+    );
+
+    // Then: converge al minimo tramite Math.min
+    expect(store.getState().gruppi.perGruppo[GROUP_ID].creatoIl).toBe(3_500);
+  });
 });

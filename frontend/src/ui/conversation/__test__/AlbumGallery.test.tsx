@@ -1,12 +1,18 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from '@testing-library/react';
+import { Provider } from 'react-redux';
 import { afterEach, expect, it, vi } from 'vitest';
+import { dispositivoCollegatoAggiunto } from '../../../application/store/dispositiviSlice';
+import { assetSincronizzato } from '../../../application/store/eventi';
+import { createTestStore } from '../../../application/store/store';
 import { parseTacitusId } from '../../../domain/tacitusId';
+import { registerAssetSyncRequester } from '../../../infrastructure/media/assetSyncBridge';
 import { AlbumGallery } from '../Album';
 
 const { loadAlbum } = vi.hoisted(() => ({ loadAlbum: vi.fn() }));
@@ -20,6 +26,7 @@ vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
 afterEach(() => {
   cleanup();
   loadAlbum.mockReset();
+  registerAssetSyncRequester(undefined);
 });
 
 const tacitusId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
@@ -121,4 +128,80 @@ it('mostra un errore esplicito se il contenuto non è disponibile', async () => 
   expect((await screen.findByRole('alert')).textContent).toContain(
     'Foto non disponibili.',
   );
+});
+
+it('richiede l album mancante ai dispositivi collegati, mostra Sincronizzazione foto… e ricarica automaticamente su assetSincronizzato', async () => {
+  // Given: 2 dispositivi collegati, requester registrato e album inizialmente mancante su questo dispositivo
+  const store = createTestStore();
+  store.dispatch(
+    dispositivoCollegatoAggiunto({
+      deviceId: 'dev-1',
+      label: 'Principale',
+      devicePublicKey: 'pk-1',
+      epoch: 1,
+      online: true,
+    }),
+  );
+  store.dispatch(
+    dispositivoCollegatoAggiunto({
+      deviceId: 'dev-2',
+      label: 'Secondario',
+      devicePublicKey: 'pk-2',
+      epoch: 1,
+      online: true,
+    }),
+  );
+  const requestAsset = vi.fn(async () => true);
+  let inFlight = true;
+  registerAssetSyncRequester({
+    requestAsset,
+    announceLocalAsset: vi.fn(async () => undefined),
+    isAssetSyncInFlight: () => inFlight,
+  });
+  loadAlbum
+    .mockRejectedValueOnce(
+      new Error('Foto non disponibili su questo dispositivo.'),
+    )
+    .mockResolvedValueOnce(['data:image/webp;base64,SYNCED']);
+
+  // When: renderizza AlbumGallery dentro Provider
+  render(
+    <Provider store={store}>
+      <AlbumGallery
+        tacitusId={tacitusId}
+        id="album-sync-1"
+        onLoaded={onLoaded}
+        onOpen={onOpen}
+      />
+    </Provider>,
+  );
+
+  // Then: richiede l'asset una volta e mostra lo stato Sincronizzazione foto…
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'Sincronizzazione foto…',
+  );
+  expect(requestAsset).toHaveBeenCalledTimes(1);
+  expect(requestAsset).toHaveBeenCalledWith('album', tacitusId, 'album-sync-1');
+  expect(screen.queryByRole('alert')).toBeNull();
+
+  // When: arriva l'evento assetSincronizzato che incrementa assetSyncRevision
+  inFlight = false;
+  act(() => {
+    store.dispatch(
+      assetSincronizzato({
+        assetKind: 'album',
+        scopeId: tacitusId,
+        assetId: 'album-sync-1',
+      }),
+    );
+  });
+
+  // Then: ricarica automaticamente l'album e renderizza la foto reale
+  expect(
+    await screen.findByRole('button', { name: 'Apri foto 1' }),
+  ).toBeDefined();
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(onLoaded).toHaveBeenCalledWith('album-sync-1', [
+    'data:image/webp;base64,SYNCED',
+  ]);
 });

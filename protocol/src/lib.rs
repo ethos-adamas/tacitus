@@ -57,7 +57,7 @@ pub use identity::{
     verify_nickname_update, verify_reconnect_receipt,
 };
 #[cfg(feature = "images")]
-pub use images::encode_webp;
+pub use images::{encode_webp, read_jpeg_exif_orientation, strip_image_metadata};
 #[cfg(feature = "client-crypto")]
 pub use ratchet::{DecryptedMessage, PeerSession};
 #[cfg(feature = "client-crypto")]

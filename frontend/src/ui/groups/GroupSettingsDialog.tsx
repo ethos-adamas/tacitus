@@ -7,6 +7,7 @@ import {
   type ReactElement,
 } from 'react';
 import { Check, PenLine, UserPlus } from 'lucide-react';
+import { useStatoChatArchiviata } from '../../application/hooks/useChatArchiviate';
 import { useStatoChatFissata } from '../../application/hooks/useChatFissate';
 import { useAzioniGruppi } from '../../application/hooks/useGruppi';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
@@ -297,9 +298,9 @@ const GroupSettingsDialogBody = ({
     invitaContatto,
     rimuoviMembro,
   } = useAzioniGruppi();
-  const { alternaFissaChat, fissata } = useStatoChatFissata(
-    chiaveChatGruppo(group.groupId),
-  );
+  const chatKey = chiaveChatGruppo(group.groupId);
+  const { alternaFissaChat, fissata } = useStatoChatFissata(chatKey);
+  const { alternaArchiviaChat, archiviata } = useStatoChatArchiviata(chatKey);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
       ? state.identitaLocale.identita.tacitusId
@@ -516,6 +517,12 @@ const GroupSettingsDialogBody = ({
     }
   };
 
+  const handleToggleArchived = (checked: boolean) => {
+    if (checked !== archiviata) {
+      alternaArchiviaChat();
+    }
+  };
+
   const inviteLimitReached = pendingInvites.length >= MAX_GROUP_PENDING_INVITES;
 
   return (
@@ -696,6 +703,11 @@ const GroupSettingsDialogBody = ({
             label="Fissa chat in alto"
             checked={fissata}
             onCheckedChange={handleTogglePinned}
+          />
+          <CheckboxField
+            label="Archivia chat"
+            checked={archiviata}
+            onCheckedChange={handleToggleArchived}
           />
 
           {group.stato === 'attivo' && (

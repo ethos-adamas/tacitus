@@ -11,6 +11,7 @@ import {
 import type { GroupId } from '../../domain/gruppi';
 import type {
   DiagnosticaChiamata,
+  ModalitaAccessoChiamata,
   MotivoFineChiamata,
 } from '../../domain/chiamate';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -308,10 +309,41 @@ export const useChiamate = (managerOverride?: CallManager) => {
   }, [manager]);
 
   const entraChiamataGruppo = useCallback(
-    async (groupId: GroupId, options: { video: boolean }): Promise<boolean> => {
+    async (
+      groupId: GroupId,
+      options: {
+        video: boolean;
+        initialAudioMuted?: boolean;
+        mode?: ModalitaAccessoChiamata;
+      },
+    ): Promise<boolean> => {
       void resumeSharedAudioContext();
       if (!manager) return false;
       return manager.entraChiamataGruppo(groupId, options);
+    },
+    [manager],
+  );
+
+  const trasferisciChiamataSuQuestoDispositivo = useCallback(
+    async (ownerDeviceId: string): Promise<boolean> => {
+      void resumeSharedAudioContext();
+      if (!manager?.uniscitiChiamataAltroDispositivo) return false;
+      return manager.uniscitiChiamataAltroDispositivo(
+        ownerDeviceId,
+        'transfer',
+      );
+    },
+    [manager],
+  );
+
+  const aggiungiQuestoDispositivoAChiamata = useCallback(
+    async (ownerDeviceId: string): Promise<boolean> => {
+      void resumeSharedAudioContext();
+      if (!manager?.uniscitiChiamataAltroDispositivo) return false;
+      return manager.uniscitiChiamataAltroDispositivo(
+        ownerDeviceId,
+        'companion',
+      );
     },
     [manager],
   );
@@ -400,6 +432,7 @@ export const useChiamate = (managerOverride?: CallManager) => {
     chiamataAttiva: chiamate.chiamataAttiva,
     chiamataInArrivo: chiamate.chiamataInArrivo,
     chiamateGruppoAttive: chiamate.chiamateGruppoAttive,
+    chiamateAltriDispositivi: chiamate.chiamateAltriDispositivi,
     iceServers: chiamate.iceServers,
     volumiPartecipanti: chiamate.volumiPartecipanti,
     erroreChiamata: chiamate.erroreChiamata,
@@ -411,6 +444,8 @@ export const useChiamate = (managerOverride?: CallManager) => {
     accettaChiamataInArrivo,
     rifiutaChiamataInArrivo,
     entraChiamataGruppo,
+    trasferisciChiamataSuQuestoDispositivo,
+    aggiungiQuestoDispositivoAChiamata,
     alternaMicrofono,
     alternaWebcam,
     alternaCondivisioneSchermo,

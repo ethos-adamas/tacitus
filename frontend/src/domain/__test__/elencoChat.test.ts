@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alternaChatArchiviata,
   alternaChatFissata,
   chiaveChatContatto,
   chiaveChatGruppo,
+  MAX_CHAT_ARCHIVIATE,
   MAX_CHAT_FISSATE,
+  normalizzaChatArchiviate,
   normalizzaChatFissate,
   ordinaVociChat,
   parseChiaveChat,
@@ -292,5 +295,69 @@ describe('elencoChat — chiavi chat, pin/riordino e ordinamento cronologico', (
     expect(fissate.map(v => v.label)).toEqual(['Alice', 'GroupB']);
     // recenti: Bob (5000) prima, poi pareggio a 0 preserva ordine di inserimento (GroupA prima di Carol)
     expect(recenti.map(v => v.label)).toEqual(['Bob', 'GroupA', 'Carol']);
+  });
+
+  it('normalizza e alterna chatArchiviate con deduplica, scarto invalidi e cap MAX_CHAT_ARCHIVIATE (512)', () => {
+    // Given
+    const rawKeys = [
+      `contatto:${ALICE_ID.toLowerCase().replaceAll('-', '')}`,
+      'invalida:chiave',
+      chiaveChatContatto(ALICE_ID),
+      chiaveChatGruppo(GROUP_A_ID),
+    ];
+    const overflowKeys: string[] = [];
+    for (let i = 0; i < MAX_CHAT_ARCHIVIATE + 15; i += 1) {
+      overflowKeys.push(`contatto:${makeId(i)}`);
+    }
+
+    // When
+    const normalized = normalizzaChatArchiviate(rawKeys);
+    const bounded = normalizzaChatArchiviate(overflowKeys);
+    const kBob = chiaveChatContatto(BOB_ID);
+    const added = alternaChatArchiviata(normalized, kBob);
+    const removed = alternaChatArchiviata(added, chiaveChatContatto(ALICE_ID));
+
+    // Then
+    expect(MAX_CHAT_ARCHIVIATE).toBe(512);
+    expect(normalized).toEqual([
+      chiaveChatContatto(ALICE_ID),
+      chiaveChatGruppo(GROUP_A_ID),
+    ]);
+    expect(bounded).toHaveLength(MAX_CHAT_ARCHIVIATE);
+    expect(added).toEqual([
+      kBob,
+      chiaveChatContatto(ALICE_ID),
+      chiaveChatGruppo(GROUP_A_ID),
+    ]);
+    expect(removed).toEqual([kBob, chiaveChatGruppo(GROUP_A_ID)]);
+  });
+
+  it('ordinaVociChat partiziona archiviate escludendole da fissate e recenti e ordinandole per ultimoMessaggioIl DESC', () => {
+    // Given
+    const kGroupA = chiaveChatGruppo(GROUP_A_ID);
+    const kGroupB = chiaveChatGruppo(GROUP_B_ID);
+    const kAlice = chiaveChatContatto(ALICE_ID);
+    const kBob = chiaveChatContatto(BOB_ID);
+    const kCarol = chiaveChatContatto(CAROL_ID);
+
+    const voci = [
+      { chiave: kGroupA, ultimoMessaggioIl: 1_000, label: 'GroupA' },
+      { chiave: kGroupB, ultimoMessaggioIl: 6_000, label: 'GroupB' },
+      { chiave: kAlice, ultimoMessaggioIl: 2_000, label: 'Alice' },
+      { chiave: kBob, ultimoMessaggioIl: 5_000, label: 'Bob' },
+      { chiave: kCarol, ultimoMessaggioIl: 9_000, label: 'Carol' },
+    ];
+
+    // When: Alice è fissata ma anche presente in archiviate, Carol è archiviata, GroupB è fissata
+    const { fissate, recenti, archiviate } = ordinaVociChat(
+      voci,
+      [kAlice, kGroupB],
+      [kAlice, kCarol],
+    );
+
+    // Then: archiviate vengono escluse da fissate/recenti e ordinate DESC
+    expect(fissate.map(v => v.label)).toEqual(['GroupB']);
+    expect(recenti.map(v => v.label)).toEqual(['Bob', 'GroupA']);
+    expect(archiviate.map(v => v.label)).toEqual(['Carol', 'Alice']);
   });
 });

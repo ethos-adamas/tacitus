@@ -1,14 +1,22 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { Loader2, Pause, Play } from 'lucide-react';
+import { ReactReduxContext } from 'react-redux';
+import { chiaveRevisioneAssetSync } from '../../application/store/dispositiviSlice';
 import type { MessaggioVocale } from '../../domain/messaggi';
+import {
+  isSyncedAssetInFlight,
+  requestMissingSyncedAsset,
+} from '../../infrastructure/media/assetSyncBridge';
 import {
   notifyVoicePlayerStarted,
   notifyVoicePlayerStopped,
@@ -20,15 +28,75 @@ import { Button } from '../kit/Button';
 
 const PLAYBACK_RATES = [1, 1.5, 2] as const;
 const KEYBOARD_SEEK_STEP_MS = 5_000;
+const DEFAULT_VOICE_SYNC_SCOPE = 'voice';
+const EMPTY_SUBSCRIBE = () => () => {};
+const ZERO_SNAPSHOT = () => 0;
+const FALSE_SNAPSHOT = () => false;
+
+const useOptionalVoiceSync = (
+  scopeId: string,
+  blobId: string,
+): { hasLinkedDevices: boolean; syncRevision: number } => {
+  const reduxContext = useContext(ReactReduxContext);
+  const store = reduxContext?.store;
+  const exactKey = chiaveRevisioneAssetSync('voice', scopeId, blobId);
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      store ? store.subscribe(onStoreChange) : EMPTY_SUBSCRIBE(),
+    [store],
+  );
+  const getRevision = useCallback((): number => {
+    if (!store) return 0;
+    const state = store.getState() as {
+      dispositivi?: { assetSyncRevision?: Record<string, number> };
+    };
+    const revisions = state.dispositivi?.assetSyncRevision;
+    if (!revisions) return 0;
+    let total = revisions[exactKey] ?? 0;
+    const suffix = `:${blobId}`;
+    for (const [key, value] of Object.entries(revisions)) {
+      if (
+        key !== exactKey &&
+        key.startsWith('voice:') &&
+        key.endsWith(suffix)
+      ) {
+        total += value;
+      }
+    }
+    return total;
+  }, [blobId, exactKey, store]);
+  const getHasLinkedDevices = useCallback((): boolean => {
+    if (!store) return false;
+    const state = store.getState() as {
+      dispositivi?: { dispositivi?: readonly unknown[] };
+    };
+    return (state.dispositivi?.dispositivi?.length ?? 0) > 1;
+  }, [store]);
+
+  const syncRevision = useSyncExternalStore(
+    subscribe,
+    getRevision,
+    ZERO_SNAPSHOT,
+  );
+  const hasLinkedDevices = useSyncExternalStore(
+    subscribe,
+    getHasLinkedDevices,
+    FALSE_SNAPSHOT,
+  );
+  return { hasLinkedDevices, syncRevision };
+};
 
 export type VoiceMessagePlayerProps = {
   vocale: MessaggioVocale;
   direction: 'inviato' | 'ricevuto';
+  scopeId?: string;
   localBlobUrl?: string;
   loadAudioBytes: (vocale: MessaggioVocale) => Promise<Uint8Array>;
 };
 
-type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
+type PlaybackStatus =
+  'idle' | 'loading' | 'syncing' | 'playing' | 'paused' | 'error';
 
 const formatPlaybackRate = (rate: (typeof PLAYBACK_RATES)[number]): string =>
   `${rate}x`;
@@ -40,9 +108,15 @@ export const VoiceMessagePlayer = ({
   direction,
   loadAudioBytes,
   localBlobUrl,
+  scopeId,
   vocale,
 }: VoiceMessagePlayerProps) => {
   const playerId = useId();
+  const effectiveScopeId = scopeId ?? DEFAULT_VOICE_SYNC_SCOPE;
+  const { hasLinkedDevices, syncRevision } = useOptionalVoiceSync(
+    effectiveScopeId,
+    vocale.blobId,
+  );
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveformRef = useRef<HTMLDivElement | null>(null);
   const ownedObjectUrlRef = useRef<string | undefined>(undefined);
@@ -53,6 +127,11 @@ export const VoiceMessagePlayer = ({
   const draggingPointerIdRef = useRef<number | undefined>(undefined);
   const playbackRateRef = useRef<(typeof PLAYBACK_RATES)[number]>(1);
   const loadAudioBytesRef = useRef(loadAudioBytes);
+  const requestedBlobIdRef = useRef<string | undefined>(undefined);
+  const pendingPlayAfterSyncRef = useRef(false);
+  const currentBlobIdRef = useRef(vocale.blobId);
+  const syncRevisionRef = useRef(syncRevision);
+  const lastHandledRevisionRef = useRef(syncRevision);
 
   const [status, setStatus] = useState<PlaybackStatus>('idle');
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
@@ -62,16 +141,32 @@ export const VoiceMessagePlayer = ({
     undefined,
   );
   const [prevBlobId, setPrevBlobId] = useState(vocale.blobId);
+  const [prevSyncRevision, setPrevSyncRevision] = useState(syncRevision);
 
   if (prevBlobId !== vocale.blobId) {
     setPrevBlobId(vocale.blobId);
+    setPrevSyncRevision(syncRevision);
     setStatus('idle');
     setCurrentTimeMs(0);
     setDurationMs(vocale.durationMs);
     setErrorMessage(undefined);
+  } else if (prevSyncRevision !== syncRevision) {
+    setPrevSyncRevision(syncRevision);
+    setErrorMessage(undefined);
+    if (status === 'syncing' || status === 'error') {
+      setStatus('idle');
+    }
   }
 
   const playbackRate = PLAYBACK_RATES[playbackRateIndex];
+
+  useEffect(() => {
+    currentBlobIdRef.current = vocale.blobId;
+  }, [vocale.blobId]);
+
+  useEffect(() => {
+    syncRevisionRef.current = syncRevision;
+  }, [syncRevision]);
 
   useEffect(() => {
     loadAudioBytesRef.current = loadAudioBytes;
@@ -121,6 +216,9 @@ export const VoiceMessagePlayer = ({
   useEffect(() => {
     loadTokenRef.current += 1;
     pendingSeekMsRef.current = undefined;
+    requestedBlobIdRef.current = undefined;
+    pendingPlayAfterSyncRef.current = false;
+    lastHandledRevisionRef.current = syncRevisionRef.current;
     const audio = audioRef.current;
     if (audio && loadedSourceRef.current) {
       if (!audio.paused) {
@@ -162,7 +260,7 @@ export const VoiceMessagePlayer = ({
     [applySeekMs, effectiveDurationMs],
   );
 
-  const ensureAudioSource = async (): Promise<string> => {
+  const ensureAudioSource = useCallback(async (): Promise<string> => {
     if (loadedSourceRef.current) {
       return loadedSourceRef.current;
     }
@@ -184,11 +282,124 @@ export const VoiceMessagePlayer = ({
     ownedObjectUrlRef.current = objectUrl;
     loadedSourceRef.current = objectUrl;
     return objectUrl;
-  };
+  }, [localBlobUrl, revokeOwnedObjectUrl, vocale]);
+
+  const startPlayback = useCallback(
+    async (allowSyncRequest: boolean) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+
+      setErrorMessage(undefined);
+      const needsLoad = !loadedSourceRef.current;
+      if (needsLoad) {
+        setStatus('loading');
+      }
+
+      try {
+        const sourceUrl = await ensureAudioSource();
+        if (!mountedRef.current) return;
+        if (audio.src !== sourceUrl) {
+          audio.src = sourceUrl;
+        }
+        audio.playbackRate = playbackRateRef.current;
+        if (pendingSeekMsRef.current !== undefined) {
+          audio.currentTime = pendingSeekMsRef.current / 1_000;
+          pendingSeekMsRef.current = undefined;
+        }
+        notifyVoicePlayerStarted(playerId);
+        await audio.play();
+        if (mountedRef.current) {
+          setStatus('playing');
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          return;
+        }
+        notifyVoicePlayerStopped(playerId);
+        if (!mountedRef.current) return;
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : 'Impossibile riprodurre il messaggio vocale.';
+        if (
+          allowSyncRequest &&
+          hasLinkedDevices &&
+          requestedBlobIdRef.current !== vocale.blobId
+        ) {
+          requestedBlobIdRef.current = vocale.blobId;
+          pendingPlayAfterSyncRef.current = true;
+          const revBefore = syncRevisionRef.current;
+          setErrorMessage(undefined);
+          setStatus('syncing');
+          try {
+            const requested = await requestMissingSyncedAsset(
+              'voice',
+              effectiveScopeId,
+              vocale.blobId,
+            );
+            if (
+              !mountedRef.current ||
+              currentBlobIdRef.current !== vocale.blobId ||
+              syncRevisionRef.current > revBefore
+            ) {
+              return;
+            }
+            if (
+              !requested &&
+              !isSyncedAssetInFlight('voice', effectiveScopeId, vocale.blobId)
+            ) {
+              pendingPlayAfterSyncRef.current = false;
+              setErrorMessage(message);
+              setStatus('error');
+            }
+          } catch {
+            if (
+              !mountedRef.current ||
+              currentBlobIdRef.current !== vocale.blobId ||
+              syncRevisionRef.current > revBefore
+            ) {
+              return;
+            }
+            pendingPlayAfterSyncRef.current = false;
+            setErrorMessage(message);
+            setStatus('error');
+          }
+          return;
+        }
+        if (
+          hasLinkedDevices &&
+          isSyncedAssetInFlight('voice', effectiveScopeId, vocale.blobId)
+        ) {
+          pendingPlayAfterSyncRef.current = true;
+          setErrorMessage(undefined);
+          setStatus('syncing');
+          return;
+        }
+        setErrorMessage(message);
+        setStatus('error');
+      }
+    },
+    [
+      effectiveScopeId,
+      ensureAudioSource,
+      hasLinkedDevices,
+      playerId,
+      vocale.blobId,
+    ],
+  );
+
+  useEffect(() => {
+    if (syncRevision <= lastHandledRevisionRef.current) return;
+    lastHandledRevisionRef.current = syncRevision;
+    if (pendingPlayAfterSyncRef.current) {
+      pendingPlayAfterSyncRef.current = false;
+      void startPlayback(false);
+    }
+  }, [startPlayback, syncRevision]);
 
   const handleTogglePlay = async () => {
     const audio = audioRef.current;
-    if (!audio || status === 'loading') return;
+    if (!audio || status === 'loading' || status === 'syncing') return;
 
     if (status === 'playing') {
       audio.pause();
@@ -197,42 +408,7 @@ export const VoiceMessagePlayer = ({
       return;
     }
 
-    setErrorMessage(undefined);
-    const needsLoad = !loadedSourceRef.current;
-    if (needsLoad) {
-      setStatus('loading');
-    }
-
-    try {
-      const sourceUrl = await ensureAudioSource();
-      if (!mountedRef.current) return;
-      if (audio.src !== sourceUrl) {
-        audio.src = sourceUrl;
-      }
-      audio.playbackRate = playbackRateRef.current;
-      if (pendingSeekMsRef.current !== undefined) {
-        audio.currentTime = pendingSeekMsRef.current / 1_000;
-        pendingSeekMsRef.current = undefined;
-      }
-      notifyVoicePlayerStarted(playerId);
-      await audio.play();
-      if (mountedRef.current) {
-        setStatus('playing');
-      }
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        return;
-      }
-      notifyVoicePlayerStopped(playerId);
-      if (mountedRef.current) {
-        const message =
-          error instanceof Error && error.message
-            ? error.message
-            : 'Impossibile riprodurre il messaggio vocale.';
-        setErrorMessage(message);
-        setStatus('error');
-      }
-    }
+    await startPlayback(true);
   };
 
   const handleCyclePlaybackRate = () => {
@@ -342,7 +518,8 @@ export const VoiceMessagePlayer = ({
   };
 
   const isPlaying = status === 'playing';
-  const isLoading = status === 'loading';
+  const isSyncing = status === 'syncing';
+  const isLoading = status === 'loading' || isSyncing;
   const bars = vocale.waveform.length > 0 ? vocale.waveform : [0];
   const progress = clampNumber(currentTimeMs / effectiveDurationMs, 0, 1);
   const playerClassName =
@@ -424,7 +601,12 @@ export const VoiceMessagePlayer = ({
             {formatPlaybackRate(playbackRate)}
           </Button>
         </div>
-        {errorMessage && (
+        {isSyncing && (
+          <small className="voice-player-sync" role="status">
+            Sincronizzazione vocale…
+          </small>
+        )}
+        {!isSyncing && errorMessage && (
           <small className="voice-player-error" role="alert">
             {errorMessage}
           </small>

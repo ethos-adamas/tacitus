@@ -4,6 +4,13 @@ import {
   ricezioneFotoCambiata,
 } from '../store/albumSlice';
 import {
+  chatArchiviataAlternata,
+  chatArchiviateCaricate,
+  chatArchiviateSincronizzateApplicate,
+  chatRimossaDaArchivio,
+  rimuoviArchivioSuMessaggioImpostato,
+} from '../store/chatArchiviateSlice';
+import {
   chatFissataAlternata,
   chatFissateCaricate,
   chatFissateRiordinate,
@@ -106,6 +113,7 @@ import {
   contattiSincronizzatiUniti,
   contattoNicknameAggiornato,
   contattoNicknameLocaleImpostato,
+  contattoNicknameLocaleSincronizzato,
   relazioneSincronizzataApplicata,
   relazioniCaricate,
 } from '../store/relazioniSlice';
@@ -224,8 +232,25 @@ export const buildPersistedState = (
     state.chatFissate !== undefined &&
     (state.chatFissate.ordine.length > 0 ||
       state.chatFissate.aggiornatoIl !== undefined);
+  const hasChatArchiviate =
+    state.chatArchiviate !== undefined &&
+    (state.chatArchiviate.chiavi.length > 0 ||
+      state.chatArchiviate.rimuoviAllArrivoMessaggio !== true ||
+      state.chatArchiviate.aggiornatoIl !== undefined);
   return {
     album: state.album.preferenze,
+    ...(hasChatArchiviate
+      ? {
+          chatArchiviate: {
+            chiavi: state.chatArchiviate.chiavi,
+            rimuoviAllArrivoMessaggio:
+              state.chatArchiviate.rimuoviAllArrivoMessaggio,
+            ...(state.chatArchiviate.aggiornatoIl !== undefined
+              ? { aggiornatoIl: state.chatArchiviate.aggiornatoIl }
+              : {}),
+          },
+        }
+      : {}),
     ...(hasChatFissate
       ? {
           chatFissate: {
@@ -302,6 +327,7 @@ const isDraftAction = isAnyOf(
 );
 
 const isFrequentSaveAction = isAnyOf(
+  chatRimossaDaArchivio,
   conversazioneSelezionata,
   deltaSyncRemotoApplicato,
   gruppoSelezionato,
@@ -416,6 +442,11 @@ export const registerPersistenzaListeners = (
     matcher: isAnyOf(
       consensoFotoCambiato,
       ricezioneFotoCambiata,
+      chatArchiviataAlternata,
+      chatArchiviateCaricate,
+      chatArchiviateSincronizzateApplicate,
+      chatRimossaDaArchivio,
+      rimuoviArchivioSuMessaggioImpostato,
       chatFissataAlternata,
       chatFissateCaricate,
       chatFissateRiordinate,
@@ -427,6 +458,7 @@ export const registerPersistenzaListeners = (
       contattoBloccato,
       contattoNicknameAggiornato,
       contattoNicknameLocaleImpostato,
+      contattoNicknameLocaleSincronizzato,
       contattoRimosso,
       contattoSbloccato,
       contattiSincronizzatiUniti,

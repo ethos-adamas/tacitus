@@ -4,6 +4,7 @@ import { Provider } from 'react-redux';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import type { BrowserIdentity } from '../../../infrastructure/identity/identityProvider';
+import { registerAssetSyncRequester } from '../../../infrastructure/media/assetSyncBridge';
 import { identitaLocaleDisponibile } from '../../store/identitaLocaleSlice';
 import { createTestStore } from '../../store/store';
 import { useMessaggiSalvati } from '../useMessaggiSalvati';
@@ -86,6 +87,7 @@ describe('useMessaggiSalvati', () => {
   });
 
   afterEach(() => {
+    registerAssetSyncRequester(undefined);
     vi.restoreAllMocks();
   });
 
@@ -191,5 +193,51 @@ describe('useMessaggiSalvati', () => {
         durationMs: 1_900,
       }),
     });
+  });
+
+  it('annuncia album, file e vocali salvati al ponte assetSyncBridge per la sincronizzazione multi-dispositivo', async () => {
+    // Given
+    const announceLocalAsset = vi.fn(async () => undefined);
+    registerAssetSyncRequester({
+      requestAsset: vi.fn(async () => false),
+      announceLocalAsset,
+      isAssetSyncInFlight: () => false,
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useMessaggiSalvati(), { wrapper });
+
+    // When
+    act(() => {
+      result.current.salvaFoto([
+        new File(['img'], 'foto.png', { type: 'image/png' }),
+      ]);
+      result.current.salvaFile(
+        new File(['pdf'], 'note.pdf', { type: 'application/pdf' }),
+      );
+    });
+    await act(async () => {
+      await result.current.aggiungiMessaggioVocale({
+        bytes: new Uint8Array([1, 2, 3, 4]),
+        mimeType: 'audio/webm;codecs=opus',
+        durationMs: 1_200,
+        waveform: [10, 50, 90],
+      });
+    });
+
+    // Then
+    await waitFor(() => {
+      expect(announceLocalAsset).toHaveBeenCalledTimes(3);
+    });
+    expect(announceLocalAsset).toHaveBeenCalledWith(
+      'album',
+      ALICE_ID,
+      expect.any(String),
+    );
+    expect(announceLocalAsset).toHaveBeenCalledWith('file', ALICE_ID, 'file-1');
+    expect(announceLocalAsset).toHaveBeenCalledWith(
+      'voice',
+      ALICE_ID,
+      'saved_voice_blob_0123456789abcde',
+    );
   });
 });

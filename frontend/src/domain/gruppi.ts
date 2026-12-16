@@ -103,6 +103,7 @@ export type Gruppo = {
   messaggiFissati?: MessaggioFissato[];
   silenziatoFinoA?: MuteGruppo;
   notificaMenzioniQuandoSilenziato?: boolean;
+  creatoIl?: number;
 };
 
 export const parseGroupId = (value: string): GroupId => {
@@ -274,6 +275,7 @@ export type GruppoSincronizzatoInput = {
   messaggiFissati?: MessaggioFissato[];
   silenziatoFinoA?: MuteGruppo | null;
   notificaMenzioniQuandoSilenziato?: boolean;
+  creatoIl?: number;
   incrementaNonLetti?: boolean;
 };
 
@@ -310,6 +312,21 @@ const safeGroupEpoch = (value?: number): number | undefined =>
     ? value
     : undefined;
 
+const isPositiveSafeInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
+const mergeGroupCreatedAt = (
+  existing?: number,
+  incoming?: number,
+): number | undefined => {
+  const left = isPositiveSafeInt(existing) ? existing : undefined;
+  const right = isPositiveSafeInt(incoming) ? incoming : undefined;
+  if (left !== undefined && right !== undefined) {
+    return Math.min(left, right);
+  }
+  return left ?? right;
+};
+
 export const riconciliaGruppoSincronizzato = (
   esistente: Gruppo | undefined,
   payload: GruppoSincronizzatoInput,
@@ -318,6 +335,10 @@ export const riconciliaGruppoSincronizzato = (
   let gruppo: Gruppo;
   let presenze: Record<TacitusId, boolean> | undefined;
   let pulisciSessioneAttiva = false;
+  const mergedCreatedAt = mergeGroupCreatedAt(
+    esistente?.creatoIl,
+    payload.creatoIl,
+  );
 
   if (!esistente) {
     const requestedStato = payload.autorevole
@@ -352,12 +373,18 @@ export const riconciliaGruppoSincronizzato = (
               payload.notificaMenzioniQuandoSilenziato,
           }
         : {}),
+      ...(mergedCreatedAt !== undefined ? { creatoIl: mergedCreatedAt } : {}),
     };
     if (effectiveStato === 'attivo' && payload.presenze) {
       presenze = { ...payload.presenze };
     }
   } else if (payload.autorevole) {
     gruppo = { ...esistente, nome: payload.nome };
+    if (mergedCreatedAt !== undefined) {
+      gruppo.creatoIl = mergedCreatedAt;
+    } else {
+      delete gruppo.creatoIl;
+    }
     const nextCert = payload.certificatoMembro ?? gruppo.certificatoMembro;
     const nextCertValid = hasValidGroupCertificate(nextCert);
     if (payload.stato !== undefined) {
@@ -407,6 +434,11 @@ export const riconciliaGruppoSincronizzato = (
     }
   } else {
     gruppo = { ...esistente };
+    if (mergedCreatedAt !== undefined) {
+      gruppo.creatoIl = mergedCreatedAt;
+    } else {
+      delete gruppo.creatoIl;
+    }
     if (payload.silenziatoFinoA != null && !gruppo.silenziatoFinoA) {
       gruppo.silenziatoFinoA = payload.silenziatoFinoA;
     }

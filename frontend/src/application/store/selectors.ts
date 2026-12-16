@@ -23,6 +23,8 @@ import type { RootState } from './store';
 
 const EMPTY_PRESENCES: Record<TacitusId, boolean> = {};
 const EMPTY_CHAT_FISSATE: readonly ChiaveChat[] = [];
+const EMPTY_CHAT_ARCHIVIATE: readonly ChiaveChat[] = [];
+const MAX_ANTEPRIMA_NOMI_ARCHIVIO = 3;
 
 const lastTimestampByMessagesRef = new WeakMap<
   readonly { creatoIl: number }[],
@@ -194,6 +196,33 @@ export const selectIsChatFissata = (
   chiave: ChiaveChat,
 ): boolean => selectChatFissate(state).includes(chiave);
 
+export const selectChatArchiviate = (state: RootState): readonly ChiaveChat[] =>
+  state.chatArchiviate?.chiavi ?? EMPTY_CHAT_ARCHIVIATE;
+
+export const selectRimuoviArchivioSuMessaggio = (state: RootState): boolean =>
+  state.chatArchiviate?.rimuoviAllArrivoMessaggio ?? true;
+
+export const selectIsChatArchiviata = (
+  state: RootState,
+  chiave: ChiaveChat,
+): boolean => selectChatArchiviate(state).includes(chiave);
+
+export const selectArchivioAperto = (state: RootState): boolean =>
+  state.navigazione?.archivioAperto ?? false;
+
+export const selectChiamateAltriDispositivi = (state: RootState) =>
+  state.chiamate.chiamateAltriDispositivi;
+
+export const selectAssetSyncRevision = (
+  state: RootState,
+  assetKind: 'album' | 'file' | 'voice',
+  scopeId: string,
+  assetId: string,
+): number =>
+  state.dispositivi?.assetSyncRevision?.[
+    `${assetKind}:${scopeId}:${assetId}`
+  ] ?? 0;
+
 export const selectTotalUnread = createSelector(
   [selectNonLettiPerContatto, selectNonLettiPerGruppo],
   (nonLettiContatti, nonLettiGruppi): number => {
@@ -252,6 +281,7 @@ export type VoceElencoConversazioni =
       nonLetti: number;
       attiva: boolean;
       stato: StatoContatto;
+      aggiuntoIl?: number;
     };
 
 export const selectElencoConversazioni = createSelector(
@@ -297,6 +327,9 @@ export const selectElencoConversazioni = createSelector(
           sessioniSicure,
           tacitusId,
         ),
+        ...(contatto.aggiuntoIl !== undefined
+          ? { aggiuntoIl: contatto.aggiuntoIl }
+          : {}),
       };
     }),
   ],
@@ -408,6 +441,7 @@ export type VoceElencoGruppo = {
   onlineCount: number;
   pronto: boolean;
   silenziato: boolean;
+  creatoIl?: number;
 };
 
 export const selectGruppo = (state: RootState, groupId: GroupId) =>
@@ -428,6 +462,7 @@ const selectGruppiSommarioBase = createSelector(
       stato: gruppo.stato,
       nonLetti: gruppo.nonLetti,
       silenziatoFinoA: gruppo.silenziatoFinoA,
+      ...(gruppo.creatoIl !== undefined ? { creatoIl: gruppo.creatoIl } : {}),
     })),
   {
     memoizeOptions: {
@@ -461,6 +496,7 @@ export const selectElencoGruppi = createSelector(
       ).filter(Boolean).length,
       pronto: prontiPerGruppo[gruppo.groupId] === true,
       silenziato: isGruppoSilenziato(gruppo),
+      ...(gruppo.creatoIl !== undefined ? { creatoIl: gruppo.creatoIl } : {}),
     })),
   {
     memoizeOptions: {
@@ -474,26 +510,31 @@ export type VoceChatElenco =
       chiave: ChiaveChat;
       ultimoMessaggioIl: number;
       fissata: boolean;
+      archiviata?: boolean;
     })
   | (VoceElencoGruppo & {
       tipo: 'gruppo';
       chiave: ChiaveChat;
       ultimoMessaggioIl: number;
       fissata: boolean;
+      archiviata?: boolean;
     });
 
 const sameOrderedChatList = (
   left: {
     fissate: readonly VoceChatElenco[];
     recenti: readonly VoceChatElenco[];
+    archiviate: readonly VoceChatElenco[];
   },
   right: {
     fissate: readonly VoceChatElenco[];
     recenti: readonly VoceChatElenco[];
+    archiviate: readonly VoceChatElenco[];
   },
 ): boolean =>
   sameShallowList(left.fissate, right.fissate) &&
-  sameShallowList(left.recenti, right.recenti);
+  sameShallowList(left.recenti, right.recenti) &&
+  sameShallowList(left.archiviate, right.archiviate);
 
 export const selectElencoChatOrdinato = createSelector(
   [
@@ -502,6 +543,7 @@ export const selectElencoChatOrdinato = createSelector(
     selectUltimoMessaggioPerGruppo,
     selectUltimoMessaggioPerContatto,
     selectChatFissate,
+    selectChatArchiviate,
   ],
   (
     gruppi,
@@ -509,17 +551,28 @@ export const selectElencoChatOrdinato = createSelector(
     ultimoPerGruppo,
     ultimoPerContatto,
     chatFissate,
-  ): { fissate: VoceChatElenco[]; recenti: VoceChatElenco[] } => {
+    chatArchiviate,
+  ): {
+    fissate: VoceChatElenco[];
+    recenti: VoceChatElenco[];
+    archiviate: VoceChatElenco[];
+  } => {
     const pinnedSet = new Set<ChiaveChat>(chatFissate);
+    const archivedSet = new Set<ChiaveChat>(chatArchiviate);
     const voci: VoceChatElenco[] = [
       ...gruppi.map(gruppo => {
         const chiave = chiaveChatGruppo(gruppo.groupId);
+        const archiviata = archivedSet.has(chiave);
         return {
           ...gruppo,
           tipo: 'gruppo' as const,
           chiave,
-          ultimoMessaggioIl: ultimoPerGruppo[gruppo.groupId] ?? 0,
-          fissata: pinnedSet.has(chiave),
+          ultimoMessaggioIl: Math.max(
+            ultimoPerGruppo[gruppo.groupId] ?? 0,
+            gruppo.creatoIl ?? 0,
+          ),
+          fissata: pinnedSet.has(chiave) && !archiviata,
+          archiviata,
         };
       }),
       ...conversazioni
@@ -533,19 +586,77 @@ export const selectElencoChatOrdinato = createSelector(
         )
         .map(conv => {
           const chiave = chiaveChatContatto(conv.tacitusId);
+          const archiviata = archivedSet.has(chiave);
           return {
             ...conv,
             chiave,
-            ultimoMessaggioIl: ultimoPerContatto[conv.tacitusId] ?? 0,
-            fissata: pinnedSet.has(chiave),
+            ultimoMessaggioIl: Math.max(
+              ultimoPerContatto[conv.tacitusId] ?? 0,
+              conv.aggiuntoIl ?? 0,
+            ),
+            fissata: pinnedSet.has(chiave) && !archiviata,
+            archiviata,
           };
         }),
     ];
-    return ordinaVociChat(voci, chatFissate);
+    return ordinaVociChat(voci, chatFissate, chatArchiviate);
   },
   {
     memoizeOptions: {
       resultEqualityCheck: sameOrderedChatList,
+    },
+  },
+);
+
+export type RiepilogoArchivio = {
+  count: number;
+  anteprimaNomi: string[];
+  nonLettiTotali: number;
+  tuttiNonLettiSilenziati: boolean;
+};
+
+const sameRiepilogoArchivio = (
+  left: RiepilogoArchivio,
+  right: RiepilogoArchivio,
+): boolean =>
+  left.count === right.count &&
+  left.nonLettiTotali === right.nonLettiTotali &&
+  left.tuttiNonLettiSilenziati === right.tuttiNonLettiSilenziati &&
+  left.anteprimaNomi.length === right.anteprimaNomi.length &&
+  left.anteprimaNomi.every((name, idx) => name === right.anteprimaNomi[idx]);
+
+export const selectRiepilogoArchivio = createSelector(
+  [selectElencoChatOrdinato, selectRimuoviArchivioSuMessaggio],
+  ({ archiviate }, rimuoviAllArrivoMessaggio): RiepilogoArchivio => {
+    let nonLettiTotali = 0;
+    let hasUnsilencedUnread = false;
+    const anteprimaNomi: string[] = [];
+
+    for (const voce of archiviate) {
+      if (anteprimaNomi.length < MAX_ANTEPRIMA_NOMI_ARCHIVIO) {
+        anteprimaNomi.push(voce.tipo === 'gruppo' ? voce.nome : voce.nickname);
+      }
+      if (voce.nonLetti > 0) {
+        nonLettiTotali += voce.nonLetti;
+        const isSilenced =
+          !rimuoviAllArrivoMessaggio ||
+          (voce.tipo === 'gruppo' && voce.silenziato);
+        if (!isSilenced) {
+          hasUnsilencedUnread = true;
+        }
+      }
+    }
+
+    return {
+      count: archiviate.length,
+      anteprimaNomi,
+      nonLettiTotali,
+      tuttiNonLettiSilenziati: nonLettiTotali > 0 && !hasUnsilencedUnread,
+    };
+  },
+  {
+    memoizeOptions: {
+      resultEqualityCheck: sameRiepilogoArchivio,
     },
   },
 );

@@ -3,6 +3,7 @@ import {
   chiavePartecipanteChiamata,
   clampVolumePartecipante,
   contaPartecipantiChiamata,
+  contaPartecipantiGruppoUnici,
   creaCallId,
   DEFAULT_VOLUME_PARTECIPANTE,
   DISPOSITIVO_CHIAMATA_LEGACY,
@@ -11,6 +12,7 @@ import {
   MAX_VOLUME_PARTECIPANTE,
   MIN_VOLUME_PARTECIPANTE,
   motivoFineChiamataLabel,
+  raggruppaPartecipantiPerIdentita,
   shouldInitiateCallOffer,
 } from '../chiamate';
 import { parseTacitusId } from '../tacitusId';
@@ -127,5 +129,150 @@ describe('domain/chiamate', () => {
     expect(clampVolumePartecipante(Number.NaN)).toBe(100);
     expect(clampVolumePartecipante(Number.POSITIVE_INFINITY)).toBe(100);
     expect(clampVolumePartecipante(Number.NEGATIVE_INFINITY)).toBe(100);
+  });
+
+  it('collassa più dispositivi dello stesso utente in contaPartecipantiChiamata e contaPartecipantiGruppoUnici', () => {
+    // Given: chiamata multi-dispositivo con 2 dispositivi di Alice (locale + companion) e 2 di Bob
+    const aliceCompanionKey = chiavePartecipanteChiamata(ALICE_ID, 'dev-phone');
+    const bobDesktopKey = chiavePartecipanteChiamata(BOB_ID, 'dev-desk');
+    const bobTabletKey = chiavePartecipanteChiamata(BOB_ID, 'dev-tab');
+    const partecipanti = {
+      [aliceCompanionKey]: {
+        chiave: aliceCompanionKey,
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-phone',
+        video: false,
+        audioMuto: true,
+        parlando: false,
+        connesso: true,
+      },
+      [bobDesktopKey]: {
+        chiave: bobDesktopKey,
+        tacitusId: BOB_ID,
+        deviceId: 'dev-desk',
+        video: true,
+        audioMuto: false,
+        parlando: true,
+        connesso: true,
+      },
+      [bobTabletKey]: {
+        chiave: bobTabletKey,
+        tacitusId: BOB_ID,
+        deviceId: 'dev-tab',
+        video: false,
+        audioMuto: true,
+        parlando: false,
+        connesso: true,
+      },
+    };
+
+    // When / Then: con localTacitusId conta esattamente 2 persone uniche (Alice e Bob)
+    expect(contaPartecipantiChiamata({ partecipanti }, ALICE_ID)).toBe(2);
+    // Solo dispositivo companion proprio nella stanza -> 1 persona
+    expect(
+      contaPartecipantiChiamata(
+        {
+          partecipanti: {
+            [aliceCompanionKey]: partecipanti[aliceCompanionKey],
+          },
+        },
+        ALICE_ID,
+      ),
+    ).toBe(1);
+    // Senza localTacitusId collassa comunque più dispositivi dello stesso peer remoto
+    expect(
+      contaPartecipantiChiamata({
+        partecipanti: {
+          [bobDesktopKey]: partecipanti[bobDesktopKey],
+          [bobTabletKey]: partecipanti[bobTabletKey],
+        },
+      }),
+    ).toBe(2);
+
+    // Group online participants collapse by tacitusId
+    expect(
+      contaPartecipantiGruppoUnici([
+        { tacitusId: ALICE_ID, deviceId: 'dev-1', video: false },
+        { tacitusId: ALICE_ID, deviceId: 'dev-2', video: true },
+        { tacitusId: BOB_ID, deviceId: 'dev-3', video: false },
+      ]),
+    ).toBe(2);
+  });
+
+  it('raggruppaPartecipantiPerIdentita aggrega dispositivi per tacitusId e sceglie il dispositivo principale per priorità media', () => {
+    // Given: Bob su 3 dispositivi (audio muto, camera, screen share) e Alice su 1 dispositivo
+    const bobAudio = {
+      chiave: chiavePartecipanteChiamata(BOB_ID, 'dev-phone'),
+      tacitusId: BOB_ID,
+      deviceId: 'dev-phone',
+      video: false,
+      condivisioneSchermo: false,
+      audioMuto: true,
+      parlando: false,
+      connesso: true,
+    };
+    const bobCam = {
+      chiave: chiavePartecipanteChiamata(BOB_ID, 'dev-laptop'),
+      tacitusId: BOB_ID,
+      deviceId: 'dev-laptop',
+      video: true,
+      condivisioneSchermo: false,
+      audioMuto: false,
+      parlando: true,
+      connesso: true,
+    };
+    const bobScreen = {
+      chiave: chiavePartecipanteChiamata(BOB_ID, 'dev-desktop'),
+      tacitusId: BOB_ID,
+      deviceId: 'dev-desktop',
+      video: false,
+      condivisioneSchermo: true,
+      audioMuto: true,
+      parlando: false,
+      connesso: true,
+    };
+    const aliceOnly = {
+      chiave: chiavePartecipanteChiamata(ALICE_ID, 'dev-a'),
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      video: false,
+      condivisioneSchermo: false,
+      audioMuto: true,
+      parlando: false,
+      connesso: false,
+    };
+
+    // When
+    const grouped = raggruppaPartecipantiPerIdentita([
+      bobAudio,
+      aliceOnly,
+      bobCam,
+      bobScreen,
+    ]);
+
+    // Then: 2 identità nell'ordine di prima apparizione, screen share vince come principale per Bob
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0]).toEqual({
+      tacitusId: BOB_ID,
+      principale: bobScreen,
+      dispositivi: [bobAudio, bobCam, bobScreen],
+      numeroDispositivi: 3,
+      parlando: true,
+      audioMuto: false,
+      connesso: true,
+      haVideo: true,
+      haCondivisioneSchermo: true,
+    });
+    expect(grouped[1]).toEqual({
+      tacitusId: ALICE_ID,
+      principale: aliceOnly,
+      dispositivi: [aliceOnly],
+      numeroDispositivi: 1,
+      parlando: false,
+      audioMuto: true,
+      connesso: false,
+      haVideo: false,
+      haCondivisioneSchermo: false,
+    });
   });
 });

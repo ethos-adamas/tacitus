@@ -8,6 +8,7 @@ import {
 import type { Messaggio, MessaggioFissato } from '../../domain/messaggi';
 import type {
   OutboxItem,
+  PersistedChatArchiviate,
   PersistedChatFissate,
   PersistedDeviceSyncState,
   PersistedGroupSession,
@@ -44,6 +45,7 @@ export type PersistedGroupMeta = Omit<Gruppo, 'messaggi' | 'rispostaInCorso'>;
 export type PartitionedMetaRecord = {
   version: typeof PARTITION_SCHEMA_VERSION;
   album?: PreferenzeAlbum;
+  chatArchiviate?: PersistedChatArchiviate;
   chatFissate?: PersistedChatFissate;
   conversazioniMeta: Record<TacitusId, PersistedConversationMeta>;
   conversationIds: TacitusId[];
@@ -160,6 +162,7 @@ const extractGroupMeta = (group: Gruppo): PersistedGroupMeta => ({
           group.notificaMenzioniQuandoSilenziato,
       }
     : {}),
+  ...(group.creatoIl !== undefined ? { creatoIl: group.creatoIl } : {}),
 });
 
 export const extractPartitionedView = (
@@ -203,6 +206,9 @@ export const extractPartitionedView = (
   const meta: PartitionedMetaRecord = {
     version: PARTITION_SCHEMA_VERSION,
     ...(state.album !== undefined ? { album: state.album } : {}),
+    ...(state.chatArchiviate !== undefined
+      ? { chatArchiviate: state.chatArchiviate }
+      : {}),
     ...(state.chatFissate !== undefined
       ? { chatFissate: state.chatFissate }
       : {}),
@@ -452,6 +458,7 @@ const areGroupMetasEqual = (
       prev.silenziatoFinoA !== next.silenziatoFinoA ||
       prev.notificaMenzioniQuandoSilenziato !==
         next.notificaMenzioniQuandoSilenziato ||
+      prev.creatoIl !== next.creatoIl ||
       !areStringArraysEqual(prev.reazioniNonLette, next.reazioniNonLette) ||
       !arePinnedMessagesEqual(prev.messaggiFissati, next.messaggiFissati)
     ) {
@@ -473,11 +480,25 @@ const areChatFissateEqual = (
   );
 };
 
+const areChatArchiviateEqual = (
+  a: PersistedChatArchiviate | undefined,
+  b: PersistedChatArchiviate | undefined,
+): boolean => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.aggiornatoIl === b.aggiornatoIl &&
+    a.rimuoviAllArrivoMessaggio === b.rimuoviAllArrivoMessaggio &&
+    areStringArraysEqual(a.chiavi, b.chiavi)
+  );
+};
+
 const isMetaUnchanged = (
   prev: PartitionedMetaRecord,
   next: PartitionedMetaRecord,
 ): boolean =>
   prev.album === next.album &&
+  areChatArchiviateEqual(prev.chatArchiviate, next.chatArchiviate) &&
   areChatFissateEqual(prev.chatFissate, next.chatFissate) &&
   prev.outbox === next.outbox &&
   prev.nicknameUpdatedAt === next.nicknameUpdatedAt &&
@@ -720,6 +741,9 @@ export const reassemblePartitionedState = (
   const rawSnapshot: Record<string, unknown> = {
     ...(parsedMeta.rawMeta.album !== undefined
       ? { album: parsedMeta.rawMeta.album }
+      : {}),
+    ...(parsedMeta.rawMeta.chatArchiviate !== undefined
+      ? { chatArchiviate: parsedMeta.rawMeta.chatArchiviate }
       : {}),
     ...(parsedMeta.rawMeta.chatFissate !== undefined
       ? { chatFissate: parsedMeta.rawMeta.chatFissate }

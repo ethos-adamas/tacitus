@@ -10,6 +10,8 @@ import type {
   StatoGruppo,
 } from './gruppi';
 import type { Messaggio } from './messaggi';
+import type { ConsensoFoto } from './persistenza';
+import type { SceltaTema } from './preferenze';
 import type { Contatto, Relazione } from './relazioni';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
@@ -94,6 +96,7 @@ export type OperazioneSync =
       revoche: Record<TacitusId, RevocaGruppo>;
       silenziatoFinoA?: MuteGruppo;
       notificaMenzioniQuandoSilenziato?: boolean;
+      creatoIl?: number;
     }
   | {
       kind: 'gruppo.rimosso';
@@ -108,6 +111,27 @@ export type OperazioneSync =
   | {
       kind: 'chat.fissate';
       ordine: ChiaveChat[];
+      aggiornatoIl: number;
+    }
+  | {
+      kind: 'chat.archiviate';
+      chiavi: ChiaveChat[];
+      rimuoviAllArrivoMessaggio?: boolean;
+      aggiornatoIl: number;
+    }
+  | {
+      kind: 'contatto.nickname_locale';
+      contattoId: TacitusId;
+      nicknameLocale: string | null;
+      aggiornatoIl?: number;
+    }
+  | {
+      kind: 'preferenze.aggiorna';
+      tema?: SceltaTema;
+      albumAbilitate?: boolean;
+      consensoFotoContatti?: Record<TacitusId, ConsensoFoto>;
+      suonoNotifiche?: boolean;
+      rimuoviArchivioSuMessaggio?: boolean;
       aggiornatoIl: number;
     }
   | {

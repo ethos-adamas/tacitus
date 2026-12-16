@@ -1042,6 +1042,7 @@ impl Relay {
                 destinatario_device_id,
                 tipo,
                 corpo,
+                &mut esito_coda,
             ),
             ComandoRelay::AggiornaNickname {
                 sessione,

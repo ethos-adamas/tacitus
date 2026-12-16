@@ -2,6 +2,18 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 4.2.0
+
+Tacitus 4.2.0 porta le **chat archiviate stile Telegram**, la **sincronizzazione completa di foto, vocali e allegati tra tutti i tuoi dispositivi**, la **rimozione totale dei metadati dalle foto inviate**, la gestione intelligente delle **chiamate su più dispositivi** e risolve i problemi di webcam sui portatili, ingresso nelle chiamate di gruppo e posizione dei nuovi contatti.
+
+- **Chat archiviate**: puoi archiviare contatti e gruppi dal menu contestuale o dalle impostazioni per tenere pulito l'elenco principale e raccoglierli nella sezione *Chat archiviate* in cima alla lista. All'interno dell'archivio trovi la casella *Rimuovi dall'archivio all'arrivo di un messaggio* (attiva di default): quando è attiva, una chat archiviata torna subito fuori appena ricevi un nuovo messaggio; se la disattivi, rimane silenziosamente in archivio mostrando solo il contatore dei non letti. Su computer puoi comprimere la riga dell'archivio in alto con il tasto destro, mentre su smartphone puoi nasconderla e tirare verso il basso oltre l'inizio della lista per farla riapparire.
+- **Sincronizzazione completa tra i tuoi dispositivi**: foto, messaggi vocali, file, nickname locali dei contatti, preferenze e chat archiviate ora si sincronizzano automaticamente tra computer e smartphone — anche quando uno dei tuoi dispositivi è spento o offline mentre mandi un messaggio, recuperando tutto appena torni online.
+- **Foto sempre prive di metadati**: ogni foto che invii — sia come foto in chat, nei gruppi o nei *Messaggi salvati*, sia come file allegato — viene automaticamente ripulita da posizione GPS, modello del dispositivo, data di scatto, profili colore e qualsiasi altro dato nascosto.
+- **Chiamate multi-dispositivo senza duplicati**: se sei già in chiamata su un altro tuo dispositivo, Tacitus ti propone di scegliere tra *Trasferisci su questo dispositivo* oppure *Aggiungi questo dispositivo* (che entra con microfono e fotocamera spenti). In chiamata compari sempre una sola volta senza riquadri duplicati né eco; se la webcam è accesa su uno dei tuoi dispositivi la vedi anche sull'altro, e attivandola sul secondo dispositivo la precedente si spegne automaticamente lasciando spazio alla nuova.
+- **Webcam sui portatili ripristinata**: risolto il problema che impediva alla webcam di molti computer portatili di avviarsi o rendersi visibile durante le chiamate.
+- **Partecipanti visibili subito quando entri in un gruppo o in una chiamata attiva**: se accetti l'invito a un gruppo mentre è già in corso una chiamata vedi immediatamente chi sta partecipando, e unendoti ricevi subito i riquadri e i video di tutti i partecipanti già presenti.
+- **Nuovi contatti subito in cima**: quando aggiungi un nuovo contatto, la conversazione compare ora in cima all'elenco delle chat recenti invece che in fondo alla lista.
+
 ## 4.1.0
 
 Tacitus 4.1.0 rende le chiamate vocali e video molto più stabili su computer e smartphone, introduce la **condivisione dello schermo**, il **volume regolabile per singolo partecipante** e il **riquadro chiamata ridimensionabile**, e risolve i problemi di fotocamera, audio nei gruppi e vista in primo piano.

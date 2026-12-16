@@ -7,11 +7,16 @@ import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { anteprimaAlbumAggiornata } from '../albumSlice';
 import {
+  chatArchiviataAlternata,
+  rimuoviArchivioSuMessaggioImpostato,
+} from '../chatArchiviateSlice';
+import {
   chatFissataAlternata,
   chatFissateRiordinate,
 } from '../chatFissateSlice';
 import { bozzaAggiornata } from '../conversazioniSlice';
 import {
+  assetSincronizzato,
   contattoAssociato,
   intentoDiContattoCreato,
   messaggioGruppoInviato,
@@ -22,9 +27,11 @@ import {
 import { bozzaGruppoAggiornata, gruppoCreato } from '../gruppiSlice';
 import { identitaLocaleDisponibile } from '../identitaLocaleSlice';
 import {
+  selectAssetSyncRevision,
   selectElencoChatOrdinato,
   selectElencoConversazioni,
   selectElencoGruppi,
+  selectRiepilogoArchivio,
   selectSendingAlbumScopeId,
   selectTotalUnread,
 } from '../selectors';
@@ -283,5 +290,146 @@ describe('selettori memoizzati hot-path', () => {
     expect(selectElencoChatOrdinato.recomputations()).toBe(
       recomputationsBefore,
     );
+  });
+
+  it('posiziona nuovi contatti e nuovi gruppi in cima grazie ad aggiuntoIl/creatoIl e partiziona archiviate con selectRiepilogoArchivio', () => {
+    // Given: un contatto esistente con messaggio datato, un nuovo contatto senza messaggi ma aggiuntoIl recente e un nuovo gruppo con creatoIl ancora più recente
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: BOB_ID,
+        nickname: 'bob',
+        online: true,
+        associatoIl: 1_000,
+      }),
+    );
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: BOB_ID,
+        messaggio: {
+          id: 'm-old',
+          direzione: 'ricevuto',
+          testo: 'vecchio messaggio',
+          creatoIl: 2_000,
+        },
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: CAROL_ID,
+        nickname: 'carol',
+        online: true,
+        associatoIl: 5_000,
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId: GROUP_ID,
+        nome: 'Nuovo Gruppo',
+        creatoreId: ALICE_ID,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: 'alice',
+          creatorePublicKey: 'pk',
+          epoca: 1,
+          firma: 'sig',
+        },
+        membri: {
+          [ALICE_ID]: { tacitusId: ALICE_ID, nickname: 'alice', epoca: 1 },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 2,
+        silenziatoFinoA: 'sempre',
+        creatoIl: 8_000,
+      }),
+    );
+
+    // When: legge l'elenco ordinato
+    const initial = selectElencoChatOrdinato(store.getState());
+
+    // Then: Nuovo Gruppo (8000) -> Carol (5000) -> Bob (2000), archiviate vuoto
+    expect(initial.recenti.map(v => [v.chiave, v.ultimoMessaggioIl])).toEqual([
+      [chiaveChatGruppo(GROUP_ID), 8_000],
+      [chiaveChatContatto(CAROL_ID), 5_000],
+      [chiaveChatContatto(BOB_ID), 2_000],
+    ]);
+    expect(initial.archiviate).toEqual([]);
+    expect(selectRiepilogoArchivio(store.getState())).toEqual({
+      count: 0,
+      anteprimaNomi: [],
+      nonLettiTotali: 0,
+      tuttiNonLettiSilenziati: false,
+    });
+
+    // When: archivia il gruppo silenziato (2 non letti) e poi Bob (1 non letto, non silenziato)
+    store.dispatch(
+      chatArchiviataAlternata({
+        chiave: chiaveChatGruppo(GROUP_ID),
+        aggiornatoIl: 9_000,
+      }),
+    );
+    expect(selectRiepilogoArchivio(store.getState())).toEqual({
+      count: 1,
+      anteprimaNomi: ['Nuovo Gruppo'],
+      nonLettiTotali: 2,
+      tuttiNonLettiSilenziati: true,
+    });
+
+    store.dispatch(
+      chatArchiviataAlternata({
+        chiave: chiaveChatContatto(BOB_ID),
+        aggiornatoIl: 9_100,
+      }),
+    );
+    const archivedState = selectElencoChatOrdinato(store.getState());
+    expect(archivedState.recenti.map(v => v.chiave)).toEqual([
+      chiaveChatContatto(CAROL_ID),
+    ]);
+    expect(archivedState.archiviate.map(v => v.chiave)).toEqual([
+      chiaveChatGruppo(GROUP_ID),
+      chiaveChatContatto(BOB_ID),
+    ]);
+    expect(selectRiepilogoArchivio(store.getState())).toEqual({
+      count: 2,
+      anteprimaNomi: ['Nuovo Gruppo', 'bob'],
+      nonLettiTotali: 3,
+      tuttiNonLettiSilenziati: false,
+    });
+
+    // When: imposta rimuoviAllArrivoMessaggio = false -> tutti gli archiviati sono silenziati
+    store.dispatch(rimuoviArchivioSuMessaggioImpostato(false));
+    const summaryBeforeDraft = selectRiepilogoArchivio(store.getState());
+    expect(summaryBeforeDraft).toEqual({
+      count: 2,
+      anteprimaNomi: ['Nuovo Gruppo', 'bob'],
+      nonLettiTotali: 3,
+      tuttiNonLettiSilenziati: true,
+    });
+
+    // When: digitazione bozza -> referenza memoizzata intatta
+    store.dispatch(bozzaAggiornata({ tacitusId: BOB_ID, bozza: 'test' }));
+    expect(selectRiepilogoArchivio(store.getState())).toBe(summaryBeforeDraft);
+
+    // Asset sync revision O(1) selector
+    expect(
+      selectAssetSyncRevision(store.getState(), 'album', BOB_ID, 'alb-1'),
+    ).toBe(0);
+    store.dispatch(
+      assetSincronizzato({
+        assetKind: 'album',
+        scopeId: BOB_ID,
+        assetId: 'alb-1',
+      }),
+    );
+    expect(
+      selectAssetSyncRevision(store.getState(), 'album', BOB_ID, 'alb-1'),
+    ).toBe(1);
   });
 });

@@ -10,6 +10,13 @@ import {
   type OperazioneSync,
   type VettoreStatoSync,
 } from '../../domain/sincronizzazioneDispositivi';
+import { assetSincronizzato } from './eventi';
+
+export const chiaveRevisioneAssetSync = (
+  assetKind: 'album' | 'file' | 'voice',
+  scopeId: string,
+  assetId: string,
+): string => `${assetKind}:${scopeId}:${assetId}`;
 
 export type PasskeyRegistrataView = {
   credentialId: string;
@@ -42,6 +49,7 @@ export type DispositiviState = {
   logSync: EventoLogSync[];
   hlc?: HlcTimestamp;
   ultimoSyncIl?: number;
+  assetSyncRevision: Record<string, number>;
 };
 
 const initialState: DispositiviState = {
@@ -51,6 +59,7 @@ const initialState: DispositiviState = {
   vettoreSync: {},
   minSeqPerOrigine: {},
   logSync: [],
+  assetSyncRevision: {},
 };
 
 const dispositiviSlice = createSlice({
@@ -70,6 +79,7 @@ const dispositiviSlice = createSlice({
       state.logSync = [];
       state.hlc = undefined;
       state.ultimoSyncIl = undefined;
+      state.assetSyncRevision = {};
     },
     statoDispositiviAggiornato: (
       state,
@@ -226,6 +236,16 @@ const dispositiviSlice = createSlice({
       }
       state.ultimoSyncIl = payload.nowMs;
     },
+  },
+  extraReducers: builder => {
+    builder.addCase(assetSincronizzato, (state, { payload }) => {
+      const key = chiaveRevisioneAssetSync(
+        payload.assetKind,
+        payload.scopeId,
+        payload.assetId,
+      );
+      state.assetSyncRevision[key] = (state.assetSyncRevision[key] ?? 0) + 1;
+    });
   },
 });
 

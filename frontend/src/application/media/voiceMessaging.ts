@@ -7,6 +7,10 @@ import {
 } from '../../domain/messaggi';
 import { toBase64Url } from '../../infrastructure/encoding/base64Url';
 import type { LocalIdentity } from '../../infrastructure/identity/localIdentityTypes';
+import {
+  announceLocalSyncedAsset,
+  requestMissingSyncedAsset,
+} from '../../infrastructure/media/assetSyncBridge';
 import { leggiMediaToken } from '../../infrastructure/media/mediaSessionToken';
 import {
   downloadEncryptedVoiceBlob,
@@ -24,6 +28,18 @@ import {
 } from '../../infrastructure/persistence/voiceCache';
 
 const OFFLINE_BLOB_ID_BYTES = 32;
+const MAX_PENDING_SAVED_VOICE_UPLOADS = 200;
+const VOICE_NOT_FOUND_MESSAGE =
+  'Messaggio vocale scaduto o non più disponibile.';
+
+type PendingSavedVoiceEntry = {
+  identity: LocalIdentity;
+  blobId: string;
+  scopeId: string;
+};
+
+const pendingSavedVoiceUploads = new Map<string, PendingSavedVoiceEntry>();
+let onlineRetryListenerAttached = false;
 
 export type VoiceMessagingDeps = {
   encryptVoiceBlob?: typeof encryptVoiceBlob;
@@ -36,6 +52,122 @@ export type VoiceMessagingDeps = {
   isOnline?: () => boolean;
   generateOfflineBlobId?: () => string;
   clientOptions?: VoiceBlobClientOptions;
+  scopeId?: string;
+  requestMissingSyncedAsset?: typeof requestMissingSyncedAsset;
+  announceLocalSyncedAsset?: typeof announceLocalSyncedAsset;
+};
+
+const isVoiceNotFoundError = (error: unknown): boolean =>
+  error instanceof Error &&
+  ((error as Error & { status?: number }).status === 404 ||
+    error.message === VOICE_NOT_FOUND_MESSAGE);
+
+const detachOnlineRetryListener = (): void => {
+  if (!onlineRetryListenerAttached) return;
+  onlineRetryListenerAttached = false;
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.removeEventListener === 'function'
+  ) {
+    window.removeEventListener('online', handleWindowOnlineForSavedVoice);
+  }
+};
+
+const handleWindowOnlineForSavedVoice = (): void => {
+  const entries = [...pendingSavedVoiceUploads.values()];
+  if (entries.length === 0) {
+    detachOnlineRetryListener();
+    return;
+  }
+  const seenIdentities = new Map<string, LocalIdentity>();
+  for (const entry of entries) {
+    seenIdentities.set(entry.identity.tacitusId, entry.identity);
+  }
+  for (const identity of seenIdentities.values()) {
+    void flushPendingSavedVoiceUploads(identity);
+  }
+};
+
+const enqueuePendingSavedVoiceUpload = (
+  identity: LocalIdentity,
+  blobId: string,
+  scopeId: string,
+): void => {
+  if (
+    !pendingSavedVoiceUploads.has(blobId) &&
+    pendingSavedVoiceUploads.size >= MAX_PENDING_SAVED_VOICE_UPLOADS
+  ) {
+    const oldest = pendingSavedVoiceUploads.keys().next().value;
+    if (oldest !== undefined) {
+      pendingSavedVoiceUploads.delete(oldest);
+    }
+  }
+  pendingSavedVoiceUploads.set(blobId, { identity, blobId, scopeId });
+  if (
+    !onlineRetryListenerAttached &&
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+  ) {
+    onlineRetryListenerAttached = true;
+    window.addEventListener('online', handleWindowOnlineForSavedVoice);
+  }
+};
+
+export const getPendingSavedVoiceUploadIds = (): string[] =>
+  Array.from(pendingSavedVoiceUploads.keys());
+
+export const isPendingSavedVoiceUpload = (blobId: string): boolean =>
+  pendingSavedVoiceUploads.has(blobId);
+
+export const clearPendingSavedVoiceUploads = (): void => {
+  pendingSavedVoiceUploads.clear();
+  detachOnlineRetryListener();
+};
+
+export const flushPendingSavedVoiceUploads = async (
+  identity: LocalIdentity,
+  deps?: Pick<
+    VoiceMessagingDeps,
+    | 'leggiMediaToken'
+    | 'isOnline'
+    | 'loadCachedVoiceBlob'
+    | 'announceLocalSyncedAsset'
+    | 'clientOptions'
+  >,
+): Promise<number> => {
+  const isOnline = deps?.isOnline ?? defaultIsOnline;
+  const readToken = deps?.leggiMediaToken ?? leggiMediaToken;
+  const loadCacheFn = deps?.loadCachedVoiceBlob ?? loadCachedVoiceBlob;
+  const announceFn = deps?.announceLocalSyncedAsset ?? announceLocalSyncedAsset;
+
+  const token = (deps?.clientOptions?.token ?? readToken())?.trim();
+  if (!isOnline() || !token) return 0;
+
+  let flushed = 0;
+  for (const [blobId, entry] of [...pendingSavedVoiceUploads.entries()]) {
+    if (entry.identity.tacitusId !== identity.tacitusId) continue;
+    let cached: Uint8Array | undefined;
+    try {
+      cached = await loadCacheFn(identity, blobId);
+    } catch {
+      cached = undefined;
+    }
+    if (!cached || cached.byteLength === 0) {
+      pendingSavedVoiceUploads.delete(blobId);
+      continue;
+    }
+    try {
+      await announceFn('voice', entry.scopeId, blobId);
+      pendingSavedVoiceUploads.delete(blobId);
+      flushed += 1;
+    } catch {
+      // Keep queued for a subsequent retry when connectivity stabilizes.
+    }
+  }
+  if (pendingSavedVoiceUploads.size === 0) {
+    detachOnlineRetryListener();
+  }
+  return flushed;
 };
 
 const defaultIsOnline = (): boolean =>
@@ -153,6 +285,7 @@ export const prepareSavedVoiceMessage = async (
 
   let blobId: string;
   let sizeBytes = encrypted.sizeBytes;
+  let uploadedRemotely = false;
 
   if (isOnline() && token) {
     try {
@@ -162,6 +295,7 @@ export const prepareSavedVoiceMessage = async (
       );
       blobId = uploaded.blobId;
       sizeBytes = uploaded.sizeBytes;
+      uploadedRemotely = true;
     } catch {
       blobId = generateOfflineBlobId();
     }
@@ -181,6 +315,13 @@ export const prepareSavedVoiceMessage = async (
   });
 
   await bestEffortSaveCache(saveCacheFn, identity, vocale.blobId, clip.bytes);
+  if (!uploadedRemotely) {
+    enqueuePendingSavedVoiceUpload(
+      identity,
+      vocale.blobId,
+      deps?.scopeId ?? identity.tacitusId,
+    );
+  }
   return vocale;
 };
 
@@ -199,6 +340,9 @@ export const loadAndDecryptVoiceMessage = async (
     deps?.downloadEncryptedVoiceBlob ?? downloadEncryptedVoiceBlob;
   const decryptFn = deps?.decryptVoiceBlob ?? decryptVoiceBlob;
   const saveCacheFn = deps?.saveCachedVoiceBlob ?? saveCachedVoiceBlob;
+  const requestMissingFn =
+    deps?.requestMissingSyncedAsset ?? requestMissingSyncedAsset;
+  const scopeId = deps?.scopeId ?? identity.tacitusId;
 
   let cached: Uint8Array | undefined;
   try {
@@ -210,8 +354,36 @@ export const loadAndDecryptVoiceMessage = async (
     return cached;
   }
 
-  const ciphertext = await downloadFn(validated.blobId, deps?.clientOptions);
-  const plaintext = await decryptFn(ciphertext, validated);
-  await bestEffortSaveCache(saveCacheFn, identity, validated.blobId, plaintext);
-  return plaintext;
+  try {
+    const ciphertext = await downloadFn(validated.blobId, deps?.clientOptions);
+    const plaintext = await decryptFn(ciphertext, validated);
+    await bestEffortSaveCache(
+      saveCacheFn,
+      identity,
+      validated.blobId,
+      plaintext,
+    );
+    return plaintext;
+  } catch (error) {
+    if (!isVoiceNotFoundError(error)) {
+      throw error;
+    }
+    const recovered = await requestMissingFn(
+      'voice',
+      scopeId,
+      validated.blobId,
+    ).catch(() => false);
+    if (recovered) {
+      let syncedCached: Uint8Array | undefined;
+      try {
+        syncedCached = await loadCacheFn(identity, validated.blobId);
+      } catch {
+        syncedCached = undefined;
+      }
+      if (syncedCached && syncedCached.byteLength > 0) {
+        return syncedCached;
+      }
+    }
+    throw error;
+  }
 };

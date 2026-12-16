@@ -560,6 +560,10 @@ export type SFrameMediaKind = 'audio' | 'video';
 
 export type VideoCodecKind = 'h264' | 'vp8' | 'passthrough';
 
+export type VideoCodecHint = 'H264' | 'VP8' | 'VP9' | 'AV1' | (string & {});
+
+export type VideoCodecPayloadTypeMap = Record<number, VideoCodecHint>;
+
 const START_CODE_3 = new Uint8Array([0x00, 0x00, 0x01]);
 const START_CODE_4 = new Uint8Array([0x00, 0x00, 0x00, 0x01]);
 const H264_VCL_SLICE_NON_IDR = 1;
@@ -840,12 +844,15 @@ export const decryptVp8Frame = async (
 
 export const detectVideoCodecKind = (
   data: Uint8Array,
-  hintedCodec?: string,
+  hintedCodec?: VideoCodecHint,
 ): VideoCodecKind => {
+  const normalized = hintedCodec?.trim().toLowerCase() ?? '';
+  if (normalized.includes('vp9') || normalized.includes('av1')) {
+    return 'passthrough';
+  }
   if (isH264AnnexBFrame(data)) {
     return 'h264';
   }
-  const normalized = hintedCodec?.toLowerCase() ?? '';
   if (normalized.includes('h264')) {
     return 'passthrough';
   }

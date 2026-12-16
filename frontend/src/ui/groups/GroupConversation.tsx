@@ -15,9 +15,13 @@ import {
 import { useSelector } from '../../application/store/hooks';
 import {
   selectBozzaGruppo,
+  selectChiamateAltriDispositivi,
   type GruppoAttivoView,
 } from '../../application/store/selectors';
-import type { PartecipanteGruppoOnlineChiamata } from '../../domain/chiamate';
+import {
+  contaPartecipantiGruppoUnici,
+  type PartecipanteGruppoOnlineChiamata,
+} from '../../domain/chiamate';
 import type {
   GroupId,
   MembroGruppo,
@@ -40,6 +44,7 @@ import type { TacitusId } from '../../domain/tacitusId';
 import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
 import CallStage from '../calls/CallStage';
 import GroupCallActiveBar from '../calls/GroupCallActiveBar';
+import SiblingCallBanner from '../calls/SiblingCallBanner';
 import { useCallStageControls } from '../calls/useCallStageControls';
 import { contactField } from '../contacts/contactField';
 import { groupStatusPresentation } from '../contacts/statusLabels';
@@ -346,6 +351,7 @@ const GroupConversationContent = ({
       : undefined;
   const headerField = contactField(group.groupId);
   const {
+    aggiungiQuestoDispositivoAChiamata,
     availableDevices,
     chiamataAttiva,
     chiamateGruppoAttive,
@@ -365,20 +371,62 @@ const GroupConversationContent = ({
     selectedVideoDeviceId,
     streamsVersion,
     supportsScreenShare,
+    trasferisciChiamataSuQuestoDispositivo,
     volumiPartecipanti,
   } = useCallStageControls();
-  const callDisabledReason = (() => {
-    if (chiamataAttiva) return 'Hai già una chiamata attiva';
-    if (connection !== 'online') return 'Connessione al server assente';
-    if (!ready) return 'Sessione sicura del gruppo non ancora pronta';
-    return undefined;
-  })();
-  const callDisabled = callDisabledReason !== undefined;
+  const chiamateAltriDispositivi = useSelector(selectChiamateAltriDispositivi);
+  const dispositivi = useSelector(state => state.dispositivi.dispositivi);
+  const localDeviceId = useSelector(state => state.dispositivi.deviceIdLocale);
   const isInThisGroupCall =
     chiamataAttiva?.scopeKind === 'gruppo' &&
     chiamataAttiva.scopeId === group.groupId;
   const activeGroupRoster =
     chiamateGruppoAttive[group.groupId] ?? EMPTY_GROUP_CALL_ROSTER;
+  const siblingCall = useMemo(
+    () =>
+      !chiamataAttiva
+        ? Object.values(chiamateAltriDispositivi).find(
+            item =>
+              item.scopeKind === 'gruppo' && item.scopeId === group.groupId,
+          )
+        : undefined,
+    [chiamataAttiva, chiamateAltriDispositivi, group.groupId],
+  );
+  const ownSiblingInRoster = useMemo(
+    () =>
+      !chiamataAttiva && effectiveOwnId !== undefined
+        ? activeGroupRoster.find(
+            participant =>
+              participant.tacitusId === effectiveOwnId &&
+              participant.deviceId !== undefined &&
+              participant.deviceId !== localDeviceId,
+          )
+        : undefined,
+    [activeGroupRoster, chiamataAttiva, effectiveOwnId, localDeviceId],
+  );
+  const siblingOwnerDeviceId =
+    siblingCall?.ownerDeviceId ?? ownSiblingInRoster?.deviceId;
+  const hasSiblingGroupCall =
+    !chiamataAttiva &&
+    (siblingCall !== undefined || ownSiblingInRoster !== undefined);
+  const siblingDeviceName = useMemo(
+    () =>
+      siblingOwnerDeviceId
+        ? dispositivi.find(item => item.deviceId === siblingOwnerDeviceId)
+            ?.label
+        : undefined,
+    [dispositivi, siblingOwnerDeviceId],
+  );
+  const callDisabledReason = (() => {
+    if (chiamataAttiva) return 'Hai già una chiamata attiva';
+    if (hasSiblingGroupCall) {
+      return 'Chiamata già attiva su un altro dispositivo';
+    }
+    if (connection !== 'online') return 'Connessione al server assente';
+    if (!ready) return 'Sessione sicura del gruppo non ancora pronta';
+    return undefined;
+  })();
+  const callDisabled = callDisabledReason !== undefined;
   const pinnedMessages = group.messaggiFissati ?? EMPTY_PINNED_MESSAGES;
   const pinnedMessageIds = useMemo(
     () => new Set(pinnedMessages.map(item => item.messageId)),
@@ -451,6 +499,16 @@ const GroupConversationContent = ({
   const handleStartGroupVideoCall = useCallback(() => {
     void entraChiamataGruppo(group.groupId, { video: true });
   }, [entraChiamataGruppo, group.groupId]);
+
+  const handleTransferSiblingGroupCall = useCallback(() => {
+    if (!siblingOwnerDeviceId) return;
+    void trasferisciChiamataSuQuestoDispositivo(siblingOwnerDeviceId);
+  }, [siblingOwnerDeviceId, trasferisciChiamataSuQuestoDispositivo]);
+
+  const handleJoinSiblingGroupCallCompanion = useCallback(() => {
+    if (!siblingOwnerDeviceId) return;
+    void aggiungiQuestoDispositivoAChiamata(siblingOwnerDeviceId);
+  }, [aggiungiQuestoDispositivoAChiamata, siblingOwnerDeviceId]);
 
   const resolveCallParticipantName = useCallback(
     (tacitusId: TacitusId): string => {
@@ -638,6 +696,18 @@ const GroupConversationContent = ({
             onSelectAudioDevice={handleSelectAudioDevice}
             onSelectVideoDevice={handleSelectVideoDevice}
             onChangeParticipantVolume={handleChangeParticipantVolume}
+          />
+        ) : hasSiblingGroupCall && group.stato === 'attivo' ? (
+          <SiblingCallBanner
+            nomeDispositivo={siblingDeviceName}
+            numeroPartecipanti={
+              activeGroupRoster.length > 0
+                ? contaPartecipantiGruppoUnici(activeGroupRoster)
+                : undefined
+            }
+            disabled={connection !== 'online' || !ready}
+            onTransfer={handleTransferSiblingGroupCall}
+            onJoinCompanion={handleJoinSiblingGroupCallCompanion}
           />
         ) : activeGroupRoster.length > 0 && group.stato === 'attivo' ? (
           <GroupCallActiveBar

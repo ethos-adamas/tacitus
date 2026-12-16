@@ -6,6 +6,7 @@ mod identita;
 mod push;
 mod relazioni;
 mod schema;
+mod sync_blobs;
 #[cfg(test)]
 mod tests;
 mod voice_blobs;
@@ -33,10 +34,12 @@ use crate::{
 
 pub use coda_offline::{
     MAX_OFFLINE_CONTROL_PER_RECIPIENT, MAX_OFFLINE_MESSAGES_PER_RECIPIENT,
-    MAX_OFFLINE_PAYLOAD_BYTES, OFFLINE_QUEUE_TTL_SECS, OfflineQueueEntry, QueueKind,
+    MAX_OFFLINE_PAYLOAD_BYTES, MAX_OFFLINE_SYNC_PER_DEVICE, OFFLINE_QUEUE_TTL_SECS,
+    OfflineQueueEntry, QueueKind,
 };
 pub use gruppi::GROUP_INVITE_TTL_SECS;
 pub use push::MAX_PUSH_SUBSCRIPTIONS_PER_IDENTITY;
+pub use sync_blobs::MAX_SYNC_STORE_BYTES;
 pub use voice_blobs::MAX_VOICE_STORE_BYTES;
 
 use self::{
@@ -327,6 +330,10 @@ impl SqliteStore {
         )?;
         tx.execute(
             "DELETE FROM voice_blobs WHERE expires_at <= ?1",
+            params![now],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_blobs WHERE expires_at <= ?1",
             params![now],
         )?;
         let tombstone_cutoff = now

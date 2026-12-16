@@ -2515,4 +2515,189 @@ describe('snapshot locale cifrato', () => {
     ).toBeUndefined();
     resetVoiceCacheConnection();
   });
+
+  it('persiste e valida chatArchiviate, Contatto.aggiuntoIl, Gruppo.creatoIl e le nuove OperazioneSync in partizioni', async () => {
+    // Given
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const baseState = createMultiPartitionState();
+    const stateWithArchiveAndTimestamps: PersistedState = {
+      ...baseState,
+      chatArchiviate: {
+        chiavi: [chiaveChatGruppo(GROUP_1), chiaveChatContatto(CONTACT_A)],
+        rimuoviAllArrivoMessaggio: false,
+        aggiornatoIl: 55_000,
+      },
+      relazioni: {
+        ...baseState.relazioni,
+        contatti: {
+          ...baseState.relazioni.contatti,
+          [CONTACT_A]: {
+            ...baseState.relazioni.contatti[CONTACT_A],
+            aggiuntoIl: 12_345,
+          },
+        },
+      },
+      gruppi: baseState.gruppi
+        ? {
+            perGruppo: {
+              ...baseState.gruppi.perGruppo,
+              [GROUP_1]: {
+                ...baseState.gruppi.perGruppo[GROUP_1],
+                creatoIl: 23_456,
+              },
+            },
+          }
+        : undefined,
+      syncDispositivi: {
+        vettoreSync: { dev_a: 3 },
+        logSync: [
+          {
+            originDeviceId: 'dev_a',
+            seq: 1,
+            hlc: { wallMs: 55_000, counter: 0, deviceId: 'dev_a' },
+            op: {
+              kind: 'chat.archiviate',
+              chiavi: [chiaveChatContatto(CONTACT_A)],
+              rimuoviAllArrivoMessaggio: false,
+              aggiornatoIl: 55_000,
+            },
+          },
+          {
+            originDeviceId: 'dev_a',
+            seq: 2,
+            hlc: { wallMs: 55_100, counter: 0, deviceId: 'dev_a' },
+            op: {
+              kind: 'contatto.nickname_locale',
+              contattoId: CONTACT_A,
+              nicknameLocale: 'Alice Lavoro',
+              aggiornatoIl: 55_100,
+            },
+          },
+          {
+            originDeviceId: 'dev_a',
+            seq: 3,
+            hlc: { wallMs: 55_200, counter: 0, deviceId: 'dev_a' },
+            op: {
+              kind: 'preferenze.aggiorna',
+              tema: 'dark',
+              albumAbilitate: true,
+              consensoFotoContatti: { [CONTACT_A]: 'allow' },
+              suonoNotifiche: false,
+              rimuoviArchivioSuMessaggio: false,
+              aggiornatoIl: 55_200,
+            },
+          },
+        ],
+      },
+    };
+
+    // When: salva e ricarica da DB pulito
+    await saveState(identity, stateWithArchiveAndTimestamps);
+    resetDatabaseConnection();
+    const reloaded = await loadState(identity);
+
+    // Then: tutti i campi nuovi fanno round-trip identico
+    expect(reloaded?.chatArchiviate).toEqual({
+      chiavi: [chiaveChatGruppo(GROUP_1), chiaveChatContatto(CONTACT_A)],
+      rimuoviAllArrivoMessaggio: false,
+      aggiornatoIl: 55_000,
+    });
+    expect(reloaded?.relazioni.contatti[CONTACT_A].aggiuntoIl).toBe(12_345);
+    expect(reloaded?.gruppi?.perGruppo[GROUP_1].creatoIl).toBe(23_456);
+    expect(reloaded?.syncDispositivi?.logSync.map(e => e.op)).toEqual(
+      stateWithArchiveAndTimestamps.syncDispositivi?.logSync.map(e => e.op),
+    );
+
+    // When / Then: rifiuta payload malformati in parsePersistedState
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        chatArchiviate: {
+          chiavi: ['chiave:invalida'],
+          rimuoviAllArrivoMessaggio: true,
+        },
+      }),
+    ).toThrow('Dati salvati non validi.');
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        chatArchiviate: {
+          chiavi: [chiaveChatContatto(CONTACT_A)],
+          rimuoviAllArrivoMessaggio: 'yes',
+        },
+      }),
+    ).toThrow('Dati salvati non validi.');
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        relazioni: {
+          ...baseState.relazioni,
+          contatti: {
+            ...baseState.relazioni.contatti,
+            [CONTACT_A]: {
+              ...baseState.relazioni.contatti[CONTACT_A],
+              aggiuntoIl: 0,
+            },
+          },
+        },
+      }),
+    ).toThrow('Dati salvati non validi.');
+    expect(() =>
+      parsePersistedState({
+        ...baseState,
+        syncDispositivi: {
+          vettoreSync: { dev_a: 1 },
+          logSync: [
+            {
+              originDeviceId: 'dev_a',
+              seq: 1,
+              hlc: { wallMs: 55_200, counter: 0, deviceId: 'dev_a' },
+              op: {
+                kind: 'preferenze.aggiorna',
+                tema: 'neon-invalid',
+                aggiornatoIl: 55_200,
+              },
+            },
+          ],
+        },
+      }),
+    ).toThrow('Dati salvati non validi.');
+  });
+
+  it('rende idempotenti saveAlbum e saveFile su ASSET_STORE senza lanciare ConstraintError su sync ripetuto', async () => {
+    // Given: un album e un file già salvati in IndexedDB
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const albumId = crypto.randomUUID();
+    const fileId = crypto.randomUUID();
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 18, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+      0x38, 0x4c, 5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0,
+    ]);
+    const fileBytes = new Uint8Array([1, 2, 3, 4, 5]);
+    const fileMeta = {
+      id: fileId,
+      name: 'doc.bin',
+      mimeType: 'application/octet-stream',
+      size: fileBytes.length,
+    };
+
+    await saveAlbum(identity, CONTACT_A, albumId, [webp]);
+    await saveFile(identity, CONTACT_A, fileMeta, fileBytes);
+
+    // When: la sincronizzazione multi-dispositivo ri-salva gli stessi asset con identico id
+    await expect(
+      saveAlbum(identity, CONTACT_A, albumId, [webp]),
+    ).resolves.toBeUndefined();
+    await expect(
+      saveFile(identity, CONTACT_A, fileMeta, fileBytes),
+    ).resolves.toBeUndefined();
+
+    // Then: gli asset restano leggibili senza ConstraintError
+    const loadedAlbum = await loadAlbum(identity, CONTACT_A, albumId);
+    expect(loadedAlbum).toHaveLength(1);
+  });
 });

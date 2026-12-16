@@ -533,7 +533,7 @@ describe('CallStage & useChiamate', () => {
         localNome="Alice"
         resolveParticipantName={() => 'Bob'}
         getRemoteStream={() => undefined}
-        volumiPartecipanti={{ [BOB_KEY]: 100 }}
+        volumiPartecipanti={{ [BOB_ID]: 100 }}
         onChangeParticipantVolume={vi.fn()}
         onToggleMute={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -658,7 +658,7 @@ describe('CallStage & useChiamate', () => {
         localNome="Alice"
         resolveParticipantName={() => 'Bob'}
         getRemoteStream={() => undefined}
-        volumiPartecipanti={{ [BOB_KEY]: 100 }}
+        volumiPartecipanti={{ [BOB_ID]: 100 }}
         onChangeParticipantVolume={onChangeVolume}
         onToggleMute={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -690,7 +690,7 @@ describe('CallStage & useChiamate', () => {
 
     // When: porta lo slider a 150%
     fireEvent.change(slider, { target: { value: '150' } });
-    expect(onChangeVolume).toHaveBeenCalledWith(BOB_KEY, 150);
+    expect(onChangeVolume).toHaveBeenCalledWith(BOB_ID, 150);
 
     // Rerender con volume aggiornato a 150% -> mostra badge % e clicca Silenzia
     rerender(
@@ -701,7 +701,7 @@ describe('CallStage & useChiamate', () => {
         localNome="Alice"
         resolveParticipantName={() => 'Bob'}
         getRemoteStream={() => undefined}
-        volumiPartecipanti={{ [BOB_KEY]: 150 }}
+        volumiPartecipanti={{ [BOB_ID]: 150 }}
         onChangeParticipantVolume={onChangeVolume}
         onToggleMute={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -716,7 +716,7 @@ describe('CallStage & useChiamate', () => {
     ).toContain('150%');
 
     fireEvent.click(screen.getByRole('button', { name: 'Silenzia' }));
-    expect(onChangeVolume).toHaveBeenCalledWith(BOB_KEY, 0);
+    expect(onChangeVolume).toHaveBeenCalledWith(BOB_ID, 0);
 
     // Rerender a 0% -> Riattiva audio ripristina 150% e Ripristina 100% porta a 100%
     rerender(
@@ -727,7 +727,7 @@ describe('CallStage & useChiamate', () => {
         localNome="Alice"
         resolveParticipantName={() => 'Bob'}
         getRemoteStream={() => undefined}
-        volumiPartecipanti={{ [BOB_KEY]: 0 }}
+        volumiPartecipanti={{ [BOB_ID]: 0 }}
         onChangeParticipantVolume={onChangeVolume}
         onToggleMute={vi.fn()}
         onToggleVideo={vi.fn()}
@@ -737,10 +737,10 @@ describe('CallStage & useChiamate', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Riattiva audio' }));
-    expect(onChangeVolume).toHaveBeenCalledWith(BOB_KEY, 150);
+    expect(onChangeVolume).toHaveBeenCalledWith(BOB_ID, 150);
 
     fireEvent.click(screen.getByRole('button', { name: 'Ripristina 100%' }));
-    expect(onChangeVolume).toHaveBeenCalledWith(BOB_KEY, 100);
+    expect(onChangeVolume).toHaveBeenCalledWith(BOB_ID, 100);
   });
 
   it('supporta il pulsante condivisione schermo, non specchia lo schermo locale e auto-evidenzia una volta chi condivide da remoto', () => {
@@ -987,5 +987,254 @@ describe('CallStage & useChiamate', () => {
     fireEvent.click(screen.getByRole('button', { name: 'EndProbe' }));
     expect(alternaMicrofono).toHaveBeenCalledTimes(1);
     expect(terminaChiamata).toHaveBeenCalledWith('hangup');
+  });
+
+  it('risolve Bug A2: aggancia i listener prima di srcObject, usa requestVideoFrameCallback e mostra subito l anteprima locale con readyState >= 2 anche se track.muted è true', async () => {
+    // Given: anteprima locale con traccia webcam temporaneamente muted (driver Linux/PipeWire) e requestVideoFrameCallback
+    const localCtrl = makeFakeStreamController(false, 'local-a2');
+    const mutedLocalTrack = makeFakeTrack('video', 'local-a2-v1', {
+      muted: true,
+      readyState: 'live',
+    });
+    localCtrl.addVideoTrack(mutedLocalTrack);
+
+    const eventsOrder: string[] = [];
+    const origAddEventListener = HTMLMediaElement.prototype.addEventListener;
+    vi.spyOn(HTMLMediaElement.prototype, 'addEventListener').mockImplementation(
+      function (
+        this: HTMLMediaElement,
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | AddEventListenerOptions,
+      ) {
+        if (type === 'loadedmetadata' || type === 'timeupdate') {
+          eventsOrder.push(`listen:${type}`);
+        }
+        return origAddEventListener.call(this, type, listener, options);
+      },
+    );
+
+    const origSrcObjectDesc = Object.getOwnPropertyDescriptor(
+      HTMLMediaElement.prototype,
+      'srcObject',
+    );
+    let storedSrcObject: MediaProvider | null = null;
+    Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+      configurable: true,
+      get() {
+        return storedSrcObject;
+      },
+      set(val: MediaProvider | null) {
+        if (val !== null) eventsOrder.push('set:srcObject');
+        storedSrcObject = val;
+      },
+    });
+
+    let frameCallback: (() => void) | undefined;
+    const cancelVideoFrameCallback = vi.fn();
+    Object.defineProperty(
+      HTMLVideoElement.prototype,
+      'requestVideoFrameCallback',
+      {
+        configurable: true,
+        value: vi.fn((cb: () => void) => {
+          frameCallback = cb;
+          return 42;
+        }),
+      },
+    );
+    Object.defineProperty(
+      HTMLVideoElement.prototype,
+      'cancelVideoFrameCallback',
+      {
+        configurable: true,
+        value: cancelVideoFrameCallback,
+      },
+    );
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+
+    try {
+      // When: monta CallStage con videoLocale attivo
+      const { container, unmount } = render(
+        <CallStage
+          chiamata={buildCall({ videoLocale: true })}
+          titolo="Bob"
+          localTacitusId={ALICE_ID}
+          localNome="Alice"
+          localStream={localCtrl.stream}
+          resolveParticipantName={() => 'Bob'}
+          getRemoteStream={() => undefined}
+          onToggleMute={vi.fn()}
+          onToggleVideo={vi.fn()}
+          onHangUp={vi.fn()}
+          onToggleExpand={vi.fn()}
+          nowMs={5_000}
+        />,
+      );
+
+      // Then: i listener media (incluso timeupdate) vengono agganciati PRIMA di assegnare srcObject
+      const listenIdx = eventsOrder.indexOf('listen:loadedmetadata');
+      const timeupdateIdx = eventsOrder.indexOf('listen:timeupdate');
+      const srcObjIdx = eventsOrder.indexOf('set:srcObject');
+      expect(listenIdx).toBeGreaterThanOrEqual(0);
+      expect(timeupdateIdx).toBeGreaterThanOrEqual(0);
+      expect(srcObjIdx).toBeGreaterThan(listenIdx);
+      expect(srcObjIdx).toBeGreaterThan(timeupdateIdx);
+
+      const localVideo = container.querySelector(
+        'video.call-video',
+      ) as HTMLVideoElement;
+      expect(localVideo.className).toContain('is-loading');
+
+      // When: il driver webcam decodifica il primo frame (readyState >= 2) via requestVideoFrameCallback anche se track.muted è ancora true
+      Object.defineProperty(localVideo, 'readyState', {
+        configurable: true,
+        value: 2,
+      });
+      act(() => {
+        frameCallback?.();
+      });
+
+      // Then: il video locale rimuove subito .is-loading senza restare bloccato a opacity: 0
+      expect(localVideo.className).not.toContain('is-loading');
+
+      // When: smonta prima di un nuovo frame -> verifica cleanup
+      unmount();
+    } finally {
+      if (origSrcObjectDesc) {
+        Object.defineProperty(
+          HTMLMediaElement.prototype,
+          'srcObject',
+          origSrcObjectDesc,
+        );
+      } else {
+        delete (
+          HTMLMediaElement.prototype as unknown as Record<string, unknown>
+        ).srcObject;
+      }
+      delete (HTMLVideoElement.prototype as unknown as Record<string, unknown>)
+        .requestVideoFrameCallback;
+      delete (HTMLVideoElement.prototype as unknown as Record<string, unknown>)
+        .cancelVideoFrameCallback;
+    }
+  });
+
+  it('fonde i propri dispositivi gemelli nel riquadro locale (video non specchiato, stato aggregato) e collassa più dispositivi remoti in un unico riquadro per persona', () => {
+    // Given: chiamata con Alice locale (cam OFF, mic muto) + dispositivo gemello di Alice (cam ON, mic attivo, sta parlando) + 2 dispositivi di Bob (dev-1 solo audio, dev-2 screen share)
+    const aliceSiblingKey = chiavePartecipanteChiamata(ALICE_ID, 'dev-laptop');
+    const bobSecondKey = chiavePartecipanteChiamata(BOB_ID, 'dev-bob-2');
+    const aliceSiblingStream = makeFakeStream(true);
+    const bobAudioStream = makeFakeStream(false);
+    const bobScreenStream = makeFakeStream(true);
+
+    const chiamata = buildCall({
+      audioMuto: true,
+      videoLocale: false,
+      condivisioneSchermoLocale: false,
+      parlandoLocale: false,
+      partecipanti: {
+        [aliceSiblingKey]: {
+          chiave: aliceSiblingKey,
+          tacitusId: ALICE_ID,
+          deviceId: 'dev-laptop',
+          video: true,
+          condivisioneSchermo: false,
+          audioMuto: false,
+          parlando: true,
+          connesso: true,
+        },
+        [BOB_KEY]: {
+          chiave: BOB_KEY,
+          tacitusId: BOB_ID,
+          deviceId: 'dev-bob',
+          video: false,
+          condivisioneSchermo: false,
+          audioMuto: true,
+          parlando: false,
+          connesso: true,
+        },
+        [bobSecondKey]: {
+          chiave: bobSecondKey,
+          tacitusId: BOB_ID,
+          deviceId: 'dev-bob-2',
+          video: true,
+          condivisioneSchermo: true,
+          audioMuto: false,
+          parlando: true,
+          connesso: true,
+        },
+      },
+    });
+
+    const onChangeVolume = vi.fn();
+
+    // When: renderizza CallStage
+    const { container } = render(
+      <CallStage
+        chiamata={chiamata}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        localStream={makeFakeStream(false)}
+        resolveParticipantName={id => (id === BOB_ID ? 'Bob' : id)}
+        getRemoteStream={key => {
+          if (key === aliceSiblingKey) return aliceSiblingStream;
+          if (key === BOB_KEY) return bobAudioStream;
+          if (key === bobSecondKey) return bobScreenStream;
+          return undefined;
+        }}
+        onChangeParticipantVolume={onChangeVolume}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={10_000}
+      />,
+    );
+
+    // Then: conteggio deduplicato = 2 partecipanti, esattamente 2 riquadri (nessun doppio self tile né doppio Bob)
+    expect(screen.getByLabelText('2 partecipanti')).toBeTruthy();
+    const tiles = container.querySelectorAll('.call-tile');
+    expect(tiles).toHaveLength(2);
+    expect(screen.getAllByText('Alice (Tu)')).toHaveLength(1);
+    expect(screen.getAllByText('Bob')).toHaveLength(1);
+
+    // Then: riquadro locale mostra il video del gemello NON specchiato, stato parlando=true, microfono non muto sul pill
+    const localTile = tiles[0] as HTMLElement;
+    expect(localTile.className).toContain('speaking');
+    expect(
+      within(localTile).queryByLabelText('Microfono disattivato'),
+    ).toBeNull();
+    const localVideo = localTile.querySelector('video.call-video');
+    expect(localVideo).not.toBeNull();
+    expect(localVideo?.className).not.toContain('local-mirror');
+
+    // Then: i controlli del footer riflettono SEMPRE lo stato locale di QUESTO dispositivo (mic muto, cam spenta)
+    expect(
+      screen
+        .getByRole('button', { name: 'Attiva microfono' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      screen
+        .getByRole('button', { name: 'Attiva fotocamera' })
+        .getAttribute('aria-pressed'),
+    ).toBe('false');
+
+    // Then: riquadro unificato di Bob seleziona lo stream di condivisione schermo e usa BOB_ID per volume
+    const bobTile = tiles[1] as HTMLElement;
+    expect(bobTile.className).toContain('is-screen-share');
+    expect(bobTile.className).toContain('speaking');
+    expect(
+      bobTile.querySelector('video.call-video.screen-share'),
+    ).not.toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Regola volume di Bob (100%)' }),
+    );
+    fireEvent.change(screen.getByRole('slider', { name: 'Volume di Bob' }), {
+      target: { value: '125' },
+    });
+    expect(onChangeVolume).toHaveBeenCalledWith(BOB_ID, 125);
   });
 });

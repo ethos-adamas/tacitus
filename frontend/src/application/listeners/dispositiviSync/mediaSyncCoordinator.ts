@@ -1,0 +1,996 @@
+import type { UnknownAction } from '@reduxjs/toolkit';
+import type { GroupId, MessaggioGruppo } from '../../../domain/gruppi';
+import {
+  MAX_FILE_BYTES,
+  MAX_VOICE_BLOB_BYTES,
+  sanitizeFileMimeType,
+  sanitizeFileName,
+  type Messaggio,
+  type MessaggioVocale,
+} from '../../../domain/messaggi';
+import type { TacitusId } from '../../../domain/tacitusId';
+import { validateWebP } from '../../../infrastructure/album/album';
+import {
+  fromBase64Url,
+  toBase64Url,
+} from '../../../infrastructure/encoding/base64Url';
+import type { LocalIdentity } from '../../../infrastructure/identity/localIdentityTypes';
+import type { SyncedAssetKind } from '../../../infrastructure/media/assetSyncBridge';
+import { leggiMediaToken } from '../../../infrastructure/media/mediaSessionToken';
+import {
+  computeSha256Base64Url,
+  constantTimeBytesEqual,
+  downloadAndDecryptSyncBlob,
+  encryptAndUploadSyncBlob,
+  isSyncBlobNotFoundError,
+  MAX_SYNC_BLOB_PLAINTEXT_BYTES,
+  packAlbumImages,
+  unpackAlbumImages,
+  type UploadedEncryptedSyncBlob,
+} from '../../../infrastructure/media/syncBlobClient';
+import {
+  loadAlbum,
+  loadFile,
+  saveAlbum,
+  saveFile,
+} from '../../../infrastructure/persistence/localPersistence';
+import {
+  loadCachedVoiceBlob,
+  saveCachedVoiceBlob,
+} from '../../../infrastructure/persistence/voiceCache';
+import { getPeerSyncKey } from '../../../infrastructure/security/deviceSyncCrypto';
+import { loadAndDecryptVoiceMessage } from '../../media/voiceMessaging';
+import { assetSincronizzato } from '../../store/eventi';
+import type { RootState } from '../../store/store';
+import { SYNC_ASSET_CHUNK_BYTES } from './envelopeCodec';
+import {
+  getAllSiblingDevices,
+  getOnlineSiblingDevices,
+  sendEncryptedEnvelope,
+  sendEncryptedOrAccountEnvelope,
+  type AssetSyncEnvelope,
+  type DispositiviSyncContext,
+  type MediaSyncCoordinatorHandle,
+} from './shared';
+
+export const SYNC_ASSET_WINDOW_SIZE = 4;
+
+const SYNC_ASSET_ACK_TIMEOUT_MS = 15_000;
+const SYNC_ASSET_INCOMING_TIMEOUT_MS = 30_000;
+const SYNC_ASSET_REQUEST_TIMEOUT_MS = 15_000;
+const MAX_INCOMING_ASSET_TRANSFERS = 8;
+const MAX_BACKGROUND_CONCURRENCY = 2;
+const MAX_CACHED_SYNC_BLOBS = 128;
+const MAX_ANNOUNCED_ASSETS = 500;
+const WEBP_DATA_URL_PREFIX = 'data:image/webp;base64,';
+
+type LocalAssetPayload = {
+  bytes: Uint8Array;
+  fileName?: string;
+  mimeType?: string;
+};
+
+type OutgoingChunkTransfer = {
+  transferId: string;
+  peerDeviceId: string;
+  totalChunks: number;
+  highestAcked: number;
+  aborted: boolean;
+  wake?: () => void;
+};
+
+type IncomingChunkTransfer = {
+  transferId: string;
+  fromDeviceId: string;
+  assetKind: SyncedAssetKind;
+  scopeId: string;
+  assetId: string;
+  totalBytes: number;
+  totalChunks: number;
+  sha256: string;
+  mimeType?: string;
+  fileName?: string;
+  chunks: Array<Uint8Array | undefined>;
+  receivedCount: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+type RequestWaiter = {
+  resolve: (found: boolean) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+type BackgroundJob =
+  | {
+      kind: 'voice-prefetch';
+      key: string;
+      scopeId: string;
+      vocale: MessaggioVocale;
+    }
+  | {
+      kind: 'missing-asset';
+      key: string;
+      assetKind: SyncedAssetKind;
+      scopeId: string;
+      assetId: string;
+    };
+
+const makeAssetKey = (
+  assetKind: SyncedAssetKind,
+  scopeId: string,
+  assetId: string,
+): string => `${assetKind}:${scopeId}:${assetId}`;
+
+const decodeAlbumDataUrl = (dataUrl: string): Uint8Array => {
+  if (!dataUrl.startsWith(WEBP_DATA_URL_PREFIX)) {
+    throw new Error('Album locale non valido.');
+  }
+  const base64 = dataUrl.slice(WEBP_DATA_URL_PREFIX.length);
+  const base64Url = base64
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+  const bytes = fromBase64Url(base64Url);
+  validateWebP(bytes);
+  return bytes;
+};
+
+const rememberBounded = (set: Set<string>, key: string, max: number): void => {
+  if (set.has(key)) return;
+  if (set.size >= max) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(key);
+};
+
+const rememberBoundedMap = <V>(
+  map: Map<string, V>,
+  key: string,
+  value: V,
+  max: number,
+): void => {
+  if (!map.has(key) && map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+};
+
+const resolveFileMetaFallback = (
+  state: RootState | undefined,
+  scopeId: string,
+  assetId: string,
+): { fileName?: string; mimeType?: string } => {
+  if (!state) return {};
+  const conv = state.conversazioni?.perContatto?.[scopeId as TacitusId];
+  const fromConv = conv?.messaggi.find(m => m.file?.id === assetId)?.file;
+  if (fromConv) {
+    return { fileName: fromConv.name, mimeType: fromConv.mimeType };
+  }
+  const group = state.gruppi?.perGruppo?.[scopeId as GroupId];
+  const fromGroup = group?.messaggi.find(m => m.file?.id === assetId)?.file;
+  if (fromGroup) {
+    return { fileName: fromGroup.name, mimeType: fromGroup.mimeType };
+  }
+  const fromSaved = state.messaggiSalvati?.dati?.messaggi.find(
+    m => m.file?.id === assetId,
+  )?.file;
+  if (fromSaved) {
+    return { fileName: fromSaved.name, mimeType: fromSaved.mimeType };
+  }
+  return {};
+};
+
+export const createMediaSyncCoordinator = (
+  ctx: DispositiviSyncContext,
+): MediaSyncCoordinatorHandle => {
+  const announcedAssets = new Set<string>();
+  const inFlightAnnounces = new Set<string>();
+  const inFlightDownloads = new Set<string>();
+  const cachedSyncBlobs = new Map<string, UploadedEncryptedSyncBlob>();
+  const outgoingTransfers = new Map<string, OutgoingChunkTransfer>();
+  const incomingTransfers = new Map<string, IncomingChunkTransfer>();
+  const inFlightRequests = new Map<string, Promise<boolean>>();
+  const requestWaiters = new Map<string, Set<RequestWaiter>>();
+
+  const backgroundQueue: BackgroundJob[] = [];
+  const queuedBackgroundKeys = new Set<string>();
+  let activeBackgroundWorkers = 0;
+
+  const hasLocalAsset = async (
+    identity: LocalIdentity,
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+  ): Promise<boolean> => {
+    try {
+      if (assetKind === 'album') {
+        const urls = await loadAlbum(
+          identity,
+          scopeId as TacitusId | GroupId,
+          assetId,
+        );
+        return urls.length > 0;
+      }
+      if (assetKind === 'file') {
+        const file = await loadFile(
+          identity,
+          scopeId as TacitusId | GroupId,
+          assetId,
+        );
+        return file.bytes.byteLength > 0;
+      }
+      const voice = await loadCachedVoiceBlob(identity, assetId);
+      return Boolean(voice && voice.byteLength > 0);
+    } catch {
+      return false;
+    }
+  };
+
+  const loadLocalAssetPayload = async (
+    identity: LocalIdentity,
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+  ): Promise<LocalAssetPayload | undefined> => {
+    try {
+      if (assetKind === 'album') {
+        const urls = await loadAlbum(
+          identity,
+          scopeId as TacitusId | GroupId,
+          assetId,
+        );
+        if (urls.length === 0) return undefined;
+        const images = urls.map(decodeAlbumDataUrl);
+        return { bytes: packAlbumImages(images) };
+      }
+      if (assetKind === 'file') {
+        const file = await loadFile(
+          identity,
+          scopeId as TacitusId | GroupId,
+          assetId,
+        );
+        return {
+          bytes: file.bytes,
+          fileName: file.name,
+          mimeType: file.mimeType,
+        };
+      }
+      const voice = await loadCachedVoiceBlob(identity, assetId);
+      if (!voice || voice.byteLength === 0) return undefined;
+      return { bytes: voice };
+    } catch {
+      return undefined;
+    }
+  };
+
+  const resolveRequestWaiters = (key: string, found: boolean): void => {
+    const waiters = requestWaiters.get(key);
+    if (!waiters) return;
+    requestWaiters.delete(key);
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(found);
+    }
+  };
+
+  const persistSyncedAssetAndNotify = async (params: {
+    identity: LocalIdentity;
+    state: RootState | undefined;
+    dispatch: ((action: UnknownAction) => unknown) | undefined;
+    assetKind: SyncedAssetKind;
+    scopeId: string;
+    assetId: string;
+    plaintext: Uint8Array;
+    mimeType?: string;
+    fileName?: string;
+  }): Promise<boolean> => {
+    const {
+      identity,
+      state,
+      dispatch,
+      assetKind,
+      scopeId,
+      assetId,
+      plaintext,
+    } = params;
+    const key = makeAssetKey(assetKind, scopeId, assetId);
+    try {
+      if (assetKind === 'album') {
+        const images = unpackAlbumImages(plaintext);
+        await saveAlbum(
+          identity,
+          scopeId as TacitusId | GroupId,
+          assetId,
+          images,
+        );
+      } else if (assetKind === 'file') {
+        if (plaintext.byteLength < 1 || plaintext.byteLength > MAX_FILE_BYTES) {
+          return false;
+        }
+        const fallback = resolveFileMetaFallback(state, scopeId, assetId);
+        const name = sanitizeFileName(
+          params.fileName ?? fallback.fileName ?? 'file',
+        );
+        const mimeType = sanitizeFileMimeType(
+          params.mimeType ?? fallback.mimeType,
+        );
+        await saveFile(
+          identity,
+          scopeId as TacitusId | GroupId,
+          { id: assetId, name, mimeType, size: plaintext.byteLength },
+          plaintext,
+        );
+      } else {
+        if (
+          plaintext.byteLength < 1 ||
+          plaintext.byteLength > MAX_VOICE_BLOB_BYTES
+        ) {
+          return false;
+        }
+        await saveCachedVoiceBlob(identity, assetId, plaintext);
+      }
+      rememberBounded(announcedAssets, key, MAX_ANNOUNCED_ASSETS);
+      dispatch?.(assetSincronizzato({ assetKind, scopeId, assetId }));
+      resolveRequestWaiters(key, true);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const waitForAckProgress = (
+    transfer: OutgoingChunkTransfer,
+    targetIndex: number,
+  ): Promise<boolean> => {
+    if (transfer.aborted || !getPeerSyncKey(transfer.peerDeviceId)) {
+      return Promise.resolve(false);
+    }
+    if (transfer.highestAcked >= targetIndex) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>(resolve => {
+      const cleanup = (ok: boolean) => {
+        clearTimeout(timer);
+        if (transfer.wake === onWake) {
+          transfer.wake = undefined;
+        }
+        resolve(ok);
+      };
+      const onWake = () => {
+        if (transfer.aborted || !getPeerSyncKey(transfer.peerDeviceId)) {
+          cleanup(false);
+          return;
+        }
+        if (transfer.highestAcked >= targetIndex) {
+          cleanup(true);
+        }
+      };
+      const timer = setTimeout(() => cleanup(false), SYNC_ASSET_ACK_TIMEOUT_MS);
+      transfer.wake = onWake;
+    });
+  };
+
+  const streamAssetChunksToPeer = async (
+    peerDeviceId: string,
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+    payload: LocalAssetPayload,
+  ): Promise<boolean> => {
+    if (!getPeerSyncKey(peerDeviceId)) return false;
+    const totalBytes = payload.bytes.byteLength;
+    if (totalBytes < 1) return false;
+    const totalChunks = Math.ceil(totalBytes / SYNC_ASSET_CHUNK_BYTES);
+    const sha256 = await computeSha256Base64Url(payload.bytes);
+    const transferId = crypto.randomUUID();
+    const transfer: OutgoingChunkTransfer = {
+      transferId,
+      peerDeviceId,
+      totalChunks,
+      highestAcked: -1,
+      aborted: false,
+    };
+    outgoingTransfers.set(transferId, transfer);
+
+    try {
+      const metaSent = await sendEncryptedEnvelope(ctx, peerDeviceId, {
+        kind: 'sync.asset_meta',
+        transferId,
+        assetKind,
+        scopeId,
+        assetId,
+        totalBytes,
+        totalChunks,
+        sha256,
+        ...(payload.mimeType ? { mimeType: payload.mimeType } : {}),
+        ...(payload.fileName ? { fileName: payload.fileName } : {}),
+      });
+      if (!metaSent) return false;
+
+      for (let index = 0; index < totalChunks; index += 1) {
+        if (transfer.aborted || !getPeerSyncKey(peerDeviceId)) {
+          return false;
+        }
+        const minRequiredAck = index - SYNC_ASSET_WINDOW_SIZE;
+        if (minRequiredAck >= 0 && transfer.highestAcked < minRequiredAck) {
+          const ok = await waitForAckProgress(transfer, minRequiredAck);
+          if (!ok) return false;
+        }
+        const start = index * SYNC_ASSET_CHUNK_BYTES;
+        const end = Math.min(totalBytes, start + SYNC_ASSET_CHUNK_BYTES);
+        const chunkBytes = payload.bytes.subarray(start, end);
+        const sent = await sendEncryptedEnvelope(ctx, peerDeviceId, {
+          kind: 'sync.asset_chunk',
+          transferId,
+          index,
+          data: toBase64Url(chunkBytes),
+        });
+        if (!sent) return false;
+      }
+
+      return await waitForAckProgress(transfer, totalChunks - 1);
+    } finally {
+      transfer.aborted = true;
+      transfer.wake?.();
+      outgoingTransfers.delete(transferId);
+    }
+  };
+
+  const tryUploadOrReuseSyncBlob = async (
+    key: string,
+    bytes: Uint8Array,
+  ): Promise<UploadedEncryptedSyncBlob | undefined> => {
+    if (bytes.byteLength > MAX_SYNC_BLOB_PLAINTEXT_BYTES) return undefined;
+    const existing = cachedSyncBlobs.get(key);
+    if (existing) return existing;
+    const token = leggiMediaToken()?.trim();
+    if (!token) return undefined;
+    try {
+      const uploaded = await encryptAndUploadSyncBlob(bytes, { token });
+      rememberBoundedMap(cachedSyncBlobs, key, uploaded, MAX_CACHED_SYNC_BLOBS);
+      return uploaded;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const announceLocalAsset = async (
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+  ): Promise<void> => {
+    const state = ctx.getLatestState();
+    if (!state) return;
+    if (state.identitaLocale.stato !== 'pronta') return;
+    if (state.connessioneRelay !== 'online') return;
+    if (state.dispositivi.dispositivi.length <= 1) return;
+
+    const allSiblings = getAllSiblingDevices(state);
+    if (allSiblings.length === 0) return;
+
+    const key = makeAssetKey(assetKind, scopeId, assetId);
+    if (announcedAssets.has(key) || inFlightAnnounces.has(key)) return;
+
+    const identity = ctx.ports.getIdentity();
+    if (!identity) return;
+
+    inFlightAnnounces.add(key);
+    try {
+      const payload = await loadLocalAssetPayload(
+        identity,
+        assetKind,
+        scopeId,
+        assetId,
+      );
+      if (!payload) return;
+
+      const uploaded = await tryUploadOrReuseSyncBlob(key, payload.bytes);
+      if (uploaded) {
+        const envelope: AssetSyncEnvelope = {
+          kind: 'sync.asset_blob',
+          assetKind,
+          scopeId,
+          assetId,
+          blobId: uploaded.blobId,
+          key: uploaded.key,
+          iv: uploaded.iv,
+          sha256: uploaded.sha256,
+          ...(payload.mimeType ? { mimeType: payload.mimeType } : {}),
+          ...(payload.fileName ? { fileName: payload.fileName } : {}),
+        };
+        let deliveredToAny = false;
+        for (const peer of allSiblings) {
+          const ok = await sendEncryptedOrAccountEnvelope(
+            ctx,
+            state,
+            peer.deviceId,
+            envelope,
+          );
+          if (ok) deliveredToAny = true;
+        }
+        if (deliveredToAny) {
+          rememberBounded(announcedAssets, key, MAX_ANNOUNCED_ASSETS);
+        }
+        return;
+      }
+
+      const onlineSiblings = getOnlineSiblingDevices(state).filter(peer =>
+        Boolean(getPeerSyncKey(peer.deviceId)),
+      );
+      let streamedAny = false;
+      for (const peer of onlineSiblings) {
+        const ok = await streamAssetChunksToPeer(
+          peer.deviceId,
+          assetKind,
+          scopeId,
+          assetId,
+          payload,
+        );
+        if (ok) streamedAny = true;
+      }
+      if (streamedAny) {
+        rememberBounded(announcedAssets, key, MAX_ANNOUNCED_ASSETS);
+      }
+    } finally {
+      inFlightAnnounces.delete(key);
+    }
+  };
+
+  const requestAsset = async (
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+  ): Promise<boolean> => {
+    const identity = ctx.ports.getIdentity();
+    if (!identity) return false;
+    if (await hasLocalAsset(identity, assetKind, scopeId, assetId)) {
+      return true;
+    }
+    const key = makeAssetKey(assetKind, scopeId, assetId);
+    const existing = inFlightRequests.get(key);
+    if (existing) return existing;
+
+    const promise = (async (): Promise<boolean> => {
+      const state = ctx.getLatestState();
+      if (!state || state.connessioneRelay !== 'online') return false;
+      const onlineReadyPeers = getOnlineSiblingDevices(state).filter(peer =>
+        Boolean(getPeerSyncKey(peer.deviceId)),
+      );
+      if (onlineReadyPeers.length === 0) return false;
+
+      const waitPromise = new Promise<boolean>(resolve => {
+        const timer = setTimeout(() => {
+          const set = requestWaiters.get(key);
+          set?.delete(waiter);
+          if (set && set.size === 0) requestWaiters.delete(key);
+          resolve(false);
+        }, SYNC_ASSET_REQUEST_TIMEOUT_MS);
+        const waiter: RequestWaiter = { resolve, timer };
+        let set = requestWaiters.get(key);
+        if (!set) {
+          set = new Set();
+          requestWaiters.set(key, set);
+        }
+        set.add(waiter);
+      });
+
+      let sentAny = false;
+      for (const peer of onlineReadyPeers) {
+        const ok = await sendEncryptedEnvelope(ctx, peer.deviceId, {
+          kind: 'sync.asset_request',
+          assetKind,
+          scopeId,
+          assetId,
+        });
+        if (ok) sentAny = true;
+      }
+      if (!sentAny) {
+        resolveRequestWaiters(key, false);
+        return false;
+      }
+      return waitPromise;
+    })().finally(() => {
+      if (inFlightRequests.get(key) === promise) {
+        inFlightRequests.delete(key);
+      }
+    });
+
+    inFlightRequests.set(key, promise);
+    return promise;
+  };
+
+  const isAssetSyncInFlight = (
+    assetKind: SyncedAssetKind,
+    scopeId: string,
+    assetId: string,
+  ): boolean => {
+    const key = makeAssetKey(assetKind, scopeId, assetId);
+    return (
+      inFlightRequests.has(key) ||
+      inFlightDownloads.has(key) ||
+      [...incomingTransfers.values()].some(
+        t => makeAssetKey(t.assetKind, t.scopeId, t.assetId) === key,
+      )
+    );
+  };
+
+  const pumpBackgroundQueue = (): void => {
+    while (
+      activeBackgroundWorkers < MAX_BACKGROUND_CONCURRENCY &&
+      backgroundQueue.length > 0
+    ) {
+      const job = backgroundQueue.shift();
+      if (!job) break;
+      activeBackgroundWorkers += 1;
+      void (async () => {
+        try {
+          const identity = ctx.ports.getIdentity();
+          if (!identity) return;
+          if (job.kind === 'voice-prefetch') {
+            const cached = await loadCachedVoiceBlob(
+              identity,
+              job.vocale.blobId,
+            ).catch(() => undefined);
+            if (cached && cached.byteLength > 0) return;
+            if (!leggiMediaToken()?.trim()) return;
+            await loadAndDecryptVoiceMessage(identity, job.vocale, {
+              scopeId: job.scopeId,
+            });
+            ctx.getLatestDispatch()?.(
+              assetSincronizzato({
+                assetKind: 'voice',
+                scopeId: job.scopeId,
+                assetId: job.vocale.blobId,
+              }),
+            );
+          } else {
+            const exists = await hasLocalAsset(
+              identity,
+              job.assetKind,
+              job.scopeId,
+              job.assetId,
+            );
+            if (!exists) {
+              await requestAsset(job.assetKind, job.scopeId, job.assetId);
+            }
+          }
+        } catch {
+          // Background media sync is best-effort and silent.
+        } finally {
+          queuedBackgroundKeys.delete(job.key);
+          activeBackgroundWorkers -= 1;
+          pumpBackgroundQueue();
+        }
+      })();
+    }
+  };
+
+  const enqueueBackgroundJob = (job: BackgroundJob): void => {
+    if (queuedBackgroundKeys.has(job.key)) return;
+    queuedBackgroundKeys.add(job.key);
+    backgroundQueue.push(job);
+    pumpBackgroundQueue();
+  };
+
+  const scheduleMissingMediaCheck = (
+    scopeId: string,
+    messages: ReadonlyArray<
+      | Pick<Messaggio, 'album' | 'file' | 'vocale'>
+      | Pick<MessaggioGruppo, 'album' | 'file' | 'vocale'>
+    >,
+    isSnapshot: boolean,
+  ): void => {
+    for (const msg of messages) {
+      if (msg.vocale) {
+        enqueueBackgroundJob({
+          kind: 'voice-prefetch',
+          key: `voice-prefetch:${msg.vocale.blobId}`,
+          scopeId,
+          vocale: msg.vocale,
+        });
+      }
+      if (isSnapshot && msg.album) {
+        enqueueBackgroundJob({
+          kind: 'missing-asset',
+          key: makeAssetKey('album', scopeId, msg.album.id),
+          assetKind: 'album',
+          scopeId,
+          assetId: msg.album.id,
+        });
+      }
+      if (isSnapshot && msg.file) {
+        enqueueBackgroundJob({
+          kind: 'missing-asset',
+          key: makeAssetKey('file', scopeId, msg.file.id),
+          assetKind: 'file',
+          scopeId,
+          assetId: msg.file.id,
+        });
+      }
+    }
+  };
+
+  const removeIncomingTransfer = (transferId: string): void => {
+    const existing = incomingTransfers.get(transferId);
+    if (!existing) return;
+    clearTimeout(existing.timer);
+    incomingTransfers.delete(transferId);
+  };
+
+  const touchIncomingTransfer = (transfer: IncomingChunkTransfer): void => {
+    clearTimeout(transfer.timer);
+    transfer.timer = setTimeout(() => {
+      removeIncomingTransfer(transfer.transferId);
+    }, SYNC_ASSET_INCOMING_TIMEOUT_MS);
+  };
+
+  const downloadAndSaveSyncBlob = async (
+    fromDeviceId: string,
+    envelope: Extract<AssetSyncEnvelope, { kind: 'sync.asset_blob' }>,
+    dispatch: (action: UnknownAction) => unknown,
+    getState: () => unknown,
+  ): Promise<void> => {
+    const key = makeAssetKey(
+      envelope.assetKind,
+      envelope.scopeId,
+      envelope.assetId,
+    );
+    if (inFlightDownloads.has(key)) return;
+    const identity = ctx.ports.getIdentity();
+    if (!identity) return;
+
+    inFlightDownloads.add(key);
+    try {
+      if (
+        await hasLocalAsset(
+          identity,
+          envelope.assetKind,
+          envelope.scopeId,
+          envelope.assetId,
+        )
+      ) {
+        resolveRequestWaiters(key, true);
+        return;
+      }
+      const plaintext = await downloadAndDecryptSyncBlob(envelope.blobId, {
+        key: envelope.key,
+        iv: envelope.iv,
+        sha256: envelope.sha256,
+      });
+      await persistSyncedAssetAndNotify({
+        identity,
+        state: getState() as RootState,
+        dispatch,
+        assetKind: envelope.assetKind,
+        scopeId: envelope.scopeId,
+        assetId: envelope.assetId,
+        plaintext,
+        mimeType: envelope.mimeType,
+        fileName: envelope.fileName,
+      });
+    } catch (error) {
+      if (isSyncBlobNotFoundError(error) && getPeerSyncKey(fromDeviceId)) {
+        void sendEncryptedEnvelope(ctx, fromDeviceId, {
+          kind: 'sync.asset_request',
+          assetKind: envelope.assetKind,
+          scopeId: envelope.scopeId,
+          assetId: envelope.assetId,
+        });
+      }
+    } finally {
+      inFlightDownloads.delete(key);
+    }
+  };
+
+  const serveAssetRequest = async (
+    fromDeviceId: string,
+    envelope: Extract<AssetSyncEnvelope, { kind: 'sync.asset_request' }>,
+  ): Promise<void> => {
+    const identity = ctx.ports.getIdentity();
+    if (!identity || !getPeerSyncKey(fromDeviceId)) return;
+    const payload = await loadLocalAssetPayload(
+      identity,
+      envelope.assetKind,
+      envelope.scopeId,
+      envelope.assetId,
+    );
+    if (!payload) return;
+
+    const key = makeAssetKey(
+      envelope.assetKind,
+      envelope.scopeId,
+      envelope.assetId,
+    );
+    const uploaded = await tryUploadOrReuseSyncBlob(key, payload.bytes);
+    if (uploaded) {
+      const sent = await sendEncryptedEnvelope(ctx, fromDeviceId, {
+        kind: 'sync.asset_blob',
+        assetKind: envelope.assetKind,
+        scopeId: envelope.scopeId,
+        assetId: envelope.assetId,
+        blobId: uploaded.blobId,
+        key: uploaded.key,
+        iv: uploaded.iv,
+        sha256: uploaded.sha256,
+        ...(payload.mimeType ? { mimeType: payload.mimeType } : {}),
+        ...(payload.fileName ? { fileName: payload.fileName } : {}),
+      });
+      if (sent) return;
+    }
+
+    await streamAssetChunksToPeer(
+      fromDeviceId,
+      envelope.assetKind,
+      envelope.scopeId,
+      envelope.assetId,
+      payload,
+    );
+  };
+
+  const handleAssetEnvelope = async (
+    fromDeviceId: string,
+    envelope: AssetSyncEnvelope,
+    dispatch: (action: UnknownAction) => unknown,
+    getState: () => unknown,
+  ): Promise<void> => {
+    switch (envelope.kind) {
+      case 'sync.asset_blob': {
+        void downloadAndSaveSyncBlob(
+          fromDeviceId,
+          envelope,
+          dispatch,
+          getState,
+        );
+        return;
+      }
+      case 'sync.asset_request': {
+        void serveAssetRequest(fromDeviceId, envelope);
+        return;
+      }
+      case 'sync.asset_meta': {
+        if (
+          incomingTransfers.has(envelope.transferId) ||
+          incomingTransfers.size >= MAX_INCOMING_ASSET_TRANSFERS
+        ) {
+          return;
+        }
+        const transfer: IncomingChunkTransfer = {
+          transferId: envelope.transferId,
+          fromDeviceId,
+          assetKind: envelope.assetKind,
+          scopeId: envelope.scopeId,
+          assetId: envelope.assetId,
+          totalBytes: envelope.totalBytes,
+          totalChunks: envelope.totalChunks,
+          sha256: envelope.sha256,
+          mimeType: envelope.mimeType,
+          fileName: envelope.fileName,
+          chunks: new Array<Uint8Array | undefined>(envelope.totalChunks),
+          receivedCount: 0,
+        };
+        incomingTransfers.set(envelope.transferId, transfer);
+        touchIncomingTransfer(transfer);
+        return;
+      }
+      case 'sync.asset_chunk': {
+        const transfer = incomingTransfers.get(envelope.transferId);
+        if (!transfer || transfer.fromDeviceId !== fromDeviceId) return;
+        if (envelope.index >= transfer.totalChunks) {
+          removeIncomingTransfer(transfer.transferId);
+          return;
+        }
+        const expectedLen =
+          envelope.index < transfer.totalChunks - 1
+            ? SYNC_ASSET_CHUNK_BYTES
+            : transfer.totalBytes - envelope.index * SYNC_ASSET_CHUNK_BYTES;
+        const chunkBytes = fromBase64Url(envelope.data);
+        if (chunkBytes.byteLength !== expectedLen) {
+          removeIncomingTransfer(transfer.transferId);
+          return;
+        }
+        if (transfer.chunks[envelope.index] === undefined) {
+          transfer.chunks[envelope.index] = chunkBytes;
+          transfer.receivedCount += 1;
+        }
+        touchIncomingTransfer(transfer);
+
+        await sendEncryptedEnvelope(ctx, fromDeviceId, {
+          kind: 'sync.asset_ack',
+          transferId: transfer.transferId,
+          ackedIndex: envelope.index,
+        });
+
+        if (transfer.receivedCount === transfer.totalChunks) {
+          removeIncomingTransfer(transfer.transferId);
+          const assembled = new Uint8Array(transfer.totalBytes);
+          let offset = 0;
+          for (const part of transfer.chunks) {
+            if (!part) return;
+            assembled.set(part, offset);
+            offset += part.byteLength;
+          }
+          const actualDigest = fromBase64Url(
+            await computeSha256Base64Url(assembled),
+          );
+          const expectedDigest = fromBase64Url(transfer.sha256);
+          if (!constantTimeBytesEqual(actualDigest, expectedDigest)) {
+            return;
+          }
+          const identity = ctx.ports.getIdentity();
+          if (!identity) return;
+          await persistSyncedAssetAndNotify({
+            identity,
+            state: getState() as RootState,
+            dispatch,
+            assetKind: transfer.assetKind,
+            scopeId: transfer.scopeId,
+            assetId: transfer.assetId,
+            plaintext: assembled,
+            mimeType: transfer.mimeType,
+            fileName: transfer.fileName,
+          });
+        }
+        return;
+      }
+      case 'sync.asset_ack': {
+        const outgoing = outgoingTransfers.get(envelope.transferId);
+        if (!outgoing || outgoing.peerDeviceId !== fromDeviceId) return;
+        if (envelope.ackedIndex > outgoing.highestAcked) {
+          outgoing.highestAcked = envelope.ackedIndex;
+        }
+        outgoing.wake?.();
+        return;
+      }
+    }
+  };
+
+  const onPeerDisconnected = (peerDeviceId: string): void => {
+    for (const transfer of [...outgoingTransfers.values()]) {
+      if (transfer.peerDeviceId === peerDeviceId) {
+        transfer.aborted = true;
+        transfer.wake?.();
+        outgoingTransfers.delete(transfer.transferId);
+      }
+    }
+    for (const transfer of [...incomingTransfers.values()]) {
+      if (transfer.fromDeviceId === peerDeviceId) {
+        removeIncomingTransfer(transfer.transferId);
+      }
+    }
+  };
+
+  const reset = (preserveAnnounced: boolean): void => {
+    for (const transfer of [...outgoingTransfers.values()]) {
+      transfer.aborted = true;
+      transfer.wake?.();
+    }
+    outgoingTransfers.clear();
+    for (const transferId of [...incomingTransfers.keys()]) {
+      removeIncomingTransfer(transferId);
+    }
+    for (const key of [...requestWaiters.keys()]) {
+      resolveRequestWaiters(key, false);
+    }
+    inFlightRequests.clear();
+    inFlightDownloads.clear();
+    backgroundQueue.length = 0;
+    queuedBackgroundKeys.clear();
+    if (!preserveAnnounced) {
+      announcedAssets.clear();
+      inFlightAnnounces.clear();
+      cachedSyncBlobs.clear();
+    }
+  };
+
+  return {
+    announceLocalAsset,
+    requestAsset,
+    isAssetSyncInFlight,
+    scheduleMissingMediaCheck,
+    handleAssetEnvelope,
+    onPeerDisconnected,
+    reset,
+  };
+};

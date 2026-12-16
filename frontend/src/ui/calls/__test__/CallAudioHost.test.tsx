@@ -17,6 +17,10 @@ import {
   volumePartecipanteImpostato,
 } from '../../../application/store/chiamateSlice';
 import {
+  identitaLocaleDisponibile,
+  identitaLocaleReducer,
+} from '../../../application/store/identitaLocaleSlice';
+import {
   chiavePartecipanteChiamata,
   type ChiamataAttiva,
 } from '../../../domain/chiamate';
@@ -25,9 +29,12 @@ import { disposeSharedCallAudioMixer } from '../../../infrastructure/calls/callA
 import type { CallManager } from '../../../infrastructure/calls/callManager';
 import CallAudioHost from '../CallAudioHost';
 
+const ALICE_ID = parseTacitusId('01234-56789-ABCDE-FGHJK-MNPQR0');
 const BOB_ID = parseTacitusId('11234-56789-ABCDE-FGHJK-MNPQR1');
 const CAROL_ID = parseTacitusId('21234-56789-ABCDE-FGHJK-MNPQR2');
+const ALICE_SIBLING_KEY = chiavePartecipanteChiamata(ALICE_ID, 'dev-laptop');
 const BOB_KEY = chiavePartecipanteChiamata(BOB_ID, 'dev-bob');
+const BOB_SECOND_KEY = chiavePartecipanteChiamata(BOB_ID, 'dev-bob-2');
 const CAROL_KEY = chiavePartecipanteChiamata(CAROL_ID, 'dev-carol');
 
 const makeFakeAudioStream = (id: string): MediaStream =>
@@ -473,5 +480,89 @@ describe('CallAudioHost', () => {
         screen.queryByRole('button', { name: 'Attiva audio chiamata' }),
       ).toBeNull();
     });
+  });
+
+  it('filtra i propri dispositivi gemelli (zero feedback acustico) e risolve il volume unificato per tacitusId su più dispositivi remoti', () => {
+    // Given: identità locale Alice con dispositivo gemello + due dispositivi di Bob in chiamata e volume unificato per BOB_ID
+    const store = configureStore({
+      reducer: {
+        chiamate: chiamateReducer,
+        identitaLocale: identitaLocaleReducer,
+      },
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'Alice', tacitusId: ALICE_ID }),
+    );
+    store.dispatch(
+      chiamataAvviata(
+        buildActiveCall({
+          partecipanti: {
+            [ALICE_SIBLING_KEY]: {
+              chiave: ALICE_SIBLING_KEY,
+              tacitusId: ALICE_ID,
+              deviceId: 'dev-laptop',
+              video: true,
+              audioMuto: false,
+              parlando: true,
+              connesso: true,
+            },
+            [BOB_KEY]: {
+              chiave: BOB_KEY,
+              tacitusId: BOB_ID,
+              deviceId: 'dev-bob',
+              video: false,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+            [BOB_SECOND_KEY]: {
+              chiave: BOB_SECOND_KEY,
+              tacitusId: BOB_ID,
+              deviceId: 'dev-bob-2',
+              video: false,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+          },
+        }),
+      ),
+    );
+    store.dispatch(volumePartecipanteImpostato({ chiave: BOB_ID, volume: 40 }));
+
+    const aliceSiblingStream = makeFakeAudioStream('stream-alice-sibling');
+    const bobStream1 = makeFakeAudioStream('stream-bob-1');
+    const bobStream2 = makeFakeAudioStream('stream-bob-2');
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+
+    const mockManager = {
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 1,
+      getLocalStream: () => undefined,
+      getRemoteStream: (key: string) => {
+        if (key === ALICE_SIBLING_KEY) return aliceSiblingStream;
+        if (key === BOB_KEY) return bobStream1;
+        if (key === BOB_SECOND_KEY) return bobStream2;
+        return undefined;
+      },
+    } as unknown as CallManager;
+
+    // When: monta CallAudioHost
+    const { container } = render(
+      <Provider store={store}>
+        <CallManagerContext.Provider value={mockManager}>
+          <CallAudioHost />
+        </CallManagerContext.Provider>
+      </Provider>,
+    );
+
+    // Then: monta solo gli <audio> di Bob (mai il gemello di Alice) e applica il volume 40% (0.4) a entrambi i suoi dispositivi
+    const audios = Array.from(
+      container.querySelectorAll('audio.call-remote-audio'),
+    ) as HTMLAudioElement[];
+    expect(audios).toHaveLength(2);
+    expect(audios.map(el => el.srcObject)).toEqual([bobStream1, bobStream2]);
+    expect(audios[0].volume).toBeCloseTo(0.4);
+    expect(audios[1].volume).toBeCloseTo(0.4);
   });
 });

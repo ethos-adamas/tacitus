@@ -16,11 +16,19 @@ import type { CallRingtoneController } from '../callRingtone';
 import { createCallManager, type CallCryptoPort } from '../callManager';
 import { derivePerPeerEpochSecret } from '../sframeCodec';
 import {
+  getSiblingCallReceiver,
+  registerSiblingCallTransport,
+  type SiblingCallControlEnvelope,
+  type SiblingCallReceiver,
+  type SiblingCallTransport,
+} from '../siblingCallBridge';
+import {
   canonicalSdpDtlsFingerprint,
   createBrowserWebRtcAdapter,
   extractSdpDtlsFingerprints,
   verifySdpDtlsFingerprint,
   type SFrameTransformHandle,
+  type VideoCodecPayloadTypeMap,
   type WebRtcAdapter,
   type WebRtcPeerConnectionPort,
 } from '../webrtcAdapter';
@@ -90,14 +98,21 @@ type FakePeerConnectionHarness = {
   remoteDescriptions: RTCSessionDescriptionInit[];
   iceCandidatesAdded: RTCIceCandidateInit[];
   emitIceCandidate: (candidate: RTCIceCandidateInit) => void;
-  emitRemoteTrack: (track: MediaStreamTrack, receiver?: RTCRtpReceiver) => void;
+  emitRemoteTrack: (
+    track: MediaStreamTrack,
+    receiver?: RTCRtpReceiver,
+    transceiver?: RTCRtpTransceiver,
+  ) => void;
   emitConnectionState: (state: RTCPeerConnectionState) => void;
+  transceivers: RTCRtpTransceiver[];
 };
 
 const createFakePeerConnection = (
   localFingerprint: string,
+  enableTransceivers = false,
 ): FakePeerConnectionHarness => {
   const senders: FakeSender[] = [];
+  const transceivers: RTCRtpTransceiver[] = [];
   let closed = false;
   let connectionState: RTCPeerConnectionState = 'new';
   let signalingState: RTCSignalingState = 'stable';
@@ -107,22 +122,25 @@ const createFakePeerConnection = (
         t: MediaStreamTrack,
         s: readonly MediaStream[],
         r?: RTCRtpReceiver,
+        tx?: RTCRtpTransceiver,
       ) => void)
     | undefined;
   let connCb: ((s: RTCPeerConnectionState) => void) | undefined;
 
   const harness: FakePeerConnectionHarness = {
     senders,
+    transceivers,
     closed: false,
     localDescriptions: [],
     remoteDescriptions: [],
     iceCandidatesAdded: [],
     emitIceCandidate: candidate => iceCb?.(candidate),
-    emitRemoteTrack: (track, receiver) => {
+    emitRemoteTrack: (track, receiver, transceiver) => {
       trackCb?.(
         track,
         [],
         receiver ?? ({ track } as unknown as RTCRtpReceiver),
+        transceiver,
       );
     },
     emitConnectionState: next => {
@@ -168,6 +186,43 @@ const createFakePeerConnection = (
       }),
       getSenders: () => [...senders],
       getReceivers: () => [],
+      ...(enableTransceivers
+        ? {
+            getTransceivers: () => [...transceivers],
+            addTransceiver: vi.fn(
+              (
+                trackOrKind: MediaStreamTrack | 'audio' | 'video',
+                init?: RTCRtpTransceiverInit,
+              ) => {
+                const isTrack = typeof trackOrKind !== 'string';
+                const kind: 'audio' | 'video' = isTrack
+                  ? trackOrKind.kind === 'video'
+                    ? 'video'
+                    : 'audio'
+                  : trackOrKind;
+                const sender: FakeSender = {
+                  track: isTrack ? trackOrKind : null,
+                  replaceTrack: vi.fn(async (next: MediaStreamTrack | null) => {
+                    sender.track = next;
+                  }),
+                } as unknown as FakeSender;
+                senders.push(sender);
+                const receiver = {
+                  track: createFakeTrack(kind),
+                } as unknown as RTCRtpReceiver;
+                const tx = {
+                  mid: String(transceivers.length),
+                  direction: init?.direction ?? 'sendrecv',
+                  currentDirection: init?.direction ?? 'sendrecv',
+                  sender,
+                  receiver,
+                } as unknown as RTCRtpTransceiver;
+                transceivers.push(tx);
+                return tx;
+              },
+            ),
+          }
+        : {}),
       getConnectionState: () => connectionState,
       getSignalingState: () => signalingState,
       onIceCandidate: cb => {
@@ -195,8 +250,14 @@ type FakeSFrameRecord = {
   rawReceiverKeyRefs: Uint8Array[];
   passthroughCalls: boolean[];
   videoCodecs: string[];
+  videoCodecMaps: Array<{
+    codecMap: VideoCodecPayloadTypeMap;
+    primaryCodec?: string;
+  }>;
   attachedSenders: number;
   attachedReceivers: number;
+  attachedSenderCalls: Array<{ sender: RTCRtpSender; kind?: string }>;
+  attachedReceiverCalls: Array<{ receiver: RTCRtpReceiver; kind?: string }>;
   closed: boolean;
 };
 
@@ -210,6 +271,7 @@ const createFakeWebRtcEnvironment = (
     sdpExtraLines?: string;
     supportsDisplayMedia?: boolean;
     statsReport?: Map<string, Record<string, unknown>>;
+    enableTransceivers?: boolean;
   },
 ) => {
   const peerConnections: FakePeerConnectionHarness[] = [];
@@ -221,7 +283,10 @@ const createFakeWebRtcEnvironment = (
     supportsSFrame: () => supportsSFrame,
     supportsDisplayMedia: () => options?.supportsDisplayMedia ?? true,
     createPeerConnection: vi.fn(() => {
-      const pc = createFakePeerConnection(localFingerprint);
+      const pc = createFakePeerConnection(
+        localFingerprint,
+        options?.enableTransceivers === true,
+      );
       if (options?.sdpExtraLines) {
         const extra = options.sdpExtraLines;
         pc.port.createOffer = vi.fn(async () => ({
@@ -249,8 +314,11 @@ const createFakeWebRtcEnvironment = (
         rawReceiverKeyRefs: [],
         passthroughCalls: [],
         videoCodecs: [],
+        videoCodecMaps: [],
         attachedSenders: 0,
         attachedReceivers: 0,
+        attachedSenderCalls: [],
+        attachedReceiverCalls: [],
         closed: false,
       };
       sframeRecords.push(record);
@@ -268,12 +336,22 @@ const createFakeWebRtcEnvironment = (
         setVideoCodec: codec => {
           record.videoCodecs.push(codec);
         },
-        attachToSender: () => {
+        setVideoCodecMap: (codecMap, primaryCodec) => {
+          record.videoCodecMaps.push({
+            codecMap: { ...codecMap },
+            ...(primaryCodec !== undefined ? { primaryCodec } : {}),
+          });
+          if (primaryCodec) {
+            record.videoCodecs.push(primaryCodec);
+          }
+        },
+        attachToSender: (sender, kind) => {
           if (options?.failAttachToSender) return false;
           record.attachedSenders += 1;
+          record.attachedSenderCalls.push({ sender, kind });
           return true;
         },
-        attachToReceiver: () => {
+        attachToReceiver: (receiver, kind) => {
           if (
             options?.failSecondAttachToReceiver &&
             record.attachedReceivers >= 1
@@ -281,6 +359,7 @@ const createFakeWebRtcEnvironment = (
             return false;
           }
           record.attachedReceivers += 1;
+          record.attachedReceiverCalls.push({ receiver, kind });
           return true;
         },
         close: () => {
@@ -388,6 +467,9 @@ const createTestHarness = (params: {
   supportsDisplayMedia?: boolean;
   statsReport?: Map<string, Record<string, unknown>>;
   ringTimeoutMs?: number;
+  enableTransceivers?: boolean;
+  siblingTransport?: SiblingCallTransport;
+  registerSiblingReceiver?: (receiver: SiblingCallReceiver | undefined) => void;
 }) => {
   const store = configureStore({
     reducer: {
@@ -408,6 +490,7 @@ const createTestHarness = (params: {
       sdpExtraLines: params.sdpExtraLines,
       supportsDisplayMedia: params.supportsDisplayMedia,
       statsReport: params.statsReport,
+      enableTransceivers: params.enableTransceivers,
     },
   );
   const crypto = createFakeCrypto();
@@ -434,6 +517,8 @@ const createTestHarness = (params: {
       return new Uint8Array(len).fill(nextSeed);
     },
     ringTimeoutMs: params.ringTimeoutMs,
+    siblingTransport: params.siblingTransport,
+    registerSiblingReceiver: params.registerSiblingReceiver,
   });
 
   return {
@@ -1633,15 +1718,14 @@ describe('callManager & webrtcAdapter', () => {
       video: true,
     });
 
-    // Then: prima tenta 720p@24-30fps facingMode:'user', poi esegue fallback a { video: true }
+    // Then: prima tenta vincoli soft ideal-only (desktop senza max né facingMode), poi esegue fallback a { video: true }
     expect(started).toBe(true);
     expect(alice.webrtc.adapter.getUserMedia).toHaveBeenNthCalledWith(1, {
       audio: true,
       video: {
-        width: { ideal: 1280, max: 1280 },
-        height: { ideal: 720, max: 720 },
-        frameRate: { ideal: 24, max: 30 },
-        facingMode: 'user',
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: 30 },
       },
     });
     expect(alice.webrtc.adapter.getUserMedia).toHaveBeenNthCalledWith(2, {
@@ -1911,5 +1995,709 @@ describe('callManager & webrtcAdapter', () => {
     expect(await alice.manager.ottieniDiagnosticaChiamata()).toBeUndefined();
     alice.manager.dispose();
     bob.manager.dispose();
+  });
+
+  it('applica vincoli video soft laptop, facingMode ideal solo su pointer coarse, ladder video su NotReadable/Abort/NotFound e fallback audio device stale (A1)', async () => {
+    // Given: dispositivo mobile coarse pointer -> usa facingMode: { ideal: 'user' }
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: query === '(pointer: coarse)',
+      })),
+    });
+    try {
+      const mobile = createTestHarness({
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-mobile',
+        fingerprint: ALICE_FP,
+      });
+      await mobile.manager.avviaChiamataContatto(BOB_ID, { video: true });
+      expect(mobile.webrtc.adapter.getUserMedia).toHaveBeenCalledWith({
+        audio: true,
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30 },
+          facingMode: { ideal: 'user' },
+        },
+      });
+      mobile.manager.dispose();
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+    }
+
+    // Given: laptop desktop con deviceId selezionato (stale/occupato) e microfono selezionato stale
+    const laptop = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-laptop',
+      fingerprint: ALICE_FP,
+    });
+    await laptop.manager.cambiaDispositivoVideo('cam-usb-stale');
+    await laptop.manager.cambiaDispositivoAudio('mic-usb-stale');
+
+    const notReadable = new Error('Device busy');
+    notReadable.name = 'NotReadableError';
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+    const notFound = new Error('Not found');
+    notFound.name = 'NotFoundError';
+
+    // When: video fallisce soft+exact (NotReadableError) -> unconstrained exact (NotFoundError) -> ideal (AbortError) -> video: true,
+    // e poi fallisce ancora per mic-usb-stale (NotFoundError) -> riprova con audio: true
+    vi.mocked(laptop.webrtc.adapter.getUserMedia)
+      .mockRejectedValueOnce(notReadable)
+      .mockRejectedValueOnce(notFound)
+      .mockRejectedValueOnce(abortErr)
+      .mockRejectedValueOnce(notFound);
+
+    const started = await laptop.manager.avviaChiamataContatto(BOB_ID, {
+      video: true,
+    });
+
+    // Then: scala correttamente tutta la ladder video e infine effettua fallback audio a audio: true
+    expect(started).toBe(true);
+    expect(laptop.webrtc.adapter.getUserMedia).toHaveBeenNthCalledWith(1, {
+      audio: { deviceId: { exact: 'mic-usb-stale' } },
+      video: {
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: 30 },
+        deviceId: { exact: 'cam-usb-stale' },
+      },
+    });
+    expect(laptop.webrtc.adapter.getUserMedia).toHaveBeenNthCalledWith(2, {
+      audio: { deviceId: { exact: 'mic-usb-stale' } },
+      video: { deviceId: { exact: 'cam-usb-stale' } },
+    });
+    expect(laptop.webrtc.adapter.getUserMedia).toHaveBeenNthCalledWith(3, {
+      audio: { deviceId: { exact: 'mic-usb-stale' } },
+      video: { deviceId: { ideal: 'cam-usb-stale' } },
+    });
+    expect(laptop.webrtc.adapter.getUserMedia).toHaveBeenNthCalledWith(4, {
+      audio: { deviceId: { exact: 'mic-usb-stale' } },
+      video: true,
+    });
+    expect(laptop.webrtc.adapter.getUserMedia).toHaveBeenNthCalledWith(5, {
+      audio: true,
+      video: {
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: 30 },
+        deviceId: { exact: 'cam-usb-stale' },
+      },
+    });
+    laptop.manager.dispose();
+  });
+
+  it('passa la mappa completa dei payload type SDP a setVideoCodecMap e aggancia proattivamente SFrame su transceiver.sender in onTrack (A3)', async () => {
+    // Given: SDP multi-codec con H264 (102), VP8 (96), VP9 (98) e AV1 (100)
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      sdpExtraLines:
+        'm=video 9 UDP/TLS/RTP/SAVPF 96 102 98 100\r\na=rtpmap:102 H264/90000\r\na=rtpmap:96 VP8/90000\r\na=rtpmap:98 VP9/90000\r\na=rtpmap:100 AV1/90000\r\na=rtpmap:97 rtx/90000\r\n',
+    });
+
+    // When: Alice avvia chiamata video e riceve un track video remoto con transceiver
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: true });
+    const record = alice.webrtc.sframeRecords[0];
+    const pc = alice.webrtc.peerConnections[0];
+    const rxTrack = createFakeTrack('video', 'remote-video-a3');
+    const fakeReceiver = { track: rxTrack } as unknown as RTCRtpReceiver;
+    const fakeSender = {
+      track: null,
+      replaceTrack: vi.fn(async () => {}),
+    } as unknown as RTCRtpSender;
+    const fakeTransceiver = {
+      sender: fakeSender,
+      receiver: fakeReceiver,
+      direction: 'recvonly',
+      currentDirection: 'recvonly',
+    } as unknown as RTCRtpTransceiver;
+
+    pc.emitRemoteTrack(rxTrack, fakeReceiver, fakeTransceiver);
+
+    // Then: setVideoCodecMap riceve tutti i PT video (senza rtx) con primaryCodec VP8,
+    // e attachToSender(transceiver.sender, 'video') è stato invocato proattivamente in onTrack
+    expect(record.videoCodecMaps).toContainEqual({
+      codecMap: { 96: 'VP8', 98: 'VP9', 100: 'AV1', 102: 'H264' },
+      primaryCodec: 'VP8',
+    });
+    expect(record.attachedReceiverCalls).toContainEqual({
+      receiver: fakeReceiver,
+      kind: 'video',
+    });
+    expect(record.attachedSenderCalls).toContainEqual({
+      sender: fakeSender,
+      kind: 'video',
+    });
+    alice.manager.dispose();
+  });
+
+  it('pre-alloca transceiver video recvonly con SFrame per joiner audio-only, pre-seeda i partecipanti in Redux e ignora snapshot group.call.state stale in riconnessione (B3, B4)', async () => {
+    // Given: Alice (ALICE_ID < BOB_ID < CAROL_ID -> offerer) con addTransceiver abilitato
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      enableTransceivers: true,
+    });
+    await alice.manager.entraChiamataGruppo(GROUP_ID, { video: false });
+
+    // When: arriva group.call.state con Bob (video: true) e Carol (video: false)
+    await alice.manager.gestisciStatoChiamataGruppo({
+      groupId: GROUP_ID,
+      participants: [
+        { tacitusId: ALICE_ID, deviceId: 'dev-a', video: false },
+        { tacitusId: BOB_ID, deviceId: 'dev-b', video: true },
+        { tacitusId: CAROL_ID, deviceId: 'dev-c', video: false },
+      ],
+    });
+
+    // Then: entrambi i partecipanti remoti sono presenti in Redux e le PC hanno transceiver video recvonly con SFrame su sender & receiver
+    const active = alice.store.getState().chiamate.chiamataAttiva!;
+    expect(
+      active.partecipanti[chiavePartecipanteChiamata(BOB_ID, 'dev-b')],
+    ).toMatchObject({ tacitusId: BOB_ID, video: true });
+    expect(
+      active.partecipanti[chiavePartecipanteChiamata(CAROL_ID, 'dev-c')],
+    ).toMatchObject({ tacitusId: CAROL_ID, video: false });
+    expect(alice.webrtc.peerConnections).toHaveLength(2);
+    for (let i = 0; i < 2; i += 1) {
+      const pc = alice.webrtc.peerConnections[i];
+      const videoTx = pc.transceivers.find(
+        t => t.receiver.track.kind === 'video',
+      );
+      expect(videoTx).toBeDefined();
+      expect(videoTx!.direction).toBe('recvonly');
+      expect(alice.webrtc.sframeRecords[i].attachedSenderCalls).toContainEqual({
+        sender: videoTx!.sender,
+        kind: 'video',
+      });
+      expect(
+        alice.webrtc.sframeRecords[i].attachedReceiverCalls,
+      ).toContainEqual({
+        receiver: videoTx!.receiver,
+        kind: 'video',
+      });
+    }
+
+    // When: Alice si riconnette al gruppo -> arriva uno snapshot stale SENZA Alice prima della conferma rejoin
+    alice.manager.gestisciRiconnessioneGruppo(GROUP_ID);
+    const pcsAfterReconnect = alice.webrtc.peerConnections.length;
+    await alice.manager.gestisciStatoChiamataGruppo({
+      groupId: GROUP_ID,
+      participants: [{ tacitusId: BOB_ID, deviceId: 'dev-b', video: true }],
+    });
+
+    // Then: lo snapshot stale viene ignorato (nessuna nuova PC creata)
+    expect(alice.webrtc.peerConnections).toHaveLength(pcsAfterReconnect);
+
+    // When: arriva lo snapshot di conferma contenente Alice
+    await alice.manager.gestisciStatoChiamataGruppo({
+      groupId: GROUP_ID,
+      participants: [
+        { tacitusId: ALICE_ID, deviceId: 'dev-a', video: false },
+        { tacitusId: BOB_ID, deviceId: 'dev-b', video: true },
+      ],
+    });
+
+    // Then: la connessione riparte normalmente
+    expect(alice.webrtc.peerConnections).toHaveLength(pcsAfterReconnect + 1);
+    alice.manager.dispose();
+  });
+
+  it('supporta chiamate gruppo companion (audioMuto + fallback senza microfono), transfer 8/8 pre-leave, bridge sibling state e camera handoff con tie-breaker', async () => {
+    // Given: transport reale registrato su siblingCallBridge
+    const sentControls: Array<{
+      envelope: SiblingCallControlEnvelope;
+      toDeviceId?: string;
+    }> = [];
+    const transport: SiblingCallTransport = {
+      sendControl: vi.fn(async (envelope, toDeviceId) => {
+        sentControls.push({ envelope, toDeviceId });
+      }),
+      sendWebRtcSignal: vi.fn(async () => {}),
+    };
+    registerSiblingCallTransport(transport);
+    try {
+      const dev2 = createTestHarness({
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-2',
+        fingerprint: ALICE_FP,
+        enableTransceivers: true,
+      });
+
+      // When: riceve call.sibling_state da dev-1 per una chiamata di gruppo
+      const receiver = getSiblingCallReceiver()!;
+      expect(receiver).toBeDefined();
+      await receiver.onControlEnvelope('dev-1', {
+        kind: 'call.sibling_state',
+        active: true,
+        callId: 'call-group-dev1',
+        scopeKind: 'gruppo',
+        scopeId: GROUP_ID,
+        videoActive: true,
+        iniziataIl: 5_000,
+        connessaIl: 5_000,
+      });
+
+      // Then: chiamateAltriDispositivi registrata nello store
+      expect(
+        dev2.store.getState().chiamate.chiamateAltriDispositivi['dev-1'],
+      ).toMatchObject({
+        ownerDeviceId: 'dev-1',
+        callId: 'call-group-dev1',
+        scopeKind: 'gruppo',
+        scopeId: GROUP_ID,
+        videoActive: true,
+      });
+
+      // When: dev-2 entra come companion ma il microfono manca (NotFoundError) -> fallback receive-only
+      const noMicErr = new Error('No mic');
+      noMicErr.name = 'NotFoundError';
+      vi.mocked(dev2.webrtc.adapter.getUserMedia).mockRejectedValueOnce(
+        noMicErr,
+      );
+      const joinedCompanion =
+        await dev2.manager.uniscitiChiamataAltroDispositivo(
+          'dev-1',
+          'companion',
+        );
+
+      // Then: ingresso riuscito, audioMuto: true, videoLocale: false, stream locale vuoto e onSiblingDeviceReady risponde con stato attivo
+      expect(joinedCompanion).toBe(true);
+      expect(dev2.store.getState().chiamate.chiamataAttiva).toMatchObject({
+        scopeKind: 'gruppo',
+        scopeId: GROUP_ID,
+        audioMuto: true,
+        videoLocale: false,
+      });
+      expect(dev2.manager.getLocalStream()?.getTracks()).toHaveLength(0);
+
+      sentControls.length = 0;
+      receiver.onSiblingDeviceReady('dev-3');
+      expect(sentControls).toContainEqual({
+        toDeviceId: 'dev-3',
+        envelope: expect.objectContaining({
+          kind: 'call.sibling_state',
+          active: true,
+          scopeKind: 'gruppo',
+          scopeId: GROUP_ID,
+        }),
+      });
+
+      // When: dev-2 accende webcam (claimedAt = 10_000) -> invia call.sibling_camera_claim
+      sentControls.length = 0;
+      await dev2.manager.alternaWebcam();
+      expect(dev2.store.getState().chiamate.chiamataAttiva?.videoLocale).toBe(
+        true,
+      );
+      expect(sentControls).toContainEqual({
+        toDeviceId: undefined,
+        envelope: expect.objectContaining({
+          kind: 'call.sibling_camera_claim',
+          scopeKind: 'gruppo',
+          scopeId: GROUP_ID,
+          source: 'camera',
+          claimedAt: 10_000,
+        }),
+      });
+
+      // When: arriva un camera claim simultaneo (stesso claimedAt = 10_000) da dev-1 ('dev-1' < 'dev-2') -> dev-2 VINCE e mantiene camera ON
+      await receiver.onControlEnvelope('dev-1', {
+        kind: 'call.sibling_camera_claim',
+        callId: 'call-group-dev1',
+        scopeKind: 'gruppo',
+        scopeId: GROUP_ID,
+        source: 'camera',
+        claimedAt: 10_000,
+      });
+      expect(dev2.store.getState().chiamate.chiamataAttiva?.videoLocale).toBe(
+        true,
+      );
+
+      // When: arriva un camera claim simultaneo (stesso claimedAt = 10_000) da dev-9 ('dev-9' > 'dev-2') -> dev-9 VINCE e dev-2 spegne la webcam
+      await receiver.onControlEnvelope('dev-9', {
+        kind: 'call.sibling_camera_claim',
+        callId: 'call-group-dev9',
+        scopeKind: 'gruppo',
+        scopeId: GROUP_ID,
+        source: 'camera',
+        claimedAt: 10_000,
+      });
+      expect(dev2.store.getState().chiamate.chiamataAttiva?.videoLocale).toBe(
+        false,
+      );
+
+      // When: stanza piena 8/8 -> transfer invia transfer_request PRIMA di entraChiamataGruppo e attende liberazione slot
+      dev2.manager.terminaChiamata('hangup');
+      const fullParticipants = Array.from({ length: 8 }, (_, idx) => ({
+        tacitusId: idx === 0 ? ALICE_ID : BOB_ID,
+        deviceId: idx === 0 ? 'dev-1' : `dev-other-${idx}`,
+        video: false,
+      }));
+      await dev2.manager.gestisciStatoChiamataGruppo({
+        groupId: GROUP_ID,
+        participants: fullParticipants,
+      });
+
+      dev2.relay.entraChiamataGruppo.mockClear();
+      let transferSentBeforeJoin = false;
+      vi.mocked(transport.sendControl).mockImplementationOnce(
+        async (env, toDev) => {
+          if (env.kind === 'call.sibling_transfer_request') {
+            transferSentBeforeJoin =
+              dev2.relay.entraChiamataGruppo.mock.calls.length === 0;
+            expect(toDev).toBe('dev-1');
+            // Simula uscita immediata di dev-1 che libera lo slot (7/8)
+            queueMicrotask(() => {
+              void dev2.manager.gestisciPartecipanteGruppoUscito({
+                groupId: GROUP_ID,
+                tacitusId: ALICE_ID,
+                deviceId: 'dev-1',
+              });
+            });
+          }
+        },
+      );
+
+      const transferred = await dev2.manager.entraChiamataGruppo(GROUP_ID, {
+        video: false,
+        mode: 'transfer',
+      });
+      expect(transferred).toBe(true);
+      expect(transferSentBeforeJoin).toBe(true);
+      expect(dev2.relay.entraChiamataGruppo).toHaveBeenCalledWith(
+        GROUP_ID,
+        false,
+      );
+
+      dev2.manager.dispose();
+    } finally {
+      registerSiblingCallTransport(undefined);
+    }
+  });
+
+  it('gestisce chiamate 1:1 multi-dispositivo: gating 4.1.0, chiavi SFrame per-peer derivate, call.device_leave vs call.hangup e transfer senza drop', async () => {
+    // Given: rete di transport sibling tra aliceDev1 e aliceDev2
+    let dev1Receiver: SiblingCallReceiver | undefined;
+    let dev2Receiver: SiblingCallReceiver | undefined;
+
+    const createDirectTransport = (
+      localDevId: string,
+      getOther: () => SiblingCallReceiver | undefined,
+    ): SiblingCallTransport => ({
+      sendControl: vi.fn(async envelope => {
+        queueMicrotask(() => {
+          void getOther()?.onControlEnvelope(localDevId, envelope);
+        });
+      }),
+      sendWebRtcSignal: vi.fn(async (_toDev, kind, payload) => {
+        queueMicrotask(() => {
+          void getOther()?.onWebRtcSignal(localDevId, kind, payload);
+        });
+      }),
+    });
+
+    const aliceDev1 = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a1',
+      fingerprint: ALICE_FP,
+      enableTransceivers: true,
+      siblingTransport: createDirectTransport('dev-a1', () => dev2Receiver),
+      registerSiblingReceiver: r => {
+        dev1Receiver = r;
+      },
+    });
+    const aliceDev2 = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a2',
+      fingerprint: ALICE_FP,
+      enableTransceivers: true,
+      siblingTransport: createDirectTransport('dev-a2', () => dev1Receiver),
+      registerSiblingReceiver: r => {
+        dev2Receiver = r;
+      },
+    });
+    const bob = createTestHarness({
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b1',
+      fingerprint: BOB_FP,
+      enableTransceivers: true,
+    });
+
+    // Given: chiamata 1:1 con contatto 4.1.0 (remoteSupportsMultiDevice: false) -> rifiutata con messaggio chiaro
+    await dev2Receiver!.onControlEnvelope('dev-a1', {
+      kind: 'call.sibling_state',
+      active: true,
+      callId: 'legacy-call',
+      scopeKind: 'contatto',
+      scopeId: BOB_ID,
+      remotePeerDevices: ['dev-b1'],
+      remoteSupportsMultiDevice: false,
+      videoActive: false,
+      iniziataIl: 1_000,
+    });
+    const legacyJoin = await aliceDev2.manager.uniscitiChiamataAltroDispositivo(
+      'dev-a1',
+      'companion',
+    );
+    expect(legacyJoin).toBe(false);
+    expect(aliceDev2.store.getState().chiamate.erroreChiamata).toContain(
+      'aggiornare Tacitus',
+    );
+
+    // When: Alice (dev-a1) chiama Bob (dev-b1) con supporto multi-dispositivo
+    await aliceDev1.manager.avviaChiamataContatto(BOB_ID, { video: false });
+    const invite = aliceDev1.relay.inviaInvitoChiamata.mock.calls[0][0];
+    bob.manager.gestisciChiamataRicevuta({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-a1',
+      callId: invite.callId,
+      video: false,
+      body: invite.body,
+    });
+    await bob.manager.accettaChiamataInArrivo({ video: false });
+    const accept = bob.relay.accettaChiamata.mock.calls[0][0];
+    await aliceDev1.manager.gestisciChiamataAccettata({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-b1',
+      callId: accept.callId,
+      video: false,
+      body: accept.body,
+    });
+
+    // Then: entrambi rilevano remoteSupportsMultiDevice: true e aliceDev2 riceve call.sibling_state
+    expect(
+      aliceDev1.store.getState().chiamate.chiamataAttiva
+        ?.remoteSupportsMultiDevice,
+    ).toBe(true);
+    expect(
+      bob.store.getState().chiamate.chiamataAttiva?.remoteSupportsMultiDevice,
+    ).toBe(true);
+    await vi.waitFor(() => {
+      expect(
+        aliceDev2.store.getState().chiamate.chiamateAltriDispositivi['dev-a1'],
+      ).toMatchObject({
+        callId: invite.callId,
+        remoteSupportsMultiDevice: true,
+        remotePeerDevices: ['dev-b1'],
+      });
+    });
+
+    // When: aliceDev2 si unisce come companion -> invia call.device_offer a Bob e webrtc.offer a dev-a1
+    const companionOk =
+      await aliceDev2.manager.uniscitiChiamataAltroDispositivo(
+        'dev-a1',
+        'companion',
+      );
+    expect(companionOk).toBe(true);
+    expect(aliceDev2.store.getState().chiamate.chiamataAttiva?.audioMuto).toBe(
+      true,
+    );
+
+    // Consegna call.device_offer da dev-a2 a Bob e call.device_answer da Bob a dev-a2
+    const devOfferCall =
+      aliceDev2.relay.inviaStatoMediaChiamata.mock.calls[0][0];
+    await bob.manager.gestisciStatoMediaRicevuto({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-a2',
+      callId: devOfferCall.callId,
+      body: devOfferCall.body,
+    });
+    const devAnswerCall = bob.relay.inviaStatoMediaChiamata.mock.calls[0][0];
+    await aliceDev2.manager.gestisciStatoMediaRicevuto({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-b1',
+      callId: devAnswerCall.callId,
+      body: devAnswerCall.body,
+    });
+
+    // Then: le chiavi SFrame per il peer remoto (dev-b1) e per il peer sibling (dev-a1) sono DISTINTE (derivePerPeerEpochSecret)
+    expect(aliceDev2.webrtc.sframeRecords).toHaveLength(2);
+    const keyToBob = aliceDev2.webrtc.sframeRecords[0].senderKeys[0].secret;
+    const keyToSibling = aliceDev2.webrtc.sframeRecords[1].senderKeys[0].secret;
+    expect(toBase64Url(keyToBob)).not.toBe(toBase64Url(keyToSibling));
+    // E Bob ha 2 PeerSession attive: dev-a1 e dev-a2 con chiavi SFrame distinte
+    expect(
+      Object.keys(
+        bob.store.getState().chiamate.chiamataAttiva?.partecipanti ?? {},
+      ),
+    ).toHaveLength(2);
+    const bobPrimarySenderKey =
+      bob.webrtc.sframeRecords[0].senderKeys[0].secret;
+    const bobSecondarySenderKey =
+      bob.webrtc.sframeRecords[1].senderKeys[0].secret;
+    expect(toBase64Url(bobPrimarySenderKey)).not.toBe(
+      toBase64Url(bobSecondarySenderKey),
+    );
+
+    // When: aliceDev1 chiude la chiamata mentre aliceDev2 è ancora attiva -> invia call.device_leave (NON call.hangup!)
+    aliceDev1.relay.inviaStatoMediaChiamata.mockClear();
+    aliceDev1.relay.terminaChiamata.mockClear();
+    aliceDev1.manager.terminaChiamata('hangup');
+    expect(aliceDev1.relay.terminaChiamata).not.toHaveBeenCalled();
+    expect(aliceDev1.relay.inviaStatoMediaChiamata).toHaveBeenCalledTimes(1);
+
+    const leaveFrame = aliceDev1.relay.inviaStatoMediaChiamata.mock.calls[0][0];
+    await bob.manager.gestisciStatoMediaRicevuto({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-a1',
+      callId: leaveFrame.callId,
+      body: leaveFrame.body,
+    });
+
+    // Then: Bob rimuove SOLO dev-a1 e mantiene la chiamata attiva con dev-a2!
+    expect(bob.store.getState().chiamate.chiamataAttiva).toBeDefined();
+    expect(
+      Object.keys(
+        bob.store.getState().chiamate.chiamataAttiva?.partecipanti ?? {},
+      ),
+    ).toEqual([chiavePartecipanteChiamata(ALICE_ID, 'dev-a2')]);
+
+    // When: ora aliceDev2 (ultimo dispositivo rimasto) termina la chiamata -> invia call.hangup!
+    aliceDev2.relay.terminaChiamata.mockClear();
+    aliceDev2.manager.terminaChiamata('hangup');
+    expect(aliceDev2.relay.terminaChiamata).toHaveBeenCalledWith({
+      toId: BOB_ID,
+      toDeviceId: 'dev-b1',
+      callId: invite.callId,
+      reason: 'hangup',
+    });
+
+    aliceDev1.manager.dispose();
+    aliceDev2.manager.dispose();
+    bob.manager.dispose();
+  });
+
+  it('riusa il sender locale dopo rollback di un offer locale fallito senza InvalidAccessError e sincronizza la traccia video remota', async () => {
+    // Given: dispositivo gemello polite (dev-a2 > dev-a1) in chiamata di gruppo; addTrack rifiuta duplicati come Chromium reale
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    });
+    try {
+      const polite = createTestHarness({
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-a2',
+        fingerprint: ALICE_FP,
+        enableTransceivers: true,
+      });
+      vi.mocked(polite.crypto.encryptGroupSignal).mockImplementationOnce(() => {
+        throw new Error('Canale cifrato del gruppo non pronto.');
+      });
+
+      const impolite = createTestHarness({
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-a1',
+        fingerprint: BOB_FP,
+        enableTransceivers: true,
+      });
+
+      // Avvia dev-a1 con video ON e dev-a2 come companion (audio-only, muto)
+      await impolite.manager.entraChiamataGruppo(GROUP_ID, { video: true });
+      await polite.manager.entraChiamataGruppo(GROUP_ID, {
+        video: false,
+        initialAudioMuted: true,
+        mode: 'companion',
+      });
+
+      // dev-a2 riceve group.call.state con dev-a1 (video: true) -> crea peer polite e arma watchdog 3.5s
+      await polite.manager.gestisciStatoChiamataGruppo({
+        groupId: GROUP_ID,
+        participants: [
+          { tacitusId: ALICE_ID, deviceId: 'dev-a1', video: true },
+          { tacitusId: ALICE_ID, deviceId: 'dev-a2', video: false },
+        ],
+      });
+      expect(polite.webrtc.peerConnections).toHaveLength(1);
+      const politePc = polite.webrtc.peerConnections[0];
+
+      // Rendi addTrack rigido come Chromium reale (InvalidAccessError su traccia già presente in un sender)
+      const origAddTrack = politePc.port.addTrack;
+      politePc.port.addTrack = vi.fn(
+        (track: MediaStreamTrack, ...streams: MediaStream[]) => {
+          if (politePc.senders.some(s => s.track === track)) {
+            throw new DOMException(
+              'A sender already exists for the track.',
+              'InvalidAccessError',
+            );
+          }
+          return origAddTrack(track, ...streams);
+        },
+      );
+
+      // When: scatta il watchdog polite a 3.5s mentre encryptGroupSignal fallisce -> deve fare rollback pulito a stable
+      await vi.advanceTimersByTimeAsync(3_600);
+      await vi.waitFor(() => {
+        expect(
+          politePc.localDescriptions.some(desc => desc.type === 'rollback'),
+        ).toBe(true);
+      });
+      expect(politePc.port.getSignalingState()).toBe('stable');
+
+      // Simula inoltre stato have-local-offer con sender audio già collegato (glare prima del rollback)
+      await politePc.port.setLocalDescription({
+        type: 'offer',
+        sdp: makeSdp(ALICE_FP, 'offer'),
+      });
+      expect(politePc.port.getSignalingState()).toBe('have-local-offer');
+
+      // When: arriva l'offer con video da dev-a1 (impolite) su dev-a2 -> rollback + attachLocalTracksToPeer riutilizza il sender
+      await impolite.manager.gestisciPartecipanteGruppoEntrato({
+        groupId: GROUP_ID,
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-a2',
+        video: false,
+      });
+      const offerCall =
+        impolite.relay.inviaSegnaleChiamataGruppo.mock.calls.find(
+          call => call[0].signalKind === 'offer',
+        );
+      expect(offerCall).toBeDefined();
+
+      const remoteVideoTrack = createFakeTrack('video');
+      const origGetReceivers = politePc.port.getReceivers;
+      politePc.port.getReceivers = () => [
+        ...origGetReceivers(),
+        { track: remoteVideoTrack } as unknown as RTCRtpReceiver,
+      ];
+
+      await polite.manager.gestisciSegnaleChiamataGruppo({
+        groupId: GROUP_ID,
+        fromId: ALICE_ID,
+        fromDeviceId: 'dev-a1',
+        signalKind: 'offer',
+        body: offerCall![0].body,
+      });
+
+      // Then: nessun InvalidAccessError, dev-a2 invia regolarmente answer e espone la traccia video remota
+      const answerCall =
+        polite.relay.inviaSegnaleChiamataGruppo.mock.calls.find(
+          call => call[0].signalKind === 'answer',
+        );
+      expect(answerCall).toBeDefined();
+      const siblingKey = chiavePartecipanteChiamata(ALICE_ID, 'dev-a1');
+      expect(
+        polite.store.getState().chiamate.chiamataAttiva?.partecipanti[
+          siblingKey
+        ]?.video,
+      ).toBe(true);
+      expect(
+        polite.manager.getRemoteStream(siblingKey)?.getVideoTracks(),
+      ).toHaveLength(1);
+
+      polite.manager.dispose();
+      impolite.manager.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

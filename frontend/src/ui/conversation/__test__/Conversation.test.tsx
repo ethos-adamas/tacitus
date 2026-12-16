@@ -11,11 +11,15 @@ import {
   registerCallManager,
   unregisterCallManager,
 } from '../../../application/hooks/useChiamate';
-import { chiamataAvviata } from '../../../application/store/chiamateSlice';
+import {
+  chiamataAltroDispositivoAggiornata,
+  chiamataAvviata,
+} from '../../../application/store/chiamateSlice';
 import {
   conversazioneSelezionata,
   conversazioniCaricate,
 } from '../../../application/store/conversazioniSlice';
+import { dispositivoCollegatoAggiunto } from '../../../application/store/dispositiviSlice';
 import {
   contattoAssociato,
   invioMessaggioRichiesto,
@@ -1454,7 +1458,91 @@ describe('Conversation messaggi vocali e chiamate E2EE 1:1', () => {
       { target: { value: '145' } },
     );
 
-    // Then: aggiorna volumiPartecipanti nello store Redux
-    expect(store.getState().chiamate.volumiPartecipanti[bobKey]).toBe(145);
+    // Then: aggiorna volumiPartecipanti nello store Redux (indicizzato per identità tacitusId)
+    expect(store.getState().chiamate.volumiPartecipanti[bobId]).toBe(145);
+  });
+
+  it('mostra SiblingCallBanner nella chat 1:1 quando un proprio altro dispositivo è in chiamata con il contatto e disabilita l avvio duplicato', () => {
+    // Given: chiamata attiva su altro dispositivo "Portatile" con Bob
+    const uniscitiChiamataAltroDispositivo = vi.fn(async () => true);
+    registerCallManager({
+      avviaChiamataContatto: vi.fn(async () => true),
+      uniscitiChiamataAltroDispositivo,
+      alternaMicrofono: vi.fn(async () => undefined),
+      alternaWebcam: vi.fn(async () => undefined),
+      terminaChiamata: vi.fn(),
+      subscribeStreams: () => () => {},
+      getStreamsVersion: () => 0,
+      getLocalStream: () => undefined,
+      getRemoteStream: () => undefined,
+    } as unknown as CallManager);
+
+    const { store } = renderConversation({
+      relayOnline: true,
+      contactOnline: true,
+      offlineCapable: true,
+      ready: true,
+      withLocalIdentity: true,
+    });
+
+    // When: lo slice registra una chiamata attiva sul proprio dispositivo Portatile con Bob
+    act(() => {
+      store.dispatch(
+        dispositivoCollegatoAggiunto({
+          deviceId: 'dev-laptop',
+          label: 'Portatile',
+          devicePublicKey: 'pk-laptop',
+          epoch: 1,
+          online: true,
+        }),
+      );
+      store.dispatch(
+        chiamataAltroDispositivoAggiornata({
+          ownerDeviceId: 'dev-laptop',
+          callId: 'call-sibling-1',
+          scopeKind: 'contatto',
+          scopeId: bobId,
+          videoActive: false,
+          iniziataIl: 1_000,
+        }),
+      );
+    });
+
+    // Then: appare SiblingCallBanner con nome dispositivo e i pulsanti di nuova chiamata nell'header sono disabilitati
+    expect(screen.getByText('Chiamata attiva su Portatile')).toBeDefined();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Avvia chiamata vocale',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Avvia videochiamata',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    // When: clicca Trasferisci e Aggiungi questo dispositivo
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Trasferisci su questo dispositivo' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Aggiungi questo dispositivo' }),
+    );
+
+    // Then: invoca uniscitiChiamataAltroDispositivo passando ownerDeviceId e modalità transfer/companion
+    expect(uniscitiChiamataAltroDispositivo).toHaveBeenNthCalledWith(
+      1,
+      'dev-laptop',
+      'transfer',
+    );
+    expect(uniscitiChiamataAltroDispositivo).toHaveBeenNthCalledWith(
+      2,
+      'dev-laptop',
+      'companion',
+    );
   });
 });

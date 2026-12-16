@@ -4,11 +4,14 @@ import {
   type EventoLogSync,
 } from '../../../domain/sincronizzazioneDispositivi';
 import {
+  chiaveRevisioneAssetSync,
   deltaSyncRemotoApplicato,
   dispositivoLocaleImpostato,
   dispositiviReducer,
   operazioneSyncLocaleAccodata,
+  statoDispositiviResettato,
 } from '../dispositiviSlice';
+import { assetSincronizzato } from '../eventi';
 
 describe('dispositiviSlice', () => {
   it('avanza causalmente state.hlc su deltaSyncRemotoApplicato con clock remoto nel futuro', () => {
@@ -112,5 +115,51 @@ describe('dispositiviSlice', () => {
 
     // Then: la riapplicazione idempotente non incrementa ulteriormente il contatore HLC
     expect(state.hlc).toEqual(hlcAfterFirst);
+  });
+
+  it('incrementa assetSyncRevision in modo indipendente per asset e lo azzera su statoDispositiviResettato', () => {
+    // Given
+    let state = dispositiviReducer(
+      undefined,
+      dispositivoLocaleImpostato('dev-local'),
+    );
+    const albumKey = chiaveRevisioneAssetSync('album', 'scope-1', 'asset-a');
+    const fileKey = chiaveRevisioneAssetSync('file', 'scope-1', 'asset-b');
+
+    // When
+    state = dispositiviReducer(
+      state,
+      assetSincronizzato({
+        assetKind: 'album',
+        scopeId: 'scope-1',
+        assetId: 'asset-a',
+      }),
+    );
+    state = dispositiviReducer(
+      state,
+      assetSincronizzato({
+        assetKind: 'album',
+        scopeId: 'scope-1',
+        assetId: 'asset-a',
+      }),
+    );
+    state = dispositiviReducer(
+      state,
+      assetSincronizzato({
+        assetKind: 'file',
+        scopeId: 'scope-1',
+        assetId: 'asset-b',
+      }),
+    );
+
+    // Then
+    expect(state.assetSyncRevision[albumKey]).toBe(2);
+    expect(state.assetSyncRevision[fileKey]).toBe(1);
+
+    // When: reset dispositivi
+    state = dispositiviReducer(state, statoDispositiviResettato('dev-new'));
+
+    // Then
+    expect(state.assetSyncRevision).toEqual({});
   });
 });

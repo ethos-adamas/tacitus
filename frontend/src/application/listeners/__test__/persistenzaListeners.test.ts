@@ -1,5 +1,11 @@
 import { albumReducer } from '../../store/albumSlice';
 import {
+  chatArchiviataAlternata,
+  chatArchiviateReducer,
+  chatArchiviateSincronizzateApplicate,
+  rimuoviArchivioSuMessaggioImpostato,
+} from '../../store/chatArchiviateSlice';
+import {
   chatFissataAlternata,
   chatFissateReducer,
   chatFissateRiordinate,
@@ -987,6 +993,74 @@ describe('persistenza della Messaggistica', () => {
       ordine: [],
       aggiornatoIl: 2_000,
     });
+  });
+
+  it('persiste chatArchiviate su archiviazione, preferenza rimuoviAllArrivoMessaggio e sync remoto', () => {
+    // Given
+    const groupId = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        chatArchiviate: chatArchiviateReducer,
+        chatFissate: chatFissateReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({ tacitusId: ALICE_ID, nickname: 'alice' }),
+    );
+    vi.mocked(enqueueStateSave).mockClear();
+
+    const kAlice = chiaveChatContatto(ALICE_ID);
+    const kGroup = chiaveChatGruppo(groupId);
+
+    // When
+    store.dispatch(
+      chatArchiviataAlternata({ chiave: kAlice, aggiornatoIl: 1_000 }),
+    );
+    store.dispatch(
+      rimuoviArchivioSuMessaggioImpostato({
+        valore: false,
+        aggiornatoIl: 1_500,
+      }),
+    );
+
+    // Then
+    const calls = vi.mocked(enqueueStateSave).mock.calls;
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(calls[calls.length - 1][1].chatArchiviate).toEqual({
+      chiavi: [kAlice],
+      rimuoviAllArrivoMessaggio: false,
+      aggiornatoIl: 1_500,
+    });
+
+    // When: sync remoto aggiorna archiviate
+    vi.mocked(enqueueStateSave).mockClear();
+    store.dispatch(
+      chatArchiviateSincronizzateApplicate({
+        chiavi: [kGroup],
+        rimuoviAllArrivoMessaggio: true,
+        aggiornatoIl: 2_500,
+      }),
+    );
+
+    // Then
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(enqueueStateSave).mock.calls[0][1].chatArchiviate).toEqual(
+      {
+        chiavi: [kGroup],
+        rimuoviAllArrivoMessaggio: true,
+        aggiornatoIl: 2_500,
+      },
+    );
   });
 });
 

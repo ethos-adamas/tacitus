@@ -3,10 +3,15 @@ import {
   alternaChatFissata,
   chiaveChatContatto,
   chiaveChatGruppo,
+  normalizzaChatArchiviate,
   normalizzaChatFissate,
   riordinaChatFissate,
   type ChiaveChat,
 } from '../../domain/elencoChat';
+import {
+  chatArchiviataAlternata,
+  chatArchiviateSincronizzateApplicate,
+} from './chatArchiviateSlice';
 import { contattoBloccato, contattoRimosso, relayConnesso } from './eventi';
 import { gruppoEliminatoLocalmente } from './gruppiSlice';
 
@@ -131,6 +136,20 @@ const chatFissateSlice = createSlice({
       })
       .addCase(gruppoEliminatoLocalmente, (state, { payload }) => {
         removePinnedKey(state, chiaveChatGruppo(payload));
+      })
+      .addCase(chatArchiviataAlternata, (state, { payload }) => {
+        const chiave = typeof payload === 'string' ? payload : payload.chiave;
+        removePinnedKey(state, chiave);
+      })
+      .addCase(chatArchiviateSincronizzateApplicate, (state, { payload }) => {
+        if (state.ordine.length === 0 || payload.chiavi.length === 0) return;
+        const archivedKeys = new Set<ChiaveChat>(
+          normalizzaChatArchiviate(payload.chiavi),
+        );
+        const filtered = state.ordine.filter(item => !archivedKeys.has(item));
+        if (filtered.length !== state.ordine.length) {
+          state.ordine = filtered;
+        }
       });
   },
 });
