@@ -2,6 +2,16 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.0.1
+
+Tacitus 5.0.1 risolve i problemi emersi nelle chiamate e su smartphone dopo la 5.0.0: chiude automaticamente le chiamate 1:1 quando l'altra persona si disconnette, rende affidabile la riapertura della condivisione schermo con un segnale visivo chiaro sul pulsante, adatta automaticamente i video messi in primo piano senza ritagli, elimina le sovrapposizioni del banner di chiamata in arrivo e centra correttamente gli avvisi e le finestre su iPhone.
+
+- **Chiusura automatica delle chiamate 1:1 alla disconnessione**: se durante una chiamata diretta l'altra persona chiude l'app o perde completamente la connessione (oppure si scollega mentre sta squillando), la chiamata termina subito da sola invece di restare appesa.
+- **Condivisione schermo sempre riapribile e stato del pulsante ben visibile**: risolto il blocco che impediva di riavviare la condivisione dello schermo dopo che entrambi i partecipanti l'avevano aperta e chiusa. Quando stai condividendo lo schermo, il pulsante nella barra della chiamata cambia ora icona e si illumina in modo inequivocabile su tutti i temi.
+- **Adattamento automatico in primo piano con ripristino**: cliccando un partecipante per metterlo in primo piano, il suo video viene ora adattato automaticamente all'intero riquadro senza zoom né ritagli; quando torni alla vista a griglia, ogni partecipante riprende esattamente l'impostazione scelta in precedenza (*Adatta al riquadro* o *Riempi riquadro*).
+- **Banner di chiamata in arrivo sempre leggibile**: sistemato l'allineamento tra nome del chiamante, testo *Chiamata video in arrivo* e pulsanti *Accetta*, *Solo audio* e *Rifiuta*, eliminando ogni sovrapposizione su tutti i temi (incluso Evangelion).
+- **Avvisi e finestre centrati su iPhone e smartphone**: gli avvisi a schermo e le finestre informative rimangono sempre centrati rispetto allo schermo dello smartphone, senza spostarsi verso destra né tagliare il testo.
+
 ## 5.0.0
 
 Tacitus 5.0.0 aggiorna tutta la protezione delle tue chat, chiamate e sincronizzazioni a **standard resistenti ai computer quantistici**, permette di usare **webcam e condivisione schermo insieme** nelle chiamate, aggiunge il menu per **adattare ogni video senza ritagli**, rende discreto l'indicatore di invio e ricezione foto e risolve la riproduzione ripetuta dei messaggi vocali. Aggiorna tutti i tuoi dispositivi per continuare a comunicare con i contatti.
