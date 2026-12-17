@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::{
     application::relay::{ErroreRelay, EventoRelay, EventoSessione},
@@ -17,6 +17,37 @@ use crate::{
 };
 
 use super::Relay;
+
+const MAX_CHIAMATE_DIRETTE_PER_CHIAMANTE: usize = 8;
+
+#[derive(Clone, Debug)]
+pub(super) struct ChiamataDirettaAttiva {
+    pub chiamante: TacitusId,
+    pub chiamato: TacitusId,
+    pub sessioni_chiamante: HashSet<(DeviceId, SessionId)>,
+    pub sessioni_chiamato: HashSet<(DeviceId, SessionId)>,
+    pub accettata: bool,
+}
+
+impl ChiamataDirettaAttiva {
+    fn corrisponde_coppia(&self, prima: &TacitusId, seconda: &TacitusId) -> bool {
+        (self.chiamante == *prima && self.chiamato == *seconda)
+            || (self.chiamante == *seconda && self.chiamato == *prima)
+    }
+
+    fn inserisci_sessione_partecipante(
+        &mut self,
+        identita: &TacitusId,
+        device_id: DeviceId,
+        sessione: SessionId,
+    ) {
+        if self.chiamante == *identita {
+            self.sessioni_chiamante.insert((device_id, sessione));
+        } else if self.chiamato == *identita {
+            self.sessioni_chiamato.insert((device_id, sessione));
+        }
+    }
+}
 
 pub(super) struct ComandoInvitaChiamata {
     pub sessione: SessionId,
@@ -140,8 +171,73 @@ impl Relay {
         }
     }
 
+    fn registra_invito_chiamata_diretta(
+        &mut self,
+        call_id: &CallId,
+        mittente: &TacitusId,
+        destinatario: &TacitusId,
+        mittente_device_id: &DeviceId,
+        sessione: &SessionId,
+    ) -> Result<(), ErroreRelay> {
+        if let Some(esistente) = self.chiamate_dirette.get_mut(call_id) {
+            if esistente.chiamante == *mittente && esistente.chiamato == *destinatario {
+                esistente
+                    .sessioni_chiamante
+                    .insert((mittente_device_id.clone(), sessione.clone()));
+                return Ok(());
+            }
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+
+        self.chiamate_dirette.retain(|_, chiamata| {
+            !(chiamata.chiamante == *mittente && chiamata.chiamato == *destinatario)
+        });
+
+        let attive_chiamante = self
+            .chiamate_dirette
+            .values()
+            .filter(|chiamata| chiamata.chiamante == *mittente)
+            .count();
+        if attive_chiamante >= MAX_CHIAMATE_DIRETTE_PER_CHIAMANTE {
+            return Err(ErroreRelay::CapacitaEsaurita);
+        }
+
+        let mut sessioni_chiamante = HashSet::new();
+        sessioni_chiamante.insert((mittente_device_id.clone(), sessione.clone()));
+        self.chiamate_dirette.insert(
+            call_id.clone(),
+            ChiamataDirettaAttiva {
+                chiamante: mittente.clone(),
+                chiamato: destinatario.clone(),
+                sessioni_chiamante,
+                sessioni_chiamato: HashSet::new(),
+                accettata: false,
+            },
+        );
+        Ok(())
+    }
+
+    fn registra_sessione_chiamata_diretta(
+        &mut self,
+        call_id: &CallId,
+        mittente: &TacitusId,
+        destinatario: &TacitusId,
+        mittente_device_id: &DeviceId,
+        sessione: &SessionId,
+    ) {
+        if let Some(chiamata) = self.chiamate_dirette.get_mut(call_id)
+            && chiamata.corrisponde_coppia(mittente, destinatario)
+        {
+            chiamata.inserisci_sessione_partecipante(
+                mittente,
+                mittente_device_id.clone(),
+                sessione.clone(),
+            );
+        }
+    }
+
     pub(super) fn invita_chiamata(
-        &self,
+        &mut self,
         comando: ComandoInvitaChiamata,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let ComandoInvitaChiamata {
@@ -155,6 +251,13 @@ impl Relay {
         let (mittente, mittente_device_id) =
             self.valida_chiamata_diretta(&sessione, &destinatario)?;
         let destinatari = self.risolvi_sessioni_chiamata_diretta(&destinatario, None)?;
+        self.registra_invito_chiamata_diretta(
+            &call_id,
+            &mittente,
+            &destinatario,
+            &mittente_device_id,
+            &sessione,
+        )?;
         let ricevuto = EventoSessione::ChiamataInvitata {
             mittente,
             mittente_device_id: Some(mittente_device_id),
@@ -176,7 +279,7 @@ impl Relay {
     }
 
     pub(super) fn accetta_chiamata(
-        &self,
+        &mut self,
         comando: ComandoAccettaChiamata,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let ComandoAccettaChiamata {
@@ -192,6 +295,15 @@ impl Relay {
             self.valida_chiamata_diretta(&sessione, &destinatario)?;
         let destinatari =
             self.risolvi_sessioni_chiamata_diretta(&destinatario, destinatario_device_id.as_ref())?;
+        if let Some(chiamata) = self.chiamate_dirette.get_mut(&call_id)
+            && chiamata.chiamante == destinatario
+            && chiamata.chiamato == mittente
+        {
+            chiamata.accettata = true;
+            chiamata
+                .sessioni_chiamato
+                .insert((mittente_device_id.clone(), sessione.clone()));
+        }
         let ricevuto = EventoSessione::ChiamataAccettata {
             mittente: mittente.clone(),
             mittente_device_id: Some(mittente_device_id.clone()),
@@ -227,7 +339,7 @@ impl Relay {
     }
 
     pub(super) fn invia_ice_chiamata(
-        &self,
+        &mut self,
         comando: ComandoIceChiamata,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let ComandoIceChiamata {
@@ -242,6 +354,13 @@ impl Relay {
             self.valida_chiamata_diretta(&sessione, &destinatario)?;
         let destinatari =
             self.risolvi_sessioni_chiamata_diretta(&destinatario, destinatario_device_id.as_ref())?;
+        self.registra_sessione_chiamata_diretta(
+            &call_id,
+            &mittente,
+            &destinatario,
+            &mittente_device_id,
+            &sessione,
+        );
         let ricevuto = EventoSessione::IceChiamataRicevuto {
             mittente,
             mittente_device_id: Some(mittente_device_id),
@@ -262,7 +381,7 @@ impl Relay {
     }
 
     pub(super) fn chiudi_chiamata(
-        &self,
+        &mut self,
         comando: ComandoChiudiChiamata,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let ComandoChiudiChiamata {
@@ -280,6 +399,13 @@ impl Relay {
             self.valida_chiamata_diretta(&sessione, &destinatario)?;
         let destinatari =
             self.risolvi_sessioni_chiamata_diretta(&destinatario, destinatario_device_id.as_ref())?;
+        if self
+            .chiamate_dirette
+            .get(&call_id)
+            .is_some_and(|chiamata| chiamata.corrisponde_coppia(&mittente, &destinatario))
+        {
+            self.chiamate_dirette.remove(&call_id);
+        }
         let ricevuto = EventoSessione::ChiamataTerminata {
             mittente: mittente.clone(),
             mittente_device_id: Some(mittente_device_id.clone()),
@@ -316,7 +442,7 @@ impl Relay {
     }
 
     pub(super) fn aggiorna_stato_media_chiamata(
-        &self,
+        &mut self,
         comando: ComandoStatoMediaChiamata,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let ComandoStatoMediaChiamata {
@@ -331,6 +457,13 @@ impl Relay {
             self.valida_chiamata_diretta(&sessione, &destinatario)?;
         let destinatari =
             self.risolvi_sessioni_chiamata_diretta(&destinatario, destinatario_device_id.as_ref())?;
+        self.registra_sessione_chiamata_diretta(
+            &call_id,
+            &mittente,
+            &destinatario,
+            &mittente_device_id,
+            &sessione,
+        );
         let ricevuto = EventoSessione::StatoMediaChiamataRicevuto {
             mittente,
             mittente_device_id: Some(mittente_device_id),
@@ -348,6 +481,89 @@ impl Relay {
             ricevuto,
             conferma,
         )])
+    }
+
+    /// Removes a disconnected session from active 1:1 calls and emits `call.ended` to the peer when no participating sessions remain on that side.
+    pub(super) fn disconnetti_sessione_da_chiamate_dirette(
+        &mut self,
+        identita: &TacitusId,
+        device_id: &DeviceId,
+        sessione: &SessionId,
+        became_offline: bool,
+    ) -> Vec<EventoRelay> {
+        let chiave = (device_id.clone(), sessione.clone());
+        let mut da_terminare: Vec<(CallId, TacitusId)> = Vec::new();
+
+        for (call_id, chiamata) in &mut self.chiamate_dirette {
+            if chiamata.chiamante == *identita {
+                chiamata.sessioni_chiamante.remove(&chiave);
+                if chiamata.sessioni_chiamante.is_empty() {
+                    da_terminare.push((call_id.clone(), chiamata.chiamato.clone()));
+                }
+            } else if chiamata.chiamato == *identita {
+                chiamata.sessioni_chiamato.remove(&chiave);
+                let termina_accettata = chiamata.accettata && chiamata.sessioni_chiamato.is_empty();
+                let termina_squillante = !chiamata.accettata && became_offline;
+                if termina_accettata || termina_squillante {
+                    da_terminare.push((call_id.clone(), chiamata.chiamante.clone()));
+                }
+            }
+        }
+
+        if da_terminare.is_empty() {
+            return Vec::new();
+        }
+        da_terminare.sort_by(|(a, _), (b, _)| a.cmp(b));
+
+        let mut eventi = Vec::new();
+        for (call_id, destinatario_notifica) in da_terminare {
+            self.chiamate_dirette.remove(&call_id);
+            self.notifica_sessioni_identita(
+                &destinatario_notifica,
+                EventoSessione::ChiamataTerminata {
+                    mittente: identita.clone(),
+                    mittente_device_id: Some(device_id.clone()),
+                    call_id,
+                    motivo: MotivoFineChiamata::Hangup,
+                },
+                &mut eventi,
+            );
+        }
+        eventi
+    }
+
+    /// Terminates any active 1:1 calls between `attore` and `controparte` (e.g. on contact removal or block) and notifies the remote peer.
+    pub(super) fn chiudi_chiamate_dirette_tra(
+        &mut self,
+        attore: &TacitusId,
+        attore_device_id: Option<DeviceId>,
+        controparte: &TacitusId,
+    ) -> Vec<EventoRelay> {
+        let mut da_terminare: Vec<CallId> = self
+            .chiamate_dirette
+            .iter()
+            .filter(|(_, chiamata)| chiamata.corrisponde_coppia(attore, controparte))
+            .map(|(call_id, _)| call_id.clone())
+            .collect();
+        if da_terminare.is_empty() {
+            return Vec::new();
+        }
+        da_terminare.sort();
+        let mut eventi = Vec::new();
+        for call_id in da_terminare {
+            self.chiamate_dirette.remove(&call_id);
+            self.notifica_sessioni_identita(
+                controparte,
+                EventoSessione::ChiamataTerminata {
+                    mittente: attore.clone(),
+                    mittente_device_id: attore_device_id.clone(),
+                    call_id,
+                    motivo: MotivoFineChiamata::Hangup,
+                },
+                &mut eventi,
+            );
+        }
+        eventi
     }
 
     pub(super) fn partecipanti_chiamata_gruppo(

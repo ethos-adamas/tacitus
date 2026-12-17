@@ -82,6 +82,18 @@ export const createCallCoordinator = (
         peer,
         options,
       ),
+    on1to1PeerDisconnected: callId => {
+      const active = ctx.stateSink.getState().chiamataAttiva;
+      if (
+        !active ||
+        active.scopeKind !== 'contatto' ||
+        active.callId !== callId
+      ) {
+        return;
+      }
+      terminaChiamata('hangup');
+      ctx.stateSink.setError('Chiamata terminata: connessione persa.');
+    },
   };
 
   const siblingWebRtc = createSiblingWebRtcChannel(ctx, transportCallbacks);
@@ -292,6 +304,7 @@ export const createCallCoordinator = (
     gestisciIceRicevuto: directMedia.gestisciIceRicevuto,
     gestisciStatoMediaRicevuto: directMedia.gestisciStatoMediaRicevuto,
     gestisciChiamataTerminata: directFlow.gestisciChiamataTerminata,
+    gestisciContattoOffline: directFlow.gestisciContattoOffline,
     entraChiamataGruppo: groupMesh.entraChiamataGruppo,
     uniscitiChiamataAltroDispositivo:
       siblingHandoff.uniscitiChiamataAltroDispositivo,

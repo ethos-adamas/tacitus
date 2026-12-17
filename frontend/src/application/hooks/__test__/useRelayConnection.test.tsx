@@ -828,4 +828,102 @@ describe('useRelayConnection Web Push integration', () => {
     );
     dispatchSpy.mockRestore();
   });
+
+  it('invoca callCoordinator.gestisciContattoOffline quando presence.changed segnala online: false e termina la chiamata 1:1 attiva', async () => {
+    // Given: Alice connessa al relay con una chiamata 1:1 attiva verso Bob
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    vi.stubGlobal('location', { host: 'localhost:5173', protocol: 'http:' });
+    const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+
+    memorizzaIdentitaLocale({
+      provider: 'browser',
+      nickname: 'alice',
+      publicKey: new Uint8Array(32).fill(1),
+      privateKey: {} as CryptoKey,
+      storageKey: {} as CryptoKey,
+      tacitusId: aliceId,
+    });
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'bob', online: true }),
+    );
+
+    render(
+      <Provider store={store}>
+        <RelayProbe />
+      </Provider>,
+    );
+    const socket = FakeWebSocket.instances[0];
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 5,
+        type: 'auth.ready',
+        nickname: 'alice',
+        tacitus_id: aliceId,
+      }),
+    });
+    await flushEvents();
+
+    store.dispatch(
+      chiamataAvviata({
+        callId: 'call-offline-1to1',
+        scopeKind: 'contatto',
+        scopeId: bobId,
+        stato: 'attiva',
+        videoLocale: false,
+        condivisioneSchermoLocale: false,
+        audioMuto: false,
+        parlandoLocale: false,
+        modalitaE2ee: 'sframe-dtls',
+        epocaChiave: 0,
+        iniziataIl: 1_000,
+        connessaIl: 1_000,
+        partecipanti: {},
+        vistaEspansaMobile: false,
+      }),
+    );
+
+    const manager = getRegisteredCallManager()!;
+    const offlineSpy = vi.spyOn(manager, 'gestisciContattoOffline');
+
+    // When: il relay notifica presence.changed con online: true -> non chiude la chiamata
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 5,
+        type: 'presence.changed',
+        tacitus_id: bobId,
+        online: true,
+        devices: ['dev-bob-1'],
+      }),
+    });
+    await flushEvents();
+    expect(offlineSpy).not.toHaveBeenCalled();
+    expect(store.getState().chiamate.chiamataAttiva?.callId).toBe(
+      'call-offline-1to1',
+    );
+
+    // When: il relay notifica presence.changed con online: false per Bob
+    socket.onmessage?.({
+      data: JSON.stringify({
+        v: 5,
+        type: 'presence.changed',
+        tacitus_id: bobId,
+        online: false,
+        devices: [],
+      }),
+    });
+    await flushEvents();
+
+    // Then: gestisciContattoOffline(bobId) viene invocato e la chiamata 1:1 viene terminata
+    expect(offlineSpy).toHaveBeenCalledWith(bobId);
+    expect(store.getState().chiamate.chiamataAttiva).toBeUndefined();
+    expect(store.getState().chiamate.erroreChiamata).toBe(
+      'Chiamata terminata: contatto disconnesso.',
+    );
+
+    offlineSpy.mockRestore();
+  });
 });

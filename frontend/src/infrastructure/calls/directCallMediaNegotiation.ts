@@ -30,8 +30,6 @@ import {
 import {
   applyRemoteDualVideoMetadata,
   attachLocalTracksToPeer,
-  attachOrReplaceCameraTrackOnPeer,
-  attachOrReplaceScreenTrackOnPeer,
   buildLocalVideoSignalFields,
   closePeerSession,
   createPeerSession,
@@ -41,6 +39,13 @@ import {
   syncRemoteStreamFromReceivers,
   type PeerTransportCallbacks,
 } from './peerMediaTransport';
+import {
+  clearPeerRenegotiationWatchdog,
+  markPostRollbackRenegotiationIfNeeded,
+  reattachLiveVideoTracksOnPeer,
+  rollbackLocalOfferSafely,
+  schedulePeerRenegotiationWatchdog,
+} from './peerOfferRecovery';
 import {
   downgradePeerToDtlsOnly,
   prepareDerivedPeerEpochMaterial,
@@ -73,8 +78,9 @@ export type DirectCallMediaNegotiation = {
       renegotiateOfferSdp?: string;
       renegotiateAnswerSdp?: string;
       dtlsFingerprint?: string;
+      offerSeq?: number;
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   broadcast1to1MediaState: (
     excludePeerKeys?: ReadonlySet<string>,
   ) => Promise<void>;
@@ -107,12 +113,15 @@ export const createDirectCallMediaNegotiation = (
       renegotiateOfferSdp?: string;
       renegotiateAnswerSdp?: string;
       dtlsFingerprint?: string;
+      offerSeq?: number;
     },
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const active = ctx.stateSink.getState().chiamataAttiva;
-    if (!active || active.scopeKind !== 'contatto' || peer.isOwnSibling) return;
+    if (!active || active.scopeKind !== 'contatto' || peer.isOwnSibling) {
+      return false;
+    }
     const relay = ctx.deps.getRelay();
-    if (!relay.inviaStatoMediaChiamata) return;
+    if (!relay.inviaStatoMediaChiamata) return false;
 
     const compressedOffer =
       extra?.renegotiateOfferSdp !== undefined
@@ -136,6 +145,7 @@ export const createDirectCallMediaNegotiation = (
       ...(extra?.dtlsFingerprint !== undefined
         ? { dtlsFingerprint: extra.dtlsFingerprint }
         : {}),
+      ...(extra?.offerSeq !== undefined ? { offerSeq: extra.offerSeq } : {}),
     };
     try {
       const body = await ctx.deps.crypto.encrypt1to1(
@@ -149,8 +159,10 @@ export const createDirectCallMediaNegotiation = (
         callId: active.callId,
         body,
       });
+      return true;
     } catch {
       // Ignore media state broadcast failures when peer disconnects.
+      return false;
     }
   };
 
@@ -159,7 +171,7 @@ export const createDirectCallMediaNegotiation = (
   ): Promise<void> => {
     const active = ctx.stateSink.getState().chiamataAttiva;
     if (!active || active.scopeKind !== 'contatto') return;
-    const tasks: Promise<void>[] = [];
+    const tasks: Promise<unknown>[] = [];
     for (const peer of Array.from(ctx.peers.values())) {
       if (excludePeerKeys?.has(peer.key)) continue;
       if (peer.isOwnSibling) {
@@ -237,18 +249,42 @@ export const createDirectCallMediaNegotiation = (
     }
 
     peer.makingOffer = true;
+    let localOfferSet = false;
+    const rollbackIfNeeded = async () => {
+      if (localOfferSet && peer.pc.getSignalingState() === 'have-local-offer') {
+        await rollbackLocalOfferSafely(ctx, peer);
+      }
+    };
     try {
       const offer = await peer.pc.createOffer(
         options?.iceRestart ? { iceRestart: true } : undefined,
       );
       await peer.pc.setLocalDescription(offer);
+      localOfferSet = true;
       const sdp = offer.sdp ?? '';
       hintPeerVideoCodecFromSdp(peer, sdp);
       const fp = canonicalSdpDtlsFingerprint(sdp);
-      await send1to1MediaStateToPeer(peer, {
-        ...(sdp && fp ? { renegotiateOfferSdp: sdp, dtlsFingerprint: fp } : {}),
+      if (!sdp || !fp) {
+        await rollbackIfNeeded();
+        return false;
+      }
+      peer.lastLocalOfferSeq += 1;
+      const sent = await send1to1MediaStateToPeer(peer, {
+        renegotiateOfferSdp: sdp,
+        dtlsFingerprint: fp,
+        offerSeq: peer.lastLocalOfferSeq,
       });
+      if (!sent) {
+        await rollbackIfNeeded();
+        return false;
+      }
+      schedulePeerRenegotiationWatchdog(ctx, peer, 'contatto', () =>
+        send1to1RenegotiationOfferInternal(peer),
+      );
       return true;
+    } catch {
+      await rollbackIfNeeded();
+      return false;
     } finally {
       peer.makingOffer = false;
     }
@@ -444,35 +480,11 @@ export const createDirectCallMediaNegotiation = (
       callbacks.broadcastSiblingCallState();
 
       if (needsFollowUpVideoReneg || needsFollowUpScreenReneg) {
-        let needsReneg = false;
-        if (needsFollowUpVideoReneg && ctx.localStream) {
-          const liveVideoTrack = ctx.localStream
-            .getVideoTracks()
-            .find(track => track.readyState !== 'ended');
-          if (liveVideoTrack) {
-            const camReneg = await attachOrReplaceCameraTrackOnPeer(
-              ctx,
-              peer,
-              liveVideoTrack,
-              ctx.localStream,
-            );
-            needsReneg = needsReneg || camReneg || !offerHasVideo;
-          }
-        }
-        if (needsFollowUpScreenReneg && ctx.localScreenStream) {
-          const liveScreenTrack = ctx.localScreenStream
-            .getVideoTracks()
-            .find(track => track.readyState !== 'ended');
-          if (liveScreenTrack) {
-            const screenReneg = await attachOrReplaceScreenTrackOnPeer(
-              ctx,
-              peer,
-              liveScreenTrack,
-              ctx.localScreenStream,
-            );
-            needsReneg = needsReneg || screenReneg;
-          }
-        }
+        const needsReneg = await reattachLiveVideoTracksOnPeer(ctx, peer, {
+          camera: needsFollowUpVideoReneg,
+          screen: needsFollowUpScreenReneg,
+          forceCameraReneg: !offerHasVideo,
+        });
         if (needsReneg) {
           await send1to1RenegotiationOfferInternal(peer);
         }
@@ -521,10 +533,16 @@ export const createDirectCallMediaNegotiation = (
 
       applyRemoteDualVideoMetadata(resolvedPeer, parsedAnswer);
       hintPeerVideoCodecFromSdp(resolvedPeer, answerSdp);
-      await resolvedPeer.pc.setRemoteDescription({
-        type: 'answer',
-        sdp: answerSdp,
-      });
+      try {
+        await resolvedPeer.pc.setRemoteDescription({
+          type: 'answer',
+          sdp: answerSdp,
+        });
+      } catch {
+        return;
+      }
+      clearPeerRenegotiationWatchdog(resolvedPeer);
+      resolvedPeer.renegotiationWatchdogAttempts = 0;
       resolvedPeer.remoteDescriptionSet = true;
       await flushPendingRemoteIce(resolvedPeer);
 
@@ -577,16 +595,32 @@ export const createDirectCallMediaNegotiation = (
     const signal = parse1to1MediaStateSignal(decrypted);
     if (!signal) return;
 
-    applyRemoteDualVideoMetadata(peer, signal);
-    ctx.stateSink.upsertParticipant({
-      chiave: peer.key,
-      tacitusId: frame.fromId,
-      ...(peer.deviceId ? { deviceId: peer.deviceId } : {}),
-      ...resolveRemoteVideoFlags(signal),
-      audioMuto: signal.audioMuto,
-    });
+    const applyMediaStateParticipantUpdate = (): boolean => {
+      const latestActive = ctx.stateSink.getState().chiamataAttiva;
+      const prevParticipant = latestActive?.partecipanti[peer.key];
+      const remoteFlags = resolveRemoteVideoFlags(signal);
+      applyRemoteDualVideoMetadata(peer, signal);
+      ctx.stateSink.upsertParticipant({
+        chiave: peer.key,
+        tacitusId: frame.fromId,
+        ...(peer.deviceId ? { deviceId: peer.deviceId } : {}),
+        ...remoteFlags,
+        audioMuto: signal.audioMuto,
+      });
+      return (
+        (remoteFlags.condivisioneSchermo &&
+          !prevParticipant?.condivisioneSchermo) ||
+        (remoteFlags.video && !prevParticipant?.video)
+      );
+    };
 
     if (signal.renegotiateOfferSdp) {
+      if (
+        signal.offerSeq !== undefined &&
+        signal.offerSeq < peer.lastRemoteOfferSeq
+      ) {
+        return;
+      }
       let offerSdp: string;
       try {
         offerSdp = await decompressTextDeflateB64(signal.renegotiateOfferSdp);
@@ -602,30 +636,20 @@ export const createDirectCallMediaNegotiation = (
         peer.makingOffer || peer.pc.getSignalingState() !== 'stable';
       if (offerCollision) {
         if (!isPolitePeer(ctx, peer.key)) {
-          // Impolite peer ignores colliding remote offer.
+          // Impolite peer ignores colliding remote offer BEFORE mutating remote dual-video metadata.
           return;
         }
-        const hasLocalCamera =
-          ctx.localStream
-            ?.getVideoTracks()
-            .some(track => track.readyState !== 'ended') ?? false;
-        const hasLocalScreen =
-          ctx.localScreenStream
-            ?.getVideoTracks()
-            .some(track => track.readyState !== 'ended') ?? false;
-        if (
-          hasLocalCamera ||
-          hasLocalScreen ||
-          peer.pendingLocalRenegotiation
-        ) {
-          peer.needsPostRollbackRenegotiation = true;
-        }
-        try {
-          await peer.pc.setLocalDescription({ type: 'rollback' });
-        } catch {
-          // Guard compatibility if rollback is unsupported by a peer connection shim.
-        }
+        markPostRollbackRenegotiationIfNeeded(ctx, peer);
+        await rollbackLocalOfferSafely(ctx, peer);
       }
+
+      if (signal.offerSeq !== undefined) {
+        peer.lastRemoteOfferSeq = Math.max(
+          peer.lastRemoteOfferSeq,
+          signal.offerSeq,
+        );
+      }
+      const videoOrScreenBecameActive = applyMediaStateParticipantUpdate();
 
       hintPeerVideoCodecFromSdp(peer, offerSdp);
       await peer.pc.setRemoteDescription({
@@ -637,7 +661,11 @@ export const createDirectCallMediaNegotiation = (
 
       const answer = await peer.pc.createAnswer();
       await peer.pc.setLocalDescription(answer);
+      peer.renegotiationWatchdogAttempts = 0;
       syncRemoteStreamFromReceivers(ctx, peer);
+      if (videoOrScreenBecameActive) {
+        peer.sframe?.requestKeyFrame?.();
+      }
       const answerSdp = answer.sdp ?? '';
       hintPeerVideoCodecFromSdp(peer, answerSdp);
       const localFp = canonicalSdpDtlsFingerprint(answerSdp);
@@ -645,37 +673,28 @@ export const createDirectCallMediaNegotiation = (
         await send1to1MediaStateToPeer(peer, {
           renegotiateAnswerSdp: answerSdp,
           dtlsFingerprint: localFp,
+          ...(signal.offerSeq !== undefined
+            ? { offerSeq: signal.offerSeq }
+            : {}),
         });
       }
 
       if (peer.needsPostRollbackRenegotiation) {
         peer.needsPostRollbackRenegotiation = false;
-        const liveCameraTrack = ctx.localStream
-          ?.getVideoTracks()
-          .find(track => track.readyState !== 'ended');
-        if (liveCameraTrack && ctx.localStream) {
-          await attachOrReplaceCameraTrackOnPeer(
-            ctx,
-            peer,
-            liveCameraTrack,
-            ctx.localStream,
-          );
-        }
-        const liveScreenTrack = ctx.localScreenStream
-          ?.getVideoTracks()
-          .find(track => track.readyState !== 'ended');
-        if (liveScreenTrack && ctx.localScreenStream) {
-          await attachOrReplaceScreenTrackOnPeer(
-            ctx,
-            peer,
-            liveScreenTrack,
-            ctx.localScreenStream,
-          );
-        }
+        await reattachLiveVideoTracksOnPeer(ctx, peer, {
+          camera: true,
+          screen: true,
+        });
         await send1to1RenegotiationOfferInternal(peer);
       }
     } else if (signal.renegotiateAnswerSdp) {
       if (peer.pc.getSignalingState() !== 'have-local-offer') {
+        return;
+      }
+      if (
+        signal.offerSeq !== undefined &&
+        signal.offerSeq !== peer.lastLocalOfferSeq
+      ) {
         return;
       }
       let answerSdp: string;
@@ -689,15 +708,30 @@ export const createDirectCallMediaNegotiation = (
         return;
       }
       hintPeerVideoCodecFromSdp(peer, answerSdp);
-      await peer.pc.setRemoteDescription({
-        type: 'answer',
-        sdp: answerSdp,
-      });
+      try {
+        await peer.pc.setRemoteDescription({
+          type: 'answer',
+          sdp: answerSdp,
+        });
+      } catch {
+        return;
+      }
+      clearPeerRenegotiationWatchdog(peer);
+      peer.renegotiationWatchdogAttempts = 0;
+      const videoOrScreenBecameActive = applyMediaStateParticipantUpdate();
+      if (videoOrScreenBecameActive) {
+        peer.sframe?.requestKeyFrame?.();
+      }
       await flushPendingRemoteIce(peer);
 
       if (peer.pendingLocalRenegotiation) {
         peer.pendingLocalRenegotiation = false;
         await send1to1RenegotiationOfferInternal(peer);
+      }
+    } else {
+      const videoOrScreenBecameActive = applyMediaStateParticipantUpdate();
+      if (videoOrScreenBecameActive) {
+        peer.sframe?.requestKeyFrame?.();
       }
     }
   };

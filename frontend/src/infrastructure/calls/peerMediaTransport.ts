@@ -27,12 +27,14 @@ import {
   type GroupOfferOrAnswerSignal,
   type SiblingWebRtcIceSignal,
 } from './callSignals';
+import { clearPeerRenegotiationWatchdog } from './peerOfferRecovery';
 import {
   applyRemoteDualVideoMetadata,
   attachLocalTracksToPeer,
   attachOrReplaceCameraTrackOnPeer,
   attachOrReplaceScreenTrackOnPeer,
   buildLocalVideoSignalFields,
+  cleanupOrphanedScreenTransceiverAfterRollback,
   clearCameraTrackOnPeer,
   clearScreenTrackOnPeer,
   ensureRecvOnlyTransceiversForOffer,
@@ -57,6 +59,7 @@ export {
   attachOrReplaceCameraTrackOnPeer,
   attachOrReplaceScreenTrackOnPeer,
   buildLocalVideoSignalFields,
+  cleanupOrphanedScreenTransceiverAfterRollback,
   clearCameraTrackOnPeer,
   clearScreenTrackOnPeer,
   ensureRecvOnlyTransceiversForOffer,
@@ -83,6 +86,7 @@ export type PeerTransportCallbacks = {
     peer: PeerSession,
     options?: { iceRestart?: boolean; allowRetryHaveLocalOffer?: boolean },
   ) => Promise<boolean>;
+  on1to1PeerDisconnected?: (callId: string) => void;
 };
 
 export const createEmptyMediaStream = (): MediaStream => {
@@ -153,7 +157,13 @@ export const clearPeerHandshakeWatchdog = (peer: PeerSession): void => {
 };
 
 export const closePeerSession = (peer: PeerSession): void => {
+  peer.locallyClosed = true;
   clearPeerHandshakeWatchdog(peer);
+  clearPeerRenegotiationWatchdog(peer);
+  if (peer.keyFrameTimer !== undefined) {
+    clearTimeout(peer.keyFrameTimer);
+    peer.keyFrameTimer = undefined;
+  }
   if (peer.iceDisconnectTimer !== undefined) {
     clearTimeout(peer.iceDisconnectTimer);
     peer.iceDisconnectTimer = undefined;
@@ -175,6 +185,7 @@ export const cleanupActiveCallResources = (ctx: CallRuntimeContext): void => {
   ctx.awaitingGroupRejoinConfirm = undefined;
   ctx.localCameraClaimedAt = 0;
   ctx.localScreenClaimedAt = 0;
+  ctx.screenSharePickerPending = false;
   ctx.lastSiblingCameraClaim = undefined;
   ctx.lastSiblingScreenClaim = undefined;
   ctx.groupEpochQueue = Promise.resolve();
@@ -423,6 +434,17 @@ export const syncRemoteStreamFromReceivers = (
   }
 };
 
+const hasOtherConnectedRemotePeer = (
+  ctx: CallRuntimeContext,
+  excludeKey: string,
+): boolean =>
+  Array.from(ctx.peers.values()).some(
+    other =>
+      other.key !== excludeKey &&
+      !other.isOwnSibling &&
+      other.pc.getConnectionState() === 'connected',
+  );
+
 export const triggerIceRestartForPeer = async (
   ctx: CallRuntimeContext,
   callbacks: PeerTransportCallbacks,
@@ -433,9 +455,19 @@ export const triggerIceRestartForPeer = async (
   if (ctx.peers.get(peer.key) !== peer) return;
   if (isPolitePeer(ctx, peer.key)) return;
   if (!peer.remoteDescriptionSet) return;
-  if (peer.iceRestartCount >= MAX_ICE_RESTARTS_PER_PEER) return;
   const active = ctx.stateSink.getState().chiamataAttiva;
   if (!active || active.scopeKind !== scopeKind || active.scopeId !== scopeId) {
+    return;
+  }
+  if (peer.iceRestartCount >= MAX_ICE_RESTARTS_PER_PEER) {
+    if (
+      scopeKind === 'contatto' &&
+      !peer.isOwnSibling &&
+      peer.pc.getConnectionState() === 'failed' &&
+      !hasOtherConnectedRemotePeer(ctx, peer.key)
+    ) {
+      callbacks.on1to1PeerDisconnected?.(active.callId);
+    }
     return;
   }
   peer.iceRestartCount += 1;
@@ -533,6 +565,9 @@ export const createPeerSession = (
     needsScreenSyncAfterConnect: false,
     iceRestartCount: 0,
     handshakeWatchdogAttempts: 0,
+    renegotiationWatchdogAttempts: 0,
+    lastLocalOfferSeq: 0,
+    lastRemoteOfferSeq: 0,
     remoteStream,
     remoteScreenStream,
     remoteDualVideoSupported: false,
@@ -649,6 +684,7 @@ export const createPeerSession = (
   });
 
   pc.onConnectionStateChange(state => {
+    if (session.locallyClosed || ctx.peers.get(session.key) !== session) return;
     const currentActive = ctx.stateSink.getState().chiamataAttiva;
     if (!currentActive || currentActive.callId !== params.callId) return;
     if (state === 'connected') {
@@ -682,6 +718,15 @@ export const createPeerSession = (
         connesso: false,
         parlando: false,
       });
+      if (
+        params.scopeKind === 'contatto' &&
+        !session.isOwnSibling &&
+        session.iceRestartCount >= MAX_ICE_RESTARTS_PER_PEER &&
+        !hasOtherConnectedRemotePeer(ctx, session.key)
+      ) {
+        callbacks.on1to1PeerDisconnected?.(params.callId);
+        return;
+      }
       void triggerIceRestartForPeer(
         ctx,
         callbacks,
@@ -689,6 +734,18 @@ export const createPeerSession = (
         params.scopeKind,
         params.scopeId,
       );
+    } else if (state === 'closed') {
+      if (session.iceDisconnectTimer !== undefined) {
+        clearTimeout(session.iceDisconnectTimer);
+        session.iceDisconnectTimer = undefined;
+      }
+      if (
+        params.scopeKind === 'contatto' &&
+        !session.isOwnSibling &&
+        !hasOtherConnectedRemotePeer(ctx, session.key)
+      ) {
+        callbacks.on1to1PeerDisconnected?.(params.callId);
+      }
     } else if (state === 'disconnected') {
       ctx.stateSink.upsertParticipant({
         chiave: session.key,

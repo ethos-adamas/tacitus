@@ -626,6 +626,7 @@ type SFrameSpyRecord = {
   videoCodecs: string[];
   attachedSenders: Set<RTCRtpSender>;
   attachedReceivers: Set<RTCRtpReceiver>;
+  keyFrameRequests: number;
   passthrough: boolean;
   closed: boolean;
 };
@@ -770,6 +771,7 @@ const createDistributedChaosNetwork = () => {
           videoCodecs: [],
           attachedSenders: new Set(),
           attachedReceivers: new Set(),
+          keyFrameRequests: 0,
           passthrough: false,
           closed: false,
         };
@@ -787,6 +789,9 @@ const createDistributedChaosNetwork = () => {
           },
           setVideoCodec: codec => {
             record.videoCodecs.push(codec);
+          },
+          requestKeyFrame: () => {
+            record.keyFrameRequests += 1;
           },
           attachToSender: sender => {
             record.attachedSenders.add(sender);
@@ -2364,6 +2369,252 @@ describe('Layer 1 — Distributed Multi-Node Call Chaos Simulator', () => {
         .getRemoteScreenStream(aliceLaptop.key)
         ?.getVideoTracks(),
     ).toHaveLength(1);
+
+    net.disposeAll();
+  });
+
+  it('14. Dual screen-share close -> re-open (Alice & Bob aprono entrambi -> chiudono entrambi -> Bob riapre -> Alice riapre) con keyframe su riuso e ricevitore', async () => {
+    // Given: chiamata 1:1 connessa tra Alice e Bob con supporto display media
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const net = createDistributedChaosNetwork();
+      const alice = net.addNode({
+        name: 'alice',
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-a',
+        fingerprint: makeFingerprint('A1'),
+      });
+      const bob = net.addNode({
+        name: 'bob',
+        tacitusId: BOB_ID,
+        deviceId: 'dev-b',
+        fingerprint: makeFingerprint('B1'),
+      });
+
+      await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+      await net.drain();
+      await bob.manager.accettaChiamataInArrivo({ video: false });
+      await net.drain();
+      net.markAllPeersConnected();
+
+      // When: entrambi aprono condivisione schermo
+      await alice.manager.alternaCondivisioneSchermo();
+      await net.drain();
+      await bob.manager.alternaCondivisioneSchermo();
+      await net.drain();
+
+      expect(
+        alice.store.getState().chiamate.chiamataAttiva?.partecipanti[bob.key]
+          ?.condivisioneSchermo,
+      ).toBe(true);
+      expect(
+        bob.store.getState().chiamate.chiamataAttiva?.partecipanti[alice.key]
+          ?.condivisioneSchermo,
+      ).toBe(true);
+      expect(
+        alice.manager.getRemoteScreenStream(bob.key)?.getVideoTracks(),
+      ).toHaveLength(1);
+      expect(
+        bob.manager.getRemoteScreenStream(alice.key)?.getVideoTracks(),
+      ).toHaveLength(1);
+
+      // When: entrambi chiudono condivisione schermo
+      await alice.manager.alternaCondivisioneSchermo();
+      await net.drain();
+      await bob.manager.alternaCondivisioneSchermo();
+      await net.drain();
+
+      expect(
+        alice.store.getState().chiamate.chiamataAttiva
+          ?.condivisioneSchermoLocale,
+      ).toBe(false);
+      expect(
+        bob.store.getState().chiamate.chiamataAttiva?.condivisioneSchermoLocale,
+      ).toBe(false);
+      expect(
+        alice.store.getState().chiamate.chiamataAttiva?.partecipanti[bob.key]
+          ?.condivisioneSchermo,
+      ).toBe(false);
+      expect(
+        bob.store.getState().chiamate.chiamataAttiva?.partecipanti[alice.key]
+          ?.condivisioneSchermo,
+      ).toBe(false);
+
+      const aliceKfBefore = alice.sframeRecords[0].keyFrameRequests;
+      const bobKfBefore = bob.sframeRecords[0].keyFrameRequests;
+
+      // When: Bob riapre condivisione schermo (riuso track), poi Alice riapre condivisione schermo (riuso track)
+      await bob.manager.alternaCondivisioneSchermo();
+      await net.drain();
+      await vi.advanceTimersByTimeAsync(200);
+
+      await alice.manager.alternaCondivisioneSchermo();
+      await net.drain();
+      await vi.advanceTimersByTimeAsync(200);
+
+      // Then: entrambi sono di nuovo in sharing stabile, entrambi vedono lo schermo remoto, e i keyframe (sender immediato + 180ms + receiver PLI) sono stati richiesti
+      expect(alice.peerConnections[0].port.getSignalingState()).toBe('stable');
+      expect(bob.peerConnections[0].port.getSignalingState()).toBe('stable');
+      expect(
+        alice.store.getState().chiamate.chiamataAttiva
+          ?.condivisioneSchermoLocale,
+      ).toBe(true);
+      expect(
+        bob.store.getState().chiamate.chiamataAttiva?.condivisioneSchermoLocale,
+      ).toBe(true);
+      expect(
+        alice.store.getState().chiamate.chiamataAttiva?.partecipanti[bob.key]
+          ?.condivisioneSchermo,
+      ).toBe(true);
+      expect(
+        bob.store.getState().chiamate.chiamataAttiva?.partecipanti[alice.key]
+          ?.condivisioneSchermo,
+      ).toBe(true);
+      expect(
+        alice.manager.getRemoteScreenStream(bob.key)?.getVideoTracks(),
+      ).toHaveLength(1);
+      expect(
+        bob.manager.getRemoteScreenStream(alice.key)?.getVideoTracks(),
+      ).toHaveLength(1);
+      // Sender: 1 immediato + 1 dopo 180ms; Receiver: 1 su transizione false->true => >= 3 richieste per ciascun peer!
+      expect(
+        bob.sframeRecords[0].keyFrameRequests - bobKfBefore,
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        alice.sframeRecords[0].keyFrameRequests - aliceKfBefore,
+      ).toBeGreaterThanOrEqual(3);
+
+      net.disposeAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('15. Glare simultaneo screen-share: impedisce metadata poisoning sull impolite, pulisce rollback e ignora offerSeq stantie', async () => {
+    // Given: chiamata 1:1 stabilita tra Alice (impolite) e Bob (polite)
+    const net = createDistributedChaosNetwork();
+    const alice = net.addNode({
+      name: 'alice',
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: makeFingerprint('A2'),
+    });
+    const bob = net.addNode({
+      name: 'bob',
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: makeFingerprint('B2'),
+    });
+
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+    await net.drain();
+    await bob.manager.accettaChiamataInArrivo({ video: false });
+    await net.drain();
+    net.markAllPeersConnected();
+    const callId = alice.store.getState().chiamate.chiamataAttiva!.callId;
+
+    // When: entrambi avviano screen-share nello stesso istante mentre i frame call.media_state sono trattenuti (glare reale)
+    net.heldSignalKinds.add('call.media_state');
+    await alice.manager.alternaCondivisioneSchermo();
+    await bob.manager.alternaCondivisioneSchermo();
+
+    expect(alice.peerConnections[0].port.getSignalingState()).toBe(
+      'have-local-offer',
+    );
+    expect(bob.peerConnections[0].port.getSignalingState()).toBe(
+      'have-local-offer',
+    );
+
+    // Consegna l'offerta collidente di Bob ad Alice (impolite): Alice deve ignorarla SENZA inquinare metadata/partecipante
+    const bobOfferToAliceIdx = net.queue.findIndex(
+      e =>
+        e.label === 'call.media_state' &&
+        e.fromNodeKey === bob.key &&
+        e.toNodeKey === alice.key,
+    );
+    expect(bobOfferToAliceIdx).toBeGreaterThanOrEqual(0);
+    const [bobOfferEnvelope] = net.queue.splice(bobOfferToAliceIdx, 1);
+    await bobOfferEnvelope.deliver();
+    expect(
+      alice.store.getState().chiamate.chiamataAttiva?.partecipanti[bob.key]
+        ?.condivisioneSchermo,
+    ).toBe(false);
+
+    // Ora rilascia tutti i segnali: Bob (polite) esegue rollback, accetta offerta Alice e rinegozia il proprio schermo
+    await net.deliverHeldByLabel('call.media_state');
+
+    // Then: entrambi convergono a stable e ricevono reciprocamente gli schermi
+    expect(alice.peerConnections[0].port.getSignalingState()).toBe('stable');
+    expect(bob.peerConnections[0].port.getSignalingState()).toBe('stable');
+    expect(
+      bob.peerConnections[0].localDescriptions.some(d => d.type === 'rollback'),
+    ).toBe(true);
+    expect(
+      alice.store.getState().chiamate.chiamataAttiva?.partecipanti[bob.key]
+        ?.condivisioneSchermo,
+    ).toBe(true);
+    expect(
+      bob.store.getState().chiamate.chiamataAttiva?.partecipanti[alice.key]
+        ?.condivisioneSchermo,
+    ).toBe(true);
+
+    // When: iniettiamo un'offerta stantia (offerSeq inferiore) su Alice
+    const staleOfferSdp = `v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=stale\r\na=fingerprint:${bob.fingerprint}\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=sendrecv\r\n`;
+    const aliceRemoteDescBefore =
+      alice.peerConnections[0].remoteDescriptions.length;
+    await alice.manager.gestisciStatoMediaRicevuto({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-b',
+      callId,
+      body: `enc1:${JSON.stringify({
+        kind: 'call.media_state',
+        video: false,
+        cameraVideo: false,
+        screenShare: false,
+        audioMuto: false,
+        dualVideoSupported: true,
+        renegotiateOfferSdp: staleOfferSdp,
+        dtlsFingerprint: bob.fingerprint,
+        offerSeq: 1,
+      })}`,
+    });
+    // L'offerta post-rollback di Bob aveva offerSeq: 2 -> offerSeq: 1 DEVE essere ignorata
+    expect(alice.peerConnections[0].remoteDescriptions.length).toBe(
+      aliceRemoteDescBefore,
+    );
+    expect(
+      alice.store.getState().chiamate.chiamataAttiva?.partecipanti[bob.key]
+        ?.condivisioneSchermo,
+    ).toBe(true);
+
+    // Inietta anche una risposta stantia con offerSeq errato mentre Alice e in have-local-offer
+    net.heldSignalKinds.add('call.media_state');
+    await alice.manager.alternaWebcam();
+    expect(alice.peerConnections[0].port.getSignalingState()).toBe(
+      'have-local-offer',
+    );
+    await alice.manager.gestisciStatoMediaRicevuto({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-b',
+      callId,
+      body: `enc1:${JSON.stringify({
+        kind: 'call.media_state',
+        video: false,
+        cameraVideo: false,
+        screenShare: true,
+        audioMuto: false,
+        dualVideoSupported: true,
+        renegotiateAnswerSdp: staleOfferSdp,
+        dtlsFingerprint: bob.fingerprint,
+        offerSeq: 1,
+      })}`,
+    });
+    // Risposta con offerSeq=1 viene ignorata (Alice resta in have-local-offer in attesa dell'answer corrente)
+    expect(alice.peerConnections[0].port.getSignalingState()).toBe(
+      'have-local-offer',
+    );
+    await net.deliverHeldByLabel('call.media_state');
+    expect(alice.peerConnections[0].port.getSignalingState()).toBe('stable');
 
     net.disposeAll();
   });

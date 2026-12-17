@@ -1074,8 +1074,9 @@ describe('sframeCodec — codec-aware video framing (H.264 Annex-B EBSP, VP8, co
 
     expect(encAudioOut).toHaveLength(5);
     expect(encVideoOut).toHaveLength(1);
-    // Header SFrame del primo frame video (dopo 00 00 00 01 65): keyId=1 (0x20), ctrLen=1, counter=0x00!
-    const videoEbsp = encVideoOut[0].subarray(5);
+    // Dopo 00 00 00 01 65: marker first_mb_in_slice=0 (0x80), poi header SFrame keyId=1 (0x20), ctrLen=1, counter=0x00!
+    expect(encVideoOut[0][5]).toBe(0x80);
+    const videoEbsp = encVideoOut[0].subarray(6);
     const videoSframe = removeEmulationPreventionBytes(videoEbsp);
     expect(videoSframe[0]).toBe(0x20);
     expect(videoSframe[1]).toBe(0x00);
@@ -2213,5 +2214,153 @@ describe('sframeCodec — codec-aware video framing (H.264 Annex-B EBSP, VP8, co
     await rxRuntime.handleMessage({ type: 'clear-keys' });
     txRuntime.dispose();
     rxRuntime.dispose();
+  });
+
+  it('impone MSB 1 (first_mb_in_slice = 0) su ogni VCL NAL H.264 cifrato anche a keyId=0 e counter=0 e fa round-trip integro', async () => {
+    // Given: mittente/destinatario con keyId=0 (header SFrame grezzo 0x00) e vari VCL NAL (1..5) con SPS/PPS non-VCL
+    const secret = new Uint8Array(32).fill(0x42);
+    const sc4 = new Uint8Array([0x00, 0x00, 0x00, 0x01]);
+    const sc3 = new Uint8Array([0x00, 0x00, 0x01]);
+    const sps = new Uint8Array([0x67, 0x42, 0xe0, 0x1f]);
+    const pps = new Uint8Array([0x68, 0xce, 0x3c, 0x80]);
+
+    const extractNalUnits = (buf: Uint8Array): Uint8Array[] => {
+      const units: Uint8Array[] = [];
+      const offsets: Array<{ payloadStart: number; startCodeStart: number }> =
+        [];
+      for (let i = 0; i + 2 < buf.length; i += 1) {
+        if (buf[i] === 0x00 && buf[i + 1] === 0x00 && buf[i + 2] === 0x01) {
+          const isFour = i > 0 && buf[i - 1] === 0x00;
+          offsets.push({
+            startCodeStart: isFour ? i - 1 : i,
+            payloadStart: i + 3,
+          });
+          i += 2;
+        }
+      }
+      for (let idx = 0; idx < offsets.length; idx += 1) {
+        const start = offsets[idx].payloadStart;
+        const end =
+          idx + 1 < offsets.length
+            ? offsets[idx + 1].startCodeStart
+            : buf.length;
+        units.push(buf.subarray(start, end));
+      }
+      return units;
+    };
+
+    // When / Then: per ogni keyId 0..7 e VCL NAL type 1..5, il primo byte dopo il NAL header ha MSB 1 (first_mb_in_slice === 0)
+    for (let keyId = 0; keyId <= 7; keyId += 1) {
+      const sender = await createSFrameSender(secret, keyId, 0n);
+      const receiver = await createSFrameReceiver(secret, keyId);
+      for (const nalHeader of [0x41, 0x42, 0x43, 0x44, 0x65]) {
+        const vcl = new Uint8Array([
+          nalHeader,
+          0x00,
+          0x00,
+          0x03,
+          0x01,
+          0x00,
+          0x00,
+          0x03,
+          keyId,
+          0xaa,
+        ]);
+        const frame = concatBytes(sc4, sps, sc3, pps, sc4, vcl);
+        const encrypted = await encryptH264AnnexBFrame(sender, frame);
+        const units = extractNalUnits(encrypted);
+        expect(units).toHaveLength(3);
+        const encryptedVcl = units[2];
+        expect(encryptedVcl[0]).toBe(nalHeader);
+        const nalPayload = encryptedVcl.subarray(1);
+        expect(nalPayload[0] & 0x80).toBe(0x80);
+        expect(nalPayload[0]).toBe(0x80);
+        expect(hasForbiddenStartCodeSequence(nalPayload)).toBe(false);
+        expect(await decryptH264AnnexBFrame(receiver, encrypted)).toEqual(
+          frame,
+        );
+      }
+
+      // When: un VCL NAL privo del marker 0x80 viene passato a decryptH264AnnexBFrame
+      const missingMarker = concatBytes(
+        sc4,
+        new Uint8Array([0x41, 0x00, 0x00, 0x11, 0x22]),
+      );
+      // Then: viene rifiutato con InvalidHeader
+      await expect(
+        decryptH264AnnexBFrame(receiver, missingMarker),
+      ).rejects.toMatchObject({ code: 'InvalidHeader' });
+
+      sender.dispose();
+      receiver.dispose();
+    }
+  });
+
+  it('gestisce request-keyframe nel worker sframeWorker su encrypt video/screen e decrypt video/screen (rate-limited) ignorando audio', async () => {
+    // Given: un worker runtime con stream audio/video/screen encrypt e decrypt attivi
+    let nowMs = 10_000;
+    const worker = createSFrameWorkerRuntime({ now: () => nowMs });
+    const genAudio = vi.fn(async () => 0);
+    const genVideo = vi.fn(async () => 0);
+    const genScreen = vi.fn(async () => 0);
+    const reqAudio = vi.fn(async () => undefined);
+    const reqVideo = vi.fn(async () => undefined);
+    const reqScreen = vi.fn(async () => undefined);
+
+    const openPipe = (
+      operation: 'encrypt' | 'decrypt',
+      kind: 'audio' | 'video' | 'screen',
+      hooks: {
+        generateKeyFrame?: () => Promise<number>;
+        sendKeyFrameRequest?: () => Promise<void>;
+      },
+    ) => {
+      let ctrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+      const readable = new ReadableStream<EncodedRtcFrameLike>({
+        start: c => {
+          ctrl = c;
+        },
+      });
+      const writable = new WritableStream<EncodedRtcFrameLike>({
+        write: () => {},
+      });
+      const done = worker.handleRtcTransform({
+        readable,
+        writable,
+        options: { operation, kind },
+        ...hooks,
+      });
+      return { ctrl, done };
+    };
+
+    const pipes = [
+      openPipe('encrypt', 'audio', { generateKeyFrame: genAudio }),
+      openPipe('encrypt', 'video', { generateKeyFrame: genVideo }),
+      openPipe('encrypt', 'screen', { generateKeyFrame: genScreen }),
+      openPipe('decrypt', 'audio', { sendKeyFrameRequest: reqAudio }),
+      openPipe('decrypt', 'video', { sendKeyFrameRequest: reqVideo }),
+      openPipe('decrypt', 'screen', { sendKeyFrameRequest: reqScreen }),
+    ];
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // When: inviamo request-keyframe una prima volta, subito una seconda entro 1000ms e una terza dopo 1000ms
+    await worker.handleMessage({ type: 'request-keyframe' });
+    await worker.handleMessage({ type: 'request-keyframe' });
+    nowMs += 1_000;
+    await worker.handleMessage({ type: 'request-keyframe' });
+
+    // Then: encrypt video & screen ricevono tutte e 3 le richieste; decrypt video & screen sono rate-limited a 2; audio mai toccato
+    expect(genAudio).not.toHaveBeenCalled();
+    expect(genVideo).toHaveBeenCalledTimes(3);
+    expect(genScreen).toHaveBeenCalledTimes(3);
+    expect(reqAudio).not.toHaveBeenCalled();
+    expect(reqVideo).toHaveBeenCalledTimes(2);
+    expect(reqScreen).toHaveBeenCalledTimes(2);
+
+    for (const pipe of pipes) {
+      pipe.ctrl.close();
+    }
+    await Promise.all(pipes.map(p => p.done));
+    worker.dispose();
   });
 });

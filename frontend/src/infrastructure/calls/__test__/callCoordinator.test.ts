@@ -259,6 +259,7 @@ type FakeSFrameRecord = {
   attachedReceivers: number;
   attachedSenderCalls: Array<{ sender: RTCRtpSender; kind?: string }>;
   attachedReceiverCalls: Array<{ receiver: RTCRtpReceiver; kind?: string }>;
+  keyFrameRequests: number;
   closed: boolean;
 };
 
@@ -320,6 +321,7 @@ const createFakeWebRtcEnvironment = (
         attachedReceivers: 0,
         attachedSenderCalls: [],
         attachedReceiverCalls: [],
+        keyFrameRequests: 0,
         closed: false,
       };
       sframeRecords.push(record);
@@ -345,6 +347,9 @@ const createFakeWebRtcEnvironment = (
           if (primaryCodec) {
             record.videoCodecs.push(primaryCodec);
           }
+        },
+        requestKeyFrame: () => {
+          record.keyFrameRequests += 1;
         },
         attachToSender: (sender, kind) => {
           if (options?.failAttachToSender) return false;
@@ -2953,5 +2958,403 @@ describe('callCoordinator & webrtcAdapter', () => {
     }
 
     alice.manager.dispose();
+  });
+
+  it('ignora il doppio clic rapido durante il picker OS di condivisione schermo, preserva user activation e richiede keyframe immediato + 180ms su riuso track', async () => {
+    // Given: chiamata 1:1 attiva tra Alice e Bob con transceivers abilitati e getDisplayMedia controllato
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const alice = createTestHarness({
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-a',
+        fingerprint: ALICE_FP,
+        enableTransceivers: true,
+        registerSiblingReceiver: () => {},
+      });
+      const bob = createTestHarness({
+        tacitusId: BOB_ID,
+        deviceId: 'dev-b',
+        fingerprint: BOB_FP,
+        enableTransceivers: true,
+        registerSiblingReceiver: () => {},
+      });
+
+      await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+      const invite = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+      bob.manager.gestisciChiamataRicevuta({
+        fromId: ALICE_ID,
+        fromDeviceId: 'dev-a',
+        callId: invite.callId,
+        video: false,
+        body: invite.body,
+      });
+      await bob.manager.accettaChiamataInArrivo({ video: false });
+      const accept = bob.relay.accettaChiamata.mock.calls[0][0];
+      await alice.manager.gestisciChiamataAccettata({
+        fromId: BOB_ID,
+        fromDeviceId: 'dev-b',
+        callId: invite.callId,
+        video: false,
+        body: accept.body,
+      });
+
+      let resolvePicker!: (stream: MediaStream) => void;
+      let getDisplayMediaCalls = 0;
+      alice.webrtc.adapter.getDisplayMedia = vi.fn(
+        () =>
+          new Promise<MediaStream>(resolve => {
+            getDisplayMediaCalls += 1;
+            resolvePicker = resolve;
+          }),
+      );
+
+      // When: Alice clicca due volte rapidamente mentre il picker OS e aperto
+      const firstClick = alice.manager.alternaCondivisioneSchermo();
+      // getDisplayMedia deve essere gia stato invocato in modo sincrono nel turno del primo clic (user activation)
+      expect(getDisplayMediaCalls).toBe(1);
+
+      const secondClick = alice.manager.alternaCondivisioneSchermo();
+      await secondClick;
+      expect(getDisplayMediaCalls).toBe(1);
+
+      // L'utente conferma lo schermo nel picker OS
+      const screenTrack1 = createFakeTrack('video', 'screen-track-1');
+      resolvePicker(createFakeStream([screenTrack1]));
+      await firstClick;
+
+      // Then: la condivisione schermo e attiva (NON uccisa dal secondo clic)
+      expect(
+        alice.store.getState().chiamate.chiamataAttiva
+          ?.condivisioneSchermoLocale,
+      ).toBe(true);
+
+      // Simula completamento negoziazione sul transceiver schermo (mid='2', currentDirection='sendonly')
+      const pcAlice = alice.webrtc.peerConnections[0];
+      const screenTx = pcAlice.transceivers.find(
+        t => t.sender.track === screenTrack1,
+      )!;
+      expect(screenTx).toBeDefined();
+      Object.assign(screenTx, { mid: '2', currentDirection: 'sendonly' });
+
+      // When: Alice chiude e poi riapre la condivisione schermo (riuso del transceiver esistente via replaceTrack)
+      await alice.manager.alternaCondivisioneSchermo();
+      expect(
+        alice.store.getState().chiamate.chiamataAttiva
+          ?.condivisioneSchermoLocale,
+      ).toBe(false);
+
+      const sframeAlice = alice.webrtc.sframeRecords[0];
+      const beforeKf = sframeAlice.keyFrameRequests;
+      const screenTrack2 = createFakeTrack('video', 'screen-track-2');
+      alice.webrtc.adapter.getDisplayMedia = vi.fn(async () =>
+        createFakeStream([screenTrack2]),
+      );
+
+      await alice.manager.alternaCondivisioneSchermo();
+
+      // Then: keyframe immediato subito dopo replaceTrack + secondo keyframe ritardato dopo ~180ms
+      expect(sframeAlice.keyFrameRequests).toBe(beforeKf + 1);
+      await vi.advanceTimersByTimeAsync(180);
+      expect(sframeAlice.keyFrameRequests).toBe(beforeKf + 2);
+
+      alice.manager.dispose();
+      bob.manager.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recupera dal rifiuto di replaceTrack sul transceiver schermo allocando un nuovo transceiver sendonly con SFrame e rinegoziazione', async () => {
+    // Given: chiamata 1:1 attiva con transceiver schermo gia negoziato e successivamente svuotato
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      enableTransceivers: true,
+      registerSiblingReceiver: () => {},
+    });
+    const bob = createTestHarness({
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: BOB_FP,
+      enableTransceivers: true,
+      registerSiblingReceiver: () => {},
+    });
+
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+    const invite = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+    bob.manager.gestisciChiamataRicevuta({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-a',
+      callId: invite.callId,
+      video: false,
+      body: invite.body,
+    });
+    await bob.manager.accettaChiamataInArrivo({ video: false });
+    const accept = bob.relay.accettaChiamata.mock.calls[0][0];
+    await alice.manager.gestisciChiamataAccettata({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-b',
+      callId: invite.callId,
+      video: false,
+      body: accept.body,
+    });
+
+    await alice.manager.alternaCondivisioneSchermo();
+    const pcAlice = alice.webrtc.peerConnections[0];
+    const oldScreenTx = pcAlice.transceivers.at(-1)!;
+    Object.assign(oldScreenTx, { mid: '2', currentDirection: 'sendonly' });
+    // Completa stato signaling a stable dopo l'offerta iniziale di screen share
+    await pcAlice.port.setRemoteDescription({
+      type: 'answer',
+      sdp: makeSdp(BOB_FP, 'answer'),
+    });
+    await alice.manager.alternaCondivisioneSchermo();
+
+    // Simula InvalidModificationError su replaceTrack del vecchio transceiver schermo
+    const invalidModErr = new Error('InvalidModificationError');
+    invalidModErr.name = 'InvalidModificationError';
+    vi.mocked(oldScreenTx.sender.replaceTrack).mockRejectedValueOnce(
+      invalidModErr,
+    );
+    const transceiversBefore = pcAlice.transceivers.length;
+    alice.relay.inviaStatoMediaChiamata.mockClear();
+
+    // When: Alice riapre la condivisione schermo
+    await alice.manager.alternaCondivisioneSchermo();
+
+    // Then: viene creato un nuovo transceiver sendonly, SFrame 'screen' viene agganciato al nuovo sender e parte un'offerta di rinegoziazione
+    expect(pcAlice.transceivers.length).toBe(transceiversBefore + 1);
+    const newScreenTx = pcAlice.transceivers.at(-1)!;
+    expect(newScreenTx.direction).toBe('sendonly');
+    expect(newScreenTx.sender.track?.kind).toBe('video');
+    expect(oldScreenTx.direction).toBe('inactive');
+    const attachedScreenSenders =
+      alice.webrtc.sframeRecords[0].attachedSenderCalls.filter(
+        c => c.kind === 'screen' && c.sender === newScreenTx.sender,
+      );
+    expect(attachedScreenSenders).toHaveLength(1);
+    const sentMediaBodies = alice.relay.inviaStatoMediaChiamata.mock.calls.map(
+      call => JSON.parse(call[0].body.replace(/^enc1:/, '')),
+    );
+    expect(
+      sentMediaBodies.some(
+        payload =>
+          payload.kind === 'call.media_state' &&
+          typeof payload.renegotiateOfferSdp === 'string' &&
+          payload.screenShare === true,
+      ),
+    ).toBe(true);
+
+    alice.manager.dispose();
+    bob.manager.dispose();
+  });
+
+  it('termina chiamata 1:1 attiva e in arrivo su gestisciContattoOffline senza chiudere le chiamate di gruppo', async () => {
+    // Given: chiamata 1:1 in arrivo su Bob da Alice
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      registerSiblingReceiver: () => {},
+    });
+    const bob = createTestHarness({
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: BOB_FP,
+      registerSiblingReceiver: () => {},
+    });
+
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+    const invite = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+    bob.manager.gestisciChiamataRicevuta({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-a',
+      callId: invite.callId,
+      video: false,
+      body: invite.body,
+    });
+    expect(bob.store.getState().chiamate.chiamataInArrivo?.callId).toBe(
+      invite.callId,
+    );
+
+    // When: Alice va offline mentre la chiamata sta squillando su Bob
+    bob.manager.gestisciContattoOffline(ALICE_ID);
+
+    // Then: Bob ferma la suoneria e pulisce la chiamata in arrivo
+    expect(bob.ringtone.stop).toHaveBeenCalled();
+    expect(bob.store.getState().chiamate.chiamataInArrivo).toBeUndefined();
+
+    // When: Bob va offline mentre Alice ha una chiamata 1:1 attiva/in uscita verso Bob
+    alice.relay.terminaChiamata.mockClear();
+    alice.manager.gestisciContattoOffline(BOB_ID);
+
+    // Then: la chiamata 1:1 di Alice termina pulitamente senza inviare terminaChiamata al contatto offline
+    expect(alice.store.getState().chiamate.chiamataAttiva).toBeUndefined();
+    expect(alice.store.getState().chiamate.erroreChiamata).toBe(
+      'Chiamata terminata: contatto disconnesso.',
+    );
+    expect(alice.relay.terminaChiamata).not.toHaveBeenCalled();
+
+    // When: Alice e in una chiamata di gruppo e Bob va offline
+    await alice.manager.entraChiamataGruppo(GROUP_ID, { video: false });
+    alice.manager.gestisciContattoOffline(BOB_ID);
+
+    // Then: la chiamata di gruppo rimane attiva
+    expect(alice.store.getState().chiamate.chiamataAttiva?.scopeKind).toBe(
+      'gruppo',
+    );
+
+    alice.manager.dispose();
+    bob.manager.dispose();
+  });
+
+  it('termina la chiamata 1:1 dopo esaurimento dei tentativi ICE restart e su stato peer closed', async () => {
+    // Given: chiamata 1:1 attiva e connessa tra Alice (impolite) e Bob (polite)
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      registerSiblingReceiver: () => {},
+    });
+    const bob = createTestHarness({
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: BOB_FP,
+      registerSiblingReceiver: () => {},
+    });
+
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+    const invite = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+    bob.manager.gestisciChiamataRicevuta({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-a',
+      callId: invite.callId,
+      video: false,
+      body: invite.body,
+    });
+    await bob.manager.accettaChiamataInArrivo({ video: false });
+    const accept = bob.relay.accettaChiamata.mock.calls[0][0];
+    await alice.manager.gestisciChiamataAccettata({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-b',
+      callId: invite.callId,
+      video: false,
+      body: accept.body,
+    });
+    const alicePc = alice.webrtc.peerConnections[0];
+    alicePc.emitConnectionState('connected');
+
+    // When: Alice riceve 3 failure ICE (consumando MAX_ICE_RESTARTS_PER_PEER = 3)
+    alicePc.emitConnectionState('failed');
+    alicePc.emitConnectionState('failed');
+    alicePc.emitConnectionState('failed');
+    expect(alice.store.getState().chiamate.chiamataAttiva).toBeDefined();
+
+    // When: arriva il 4o failed a ICE restart esauriti senza altri peer remoti connessi
+    alice.relay.terminaChiamata.mockClear();
+    alicePc.emitConnectionState('failed');
+
+    // Then: la chiamata 1:1 di Alice termina pulitamente
+    expect(alice.store.getState().chiamate.chiamataAttiva).toBeUndefined();
+    expect(alice.relay.terminaChiamata).toHaveBeenCalledWith(
+      expect.objectContaining({ toId: BOB_ID, reason: 'hangup' }),
+    );
+
+    // When: sul lato Bob (polite) la peer connection remota passa in stato 'closed'
+    bob.webrtc.peerConnections[0].emitConnectionState('closed');
+
+    // Then: anche la chiamata 1:1 di Bob termina pulitamente
+    expect(bob.store.getState().chiamate.chiamataAttiva).toBeUndefined();
+
+    alice.manager.dispose();
+    bob.manager.dispose();
+  });
+
+  it('esegue rollback di have-local-offer se l invio dell offerta di rinegoziazione fallisce e recupera con il watchdog 8s', async () => {
+    // Given: chiamata 1:1 stabilita (remoteDescriptionSet = true)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let failEncrypt = false;
+      const alice = createTestHarness({
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-a',
+        fingerprint: ALICE_FP,
+        enableTransceivers: true,
+        registerSiblingReceiver: () => {},
+      });
+      const origEncrypt1to1 = alice.crypto.encrypt1to1;
+      alice.crypto.encrypt1to1 = (peerId, payload, peerDeviceId) => {
+        if (failEncrypt) {
+          throw new Error('ratchet_unavailable');
+        }
+        return origEncrypt1to1(peerId, payload, peerDeviceId);
+      };
+      const bob = createTestHarness({
+        tacitusId: BOB_ID,
+        deviceId: 'dev-b',
+        fingerprint: BOB_FP,
+        enableTransceivers: true,
+        registerSiblingReceiver: () => {},
+      });
+
+      await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+      const invite = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+      bob.manager.gestisciChiamataRicevuta({
+        fromId: ALICE_ID,
+        fromDeviceId: 'dev-a',
+        callId: invite.callId,
+        video: false,
+        body: invite.body,
+      });
+      await bob.manager.accettaChiamataInArrivo({ video: false });
+      const accept = bob.relay.accettaChiamata.mock.calls[0][0];
+      await alice.manager.gestisciChiamataAccettata({
+        fromId: BOB_ID,
+        fromDeviceId: 'dev-b',
+        callId: invite.callId,
+        video: false,
+        body: accept.body,
+      });
+
+      const alicePc = alice.webrtc.peerConnections[0];
+      expect(alicePc.port.getSignalingState()).toBe('stable');
+
+      // When: la cifratura fallisce durante la rinegoziazione di condivisione schermo
+      failEncrypt = true;
+      await alice.manager.alternaCondivisioneSchermo();
+
+      // Then: setLocalDescription({ type: 'rollback' }) viene eseguito e la PC non resta bloccata in have-local-offer
+      expect(
+        alicePc.localDescriptions.some(desc => desc.type === 'rollback'),
+      ).toBe(true);
+      expect(alicePc.port.getSignalingState()).toBe('stable');
+
+      // When: la cifratura torna disponibile e Alice apre la webcam ma la risposta del peer remoto viene persa per 8s
+      failEncrypt = false;
+      alicePc.localDescriptions.length = 0;
+      alice.relay.inviaStatoMediaChiamata.mockClear();
+      await alice.manager.alternaWebcam(); // invia nuova offerta di rinegoziazione
+      expect(alicePc.port.getSignalingState()).toBe('have-local-offer');
+      const offersBeforeWatchdog = alicePc.localDescriptions.filter(
+        d => d.type === 'offer',
+      ).length;
+
+      // Advance 8s -> scatta il watchdog di rinegoziazione (rollback + re-offer)
+      await vi.advanceTimersByTimeAsync(8_000);
+      await vi.waitFor(() => {
+        expect(
+          alicePc.localDescriptions.some(desc => desc.type === 'rollback'),
+        ).toBe(true);
+        expect(
+          alicePc.localDescriptions.filter(d => d.type === 'offer').length,
+        ).toBeGreaterThan(offersBeforeWatchdog);
+      });
+
+      alice.manager.dispose();
+      bob.manager.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

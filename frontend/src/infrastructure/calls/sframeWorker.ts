@@ -71,6 +71,9 @@ export type SFrameWorkerControlMessage =
       primaryCodec?: VideoCodecHint;
     }
   | {
+      type: 'request-keyframe';
+    }
+  | {
       type: 'clear-keys';
     };
 
@@ -232,7 +235,9 @@ const isControlMessage = (
 ): value is SFrameWorkerControlMessage => {
   if (typeof value !== 'object' || value === null) return false;
   const record = value as Record<string, unknown>;
-  if (record.type === 'clear-keys') return true;
+  if (record.type === 'clear-keys' || record.type === 'request-keyframe') {
+    return true;
+  }
   if (
     record.type === 'set-passthrough' &&
     typeof record.enabled === 'boolean'
@@ -387,7 +392,7 @@ export const createSFrameWorkerRuntime = (
 
   type QueuedControlMessage = Exclude<
     SFrameWorkerControlMessage,
-    { type: 'set-video-codec' | 'set-video-codec-map' }
+    { type: 'set-video-codec' | 'set-video-codec-map' | 'request-keyframe' }
   >;
 
   type SyncVideoCodecControlMessage = Extract<
@@ -566,6 +571,17 @@ export const createSFrameWorkerRuntime = (
     if (disposed || !isControlMessage(raw)) return Promise.resolve();
     if (raw.type === 'set-video-codec' || raw.type === 'set-video-codec-map') {
       applyVideoCodecHintSync(raw);
+      return Promise.resolve();
+    }
+    if (raw.type === 'request-keyframe') {
+      for (const transformer of videoEncryptTransformers) {
+        triggerGenerateKeyFrame(transformer);
+      }
+      for (const slot of videoDecryptSlots) {
+        if (decryptStreams.has(slot) && !disposed) {
+          requestKeyFrameRateLimited(slot);
+        }
+      }
       return Promise.resolve();
     }
     return enqueueControl(() => applyMessage(raw));

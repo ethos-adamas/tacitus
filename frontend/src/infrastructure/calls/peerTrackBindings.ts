@@ -446,18 +446,28 @@ export const attachOrReplaceScreenTrackOnPeer = async (
       ) {
         screenTransceiver.direction = 'sendonly';
       }
-      await screenTransceiver.sender.replaceTrack(screenTrack);
-      peer.screenSender = screenTransceiver.sender;
-      if (peer.sframe && peer.sframeActive) {
-        if (!attachSFrameToSender(peer, screenTransceiver.sender, 'screen')) {
-          downgradePeerToDtlsOnly(ctx, peer);
+      try {
+        await screenTransceiver.sender.replaceTrack(screenTrack);
+        peer.screenSender = screenTransceiver.sender;
+        if (peer.sframe && peer.sframeActive) {
+          if (!attachSFrameToSender(peer, screenTransceiver.sender, 'screen')) {
+            downgradePeerToDtlsOnly(ctx, peer);
+          }
         }
+        return (
+          (screenTransceiver.currentDirection !== 'sendonly' &&
+            screenTransceiver.currentDirection !== 'sendrecv') ||
+          screenTransceiver.mid === null
+        );
+      } catch {
+        // Recover from InvalidModificationError / InvalidStateError by allocating a fresh sendonly transceiver.
+        try {
+          screenTransceiver.direction = 'inactive';
+        } catch {
+          // Ignore direction mutation errors on stopped transceivers.
+        }
+        peer.screenSender = undefined;
       }
-      return (
-        (screenTransceiver.currentDirection !== 'sendonly' &&
-          screenTransceiver.currentDirection !== 'sendrecv') ||
-        screenTransceiver.mid === null
-      );
     }
 
     const sender =
@@ -477,13 +487,17 @@ export const attachOrReplaceScreenTrackOnPeer = async (
   }
 
   if (peer.screenSender) {
-    await peer.screenSender.replaceTrack(screenTrack);
-    if (peer.sframe && peer.sframeActive) {
-      if (!attachSFrameToSender(peer, peer.screenSender, 'screen')) {
-        downgradePeerToDtlsOnly(ctx, peer);
+    try {
+      await peer.screenSender.replaceTrack(screenTrack);
+      if (peer.sframe && peer.sframeActive) {
+        if (!attachSFrameToSender(peer, peer.screenSender, 'screen')) {
+          downgradePeerToDtlsOnly(ctx, peer);
+        }
       }
+      return false;
+    } catch {
+      peer.screenSender = undefined;
     }
-    return false;
   }
 
   const sender = peer.pc.addTrack(screenTrack, screenStream);
@@ -494,6 +508,39 @@ export const attachOrReplaceScreenTrackOnPeer = async (
     }
   }
   return true;
+};
+
+export const cleanupOrphanedScreenTransceiverAfterRollback = (
+  ctx: CallRuntimeContext,
+  peer: PeerSession,
+): void => {
+  const hasLocalScreen =
+    ctx.localScreenStream
+      ?.getVideoTracks()
+      .some(track => track.readyState !== 'ended') ?? false;
+  if (hasLocalScreen) return;
+  const transceivers = peer.pc.getTransceivers?.();
+  if (!transceivers) return;
+  if (peer.screenSender !== undefined) {
+    const owned = transceivers.find(t => t.sender === peer.screenSender);
+    if (
+      !owned ||
+      owned.direction === 'stopped' ||
+      owned.currentDirection === 'stopped'
+    ) {
+      peer.screenSender = undefined;
+      return;
+    }
+  }
+  const screenTx = findActiveScreenTransceiver(transceivers, peer);
+  if (!screenTx) return;
+  if (screenTx.mid === null && screenTx.sender.track === null) {
+    try {
+      screenTx.direction = 'inactive';
+    } catch {
+      // Ignore read-only or stopped transceivers.
+    }
+  }
 };
 
 export const clearCameraTrackOnPeer = async (

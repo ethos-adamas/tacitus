@@ -306,6 +306,14 @@ impl Relay {
                 &revoca.target_device_id,
                 &target_session,
             ));
+            let remaining_devices = self.dispositivi_online_identita(&identita);
+            let became_offline = remaining_devices.is_empty();
+            eventi.extend(self.disconnetti_sessione_da_chiamate_dirette(
+                &identita,
+                &revoca.target_device_id,
+                &target_session,
+                became_offline,
+            ));
             eventi.push(EventoRelay::ChiudiSessione {
                 sessione: target_session,
                 motivo: MotivoChiusura::DispositivoRevocato,
@@ -324,8 +332,7 @@ impl Relay {
                     },
                 });
             }
-            let remaining_devices = self.dispositivi_online_identita(&identita);
-            let presenza = if remaining_devices.is_empty() {
+            let presenza = if became_offline {
                 Presenza::Offline
             } else {
                 Presenza::Online

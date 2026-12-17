@@ -510,6 +510,7 @@ impl Relay {
         destinatario: TacitusId,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
+        let mittente_device_id = self.device_id_della_sessione(sessione);
         if let Some(archivio) = self.archivio.as_ref()
             && (archivio
                 .rimuovi_relazione(&mittente, &destinatario)
@@ -534,6 +535,11 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
+        eventi.extend(self.chiudi_chiamate_dirette_tra(
+            &mittente,
+            Some(mittente_device_id),
+            &destinatario,
+        ));
         self.notifica_altre_sessioni_identita(
             &mittente,
             sessione,
@@ -560,6 +566,7 @@ impl Relay {
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
+        let mittente_device_id = self.device_id_della_sessione(sessione);
         if mittente == destinatario {
             return Err(ErroreRelay::RichiestaNonValida);
         }
@@ -612,6 +619,11 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
+        eventi.extend(self.chiudi_chiamate_dirette_tra(
+            &mittente,
+            Some(mittente_device_id),
+            &destinatario,
+        ));
         self.notifica_altre_sessioni_identita(
             &mittente,
             sessione,

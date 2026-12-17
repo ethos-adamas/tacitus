@@ -102,9 +102,14 @@ const CallStage = ({
   volumiPartecipanti,
 }: CallStageProps) => {
   const stageRef = useRef<HTMLElement | null>(null);
-  const [spotlightKey, setSpotlightKey] = useState<string | undefined>(
-    undefined,
-  );
+  const [spotlight, setSpotlight] = useState<
+    | {
+        callId: string;
+        chiave: string;
+        fitOverride?: AdattamentoVideoChiamata;
+      }
+    | undefined
+  >(undefined);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [openVolumeKey, setOpenVolumeKey] = useState<string | undefined>(
     undefined,
@@ -115,7 +120,6 @@ const CallStage = ({
   }>({ callId: chiamata.callId, fits: {} });
   const [tickNow, setTickNow] = useState<number>(() => Date.now());
   const [isMobile, setIsMobile] = useState<boolean>(readIsMobileViewport);
-  const prevRemoteScreenShareRef = useRef<Map<string, boolean> | null>(null);
 
   const isDualStreamMode =
     localScreenStream !== undefined || getRemoteScreenStream !== undefined;
@@ -181,28 +185,42 @@ const CallStage = ({
     };
   }, [chiamata.partecipanti, localTacitusId]);
 
-  useEffect(() => {
+  const [prevScreenShareMap, setPrevScreenShareMap] = useState<
+    ReadonlyMap<string, boolean>
+  >(() => {
+    const initial = new Map<string, boolean>();
+    for (const group of remoteGroups) {
+      initial.set(group.tacitusId, group.haCondivisioneSchermo);
+    }
+    return initial;
+  });
+
+  let screenShareChanged = prevScreenShareMap.size !== remoteGroups.length;
+  let newlySharingKey: string | undefined;
+  for (const group of remoteGroups) {
+    const prev = prevScreenShareMap.get(group.tacitusId);
+    if (prev !== group.haCondivisioneSchermo) {
+      screenShareChanged = true;
+    }
+    if (group.haCondivisioneSchermo && prev !== true) {
+      newlySharingKey = group.tacitusId;
+    }
+  }
+  if (screenShareChanged) {
     const next = new Map<string, boolean>();
     for (const group of remoteGroups) {
       next.set(group.tacitusId, group.haCondivisioneSchermo);
     }
-    if (prevRemoteScreenShareRef.current === null) {
-      prevRemoteScreenShareRef.current = next;
-      return;
-    }
-    let newlySharingKey: string | undefined;
-    for (const [chiave, isSharing] of next.entries()) {
-      if (isSharing && prevRemoteScreenShareRef.current.get(chiave) !== true) {
-        newlySharingKey = chiave;
-      }
-    }
-    prevRemoteScreenShareRef.current = next;
+    setPrevScreenShareMap(next);
     if (newlySharingKey !== undefined) {
-      setSpotlightKey(
-        isDualStreamMode ? `${newlySharingKey}::screen` : newlySharingKey,
-      );
+      setSpotlight({
+        callId: chiamata.callId,
+        chiave: isDualStreamMode
+          ? `${newlySharingKey}::screen`
+          : newlySharingKey,
+      });
     }
-  }, [isDualStreamMode, remoteGroups]);
+  }
 
   const participants = useMemo<CallParticipantTileData[]>(() => {
     const list: CallParticipantTileData[] = [];
@@ -488,8 +506,29 @@ const CallStage = ({
     return localFitState.callId === chiamata.callId ? localFitState.fits : {};
   }, [adattamentoVideoPartecipanti, chiamata.callId, localFitState]);
 
+  const activeSpotlight =
+    spotlight &&
+    spotlight.callId === chiamata.callId &&
+    participants.some(p => p.chiave === spotlight.chiave)
+      ? spotlight.chiave
+      : undefined;
+
   const handleChangeVideoFit = useCallback(
     (chiave: string, adattamento: AdattamentoVideoChiamata) => {
+      if (chiave === activeSpotlight) {
+        setSpotlight(current =>
+          current &&
+          current.callId === chiamata.callId &&
+          current.chiave === chiave
+            ? { ...current, fitOverride: adattamento }
+            : {
+                callId: chiamata.callId,
+                chiave,
+                fitOverride: adattamento,
+              },
+        );
+        return;
+      }
       if (onChangeParticipantVideoFit) {
         onChangeParticipantVideoFit(chiave, adattamento);
         return;
@@ -502,20 +541,28 @@ const CallStage = ({
         },
       }));
     },
-    [chiamata.callId, onChangeParticipantVideoFit],
+    [activeSpotlight, chiamata.callId, onChangeParticipantVideoFit],
   );
 
   const resolveTileVideoFit = useCallback(
-    (tile: CallParticipantTileData): AdattamentoVideoChiamata =>
-      effectiveFitMap[tile.chiave] ??
-      (tile.condivisioneSchermo ? 'contain' : 'cover'),
-    [effectiveFitMap],
+    (
+      tile: CallParticipantTileData,
+      isSpotlight: boolean,
+    ): AdattamentoVideoChiamata => {
+      if (isSpotlight) {
+        return spotlight?.callId === chiamata.callId &&
+          spotlight.chiave === tile.chiave &&
+          spotlight.fitOverride !== undefined
+          ? spotlight.fitOverride
+          : 'contain';
+      }
+      return (
+        effectiveFitMap[tile.chiave] ??
+        (tile.condivisioneSchermo ? 'contain' : 'cover')
+      );
+    },
+    [chiamata.callId, effectiveFitMap, spotlight],
   );
-
-  const activeSpotlight =
-    spotlightKey && participants.some(p => p.chiave === spotlightKey)
-      ? spotlightKey
-      : undefined;
 
   const activeOpenVolumeKey =
     openVolumeKey &&
@@ -557,9 +604,16 @@ const CallStage = ({
     onToggleExpand,
   ]);
 
-  const handleToggleSpotlight = useCallback((chiave: string) => {
-    setSpotlightKey(current => (current === chiave ? undefined : chiave));
-  }, []);
+  const handleToggleSpotlight = useCallback(
+    (chiave: string) => {
+      setSpotlight(current =>
+        current?.callId === chiamata.callId && current.chiave === chiave
+          ? undefined
+          : { callId: chiamata.callId, chiave },
+      );
+    },
+    [chiamata.callId],
+  );
 
   const handleVolumePopoverOpenChange = useCallback(
     (chiave: string, open: boolean) => {
@@ -674,7 +728,7 @@ const CallStage = ({
         key={participant.chiave}
         participant={participant}
         isSpotlight={isSpotlight}
-        videoFit={resolveTileVideoFit(participant)}
+        videoFit={resolveTileVideoFit(participant, isSpotlight)}
         contextMenuOpen={activeContextTarget?.chiave === participant.chiave}
         volume={clampVolumePartecipante(resolvedVolume)}
         volumePopoverOpen={activeOpenVolumeKey === participant.chiave}
@@ -806,7 +860,10 @@ const CallStage = ({
         participantName={activeContextParticipant?.nome}
         effectiveFit={
           activeContextParticipant
-            ? resolveTileVideoFit(activeContextParticipant)
+            ? resolveTileVideoFit(
+                activeContextParticipant,
+                activeContextParticipant.chiave === activeSpotlight,
+              )
             : 'cover'
         }
         stageRef={stageRef}

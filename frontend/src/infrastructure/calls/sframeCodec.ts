@@ -568,6 +568,7 @@ const START_CODE_3 = new Uint8Array([0x00, 0x00, 0x01]);
 const START_CODE_4 = new Uint8Array([0x00, 0x00, 0x00, 0x01]);
 const H264_VCL_SLICE_NON_IDR = 1;
 const H264_VCL_SLICE_IDR = 5;
+const H264_FIRST_MB_ZERO_MARKER = 0x80;
 const VP8_KEYFRAME_HEADER_LEN = 10;
 const VP8_DELTA_HEADER_LEN = 3;
 
@@ -695,7 +696,7 @@ const parseAnnexBNalUnits = (data: Uint8Array): AnnexBNalUnit[] => {
 };
 
 const isH264VclSliceNalType = (nalType: number): boolean =>
-  nalType === H264_VCL_SLICE_NON_IDR || nalType === H264_VCL_SLICE_IDR;
+  nalType >= H264_VCL_SLICE_NON_IDR && nalType <= H264_VCL_SLICE_IDR;
 
 const concatAnnexBNalUnits = (
   units: readonly AnnexBNalUnit[],
@@ -751,9 +752,11 @@ export const encryptH264AnnexBFrame = async (
     }
     const sframeBytes = await sender.encryptFrame(unit.payload.subarray(1));
     const ebsp = addEmulationPreventionBytes(sframeBytes);
-    const nextPayload = new Uint8Array(1 + ebsp.length);
+    const nextPayload = new Uint8Array(2 + ebsp.length);
     nextPayload[0] = nalHeader;
-    nextPayload.set(ebsp, 1);
+    // MSB 1 encodes Exp-Golomb first_mb_in_slice = 0 so RTP depacketizers never drop P-frames.
+    nextPayload[1] = H264_FIRST_MB_ZERO_MARKER;
+    nextPayload.set(ebsp, 2);
     encryptedUnits.push({
       startCodeLen: unit.startCodeLen,
       payload: nextPayload,
@@ -784,8 +787,17 @@ export const decryptH264AnnexBFrame = async (
       decryptedUnits.push(unit);
       continue;
     }
+    if (
+      unit.payload.length < 2 ||
+      unit.payload[1] !== H264_FIRST_MB_ZERO_MARKER
+    ) {
+      throw new SFrameError(
+        'InvalidHeader',
+        'missing H.264 first_mb_in_slice marker',
+      );
+    }
     const sframeBytes = removeEmulationPreventionBytes(
-      unit.payload.subarray(1),
+      unit.payload.subarray(2),
     );
     const decryptedSlice = await receiver.decryptFrame(sframeBytes);
     const nextPayload = new Uint8Array(1 + decryptedSlice.length);

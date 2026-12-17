@@ -615,6 +615,646 @@ async fn chiamata_uno_a_uno_solo_online_rifiuta_offline_non_contatti_bloccati_e_
 }
 
 #[tokio::test]
+async fn chiamata_uno_a_uno_termina_su_disconnessione_chiamato_e_chiamante() {
+    // Given: Alice and Bob matched as contacts with offline_delivery so relationships persist across reconnect
+    let srv = TestServer::start(|_| {}).await;
+    let dev_a = generate_device_id().unwrap();
+    let dev_b = generate_device_id().unwrap();
+
+    let (mut alice_ws, _, _, alice_tid, _) = connect_auth(
+        srv.address,
+        "alice",
+        41,
+        Some(&dev_a),
+        vec!["offline_delivery"],
+    )
+    .await;
+    let (mut bob_ws, _, _, bob_tid, _) = connect_auth(
+        srv.address,
+        "bob",
+        42,
+        Some(&dev_b),
+        vec!["offline_delivery"],
+    )
+    .await;
+    let _ = drain_until_type(&mut alice_ws, "queue.drained").await;
+    let _ = drain_until_type(&mut bob_ws, "queue.drained").await;
+    match_pair(&mut alice_ws, &alice_tid, &mut bob_ws, &bob_tid).await;
+
+    // When: Alice invites Bob and Bob accepts, establishing an active 1:1 call
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.invite",
+            "request_id": "disc-inv-1",
+            "to_id": bob_tid,
+            "call_id": "call-disc-callee-01",
+            "video": false,
+            "body": "cipher-offer-1",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "call.invited");
+
+    send_json(
+        &mut bob_ws,
+        json!({
+            "v": 5,
+            "type": "call.accept",
+            "request_id": "disc-acc-1",
+            "to_id": alice_tid,
+            "to_device_id": dev_a,
+            "call_id": "call-disc-callee-01",
+            "video": false,
+            "body": "cipher-answer-1",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.accepted");
+
+    // When: callee (Bob) drops his WebSocket mid-call without sending call.hangup
+    let _ = bob_ws.close(None).await;
+
+    // Then: caller (Alice) immediately receives call.ended(reason = "hangup")
+    let ended_for_alice = drain_until_type(&mut alice_ws, "call.ended").await;
+    assert_eq!(ended_for_alice["from_id"], bob_tid);
+    assert_eq!(ended_for_alice["from_device_id"], dev_b);
+    assert_eq!(ended_for_alice["call_id"], "call-disc-callee-01");
+    assert_eq!(ended_for_alice["reason"], "hangup");
+
+    // Given: Bob reconnects and establishes a second active 1:1 call with Alice
+    let (mut bob_ws, _, _, _, _) = connect_auth(
+        srv.address,
+        "bob",
+        42,
+        Some(&dev_b),
+        vec!["offline_delivery"],
+    )
+    .await;
+    let _ = drain_until_type(&mut bob_ws, "queue.drained").await;
+    let _ = drain_until_type(&mut alice_ws, "presence.changed").await;
+
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.invite",
+            "request_id": "disc-inv-2",
+            "to_id": bob_tid,
+            "call_id": "call-disc-caller-02",
+            "video": true,
+            "body": "cipher-offer-2",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "call.invited");
+
+    send_json(
+        &mut bob_ws,
+        json!({
+            "v": 5,
+            "type": "call.accept",
+            "request_id": "disc-acc-2",
+            "to_id": alice_tid,
+            "to_device_id": dev_a,
+            "call_id": "call-disc-caller-02",
+            "video": true,
+            "body": "cipher-answer-2",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.accepted");
+
+    // When: caller (Alice) drops her WebSocket mid-call without sending call.hangup
+    let _ = alice_ws.close(None).await;
+
+    // Then: callee (Bob) immediately receives call.ended(reason = "hangup")
+    let ended_for_bob = drain_until_type(&mut bob_ws, "call.ended").await;
+    assert_eq!(ended_for_bob["from_id"], alice_tid);
+    assert_eq!(ended_for_bob["from_device_id"], dev_a);
+    assert_eq!(ended_for_bob["call_id"], "call-disc-caller-02");
+    assert_eq!(ended_for_bob["reason"], "hangup");
+
+    let _ = bob_ws.close(None).await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn chiamata_uno_a_uno_squillante_termina_su_disconnessione_unico_dispositivo_chiamato() {
+    // Given: Alice and Bob matched as contacts, each on a single device
+    let srv = TestServer::start(|_| {}).await;
+    let dev_a = generate_device_id().unwrap();
+    let dev_b = generate_device_id().unwrap();
+
+    let (mut alice_ws, _, _, alice_tid, _) = connect_auth(
+        srv.address,
+        "alice",
+        43,
+        Some(&dev_a),
+        vec!["offline_delivery"],
+    )
+    .await;
+    let (mut bob_ws, _, _, bob_tid, _) = connect_auth(
+        srv.address,
+        "bob",
+        44,
+        Some(&dev_b),
+        vec!["offline_delivery"],
+    )
+    .await;
+    let _ = drain_until_type(&mut alice_ws, "queue.drained").await;
+    let _ = drain_until_type(&mut bob_ws, "queue.drained").await;
+    match_pair(&mut alice_ws, &alice_tid, &mut bob_ws, &bob_tid).await;
+
+    // When: Alice invites Bob (ringing, NOT accepted yet) and Bob's sole device disconnects
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.invite",
+            "request_id": "ring-inv-1",
+            "to_id": bob_tid,
+            "call_id": "call-ring-disc-01",
+            "video": false,
+            "body": "cipher-offer-ring",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "call.invited");
+
+    let _ = bob_ws.close(None).await;
+
+    // Then: Alice immediately receives call.ended(reason = "hangup") because callee went completely offline
+    let ended_for_alice = drain_until_type(&mut alice_ws, "call.ended").await;
+    assert_eq!(ended_for_alice["from_id"], bob_tid);
+    assert_eq!(ended_for_alice["from_device_id"], dev_b);
+    assert_eq!(ended_for_alice["call_id"], "call-ring-disc-01");
+    assert_eq!(ended_for_alice["reason"], "hangup");
+
+    // Given: Bob reconnects and Alice starts another ringing call
+    let (mut bob_ws, _, _, _, _) = connect_auth(
+        srv.address,
+        "bob",
+        44,
+        Some(&dev_b),
+        vec!["offline_delivery"],
+    )
+    .await;
+    let _ = drain_until_type(&mut bob_ws, "queue.drained").await;
+    let _ = drain_until_type(&mut alice_ws, "presence.changed").await;
+
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.invite",
+            "request_id": "ring-inv-2",
+            "to_id": bob_tid,
+            "call_id": "call-ring-disc-02",
+            "video": false,
+            "body": "cipher-offer-ring-2",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "call.invited");
+
+    // When: caller (Alice) disconnects while Bob is still ringing
+    let _ = alice_ws.close(None).await;
+
+    // Then: Bob immediately receives call.ended(reason = "hangup") to dismiss the incoming ring
+    let ended_for_bob = drain_until_type(&mut bob_ws, "call.ended").await;
+    assert_eq!(ended_for_bob["from_id"], alice_tid);
+    assert_eq!(ended_for_bob["from_device_id"], dev_a);
+    assert_eq!(ended_for_bob["call_id"], "call-ring-disc-02");
+    assert_eq!(ended_for_bob["reason"], "hangup");
+
+    let _ = bob_ws.close(None).await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn chiamata_uno_a_uno_multidispositivo_companion_sopravvive_a_primo_disconnect_e_termina_su_ultimo()
+ {
+    // Given: Alice (dev_a1) and Bob (dev_b1 + dev_b2) matched as contacts
+    let srv = TestServer::start(|_| {}).await;
+    let dev_a1 = generate_device_id().unwrap();
+    let dev_b1 = generate_device_id().unwrap();
+    let dev_b2 = generate_device_id().unwrap();
+
+    let (mut alice_ws, _, _, alice_tid, _) =
+        connect_auth(srv.address, "alice", 45, Some(&dev_a1), vec![]).await;
+    let (mut bob_ws1, bob_key, bob_doc, bob_tid, _) =
+        connect_auth(srv.address, "bob", 46, Some(&dev_b1), vec![]).await;
+    authorize_second_device(&mut bob_ws1, &bob_key, &bob_doc, &dev_b2).await;
+    let (mut bob_ws2, _, _, _, _) =
+        connect_auth(srv.address, "bob", 46, Some(&dev_b2), vec![]).await;
+    let _ = drain_until_type(&mut bob_ws1, "device.presence").await;
+
+    match_pair(&mut alice_ws, &alice_tid, &mut bob_ws1, &bob_tid).await;
+    let _ = drain_until_type(&mut bob_ws2, "contact.matched").await;
+
+    // When: Alice invites Bob, Bob B1 accepts, and Bob B2 joins as companion device via call.media_state
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.invite",
+            "request_id": "comp-inv-1",
+            "to_id": bob_tid,
+            "call_id": "call-companion-01",
+            "video": true,
+            "body": "cipher-offer-comp",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut bob_ws1).await["type"], "call.invited");
+    assert_eq!(read_frame(&mut bob_ws2).await["type"], "call.invited");
+
+    send_json(
+        &mut bob_ws1,
+        json!({
+            "v": 5,
+            "type": "call.accept",
+            "request_id": "comp-acc-1",
+            "to_id": alice_tid,
+            "to_device_id": dev_a1,
+            "call_id": "call-companion-01",
+            "video": true,
+            "body": "cipher-answer-comp",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws1).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.accepted");
+    let b2_answered = read_frame(&mut bob_ws2).await;
+    assert_eq!(b2_answered["type"], "call.ended");
+    assert_eq!(b2_answered["reason"], "answered_elsewhere");
+
+    // Companion device B2 signals media state into the active call
+    send_json(
+        &mut bob_ws2,
+        json!({
+            "v": 5,
+            "type": "call.media_state",
+            "request_id": "comp-ms-b2",
+            "to_id": alice_tid,
+            "to_device_id": dev_a1,
+            "call_id": "call-companion-01",
+            "body": "cipher-companion-join",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws2).await["type"], "call.sent");
+    let ms_alice = read_frame(&mut alice_ws).await;
+    assert_eq!(ms_alice["type"], "call.media_state");
+    assert_eq!(ms_alice["from_device_id"], dev_b2);
+
+    // When: Bob's 1st device (B1) disconnects while companion B2 remains connected
+    let _ = bob_ws1.close(None).await;
+    let presence_b1_down = drain_until_type(&mut alice_ws, "presence.changed").await;
+    assert_eq!(presence_b1_down["online"], true);
+    assert_eq!(presence_b1_down["devices"], json!([dev_b2]));
+
+    // Send a FIFO barrier call.media_state from Alice to B2: if B1's disconnect had emitted
+    // call.ended, it would arrive strictly before this call.sent confirmation!
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.media_state",
+            "request_id": "comp-probe-alive",
+            "to_id": bob_tid,
+            "to_device_id": dev_b2,
+            "call_id": "call-companion-01",
+            "body": "cipher-still-alive",
+        }),
+    )
+    .await;
+    loop {
+        let frame = read_frame(&mut alice_ws).await;
+        assert_ne!(
+            frame["type"], "call.ended",
+            "call must remain alive while companion device B2 is still connected"
+        );
+        if frame["type"] == "call.sent" && frame["request_id"] == "comp-probe-alive" {
+            break;
+        }
+    }
+    let b2_probe = drain_until_type(&mut bob_ws2, "call.media_state").await;
+    assert_eq!(b2_probe["body"], "cipher-still-alive");
+
+    // When: Bob's 2nd device (B2) also disconnects
+    let _ = bob_ws2.close(None).await;
+
+    // Then: Alice immediately receives call.ended(reason = "hangup")
+    let ended_for_alice = drain_until_type(&mut alice_ws, "call.ended").await;
+    assert_eq!(ended_for_alice["from_id"], bob_tid);
+    assert_eq!(ended_for_alice["from_device_id"], dev_b2);
+    assert_eq!(ended_for_alice["call_id"], "call-companion-01");
+    assert_eq!(ended_for_alice["reason"], "hangup");
+
+    let _ = alice_ws.close(None).await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn chiamata_uno_a_uno_termina_su_rimozione_o_blocco_contatto_e_non_duplica_dopo_hangup() {
+    // Given: Alice, Bob, and Carol matched as contacts
+    let srv = TestServer::start(|_| {}).await;
+    let dev_a = generate_device_id().unwrap();
+    let dev_b = generate_device_id().unwrap();
+    let dev_c = generate_device_id().unwrap();
+
+    let (mut alice_ws, _, _, alice_tid, _) =
+        connect_auth(srv.address, "alice", 47, Some(&dev_a), vec![]).await;
+    let (mut bob_ws, _, _, bob_tid, _) =
+        connect_auth(srv.address, "bob", 48, Some(&dev_b), vec![]).await;
+    let (mut carol_ws, _, _, carol_tid, _) =
+        connect_auth(srv.address, "carol", 49, Some(&dev_c), vec![]).await;
+
+    match_pair(&mut alice_ws, &alice_tid, &mut bob_ws, &bob_tid).await;
+    match_pair(&mut alice_ws, &alice_tid, &mut carol_ws, &carol_tid).await;
+
+    // When: Alice and Bob have an active 1:1 call and Alice removes Bob as a contact
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.invite",
+            "request_id": "rem-inv-1",
+            "to_id": bob_tid,
+            "call_id": "call-remove-peer-01",
+            "video": false,
+            "body": "cipher-offer-rem",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "call.invited");
+    send_json(
+        &mut bob_ws,
+        json!({
+            "v": 5,
+            "type": "call.accept",
+            "request_id": "rem-acc-1",
+            "to_id": alice_tid,
+            "to_device_id": dev_a,
+            "call_id": "call-remove-peer-01",
+            "video": false,
+            "body": "cipher-answer-rem",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.accepted");
+
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "contact.remove",
+            "request_id": "rem-bob",
+            "tacitus_id": bob_tid,
+        }),
+    )
+    .await;
+    let _ = drain_until_type(&mut alice_ws, "contact.removed").await;
+
+    // Then: Bob receives call.ended(reason = "hangup") alongside contact.state
+    let ended_bob_remove = drain_until_type(&mut bob_ws, "call.ended").await;
+    assert_eq!(ended_bob_remove["from_id"], alice_tid);
+    assert_eq!(ended_bob_remove["from_device_id"], dev_a);
+    assert_eq!(ended_bob_remove["call_id"], "call-remove-peer-01");
+    assert_eq!(ended_bob_remove["reason"], "hangup");
+    let _ = drain_until_type(&mut bob_ws, "contact.state").await;
+
+    // When: Alice and Bob re-match, start a new call, and Alice blocks Bob
+    match_pair(&mut alice_ws, &alice_tid, &mut bob_ws, &bob_tid).await;
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.invite",
+            "request_id": "blk-inv-1",
+            "to_id": bob_tid,
+            "call_id": "call-block-peer-01",
+            "video": false,
+            "body": "cipher-offer-blk",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "call.invited");
+
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "contact.block",
+            "request_id": "blk-bob",
+            "tacitus_id": bob_tid,
+        }),
+    )
+    .await;
+    let _ = drain_until_type(&mut alice_ws, "contact.blocked").await;
+
+    // Then: Bob receives call.ended(reason = "hangup")
+    let ended_bob_block = drain_until_type(&mut bob_ws, "call.ended").await;
+    assert_eq!(ended_bob_block["from_id"], alice_tid);
+    assert_eq!(ended_bob_block["from_device_id"], dev_a);
+    assert_eq!(ended_bob_block["call_id"], "call-block-peer-01");
+    assert_eq!(ended_bob_block["reason"], "hangup");
+
+    // When: Alice and Carol complete a normal call.hangup and Carol then disconnects
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.invite",
+            "request_id": "hup-inv-1",
+            "to_id": carol_tid,
+            "call_id": "call-normal-hangup-01",
+            "video": false,
+            "body": "cipher-offer-hup",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut carol_ws).await["type"], "call.invited");
+    send_json(
+        &mut carol_ws,
+        json!({
+            "v": 5,
+            "type": "call.accept",
+            "request_id": "hup-acc-1",
+            "to_id": alice_tid,
+            "to_device_id": dev_a,
+            "call_id": "call-normal-hangup-01",
+            "video": false,
+            "body": "cipher-answer-hup",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut carol_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.accepted");
+
+    send_json(
+        &mut carol_ws,
+        json!({
+            "v": 5,
+            "type": "call.hangup",
+            "request_id": "hup-end-1",
+            "to_id": alice_tid,
+            "to_device_id": dev_a,
+            "call_id": "call-normal-hangup-01",
+            "reason": "hangup",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut carol_ws).await["type"], "call.sent");
+    let ended_normal = read_frame(&mut alice_ws).await;
+    assert_eq!(ended_normal["type"], "call.ended");
+    assert_eq!(ended_normal["call_id"], "call-normal-hangup-01");
+
+    let _ = carol_ws.close(None).await;
+    let _ = drain_until_type(&mut alice_ws, "presence.changed").await;
+
+    // FIFO barrier via device.list confirms NO duplicate call.ended was emitted on Carol's disconnect
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "device.list",
+            "request_id": "probe-no-dup-ended",
+        }),
+    )
+    .await;
+    loop {
+        let frame = read_frame(&mut alice_ws).await;
+        assert_ne!(
+            frame["type"], "call.ended",
+            "no duplicate call.ended should be emitted after explicit call.hangup"
+        );
+        if frame["type"] == "device.list.state" && frame["request_id"] == "probe-no-dup-ended" {
+            break;
+        }
+    }
+
+    let _ = alice_ws.close(None).await;
+    let _ = bob_ws.close(None).await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn chiamata_uno_a_uno_squillante_multidispositivo_e_sostituzione_sessione() {
+    // Given: Alice (dev_a1) and Bob (dev_b1 + dev_b2) matched as contacts
+    let srv = TestServer::start(|_| {}).await;
+    let dev_a1 = generate_device_id().unwrap();
+    let dev_b1 = generate_device_id().unwrap();
+    let dev_b2 = generate_device_id().unwrap();
+
+    let (mut alice_ws, _, _, alice_tid, _) =
+        connect_auth(srv.address, "alice", 50, Some(&dev_a1), vec![]).await;
+    let (mut bob_ws1, bob_key, bob_doc, bob_tid, _) =
+        connect_auth(srv.address, "bob", 51, Some(&dev_b1), vec![]).await;
+    authorize_second_device(&mut bob_ws1, &bob_key, &bob_doc, &dev_b2).await;
+    let (mut bob_ws2, _, _, _, _) =
+        connect_auth(srv.address, "bob", 51, Some(&dev_b2), vec![]).await;
+    let _ = drain_until_type(&mut bob_ws1, "device.presence").await;
+
+    match_pair(&mut alice_ws, &alice_tid, &mut bob_ws1, &bob_tid).await;
+    let _ = drain_until_type(&mut bob_ws2, "contact.matched").await;
+
+    // When: Alice invites Bob (ringing on both B1 and B2) and B1 disconnects while B2 is still online
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "call.invite",
+            "request_id": "ring-md-inv-1",
+            "to_id": bob_tid,
+            "call_id": "call-ring-md-01",
+            "video": false,
+            "body": "cipher-offer-ring-md",
+        }),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.sent");
+    assert_eq!(read_frame(&mut bob_ws1).await["type"], "call.invited");
+    assert_eq!(read_frame(&mut bob_ws2).await["type"], "call.invited");
+
+    let _ = bob_ws1.close(None).await;
+    let presence = drain_until_type(&mut alice_ws, "presence.changed").await;
+    assert_eq!(presence["online"], true);
+    assert_eq!(presence["devices"], json!([dev_b2]));
+
+    // Then: call stays ringing (no call.ended emitted while B2 is still online)
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "device.list",
+            "request_id": "probe-ring-still-alive",
+        }),
+    )
+    .await;
+    loop {
+        let frame = read_frame(&mut alice_ws).await;
+        assert_ne!(
+            frame["type"], "call.ended",
+            "ringing call must not end while callee still has an online device"
+        );
+        if frame["type"] == "device.list.state" && frame["request_id"] == "probe-ring-still-alive" {
+            break;
+        }
+    }
+
+    // When: Bob B2 accepts and then refreshes its browser tab (reconnecting with the SAME dev_b2 -> session replacement)
+    send_json(
+        &mut bob_ws2,
+        json!({
+            "v": 5,
+            "type": "call.accept",
+            "request_id": "ring-md-acc-1",
+            "to_id": alice_tid,
+            "to_device_id": dev_a1,
+            "call_id": "call-ring-md-01",
+            "video": false,
+            "body": "cipher-answer-ring-md",
+        }),
+    )
+    .await;
+    assert_eq!(
+        drain_until_type(&mut bob_ws2, "call.sent").await["request_id"],
+        "ring-md-acc-1"
+    );
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "call.accepted");
+
+    let (mut bob_ws2_reconnected, _, _, _, _) =
+        connect_auth(srv.address, "bob", 51, Some(&dev_b2), vec![]).await;
+
+    // Then: Alice immediately receives call.ended(reason = "hangup") because Bob's active call session was replaced
+    let ended_replaced = drain_until_type(&mut alice_ws, "call.ended").await;
+    assert_eq!(ended_replaced["from_id"], bob_tid);
+    assert_eq!(ended_replaced["from_device_id"], dev_b2);
+    assert_eq!(ended_replaced["call_id"], "call-ring-md-01");
+    assert_eq!(ended_replaced["reason"], "hangup");
+
+    let _ = alice_ws.close(None).await;
+    let _ = bob_ws2.close(None).await;
+    let _ = bob_ws2_reconnected.close(None).await;
+    srv.shutdown().await;
+}
+
+#[tokio::test]
 async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_disconnect_leave_remove_delete()
  {
     // Given: Group G with creator Alice, Bob (2 devices), Carol, and extra members up to 9

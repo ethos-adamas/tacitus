@@ -1635,4 +1635,265 @@ describe('CallStage & useChiamate', () => {
       /\.call-grid\[data-count='3'\]\s*>\s*\.call-tile\.is-screen-share:first-of-type\s*\{[^}]*grid-column:\s*1\s*\/\s*-1\s*;/,
     );
   });
+
+  it('applica automaticamente fit-contain entrando in spotlight su un partecipante predefinito (fit-cover) e ripristina fit-cover all uscita', () => {
+    // Given: chiamata video con Bob in modalità predefinita (fit-cover) e fotocamera attiva
+    const localCamStream = makeFakeStream(true);
+    const bobCamStream = makeFakeStream(true);
+    const onChangeVideoFit = vi.fn();
+
+    const { container } = render(
+      <CallStage
+        chiamata={buildCall({
+          videoLocale: true,
+          partecipanti: {
+            [BOB_KEY]: {
+              chiave: BOB_KEY,
+              tacitusId: BOB_ID,
+              deviceId: 'dev-bob',
+              video: true,
+              condivisioneSchermo: false,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+          },
+        })}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        localStream={localCamStream}
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={key => (key === BOB_KEY ? bobCamStream : undefined)}
+        onChangeParticipantVideoFit={onChangeVideoFit}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={10_000}
+      />,
+    );
+
+    const bobTileInGrid = container.querySelector(
+      `[data-tile-key="${BOB_ID}"]`,
+    ) as HTMLElement;
+    expect(
+      bobTileInGrid.querySelector('video.call-video')?.className,
+    ).toContain('fit-cover');
+    expect(bobTileInGrid.className).not.toContain('video-fit-contain');
+
+    // When: l'utente clicca su Bob per metterlo in evidenza (spotlight)
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Metti in evidenza Bob' }),
+    );
+
+    // Then: Bob in spotlight passa automaticamente a fit-contain senza modificare la preferenza persistita
+    const spotlightMain = container.querySelector(
+      '.call-spotlight-main',
+    ) as HTMLElement;
+    expect(spotlightMain).not.toBeNull();
+    const spotlightBobTile = spotlightMain.querySelector(
+      `[data-tile-key="${BOB_ID}"]`,
+    ) as HTMLElement;
+    expect(spotlightBobTile.className).toContain('video-fit-contain');
+    expect(
+      spotlightBobTile.querySelector('video.call-video')?.className,
+    ).toContain('fit-contain');
+    expect(onChangeVideoFit).not.toHaveBeenCalled();
+
+    // Then: il menu contestuale in spotlight riflette lo stato effettivo contain e propone "Riempi riquadro"
+    fireEvent.contextMenu(spotlightBobTile, { clientX: 100, clientY: 100 });
+    expect(
+      screen.getByRole('menuitem', { name: 'Riempi riquadro' }),
+    ).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    // When: l'utente clicca di nuovo su Bob per uscire dallo spotlight
+    fireEvent.click(
+      within(spotlightMain).getByRole('button', {
+        name: 'Riduci riquadro di Bob',
+      }),
+    );
+
+    // Then: Bob torna in griglia ripristinando automaticamente fit-cover
+    expect(container.querySelector('.call-spotlight-layout')).toBeNull();
+    const restoredBobTile = container.querySelector(
+      `[data-tile-key="${BOB_ID}"]`,
+    ) as HTMLElement;
+    expect(
+      restoredBobTile.querySelector('video.call-video')?.className,
+    ).toContain('fit-cover');
+    expect(restoredBobTile.className).not.toContain('video-fit-contain');
+  });
+
+  it('mantiene fit-contain in spotlight per un partecipante già impostato a contain in griglia, consente l override effimero a cover e ripristina contain all uscita', () => {
+    // Given: chiamata video in cui Bob viene impostato manualmente su fit-contain in griglia
+    const localCamStream = makeFakeStream(true);
+    const bobCamStream = makeFakeStream(true);
+
+    const { container } = render(
+      <CallStage
+        chiamata={buildCall({
+          videoLocale: true,
+          partecipanti: {
+            [BOB_KEY]: {
+              chiave: BOB_KEY,
+              tacitusId: BOB_ID,
+              deviceId: 'dev-bob',
+              video: true,
+              condivisioneSchermo: false,
+              audioMuto: false,
+              parlando: false,
+              connesso: true,
+            },
+          },
+        })}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        localStream={localCamStream}
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={key => (key === BOB_KEY ? bobCamStream : undefined)}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={10_000}
+      />,
+    );
+
+    const gridBobTile = container.querySelector(
+      `[data-tile-key="${BOB_ID}"]`,
+    ) as HTMLElement;
+    fireEvent.contextMenu(gridBobTile, { clientX: 80, clientY: 80 });
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Adatta al riquadro' }),
+    );
+    expect(gridBobTile.querySelector('video.call-video')?.className).toContain(
+      'fit-contain',
+    );
+
+    // When: entra in spotlight su Bob -> è contain -> l'utente commuta temporaneamente a "Riempi riquadro" (cover)
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Metti in evidenza Bob' }),
+    );
+    const spotlightMain = container.querySelector(
+      '.call-spotlight-main',
+    ) as HTMLElement;
+    const spotlightBobTile = spotlightMain.querySelector(
+      `[data-tile-key="${BOB_ID}"]`,
+    ) as HTMLElement;
+    expect(
+      spotlightBobTile.querySelector('video.call-video')?.className,
+    ).toContain('fit-contain');
+
+    fireEvent.contextMenu(spotlightBobTile, { clientX: 120, clientY: 90 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Riempi riquadro' }));
+    expect(
+      spotlightBobTile.querySelector('video.call-video')?.className,
+    ).toContain('fit-cover');
+
+    // When: esce dallo spotlight
+    fireEvent.click(
+      within(spotlightMain).getByRole('button', {
+        name: 'Riduci riquadro di Bob',
+      }),
+    );
+
+    // Then: Bob torna in griglia con la sua impostazione precedente fit-contain intatta
+    const restoredBobTile = container.querySelector(
+      `[data-tile-key="${BOB_ID}"]`,
+    ) as HTMLElement;
+    expect(
+      restoredBobTile.querySelector('video.call-video')?.className,
+    ).toContain('fit-contain');
+    expect(restoredBobTile.className).toContain('video-fit-contain');
+
+    // When: rientra di nuovo in spotlight su Bob -> l'override effimero precedente è azzerato e torna fit-contain
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Metti in evidenza Bob' }),
+    );
+    const freshSpotlightMain = container.querySelector(
+      '.call-spotlight-main',
+    ) as HTMLElement;
+    expect(
+      freshSpotlightMain.querySelector('video.call-video')?.className,
+    ).toContain('fit-contain');
+  });
+
+  it('mostra feedback inequivocabile sul pulsante condivisione schermo (MonitorUp -> MonitorOff, data-active e .is-active) e sui controlli audio/video', () => {
+    // Given: chiamata attiva con supportsScreenShare abilitato e condivisione schermo inizialmente spenta
+    const renderCall = (overrides: Partial<ChiamataAttiva>) => (
+      <CallStage
+        chiamata={buildCall(overrides)}
+        titolo="Bob"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        resolveParticipantName={() => 'Bob'}
+        getRemoteStream={() => undefined}
+        supportsScreenShare
+        onToggleScreenShare={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={10_000}
+      />
+    );
+
+    const { rerender } = render(
+      renderCall({
+        audioMuto: false,
+        videoLocale: false,
+        condivisioneSchermoLocale: false,
+      }),
+    );
+
+    // Then: a riposo espone MonitorUp, data-active="false" e nessuna classe is-active (e data-off="false" sul mic)
+    const micBtnOff = screen.getByRole('button', {
+      name: 'Disattiva microfono',
+    });
+    const camBtnOff = screen.getByRole('button', { name: 'Attiva fotocamera' });
+    const screenBtnIdle = screen.getByRole('button', {
+      name: 'Condividi schermo',
+    });
+    expect(micBtnOff.getAttribute('data-off')).toBe('false');
+    expect(camBtnOff.getAttribute('data-active')).toBe('false');
+    expect(screenBtnIdle.getAttribute('data-active')).toBe('false');
+    expect(screenBtnIdle.getAttribute('aria-pressed')).toBe('false');
+    expect(screenBtnIdle.className).not.toContain('is-active');
+    const idleIconSvg = screenBtnIdle.querySelector('svg');
+    expect(idleIconSvg).not.toBeNull();
+    expect(idleIconSvg?.className.baseVal).toContain('lucide-monitor-up');
+
+    // When: attiva condivisione schermo, webcam e muto microfono
+    rerender(
+      renderCall({
+        audioMuto: true,
+        videoLocale: true,
+        condivisioneSchermoLocale: true,
+      }),
+    );
+
+    // Then: condivisione schermo usa MonitorOff + data-active="true" + .is-active; mic usa data-off="true"; cam usa data-active="true"
+    const micBtnMuted = screen.getByRole('button', {
+      name: 'Attiva microfono',
+    });
+    const camBtnActive = screen.getByRole('button', {
+      name: 'Disattiva fotocamera',
+    });
+    const screenBtnActive = screen.getByRole('button', {
+      name: 'Interrompi condivisione schermo',
+    });
+    expect(micBtnMuted.getAttribute('data-off')).toBe('true');
+    expect(micBtnMuted.className).toContain('is-off');
+    expect(camBtnActive.getAttribute('data-active')).toBe('true');
+    expect(camBtnActive.className).toContain('is-active');
+    expect(screenBtnActive.getAttribute('data-active')).toBe('true');
+    expect(screenBtnActive.getAttribute('aria-pressed')).toBe('true');
+    expect(screenBtnActive.className).toContain('is-active');
+    const activeIconSvg = screenBtnActive.querySelector('svg');
+    expect(activeIconSvg).not.toBeNull();
+    expect(activeIconSvg?.className.baseVal).toContain('lucide-monitor-off');
+  });
 });

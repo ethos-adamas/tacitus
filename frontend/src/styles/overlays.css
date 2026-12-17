@@ -375,15 +375,18 @@
 
 .app-modal-dialog {
   position: fixed;
-  left: 50%;
+  left: 0;
+  right: 0;
   top: 50%;
+  margin: 0 auto;
   z-index: 50;
   display: grid;
   max-height: calc(
     var(--viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 2rem
   );
   width: min(500px, calc(100vw - 2rem));
-  translate: -50% -50%;
+  box-sizing: border-box;
+  transform: translateY(-50%);
   align-content: start;
   gap: 16px;
   overflow-x: hidden;
@@ -826,19 +829,22 @@
   position: fixed;
   z-index: 100;
   top: max(16px, env(safe-area-inset-top));
-  left: 50%;
-  translate: -50%;
+  left: 0;
+  right: 0;
   display: flex;
   align-items: center;
   gap: 12px;
-  width: max-content;
-  max-width: calc(100% - 32px);
-  margin: 0;
+  width: fit-content;
+  max-width: min(520px, calc(100vw - 32px));
+  min-width: 0;
+  margin: 0 auto;
   padding: 10px 16px;
+  box-sizing: border-box;
   border-radius: var(--radius-pill);
   background: var(--error);
   color: var(--toast-ink);
   font: 14px/1.5 var(--font-reading);
+  overflow-wrap: anywhere;
   box-shadow: var(--overlay-shadow);
   opacity: 1;
   transform: translateY(0);
@@ -861,6 +867,7 @@
 
 .toast button {
   color: inherit;
+  flex-shrink: 0;
 }
 
 .toast[role='alert'] {
@@ -1175,8 +1182,10 @@
 .photo-viewer-feedback-slot {
   position: absolute;
   bottom: max(20px, env(safe-area-inset-bottom));
-  left: 50%;
-  translate: -50%;
+  left: 0;
+  right: 0;
+  width: fit-content;
+  margin: 0 auto;
   z-index: 1;
   pointer-events: none;
   max-width: calc(100vw - 32px);
@@ -1394,6 +1403,12 @@
 }
 
 @media (max-width: 720px) {
+  .toast {
+    max-width: calc(100vw - 24px);
+    padding: 10px 14px;
+    border-radius: var(--radius-panel);
+  }
+
   .identity-card {
     padding: 28px 20px;
   }
@@ -1407,7 +1422,7 @@
         ) /
         2
     );
-    translate: -50% -50%;
+    transform: translateY(-50%);
     max-height: calc(
       var(--viewport-height, 100dvh) - env(safe-area-inset-top, 0px) -
         env(safe-area-inset-bottom, 0px) - 24px
@@ -1418,7 +1433,7 @@
     top: calc(
       var(--viewport-top, 0px) + max(12px, env(safe-area-inset-top, 0px))
     );
-    translate: -50% 0;
+    transform: none;
     max-height: calc(
       var(--viewport-height, 100dvh) -
         max(12px, env(safe-area-inset-top, 0px)) - 12px

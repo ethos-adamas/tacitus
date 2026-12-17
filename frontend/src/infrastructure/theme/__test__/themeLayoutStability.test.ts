@@ -474,10 +474,19 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     expect(reducedMotionMatch).not.toBeNull();
     const reducedMotionBlock = reducedMotionMatch?.[1] ?? '';
 
-    // Then: .toast resta centrato orizzontalmente con translate e anima ingresso e uscita
+    // Then: .toast resta centrato su desktop e iOS Safari con left/right 0 + margin: 0 auto (mai left: 50% / translate: -50%) e anima ingresso e uscita
     expect(css).toMatch(/@keyframes\s+toast-enter\s*\{/);
-    expect(toastBlock).toMatch(/left:\s*50%\s*;/);
-    expect(toastBlock).toMatch(/translate:\s*-50%\s*;/);
+    expect(toastBlock).toMatch(/left:\s*0\s*;/);
+    expect(toastBlock).toMatch(/right:\s*0\s*;/);
+    expect(toastBlock).toMatch(/width:\s*fit-content\s*;/);
+    expect(toastBlock).toMatch(
+      /max-width:\s*min\(520px,\s*calc\(100vw - 32px\)\)\s*;/,
+    );
+    expect(toastBlock).toMatch(/margin:\s*0 auto\s*;/);
+    expect(toastBlock).toMatch(/box-sizing:\s*border-box\s*;/);
+    expect(toastBlock).toMatch(/overflow-wrap:\s*anywhere\s*;/);
+    expect(toastBlock).not.toMatch(/left:\s*50%/);
+    expect(toastBlock).not.toMatch(/translate:\s*-50%/);
     expect(toastBlock).toMatch(/animation:\s*toast-enter\b/);
     expect(toastBlock).toMatch(/transition:[^;]*opacity[^;]*transform/);
 
@@ -1801,5 +1810,162 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       expect(block).not.toMatch(/(?:^|;)\s*padding/);
       expect(block).not.toMatch(/(?:^|;)\s*(?:min-)?height:/);
     }
+  });
+
+  it('centra in sicurezza su iOS Safari tutti i banner fissi, impedisce sovrapposizioni in .incoming-call-banner e garantisce stato attivo inequivocabile sui controlli chiamata su tutti e 4 i temi', async () => {
+    // Given: i fogli di stile overlays.css, shell.css, calls.css ed evangelion.css
+    const overlaysCss = await readStylesheetFile('src/styles/overlays.css');
+    const shellCss = await readStylesheetFile('src/styles/shell.css');
+    const callsCss = await readStylesheetFile('src/styles/calls.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    // When: si estraggono le regole dei banner fissi, modali, .incoming-call-banner, controlli chiamata e override Evangelion
+    const toastBlock = extractRuleBody(overlaysCss, /\n\.toast\s*\{([^}]+)\}/);
+    const modalDialogBlock = extractRuleBody(
+      overlaysCss,
+      /\n\.app-modal-dialog\s*\{([^}]+)\}/,
+    );
+    const photoFeedbackSlotBlock = extractRuleBody(
+      overlaysCss,
+      /\n\.photo-viewer-feedback-slot\s*\{([^}]+)\}/,
+    );
+    const mobileOverlaysBlock =
+      overlaysCss.match(
+        /@media\s*\(max-width:\s*720px\)\s*\{([\s\S]*?)\n\}/,
+      )?.[1] ?? '';
+    const mobileToastBlock = extractRuleBody(
+      mobileOverlaysBlock,
+      /\.toast\s*\{([^}]+)\}/,
+    );
+    const globalCallBannersBlock = extractRuleBody(
+      shellCss,
+      /\.app-shell\s*>\s*\.mini-call-bar,\s*\.app-shell\s*>\s*\.sibling-call-banner\.is-global\s*\{([^}]+)\}/,
+    );
+    const incomingBannerBlock = extractRuleBody(
+      callsCss,
+      /\n\.incoming-call-banner\s*\{([^}]+)\}/,
+    );
+    const incomingInfoBlock = extractRuleBody(
+      callsCss,
+      /\n\.incoming-call-info\s*\{([^}]+)\}/,
+    );
+    const incomingMetaBlock = extractRuleBody(
+      callsCss,
+      /\n\.incoming-call-meta\s*\{([^}]+)\}/,
+    );
+    const incomingSubtitleBlock = extractRuleBody(
+      callsCss,
+      /\n\.incoming-call-subtitle\s*\{([^}]+)\}/,
+    );
+    const incomingActionsBlock = extractRuleBody(
+      callsCss,
+      /\n\.incoming-call-actions\s*\{([^}]+)\}/,
+    );
+    const audioUnlockBlock = extractRuleBody(
+      callsCss,
+      /\n\.call-audio-unlock-banner\s*\{([^}]+)\}/,
+    );
+    const callControlActiveBlock = extractRuleBody(
+      callsCss,
+      /\n\.call-control-button\.is-active\s*\{([^}]+)\}/,
+    );
+    const darkCallActiveBlock = extractRuleBody(
+      callsCss,
+      /:root\[data-theme='dark'\]\s+\.call-control-button\.is-active,[^{]*\{([^}]+)\}/,
+    );
+    const retroCallActiveBlock = extractRuleBody(
+      callsCss,
+      /:root\[data-theme='retro'\]\s+\.call-control-button\.is-active,[^{]*\{([^}]+)\}/,
+    );
+
+    // Then: Bug 1 — toast, modali, feedback foto, incoming-call-banner, mini-call-bar, sibling-call-banner globale e audio-unlock centrano con left/right 0 + margin: 0 auto
+    for (const block of [
+      toastBlock,
+      modalDialogBlock,
+      photoFeedbackSlotBlock,
+      globalCallBannersBlock,
+      incomingBannerBlock,
+      audioUnlockBlock,
+    ]) {
+      expect(block).toMatch(/left:\s*0\s*;/);
+      expect(block).toMatch(/right:\s*0\s*;/);
+      expect(block).toMatch(/margin:\s*0 auto\s*;/);
+      expect(block).not.toMatch(/left:\s*50%/);
+      expect(block).not.toMatch(/translateX\(-50%\)/);
+      expect(block).not.toMatch(/translate:\s*-50%/);
+    }
+    expect(toastBlock).toMatch(/width:\s*fit-content\s*;/);
+    expect(toastBlock).toMatch(/min-width:\s*0\s*;/);
+    expect(toastBlock).toMatch(/overflow-wrap:\s*anywhere\s*;/);
+    expect(mobileToastBlock).toMatch(/max-width:\s*calc\(100vw - 24px\)\s*;/);
+    expect(mobileToastBlock).toMatch(/padding:\s*10px 14px\s*;/);
+
+    // Then: Bug 3 — .incoming-call-banner evita la compressione del testo chiamante e garantisce wrap pulito e leggibilità
+    expect(incomingBannerBlock).toMatch(
+      /width:\s*min\(560px,\s*calc\(100vw - 24px\)\)\s*;/,
+    );
+    expect(incomingBannerBlock).toMatch(/box-sizing:\s*border-box\s*;/);
+    expect(incomingInfoBlock).toMatch(/flex:\s*1 1 200px\s*;/);
+    expect(incomingInfoBlock).toMatch(/min-width:\s*0\s*;/);
+    expect(incomingInfoBlock).toMatch(/overflow:\s*hidden\s*;/);
+    expect(incomingMetaBlock).toMatch(/flex:\s*1\s*;/);
+    expect(incomingMetaBlock).toMatch(/min-width:\s*0\s*;/);
+    expect(incomingSubtitleBlock).toMatch(/color:\s*var\(--text\)\s*;/);
+    expect(incomingSubtitleBlock).toMatch(/opacity:\s*0\.85\s*;/);
+    expect(incomingActionsBlock).toMatch(/flex-wrap:\s*wrap\s*;/);
+
+    // Then: Bug 5b — i controlli chiamata attivi usano riempimenti pieni ad alto contrasto in light, dark e retro
+    expect(callControlActiveBlock).toMatch(/background:\s*#1f736c\s*;/i);
+    expect(callControlActiveBlock).toMatch(/color:\s*#ffffff\s*;/i);
+    expect(darkCallActiveBlock).toMatch(/background:\s*#4fb0a7\s*;/i);
+    expect(darkCallActiveBlock).toMatch(/color:\s*#0e1d1c\s*;/i);
+    expect(retroCallActiveBlock).toMatch(/background:\s*var\(--secure\)\s*;/);
+    expect(retroCallActiveBlock).toMatch(/color:\s*var\(--field-ink-2\)\s*;/);
+
+    // Then: Bug 3 & 5b in Evangelion — override alta specificità DOPO .ui-button[data-variant='secondary'] e [role='alertdialog'] isolato
+    const evaSecondaryIdx = evaCss.indexOf(
+      ":root[data-theme='evangelion'] .ui-button[data-variant='secondary']",
+    );
+    const evaPrimaryIdx = evaCss.indexOf(
+      ":root[data-theme='evangelion'] .ui-button[data-variant='primary']:not(.send)",
+    );
+    const evaCallActiveIdx = evaCss.indexOf(
+      ":root[data-theme='evangelion'] .ui-button.call-control-button.is-active",
+    );
+    const evaCallOffIdx = evaCss.indexOf(
+      ":root[data-theme='evangelion'] .ui-button.call-control-button.is-off",
+    );
+    const evaIncomingAcceptIdx = evaCss.indexOf('.incoming-call-accept');
+    expect(evaSecondaryIdx).toBeGreaterThan(-1);
+    expect(evaPrimaryIdx).toBeGreaterThan(-1);
+    expect(evaCallActiveIdx).toBeGreaterThan(evaSecondaryIdx);
+    expect(evaCallOffIdx).toBeGreaterThan(evaSecondaryIdx);
+    expect(evaIncomingAcceptIdx).toBeGreaterThan(evaPrimaryIdx);
+
+    const evaCallActiveBlock = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.ui-button\.call-control-button\.is-active\s*\{([^}]+)\}/,
+    );
+    const evaCallOffBlock = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.ui-button\.call-control-button\.is-off\s*\{([^}]+)\}/,
+    );
+    expect(evaCallActiveBlock).toMatch(/background:\s*var\(--secure\)\s*;/);
+    expect(evaCallActiveBlock).toMatch(/color:\s*var\(--on-action\)\s*;/);
+    expect(evaCallOffBlock).toMatch(/border-color:\s*var\(--eva-alert\)\s*;/);
+    expect(evaCallOffBlock).toMatch(/color:\s*var\(--danger\)\s*;/);
+
+    expect(evaCss).toMatch(
+      /:root\[data-theme='evangelion'\]\s+\[role='alertdialog'\]:not\(\.incoming-call-banner\)\s*\{/,
+    );
+    expect(evaCss).not.toMatch(
+      /:root\[data-theme='evangelion'\]\s+\[role='alertdialog'\]\s*\{/,
+    );
+    const evaIncomingBannerBlock = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.incoming-call-banner\s*\{([^}]+)\}/,
+    );
+    expect(evaIncomingBannerBlock).not.toMatch(/padding-top:/);
+    expect(evaIncomingBannerBlock).not.toMatch(/repeating-linear-gradient/);
   });
 });

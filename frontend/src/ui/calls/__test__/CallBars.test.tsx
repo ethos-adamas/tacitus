@@ -140,6 +140,13 @@ describe('MiniCallBar, IncomingCallBanner & GroupCallActiveBar', () => {
       name: 'Accetta videochiamata',
     });
     expect(primaryVideoAccept.className).toContain('incoming-call-accept');
+    expect(primaryVideoAccept.getAttribute('data-variant')).toBe('primary');
+    expect(dialog.querySelector('.incoming-call-info')).not.toBeNull();
+    expect(dialog.querySelector('.incoming-call-meta')).not.toBeNull();
+    expect(dialog.querySelector('.incoming-call-subtitle')?.textContent).toBe(
+      'Chiamata video in arrivo',
+    );
+    expect(dialog.querySelector('.incoming-call-actions')).not.toBeNull();
     fireEvent.click(primaryVideoAccept);
     fireEvent.click(screen.getByRole('button', { name: 'Solo audio' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rifiuta' }));

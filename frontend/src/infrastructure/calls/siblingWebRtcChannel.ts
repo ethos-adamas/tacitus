@@ -22,8 +22,6 @@ import {
 import {
   applyRemoteDualVideoMetadata,
   attachLocalTracksToPeer,
-  attachOrReplaceCameraTrackOnPeer,
-  attachOrReplaceScreenTrackOnPeer,
   buildLocalVideoSignalFields,
   createPeerSession,
   ensureRecvOnlyTransceiversForOffer,
@@ -33,6 +31,12 @@ import {
   syncRemoteStreamFromReceivers,
   type PeerTransportCallbacks,
 } from './peerMediaTransport';
+import {
+  clearPeerRenegotiationWatchdog,
+  markPostRollbackRenegotiationIfNeeded,
+  reattachLiveVideoTracksOnPeer,
+  rollbackLocalOfferSafely,
+} from './peerOfferRecovery';
 import {
   downgradePeerToDtlsOnly,
   prepareDerivedPeerEpochMaterial,
@@ -106,15 +110,23 @@ export const createSiblingWebRtcChannel = (
     if (!epochMaterial || ctx.peers.get(peer.key) !== peer) return false;
 
     peer.makingOffer = true;
+    let localOfferSet = false;
+    const rollbackIfNeeded = async () => {
+      if (localOfferSet && peer.pc.getSignalingState() === 'have-local-offer') {
+        await rollbackLocalOfferSafely(ctx, peer);
+      }
+    };
     try {
       const offer = await peer.pc.createOffer(
         options?.iceRestart ? { iceRestart: true } : undefined,
       );
       await peer.pc.setLocalDescription(offer);
+      localOfferSet = true;
       const sdp = offer.sdp ?? '';
       hintPeerVideoCodecFromSdp(peer, sdp);
       const dtlsFingerprint = canonicalSdpDtlsFingerprint(sdp);
       if (!dtlsFingerprint) {
+        await rollbackIfNeeded();
         return false;
       }
       const latestActive = ctx.stateSink.getState().chiamataAttiva;
@@ -124,9 +136,11 @@ export const createSiblingWebRtcChannel = (
         latestActive.callId !== active.callId ||
         ctx.peers.get(peer.key) !== peer
       ) {
+        await rollbackIfNeeded();
         return false;
       }
       const compressedSdp = await compressTextDeflateB64(sdp);
+      peer.lastLocalOfferSeq += 1;
       const payload: SiblingWebRtcOfferOrAnswerSignal = {
         kind: 'webrtc.offer',
         callId: latestActive.callId,
@@ -137,6 +151,7 @@ export const createSiblingWebRtcChannel = (
         ...buildLocalVideoSignalFields(ctx, peer),
         audioMuto: latestActive.audioMuto,
         sframeSupported: peer.sframeActive,
+        offerSeq: peer.lastLocalOfferSeq,
       };
       await transport.sendWebRtcSignal(peer.deviceId, 'webrtc.offer', payload);
       flushPendingOutboundIce(
@@ -147,6 +162,9 @@ export const createSiblingWebRtcChannel = (
         latestActive.callId,
       );
       return true;
+    } catch {
+      await rollbackIfNeeded();
+      return false;
     } finally {
       peer.makingOffer = false;
     }
@@ -222,6 +240,14 @@ export const createSiblingWebRtcChannel = (
 
         let peer = ctx.peers.get(siblingKey);
         if (
+          peer &&
+          parsedOffer.offerSeq !== undefined &&
+          parsedOffer.offerSeq < peer.lastRemoteOfferSeq
+        ) {
+          remoteSecret.fill(0);
+          return;
+        }
+        if (
           peer?.pinnedDtlsFingerprint &&
           !verifySdpDtlsFingerprint(offerSdp, peer.pinnedDtlsFingerprint)
         ) {
@@ -255,29 +281,17 @@ export const createSiblingWebRtcChannel = (
             remoteSecret.fill(0);
             return;
           }
-          const hasLocalCamera =
-            ctx.localStream
-              ?.getVideoTracks()
-              .some(track => track.readyState !== 'ended') ?? false;
-          const hasLocalScreen =
-            ctx.localScreenStream
-              ?.getVideoTracks()
-              .some(track => track.readyState !== 'ended') ?? false;
-          if (
-            hasLocalCamera ||
-            hasLocalScreen ||
-            peer.pendingLocalRenegotiation
-          ) {
-            peer.needsPostRollbackRenegotiation = true;
-          }
-          try {
-            await peer.pc.setLocalDescription({ type: 'rollback' });
-            if (!peer.remoteDescriptionSet) {
-              peer.localTracksAttached = false;
-            }
-          } catch {
-            // Guard compatibility if rollback is unsupported by a PC shim.
-          }
+          markPostRollbackRenegotiationIfNeeded(ctx, peer);
+          await rollbackLocalOfferSafely(ctx, peer, {
+            resetInitialLocalTracks: true,
+          });
+        }
+
+        if (parsedOffer.offerSeq !== undefined) {
+          peer.lastRemoteOfferSeq = Math.max(
+            peer.lastRemoteOfferSeq,
+            parsedOffer.offerSeq,
+          );
         }
 
         try {
@@ -351,6 +365,9 @@ export const createSiblingWebRtcChannel = (
           ...buildLocalVideoSignalFields(ctx, peer),
           audioMuto: latestActive.audioMuto,
           sframeSupported: peer.sframeActive,
+          ...(parsedOffer.offerSeq !== undefined
+            ? { offerSeq: parsedOffer.offerSeq }
+            : {}),
         };
         await transport
           .sendWebRtcSignal(fromDeviceId, 'webrtc.answer', answerPayload)
@@ -379,40 +396,12 @@ export const createSiblingWebRtcChannel = (
         ) {
           const wasRollback = peer.needsPostRollbackRenegotiation;
           peer.needsPostRollbackRenegotiation = false;
-          let needsReneg = wasRollback;
-          const liveVideoTrack = ctx.localStream
-            ?.getVideoTracks()
-            .find(track => track.readyState !== 'ended');
-          if (
-            (needsFollowUpVideoReneg || wasRollback) &&
-            liveVideoTrack &&
-            ctx.localStream
-          ) {
-            const camReneg = await attachOrReplaceCameraTrackOnPeer(
-              ctx,
-              peer,
-              liveVideoTrack,
-              ctx.localStream,
-            );
-            needsReneg = needsReneg || camReneg || !offerHasVideo;
-          }
-          const liveScreenTrack = ctx.localScreenStream
-            ?.getVideoTracks()
-            .find(track => track.readyState !== 'ended');
-          if (
-            (needsFollowUpScreenReneg || wasRollback) &&
-            liveScreenTrack &&
-            ctx.localScreenStream
-          ) {
-            const screenReneg = await attachOrReplaceScreenTrackOnPeer(
-              ctx,
-              peer,
-              liveScreenTrack,
-              ctx.localScreenStream,
-            );
-            needsReneg = needsReneg || screenReneg;
-          }
-          if (needsReneg) {
+          const trackReneg = await reattachLiveVideoTracksOnPeer(ctx, peer, {
+            camera: needsFollowUpVideoReneg || wasRollback,
+            screen: needsFollowUpScreenReneg || wasRollback,
+            forceCameraReneg: !offerHasVideo,
+          });
+          if (wasRollback || trackReneg) {
             await sendSiblingWebRtcOfferInternal(peer);
           }
         }
@@ -429,6 +418,12 @@ export const createSiblingWebRtcChannel = (
           'webrtc.answer',
         );
         if (!parsedAnswer || parsedAnswer.callId !== active.callId) return;
+        if (
+          parsedAnswer.offerSeq !== undefined &&
+          parsedAnswer.offerSeq !== peer.lastLocalOfferSeq
+        ) {
+          return;
+        }
         let answerSdp: string;
         try {
           answerSdp = await decompressTextDeflateB64(parsedAnswer.sdp);
@@ -460,9 +455,18 @@ export const createSiblingWebRtcChannel = (
           remoteSecret.fill(0);
         }
 
-        applyRemoteDualVideoMetadata(peer, parsedAnswer);
         hintPeerVideoCodecFromSdp(peer, answerSdp);
-        await peer.pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+        try {
+          await peer.pc.setRemoteDescription({
+            type: 'answer',
+            sdp: answerSdp,
+          });
+        } catch {
+          return;
+        }
+        clearPeerRenegotiationWatchdog(peer);
+        peer.renegotiationWatchdogAttempts = 0;
+        applyRemoteDualVideoMetadata(peer, parsedAnswer);
         peer.remoteDescriptionSet = true;
         syncRemoteStreamFromReceivers(ctx, peer);
         await flushPendingRemoteIce(peer);

@@ -325,6 +325,9 @@ export const useRelayConnection = (): void => {
                     ?.offlineCapable === true,
               }),
             );
+            if (!frame.online) {
+              callCoordinator.gestisciContattoOffline(frame.tacitusId);
+            }
             break;
           case 'handshake-ricevuto':
             dispatch(handshakeRicevuto(frame));

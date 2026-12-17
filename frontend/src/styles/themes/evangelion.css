@@ -693,6 +693,82 @@
   box-shadow: var(--eva-alert-glow);
 }
 
+:root[data-theme='evangelion'] .ui-button.call-control-button.is-active {
+  border-color: var(--secure);
+  background: var(--secure);
+  color: var(--on-action);
+  box-shadow: var(--eva-mint-glow);
+}
+
+:root[data-theme='evangelion']
+  .ui-button.call-control-button.is-active:hover:not(:disabled) {
+  border-color: #7eefb2;
+  background: #7eefb2;
+  color: var(--on-action);
+}
+
+:root[data-theme='evangelion'] .ui-button.call-control-button.is-off {
+  border-color: var(--eva-alert);
+  background: color-mix(in srgb, var(--eva-alert) 24%, var(--surface));
+  color: var(--danger);
+  box-shadow: var(--eva-alert-glow);
+}
+
+:root[data-theme='evangelion']
+  .ui-button.call-control-button.is-off:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--eva-alert) 34%, var(--surface));
+  color: var(--danger);
+}
+
+:root[data-theme='evangelion'] .ui-button.call-hangup-button,
+:root[data-theme='evangelion'] .ui-button.mini-call-hangup {
+  border-color: var(--eva-alert);
+  background: var(--eva-alert);
+  color: #ffffff;
+  box-shadow: var(--eva-alert-glow);
+}
+
+:root[data-theme='evangelion']
+  .ui-button.call-hangup-button:hover:not(:disabled),
+:root[data-theme='evangelion']
+  .ui-button.mini-call-hangup:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #ffffff;
+  box-shadow: var(--eva-alert-glow);
+}
+
+:root[data-theme='evangelion']
+  .ui-button[data-variant='primary'].incoming-call-accept,
+:root[data-theme='evangelion'] .ui-button.incoming-call-accept,
+:root[data-theme='evangelion']
+  .ui-button[data-variant='primary'].group-call-join-button,
+:root[data-theme='evangelion']
+  .ui-button[data-variant='primary'].sibling-call-transfer-button {
+  border-color: var(--secure);
+  background: var(--secure);
+  color: var(--on-action);
+  box-shadow: var(--eva-mint-glow);
+}
+
+:root[data-theme='evangelion']
+  .ui-button[data-variant='primary'].incoming-call-accept:hover:not(:disabled),
+:root[data-theme='evangelion']
+  .ui-button.incoming-call-accept:hover:not(:disabled),
+:root[data-theme='evangelion']
+  .ui-button[data-variant='primary'].group-call-join-button:hover:not(
+    :disabled
+  ),
+:root[data-theme='evangelion']
+  .ui-button[data-variant='primary'].sibling-call-transfer-button:hover:not(
+    :disabled
+  ) {
+  border-color: #7eefb2;
+  background: #7eefb2;
+  color: var(--on-action);
+}
+
 :root[data-theme='evangelion'] .icon-button:hover:not(:disabled) {
   background: var(--hover);
   color: var(--action);
@@ -923,7 +999,7 @@
   letter-spacing: 0.05em;
 }
 
-:root[data-theme='evangelion'] [role='alertdialog'] {
+:root[data-theme='evangelion'] [role='alertdialog']:not(.incoming-call-banner) {
   border: 2.5px solid var(--eva-alert);
   background-color: var(--surface);
   background-image: repeating-linear-gradient(
@@ -937,6 +1013,15 @@
   box-shadow:
     0 16px 48px #000000d9,
     var(--eva-alert-glow);
+}
+
+:root[data-theme='evangelion'] .incoming-call-banner {
+  border: 1px solid var(--action);
+  background: var(--surface);
+  box-shadow:
+    inset 0 0 0 1px var(--action),
+    inset 0 3px 0 var(--action),
+    var(--overlay-shadow);
 }
 
 :root[data-theme='evangelion'] .alert-dialog-title {

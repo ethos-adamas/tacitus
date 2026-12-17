@@ -1,6 +1,7 @@
 import {
   Mic,
   MicOff,
+  MonitorOff,
   MonitorUp,
   PhoneOff,
   Video,
@@ -53,7 +54,12 @@ export const CallControlsBar = ({
     <Button
       type="button"
       variant="secondary"
-      className={`icon-button call-control-button ${audioMuto ? 'is-off' : ''}`}
+      className={
+        audioMuto
+          ? 'icon-button call-control-button is-off'
+          : 'icon-button call-control-button'
+      }
+      data-off={audioMuto ? 'true' : 'false'}
       aria-pressed={audioMuto}
       aria-label={audioMuto ? 'Attiva microfono' : 'Disattiva microfono'}
       title={audioMuto ? 'Attiva microfono' : 'Disattiva microfono'}
@@ -68,7 +74,12 @@ export const CallControlsBar = ({
     <Button
       type="button"
       variant="secondary"
-      className={`icon-button call-control-button ${videoLocale ? 'is-active' : ''}`}
+      className={
+        videoLocale
+          ? 'icon-button call-control-button is-active'
+          : 'icon-button call-control-button'
+      }
+      data-active={videoLocale ? 'true' : 'false'}
       aria-pressed={videoLocale}
       aria-label={videoLocale ? 'Disattiva fotocamera' : 'Attiva fotocamera'}
       title={videoLocale ? 'Disattiva fotocamera' : 'Attiva fotocamera'}
@@ -84,7 +95,12 @@ export const CallControlsBar = ({
       <Button
         type="button"
         variant="secondary"
-        className={`icon-button call-control-button ${condivisioneSchermoLocale ? 'is-active' : ''}`}
+        className={
+          condivisioneSchermoLocale
+            ? 'icon-button call-control-button is-active'
+            : 'icon-button call-control-button'
+        }
+        data-active={condivisioneSchermoLocale ? 'true' : 'false'}
         aria-pressed={condivisioneSchermoLocale}
         aria-label={
           condivisioneSchermoLocale
@@ -97,7 +113,11 @@ export const CallControlsBar = ({
             : 'Condividi schermo'
         }
         onClick={onToggleScreenShare}>
-        <MonitorUp size={20} aria-hidden="true" />
+        {condivisioneSchermoLocale ? (
+          <MonitorOff size={20} aria-hidden="true" />
+        ) : (
+          <MonitorUp size={20} aria-hidden="true" />
+        )}
       </Button>
     )}
 

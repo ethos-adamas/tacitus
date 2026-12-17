@@ -603,6 +603,12 @@ impl Relay {
             self.identita_per_sessione.remove(&precedente);
             self.sessione_dispositivo.remove(&precedente);
             eventi.extend(self.disconnetti_sessione_da_gruppi(tacitus_id, device_id, &precedente));
+            eventi.extend(self.disconnetti_sessione_da_chiamate_dirette(
+                tacitus_id,
+                device_id,
+                &precedente,
+                false,
+            ));
             if rimuovi_intenti_se_unico
                 && self
                     .identita
@@ -760,6 +766,7 @@ impl Relay {
                 tracing::warn!(evento = "errore_archivio_rimuovi_relazione_blocco");
             }
             self.rimuovi_intenti_reciproci(identita, &altra);
+            eventi.extend(self.chiudi_chiamate_dirette_tra(identita, None, &altra));
             for sessione_altra in self.tutte_sessioni_attive_identita(&altra) {
                 eventi.push(EventoRelay::Consegna {
                     sessione: sessione_altra,

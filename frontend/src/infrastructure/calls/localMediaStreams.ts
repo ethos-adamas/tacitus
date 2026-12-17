@@ -2,6 +2,7 @@ import type { GroupId } from '../../domain/gruppi';
 import {
   enqueueMediaToggleOp,
   enqueuePeerTask,
+  KEYFRAME_REOPEN_DELAY_MS,
   notifyStreamsChanged,
   peerQueueKey,
   type CallRuntimeContext,
@@ -208,6 +209,26 @@ export const createLocalMediaStreams = (
     callbacks.broadcastSiblingCallState();
   };
 
+  const scheduleDelayedPeerKeyFrame = (
+    peer: PeerSession,
+    generation: number,
+  ): void => {
+    if (peer.keyFrameTimer !== undefined) {
+      clearTimeout(peer.keyFrameTimer);
+      peer.keyFrameTimer = undefined;
+    }
+    peer.keyFrameTimer = setTimeout(() => {
+      peer.keyFrameTimer = undefined;
+      if (
+        generation !== ctx.callGeneration ||
+        ctx.peers.get(peer.key) !== peer
+      ) {
+        return;
+      }
+      peer.sframe?.requestKeyFrame?.();
+    }, KEYFRAME_REOPEN_DELAY_MS);
+  };
+
   const attachNewVideoRoleToAllPeers = async (
     role: 'camera' | 'screen',
     track: MediaStreamTrack,
@@ -234,7 +255,7 @@ export const createLocalMediaStreams = (
         await enqueuePeerTask(
           ctx,
           peerQueueKey(ctx, active.scopeKind, peer.key),
-          async () => {
+          async generation => {
             if (ctx.peers.get(peer.key) !== peer) return;
             if (role === 'camera' && !ctx.localStream) return;
             if (role === 'screen' && !ctx.localScreenStream) return;
@@ -275,6 +296,10 @@ export const createLocalMediaStreams = (
                   peer,
                 );
               }
+            } else {
+              // Reuse path (replaceTrack): force immediate + delayed keyframes so static screen reopens paint immediately.
+              peer.sframe?.requestKeyFrame?.();
+              scheduleDelayedPeerKeyFrame(peer, generation);
             }
           },
         );
@@ -302,7 +327,14 @@ export const createLocalMediaStreams = (
 
     for (const peer of Array.from(ctx.peers.values())) {
       try {
-        await clearCameraTrackOnPeer(peer);
+        await enqueuePeerTask(
+          ctx,
+          peerQueueKey(ctx, active.scopeKind, peer.key),
+          async () => {
+            if (ctx.peers.get(peer.key) !== peer) return;
+            await clearCameraTrackOnPeer(peer);
+          },
+        );
       } catch {
         // Isolate per-peer camera track removal failure.
       }
@@ -336,7 +368,14 @@ export const createLocalMediaStreams = (
 
     for (const peer of Array.from(ctx.peers.values())) {
       try {
-        await clearScreenTrackOnPeer(peer);
+        await enqueuePeerTask(
+          ctx,
+          peerQueueKey(ctx, active.scopeKind, peer.key),
+          async () => {
+            if (ctx.peers.get(peer.key) !== peer) return;
+            await clearScreenTrackOnPeer(peer);
+          },
+        );
       } catch {
         // Isolate per-peer screen track removal failure.
       }
@@ -447,36 +486,73 @@ export const createLocalMediaStreams = (
   };
 
   const alternaCondivisioneSchermo = async (): Promise<void> => {
-    await enqueueMediaToggleOp(ctx, async generation => {
-      const active = ctx.stateSink.getState().chiamataAttiva;
-      if (!active || !ctx.localStream || generation !== ctx.callGeneration) {
-        return;
-      }
+    if (ctx.screenSharePickerPending) {
+      return;
+    }
+    const active = ctx.stateSink.getState().chiamataAttiva;
+    if (!active || !ctx.localStream) {
+      return;
+    }
 
-      if (active.condivisioneSchermoLocale === true || ctx.activeScreenTrack) {
-        await disableLocalScreenShareOnAllPeers();
-        return;
-      }
+    if (active.condivisioneSchermoLocale === true || ctx.activeScreenTrack) {
+      await enqueueMediaToggleOp(ctx, async generation => {
+        const current = ctx.stateSink.getState().chiamataAttiva;
+        if (!current || generation !== ctx.callGeneration) {
+          return;
+        }
+        if (
+          current.condivisioneSchermoLocale === true ||
+          ctx.activeScreenTrack
+        ) {
+          await disableLocalScreenShareOnAllPeers();
+        }
+      });
+      return;
+    }
 
-      if (!supportsDisplayMedia() || !ctx.webrtc.getDisplayMedia) {
-        ctx.stateSink.setError(
-          'Condivisione schermo non supportata in questo browser.',
-        );
-        return;
-      }
+    if (!supportsDisplayMedia() || !ctx.webrtc.getDisplayMedia) {
+      ctx.stateSink.setError(
+        'Condivisione schermo non supportata in questo browser.',
+      );
+      return;
+    }
 
-      let displayStream: MediaStream;
-      try {
-        displayStream = await ctx.webrtc.getDisplayMedia({
-          video: { frameRate: { ideal: 30 } },
-          audio: false,
-        });
-      } catch (reason) {
+    // Call getDisplayMedia synchronously in the user click turn (BEFORE enqueueMediaToggleOp)
+    // so Safari/WebKit and Firefox preserve transient user activation.
+    const startGeneration = ctx.callGeneration;
+    ctx.screenSharePickerPending = true;
+    let displayStream: MediaStream;
+    try {
+      displayStream = await ctx.webrtc.getDisplayMedia({
+        video: { frameRate: { ideal: 30 } },
+        audio: false,
+      });
+    } catch (reason) {
+      if (startGeneration === ctx.callGeneration) {
         ctx.stateSink.setError(mapDisplayMediaErrorMessage(reason));
-        return;
       }
+      return;
+    } finally {
+      if (startGeneration === ctx.callGeneration) {
+        ctx.screenSharePickerPending = false;
+      }
+    }
 
-      if (generation !== ctx.callGeneration || !ctx.localStream) {
+    if (startGeneration !== ctx.callGeneration || !ctx.localStream) {
+      stopStreamTracks(displayStream);
+      return;
+    }
+
+    await enqueueMediaToggleOp(ctx, async generation => {
+      const latestActive = ctx.stateSink.getState().chiamataAttiva;
+      if (
+        generation !== startGeneration ||
+        generation !== ctx.callGeneration ||
+        !latestActive ||
+        !ctx.localStream ||
+        latestActive.condivisioneSchermoLocale === true ||
+        ctx.activeScreenTrack
+      ) {
         stopStreamTracks(displayStream);
         return;
       }

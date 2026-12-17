@@ -39,6 +39,7 @@ export type SFrameTransformHandle = {
     codecMap: VideoCodecPayloadTypeMap,
     primaryCodec?: VideoCodecHint,
   ) => void;
+  requestKeyFrame?: () => void;
   attachToSender: (sender: RTCRtpSender, kind?: SFrameMediaKind) => boolean;
   attachToReceiver: (
     receiver: RTCRtpReceiver,
@@ -456,6 +457,9 @@ const createWorkerScriptTransformHandle = (
         ...(primaryCodec !== undefined ? { primaryCodec } : {}),
       });
     },
+    requestKeyFrame: () => {
+      post({ type: 'request-keyframe' });
+    },
     attachToSender: (sender, kind) => {
       if (closed) return false;
       if (attachedSenders.has(sender)) return true;
@@ -574,6 +578,9 @@ const createLegacyEncodedStreamsSFrameTransform = (): SFrameTransformHandle => {
         codecMap: { ...codecMap },
         ...(primaryCodec !== undefined ? { primaryCodec } : {}),
       });
+    },
+    requestKeyFrame: () => {
+      dispatch({ type: 'request-keyframe' });
     },
     attachToSender: (sender, kind) =>
       attachLegacyEndpoint(

@@ -51,6 +51,7 @@ export type CallMediaStateSignal = {
   renegotiateOfferSdp?: string;
   renegotiateAnswerSdp?: string;
   dtlsFingerprint?: string;
+  offerSeq?: number;
 } & DualVideoSignalMetadata;
 
 export type CallDeviceOfferOrAnswerSignal = {
@@ -64,6 +65,7 @@ export type CallDeviceOfferOrAnswerSignal = {
   audioMuto: boolean;
   sframeSupported?: boolean;
   mode?: ModalitaAccessoChiamata;
+  offerSeq?: number;
 } & DualVideoSignalMetadata;
 
 export type CallDeviceLeaveSignal = {
@@ -82,6 +84,7 @@ export type SiblingWebRtcOfferOrAnswerSignal = {
   screenShare?: boolean;
   audioMuto: boolean;
   sframeSupported?: boolean;
+  offerSeq?: number;
 } & DualVideoSignalMetadata;
 
 export type SiblingWebRtcIceSignal = {
@@ -100,6 +103,7 @@ export type GroupOfferOrAnswerSignal = {
   screenShare?: boolean;
   audioMuto: boolean;
   sframeSupported?: boolean;
+  offerSeq?: number;
 } & DualVideoSignalMetadata;
 
 export type GroupIceSignal = {
@@ -310,6 +314,16 @@ const parseOptionalTrimmedString = (
   return { valid: true, ...(trimmed ? { value: trimmed } : {}) };
 };
 
+const parseOptionalOfferSeq = (
+  value: unknown,
+): { valid: true; value?: number } | { valid: false } => {
+  if (value === undefined) return { valid: true };
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    return { valid: false };
+  }
+  return { valid: true, value };
+};
+
 const parseDualVideoMetadata = (
   record: Record<string, unknown>,
 ): DualVideoSignalMetadata | undefined => {
@@ -412,7 +426,8 @@ export const parse1to1MediaStateSignal = (
     return undefined;
   }
   const dualMeta = parseDualVideoMetadata(record);
-  if (!dualMeta) return undefined;
+  const offerSeq = parseOptionalOfferSeq(record.offerSeq);
+  if (!dualMeta || !offerSeq.valid) return undefined;
   const renegotiateOfferSdp =
     typeof record.renegotiateOfferSdp === 'string'
       ? record.renegotiateOfferSdp
@@ -435,6 +450,7 @@ export const parse1to1MediaStateSignal = (
     ...(renegotiateOfferSdp !== undefined ? { renegotiateOfferSdp } : {}),
     ...(renegotiateAnswerSdp !== undefined ? { renegotiateAnswerSdp } : {}),
     ...(dtlsFingerprint !== undefined ? { dtlsFingerprint } : {}),
+    ...(offerSeq.value !== undefined ? { offerSeq: offerSeq.value } : {}),
     ...dualMeta,
   };
 };
@@ -465,7 +481,8 @@ export const parse1to1DeviceOfferOrAnswerSignal = (
     return undefined;
   }
   const dualMeta = parseDualVideoMetadata(record);
-  if (!dualMeta) return undefined;
+  const offerSeq = parseOptionalOfferSeq(record.offerSeq);
+  if (!dualMeta || !offerSeq.valid) return undefined;
   if (!isValidEncodedSFrameSecret(record.sframeKey)) return undefined;
   return {
     kind: expectedKind,
@@ -480,6 +497,7 @@ export const parse1to1DeviceOfferOrAnswerSignal = (
     audioMuto: record.audioMuto,
     sframeSupported: record.sframeSupported === true,
     ...(record.mode !== undefined ? { mode: record.mode } : {}),
+    ...(offerSeq.value !== undefined ? { offerSeq: offerSeq.value } : {}),
     ...dualMeta,
   };
 };
@@ -531,7 +549,8 @@ export const parseSiblingWebRtcOfferOrAnswerSignal = (
     return undefined;
   }
   const dualMeta = parseDualVideoMetadata(record);
-  if (!dualMeta) return undefined;
+  const offerSeq = parseOptionalOfferSeq(record.offerSeq);
+  if (!dualMeta || !offerSeq.valid) return undefined;
   if (!isValidEncodedSFrameSecret(record.sframeKey)) return undefined;
   return {
     kind: expectedKind,
@@ -546,6 +565,7 @@ export const parseSiblingWebRtcOfferOrAnswerSignal = (
       : {}),
     audioMuto: record.audioMuto,
     sframeSupported: record.sframeSupported === true,
+    ...(offerSeq.value !== undefined ? { offerSeq: offerSeq.value } : {}),
     ...dualMeta,
   };
 };
@@ -600,7 +620,8 @@ export const parseGroupOfferOrAnswerSignal = (
     return undefined;
   }
   const dualMeta = parseDualVideoMetadata(record);
-  if (!dualMeta) return undefined;
+  const offerSeq = parseOptionalOfferSeq(record.offerSeq);
+  if (!dualMeta || !offerSeq.valid) return undefined;
   if (!isValidEncodedSFrameSecret(record.sframeKey)) return undefined;
   return {
     kind: expectedKind,
@@ -614,6 +635,7 @@ export const parseGroupOfferOrAnswerSignal = (
       : {}),
     audioMuto: record.audioMuto,
     sframeSupported: record.sframeSupported === true,
+    ...(offerSeq.value !== undefined ? { offerSeq: offerSeq.value } : {}),
     ...dualMeta,
   };
 };

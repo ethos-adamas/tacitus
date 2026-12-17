@@ -56,6 +56,9 @@ export const MAX_ICE_RESTARTS_PER_PEER = 3;
 export const GROUP_IMPOLITE_OFFER_WATCHDOG_MS = 2_000;
 export const GROUP_HANDSHAKE_WATCHDOG_MS = 3_500;
 export const MAX_GROUP_HANDSHAKE_WATCHDOG_ATTEMPTS = 2;
+export const RENEGOTIATION_WATCHDOG_MS = 8_000;
+export const MAX_RENEGOTIATION_WATCHDOG_ATTEMPTS = 2;
+export const KEYFRAME_REOPEN_DELAY_MS = 180;
 export const GROUP_TRANSFER_SLOT_WAIT_MS = 1_500;
 export const DEVICE_TRANSFER_ANSWER_WAIT_MS = 1_500;
 export const ONE_TO_ONE_PEER_QUEUE_KEY = '__1to1__';
@@ -257,6 +260,7 @@ export type CallCoordinator = {
     frame: CallMediaStateFrameInput,
   ) => Promise<void>;
   gestisciChiamataTerminata: (frame: CallEndedFrameInput) => void;
+  gestisciContattoOffline: (tacitusId: TacitusId) => void;
   entraChiamataGruppo: (
     groupId: GroupId,
     options: {
@@ -330,6 +334,12 @@ export type PeerSession = {
   iceDisconnectTimer?: ReturnType<typeof setTimeout>;
   handshakeWatchdogTimer?: ReturnType<typeof setTimeout>;
   handshakeWatchdogAttempts: number;
+  renegotiationWatchdogTimer?: ReturnType<typeof setTimeout>;
+  renegotiationWatchdogAttempts: number;
+  keyFrameTimer?: ReturnType<typeof setTimeout>;
+  lastLocalOfferSeq: number;
+  lastRemoteOfferSeq: number;
+  locallyClosed?: boolean;
   remoteStream: MediaStream;
   remoteScreenStream: MediaStream;
   remoteDualVideoSupported: boolean;
@@ -409,6 +419,7 @@ export type CallRuntimeContext = {
   awaitingGroupRejoinConfirm?: GroupId;
   localCameraClaimedAt: number;
   localScreenClaimedAt: number;
+  screenSharePickerPending: boolean;
   lastSiblingCameraClaim?: SiblingCameraClaimRecord;
   lastSiblingScreenClaim?: SiblingCameraClaimRecord;
 
@@ -455,6 +466,7 @@ export const createCallRuntimeContext = (
   rerunCryptoReadyDrain: false,
   localCameraClaimedAt: 0,
   localScreenClaimedAt: 0,
+  screenSharePickerPending: false,
   peers: new Map<string, PeerSession>(),
   peerSignalQueues: new Map<string, Promise<void>>(),
   earlyIncomingIce: new Map(),

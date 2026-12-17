@@ -82,6 +82,12 @@ impl Relay {
         };
         eventi.extend(self.notifica_presenza(&identita, presenza, remaining_devices));
         eventi.extend(self.disconnetti_sessione_da_gruppi(&identita, &device_id, sessione));
+        eventi.extend(self.disconnetti_sessione_da_chiamate_dirette(
+            &identita,
+            &device_id,
+            sessione,
+            became_offline,
+        ));
 
         if became_offline {
             eventi.push(EventoRelay::PianificaScadenza {

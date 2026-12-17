@@ -33,6 +33,10 @@ import {
   type PeerTransportCallbacks,
 } from './peerMediaTransport';
 import {
+  rollbackLocalOfferSafely,
+  schedulePeerRenegotiationWatchdog,
+} from './peerOfferRecovery';
+import {
   prepareGroupPeerEpochMaterial,
   syncActiveModalitaE2ee,
 } from './sframeKeyCoordinator';
@@ -116,11 +120,18 @@ export const createGroupPeerConnector = (
     if (!epochMaterial || ctx.peers.get(peer.key) !== peer) return false;
 
     peer.makingOffer = true;
+    let localOfferSet = false;
+    const rollbackIfNeeded = async () => {
+      if (localOfferSet && peer.pc.getSignalingState() === 'have-local-offer') {
+        await rollbackLocalOfferSafely(ctx, peer);
+      }
+    };
     try {
       const offer = await peer.pc.createOffer(
         options?.iceRestart ? { iceRestart: true } : undefined,
       );
       await peer.pc.setLocalDescription(offer);
+      localOfferSet = true;
       const sdp = offer.sdp ?? '';
       hintPeerVideoCodecFromSdp(peer, sdp);
       const dtlsFingerprint = canonicalSdpDtlsFingerprint(sdp);
@@ -134,40 +145,29 @@ export const createGroupPeerConnector = (
         latestActive.scopeId !== groupId ||
         ctx.peers.get(peer.key) !== peer
       ) {
+        await rollbackIfNeeded();
         return false;
       }
       const compressedSdp = await compressTextDeflateB64(sdp);
-      try {
-        await sendGroupSignalEncrypted(
-          ctx,
-          groupId,
-          peer.tacitusId,
-          peer.deviceId,
-          'offer',
-          {
-            kind: 'offer',
-            sdp: compressedSdp,
-            dtlsFingerprint,
-            sframeKey: epochMaterial.sframeKey,
-            keyId: epochMaterial.keyId,
-            ...buildLocalVideoSignalFields(ctx, peer),
-            audioMuto: latestActive.audioMuto,
-            sframeSupported: peer.sframeActive,
-          },
-        );
-      } catch (reason) {
-        if (
-          !peer.remoteDescriptionSet &&
-          peer.pc.getSignalingState() === 'have-local-offer'
-        ) {
-          try {
-            await peer.pc.setLocalDescription({ type: 'rollback' });
-          } catch {
-            // Ignore rollback errors on shims that do not support it.
-          }
-        }
-        throw reason;
-      }
+      peer.lastLocalOfferSeq += 1;
+      await sendGroupSignalEncrypted(
+        ctx,
+        groupId,
+        peer.tacitusId,
+        peer.deviceId,
+        'offer',
+        {
+          kind: 'offer',
+          sdp: compressedSdp,
+          dtlsFingerprint,
+          sframeKey: epochMaterial.sframeKey,
+          keyId: epochMaterial.keyId,
+          ...buildLocalVideoSignalFields(ctx, peer),
+          audioMuto: latestActive.audioMuto,
+          sframeSupported: peer.sframeActive,
+          offerSeq: peer.lastLocalOfferSeq,
+        },
+      );
       flushPendingOutboundIce(
         ctx,
         peer,
@@ -175,7 +175,15 @@ export const createGroupPeerConnector = (
         groupId,
         latestActive.callId,
       );
+      if (peer.remoteDescriptionSet) {
+        schedulePeerRenegotiationWatchdog(ctx, peer, 'gruppo', () =>
+          initiateGroupOfferToPeerInternal(groupId, peer),
+        );
+      }
       return true;
+    } catch (reason) {
+      await rollbackIfNeeded();
+      throw reason;
     } finally {
       peer.makingOffer = false;
     }

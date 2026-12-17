@@ -83,6 +83,7 @@ export type DirectCallFlow = {
   accettaChiamataInArrivo: (options: { video: boolean }) => Promise<boolean>;
   gestisciChiamataAccettata: (frame: AcceptedCallFrameInput) => Promise<void>;
   gestisciChiamataTerminata: (frame: CallEndedFrameInput) => void;
+  gestisciContattoOffline: (tacitusId: TacitusId) => void;
 };
 
 export const createDirectCallFlow = (
@@ -837,6 +838,31 @@ export const createDirectCallFlow = (
     }
   };
 
+  const gestisciContattoOffline = (tacitusId: TacitusId): void => {
+    const state = ctx.stateSink.getState();
+    const incoming = state.chiamataInArrivo;
+    if (incoming?.fromId === tacitusId) {
+      clearIncomingTimeout(ctx);
+      ctx.ringtone.stop();
+      ctx.earlyIncomingIce.delete(incoming.callId);
+      ctx.cachedIncomingOffers.delete(incoming.callId);
+      ctx.stateSink.clearIncomingCall(incoming.callId);
+    }
+
+    const active = state.chiamataAttiva;
+    if (active?.scopeKind === 'contatto' && active.scopeId === tacitusId) {
+      callbacks.broadcastSiblingCallState(undefined, {
+        callId: active.callId,
+        scopeKind: active.scopeKind,
+        scopeId: active.scopeId,
+        iniziataIl: active.iniziataIl,
+      });
+      cleanupActiveCallResources(ctx);
+      ctx.stateSink.endCall(active.callId);
+      ctx.stateSink.setError('Chiamata terminata: contatto disconnesso.');
+    }
+  };
+
   return {
     avviaChiamataContatto,
     gestisciChiamataRicevuta,
@@ -844,5 +870,6 @@ export const createDirectCallFlow = (
     accettaChiamataInArrivo,
     gestisciChiamataAccettata,
     gestisciChiamataTerminata,
+    gestisciContattoOffline,
   };
 };

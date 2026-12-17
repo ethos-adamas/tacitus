@@ -18,6 +18,7 @@ use crate::{
         orologio::{Orologio, OrologioDiSistema},
     },
     domain::{
+        chiamate::CallId,
         dispositivi::{DeviceId, PasskeyIdentita, RevocaDispositivo},
         gruppi::{GroupId, MembroGruppoOnline, NomeGruppo, RevocaGruppo},
         identita::{IdentitaAutenticata, TacitusId},
@@ -26,7 +27,7 @@ use crate::{
     },
 };
 
-use self::dispositivi::DispositivoCollegatoRuntime;
+use self::{chiamate::ChiamataDirettaAttiva, dispositivi::DispositivoCollegatoRuntime};
 
 use super::{ErroreRelay, EventoRelay, EventoSessione};
 
@@ -195,6 +196,7 @@ pub struct Relay {
     blocchi_per_autore: HashMap<TacitusId, HashSet<TacitusId>>,
     block_tombstones: HashMap<Blocco, i64>,
     gruppi: HashMap<GroupId, GruppoAttivo>,
+    chiamate_dirette: HashMap<CallId, ChiamataDirettaAttiva>,
     chiamate_gruppo: HashMap<GroupId, BTreeMap<(TacitusId, DeviceId), bool>>,
     gruppi_per_identita: HashMap<TacitusId, HashSet<GroupId>>,
     gruppi_sciolti: HashMap<(GroupId, TacitusId), GruppoScioltoTombstone>,
@@ -233,6 +235,7 @@ impl Relay {
             blocchi_per_autore: HashMap::new(),
             block_tombstones: HashMap::new(),
             gruppi: HashMap::new(),
+            chiamate_dirette: HashMap::new(),
             chiamate_gruppo: HashMap::new(),
             gruppi_per_identita: HashMap::new(),
             gruppi_sciolti: HashMap::new(),
