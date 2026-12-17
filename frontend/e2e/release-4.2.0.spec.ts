@@ -593,7 +593,7 @@ const pairLinkedDevice = async (
   const pairingCode = (
     await page.getByTestId('login-pairing-code').innerText()
   ).trim();
-  expect(pairingCode).toMatch(/^tacitus-pair:\/\/v2\//);
+  expect(pairingCode).toMatch(/^tacitus-pair:\/\/v3\//);
 
   await ensureConversationListVisible(primary.page);
   await primary.page.getByLabel('Impostazioni', { exact: true }).click();

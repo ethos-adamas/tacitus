@@ -543,7 +543,7 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
     const pairingCode = await pageB
       .getByTestId('login-pairing-code')
       .innerText();
-    expect(pairingCode).toMatch(/^tacitus-pair:\/\/v2\//);
+    expect(pairingCode).toMatch(/^tacitus-pair:\/\/v3\//);
 
     await ensureConversationListVisible(deviceA.page);
     await deviceA.page.getByLabel('Impostazioni', { exact: true }).click();

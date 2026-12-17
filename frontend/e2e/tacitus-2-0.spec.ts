@@ -1359,7 +1359,7 @@ test.describe('Tacitus 2.0.0', () => {
     const pairingCode = await phonePage
       .getByTestId('login-pairing-code')
       .innerText();
-    expect(pairingCode).toMatch(/^tacitus-pair:\/\/v2\//);
+    expect(pairingCode).toMatch(/^tacitus-pair:\/\/v3\//);
 
     // And: Alice sul portatile approva il codice del telefono
     await ensureConversationListVisible(laptop.page);
@@ -1564,7 +1564,7 @@ test.describe('Tacitus 2.0.0', () => {
     const mergeCode = await phone.page
       .getByTestId('merge-pairing-code')
       .innerText();
-    expect(mergeCode).toMatch(/^tacitus-pair:\/\/v2\//);
+    expect(mergeCode).toMatch(/^tacitus-pair:\/\/v3\//);
 
     // And: il PC autorizza il Telefono
     await ensureConversationListVisible(pc.page);

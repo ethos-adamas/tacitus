@@ -512,7 +512,7 @@ test.describe('Tacitus 4.0.0 — E2E Release Verification (Desktop & Mobile)', (
     const pairingCode = (
       await mobilePage.getByTestId('login-pairing-code').innerText()
     ).trim();
-    expect(pairingCode).toMatch(/^tacitus-pair:\/\/v2\//);
+    expect(pairingCode).toMatch(/^tacitus-pair:\/\/v3\//);
 
     await ensureConversationListVisible(pcAlice.page);
     await pcAlice.page.getByLabel('Impostazioni', { exact: true }).click();

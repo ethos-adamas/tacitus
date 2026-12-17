@@ -1124,6 +1124,10 @@
   background: var(--surface);
 }
 
+:root[data-theme='evangelion'] .call-tile.video-fit-contain {
+  background: #000000;
+}
+
 :root[data-theme='evangelion'] .call-tile.speaking {
   border-color: var(--secure);
   box-shadow: var(--eva-mint-glow);

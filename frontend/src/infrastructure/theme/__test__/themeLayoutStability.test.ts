@@ -1665,4 +1665,141 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     expect(forcedColorsBlock).toMatch(/\.transfer-status-popover\b/);
     expect(forcedColorsBlock).toMatch(/\.transfer-status-ring-arc\b/);
   });
+
+  it('ancora .call-tile-context-menu dentro .call-stage, ordina fit-contain/fit-cover dopo screen-share e copre Evangelion, Glass e forced-colors (#34)', async () => {
+    // Given: i fogli di stile calls.css e glass.css
+    const callsCss = await readStylesheetFile('src/styles/calls.css');
+    const glassCss = await readStylesheetFile('src/styles/glass.css');
+
+    // When: si estraggono le regole di .call-stage, .call-tile-context-menu, .call-tile-context-menu-item, fit video e override dei temi
+    const callStageBlock = extractRuleBody(
+      callsCss,
+      /\n\.call-stage\s*\{([^}]+)\}/,
+    );
+    const contextMenuBlock = extractRuleBody(
+      callsCss,
+      /\n\.call-tile-context-menu\s*\{([^}]+)\}/,
+    );
+    const contextMenuItemBlock = extractRuleBody(
+      callsCss,
+      /\n\.call-tile-context-menu-item\s*\{([^}]+)\}/,
+    );
+    const screenShareMatch = /\.call-video\.screen-share\s*\{([^}]+)\}/.exec(
+      callsCss,
+    );
+    const fitContainMatch = /\.call-video\.fit-contain\s*\{([^}]+)\}/.exec(
+      callsCss,
+    );
+    const fitCoverMatch = /\.call-video\.fit-cover\s*\{([^}]+)\}/.exec(
+      callsCss,
+    );
+    expect(screenShareMatch).not.toBeNull();
+    expect(fitContainMatch).not.toBeNull();
+    expect(fitCoverMatch).not.toBeNull();
+
+    const evaContextMenuBlock = extractRuleBody(
+      callsCss,
+      /:root\[data-theme='evangelion'\]\s+\.call-device-popover,\s*:root\[data-theme='evangelion'\]\s+\.call-volume-popover,\s*:root\[data-theme='evangelion'\]\s+\.call-tile-context-menu\s*\{([^}]+)\}/,
+    );
+    const callsForcedColorsBlock =
+      callsCss.match(
+        /@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/,
+      )?.[1] ?? '';
+    const glassReducedTransparencyBlock =
+      glassCss.match(
+        /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{([\s\S]*?)\n\}/,
+      )?.[1] ?? '';
+    const glassForcedColorsBlock =
+      glassCss.match(
+        /@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/,
+      )?.[1] ?? '';
+
+    // Then: .call-stage crea il contesto di posizionamento, .call-tile-context-menu è absolute con raggio tokenizzato e item con line-height px + --ui
+    expect(callStageBlock).toMatch(/position:\s*relative\s*;/);
+    expect(contextMenuBlock).toMatch(/position:\s*absolute\s*;/);
+    expect(contextMenuBlock).toMatch(
+      /border-radius:\s*var\(--radius-control\)\s*;/,
+    );
+    expect(contextMenuItemBlock).toMatch(/min-height:\s*40px\s*;/);
+    expect(contextMenuItemBlock).toContain('calc(14px * var(--ui))/20px');
+
+    // Then: .call-video.fit-contain e .call-video.fit-cover dichiarano l'object-fit esatto e compaiono DOPO .call-video.screen-share
+    expect(fitContainMatch?.[1] ?? '').toMatch(/object-fit:\s*contain\s*;/);
+    expect(fitContainMatch?.[1] ?? '').toMatch(/background:\s*#000000\s*;/i);
+    expect(fitCoverMatch?.[1] ?? '').toMatch(/object-fit:\s*cover\s*;/);
+    expect(screenShareMatch?.index ?? -1).toBeLessThan(
+      fitContainMatch?.index ?? -1,
+    );
+    expect(screenShareMatch?.index ?? -1).toBeLessThan(
+      fitCoverMatch?.index ?? -1,
+    );
+
+    // Then: Evangelion, Liquid Glass (+ reduced-transparency) e forced-colors coprono .call-tile-context-menu senza slittamenti
+    expect(evaContextMenuBlock).toMatch(
+      /border-color:\s*var\(--line-strong\)\s*;/,
+    );
+    expect(evaContextMenuBlock).toMatch(/background:\s*var\(--surface-2\)\s*;/);
+    expect(evaContextMenuBlock).not.toMatch(/(?:^|;)\s*(?:min-)?height:/);
+    expect(evaContextMenuBlock).not.toMatch(/(?:^|;)\s*padding/);
+    expect(evaContextMenuBlock).not.toMatch(/border-radius/);
+    expect(evaContextMenuBlock).not.toMatch(/backdrop-filter/);
+
+    expect(callsForcedColorsBlock).toMatch(
+      /\.call-tile-context-menu\s*\{[^}]*background:\s*Canvas\s*;[^}]*color:\s*CanvasText\s*;[^}]*border:\s*1px solid CanvasText\s*;/,
+    );
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.call-tile-context-menu\b/,
+    );
+    expect(glassReducedTransparencyBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.call-tile-context-menu\b[\s\S]*backdrop-filter:\s*none\s*;/,
+    );
+    expect(glassReducedTransparencyBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.call-tile-context-menu\b[\s\S]*background:\s*var\(--surface\)\s*;/,
+    );
+    expect(glassForcedColorsBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.call-tile-context-menu\b[\s\S]*border:\s*1px solid ButtonText\s*;/,
+    );
+  });
+
+  it('aggiorna solo border-color su .voice-player[data-state="error"] senza layout shift e con override alert Evangelion (#31)', async () => {
+    // Given: il foglio di stile voice.css
+    const voiceCss = await readStylesheetFile('src/styles/voice.css');
+
+    // When: si estraggono la regola base .voice-player e gli stati errore (base, retro, Evangelion)
+    const basePlayerBlock = extractRuleBody(
+      voiceCss,
+      /\n\.voice-player\s*\{([^}]+)\}/,
+    );
+    const errorPlayerBlock = extractRuleBody(
+      voiceCss,
+      /\n\.voice-player\[data-state='error'\]\s*\{([^}]+)\}/,
+    );
+    const retroErrorBlock = extractRuleBody(
+      voiceCss,
+      /:root\[data-theme='retro'\]\s+\.voice-player\[data-state='error'\]\s*\{([^}]+)\}/,
+    );
+    const evaErrorBlock = extractRuleBody(
+      voiceCss,
+      /:root\[data-theme='evangelion'\]\s+\.voice-player\[data-state='error'\][^{]*\{([^}]+)\}/,
+    );
+    const errorMessageBlock = extractRuleBody(
+      voiceCss,
+      /\n\.voice-player-error\s*\{([^}]+)\}/,
+    );
+
+    // Then: .voice-player riserva il bordo da 1px così lo stato error aggiorna solo border-color senza alterare border-width/padding/height
+    expect(basePlayerBlock).toMatch(/border:\s*1px solid transparent\s*;/);
+    expect(errorPlayerBlock).toMatch(/border-color:\s*[^;]*var\(--danger\)/);
+    expect(retroErrorBlock).toMatch(/border-color:\s*var\(--danger\)\s*;/);
+    expect(evaErrorBlock).toMatch(/border-color:\s*var\(--eva-alert\)\s*;/);
+    expect(errorMessageBlock).toMatch(
+      /font:\s*400 12px\/16px var\(--font-reading\)\s*;/,
+    );
+
+    for (const block of [errorPlayerBlock, retroErrorBlock, evaErrorBlock]) {
+      expect(block).not.toMatch(/(?:^|;)\s*border(?:-width)?:/);
+      expect(block).not.toMatch(/(?:^|;)\s*padding/);
+      expect(block).not.toMatch(/(?:^|;)\s*(?:min-)?height:/);
+    }
+  });
 });

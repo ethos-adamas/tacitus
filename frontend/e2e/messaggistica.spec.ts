@@ -1365,7 +1365,7 @@ const createLegacyPersona = async (
                     handler.call(
                       this,
                       new MessageEvent('message', {
-                        data: JSON.stringify({ v: 4, type: 'queue.drained' }),
+                        data: JSON.stringify({ v: 5, type: 'queue.drained' }),
                       }),
                     );
                   }
