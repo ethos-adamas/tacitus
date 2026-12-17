@@ -2,6 +2,16 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.0.0
+
+Tacitus 5.0.0 aggiorna tutta la protezione delle tue chat, chiamate e sincronizzazioni a **standard resistenti ai computer quantistici**, permette di usare **webcam e condivisione schermo insieme** nelle chiamate, aggiunge il menu per **adattare ogni video senza ritagli**, rende discreto l'indicatore di invio e ricezione foto e risolve la riproduzione ripetuta dei messaggi vocali. Aggiorna tutti i tuoi dispositivi per continuare a comunicare con i contatti.
+
+- **Protezione resistente ai computer quantistici ovunque**: chat singole, gruppi, chiamate vocali e video, allegati, collegamento di nuovi dispositivi, sincronizzazione e blocco dell'app con codice adottano ora una nuova generazione di crittografia progettata per restare sicura anche di fronte ai futuri computer quantistici. Con il passaggio alla versione 5.0.0 viene generata automaticamente una nuova identità compatibile con il nuovo livello di sicurezza.
+- **Webcam e condivisione schermo insieme nelle chiamate**: sia nelle chiamate 1:1 che nei gruppi puoi tenere accese contemporaneamente la tua webcam e la condivisione dello schermo. Gli altri partecipanti vedono sia la schermata condivisa sia il tuo volto nello stesso momento, e puoi accendere o spegnere ciascuna delle due sorgenti in modo indipendente senza interrompere l'altra.
+- **Adatta o riempi il video di ogni partecipante**: facendo tasto destro su qualsiasi riquadro video in chiamata (oppure con una pressione prolungata o dal pulsante delle opzioni su smartphone) puoi scegliere *Adatta al riquadro* per vedere l'intera inquadratura senza zoom né ritagli (con bande nere laterali o sopra e sotto) oppure tornare a *Riempi riquadro*. La scelta funziona e resta salvata sia nella vista normale, sia in primo piano, sia a schermo intero su tutti i temi.
+- **Indicatore di invio e ricezione foto discreto**: durante lo scambio di foto e allegati, al posto della barra ingombrante sopra il campo di scrittura compare ora una piccola icona compatta accanto alla graffetta che non copre mai gli ultimi messaggi. Su computer basta passarci sopra con il puntatore (o selezionarla da tastiera) per espandere stato e pulsante di annullamento; su smartphone si apre e si chiude con un tocco.
+- **Messaggi vocali riascoltabili quante volte vuoi**: risolto l'errore *Impossibile riprodurre il messaggio vocale* che compariva al secondo ascolto o spostandosi lungo l'onda acustica, soprattutto sui vocali registrati da browser diversi. Ora puoi mettere in pausa, scorrere e riascoltare qualsiasi messaggio vocale più volte di seguito senza intoppi.
+
 ## 4.2.0
 
 Tacitus 4.2.0 porta le **chat archiviate stile Telegram**, la **sincronizzazione completa di foto, vocali e allegati tra tutti i tuoi dispositivi**, la **rimozione totale dei metadati dalle foto inviate**, la gestione intelligente delle **chiamate su più dispositivi** e risolve i problemi di webcam sui portatili, ingresso nelle chiamate di gruppo e posizione dei nuovi contatti.
