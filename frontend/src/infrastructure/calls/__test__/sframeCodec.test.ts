@@ -1858,4 +1858,210 @@ describe('sframeCodec — codec-aware video framing (H.264 Annex-B EBSP, VP8, co
     expect(handle!.attachToReceiver(legacyReceiver)).toBe(false);
     pcPort.close();
   });
+
+  it('isola crittograficamente i ruoli audio, video e screen in deriveMediaKindEpochSecret e sframeWorker concorrente (#33)', async () => {
+    // Given: un segreto d'epoca condiviso da 32 byte
+    const baseSecret = new Uint8Array(32).fill(0x5a);
+    const [audioSecret, videoSecret, screenSecret] = await Promise.all([
+      deriveMediaKindEpochSecret(baseSecret, 'audio'),
+      deriveMediaKindEpochSecret(baseSecret, 'video'),
+      deriveMediaKindEpochSecret(baseSecret, 'screen'),
+    ]);
+
+    // Then: le 3 sottochiavi derivate sono distinte a coppie e non decifrano frame di ruoli diversi
+    expect(screenSecret).toHaveLength(32);
+    expect(screenSecret).not.toEqual(audioSecret);
+    expect(screenSecret).not.toEqual(videoSecret);
+    expect(videoSecret).not.toEqual(audioSecret);
+
+    const screenSender = await createSFrameSender(screenSecret, 2);
+    const videoReceiver = await createSFrameReceiver(videoSecret, 2);
+    const screenReceiver = await createSFrameReceiver(screenSecret, 2);
+    const sampleScreenPayload = utf8('screen-frame-secret-0');
+    const encryptedScreen =
+      await screenSender.encryptFrame(sampleScreenPayload);
+    await expect(videoReceiver.decryptFrame(encryptedScreen)).rejects.toThrow(
+      SFrameError,
+    );
+    expect(await screenReceiver.decryptFrame(encryptedScreen)).toEqual(
+      sampleScreenPayload,
+    );
+    screenSender.dispose();
+    videoReceiver.dispose();
+    screenReceiver.dispose();
+
+    // Given: due runtime sframeWorker (mittente e destinatario) con 3 trasformazioni concorrenti: audio, video (camera) e screen
+    const txRuntime = createSFrameWorkerRuntime();
+    const rxRuntime = createSFrameWorkerRuntime();
+    const b64Secret = toBase64Url(baseSecret);
+    await txRuntime.handleMessage({
+      type: 'set-sender-key',
+      epochSecretB64: b64Secret,
+      keyId: 3,
+    });
+    await rxRuntime.handleMessage({
+      type: 'set-receiver-key',
+      epochSecretB64: b64Secret,
+      keyId: 3,
+    });
+    await txRuntime.handleMessage({ type: 'set-video-codec', codec: 'VP8' });
+    await rxRuntime.handleMessage({ type: 'set-video-codec', codec: 'VP8' });
+
+    const makeChannel = (kind: 'audio' | 'video' | 'screen') => {
+      let txCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+      let rxCtrl!: ReadableStreamDefaultController<EncodedRtcFrameLike>;
+      const encryptedWire: Uint8Array[] = [];
+      const decryptedOut: Uint8Array[] = [];
+      const generateKeyFrame = vi.fn();
+      const sendKeyFrameRequest = vi.fn();
+
+      const txDone = txRuntime.handleRtcTransform({
+        readable: new ReadableStream<EncodedRtcFrameLike>({
+          start: ctrl => {
+            txCtrl = ctrl;
+          },
+        }),
+        writable: new WritableStream<EncodedRtcFrameLike>({
+          write: frame => {
+            const copy = new Uint8Array(frame.data).slice();
+            encryptedWire.push(copy);
+            rxCtrl.enqueue({
+              data: toArrayBuffer(copy),
+              type: frame.type,
+              getMetadata: frame.getMetadata,
+            });
+          },
+        }),
+        options: { operation: 'encrypt', kind },
+        generateKeyFrame,
+      });
+
+      const rxDone = rxRuntime.handleRtcTransform({
+        readable: new ReadableStream<EncodedRtcFrameLike>({
+          start: ctrl => {
+            rxCtrl = ctrl;
+          },
+        }),
+        writable: new WritableStream<EncodedRtcFrameLike>({
+          write: frame => {
+            decryptedOut.push(new Uint8Array(frame.data));
+          },
+        }),
+        options: { operation: 'decrypt', kind },
+        sendKeyFrameRequest,
+      });
+
+      return {
+        txCtrl,
+        rxCtrl,
+        txDone,
+        rxDone,
+        encryptedWire,
+        decryptedOut,
+        generateKeyFrame,
+        sendKeyFrameRequest,
+      };
+    };
+
+    const audioCh = makeChannel('audio');
+    const camCh = makeChannel('video');
+    const screenCh = makeChannel('screen');
+
+    const audioFrame = utf8('opus-packet-1');
+    const camKey = new Uint8Array([
+      0x10,
+      0x00,
+      0x00,
+      0x9d,
+      0x01,
+      0x2a,
+      0x80,
+      0x02,
+      0xe0,
+      0x01,
+      ...utf8('camera-vp8-keyframe'),
+    ]);
+    const camDelta = new Uint8Array([
+      0x11,
+      0x00,
+      0x00,
+      ...utf8('camera-vp8-delta'),
+    ]);
+    const screenKey = new Uint8Array([
+      0x10,
+      0x00,
+      0x00,
+      0x9d,
+      0x01,
+      0x2a,
+      0x80,
+      0x02,
+      0xe0,
+      0x01,
+      ...utf8('screen-vp8-keyframe'),
+    ]);
+    const screenDelta = new Uint8Array([
+      0x11,
+      0x00,
+      0x00,
+      ...utf8('screen-vp8-delta'),
+    ]);
+
+    // When: inviamo simultaneamente frame audio, camera (type='key'/'delta') e screen (type='key'/'delta')
+    // Nota: anche con frame.type === 'key' | 'delta', resolveFrameMediaKind DEVE rispettare optionKind === 'screen'
+    audioCh.txCtrl.enqueue({ data: toArrayBuffer(audioFrame) });
+    camCh.txCtrl.enqueue({ data: toArrayBuffer(camKey), type: 'key' });
+    screenCh.txCtrl.enqueue({ data: toArrayBuffer(screenKey), type: 'key' });
+    camCh.txCtrl.enqueue({ data: toArrayBuffer(camDelta), type: 'delta' });
+    screenCh.txCtrl.enqueue({
+      data: toArrayBuffer(screenDelta),
+      type: 'delta',
+    });
+
+    // Rotazione chiave mittente deve richiedere keyframe sia al transformer camera sia a quello screen
+    const nextSecret = toBase64Url(new Uint8Array(32).fill(0x9b));
+    await txRuntime.handleMessage({
+      type: 'set-sender-key',
+      epochSecretB64: nextSecret,
+      keyId: 4,
+    });
+    await rxRuntime.handleMessage({
+      type: 'set-receiver-key',
+      epochSecretB64: nextSecret,
+      keyId: 4,
+    });
+
+    // Invia un ulteriore frame su camera e screen dopo la rotazione
+    camCh.txCtrl.enqueue({ data: toArrayBuffer(camKey), type: 'key' });
+    screenCh.txCtrl.enqueue({ data: toArrayBuffer(screenKey), type: 'key' });
+
+    audioCh.txCtrl.close();
+    camCh.txCtrl.close();
+    screenCh.txCtrl.close();
+    await Promise.all([audioCh.txDone, camCh.txDone, screenCh.txDone]);
+    audioCh.rxCtrl.close();
+    camCh.rxCtrl.close();
+    screenCh.rxCtrl.close();
+    await Promise.all([audioCh.rxDone, camCh.rxDone, screenCh.rxDone]);
+
+    // Then: tutti i frame dei 3 flussi sono cifrati in transito con chiavi indipendenti (header VP8 intatto) e decifrati senza collisioni
+    expect(audioCh.decryptedOut).toEqual([audioFrame]);
+    expect(camCh.decryptedOut).toEqual([camKey, camDelta, camKey]);
+    expect(screenCh.decryptedOut).toEqual([screenKey, screenDelta, screenKey]);
+    expect(screenCh.encryptedWire[0].subarray(0, 10)).toEqual(
+      screenKey.subarray(0, 10),
+    );
+    expect(screenCh.encryptedWire[0].subarray(10)).not.toEqual(
+      screenKey.subarray(10),
+    );
+    expect(camCh.generateKeyFrame).toHaveBeenCalled();
+    expect(screenCh.generateKeyFrame).toHaveBeenCalled();
+    expect(camCh.sendKeyFrameRequest).toHaveBeenCalled();
+    expect(screenCh.sendKeyFrameRequest).toHaveBeenCalled();
+
+    await txRuntime.handleMessage({ type: 'clear-keys' });
+    await rxRuntime.handleMessage({ type: 'clear-keys' });
+    txRuntime.dispose();
+    rxRuntime.dispose();
+  });
 });

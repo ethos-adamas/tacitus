@@ -28,10 +28,12 @@ import {
   startLocalSpeakingDetector,
 } from './localMediaStreams';
 import {
+  buildLocalVideoSignalFields,
   cleanupActiveCallResources,
   closePeerSession,
   createEmptyMediaStream,
   sendGroupSignalEncrypted,
+  syncAdaptiveCameraBitrateAllPeers,
 } from './peerMediaTransport';
 import {
   computeActiveModalitaE2ee,
@@ -77,12 +79,7 @@ export type GroupCallMesh = {
     frame: GroupCallParticipantLeftFrameInput,
   ) => Promise<void>;
   gestisciRiconnessioneGruppo: (groupId: GroupId) => void;
-  broadcastGroupMediaState: (
-    groupId: GroupId,
-    video: boolean,
-    audioMuto: boolean,
-    screenShare?: boolean,
-  ) => Promise<void>;
+  broadcastGroupMediaState: (groupId: GroupId) => Promise<void>;
 };
 
 export const createGroupCallMesh = (
@@ -183,7 +180,7 @@ export const createGroupCallMesh = (
       const modalitaE2ee: ModalitaE2eeMedia = computeActiveModalitaE2ee(ctx);
       const now = ctx.clock();
       if (videoRequested) {
-        ctx.localVideoClaimedAt = now;
+        ctx.localCameraClaimedAt = now;
       }
 
       ctx.stateSink.startCall({
@@ -291,6 +288,7 @@ export const createGroupCallMesh = (
     if (removedAny) {
       notifyStreamsChanged(ctx);
       syncActiveModalitaE2ee(ctx);
+      await syncAdaptiveCameraBitrateAllPeers(ctx);
       if (ctx.peers.size > 0) {
         await sframeKeys.ratchetGroupSenderKeyAndDistribute(frame.groupId);
       }
@@ -311,11 +309,15 @@ export const createGroupCallMesh = (
         participant.deviceId,
       );
       const existingParticipant = active.partecipanti[key];
+      const existingPeer = ctx.peers.get(key);
+      const preserveDualVideo =
+        existingPeer?.remoteDualVideoSupported === true ||
+        existingParticipant?.condivisioneSchermo === true;
       ctx.stateSink.upsertParticipant({
         chiave: key,
         tacitusId: participant.tacitusId,
         ...(participant.deviceId ? { deviceId: participant.deviceId } : {}),
-        video: participant.video,
+        ...(preserveDualVideo ? {} : { video: participant.video }),
         ...(existingParticipant
           ? {}
           : {
@@ -360,14 +362,20 @@ export const createGroupCallMesh = (
     );
     if (remoteKey === localKey) return;
 
-    if (ctx.peers.has(remoteKey)) {
-      // Existing participant updated their video indicator.
-      ctx.stateSink.upsertParticipant({
-        chiave: remoteKey,
-        tacitusId: frame.tacitusId,
-        ...(frame.deviceId ? { deviceId: frame.deviceId } : {}),
-        video: frame.video,
-      });
+    const existingPeer = ctx.peers.get(remoteKey);
+    if (existingPeer) {
+      // Existing participant updated their relay presence indicator; E2E media_state is authoritative for dual-video peers.
+      if (
+        !existingPeer.remoteDualVideoSupported &&
+        !active.partecipanti[remoteKey]?.condivisioneSchermo
+      ) {
+        ctx.stateSink.upsertParticipant({
+          chiave: remoteKey,
+          tacitusId: frame.tacitusId,
+          ...(frame.deviceId ? { deviceId: frame.deviceId } : {}),
+          video: frame.video,
+        });
+      }
       return;
     }
 
@@ -424,6 +432,7 @@ export const createGroupCallMesh = (
       ctx.stateSink.removeParticipant(remoteKey);
       notifyStreamsChanged(ctx);
       syncActiveModalitaE2ee(ctx);
+      await syncAdaptiveCameraBitrateAllPeers(ctx);
     }
 
     // Post-compromise security: ratchet local SFrame key so departing peer cannot decrypt future frames.
@@ -453,18 +462,26 @@ export const createGroupCallMesh = (
     syncActiveModalitaE2ee(ctx);
 
     try {
-      ctx.deps.getRelay().entraChiamataGruppo?.(groupId, active.videoLocale);
+      ctx.deps
+        .getRelay()
+        .entraChiamataGruppo?.(
+          groupId,
+          active.videoLocale || Boolean(active.condivisioneSchermoLocale),
+        );
     } catch {
       // Ignore transient relay error; next reconnect cycle will retry.
     }
   };
 
-  const broadcastGroupMediaState = async (
-    groupId: GroupId,
-    video: boolean,
-    audioMuto: boolean,
-    screenShare = false,
-  ): Promise<void> => {
+  const broadcastGroupMediaState = async (groupId: GroupId): Promise<void> => {
+    const active = ctx.stateSink.getState().chiamataAttiva;
+    if (
+      !active ||
+      active.scopeKind !== 'gruppo' ||
+      active.scopeId !== groupId
+    ) {
+      return;
+    }
     const tasks: Promise<void>[] = [];
     for (const peer of ctx.peers.values()) {
       tasks.push(
@@ -476,9 +493,8 @@ export const createGroupCallMesh = (
           'media_state',
           {
             kind: 'media_state',
-            video,
-            screenShare,
-            audioMuto,
+            ...buildLocalVideoSignalFields(ctx, peer),
+            audioMuto: active.audioMuto,
           },
         ).catch(() => {}),
       );

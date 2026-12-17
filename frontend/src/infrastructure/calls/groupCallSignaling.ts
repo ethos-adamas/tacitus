@@ -21,16 +21,20 @@ import {
 } from './callPorts';
 import {
   decodeValidSFrameSecret,
+  offerHasCameraVideoSlot,
   parseGroupMediaKeySignal,
   parseGroupMediaStateSignal,
   parseGroupOfferOrAnswerSignal,
   parseIceSignal,
-  sdpHasActiveVideoSection,
+  resolveRemoteVideoFlags,
 } from './callSignals';
 import type { GroupPeerConnector } from './groupPeerConnector';
 import {
+  applyRemoteDualVideoMetadata,
   attachLocalTracksToPeer,
-  attachOrReplaceVideoTrackOnPeer,
+  attachOrReplaceCameraTrackOnPeer,
+  attachOrReplaceScreenTrackOnPeer,
+  buildLocalVideoSignalFields,
   clearPeerHandshakeWatchdog,
   closePeerSession,
   createPeerSession,
@@ -38,6 +42,7 @@ import {
   flushPendingRemoteIce,
   hintPeerVideoCodecFromSdp,
   sendGroupSignalEncrypted,
+  syncAdaptiveCameraBitrateForPeer,
   syncRemoteStreamFromReceivers,
   type PeerTransportCallbacks,
 } from './peerMediaTransport';
@@ -57,7 +62,8 @@ import {
 } from './webrtcAdapter';
 
 export type GroupCallSignalingCallbacks = {
-  disableLocalVideoOnAllPeers: () => Promise<void>;
+  disableLocalCameraOnAllPeers: () => Promise<void>;
+  disableLocalScreenShareOnAllPeers: () => Promise<void>;
 };
 
 export type GroupCallSignaling = {
@@ -175,11 +181,19 @@ export const createGroupCallSignaling = (
           return;
         }
         if (signalingState === 'have-local-offer') {
-          const hasLocalVideo =
+          const hasLocalCamera =
             ctx.localStream
               ?.getVideoTracks()
               .some(track => track.readyState !== 'ended') ?? false;
-          if (hasLocalVideo || peer.pendingLocalRenegotiation) {
+          const hasLocalScreen =
+            ctx.localScreenStream
+              ?.getVideoTracks()
+              .some(track => track.readyState !== 'ended') ?? false;
+          if (
+            hasLocalCamera ||
+            hasLocalScreen ||
+            peer.pendingLocalRenegotiation
+          ) {
             peer.needsPostRollbackRenegotiation = true;
           }
           // Polite peer: rollback pending local offer before applying remote offer.
@@ -214,14 +228,21 @@ export const createGroupCallSignaling = (
       // RC-7: apply any out-of-order media_key buffered before peer existed (layered after offer's key).
       applyPendingGroupMediaKey(ctx, peer);
 
-      const offerHasVideo = offer.video || sdpHasActiveVideoSection(offer.sdp);
+      const offerHasVideo = offerHasCameraVideoSlot(offer, offer.sdp);
       const localHasLiveVideo =
         ctx.localStream
           ?.getVideoTracks()
           .some(track => track.readyState !== 'ended') ?? false;
+      const localHasLiveScreen =
+        ctx.localScreenStream
+          ?.getVideoTracks()
+          .some(track => track.readyState !== 'ended') ?? false;
       const needsFollowUpVideoReneg =
         !peer.localTracksAttached && localHasLiveVideo && !offerHasVideo;
+      const needsFollowUpScreenReneg =
+        !peer.localTracksAttached && localHasLiveScreen;
 
+      applyRemoteDualVideoMetadata(peer, offer);
       hintPeerVideoCodecFromSdp(peer, offer.sdp);
       await peer.pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
       peer.remoteDescriptionSet = true;
@@ -231,8 +252,10 @@ export const createGroupCallSignaling = (
       if (!peer.localTracksAttached) {
         await attachLocalTracksToPeer(ctx, peer, {
           skipVideo: needsFollowUpVideoReneg,
+          skipScreen: true,
         });
       }
+      await syncAdaptiveCameraBitrateForPeer(ctx, peer);
 
       // RC-7: prepare sender key material BEFORE setLocalDescription(answer).
       const epochMaterial = await prepareGroupPeerEpochMaterial(
@@ -274,8 +297,7 @@ export const createGroupCallSignaling = (
             dtlsFingerprint: answerFp,
             sframeKey: epochMaterial.sframeKey,
             keyId: epochMaterial.keyId,
-            video: latestActive.videoLocale,
-            screenShare: latestActive.condivisioneSchermoLocale === true,
+            ...buildLocalVideoSignalFields(ctx, peer),
             audioMuto: latestActive.audioMuto,
             sframeSupported: peer.sframeActive,
           },
@@ -309,30 +331,51 @@ export const createGroupCallSignaling = (
         chiave: remoteKey,
         tacitusId: frame.fromId,
         ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
-        video: offer.video,
-        condivisioneSchermo: offer.video ? offer.screenShare === true : false,
+        ...resolveRemoteVideoFlags(offer),
         audioMuto: offer.audioMuto,
       });
 
-      if (needsFollowUpVideoReneg || peer.needsPostRollbackRenegotiation) {
+      if (
+        needsFollowUpVideoReneg ||
+        needsFollowUpScreenReneg ||
+        peer.needsPostRollbackRenegotiation
+      ) {
+        const wasRollback = peer.needsPostRollbackRenegotiation;
         peer.needsPostRollbackRenegotiation = false;
+        let needsReneg = wasRollback;
         const liveVideoTrack = ctx.localStream
           ?.getVideoTracks()
           .find(track => track.readyState !== 'ended');
-        if (liveVideoTrack && ctx.localStream) {
-          const needsReneg = await attachOrReplaceVideoTrackOnPeer(
+        if (
+          (needsFollowUpVideoReneg || wasRollback) &&
+          liveVideoTrack &&
+          ctx.localStream
+        ) {
+          const camReneg = await attachOrReplaceCameraTrackOnPeer(
             ctx,
             peer,
             liveVideoTrack,
             ctx.localStream,
           );
-          if (needsReneg || !offerHasVideo) {
-            await peerConnector.initiateGroupOfferToPeerInternal(
-              frame.groupId,
-              peer,
-            );
-          }
-        } else {
+          needsReneg = needsReneg || camReneg || !offerHasVideo;
+        }
+        const liveScreenTrack = ctx.localScreenStream
+          ?.getVideoTracks()
+          .find(track => track.readyState !== 'ended');
+        if (
+          (needsFollowUpScreenReneg || wasRollback) &&
+          liveScreenTrack &&
+          ctx.localScreenStream
+        ) {
+          const screenReneg = await attachOrReplaceScreenTrackOnPeer(
+            ctx,
+            peer,
+            liveScreenTrack,
+            ctx.localScreenStream,
+          );
+          needsReneg = needsReneg || screenReneg;
+        }
+        if (needsReneg) {
           await peerConnector.initiateGroupOfferToPeerInternal(
             frame.groupId,
             peer,
@@ -366,48 +409,64 @@ export const createGroupCallSignaling = (
     if (frame.signalKind === 'media_state') {
       const mediaState = parseGroupMediaStateSignal(decrypted);
       if (!mediaState) return;
+      const existingPeer = ctx.peers.get(remoteKey);
+      if (existingPeer) {
+        applyRemoteDualVideoMetadata(existingPeer, mediaState);
+      }
+      const remoteFlags = resolveRemoteVideoFlags(mediaState);
       ctx.stateSink.upsertParticipant({
         chiave: remoteKey,
         tacitusId: frame.fromId,
         ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
-        video: mediaState.video,
-        condivisioneSchermo: mediaState.video
-          ? mediaState.screenShare === true
-          : false,
+        ...remoteFlags,
         audioMuto: mediaState.audioMuto,
       });
       if (
-        mediaState.video &&
         isOwnSiblingPeer(ctx, frame.fromId, frame.fromDeviceId) &&
         frame.fromDeviceId
       ) {
         const latestActive = ctx.stateSink.getState().chiamataAttiva;
-        if (
-          latestActive &&
-          (latestActive.videoLocale || latestActive.condivisioneSchermoLocale)
-        ) {
+        if (latestActive) {
           const now = ctx.clock();
-          const alreadyBeatSibling =
-            ctx.lastSiblingCameraClaim !== undefined &&
-            ctx.lastSiblingCameraClaim.fromDeviceId === frame.fromDeviceId &&
-            !ctx.lastSiblingCameraClaim.remoteWon &&
-            now - ctx.lastSiblingCameraClaim.claimedAt < 2_000;
           const localDev = getLocalDeviceId(ctx) ?? '';
-          const shouldYield =
-            !alreadyBeatSibling &&
-            (now > ctx.localVideoClaimedAt || frame.fromDeviceId > localDev);
-          if (shouldYield) {
-            void enqueueMediaToggleOp(ctx, async innerGen => {
-              if (innerGen !== ctx.callGeneration) return;
-              const current = ctx.stateSink.getState().chiamataAttiva;
-              if (
-                !current ||
-                (!current.videoLocale && !current.condivisioneSchermoLocale)
-              ) {
-                return;
-              }
-              await callbacks.disableLocalVideoOnAllPeers();
-            });
+          if (remoteFlags.video && latestActive.videoLocale) {
+            const alreadyBeatCamera =
+              ctx.lastSiblingCameraClaim !== undefined &&
+              ctx.lastSiblingCameraClaim.fromDeviceId === frame.fromDeviceId &&
+              !ctx.lastSiblingCameraClaim.remoteWon &&
+              now - ctx.lastSiblingCameraClaim.claimedAt < 2_000;
+            const shouldYieldCamera =
+              !alreadyBeatCamera &&
+              (now > ctx.localCameraClaimedAt || frame.fromDeviceId > localDev);
+            if (shouldYieldCamera) {
+              void enqueueMediaToggleOp(ctx, async innerGen => {
+                if (innerGen !== ctx.callGeneration) return;
+                const current = ctx.stateSink.getState().chiamataAttiva;
+                if (!current?.videoLocale) return;
+                await callbacks.disableLocalCameraOnAllPeers();
+              });
+            }
+          }
+          if (
+            remoteFlags.condivisioneSchermo &&
+            latestActive.condivisioneSchermoLocale
+          ) {
+            const alreadyBeatScreen =
+              ctx.lastSiblingScreenClaim !== undefined &&
+              ctx.lastSiblingScreenClaim.fromDeviceId === frame.fromDeviceId &&
+              !ctx.lastSiblingScreenClaim.remoteWon &&
+              now - ctx.lastSiblingScreenClaim.claimedAt < 2_000;
+            const shouldYieldScreen =
+              !alreadyBeatScreen &&
+              (now > ctx.localScreenClaimedAt || frame.fromDeviceId > localDev);
+            if (shouldYieldScreen) {
+              void enqueueMediaToggleOp(ctx, async innerGen => {
+                if (innerGen !== ctx.callGeneration) return;
+                const current = ctx.stateSink.getState().chiamataAttiva;
+                if (!current?.condivisioneSchermoLocale) return;
+                await callbacks.disableLocalScreenShareOnAllPeers();
+              });
+            }
           }
         }
       }
@@ -476,6 +535,7 @@ export const createGroupCallSignaling = (
       // RC-7: layer any buffered out-of-order media_key on top of the answer's initial epoch key.
       applyPendingGroupMediaKey(ctx, peer);
 
+      applyRemoteDualVideoMetadata(peer, parsedAnswer);
       hintPeerVideoCodecFromSdp(peer, answerSdp);
       await peer.pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
       peer.remoteDescriptionSet = true;
@@ -488,10 +548,7 @@ export const createGroupCallSignaling = (
         chiave: remoteKey,
         tacitusId: frame.fromId,
         ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
-        video: parsedAnswer.video,
-        condivisioneSchermo: parsedAnswer.video
-          ? parsedAnswer.screenShare === true
-          : false,
+        ...resolveRemoteVideoFlags(parsedAnswer),
         audioMuto: parsedAnswer.audioMuto,
       });
 

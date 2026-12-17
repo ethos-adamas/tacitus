@@ -1710,14 +1710,35 @@ describe('Layer 1 — Distributed Multi-Node Call Chaos Simulator', () => {
     await bob.manager.accettaChiamataInArrivo({ video: false });
     await net.drain();
 
-    // When: Alice avvia la condivisione schermo
+    // When: Alice avvia la condivisione schermo (con fotocamera spenta)
     expect(alice.manager.supportsDisplayMedia()).toBe(true);
     await alice.manager.alternaCondivisioneSchermo();
     await net.drain();
 
-    // Then: contentHint === 'detail', stato locale e remoto riflettono condivisioneSchermo: true e Bob riceve il video
+    // Then: contentHint === 'detail', stato locale e remoto riflettono videoLocale: false + condivisioneSchermoLocale: true e Bob riceve lo schermo su remoteScreenStream
     const firstScreenTrack = alice.lastScreenTrack!;
     expect(firstScreenTrack.contentHint).toBe('detail');
+    expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: false,
+      condivisioneSchermoLocale: true,
+    });
+    expect(
+      bob.store.getState().chiamate.chiamataAttiva?.partecipanti[alice.key],
+    ).toMatchObject({
+      video: false,
+      condivisioneSchermo: true,
+    });
+    expect(
+      bob.manager.getRemoteScreenStream(alice.key)?.getVideoTracks(),
+    ).toHaveLength(1);
+    expect(
+      bob.manager.getRemoteStream(alice.key)?.getVideoTracks(),
+    ).toHaveLength(0);
+
+    // When: Alice clicca Fotocamera mentre sta condividendo lo schermo -> entrambi webcam E schermo sono attivi contemporaneamente (#33)!
+    await alice.manager.alternaWebcam();
+    await net.drain();
+    expect(firstScreenTrack.stopped).toBe(false);
     expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
       videoLocale: true,
       condivisioneSchermoLocale: true,
@@ -1731,11 +1752,16 @@ describe('Layer 1 — Distributed Multi-Node Call Chaos Simulator', () => {
     expect(
       bob.manager.getRemoteStream(alice.key)?.getVideoTracks(),
     ).toHaveLength(1);
+    expect(
+      bob.manager.getRemoteScreenStream(alice.key)?.getVideoTracks(),
+    ).toHaveLength(1);
 
-    // When: Alice clicca Fotocamera mentre sta condividendo lo schermo -> ferma screen share e passa alla fotocamera
-    await alice.manager.alternaWebcam();
+    // When: l'utente clicca "Interrompi condivisione" nella barra nativa del browser (onended) -> ferma SOLO lo schermo, preserva la fotocamera!
+    firstScreenTrack.onended?.(new Event('ended'));
+    await new Promise(resolve => setTimeout(resolve, 10));
     await net.drain();
-    expect(firstScreenTrack.stopped).toBe(true);
+
+    // Then: condivisione schermo spenta e fotocamera ancora accesa sia localmente sia su Bob
     expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
       videoLocale: true,
       condivisioneSchermoLocale: false,
@@ -1747,19 +1773,9 @@ describe('Layer 1 — Distributed Multi-Node Call Chaos Simulator', () => {
       condivisioneSchermo: false,
     });
 
-    // When: Alice riavvia screen share e poi l'utente clicca "Interrompi condivisione" nella barra nativa del browser (onended)
-    await alice.manager.alternaCondivisioneSchermo();
+    // When: Alice spegne anche la fotocamera
+    await alice.manager.alternaWebcam();
     await net.drain();
-    const secondScreenTrack = alice.lastScreenTrack!;
-    expect(
-      alice.store.getState().chiamate.chiamataAttiva?.condivisioneSchermoLocale,
-    ).toBe(true);
-
-    secondScreenTrack.onended?.(new Event('ended'));
-    await new Promise(resolve => setTimeout(resolve, 10));
-    await net.drain();
-
-    // Then: condivisione schermo spenta in modo pulito sia localmente che su Bob
     expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
       videoLocale: false,
       condivisioneSchermoLocale: false,
@@ -1774,19 +1790,19 @@ describe('Layer 1 — Distributed Multi-Node Call Chaos Simulator', () => {
     alice.manager.terminaChiamata('hangup');
     await net.drain();
 
-    // Given: chiamata di gruppo a 3 nodi (Alice, Bob, Carol)
+    // Given: chiamata di gruppo a 3 nodi (Alice con webcam ON, Bob, Carol)
     const carol = net.addNode({
       name: 'carol',
       tacitusId: CAROL_ID,
       deviceId: 'dev-c',
       fingerprint: makeFingerprint('C7'),
     });
-    await alice.manager.entraChiamataGruppo(GROUP_ID, { video: false });
+    await alice.manager.entraChiamataGruppo(GROUP_ID, { video: true });
     await bob.manager.entraChiamataGruppo(GROUP_ID, { video: false });
     await carol.manager.entraChiamataGruppo(GROUP_ID, { video: false });
     await net.drain();
 
-    // When: Alice avvia e poi ferma condivisione schermo nel gruppo
+    // When: Alice avvia condivisione schermo mantenendo webcam ON nel gruppo -> Bob e Carol ricevono sia camera sia schermo
     await alice.manager.alternaCondivisioneSchermo();
     await net.drain();
     expect(
@@ -1795,7 +1811,30 @@ describe('Layer 1 — Distributed Multi-Node Call Chaos Simulator', () => {
     expect(
       carol.store.getState().chiamate.chiamataAttiva?.partecipanti[alice.key],
     ).toMatchObject({ video: true, condivisioneSchermo: true });
+    expect(
+      bob.manager.getRemoteStream(alice.key)?.getVideoTracks(),
+    ).toHaveLength(1);
+    expect(
+      bob.manager.getRemoteScreenStream(alice.key)?.getVideoTracks(),
+    ).toHaveLength(1);
+    expect(
+      carol.manager.getRemoteStream(alice.key)?.getVideoTracks(),
+    ).toHaveLength(1);
+    expect(
+      carol.manager.getRemoteScreenStream(alice.key)?.getVideoTracks(),
+    ).toHaveLength(1);
 
+    // When: Alice spegne la fotocamera mantenendo attivo lo schermo
+    await alice.manager.alternaWebcam();
+    await net.drain();
+    expect(
+      bob.store.getState().chiamate.chiamataAttiva?.partecipanti[alice.key],
+    ).toMatchObject({ video: false, condivisioneSchermo: true });
+    expect(
+      carol.store.getState().chiamate.chiamataAttiva?.partecipanti[alice.key],
+    ).toMatchObject({ video: false, condivisioneSchermo: true });
+
+    // When: Alice ferma anche la condivisione schermo
     await alice.manager.alternaCondivisioneSchermo();
     await net.drain();
     expect(
@@ -2193,6 +2232,138 @@ describe('Layer 1 — Distributed Multi-Node Call Chaos Simulator', () => {
       aliceTablet.store.getState().chiamate.chiamataAttiva,
     ).toBeUndefined();
     expect(bobDesktop.store.getState().chiamate.chiamataAttiva).toBeUndefined();
+
+    net.disposeAll();
+  });
+
+  it('12. Glare di condivisione schermo simultanea (Alice + Bob condividono schermo nello stesso istante con webcam accese) -> rollback polite preserva entrambi i flussi (#33)', async () => {
+    // Given: videochiamata 1:1 attiva con entrambe le webcam già accese
+    const net = createDistributedChaosNetwork();
+    const alice = net.addNode({
+      name: 'alice',
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: makeFingerprint('AC'),
+    });
+    const bob = net.addNode({
+      name: 'bob',
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: makeFingerprint('BC'),
+    });
+
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: true });
+    await net.drain();
+    await bob.manager.accettaChiamataInArrivo({ video: true });
+    await net.drain();
+    net.markAllPeersConnected();
+
+    // When: Alice e Bob avviano la condivisione schermo simultaneamente (glare di rinegoziazione)
+    await Promise.all([
+      alice.manager.alternaCondivisioneSchermo(),
+      bob.manager.alternaCondivisioneSchermo(),
+    ]);
+    await net.drain();
+
+    // Then: entrambi i nodi convergono a stable con webcam + schermo ricevuti su stream separati
+    expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: true,
+      condivisioneSchermoLocale: true,
+    });
+    expect(bob.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: true,
+      condivisioneSchermoLocale: true,
+    });
+    expect(
+      alice.store.getState().chiamate.chiamataAttiva?.partecipanti[bob.key],
+    ).toMatchObject({ video: true, condivisioneSchermo: true });
+    expect(
+      bob.store.getState().chiamate.chiamataAttiva?.partecipanti[alice.key],
+    ).toMatchObject({ video: true, condivisioneSchermo: true });
+    expect(
+      alice.manager.getRemoteStream(bob.key)?.getVideoTracks(),
+    ).toHaveLength(1);
+    expect(
+      alice.manager.getRemoteScreenStream(bob.key)?.getVideoTracks(),
+    ).toHaveLength(1);
+    expect(
+      bob.manager.getRemoteStream(alice.key)?.getVideoTracks(),
+    ).toHaveLength(1);
+    expect(
+      bob.manager.getRemoteScreenStream(alice.key)?.getVideoTracks(),
+    ).toHaveLength(1);
+
+    net.disposeAll();
+  });
+
+  it('13. Companion multi-dispositivo per sorgente: Alice Phone webcam + Alice Laptop schermo simultanei senza conflitto (#33)', async () => {
+    // Given: chiamata 1:1 attiva tra Alice Phone (webcam ON) e Bob Desktop; Alice Laptop si aggiunge come companion
+    const net = createDistributedChaosNetwork();
+    const alicePhone = net.addNode({
+      name: 'alice-phone',
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-phone',
+      fingerprint: makeFingerprint('A1'),
+    });
+    const aliceLaptop = net.addNode({
+      name: 'alice-laptop',
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-laptop',
+      fingerprint: makeFingerprint('A2'),
+    });
+    const bobDesktop = net.addNode({
+      name: 'bob-desktop',
+      tacitusId: BOB_ID,
+      deviceId: 'dev-bob',
+      fingerprint: makeFingerprint('B1'),
+    });
+
+    await alicePhone.manager.avviaChiamataContatto(BOB_ID, { video: true });
+    await net.drain();
+    await bobDesktop.manager.accettaChiamataInArrivo({ video: false });
+    await net.drain();
+    net.markAllPeersConnected();
+
+    const joined = await aliceLaptop.manager.uniscitiChiamataAltroDispositivo(
+      'dev-phone',
+      'companion',
+    );
+    expect(joined).toBe(true);
+    await net.drain();
+    net.markAllPeersConnected();
+
+    // When: Alice Laptop avvia la condivisione schermo (source: 'screen') mentre Alice Phone tiene accesa la webcam (source: 'camera')
+    net.advanceClock(1_000);
+    await aliceLaptop.manager.alternaCondivisioneSchermo();
+    await net.drain();
+
+    // Then: Alice Phone mantiene webcam ON (non ceduta!), Alice Laptop mantiene screen share ON, e Bob riceve entrambi i flussi
+    expect(alicePhone.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: true,
+      condivisioneSchermoLocale: false,
+    });
+    expect(aliceLaptop.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: false,
+      condivisioneSchermoLocale: true,
+    });
+    expect(
+      bobDesktop.store.getState().chiamate.chiamataAttiva?.partecipanti[
+        alicePhone.key
+      ],
+    ).toMatchObject({ video: true, condivisioneSchermo: false });
+    expect(
+      bobDesktop.store.getState().chiamate.chiamataAttiva?.partecipanti[
+        aliceLaptop.key
+      ],
+    ).toMatchObject({ video: false, condivisioneSchermo: true });
+    expect(
+      bobDesktop.manager.getRemoteStream(alicePhone.key)?.getVideoTracks(),
+    ).toHaveLength(1);
+    expect(
+      bobDesktop.manager
+        .getRemoteScreenStream(aliceLaptop.key)
+        ?.getVideoTracks(),
+    ).toHaveLength(1);
 
     net.disposeAll();
   });

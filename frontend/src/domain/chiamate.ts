@@ -20,6 +20,8 @@ export type MotivoFineChiamata =
 
 export type ModalitaE2eeMedia = 'sframe-dtls' | 'dtls-verified';
 
+export type AdattamentoVideoChiamata = 'cover' | 'contain';
+
 export type IceServerChiamata = {
   urls: string[];
   username?: string;

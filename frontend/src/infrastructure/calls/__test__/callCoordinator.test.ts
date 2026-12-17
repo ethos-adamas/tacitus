@@ -2700,4 +2700,258 @@ describe('callCoordinator & webrtcAdapter', () => {
       vi.useRealTimers();
     }
   });
+
+  it('supporta webcam e condivisione schermo simultanee ed indipendenti, screenTrack.onended preserva camera, cambiaDispositivoVideo funziona durante screen share e claim per sorgente (#33)', async () => {
+    // Given: chiamata 1:1 attiva tra Alice (transceivers abilitati) e Bob
+    const sentControls: Array<{
+      envelope: SiblingCallControlEnvelope;
+      toDeviceId?: string;
+    }> = [];
+    const transport: SiblingCallTransport = {
+      sendControl: vi.fn(async (envelope, toDeviceId) => {
+        sentControls.push({ envelope, toDeviceId });
+      }),
+      sendWebRtcSignal: vi.fn(async () => {}),
+    };
+    let aliceSiblingReceiver: SiblingCallReceiver | undefined;
+
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-alice-1',
+      fingerprint: ALICE_FP,
+      enableTransceivers: true,
+      siblingTransport: transport,
+      registerSiblingReceiver: receiver => {
+        aliceSiblingReceiver = receiver;
+      },
+    });
+    const bob = createTestHarness({
+      tacitusId: BOB_ID,
+      deviceId: 'dev-bob-1',
+      fingerprint: BOB_FP,
+      enableTransceivers: true,
+      registerSiblingReceiver: () => {},
+    });
+
+    expect(aliceSiblingReceiver).toBeDefined();
+
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: true });
+    const invite = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+    bob.manager.gestisciChiamataRicevuta({
+      fromId: ALICE_ID,
+      fromDeviceId: 'dev-alice-1',
+      callId: invite.callId,
+      video: invite.video,
+      body: invite.body,
+    });
+    await bob.manager.accettaChiamataInArrivo({ video: false });
+    const accept = bob.relay.accettaChiamata.mock.calls[0][0];
+    await alice.manager.gestisciChiamataAccettata({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-bob-1',
+      callId: accept.callId,
+      video: accept.video,
+      body: accept.body,
+    });
+
+    const alicePc = alice.webrtc.peerConnections[0];
+    const aliceSFrame = alice.webrtc.sframeRecords[0];
+    const initialCamTrack = alice.manager
+      .getLocalStream()!
+      .getVideoTracks()[0] as FakeTrack;
+    expect(initialCamTrack).toBeDefined();
+
+    // When: Alice attiva la condivisione schermo mentre la webcam è già accesa
+    alice.advanceClock(1_000);
+    await alice.manager.alternaCondivisioneSchermo();
+
+    // Then: webcam e screen share sono entrambi attivi su stream separati, transceiver sendonly dedicato e SFrame 'screen' isolato
+    expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: true,
+      condivisioneSchermoLocale: true,
+    });
+    expect(initialCamTrack.stopped).toBe(false);
+    expect(alice.manager.getLocalStream()?.getVideoTracks()).toEqual([
+      initialCamTrack,
+    ]);
+    const screenStream = alice.manager.getLocalScreenStream();
+    expect(screenStream).toBeDefined();
+    expect(screenStream?.getVideoTracks()).toHaveLength(1);
+    const screenTrack = screenStream!.getVideoTracks()[0] as FakeTrack & {
+      contentHint?: string;
+    };
+    expect(screenTrack.contentHint).toBe('detail');
+    expect(alicePc.port.addTransceiver).toHaveBeenCalledWith(
+      screenTrack,
+      expect.objectContaining({ direction: 'sendonly' }),
+    );
+    expect(aliceSFrame.attachedSenderCalls).toContainEqual(
+      expect.objectContaining({ kind: 'screen' }),
+    );
+
+    // When: Alice cambia fotocamera MENTRE la condivisione schermo è attiva -> sostituisce solo la camera
+    await alice.manager.cambiaDispositivoVideo('cam-usb-4k');
+    const switchedCamTrack = alice.manager
+      .getLocalStream()!
+      .getVideoTracks()[0] as FakeTrack;
+    expect(initialCamTrack.stopped).toBe(true);
+    expect(switchedCamTrack).toBeDefined();
+    expect(switchedCamTrack.id).not.toBe(initialCamTrack.id);
+    expect(screenTrack.stopped).toBe(false);
+    expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: true,
+      condivisioneSchermoLocale: true,
+    });
+
+    // When: arriva un sibling_camera_claim con source: 'camera' (più recente) -> cede SOLO la webcam, mantiene lo schermo attivo!
+    const activeCallId = alice.store.getState().chiamate.chiamataAttiva!.callId;
+    await aliceSiblingReceiver!.onControlEnvelope('dev-alice-phone', {
+      kind: 'call.sibling_camera_claim',
+      callId: activeCallId,
+      scopeKind: 'contatto',
+      scopeId: BOB_ID,
+      source: 'camera',
+      claimedAt: 15_000,
+    });
+    expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: false,
+      condivisioneSchermoLocale: true,
+    });
+    expect(switchedCamTrack.stopped).toBe(true);
+    expect(screenTrack.stopped).toBe(false);
+
+    // When: Alice riaccende la webcam e riceve un claim con source: 'screen' -> cede SOLO lo schermo, mantiene la webcam!
+    alice.advanceClock(6_000);
+    await alice.manager.alternaWebcam();
+    expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: true,
+      condivisioneSchermoLocale: true,
+    });
+    await aliceSiblingReceiver!.onControlEnvelope('dev-alice-desktop', {
+      kind: 'call.sibling_camera_claim',
+      callId: activeCallId,
+      scopeKind: 'contatto',
+      scopeId: BOB_ID,
+      source: 'screen',
+      claimedAt: 20_000,
+    });
+    expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: true,
+      condivisioneSchermoLocale: false,
+    });
+    expect(alice.manager.getLocalScreenStream()).toBeUndefined();
+
+    // When: Alice riavvia la condivisione schermo e il browser emette screenTrack.onended -> spegne SOLO lo schermo e preserva la webcam!
+    alice.advanceClock(5_000);
+    await alice.manager.alternaCondivisioneSchermo();
+    const secondScreenTrack = alice.manager
+      .getLocalScreenStream()!
+      .getVideoTracks()[0] as FakeTrack;
+    expect(alice.store.getState().chiamate.chiamataAttiva).toMatchObject({
+      videoLocale: true,
+      condivisioneSchermoLocale: true,
+    });
+    secondScreenTrack.onended?.(new Event('ended'));
+    await vi.waitFor(() => {
+      expect(
+        alice.store.getState().chiamate.chiamataAttiva
+          ?.condivisioneSchermoLocale,
+      ).toBe(false);
+    });
+    expect(alice.store.getState().chiamate.chiamataAttiva?.videoLocale).toBe(
+      true,
+    );
+    expect(alice.manager.getLocalStream()?.getVideoTracks()).toHaveLength(1);
+    expect(alice.manager.getLocalScreenStream()).toBeUndefined();
+
+    // When: Bob (simulato come peer legacy senza cameraVideo) invia media_state { video: true, screenShare: true }
+    const legacyBody = `enc1:${JSON.stringify({
+      kind: 'call.media_state',
+      video: true,
+      screenShare: true,
+      audioMuto: false,
+    })}`;
+    await alice.manager.gestisciStatoMediaRicevuto({
+      fromId: BOB_ID,
+      fromDeviceId: 'dev-bob-1',
+      callId: activeCallId,
+      body: legacyBody,
+    });
+    const bobKey = chiavePartecipanteChiamata(BOB_ID, 'dev-bob-1');
+    expect(
+      alice.store.getState().chiamate.chiamataAttiva?.partecipanti[bobKey],
+    ).toMatchObject({
+      video: false,
+      condivisioneSchermo: true,
+    });
+
+    alice.manager.dispose();
+    bob.manager.dispose();
+  });
+
+  it('applica il cap adattivo del bitrate camera in gruppi con >2 peer quando webcam e schermo sono attivi insieme e lo ripristina allo stop (#33)', async () => {
+    // Given: Alice in chiamata di gruppo con webcam ON e 3 peer remoti (>2 peer)
+    const DAVE_ID = parseTacitusId('41234-56789-ABCDE-FGHJK-MNPQR4');
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      enableTransceivers: true,
+      registerSiblingReceiver: () => {},
+    });
+
+    await alice.manager.entraChiamataGruppo(GROUP_ID, { video: true });
+    await alice.manager.gestisciStatoChiamataGruppo({
+      groupId: GROUP_ID,
+      participants: [
+        { tacitusId: ALICE_ID, deviceId: 'dev-a', video: true },
+        { tacitusId: BOB_ID, deviceId: 'dev-b', video: false },
+        { tacitusId: CAROL_ID, deviceId: 'dev-c', video: false },
+        { tacitusId: DAVE_ID, deviceId: 'dev-d', video: false },
+      ],
+    });
+    expect(alice.webrtc.peerConnections).toHaveLength(3);
+
+    const setParamsSpies = alice.webrtc.peerConnections.map(pc => {
+      const camSender = pc.senders.find(s => s.track?.kind === 'video')!;
+      expect(camSender).toBeDefined();
+      const setParameters = vi.fn<
+        (params: RTCRtpSendParameters) => Promise<void>
+      >(async () => {});
+      Object.assign(camSender, {
+        getParameters: () => ({ encodings: [{}] }),
+        setParameters,
+      });
+      return setParameters;
+    });
+
+    // When: Alice attiva la condivisione schermo mantenendo la webcam accesa
+    await alice.manager.alternaCondivisioneSchermo();
+
+    // Then: tutti e 3 i cameraSender ricevono il cap adattivo (250 kbps, scale 2, 15 fps)
+    for (const spy of setParamsSpies) {
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          encodings: [
+            expect.objectContaining({
+              maxBitrate: 250_000,
+              scaleResolutionDownBy: 2,
+              maxFramerate: 15,
+            }),
+          ],
+        }),
+      );
+    }
+
+    // When: Alice interrompe la condivisione schermo -> ripristina i parametri della camera
+    await alice.manager.alternaCondivisioneSchermo();
+    for (const spy of setParamsSpies) {
+      const lastCallArg = spy.mock.calls.at(-1)?.[0];
+      expect(lastCallArg?.encodings[0]?.maxBitrate).toBeUndefined();
+      expect(lastCallArg?.encodings[0]?.maxFramerate).toBeUndefined();
+      expect(lastCallArg?.encodings[0]?.scaleResolutionDownBy).toBe(1);
+    }
+
+    alice.manager.dispose();
+  });
 });

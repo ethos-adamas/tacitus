@@ -28,12 +28,20 @@ import {
   type SiblingWebRtcIceSignal,
 } from './callSignals';
 import {
+  applyRemoteDualVideoMetadata,
   attachLocalTracksToPeer,
-  attachOrReplaceVideoTrackOnPeer,
-  clearVideoTrackOnPeer,
+  attachOrReplaceCameraTrackOnPeer,
+  attachOrReplaceScreenTrackOnPeer,
+  buildLocalVideoSignalFields,
+  clearCameraTrackOnPeer,
+  clearScreenTrackOnPeer,
   ensureRecvOnlyTransceiversForOffer,
-  findActiveVideoTransceiver,
+  findActiveCameraTransceiver,
+  findActiveScreenTransceiver,
   isActiveTransceiver,
+  resolveRemoteTrackKind,
+  syncAdaptiveCameraBitrateAllPeers,
+  syncAdaptiveCameraBitrateForPeer,
 } from './peerTrackBindings';
 import type { SFrameMediaKind } from './sframeCodec';
 import {
@@ -44,12 +52,20 @@ import {
 } from './sframeKeyCoordinator';
 
 export {
+  applyRemoteDualVideoMetadata,
   attachLocalTracksToPeer,
-  attachOrReplaceVideoTrackOnPeer,
-  clearVideoTrackOnPeer,
+  attachOrReplaceCameraTrackOnPeer,
+  attachOrReplaceScreenTrackOnPeer,
+  buildLocalVideoSignalFields,
+  clearCameraTrackOnPeer,
+  clearScreenTrackOnPeer,
   ensureRecvOnlyTransceiversForOffer,
-  findActiveVideoTransceiver,
+  findActiveCameraTransceiver,
+  findActiveScreenTransceiver,
   isActiveTransceiver,
+  resolveRemoteTrackKind,
+  syncAdaptiveCameraBitrateAllPeers,
+  syncAdaptiveCameraBitrateForPeer,
 };
 
 export type PeerTransportCallbacks = {
@@ -103,26 +119,30 @@ export const stopStreamTracks = (stream?: MediaStream): void => {
 };
 
 export const clearActiveScreenTrack = (ctx: CallRuntimeContext): void => {
-  if (!ctx.activeScreenTrack) return;
   const track = ctx.activeScreenTrack;
+  const screenStream = ctx.localScreenStream;
   ctx.activeScreenTrack = undefined;
-  try {
-    track.onended = null;
-  } catch {
-    // Ignore read-only onended shims.
-  }
-  if (ctx.localStream) {
+  ctx.localScreenStream = undefined;
+  if (track) {
     try {
-      ctx.localStream.removeTrack(track);
+      track.onended = null;
     } catch {
-      // Ignore if track already removed.
+      // Ignore read-only onended shims.
+    }
+    if (screenStream) {
+      try {
+        screenStream.removeTrack(track);
+      } catch {
+        // Ignore if track already removed.
+      }
+    }
+    try {
+      track.stop();
+    } catch {
+      // Ignore already-stopped track.
     }
   }
-  try {
-    track.stop();
-  } catch {
-    // Ignore already-stopped track.
-  }
+  stopStreamTracks(screenStream);
 };
 
 export const clearPeerHandshakeWatchdog = (peer: PeerSession): void => {
@@ -145,6 +165,7 @@ export const closePeerSession = (peer: PeerSession): void => {
   peer.stopSpeakingMonitor?.();
   peer.stopSpeakingMonitor = undefined;
   stopStreamTracks(peer.remoteStream);
+  stopStreamTracks(peer.remoteScreenStream);
   peer.sframe?.close();
   peer.pc.close();
 };
@@ -152,8 +173,10 @@ export const closePeerSession = (peer: PeerSession): void => {
 export const cleanupActiveCallResources = (ctx: CallRuntimeContext): void => {
   ctx.callGeneration += 1;
   ctx.awaitingGroupRejoinConfirm = undefined;
-  ctx.localVideoClaimedAt = 0;
+  ctx.localCameraClaimedAt = 0;
+  ctx.localScreenClaimedAt = 0;
   ctx.lastSiblingCameraClaim = undefined;
+  ctx.lastSiblingScreenClaim = undefined;
   ctx.groupEpochQueue = Promise.resolve();
   ctx.mediaToggleQueue = Promise.resolve();
   ctx.peerSignalQueues.clear();
@@ -346,8 +369,10 @@ export const syncRemoteStreamFromReceivers = (
   const receivers = session.pc.getReceivers?.() ?? [];
   const transceivers = session.pc.getTransceivers?.();
   const inactiveReceivers = new Set<RTCRtpReceiver>();
+  const transceiverByReceiver = new Map<RTCRtpReceiver, RTCRtpTransceiver>();
   if (transceivers) {
     for (const transceiver of transceivers) {
+      transceiverByReceiver.set(transceiver.receiver, transceiver);
       if (
         !isActiveTransceiver(transceiver) ||
         transceiver.currentDirection === 'inactive' ||
@@ -358,26 +383,37 @@ export const syncRemoteStreamFromReceivers = (
     }
   }
   let mutated = false;
-  for (const existing of session.remoteStream.getTracks()) {
-    if (existing.readyState === 'ended') {
-      session.remoteStream.removeTrack(existing);
-      const cleanup = session.trackCleanups.get(existing);
-      if (cleanup) {
-        cleanup();
-        session.trackCleanups.delete(existing);
+  for (const stream of [session.remoteStream, session.remoteScreenStream]) {
+    for (const existing of stream.getTracks()) {
+      if (existing.readyState === 'ended') {
+        stream.removeTrack(existing);
+        const cleanup = session.trackCleanups.get(existing);
+        if (cleanup) {
+          cleanup();
+          session.trackCleanups.delete(existing);
+        }
+        mutated = true;
       }
-      mutated = true;
     }
   }
   for (const receiver of receivers) {
     if (inactiveReceivers.has(receiver)) continue;
     const track = receiver.track;
     if (!track || track.readyState === 'ended') continue;
-    const present = session.remoteStream
+    const transceiver = transceiverByReceiver.get(receiver);
+    const trackKind = resolveRemoteTrackKind(session, track, [], transceiver);
+    const alreadyInScreen = session.remoteScreenStream
+      .getTracks()
+      .some(existing => existing.id === track.id);
+    const targetStream =
+      trackKind === 'screen' || alreadyInScreen
+        ? session.remoteScreenStream
+        : session.remoteStream;
+    const present = targetStream
       .getTracks()
       .some(existing => existing.id === track.id);
     if (!present) {
-      session.remoteStream.addTrack(track);
+      targetStream.addTrack(track);
       bindRemoteTrackListeners(ctx, session, track);
       mutated = true;
     }
@@ -471,6 +507,7 @@ export const createPeerSession = (
   }
 
   const remoteStream = createEmptyMediaStream();
+  const remoteScreenStream = createEmptyMediaStream();
   const session: PeerSession = {
     key,
     tacitusId: params.tacitusId,
@@ -484,6 +521,7 @@ export const createPeerSession = (
     attachedSFrameReceivers: new WeakSet<RTCRtpReceiver>(),
     boundRemoteTracks: new WeakSet<MediaStreamTrack>(),
     trackCleanups: new Map<MediaStreamTrack, () => void>(),
+    cameraBitrateCapped: false,
     localTracksAttached: false,
     ...(installedSenderEpochCounter !== undefined
       ? { installedSenderEpochCounter }
@@ -492,9 +530,12 @@ export const createPeerSession = (
     needsPostRollbackRenegotiation: false,
     pendingLocalRenegotiation: false,
     needsVideoSyncAfterConnect: false,
+    needsScreenSyncAfterConnect: false,
     iceRestartCount: 0,
     handshakeWatchdogAttempts: 0,
     remoteStream,
+    remoteScreenStream,
+    remoteDualVideoSupported: false,
     remoteDescriptionSet: false,
     pendingRemoteIce: [],
     pendingOutboundIce: [],
@@ -502,16 +543,20 @@ export const createPeerSession = (
     inviteSent: params.inviteSent,
   };
 
-  pc.onTrack((track, _streams, receiver, transceiver) => {
-    const trackKind: SFrameMediaKind =
-      track.kind === 'audio' ? 'audio' : 'video';
+  pc.onTrack((track, streams, receiver, transceiver) => {
+    const trackKind = resolveRemoteTrackKind(
+      session,
+      track,
+      streams,
+      transceiver,
+    );
     if (receiver && session.sframe && session.sframeActive) {
       if (!attachSFrameToReceiver(session, receiver, trackKind)) {
         downgradePeerToDtlsOnly(ctx, session);
       }
     }
     if (
-      track.kind === 'video' &&
+      trackKind === 'video' &&
       transceiver?.sender &&
       session.sframe &&
       session.sframeActive
@@ -519,16 +564,22 @@ export const createPeerSession = (
       attachSFrameToSender(session, transceiver.sender, 'video');
     }
 
-    // RC-10: prune stale tracks of the same kind before adding the replacement track,
-    // while never evicting a live unmuted track in favor of a muted placeholder track.
-    for (const existing of session.remoteStream.getTracks()) {
+    const targetStream =
+      trackKind === 'screen'
+        ? session.remoteScreenStream
+        : session.remoteStream;
+
+    // RC-10: prune stale tracks of the same kind within targetStream only,
+    // never evicting a live unmuted track in favor of a muted placeholder track
+    // and never evicting camera tracks when screen tracks arrive (or vice versa).
+    for (const existing of targetStream.getTracks()) {
       if (existing.kind === track.kind && existing.id !== track.id) {
         const existingLiveUnmuted =
           existing.readyState !== 'ended' && !existing.muted;
         if (existingLiveUnmuted && track.muted) {
           continue;
         }
-        session.remoteStream.removeTrack(existing);
+        targetStream.removeTrack(existing);
         const cleanup = session.trackCleanups.get(existing);
         if (cleanup) {
           cleanup();
@@ -536,11 +587,11 @@ export const createPeerSession = (
         }
       }
     }
-    const alreadyPresent = session.remoteStream
+    const alreadyPresent = targetStream
       .getTracks()
       .some(existing => existing.id === track.id);
     if (!alreadyPresent) {
-      session.remoteStream.addTrack(track);
+      targetStream.addTrack(track);
     }
     bindRemoteTrackListeners(ctx, session, track);
     notifyStreamsChanged(ctx);
@@ -671,20 +722,42 @@ export const createPeerSession = (
   });
 
   if (!params.deferLocalTracks) {
-    // Synchronous attachment path for offerers: addTrack executes before any await.
-    if (ctx.localStream) {
+    // Synchronous attachment path for offerers: addTrack/addTransceiver execute before any await.
+    if (ctx.localStream || ctx.localScreenStream) {
       session.localTracksAttached = true;
       let attachedCount = 0;
       let failedAny = false;
-      for (const track of ctx.localStream.getTracks()) {
-        const mediaKind: SFrameMediaKind =
-          track.kind === 'audio' ? 'audio' : 'video';
-        const sender = session.pc.addTrack(track, ctx.localStream);
-        if (track.kind === 'video') {
-          session.videoSender = sender;
+      if (ctx.localStream) {
+        for (const track of ctx.localStream.getTracks()) {
+          const mediaKind: SFrameMediaKind =
+            track.kind === 'audio' ? 'audio' : 'video';
+          const sender = session.pc.addTrack(track, ctx.localStream);
+          if (track.kind === 'video') {
+            session.cameraSender = sender;
+          }
+          if (session.sframe && session.sframeActive) {
+            if (attachSFrameToSender(session, sender, mediaKind)) {
+              attachedCount += 1;
+            } else {
+              failedAny = true;
+            }
+          }
         }
+      }
+      const screenTrack = ctx.localScreenStream
+        ?.getVideoTracks()
+        .find(track => track.readyState !== 'ended');
+      if (screenTrack && ctx.localScreenStream) {
+        const sender =
+          typeof session.pc.addTransceiver === 'function'
+            ? session.pc.addTransceiver(screenTrack, {
+                direction: 'sendonly',
+                streams: [ctx.localScreenStream],
+              }).sender
+            : session.pc.addTrack(screenTrack, ctx.localScreenStream);
+        session.screenSender = sender;
         if (session.sframe && session.sframeActive) {
-          if (attachSFrameToSender(session, sender, mediaKind)) {
+          if (attachSFrameToSender(session, sender, 'screen')) {
             attachedCount += 1;
           } else {
             failedAny = true;

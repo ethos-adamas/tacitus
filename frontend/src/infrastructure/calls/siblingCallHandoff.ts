@@ -23,6 +23,7 @@ import {
   startLocalSpeakingDetector,
 } from './localMediaStreams';
 import {
+  buildLocalVideoSignalFields,
   cleanupActiveCallResources,
   closePeerSession,
   createEmptyMediaStream,
@@ -63,7 +64,8 @@ export type SiblingCallHandoffCallbacks = {
     remotePeers: ReadonlyArray<{ tacitusId: TacitusId; deviceId?: string }>,
     reason: 'transfer' | 'leave',
   ) => Promise<void>;
-  disableLocalVideoOnAllPeers: () => Promise<void>;
+  disableLocalCameraOnAllPeers: () => Promise<void>;
+  disableLocalScreenShareOnAllPeers: () => Promise<void>;
 };
 
 export type SiblingCallHandoff = {
@@ -229,6 +231,7 @@ export const createSiblingCallHandoff = (
           kind: 'call.sibling_media_state',
           callId: active.callId,
           video: active.videoLocale,
+          cameraVideo: active.videoLocale,
           screenShare: active.condivisioneSchermoLocale === true,
           audioMuto: active.audioMuto,
         },
@@ -500,8 +503,10 @@ export const createSiblingCallHandoff = (
           dtlsFingerprint,
           sframeKey: epochMaterial.sframeKey,
           keyId: epochMaterial.keyId,
-          video: false,
-          screenShare: false,
+          ...buildLocalVideoSignalFields(ctx, peer, {
+            videoLocale: false,
+            screenShare: false,
+          }),
           audioMuto: initialAudioMuted,
           sframeSupported: peer.sframeActive,
           mode,
@@ -719,12 +724,34 @@ export const createSiblingCallHandoff = (
           : envelope.scopeKind === 'contatto' &&
             active.callId === envelope.callId;
       if (!matchesScope) return;
-      if (!active.videoLocale && !active.condivisioneSchermoLocale) return;
 
       const currentLocalDev = localDev ?? '';
+      if (envelope.source === 'screen') {
+        if (!active.condivisioneSchermoLocale) return;
+        const remoteWins =
+          envelope.claimedAt > ctx.localScreenClaimedAt ||
+          (envelope.claimedAt === ctx.localScreenClaimedAt &&
+            fromDeviceId > currentLocalDev);
+        ctx.lastSiblingScreenClaim = {
+          fromDeviceId,
+          claimedAt: envelope.claimedAt,
+          remoteWon: remoteWins,
+        };
+        if (remoteWins) {
+          await enqueueMediaToggleOp(ctx, async generation => {
+            if (generation !== ctx.callGeneration) return;
+            const latest = ctx.stateSink.getState().chiamataAttiva;
+            if (!latest?.condivisioneSchermoLocale) return;
+            await callbacks.disableLocalScreenShareOnAllPeers();
+          });
+        }
+        return;
+      }
+
+      if (!active.videoLocale) return;
       const remoteWins =
-        envelope.claimedAt > ctx.localVideoClaimedAt ||
-        (envelope.claimedAt === ctx.localVideoClaimedAt &&
+        envelope.claimedAt > ctx.localCameraClaimedAt ||
+        (envelope.claimedAt === ctx.localCameraClaimedAt &&
           fromDeviceId > currentLocalDev);
       ctx.lastSiblingCameraClaim = {
         fromDeviceId,
@@ -735,13 +762,8 @@ export const createSiblingCallHandoff = (
         await enqueueMediaToggleOp(ctx, async generation => {
           if (generation !== ctx.callGeneration) return;
           const latest = ctx.stateSink.getState().chiamataAttiva;
-          if (
-            !latest ||
-            (!latest.videoLocale && !latest.condivisioneSchermoLocale)
-          ) {
-            return;
-          }
-          await callbacks.disableLocalVideoOnAllPeers();
+          if (!latest?.videoLocale) return;
+          await callbacks.disableLocalCameraOnAllPeers();
         });
       }
       return;
@@ -759,10 +781,11 @@ export const createSiblingCallHandoff = (
         chiave: siblingKey,
         tacitusId: identity.tacitusId,
         deviceId: fromDeviceId,
-        video: envelope.video,
-        condivisioneSchermo: envelope.video
-          ? envelope.screenShare === true
-          : false,
+        video:
+          envelope.cameraVideo !== undefined
+            ? envelope.cameraVideo
+            : envelope.video,
+        condivisioneSchermo: envelope.screenShare === true,
         audioMuto: envelope.audioMuto,
       });
     }

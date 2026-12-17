@@ -1,4 +1,5 @@
 import type { CallRuntimeContext, PeerSession } from './callPorts';
+import type { DualVideoSignalMetadata } from './callSignals';
 import type { SFrameMediaKind } from './sframeCodec';
 import {
   attachSFrameToReceiver,
@@ -7,14 +8,45 @@ import {
   syncActiveModalitaE2ee,
 } from './sframeKeyCoordinator';
 
+const DUAL_STREAM_GROUP_CAMERA_MAX_BITRATE = 250_000;
+const DUAL_STREAM_GROUP_CAMERA_SCALE_DOWN_BY = 2;
+const DUAL_STREAM_GROUP_CAMERA_MAX_FRAMERATE = 15;
+
 export const isActiveTransceiver = (t: RTCRtpTransceiver): boolean =>
   t.direction !== 'stopped' && t.currentDirection !== 'stopped';
 
-export const findActiveVideoTransceiver = (
+const isLocalScreenTransceiver = (
+  t: RTCRtpTransceiver,
+  peer: PeerSession,
+): boolean => peer.screenSender !== undefined && t.sender === peer.screenSender;
+
+const isRemoteScreenTransceiver = (
+  t: RTCRtpTransceiver,
+  peer: PeerSession,
+): boolean =>
+  peer.remoteScreenMid !== undefined &&
+  t.mid !== null &&
+  t.mid === peer.remoteScreenMid &&
+  t.mid !== peer.remoteCameraMid;
+
+export const findActiveCameraTransceiver = (
   transceivers: readonly RTCRtpTransceiver[],
   peer: PeerSession,
 ): RTCRtpTransceiver | undefined => {
-  const active = transceivers.filter(isActiveTransceiver);
+  const active = transceivers.filter(
+    t =>
+      isActiveTransceiver(t) &&
+      !isLocalScreenTransceiver(t, peer) &&
+      !isRemoteScreenTransceiver(t, peer),
+  );
+  if (peer.cameraSender !== undefined) {
+    const owned = active.find(t => t.sender === peer.cameraSender);
+    if (owned) return owned;
+  }
+  if (peer.remoteCameraMid !== undefined) {
+    const remoteCam = active.find(t => t.mid === peer.remoteCameraMid);
+    if (remoteCam) return remoteCam;
+  }
   return (
     active.find(
       t =>
@@ -25,10 +57,107 @@ export const findActiveVideoTransceiver = (
     active.find(
       t =>
         t.receiver?.track?.kind === 'video' ||
-        t.sender?.track?.kind === 'video' ||
-        (peer.videoSender !== undefined && t.sender === peer.videoSender),
+        t.sender?.track?.kind === 'video',
     )
   );
+};
+
+export const findActiveScreenTransceiver = (
+  transceivers: readonly RTCRtpTransceiver[],
+  peer: PeerSession,
+): RTCRtpTransceiver | undefined => {
+  if (peer.screenSender === undefined) return undefined;
+  return transceivers.find(
+    t => isActiveTransceiver(t) && t.sender === peer.screenSender,
+  );
+};
+
+export const buildLocalVideoSignalFields = (
+  ctx: CallRuntimeContext,
+  peer: PeerSession,
+  overrides?: { videoLocale?: boolean; screenShare?: boolean },
+): {
+  video: boolean;
+  cameraVideo: boolean;
+  screenShare: boolean;
+  dualVideoSupported: true;
+  cameraMid?: string;
+  screenMid?: string;
+  screenStreamId?: string;
+} => {
+  const active = ctx.stateSink.getState().chiamataAttiva;
+  const cameraVideo = overrides?.videoLocale ?? active?.videoLocale ?? false;
+  const screenShare =
+    overrides?.screenShare ?? active?.condivisioneSchermoLocale === true;
+  const transceivers =
+    peer.pc.getTransceivers?.().filter(isActiveTransceiver) ?? [];
+  const cameraTx =
+    (peer.cameraSender
+      ? transceivers.find(t => t.sender === peer.cameraSender)
+      : undefined) ?? findActiveCameraTransceiver(transceivers, peer);
+  const screenTx = findActiveScreenTransceiver(transceivers, peer);
+  const cameraMid = cameraTx?.mid ?? undefined;
+  const screenMid = screenTx?.mid ?? undefined;
+  const screenStreamId = ctx.localScreenStream?.id;
+
+  return {
+    video: cameraVideo || screenShare,
+    cameraVideo,
+    screenShare,
+    dualVideoSupported: true,
+    ...(cameraMid ? { cameraMid } : {}),
+    ...(screenMid ? { screenMid } : {}),
+    ...(screenStreamId ? { screenStreamId } : {}),
+  };
+};
+
+export const applyRemoteDualVideoMetadata = (
+  peer: PeerSession,
+  signal: DualVideoSignalMetadata,
+): void => {
+  if (signal.dualVideoSupported === true) {
+    peer.remoteDualVideoSupported = true;
+  }
+  if (signal.cameraMid !== undefined) {
+    peer.remoteCameraMid = signal.cameraMid;
+  }
+  if (signal.screenMid !== undefined) {
+    peer.remoteScreenMid = signal.screenMid;
+  }
+  if (signal.screenStreamId !== undefined) {
+    peer.remoteScreenStreamId = signal.screenStreamId;
+  }
+};
+
+export const resolveRemoteTrackKind = (
+  session: PeerSession,
+  track: MediaStreamTrack,
+  streams: readonly MediaStream[],
+  transceiver?: RTCRtpTransceiver,
+): SFrameMediaKind => {
+  if (track.kind === 'audio') return 'audio';
+  const mid = transceiver?.mid ?? undefined;
+  if (
+    mid !== undefined &&
+    session.remoteScreenMid !== undefined &&
+    mid === session.remoteScreenMid
+  ) {
+    return 'screen';
+  }
+  if (
+    mid !== undefined &&
+    session.remoteCameraMid !== undefined &&
+    mid === session.remoteCameraMid
+  ) {
+    return 'video';
+  }
+  if (
+    session.remoteScreenStreamId !== undefined &&
+    streams.some(stream => stream.id === session.remoteScreenStreamId)
+  ) {
+    return 'screen';
+  }
+  return 'video';
 };
 
 export const ensureRecvOnlyTransceiversForOffer = (
@@ -66,13 +195,16 @@ export const ensureRecvOnlyTransceiversForOffer = (
   }
 
   if (needed.video) {
-    const existingVideo = findActiveVideoTransceiver(activeTransceivers, peer);
-    if (!existingVideo && !peer.videoSender) {
+    const existingCamera = findActiveCameraTransceiver(
+      activeTransceivers,
+      peer,
+    );
+    if (!existingCamera && !peer.cameraSender) {
       const videoTx = peer.pc.addTransceiver('video', {
         direction: 'recvonly',
       });
       if (videoTx.sender) {
-        peer.videoSender = videoTx.sender;
+        peer.cameraSender = videoTx.sender;
       }
       if (peer.sframe && peer.sframeActive) {
         if (videoTx.sender) {
@@ -89,65 +221,123 @@ export const ensureRecvOnlyTransceiversForOffer = (
 export const attachLocalTracksToPeer = async (
   ctx: CallRuntimeContext,
   peer: PeerSession,
-  options?: { skipVideo?: boolean },
+  options?: { skipVideo?: boolean; skipScreen?: boolean },
 ): Promise<void> => {
-  if (!ctx.localStream || peer.localTracksAttached) return;
+  if (
+    (!ctx.localStream && !ctx.localScreenStream) ||
+    peer.localTracksAttached
+  ) {
+    return;
+  }
   const transceivers = peer.pc.getTransceivers?.().filter(isActiveTransceiver);
   const existingSenders = peer.pc.getSenders();
   let attachedCount = 0;
   let failedAny = false;
 
-  for (const track of ctx.localStream.getTracks()) {
-    if (options?.skipVideo && track.kind === 'video') {
-      continue;
-    }
-    const mediaKind: SFrameMediaKind =
-      track.kind === 'audio' ? 'audio' : 'video';
-    let sender: RTCRtpSender;
-    const alreadyBoundTransceiver = transceivers?.find(
-      t => t.sender?.track === track,
-    );
-    const alreadyBoundSender =
-      alreadyBoundTransceiver?.sender ??
-      existingSenders.find(s => s.track === track);
-    if (alreadyBoundSender) {
-      if (
-        alreadyBoundTransceiver &&
-        (alreadyBoundTransceiver.direction === 'recvonly' ||
-          alreadyBoundTransceiver.direction === 'inactive')
-      ) {
-        alreadyBoundTransceiver.direction = 'sendrecv';
+  if (ctx.localStream) {
+    for (const track of ctx.localStream.getTracks()) {
+      if (options?.skipVideo && track.kind === 'video') {
+        continue;
       }
-      sender = alreadyBoundSender;
-    } else {
-      const matchingTransceiver = transceivers?.find(
-        t =>
-          (t.receiver?.track?.kind === track.kind ||
-            t.sender?.track?.kind === track.kind) &&
-          t.sender.track === null,
+      const mediaKind: SFrameMediaKind =
+        track.kind === 'audio' ? 'audio' : 'video';
+      let sender: RTCRtpSender;
+      const alreadyBoundTransceiver = transceivers?.find(
+        t => t.sender?.track === track,
       );
-      if (matchingTransceiver) {
+      const alreadyBoundSender =
+        alreadyBoundTransceiver?.sender ??
+        existingSenders.find(s => s.track === track);
+      if (alreadyBoundSender) {
         if (
-          matchingTransceiver.direction === 'recvonly' ||
-          matchingTransceiver.direction === 'inactive'
+          alreadyBoundTransceiver &&
+          (alreadyBoundTransceiver.direction === 'recvonly' ||
+            alreadyBoundTransceiver.direction === 'inactive')
         ) {
-          matchingTransceiver.direction = 'sendrecv';
+          alreadyBoundTransceiver.direction = 'sendrecv';
         }
-        await matchingTransceiver.sender.replaceTrack(track);
-        sender = matchingTransceiver.sender;
+        sender = alreadyBoundSender;
       } else {
-        sender = peer.pc.addTrack(track, ctx.localStream);
+        const matchingTransceiver =
+          track.kind === 'video'
+            ? transceivers
+              ? (() => {
+                  const candidate = findActiveCameraTransceiver(
+                    transceivers,
+                    peer,
+                  );
+                  return candidate && candidate.sender.track === null
+                    ? candidate
+                    : undefined;
+                })()
+              : undefined
+            : transceivers?.find(
+                t =>
+                  (t.receiver?.track?.kind === 'audio' ||
+                    t.sender?.track?.kind === 'audio') &&
+                  t.sender.track === null,
+              );
+        if (matchingTransceiver) {
+          if (
+            matchingTransceiver.direction === 'recvonly' ||
+            matchingTransceiver.direction === 'inactive'
+          ) {
+            matchingTransceiver.direction = 'sendrecv';
+          }
+          await matchingTransceiver.sender.replaceTrack(track);
+          sender = matchingTransceiver.sender;
+        } else {
+          sender = peer.pc.addTrack(track, ctx.localStream);
+        }
+      }
+
+      if (track.kind === 'video') {
+        peer.cameraSender = sender;
+      }
+      if (peer.sframe && peer.sframeActive) {
+        if (attachSFrameToSender(peer, sender, mediaKind)) {
+          attachedCount += 1;
+        } else {
+          failedAny = true;
+        }
       }
     }
+  }
 
-    if (track.kind === 'video') {
-      peer.videoSender = sender;
-    }
-    if (peer.sframe && peer.sframeActive) {
-      if (attachSFrameToSender(peer, sender, mediaKind)) {
-        attachedCount += 1;
+  if (!options?.skipScreen && ctx.localScreenStream) {
+    const screenTrack = ctx.localScreenStream
+      .getVideoTracks()
+      .find(track => track.readyState !== 'ended');
+    if (screenTrack) {
+      const existingScreenTx = transceivers
+        ? findActiveScreenTransceiver(transceivers, peer)
+        : undefined;
+      let screenSender: RTCRtpSender;
+      if (existingScreenTx) {
+        if (
+          existingScreenTx.direction === 'inactive' ||
+          existingScreenTx.direction === 'recvonly'
+        ) {
+          existingScreenTx.direction = 'sendonly';
+        }
+        await existingScreenTx.sender.replaceTrack(screenTrack);
+        screenSender = existingScreenTx.sender;
       } else {
-        failedAny = true;
+        screenSender =
+          typeof peer.pc.addTransceiver === 'function'
+            ? peer.pc.addTransceiver(screenTrack, {
+                direction: 'sendonly',
+                streams: [ctx.localScreenStream],
+              }).sender
+            : peer.pc.addTrack(screenTrack, ctx.localScreenStream);
+      }
+      peer.screenSender = screenSender;
+      if (peer.sframe && peer.sframeActive) {
+        if (attachSFrameToSender(peer, screenSender, 'screen')) {
+          attachedCount += 1;
+        } else {
+          failedAny = true;
+        }
       }
     }
   }
@@ -166,7 +356,7 @@ export const attachLocalTracksToPeer = async (
   }
 };
 
-export const attachOrReplaceVideoTrackOnPeer = async (
+export const attachOrReplaceCameraTrackOnPeer = async (
   ctx: CallRuntimeContext,
   peer: PeerSession,
   videoTrack: MediaStreamTrack,
@@ -174,24 +364,24 @@ export const attachOrReplaceVideoTrackOnPeer = async (
 ): Promise<boolean> => {
   if (typeof peer.pc.getTransceivers === 'function') {
     const transceivers = peer.pc.getTransceivers();
-    const videoTransceiver = findActiveVideoTransceiver(transceivers, peer);
-    if (videoTransceiver) {
+    const cameraTransceiver = findActiveCameraTransceiver(transceivers, peer);
+    if (cameraTransceiver) {
       if (
-        videoTransceiver.direction === 'recvonly' ||
-        videoTransceiver.direction === 'inactive'
+        cameraTransceiver.direction === 'recvonly' ||
+        cameraTransceiver.direction === 'inactive'
       ) {
-        videoTransceiver.direction = 'sendrecv';
+        cameraTransceiver.direction = 'sendrecv';
       }
-      await videoTransceiver.sender.replaceTrack(videoTrack);
-      peer.videoSender = videoTransceiver.sender;
+      await cameraTransceiver.sender.replaceTrack(videoTrack);
+      peer.cameraSender = cameraTransceiver.sender;
       if (peer.sframe && peer.sframeActive) {
-        if (!attachSFrameToSender(peer, videoTransceiver.sender, 'video')) {
+        if (!attachSFrameToSender(peer, cameraTransceiver.sender, 'video')) {
           downgradePeerToDtlsOnly(ctx, peer);
         }
       }
       return (
-        videoTransceiver.currentDirection !== 'sendrecv' &&
-        videoTransceiver.currentDirection !== 'sendonly'
+        cameraTransceiver.currentDirection !== 'sendrecv' &&
+        cameraTransceiver.currentDirection !== 'sendonly'
       );
     }
 
@@ -202,7 +392,7 @@ export const attachOrReplaceVideoTrackOnPeer = async (
             streams: [stream],
           }).sender
         : peer.pc.addTrack(videoTrack, stream);
-    peer.videoSender = sender;
+    peer.cameraSender = sender;
     if (peer.sframe && peer.sframeActive) {
       if (!attachSFrameToSender(peer, sender, 'video')) {
         downgradePeerToDtlsOnly(ctx, peer);
@@ -211,18 +401,19 @@ export const attachOrReplaceVideoTrackOnPeer = async (
     return true;
   }
 
-  const existingVideoSender = peer.pc
-    .getSenders()
-    .find(
-      sender =>
-        sender.track?.kind === 'video' ||
-        (peer.videoSender !== undefined && sender === peer.videoSender),
-    );
-  if (existingVideoSender && existingVideoSender.track?.kind !== 'audio') {
-    await existingVideoSender.replaceTrack(videoTrack);
-    peer.videoSender = existingVideoSender;
+  const existingCameraSender =
+    peer.cameraSender ??
+    peer.pc
+      .getSenders()
+      .find(
+        sender =>
+          sender !== peer.screenSender && sender.track?.kind === 'video',
+      );
+  if (existingCameraSender && existingCameraSender.track?.kind !== 'audio') {
+    await existingCameraSender.replaceTrack(videoTrack);
+    peer.cameraSender = existingCameraSender;
     if (peer.sframe && peer.sframeActive) {
-      if (!attachSFrameToSender(peer, existingVideoSender, 'video')) {
+      if (!attachSFrameToSender(peer, existingCameraSender, 'video')) {
         downgradePeerToDtlsOnly(ctx, peer);
       }
     }
@@ -230,7 +421,7 @@ export const attachOrReplaceVideoTrackOnPeer = async (
   }
 
   const sender = peer.pc.addTrack(videoTrack, stream);
-  peer.videoSender = sender;
+  peer.cameraSender = sender;
   if (peer.sframe && peer.sframeActive) {
     if (!attachSFrameToSender(peer, sender, 'video')) {
       downgradePeerToDtlsOnly(ctx, peer);
@@ -239,29 +430,175 @@ export const attachOrReplaceVideoTrackOnPeer = async (
   return true;
 };
 
-export const clearVideoTrackOnPeer = async (
+export const attachOrReplaceScreenTrackOnPeer = async (
+  ctx: CallRuntimeContext,
+  peer: PeerSession,
+  screenTrack: MediaStreamTrack,
+  screenStream: MediaStream,
+): Promise<boolean> => {
+  if (typeof peer.pc.getTransceivers === 'function') {
+    const transceivers = peer.pc.getTransceivers();
+    const screenTransceiver = findActiveScreenTransceiver(transceivers, peer);
+    if (screenTransceiver) {
+      if (
+        screenTransceiver.direction === 'inactive' ||
+        screenTransceiver.direction === 'recvonly'
+      ) {
+        screenTransceiver.direction = 'sendonly';
+      }
+      await screenTransceiver.sender.replaceTrack(screenTrack);
+      peer.screenSender = screenTransceiver.sender;
+      if (peer.sframe && peer.sframeActive) {
+        if (!attachSFrameToSender(peer, screenTransceiver.sender, 'screen')) {
+          downgradePeerToDtlsOnly(ctx, peer);
+        }
+      }
+      return (
+        (screenTransceiver.currentDirection !== 'sendonly' &&
+          screenTransceiver.currentDirection !== 'sendrecv') ||
+        screenTransceiver.mid === null
+      );
+    }
+
+    const sender =
+      typeof peer.pc.addTransceiver === 'function'
+        ? peer.pc.addTransceiver(screenTrack, {
+            direction: 'sendonly',
+            streams: [screenStream],
+          }).sender
+        : peer.pc.addTrack(screenTrack, screenStream);
+    peer.screenSender = sender;
+    if (peer.sframe && peer.sframeActive) {
+      if (!attachSFrameToSender(peer, sender, 'screen')) {
+        downgradePeerToDtlsOnly(ctx, peer);
+      }
+    }
+    return true;
+  }
+
+  if (peer.screenSender) {
+    await peer.screenSender.replaceTrack(screenTrack);
+    if (peer.sframe && peer.sframeActive) {
+      if (!attachSFrameToSender(peer, peer.screenSender, 'screen')) {
+        downgradePeerToDtlsOnly(ctx, peer);
+      }
+    }
+    return false;
+  }
+
+  const sender = peer.pc.addTrack(screenTrack, screenStream);
+  peer.screenSender = sender;
+  if (peer.sframe && peer.sframeActive) {
+    if (!attachSFrameToSender(peer, sender, 'screen')) {
+      downgradePeerToDtlsOnly(ctx, peer);
+    }
+  }
+  return true;
+};
+
+export const clearCameraTrackOnPeer = async (
   peer: PeerSession,
 ): Promise<void> => {
-  let videoSender: RTCRtpSender | undefined;
+  let cameraSender: RTCRtpSender | undefined;
   if (typeof peer.pc.getTransceivers === 'function') {
-    const videoTransceiver = findActiveVideoTransceiver(
+    const cameraTransceiver = findActiveCameraTransceiver(
       peer.pc.getTransceivers(),
       peer,
     );
-    videoSender = videoTransceiver?.sender;
+    cameraSender = cameraTransceiver?.sender;
   } else {
-    videoSender = peer.pc
-      .getSenders()
-      .find(
-        sender =>
-          sender.track?.kind === 'video' ||
-          (peer.videoSender !== undefined && sender === peer.videoSender),
-      );
+    cameraSender =
+      peer.cameraSender ??
+      peer.pc
+        .getSenders()
+        .find(
+          sender =>
+            sender !== peer.screenSender && sender.track?.kind === 'video',
+        );
   }
-  if (!videoSender) return;
+  if (!cameraSender) return;
   try {
-    await videoSender.replaceTrack(null);
+    await cameraSender.replaceTrack(null);
   } catch {
-    peer.pc.removeTrack(videoSender);
+    peer.pc.removeTrack(cameraSender);
   }
+};
+
+export const clearScreenTrackOnPeer = async (
+  peer: PeerSession,
+): Promise<void> => {
+  let screenSender: RTCRtpSender | undefined;
+  if (typeof peer.pc.getTransceivers === 'function') {
+    screenSender = findActiveScreenTransceiver(
+      peer.pc.getTransceivers(),
+      peer,
+    )?.sender;
+  } else {
+    screenSender = peer.screenSender;
+  }
+  if (!screenSender) return;
+  try {
+    await screenSender.replaceTrack(null);
+  } catch {
+    peer.pc.removeTrack(screenSender);
+  }
+};
+
+export const syncAdaptiveCameraBitrateForPeer = async (
+  ctx: CallRuntimeContext,
+  peer: PeerSession,
+): Promise<void> => {
+  const sender = peer.cameraSender;
+  if (
+    !sender ||
+    typeof sender.getParameters !== 'function' ||
+    typeof sender.setParameters !== 'function'
+  ) {
+    return;
+  }
+  const active = ctx.stateSink.getState().chiamataAttiva;
+  const shouldCap =
+    active !== undefined &&
+    active.scopeKind === 'gruppo' &&
+    ctx.peers.size > 2 &&
+    active.videoLocale &&
+    active.condivisioneSchermoLocale === true;
+
+  if (!shouldCap && !peer.cameraBitrateCapped) {
+    return;
+  }
+
+  try {
+    const params = sender.getParameters();
+    const encodings =
+      params.encodings && params.encodings.length > 0
+        ? params.encodings.map(enc => ({ ...enc }))
+        : [{}];
+    if (shouldCap) {
+      encodings[0] = {
+        ...encodings[0],
+        maxBitrate: DUAL_STREAM_GROUP_CAMERA_MAX_BITRATE,
+        scaleResolutionDownBy: DUAL_STREAM_GROUP_CAMERA_SCALE_DOWN_BY,
+        maxFramerate: DUAL_STREAM_GROUP_CAMERA_MAX_FRAMERATE,
+      };
+    } else {
+      delete encodings[0].maxBitrate;
+      delete encodings[0].maxFramerate;
+      encodings[0].scaleResolutionDownBy = 1;
+    }
+    await sender.setParameters({ ...params, encodings });
+    peer.cameraBitrateCapped = shouldCap;
+  } catch {
+    // Ignore unsupported or read-only RTCRtpSender.setParameters in older/mock WebRTC shims.
+  }
+};
+
+export const syncAdaptiveCameraBitrateAllPeers = async (
+  ctx: CallRuntimeContext,
+): Promise<void> => {
+  await Promise.allSettled(
+    Array.from(ctx.peers.values()).map(peer =>
+      syncAdaptiveCameraBitrateForPeer(ctx, peer),
+    ),
+  );
 };

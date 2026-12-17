@@ -6,6 +6,7 @@ import {
 import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import {
+  adattamentoVideoPartecipanteImpostato,
   chiamataAltroDispositivoAggiornata,
   chiamataAvviata,
   chiamataInArrivoAzzerata,
@@ -554,5 +555,90 @@ describe('chiamateSlice', () => {
 
     state = chiamateReducer(state, relayDisconnesso());
     expect(state.chiamateAltriDispositivi).toEqual({});
+  });
+
+  it('memorizza adattamentoVideoPartecipanti per singolo riquadro e lo azzera su nuova chiamata, chiusura o reset (#34)', () => {
+    // Given: una chiamata attiva con preferenze di adattamento su riquadri webcam e schermo
+    let state = chiamateReducer(
+      undefined,
+      chiamataAvviata(buildActiveCall({ callId: 'call-fit-1' })),
+    );
+    expect(state.adattamentoVideoPartecipanti).toEqual({});
+
+    // When: imposta contain su local e BOB_ID, cover su BOB_ID::screen e rimuove temporaneamente un partecipante
+    state = chiamateReducer(
+      state,
+      adattamentoVideoPartecipanteImpostato({
+        chiave: 'local',
+        adattamento: 'contain',
+      }),
+    );
+    state = chiamateReducer(
+      state,
+      adattamentoVideoPartecipanteImpostato({
+        chiave: BOB_ID,
+        adattamento: 'contain',
+      }),
+    );
+    state = chiamateReducer(
+      state,
+      adattamentoVideoPartecipanteImpostato({
+        chiave: `${BOB_ID}::screen`,
+        adattamento: 'cover',
+      }),
+    );
+    state = chiamateReducer(
+      state,
+      partecipanteChiamataRimosso(chiavePartecipanteChiamata(BOB_ID, 'dev-b')),
+    );
+    state = chiamateReducer(state, vistaEspansaMobileImpostata(true));
+
+    // Then: le preferenze restano persistenti dentro la stessa chiamata anche in vista espansa
+    expect(state.adattamentoVideoPartecipanti).toEqual({
+      local: 'contain',
+      [BOB_ID]: 'contain',
+      [`${BOB_ID}::screen`]: 'cover',
+    });
+
+    // When: chiamataAvviata con stesso callId preserva le preferenze; con callId diverso le azzera
+    state = chiamateReducer(
+      state,
+      chiamataAvviata(buildActiveCall({ callId: 'call-fit-1' })),
+    );
+    expect(state.adattamentoVideoPartecipanti[BOB_ID]).toBe('contain');
+
+    state = chiamateReducer(
+      state,
+      chiamataAvviata(buildActiveCall({ callId: 'call-fit-2' })),
+    );
+    expect(state.adattamentoVideoPartecipanti).toEqual({});
+
+    // When: imposta di nuovo e testa chiamataTerminata (callId errato ignorato, callId corretto azzera) e statoChiamateAzzerato
+    state = chiamateReducer(
+      state,
+      adattamentoVideoPartecipanteImpostato({
+        chiave: BOB_ID,
+        adattamento: 'contain',
+      }),
+    );
+    state = chiamateReducer(state, chiamataTerminata('call-mismatch'));
+    expect(state.adattamentoVideoPartecipanti[BOB_ID]).toBe('contain');
+
+    state = chiamateReducer(state, chiamataTerminata('call-fit-2'));
+    expect(state.adattamentoVideoPartecipanti).toEqual({});
+
+    state = chiamateReducer(
+      state,
+      chiamataAvviata(buildActiveCall({ callId: 'call-fit-3' })),
+    );
+    state = chiamateReducer(
+      state,
+      adattamentoVideoPartecipanteImpostato({
+        chiave: 'local::screen',
+        adattamento: 'cover',
+      }),
+    );
+    state = chiamateReducer(state, statoChiamateAzzerato());
+    expect(state.adattamentoVideoPartecipanti).toEqual({});
   });
 });

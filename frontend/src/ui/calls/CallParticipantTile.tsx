@@ -1,17 +1,28 @@
 import {
   type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { MicOff, MonitorUp, Volume1, Volume2, VolumeX } from 'lucide-react';
+import {
+  MicOff,
+  MonitorUp,
+  MoreVertical,
+  Volume1,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import {
   clampVolumePartecipante,
   DEFAULT_VOLUME_PARTECIPANTE,
   MAX_VOLUME_PARTECIPANTE,
   MIN_VOLUME_PARTECIPANTE,
+  type AdattamentoVideoChiamata,
 } from '../../domain/chiamate';
 import type { TacitusId } from '../../domain/tacitusId';
 import { contactField } from '../contacts/contactField';
@@ -28,6 +39,8 @@ export type CallParticipantTileData = {
   chiave: string;
   tacitusId: TacitusId;
   nome: string;
+  tileKind?: 'camera' | 'screen';
+  ownerKey?: string;
   isLocale: boolean;
   isLocalPreview?: boolean;
   mirrorVideo?: boolean;
@@ -44,11 +57,32 @@ export type CallParticipantTileData = {
 export type CallParticipantTileProps = {
   participant: CallParticipantTileData;
   isSpotlight: boolean;
+  videoFit: AdattamentoVideoChiamata;
+  contextMenuOpen: boolean;
   volume: number;
   volumePopoverOpen: boolean;
   onToggleSpotlight: (chiave: string) => void;
   onVolumePopoverOpenChange: (chiave: string, open: boolean) => void;
   onChangeVolume?: (chiave: string, volume: number) => void;
+  onTileContextMenu?: (
+    chiave: string,
+    event: ReactMouseEvent<HTMLDivElement>,
+  ) => void;
+  onTilePointerDown?: (
+    chiave: string,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => void;
+  onTilePointerMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onTilePointerUp?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onTilePointerCancel?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onTriggerKeyDown?: (
+    chiave: string,
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+  ) => void;
+  onOpenContextMenuButton?: (
+    chiave: string,
+    triggerEl: HTMLButtonElement,
+  ) => void;
 };
 
 const createVideoOnlyStream = (
@@ -119,11 +153,20 @@ const playMediaElement = (
 };
 
 export const CallParticipantTile = ({
+  contextMenuOpen,
   isSpotlight,
   onChangeVolume,
+  onOpenContextMenuButton,
+  onTileContextMenu,
+  onTilePointerCancel,
+  onTilePointerDown,
+  onTilePointerMove,
+  onTilePointerUp,
   onToggleSpotlight,
+  onTriggerKeyDown,
   onVolumePopoverOpenChange,
   participant,
+  videoFit,
   volume,
   volumePopoverOpen,
 }: CallParticipantTileProps) => {
@@ -314,6 +357,35 @@ export const CallParticipantTile = ({
     onChangeVolume?.(participant.chiave, DEFAULT_VOLUME_PARTECIPANTE);
   }, [onChangeVolume, participant.chiave]);
 
+  const handleContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      onTileContextMenu?.(participant.chiave, event);
+    },
+    [onTileContextMenu, participant.chiave],
+  );
+
+  const handlePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      onTilePointerDown?.(participant.chiave, event);
+    },
+    [onTilePointerDown, participant.chiave],
+  );
+
+  const handleTriggerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      onTriggerKeyDown?.(participant.chiave, event);
+    },
+    [onTriggerKeyDown, participant.chiave],
+  );
+
+  const handleMenuButtonClick = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      onOpenContextMenuButton?.(participant.chiave, event.currentTarget);
+    },
+    [onOpenContextMenuButton, participant.chiave],
+  );
+
   const effectiveHasLiveFrame = showVideo && hasLiveFrame;
 
   const tileClasses = [
@@ -322,6 +394,8 @@ export const CallParticipantTile = ({
     isSpotlight ? 'spotlight' : '',
     showVideo ? 'has-video' : 'audio-only',
     participant.condivisioneSchermo ? 'is-screen-share' : '',
+    videoFit === 'contain' ? 'video-fit-contain' : '',
+    contextMenuOpen ? 'context-menu-open' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -330,6 +404,7 @@ export const CallParticipantTile = ({
     'call-video',
     shouldMirror ? 'local-mirror' : '',
     participant.condivisioneSchermo ? 'screen-share' : '',
+    videoFit === 'contain' ? 'fit-contain' : 'fit-cover',
     !effectiveHasLiveFrame ? 'is-loading' : '',
   ]
     .filter(Boolean)
@@ -343,8 +418,20 @@ export const CallParticipantTile = ({
     .filter(Boolean)
     .join(' ');
 
+  const showVolumeControl =
+    !participant.isLocale &&
+    participant.tileKind !== 'screen' &&
+    onChangeVolume !== undefined;
+
   return (
-    <div className={tileClasses}>
+    <div
+      className={tileClasses}
+      data-tile-key={participant.chiave}
+      onContextMenu={handleContextMenu}
+      onPointerDown={handlePointerDown}
+      onPointerMove={onTilePointerMove}
+      onPointerUp={onTilePointerUp}
+      onPointerCancel={onTilePointerCancel}>
       <button
         type="button"
         className="call-tile-trigger"
@@ -355,6 +442,7 @@ export const CallParticipantTile = ({
             : `Metti in evidenza ${participant.nome}`
         }
         onClick={handleTileClick}
+        onKeyDown={handleTriggerKeyDown}
       />
 
       <span
@@ -374,71 +462,84 @@ export const CallParticipantTile = ({
         />
       )}
 
-      {!participant.isLocale && onChangeVolume !== undefined && (
-        <div className="call-tile-volume-wrap">
-          <Popover
-            open={volumePopoverOpen}
-            onOpenChange={handleVolumeOpenChange}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                className={volumeTriggerClasses}
-                aria-label={`Regola volume di ${participant.nome} (${volume}%)`}
-                title={`Volume di ${participant.nome}: ${volume}%`}>
-                {volume === 0 ? (
-                  <VolumeX size={15} aria-hidden="true" />
-                ) : volume < DEFAULT_VOLUME_PARTECIPANTE ? (
-                  <Volume1 size={15} aria-hidden="true" />
-                ) : (
-                  <Volume2 size={15} aria-hidden="true" />
-                )}
-                {volume !== DEFAULT_VOLUME_PARTECIPANTE && (
-                  <span className="call-tile-volume-badge">{volume}%</span>
-                )}
-              </button>
-            </PopoverTrigger>
-            <PopoverPortal>
-              <PopoverContent
-                className="call-volume-popover"
-                side="bottom"
-                sideOffset={6}
-                align="end">
-                <div className="call-volume-header">
-                  <span className="call-volume-name">{participant.nome}</span>
-                  <output className="call-volume-value">{volume}%</output>
-                </div>
-                <input
-                  type="range"
-                  min={MIN_VOLUME_PARTECIPANTE}
-                  max={MAX_VOLUME_PARTECIPANTE}
-                  step={5}
-                  value={volume}
-                  aria-label={`Volume di ${participant.nome}`}
-                  className="call-volume-slider"
-                  onChange={handleVolumeSliderChange}
-                />
-                <div className="call-volume-actions">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="call-volume-action"
-                    onClick={handleToggleParticipantMute}>
-                    {volume === 0 ? 'Riattiva audio' : 'Silenzia'}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="call-volume-action"
-                    disabled={volume === DEFAULT_VOLUME_PARTECIPANTE}
-                    onClick={handleResetParticipantVolume}>
-                    Ripristina 100%
-                  </Button>
-                </div>
-              </PopoverContent>
-            </PopoverPortal>
-          </Popover>
-        </div>
-      )}
+      <div className="call-tile-actions">
+        {showVolumeControl && (
+          <div className="call-tile-volume-wrap">
+            <Popover
+              open={volumePopoverOpen}
+              onOpenChange={handleVolumeOpenChange}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className={volumeTriggerClasses}
+                  aria-label={`Regola volume di ${participant.nome} (${volume}%)`}
+                  title={`Volume di ${participant.nome}: ${volume}%`}>
+                  {volume === 0 ? (
+                    <VolumeX size={15} aria-hidden="true" />
+                  ) : volume < DEFAULT_VOLUME_PARTECIPANTE ? (
+                    <Volume1 size={15} aria-hidden="true" />
+                  ) : (
+                    <Volume2 size={15} aria-hidden="true" />
+                  )}
+                  {volume !== DEFAULT_VOLUME_PARTECIPANTE && (
+                    <span className="call-tile-volume-badge">{volume}%</span>
+                  )}
+                </button>
+              </PopoverTrigger>
+              <PopoverPortal>
+                <PopoverContent
+                  className="call-volume-popover"
+                  side="bottom"
+                  sideOffset={6}
+                  align="end">
+                  <div className="call-volume-header">
+                    <span className="call-volume-name">{participant.nome}</span>
+                    <output className="call-volume-value">{volume}%</output>
+                  </div>
+                  <input
+                    type="range"
+                    min={MIN_VOLUME_PARTECIPANTE}
+                    max={MAX_VOLUME_PARTECIPANTE}
+                    step={5}
+                    value={volume}
+                    aria-label={`Volume di ${participant.nome}`}
+                    className="call-volume-slider"
+                    onChange={handleVolumeSliderChange}
+                  />
+                  <div className="call-volume-actions">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="call-volume-action"
+                      onClick={handleToggleParticipantMute}>
+                      {volume === 0 ? 'Riattiva audio' : 'Silenzia'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="call-volume-action"
+                      disabled={volume === DEFAULT_VOLUME_PARTECIPANTE}
+                      onClick={handleResetParticipantVolume}>
+                      Ripristina 100%
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </PopoverPortal>
+            </Popover>
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="call-tile-menu-trigger"
+          aria-haspopup="menu"
+          aria-expanded={contextMenuOpen}
+          aria-label={`Opzioni riquadro di ${participant.nome}`}
+          title={`Opzioni riquadro di ${participant.nome}`}
+          onClick={handleMenuButtonClick}>
+          <MoreVertical size={15} aria-hidden="true" />
+        </button>
+      </div>
 
       <span className="call-tile-pill">
         {participant.condivisioneSchermo && (

@@ -207,11 +207,14 @@ const ConversationContent = ({
     visitaReazione,
   } = useScambioMessaggi(contact.tacitusId);
   const {
+    adattamentoVideoPartecipanti,
     aggiungiQuestoDispositivoAChiamata,
     availableDevices,
     avviaChiamataContatto,
     chiamataAttiva,
+    getRemoteScreenStream,
     getRemoteStream,
+    handleChangeParticipantVideoFit,
     handleChangeParticipantVolume,
     handleHangUp,
     handleRequestDevices,
@@ -221,6 +224,7 @@ const ConversationContent = ({
     handleToggleMute,
     handleToggleScreenShare,
     handleToggleVideo,
+    localScreenStream,
     localStream,
     selectedAudioDeviceId,
     selectedVideoDeviceId,
@@ -499,14 +503,17 @@ const ConversationContent = ({
             localTacitusId={ownId ?? contact.tacitusId}
             localNome={ownNickname ?? 'Io'}
             localStream={localStream}
+            localScreenStream={localScreenStream}
             streamsVersion={streamsVersion}
             resolveParticipantName={resolveCallParticipantName}
             getRemoteStream={getRemoteStream}
+            getRemoteScreenStream={getRemoteScreenStream}
             availableDevices={availableDevices}
             selectedAudioDeviceId={selectedAudioDeviceId}
             selectedVideoDeviceId={selectedVideoDeviceId}
             supportsScreenShare={supportsScreenShare}
             volumiPartecipanti={volumiPartecipanti}
+            adattamentoVideoPartecipanti={adattamentoVideoPartecipanti}
             onToggleMute={handleToggleMute}
             onToggleVideo={handleToggleVideo}
             onToggleScreenShare={handleToggleScreenShare}
@@ -516,6 +523,7 @@ const ConversationContent = ({
             onSelectAudioDevice={handleSelectAudioDevice}
             onSelectVideoDevice={handleSelectVideoDevice}
             onChangeParticipantVolume={handleChangeParticipantVolume}
+            onChangeParticipantVideoFit={handleChangeParticipantVideoFit}
           />
         ) : siblingCall && relationship.stato === 'attiva' ? (
           <SiblingCallBanner

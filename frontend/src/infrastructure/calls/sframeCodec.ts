@@ -556,7 +556,7 @@ export const createSFrameReceiver = async (
   };
 };
 
-export type SFrameMediaKind = 'audio' | 'video';
+export type SFrameMediaKind = 'audio' | 'video' | 'screen';
 
 export type VideoCodecKind = 'h264' | 'vp8' | 'passthrough';
 

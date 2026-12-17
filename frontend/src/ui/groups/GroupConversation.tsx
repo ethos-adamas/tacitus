@@ -351,12 +351,15 @@ const GroupConversationContent = ({
       : undefined;
   const headerField = contactField(group.groupId);
   const {
+    adattamentoVideoPartecipanti,
     aggiungiQuestoDispositivoAChiamata,
     availableDevices,
     chiamataAttiva,
     chiamateGruppoAttive,
     entraChiamataGruppo,
+    getRemoteScreenStream,
     getRemoteStream,
+    handleChangeParticipantVideoFit,
     handleChangeParticipantVolume,
     handleHangUp,
     handleRequestDevices,
@@ -366,6 +369,7 @@ const GroupConversationContent = ({
     handleToggleMute,
     handleToggleScreenShare,
     handleToggleVideo,
+    localScreenStream,
     localStream,
     selectedAudioDeviceId,
     selectedVideoDeviceId,
@@ -679,14 +683,17 @@ const GroupConversationContent = ({
             localTacitusId={effectiveOwnId ?? group.creatoreId}
             localNome={ownNickname ?? 'Io'}
             localStream={localStream}
+            localScreenStream={localScreenStream}
             streamsVersion={streamsVersion}
             resolveParticipantName={resolveCallParticipantName}
             getRemoteStream={getRemoteStream}
+            getRemoteScreenStream={getRemoteScreenStream}
             availableDevices={availableDevices}
             selectedAudioDeviceId={selectedAudioDeviceId}
             selectedVideoDeviceId={selectedVideoDeviceId}
             supportsScreenShare={supportsScreenShare}
             volumiPartecipanti={volumiPartecipanti}
+            adattamentoVideoPartecipanti={adattamentoVideoPartecipanti}
             onToggleMute={handleToggleMute}
             onToggleVideo={handleToggleVideo}
             onToggleScreenShare={handleToggleScreenShare}
@@ -696,6 +703,7 @@ const GroupConversationContent = ({
             onSelectAudioDevice={handleSelectAudioDevice}
             onSelectVideoDevice={handleSelectVideoDevice}
             onChangeParticipantVolume={handleChangeParticipantVolume}
+            onChangeParticipantVideoFit={handleChangeParticipantVideoFit}
           />
         ) : hasSiblingGroupCall && group.stato === 'attivo' ? (
           <SiblingCallBanner

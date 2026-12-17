@@ -2,6 +2,7 @@ import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import {
   chiavePartecipanteChiamata,
   clampVolumePartecipante,
+  type AdattamentoVideoChiamata,
   type ChiamataAltroDispositivo,
   type ChiamataAttiva,
   type ChiamataInArrivo,
@@ -26,6 +27,7 @@ export type ChiamateState = {
   chiamateAltriDispositivi: Record<string, ChiamataAltroDispositivo>;
   iceServers: IceServerChiamata[];
   volumiPartecipanti: Record<string, number>;
+  adattamentoVideoPartecipanti: Record<string, AdattamentoVideoChiamata>;
   erroreChiamata?: string;
 };
 
@@ -37,6 +39,7 @@ export const INITIAL_CHIAMATE_STATE: ChiamateState = {
   chiamateAltriDispositivi: {},
   iceServers: [],
   volumiPartecipanti: {},
+  adattamentoVideoPartecipanti: {},
 };
 
 const deduplicateGroupParticipants = (
@@ -65,6 +68,7 @@ const chiamateSlice = createSlice({
     chiamataAvviata: (state, { payload }: PayloadAction<ChiamataAttiva>) => {
       if (state.chiamataAttiva?.callId !== payload.callId) {
         state.volumiPartecipanti = {};
+        state.adattamentoVideoPartecipanti = {};
       }
       state.chiamataAttiva = {
         ...payload,
@@ -195,6 +199,17 @@ const chiamateSlice = createSlice({
         payload.volume,
       );
     },
+    adattamentoVideoPartecipanteImpostato: (
+      state,
+      {
+        payload,
+      }: PayloadAction<{
+        chiave: string;
+        adattamento: AdattamentoVideoChiamata;
+      }>,
+    ) => {
+      state.adattamentoVideoPartecipanti[payload.chiave] = payload.adattamento;
+    },
     vistaEspansaMobileImpostata: (
       state,
       { payload }: PayloadAction<boolean>,
@@ -210,6 +225,7 @@ const chiamateSlice = createSlice({
       if (payload === undefined || state.chiamataAttiva?.callId === payload) {
         state.chiamataAttiva = undefined;
         state.volumiPartecipanti = {};
+        state.adattamentoVideoPartecipanti = {};
       }
       if (payload !== undefined && state.chiamataInArrivo?.callId === payload) {
         state.chiamataInArrivo = undefined;
@@ -363,6 +379,7 @@ const chiamateSlice = createSlice({
       >;
       state.chiamateAltriDispositivi = {};
       state.volumiPartecipanti = {};
+      state.adattamentoVideoPartecipanti = {};
       state.erroreChiamata = undefined;
     },
   },
@@ -388,6 +405,7 @@ const chiamateSlice = createSlice({
 });
 
 export const {
+  adattamentoVideoPartecipanteImpostato,
   chiamataAltroDispositivoAggiornata,
   chiamataAvviata,
   chiamataInArrivoAzzerata,

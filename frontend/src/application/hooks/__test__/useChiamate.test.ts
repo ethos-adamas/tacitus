@@ -270,6 +270,8 @@ describe('useChiamate hook contract', () => {
       condivisioneSchermoLocale: true,
       peers: [],
     };
+    const fakeLocalScreen = { id: 'local-screen-stream' } as MediaStream;
+    const fakeRemoteScreen = { id: 'remote-screen-stream' } as MediaStream;
     const mockManager = {
       avviaChiamataContatto: vi.fn(async () => true),
       accettaChiamataInArrivo: vi.fn(async () => true),
@@ -292,7 +294,11 @@ describe('useChiamate hook contract', () => {
       subscribeStreams: vi.fn(() => () => {}),
       getStreamsVersion: vi.fn(() => 0),
       getLocalStream: vi.fn(() => undefined),
+      getLocalScreenStream: vi.fn(() => fakeLocalScreen),
       getRemoteStream: vi.fn(() => undefined),
+      getRemoteScreenStream: vi.fn((key: string) =>
+        key === `${bobId}::dev-1` ? fakeRemoteScreen : undefined,
+      ),
     } as unknown as CallCoordinator;
 
     const resumeAudioSpy = vi
@@ -319,6 +325,8 @@ describe('useChiamate hook contract', () => {
     act(() => {
       captured.impostaVolumePartecipante(`${bobId}::dev-1`, 175);
       captured.impostaVolumePartecipante(`${aliceId}::dev-2`, 999);
+      captured.impostaAdattamentoVideoPartecipante(bobId, 'contain');
+      captured.impostaAdattamentoVideoPartecipante(`${bobId}::screen`, 'cover');
       store.dispatch(
         chiamataAltroDispositivoAggiornata({
           ownerDeviceId: 'dev-phone',
@@ -350,6 +358,14 @@ describe('useChiamate hook contract', () => {
       [`${bobId}::dev-1`]: 175,
       [`${aliceId}::dev-2`]: 200,
     });
+    expect(captured.adattamentoVideoPartecipanti).toEqual({
+      [bobId]: 'contain',
+      [`${bobId}::screen`]: 'cover',
+    });
+    expect(captured.localScreenStream).toBe(fakeLocalScreen);
+    expect(captured.getRemoteScreenStream(`${bobId}::dev-1`)).toBe(
+      fakeRemoteScreen,
+    );
     expect(captured.chiamateAltriDispositivi['dev-phone']).toMatchObject({
       ownerDeviceId: 'dev-phone',
       callId: 'call-sibling-1',

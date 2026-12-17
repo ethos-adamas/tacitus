@@ -9,10 +9,15 @@ import {
 } from './callPorts';
 import { extractErrorName, isRecord } from './callSignals';
 import {
-  attachOrReplaceVideoTrackOnPeer,
+  attachOrReplaceCameraTrackOnPeer,
+  attachOrReplaceScreenTrackOnPeer,
   clearActiveScreenTrack,
-  clearVideoTrackOnPeer,
+  clearCameraTrackOnPeer,
+  clearScreenTrackOnPeer,
+  createEmptyMediaStream,
   stopStreamTracks,
+  syncAdaptiveCameraBitrateAllPeers,
+  syncAdaptiveCameraBitrateForPeer,
 } from './peerMediaTransport';
 import {
   mapDisplayMediaErrorMessage,
@@ -161,20 +166,12 @@ export type LocalMediaCallbacks = {
     groupId: GroupId,
     peer: PeerSession,
   ) => Promise<boolean>;
-  broadcastGroupMediaState: (
-    groupId: GroupId,
-    video: boolean,
-    audioMuto: boolean,
-    screenShare?: boolean,
-  ) => Promise<void>;
+  broadcastGroupMediaState: (groupId: GroupId) => Promise<void>;
 };
 
 export type LocalMediaStreamsController = {
-  attachNewVideoTrackToAllPeers: (
-    videoTrack: MediaStreamTrack,
-    screenShare: boolean,
-  ) => Promise<void>;
-  disableLocalVideoOnAllPeers: () => Promise<void>;
+  disableLocalCameraOnAllPeers: () => Promise<void>;
+  disableLocalScreenShareOnAllPeers: () => Promise<void>;
   alternaMicrofono: () => Promise<void>;
   alternaWebcam: () => Promise<void>;
   supportsDisplayMedia: () => boolean;
@@ -188,18 +185,45 @@ export const createLocalMediaStreams = (
   ctx: CallRuntimeContext,
   callbacks: LocalMediaCallbacks,
 ): LocalMediaStreamsController => {
-  const attachNewVideoTrackToAllPeers = async (
-    videoTrack: MediaStreamTrack,
-    screenShare: boolean,
+  const broadcastAfterMediaChange = async (
+    excludePeerKeys?: ReadonlySet<string>,
+  ): Promise<void> => {
+    const latestActive = ctx.stateSink.getState().chiamataAttiva;
+    if (!latestActive) return;
+
+    if (latestActive.scopeKind === 'contatto') {
+      await callbacks.broadcast1to1MediaState(excludePeerKeys);
+    } else {
+      const groupId = latestActive.scopeId as GroupId;
+      const anyLocalVideo =
+        latestActive.videoLocale ||
+        Boolean(latestActive.condivisioneSchermoLocale);
+      try {
+        ctx.deps.getRelay().entraChiamataGruppo?.(groupId, anyLocalVideo);
+      } catch {
+        // Ignore offline update error.
+      }
+      await callbacks.broadcastGroupMediaState(groupId);
+    }
+    callbacks.broadcastSiblingCallState();
+  };
+
+  const attachNewVideoRoleToAllPeers = async (
+    role: 'camera' | 'screen',
+    track: MediaStreamTrack,
+    stream: MediaStream,
   ): Promise<void> => {
     const active = ctx.stateSink.getState().chiamataAttiva;
-    if (!active || !ctx.localStream) return;
-    const streamSnapshot = ctx.localStream;
+    if (!active) return;
 
     if (active.scopeKind === 'contatto' && active.stato === 'in-uscita') {
       const peer = ctx.peers.values().next().value;
       if (peer) {
-        peer.needsVideoSyncAfterConnect = true;
+        if (role === 'screen') {
+          peer.needsScreenSyncAfterConnect = true;
+        } else {
+          peer.needsVideoSyncAfterConnect = true;
+        }
       }
       return;
     }
@@ -211,8 +235,10 @@ export const createLocalMediaStreams = (
           ctx,
           peerQueueKey(ctx, active.scopeKind, peer.key),
           async () => {
-            if (ctx.peers.get(peer.key) !== peer || !ctx.localStream) return;
-            // Polite group peers that haven't received an initial offer yet will attach localStream on offer.
+            if (ctx.peers.get(peer.key) !== peer) return;
+            if (role === 'camera' && !ctx.localStream) return;
+            if (role === 'screen' && !ctx.localScreenStream) return;
+            // Polite group peers that haven't received an initial offer yet will attach local streams on offer.
             if (
               active.scopeKind === 'gruppo' &&
               !peer.localTracksAttached &&
@@ -220,12 +246,21 @@ export const createLocalMediaStreams = (
             ) {
               return;
             }
-            const needsRenegotiation = await attachOrReplaceVideoTrackOnPeer(
-              ctx,
-              peer,
-              videoTrack,
-              streamSnapshot,
-            );
+            const needsRenegotiation =
+              role === 'screen'
+                ? await attachOrReplaceScreenTrackOnPeer(
+                    ctx,
+                    peer,
+                    track,
+                    stream,
+                  )
+                : await attachOrReplaceCameraTrackOnPeer(
+                    ctx,
+                    peer,
+                    track,
+                    stream,
+                  );
+            await syncAdaptiveCameraBitrateForPeer(ctx, peer);
             if (needsRenegotiation) {
               if (active.scopeKind === 'contatto') {
                 const sent = peer.isOwnSibling
@@ -244,86 +279,86 @@ export const createLocalMediaStreams = (
           },
         );
       } catch {
-        // Isolate 1 unreachable/closed peer so the remaining N-1 peers still receive video.
+        // Isolate 1 unreachable/closed peer so the remaining N-1 peers still receive media.
       }
     }
 
-    const latestActive = ctx.stateSink.getState().chiamataAttiva;
-    if (!latestActive) return;
-
-    if (latestActive.scopeKind === 'contatto') {
-      await callbacks.broadcast1to1MediaState(renegotiatedPeers);
-    } else {
-      const groupId = latestActive.scopeId as GroupId;
-      try {
-        ctx.deps.getRelay().entraChiamataGruppo?.(groupId, true);
-      } catch {
-        // Ignore offline update error.
-      }
-      await callbacks.broadcastGroupMediaState(
-        groupId,
-        true,
-        latestActive.audioMuto,
-        screenShare,
-      );
-    }
-    callbacks.broadcastSiblingCallState();
+    await broadcastAfterMediaChange(renegotiatedPeers);
   };
 
-  const disableLocalVideoOnAllPeers = async (): Promise<void> => {
+  const disableLocalCameraOnAllPeers = async (): Promise<void> => {
     const active = ctx.stateSink.getState().chiamataAttiva;
     if (!active || !ctx.localStream) return;
 
-    ctx.localVideoClaimedAt = 0;
-    clearActiveScreenTrack(ctx);
+    ctx.localCameraClaimedAt = 0;
     for (const track of ctx.localStream.getVideoTracks()) {
       ctx.localStream.removeTrack(track);
       try {
         track.stop();
       } catch {
-        // Ignore already-stopped video tracks.
+        // Ignore already-stopped camera tracks.
       }
     }
 
     for (const peer of Array.from(ctx.peers.values())) {
       try {
-        await clearVideoTrackOnPeer(peer);
+        await clearCameraTrackOnPeer(peer);
       } catch {
-        // Isolate per-peer video track removal failure.
+        // Isolate per-peer camera track removal failure.
       }
     }
 
-    ctx.stateSink.updateLocalMedia({
-      videoLocale: false,
-      condivisioneSchermoLocale: false,
-    });
+    ctx.stateSink.updateLocalMedia({ videoLocale: false });
+    await syncAdaptiveCameraBitrateAllPeers(ctx);
     notifyStreamsChanged(ctx);
     callbacks.broadcastSiblingCallState();
 
     const latestActive = ctx.stateSink.getState().chiamataAttiva;
     if (!latestActive) return;
 
-    if (latestActive.scopeKind === 'contatto') {
-      if (latestActive.stato === 'in-uscita') {
-        const peer = ctx.peers.values().next().value;
-        if (peer) peer.needsVideoSyncAfterConnect = true;
-      } else {
-        await callbacks.broadcast1to1MediaState();
-      }
-    } else {
-      const groupId = latestActive.scopeId as GroupId;
-      try {
-        ctx.deps.getRelay().entraChiamataGruppo?.(groupId, false);
-      } catch {
-        // Ignore offline update error.
-      }
-      await callbacks.broadcastGroupMediaState(
-        groupId,
-        false,
-        latestActive.audioMuto,
-        false,
-      );
+    if (
+      latestActive.scopeKind === 'contatto' &&
+      latestActive.stato === 'in-uscita'
+    ) {
+      const peer = ctx.peers.values().next().value;
+      if (peer) peer.needsVideoSyncAfterConnect = true;
+      return;
     }
+    await broadcastAfterMediaChange();
+  };
+
+  const disableLocalScreenShareOnAllPeers = async (): Promise<void> => {
+    const active = ctx.stateSink.getState().chiamataAttiva;
+    if (!active) return;
+
+    ctx.localScreenClaimedAt = 0;
+    clearActiveScreenTrack(ctx);
+
+    for (const peer of Array.from(ctx.peers.values())) {
+      try {
+        await clearScreenTrackOnPeer(peer);
+      } catch {
+        // Isolate per-peer screen track removal failure.
+      }
+    }
+
+    ctx.stateSink.updateLocalMedia({ condivisioneSchermoLocale: false });
+    await syncAdaptiveCameraBitrateAllPeers(ctx);
+    notifyStreamsChanged(ctx);
+    callbacks.broadcastSiblingCallState();
+
+    const latestActive = ctx.stateSink.getState().chiamataAttiva;
+    if (!latestActive) return;
+
+    if (
+      latestActive.scopeKind === 'contatto' &&
+      latestActive.stato === 'in-uscita'
+    ) {
+      const peer = ctx.peers.values().next().value;
+      if (peer) peer.needsScreenSyncAfterConnect = true;
+      return;
+    }
+    await broadcastAfterMediaChange();
   };
 
   const alternaMicrofono = async (): Promise<void> => {
@@ -343,12 +378,7 @@ export const createLocalMediaStreams = (
     if (active.scopeKind === 'contatto') {
       await callbacks.broadcast1to1MediaState();
     } else {
-      await callbacks.broadcastGroupMediaState(
-        active.scopeId as GroupId,
-        active.videoLocale,
-        nextMuted,
-        active.condivisioneSchermoLocale === true,
-      );
+      await callbacks.broadcastGroupMediaState(active.scopeId as GroupId);
     }
   };
 
@@ -359,15 +389,11 @@ export const createLocalMediaStreams = (
         return;
       }
 
-      const isScreenSharing = active.condivisioneSchermoLocale === true;
-
-      // Turn camera OFF when camera is currently active (and NOT screen sharing).
-      if (active.videoLocale && !isScreenSharing) {
-        await disableLocalVideoOnAllPeers();
+      if (active.videoLocale) {
+        await disableLocalCameraOnAllPeers();
         return;
       }
 
-      // Turn camera ON (or switch cleanly from active screen share to camera).
       let videoStream: MediaStream;
       try {
         videoStream = await acquireUserMediaWithFallback(
@@ -393,27 +419,23 @@ export const createLocalMediaStreams = (
         return;
       }
 
-      clearActiveScreenTrack(ctx);
       for (const existingVideo of ctx.localStream.getVideoTracks()) {
         ctx.localStream.removeTrack(existingVideo);
         try {
           existingVideo.stop();
         } catch {
-          // Ignore already-stopped tracks.
+          // Ignore already-stopped camera tracks.
         }
       }
 
       const claimedAt = ctx.clock();
-      ctx.localVideoClaimedAt = claimedAt;
+      ctx.localCameraClaimedAt = claimedAt;
       ctx.localStream.addTrack(videoTrack);
-      ctx.stateSink.updateLocalMedia({
-        videoLocale: true,
-        condivisioneSchermoLocale: false,
-      });
+      ctx.stateSink.updateLocalMedia({ videoLocale: true });
       notifyStreamsChanged(ctx);
       callbacks.sendSiblingCameraClaim('camera', claimedAt);
 
-      await attachNewVideoTrackToAllPeers(videoTrack, false);
+      await attachNewVideoRoleToAllPeers('camera', videoTrack, ctx.localStream);
     });
   };
 
@@ -432,7 +454,7 @@ export const createLocalMediaStreams = (
       }
 
       if (active.condivisioneSchermoLocale === true || ctx.activeScreenTrack) {
-        await disableLocalVideoOnAllPeers();
+        await disableLocalScreenShareOnAllPeers();
         return;
       }
 
@@ -475,15 +497,9 @@ export const createLocalMediaStreams = (
       }
 
       clearActiveScreenTrack(ctx);
-      for (const existingVideo of ctx.localStream.getVideoTracks()) {
-        ctx.localStream.removeTrack(existingVideo);
-        try {
-          existingVideo.stop();
-        } catch {
-          // Ignore already-stopped camera tracks.
-        }
-      }
-
+      const screenStream = createEmptyMediaStream();
+      screenStream.addTrack(screenTrack);
+      ctx.localScreenStream = screenStream;
       ctx.activeScreenTrack = screenTrack;
       try {
         screenTrack.onended = () => {
@@ -494,7 +510,7 @@ export const createLocalMediaStreams = (
             ) {
               return;
             }
-            await disableLocalVideoOnAllPeers();
+            await disableLocalScreenShareOnAllPeers();
           });
         };
       } catch {
@@ -502,16 +518,12 @@ export const createLocalMediaStreams = (
       }
 
       const claimedAt = ctx.clock();
-      ctx.localVideoClaimedAt = claimedAt;
-      ctx.localStream.addTrack(screenTrack);
-      ctx.stateSink.updateLocalMedia({
-        videoLocale: true,
-        condivisioneSchermoLocale: true,
-      });
+      ctx.localScreenClaimedAt = claimedAt;
+      ctx.stateSink.updateLocalMedia({ condivisioneSchermoLocale: true });
       notifyStreamsChanged(ctx);
       callbacks.sendSiblingCameraClaim('screen', claimedAt);
 
-      await attachNewVideoTrackToAllPeers(screenTrack, true);
+      await attachNewVideoRoleToAllPeers('screen', screenTrack, screenStream);
     });
   };
 
@@ -568,7 +580,6 @@ export const createLocalMediaStreams = (
         !active ||
         !ctx.localStream ||
         !active.videoLocale ||
-        active.condivisioneSchermoLocale === true ||
         generation !== ctx.callGeneration
       ) {
         return;
@@ -594,7 +605,7 @@ export const createLocalMediaStreams = (
           deviceId,
         );
       } catch (reason) {
-        await disableLocalVideoOnAllPeers();
+        await disableLocalCameraOnAllPeers();
         ctx.stateSink.setError(mapMediaErrorMessage(reason, true));
         return;
       }
@@ -607,19 +618,20 @@ export const createLocalMediaStreams = (
       const nextTrack = replacementStream.getVideoTracks()[0];
       if (!nextTrack) {
         stopStreamTracks(replacementStream);
-        await disableLocalVideoOnAllPeers();
+        await disableLocalCameraOnAllPeers();
         return;
       }
 
       ctx.localStream.addTrack(nextTrack);
       for (const peer of Array.from(ctx.peers.values())) {
         try {
-          const needsReneg = await attachOrReplaceVideoTrackOnPeer(
+          const needsReneg = await attachOrReplaceCameraTrackOnPeer(
             ctx,
             peer,
             nextTrack,
             ctx.localStream,
           );
+          await syncAdaptiveCameraBitrateForPeer(ctx, peer);
           if (needsReneg) {
             if (active.scopeKind === 'contatto') {
               await enqueuePeerTask(
@@ -654,8 +666,8 @@ export const createLocalMediaStreams = (
     ctx.webrtc.enumerateDevices();
 
   return {
-    attachNewVideoTrackToAllPeers,
-    disableLocalVideoOnAllPeers,
+    disableLocalCameraOnAllPeers,
+    disableLocalScreenShareOnAllPeers,
     alternaMicrofono,
     alternaWebcam,
     supportsDisplayMedia,

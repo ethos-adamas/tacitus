@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useChiamate } from '../../application/hooks/useChiamate';
+import type { AdattamentoVideoChiamata } from '../../domain/chiamate';
 import type { AvailableMediaDevices } from '../../infrastructure/calls/webrtcAdapter';
 
 export const useCallStageControls = () => {
   const chiamate = useChiamate();
   const {
+    adattamentoVideoPartecipanti,
     alternaCondivisioneSchermo,
     alternaMicrofono,
     alternaWebcam,
@@ -12,6 +14,7 @@ export const useCallStageControls = () => {
     cambiaDispositivoVideo,
     chiamataAttiva,
     elencaDispositivi,
+    impostaAdattamentoVideoPartecipante,
     impostaVistaEspansaMobile,
     impostaVolumePartecipante,
     supportsScreenShare,
@@ -56,6 +59,13 @@ export const useCallStageControls = () => {
     [impostaVolumePartecipante],
   );
 
+  const handleChangeParticipantVideoFit = useCallback(
+    (chiave: string, adattamento: AdattamentoVideoChiamata) => {
+      impostaAdattamentoVideoPartecipante(chiave, adattamento);
+    },
+    [impostaAdattamentoVideoPartecipante],
+  );
+
   const handleHangUp = useCallback(() => {
     terminaChiamata('hangup');
   }, [terminaChiamata]);
@@ -93,6 +103,7 @@ export const useCallStageControls = () => {
   return {
     ...chiamate,
     volumiPartecipanti,
+    adattamentoVideoPartecipanti,
     supportsScreenShare,
     availableDevices,
     selectedAudioDeviceId,
@@ -101,6 +112,7 @@ export const useCallStageControls = () => {
     handleToggleVideo,
     handleToggleScreenShare,
     handleChangeParticipantVolume,
+    handleChangeParticipantVideoFit,
     handleHangUp,
     handleToggleExpand,
     handleRequestDevices,

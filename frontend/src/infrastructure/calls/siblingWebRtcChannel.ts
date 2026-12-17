@@ -13,19 +13,24 @@ import {
 } from './callPorts';
 import {
   decodeValidSFrameSecret,
+  offerHasCameraVideoSlot,
   parseSiblingWebRtcIceSignal,
   parseSiblingWebRtcOfferOrAnswerSignal,
-  sdpHasActiveVideoSection,
+  resolveRemoteVideoFlags,
   type SiblingWebRtcOfferOrAnswerSignal,
 } from './callSignals';
 import {
+  applyRemoteDualVideoMetadata,
   attachLocalTracksToPeer,
-  attachOrReplaceVideoTrackOnPeer,
+  attachOrReplaceCameraTrackOnPeer,
+  attachOrReplaceScreenTrackOnPeer,
+  buildLocalVideoSignalFields,
   createPeerSession,
   ensureRecvOnlyTransceiversForOffer,
   flushPendingOutboundIce,
   flushPendingRemoteIce,
   hintPeerVideoCodecFromSdp,
+  syncRemoteStreamFromReceivers,
   type PeerTransportCallbacks,
 } from './peerMediaTransport';
 import {
@@ -129,8 +134,7 @@ export const createSiblingWebRtcChannel = (
         dtlsFingerprint,
         sframeKey: epochMaterial.sframeKey,
         keyId: epochMaterial.keyId,
-        video: latestActive.videoLocale,
-        screenShare: latestActive.condivisioneSchermoLocale === true,
+        ...buildLocalVideoSignalFields(ctx, peer),
         audioMuto: latestActive.audioMuto,
         sframeSupported: peer.sframeActive,
       };
@@ -251,11 +255,19 @@ export const createSiblingWebRtcChannel = (
             remoteSecret.fill(0);
             return;
           }
-          const hasLocalVideo =
+          const hasLocalCamera =
             ctx.localStream
               ?.getVideoTracks()
               .some(track => track.readyState !== 'ended') ?? false;
-          if (hasLocalVideo || peer.pendingLocalRenegotiation) {
+          const hasLocalScreen =
+            ctx.localScreenStream
+              ?.getVideoTracks()
+              .some(track => track.readyState !== 'ended') ?? false;
+          if (
+            hasLocalCamera ||
+            hasLocalScreen ||
+            peer.pendingLocalRenegotiation
+          ) {
             peer.needsPostRollbackRenegotiation = true;
           }
           try {
@@ -279,15 +291,21 @@ export const createSiblingWebRtcChannel = (
           remoteSecret.fill(0);
         }
 
-        const offerHasVideo =
-          parsedOffer.video || sdpHasActiveVideoSection(offerSdp);
+        const offerHasVideo = offerHasCameraVideoSlot(parsedOffer, offerSdp);
         const localHasLiveVideo =
           ctx.localStream
             ?.getVideoTracks()
             .some(track => track.readyState !== 'ended') ?? false;
+        const localHasLiveScreen =
+          ctx.localScreenStream
+            ?.getVideoTracks()
+            .some(track => track.readyState !== 'ended') ?? false;
         const needsFollowUpVideoReneg =
           !peer.localTracksAttached && localHasLiveVideo && !offerHasVideo;
+        const needsFollowUpScreenReneg =
+          !peer.localTracksAttached && localHasLiveScreen;
 
+        applyRemoteDualVideoMetadata(peer, parsedOffer);
         hintPeerVideoCodecFromSdp(peer, offerSdp);
         await peer.pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
         peer.remoteDescriptionSet = true;
@@ -296,6 +314,7 @@ export const createSiblingWebRtcChannel = (
         if (!peer.localTracksAttached) {
           await attachLocalTracksToPeer(ctx, peer, {
             skipVideo: needsFollowUpVideoReneg,
+            skipScreen: true,
           });
         }
 
@@ -304,6 +323,7 @@ export const createSiblingWebRtcChannel = (
 
         const answer = await peer.pc.createAnswer();
         await peer.pc.setLocalDescription(answer);
+        syncRemoteStreamFromReceivers(ctx, peer);
         const answerSdp = answer.sdp ?? '';
         hintPeerVideoCodecFromSdp(peer, answerSdp);
         const answerFp = canonicalSdpDtlsFingerprint(answerSdp);
@@ -328,8 +348,7 @@ export const createSiblingWebRtcChannel = (
           dtlsFingerprint: answerFp,
           sframeKey: epochMaterial.sframeKey,
           keyId: epochMaterial.keyId,
-          video: latestActive.videoLocale,
-          screenShare: latestActive.condivisioneSchermoLocale === true,
+          ...buildLocalVideoSignalFields(ctx, peer),
           audioMuto: latestActive.audioMuto,
           sframeSupported: peer.sframeActive,
         };
@@ -348,30 +367,52 @@ export const createSiblingWebRtcChannel = (
           chiave: siblingKey,
           tacitusId: identity.tacitusId,
           deviceId: fromDeviceId,
-          video: parsedOffer.video,
-          condivisioneSchermo: parsedOffer.video
-            ? parsedOffer.screenShare === true
-            : false,
+          ...resolveRemoteVideoFlags(parsedOffer),
           audioMuto: parsedOffer.audioMuto,
           connesso: peer.pc.getConnectionState() === 'connected',
         });
 
-        if (needsFollowUpVideoReneg || peer.needsPostRollbackRenegotiation) {
+        if (
+          needsFollowUpVideoReneg ||
+          needsFollowUpScreenReneg ||
+          peer.needsPostRollbackRenegotiation
+        ) {
+          const wasRollback = peer.needsPostRollbackRenegotiation;
           peer.needsPostRollbackRenegotiation = false;
+          let needsReneg = wasRollback;
           const liveVideoTrack = ctx.localStream
             ?.getVideoTracks()
             .find(track => track.readyState !== 'ended');
-          if (liveVideoTrack && ctx.localStream) {
-            const needsReneg = await attachOrReplaceVideoTrackOnPeer(
+          if (
+            (needsFollowUpVideoReneg || wasRollback) &&
+            liveVideoTrack &&
+            ctx.localStream
+          ) {
+            const camReneg = await attachOrReplaceCameraTrackOnPeer(
               ctx,
               peer,
               liveVideoTrack,
               ctx.localStream,
             );
-            if (needsReneg || !offerHasVideo) {
-              await sendSiblingWebRtcOfferInternal(peer);
-            }
-          } else {
+            needsReneg = needsReneg || camReneg || !offerHasVideo;
+          }
+          const liveScreenTrack = ctx.localScreenStream
+            ?.getVideoTracks()
+            .find(track => track.readyState !== 'ended');
+          if (
+            (needsFollowUpScreenReneg || wasRollback) &&
+            liveScreenTrack &&
+            ctx.localScreenStream
+          ) {
+            const screenReneg = await attachOrReplaceScreenTrackOnPeer(
+              ctx,
+              peer,
+              liveScreenTrack,
+              ctx.localScreenStream,
+            );
+            needsReneg = needsReneg || screenReneg;
+          }
+          if (needsReneg) {
             await sendSiblingWebRtcOfferInternal(peer);
           }
         }
@@ -419,19 +460,18 @@ export const createSiblingWebRtcChannel = (
           remoteSecret.fill(0);
         }
 
+        applyRemoteDualVideoMetadata(peer, parsedAnswer);
         hintPeerVideoCodecFromSdp(peer, answerSdp);
         await peer.pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
         peer.remoteDescriptionSet = true;
+        syncRemoteStreamFromReceivers(ctx, peer);
         await flushPendingRemoteIce(peer);
         syncActiveModalitaE2ee(ctx);
         ctx.stateSink.upsertParticipant({
           chiave: siblingKey,
           tacitusId: identity.tacitusId,
           deviceId: fromDeviceId,
-          video: parsedAnswer.video,
-          condivisioneSchermo: parsedAnswer.video
-            ? parsedAnswer.screenShare === true
-            : false,
+          ...resolveRemoteVideoFlags(parsedAnswer),
           audioMuto: parsedAnswer.audioMuto,
           connesso: peer.pc.getConnectionState() === 'connected',
         });

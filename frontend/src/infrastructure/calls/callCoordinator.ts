@@ -115,13 +115,8 @@ export const createCallCoordinator = (
     },
     initiateGroupOfferToPeer: (groupId, peer) =>
       groupPeerConnector.initiateGroupOfferToPeerInternal(groupId, peer),
-    broadcastGroupMediaState: (groupId, video, audioMuto, screenShare) =>
-      groupMesh.broadcastGroupMediaState(
-        groupId,
-        video,
-        audioMuto,
-        screenShare,
-      ),
+    broadcastGroupMediaState: groupId =>
+      groupMesh.broadcastGroupMediaState(groupId),
   });
 
   const groupMesh = createGroupCallMesh(ctx, groupPeerConnector, sframeKeys, {
@@ -148,8 +143,10 @@ export const createCallCoordinator = (
     groupPeerConnector,
     sframeKeys,
     {
-      disableLocalVideoOnAllPeers: () =>
-        localMedia.disableLocalVideoOnAllPeers(),
+      disableLocalCameraOnAllPeers: () =>
+        localMedia.disableLocalCameraOnAllPeers(),
+      disableLocalScreenShareOnAllPeers: () =>
+        localMedia.disableLocalScreenShareOnAllPeers(),
     },
   );
 
@@ -166,8 +163,10 @@ export const createCallCoordinator = (
           remotePeers,
           reason,
         ),
-      disableLocalVideoOnAllPeers: () =>
-        localMedia.disableLocalVideoOnAllPeers(),
+      disableLocalCameraOnAllPeers: () =>
+        localMedia.disableLocalCameraOnAllPeers(),
+      disableLocalScreenShareOnAllPeers: () =>
+        localMedia.disableLocalScreenShareOnAllPeers(),
     },
   );
 
@@ -325,8 +324,11 @@ export const createCallCoordinator = (
     },
     getStreamsVersion: () => ctx.streamsVersion,
     getLocalStream: () => ctx.localStream,
+    getLocalScreenStream: () => ctx.localScreenStream,
     getRemoteStream: participantKey =>
       ctx.peers.get(participantKey)?.remoteStream,
+    getRemoteScreenStream: participantKey =>
+      ctx.peers.get(participantKey)?.remoteScreenStream,
     dispose,
   };
 };

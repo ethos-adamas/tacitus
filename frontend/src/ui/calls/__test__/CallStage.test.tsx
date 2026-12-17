@@ -1237,4 +1237,402 @@ describe('CallStage & useChiamate', () => {
     });
     expect(onChangeVolume).toHaveBeenCalledWith(BOB_ID, 125);
   });
+
+  it('mostra riquadri separati per webcam e condivisione schermo simultanei, mantiene il conteggio identità, ordina il presentatore per primo nello strip e auto-evidenzia lo schermo remoto (#33)', () => {
+    // Given: chiamata di gruppo a 3 persone (Alice locale con webcam + schermo, Bob con webcam, Carol con webcam)
+    const localCamStream = makeFakeStream(true);
+    const localScreenStream = makeFakeStream(true);
+    const bobCamStream = makeFakeStream(true);
+    const bobScreenStream = makeFakeStream(true);
+    const carolCamStream = makeFakeStream(true);
+    const names: Record<string, string> = {
+      [BOB_ID]: 'Bob',
+      [CAROL_ID]: 'Carol',
+    };
+
+    const baseCall = buildCall({
+      scopeKind: 'gruppo',
+      videoLocale: true,
+      condivisioneSchermoLocale: true,
+      partecipanti: {
+        [BOB_KEY]: {
+          chiave: BOB_KEY,
+          tacitusId: BOB_ID,
+          deviceId: 'dev-bob',
+          video: true,
+          condivisioneSchermo: false,
+          audioMuto: false,
+          parlando: false,
+          connesso: true,
+        },
+        [CAROL_KEY]: {
+          chiave: CAROL_KEY,
+          tacitusId: CAROL_ID,
+          deviceId: 'dev-carol',
+          video: true,
+          condivisioneSchermo: false,
+          audioMuto: false,
+          parlando: false,
+          connesso: true,
+        },
+      },
+    });
+
+    const getRemoteStream = (key: string) => {
+      if (key === BOB_KEY) return bobCamStream;
+      if (key === CAROL_KEY) return carolCamStream;
+      return undefined;
+    };
+    const getRemoteScreenStream = (key: string) =>
+      key === BOB_KEY ? bobScreenStream : undefined;
+
+    // When: monta CallStage con webcam + schermo locali attivi contemporaneamente
+    const { container, rerender } = render(
+      <CallStage
+        chiamata={baseCall}
+        titolo="Team"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        localStream={localCamStream}
+        localScreenStream={localScreenStream}
+        resolveParticipantName={id => names[id] ?? id}
+        getRemoteStream={getRemoteStream}
+        getRemoteScreenStream={getRemoteScreenStream}
+        supportsScreenShare
+        onToggleScreenShare={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={10_000}
+      />,
+    );
+
+    // Then: 4 riquadri (Alice cam + Il tuo schermo + Bob cam + Carol cam), NON auto-spotlight su schermo locale, conteggio = 3 partecipanti unici
+    expect(screen.getByLabelText('3 partecipanti')).toBeTruthy();
+    expect(container.querySelector('.call-spotlight-layout')).toBeNull();
+    expect(container.querySelectorAll('.call-tile')).toHaveLength(4);
+    expect(screen.getByText('Alice (Tu)')).toBeTruthy();
+    expect(screen.getByText('Il tuo schermo')).toBeTruthy();
+    expect(screen.getByText('Bob')).toBeTruthy();
+    expect(screen.getByText('Carol')).toBeTruthy();
+
+    // Then: entrambi i pulsanti Fotocamera e Condividi schermo sono attivi contemporaneamente
+    const camBtn = screen.getByRole('button', { name: 'Disattiva fotocamera' });
+    const screenBtn = screen.getByRole('button', {
+      name: 'Interrompi condivisione schermo',
+    });
+    expect(camBtn.className).toContain('is-active');
+    expect(camBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(screenBtn.className).toContain('is-active');
+    expect(screenBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Then: anteprima camera locale è specchiata (fit-cover) mentre lo schermo locale NON è specchiato (fit-contain)
+    const localCamTile = container.querySelector(
+      '[data-tile-key="local"]',
+    ) as HTMLElement;
+    const localScreenTile = container.querySelector(
+      '[data-tile-key="local::screen"]',
+    ) as HTMLElement;
+    expect(localCamTile.querySelector('video.call-video')?.className).toContain(
+      'local-mirror',
+    );
+    expect(localCamTile.querySelector('video.call-video')?.className).toContain(
+      'fit-cover',
+    );
+    expect(
+      localScreenTile.querySelector('video.call-video')?.className,
+    ).not.toContain('local-mirror');
+    expect(
+      localScreenTile.querySelector('video.call-video')?.className,
+    ).toContain('fit-contain');
+
+    // When: Bob avvia la condivisione schermo (false -> true) mentre la sua webcam resta accesa
+    rerender(
+      <CallStage
+        chiamata={{
+          ...baseCall,
+          partecipanti: {
+            ...baseCall.partecipanti,
+            [BOB_KEY]: {
+              ...baseCall.partecipanti[BOB_KEY],
+              condivisioneSchermo: true,
+            },
+          },
+        }}
+        titolo="Team"
+        localTacitusId={ALICE_ID}
+        localNome="Alice"
+        localStream={localCamStream}
+        localScreenStream={localScreenStream}
+        resolveParticipantName={id => names[id] ?? id}
+        getRemoteStream={getRemoteStream}
+        getRemoteScreenStream={getRemoteScreenStream}
+        supportsScreenShare
+        onToggleScreenShare={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        onToggleExpand={vi.fn()}
+        nowMs={11_000}
+      />,
+    );
+
+    // Then: Schermo di Bob entra automaticamente in spotlight e la webcam di Bob appare per PRIMA nello strip (presenter-first)
+    const main = container.querySelector('.call-spotlight-main') as HTMLElement;
+    const strip = container.querySelector(
+      '.call-spotlight-strip',
+    ) as HTMLElement;
+    expect(main).not.toBeNull();
+    expect(strip).not.toBeNull();
+    expect(
+      main.querySelector('[data-tile-key]')?.getAttribute('data-tile-key'),
+    ).toBe(`${BOB_ID}::screen`);
+    expect(within(main).getByText('Schermo di Bob')).toBeTruthy();
+    const stripTiles = strip.querySelectorAll('.call-tile');
+    expect(stripTiles).toHaveLength(4);
+    expect(stripTiles[0].getAttribute('data-tile-key')).toBe(BOB_ID);
+  });
+
+  it('apre il menu contestuale su riquadri locali e remoti via tasto destro, pulsante 3 puntini, Shift+F10 e long-press mobile, alterna fit-contain/fit-cover e persiste in fullscreen/spotlight (#34)', () => {
+    vi.useFakeTimers();
+    try {
+      // Given: chiamata video con Alice locale, Bob webcam e Bob schermo
+      const localCamStream = makeFakeStream(true);
+      const bobCamStream = makeFakeStream(true);
+      const bobScreenStream = makeFakeStream(true);
+      const onToggleExpand = vi.fn();
+      const call = buildCall({
+        videoLocale: true,
+        partecipanti: {
+          [BOB_KEY]: {
+            chiave: BOB_KEY,
+            tacitusId: BOB_ID,
+            deviceId: 'dev-bob',
+            video: true,
+            condivisioneSchermo: true,
+            audioMuto: false,
+            parlando: false,
+            connesso: true,
+          },
+        },
+      });
+
+      const renderStage = (expanded: boolean) => (
+        <CallStage
+          chiamata={{ ...call, vistaEspansaMobile: expanded }}
+          titolo="Bob"
+          localTacitusId={ALICE_ID}
+          localNome="Alice"
+          localStream={localCamStream}
+          resolveParticipantName={() => 'Bob'}
+          getRemoteStream={key => (key === BOB_KEY ? bobCamStream : undefined)}
+          getRemoteScreenStream={key =>
+            key === BOB_KEY ? bobScreenStream : undefined
+          }
+          volumiPartecipanti={{ [BOB_ID]: 100 }}
+          onChangeParticipantVolume={vi.fn()}
+          onToggleMute={vi.fn()}
+          onToggleVideo={vi.fn()}
+          onHangUp={vi.fn()}
+          onToggleExpand={onToggleExpand}
+          nowMs={10_000}
+        />
+      );
+
+      const { container, rerender } = render(renderStage(false));
+      const stage = container.querySelector('.call-stage') as HTMLElement;
+      const localTile = container.querySelector(
+        '[data-tile-key="local"]',
+      ) as HTMLElement;
+      const bobTile = container.querySelector(
+        `[data-tile-key="${BOB_ID}"]`,
+      ) as HTMLElement;
+      const bobScreenTile = container.querySelector(
+        `[data-tile-key="${BOB_ID}::screen"]`,
+      ) as HTMLElement;
+
+      // Then: default cover per camera, contain per schermo
+      expect(localTile.querySelector('video.call-video')?.className).toContain(
+        'fit-cover',
+      );
+      expect(bobTile.querySelector('video.call-video')?.className).toContain(
+        'fit-cover',
+      );
+      expect(
+        bobScreenTile.querySelector('video.call-video')?.className,
+      ).toContain('fit-contain');
+      expect(bobScreenTile.className).toContain('video-fit-contain');
+
+      // When: tasto destro sul riquadro remoto di Bob -> apre il menu DENTRO .call-stage (compatibile Fullscreen API & Glass)
+      fireEvent.contextMenu(bobTile, { clientX: 120, clientY: 80 });
+      const menu = screen.getByRole('menu', {
+        name: 'Opzioni riquadro di Bob',
+      });
+      expect(stage.contains(menu)).toBe(true);
+      const adaptItem = within(menu).getByRole('menuitem', {
+        name: 'Adatta al riquadro',
+      });
+      fireEvent.click(adaptItem);
+
+      // Then: Bob passa a fit-contain (con bande nere .video-fit-contain) e il menu si chiude
+      expect(
+        screen.queryByRole('menu', { name: 'Opzioni riquadro di Bob' }),
+      ).toBeNull();
+      expect(bobTile.querySelector('video.call-video')?.className).toContain(
+        'fit-contain',
+      );
+      expect(bobTile.className).toContain('video-fit-contain');
+
+      // When: tasto destro sul riquadro locale e poi verifica persistenza su spotlight ed expanded fullscreen
+      fireEvent.contextMenu(localTile, { clientX: 60, clientY: 60 });
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: 'Adatta al riquadro' }),
+      );
+      expect(localTile.querySelector('video.call-video')?.className).toContain(
+        'fit-contain',
+      );
+
+      // Spotlight su Bob: la scelta fit-contain persiste
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Metti in evidenza Bob' }),
+      );
+      const spotlightMain = container.querySelector(
+        '.call-spotlight-main',
+      ) as HTMLElement;
+      expect(
+        spotlightMain.querySelector('video.call-video')?.className,
+      ).toContain('fit-contain');
+
+      // Expanded fullscreen: la scelta fit-contain persiste e 1° Escape chiude il menu, 2° Escape chiude fullscreen
+      rerender(renderStage(true));
+      const expandedStage = document.body.querySelector(
+        'body > section.call-stage.expanded',
+      ) as HTMLElement;
+      expect(
+        expandedStage.querySelector(
+          `[data-tile-key="${BOB_ID}"] video.call-video`,
+        )?.className,
+      ).toContain('fit-contain');
+
+      // Apri il menu tramite pulsante top-right .call-tile-menu-trigger sullo schermo di Bob (default contain -> propone "Riempi riquadro")
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: 'Opzioni riquadro di Schermo di Bob',
+        }),
+      );
+      const screenMenu = screen.getByRole('menu', {
+        name: 'Opzioni riquadro di Schermo di Bob',
+      });
+      expect(expandedStage.contains(screenMenu)).toBe(true);
+      expect(
+        within(screenMenu).getByRole('menuitem', { name: 'Riempi riquadro' }),
+      ).toBeTruthy();
+
+      // 1° Escape chiude il menu contestuale senza collassare expanded
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(
+        screen.queryByRole('menu', {
+          name: 'Opzioni riquadro di Schermo di Bob',
+        }),
+      ).toBeNull();
+      expect(onToggleExpand).not.toHaveBeenCalled();
+
+      // 2° Escape collassa expanded
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(onToggleExpand).toHaveBeenCalledTimes(1);
+
+      // Torna in docked e testa Shift+F10 su trigger + cambio schermo da contain a cover
+      rerender(renderStage(false));
+      const screenTrigger = screen.getByRole('button', {
+        name: 'Metti in evidenza Schermo di Bob',
+      });
+      fireEvent.keyDown(screenTrigger, { key: 'F10', shiftKey: true });
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: 'Riempi riquadro' }),
+      );
+      expect(
+        container.querySelector(
+          `[data-tile-key="${BOB_ID}::screen"] video.call-video`,
+        )?.className,
+      ).toContain('fit-cover');
+
+      // Esci dallo spotlight per testare long-press mobile (450ms) senza ghost-click che attiva lo spotlight
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riduci riquadro di Bob' }),
+      );
+      expect(container.querySelector('.call-spotlight-layout')).toBeNull();
+
+      const freshBobTile = container.querySelector(
+        `[data-tile-key="${BOB_ID}"]`,
+      ) as HTMLElement;
+      fireEvent.pointerDown(freshBobTile, {
+        pointerType: 'touch',
+        pointerId: 7,
+        isPrimary: true,
+        clientX: 100,
+        clientY: 100,
+      });
+      act(() => {
+        vi.advanceTimersByTime(460);
+      });
+      expect(
+        screen.getByRole('menu', { name: 'Opzioni riquadro di Bob' }),
+      ).toBeTruthy();
+
+      // Rilascio dito + ghost click sintetico sul trigger sottostante NON deve attivare lo spotlight
+      fireEvent.pointerUp(document, { pointerType: 'touch', pointerId: 7 });
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Metti in evidenza Bob' }),
+      );
+      expect(container.querySelector('.call-spotlight-layout')).toBeNull();
+
+      // Riempi riquadro riporta Bob da contain a cover
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: 'Riempi riquadro' }),
+      );
+      expect(
+        freshBobTile.querySelector('video.call-video')?.className,
+      ).toContain('fit-cover');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('verifica le nuove regole CSS di #33 e #34 in calls.css (position relative, griglia 3-tile, fit-contain/fit-cover dopo screen-share e menu assoluto z-index 30)', async () => {
+    // Given: calls.css
+    const fsSpecifier = 'node:fs';
+    const pathSpecifier = 'node:path';
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      existsSync: (filePath: string) => boolean;
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const path = (await import(/* @vite-ignore */ pathSpecifier)) as {
+      resolve: (...segments: string[]) => string;
+    };
+    const cwd = (
+      globalThis as unknown as { process: { cwd: () => string } }
+    ).process.cwd();
+    const candidate = [
+      path.resolve(cwd, 'src/styles/calls.css'),
+      path.resolve(cwd, 'frontend/src/styles/calls.css'),
+    ].find(p => fs.existsSync(p));
+    if (!candidate) throw new Error('Missing calls.css');
+    const callsCss = fs.readFileSync(candidate, 'utf8');
+
+    // Then: fit-contain e fit-cover vengono dichiarati DOPO .call-video.screen-share, .call-stage è relative, menu è absolute z-index 30, griglia 3-tile bilanciata
+    const screenShareIdx = callsCss.indexOf('.call-video.screen-share');
+    const fitContainIdx = callsCss.indexOf('.call-video.fit-contain');
+    const fitCoverIdx = callsCss.indexOf('.call-video.fit-cover');
+    expect(screenShareIdx).toBeGreaterThan(-1);
+    expect(fitContainIdx).toBeGreaterThan(screenShareIdx);
+    expect(fitCoverIdx).toBeGreaterThan(screenShareIdx);
+    expect(callsCss).toMatch(/\.call-stage\s*\{[^}]*position:\s*relative\s*;/);
+    expect(callsCss).toMatch(
+      /\.call-tile-context-menu\s*\{[^}]*position:\s*absolute\s*;[^}]*z-index:\s*30\s*;/,
+    );
+    expect(callsCss).toMatch(
+      /\.call-grid\[data-count='3'\]\s*>\s*\.call-tile\.is-screen-share:first-of-type\s*\{[^}]*grid-column:\s*1\s*\/\s*-1\s*;/,
+    );
+  });
 });

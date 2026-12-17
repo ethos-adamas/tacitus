@@ -20,6 +20,7 @@ import {
 } from './callPorts';
 import {
   attachLocalTracksToPeer,
+  buildLocalVideoSignalFields,
   clearPeerHandshakeWatchdog,
   closePeerSession,
   createPeerSession,
@@ -27,6 +28,8 @@ import {
   flushPendingOutboundIce,
   hintPeerVideoCodecFromSdp,
   sendGroupSignalEncrypted,
+  syncAdaptiveCameraBitrateAllPeers,
+  syncAdaptiveCameraBitrateForPeer,
   type PeerTransportCallbacks,
 } from './peerMediaTransport';
 import {
@@ -88,6 +91,7 @@ export const createGroupPeerConnector = (
     if (!peer.localTracksAttached) {
       await attachLocalTracksToPeer(ctx, peer);
     }
+    await syncAdaptiveCameraBitrateForPeer(ctx, peer);
     if (!peer.remoteDescriptionSet) {
       const hasLocalAudio =
         ctx.localStream
@@ -146,8 +150,7 @@ export const createGroupPeerConnector = (
             dtlsFingerprint,
             sframeKey: epochMaterial.sframeKey,
             keyId: epochMaterial.keyId,
-            video: latestActive.videoLocale,
-            screenShare: latestActive.condivisioneSchermoLocale === true,
+            ...buildLocalVideoSignalFields(ctx, peer),
             audioMuto: latestActive.audioMuto,
             sframeSupported: peer.sframeActive,
           },
@@ -347,12 +350,17 @@ export const createGroupPeerConnector = (
     const existing = ctx.peers.get(remoteKey);
     if (existing) {
       clearPendingGroupPeerEntry(ctx, remoteKey);
-      ctx.stateSink.upsertParticipant({
-        chiave: remoteKey,
-        tacitusId: participant.tacitusId,
-        ...(participant.deviceId ? { deviceId: participant.deviceId } : {}),
-        video: participant.video,
-      });
+      if (
+        !existing.remoteDualVideoSupported &&
+        !active.partecipanti[remoteKey]?.condivisioneSchermo
+      ) {
+        ctx.stateSink.upsertParticipant({
+          chiave: remoteKey,
+          tacitusId: participant.tacitusId,
+          ...(participant.deviceId ? { deviceId: participant.deviceId } : {}),
+          video: participant.video,
+        });
+      }
       return false;
     }
 
@@ -368,6 +376,7 @@ export const createGroupPeerConnector = (
       skipPendingMediaKeyFlush: true,
     });
     syncActiveModalitaE2ee(ctx);
+    void syncAdaptiveCameraBitrateAllPeers(ctx);
 
     ctx.stateSink.upsertParticipant({
       chiave: remoteKey,
@@ -406,6 +415,7 @@ export const createGroupPeerConnector = (
           closePeerSession(peer);
           ctx.peers.delete(remoteKey);
           syncActiveModalitaE2ee(ctx);
+          void syncAdaptiveCameraBitrateAllPeers(ctx);
         }
         schedulePendingGroupPeerRetry(
           groupId,

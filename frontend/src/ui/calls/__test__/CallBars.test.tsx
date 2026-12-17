@@ -76,6 +76,33 @@ describe('MiniCallBar, IncomingCallBanner & GroupCallActiveBar', () => {
     expect(onToggleMute).toHaveBeenCalledTimes(1);
     expect(onToggleVideo).toHaveBeenCalledTimes(1);
     expect(onHangUp).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('Condivisione schermo attiva')).toBeNull();
+  });
+
+  it('mostra l icona compatta Condivisione schermo attiva in MiniCallBar quando condivisioneSchermoLocale è true (#33)', () => {
+    // Given: chiamata attiva con webcam e condivisione schermo contemporanee
+    render(
+      <MiniCallBar
+        chiamata={buildActiveCall({
+          videoLocale: true,
+          condivisioneSchermoLocale: true,
+        })}
+        titolo="Bob"
+        onReturnToCall={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleVideo={vi.fn()}
+        onHangUp={vi.fn()}
+        nowMs={12_000}
+      />,
+    );
+
+    // Then: l'indicatore compatto condivisione schermo è visibile e il pulsante fotocamera riflette videoLocale: true
+    expect(screen.getByLabelText('Condivisione schermo attiva')).toBeTruthy();
+    expect(
+      screen
+        .getByRole('button', { name: 'Disattiva fotocamera' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
   });
 
   it('renderizza IncomingCallBanner video-first quando video=true e audio-first quando video=false', () => {

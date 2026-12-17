@@ -4,6 +4,7 @@ import {
   Lock,
   Mic,
   MicOff,
+  MonitorUp,
   PhoneOff,
   Video,
   VideoOff,
@@ -74,6 +75,13 @@ const MiniCallBar = ({
           In chiamata · {titolo} ·{' '}
           <time className="mini-call-duration">{durationLabel}</time>
         </span>
+        {chiamata.condivisioneSchermoLocale && (
+          <MonitorUp
+            size={14}
+            className="mini-call-screen-icon"
+            aria-label="Condivisione schermo attiva"
+          />
+        )}
         <ArrowUpRight
           size={14}
           className="mini-call-return-icon"

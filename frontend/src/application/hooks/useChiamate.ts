@@ -10,6 +10,7 @@ import {
 } from 'react-redux';
 import type { GroupId } from '../../domain/gruppi';
 import type {
+  AdattamentoVideoChiamata,
   DiagnosticaChiamata,
   ModalitaAccessoChiamata,
   MotivoFineChiamata,
@@ -29,6 +30,7 @@ import { LEGACY_DEVICE_ID } from '../../infrastructure/secure-session/compositeP
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 import {
+  adattamentoVideoPartecipanteImpostato,
   erroreChiamataImpostato,
   INITIAL_CHIAMATE_STATE,
   vistaEspansaMobileImpostata,
@@ -367,6 +369,13 @@ export const useChiamate = (managerOverride?: CallCoordinator) => {
     [dispatch],
   );
 
+  const impostaAdattamentoVideoPartecipante = useCallback(
+    (chiave: string, adattamento: AdattamentoVideoChiamata): void => {
+      dispatch(adattamentoVideoPartecipanteImpostato({ chiave, adattamento }));
+    },
+    [dispatch],
+  );
+
   const ottieniDiagnosticaChiamata = useCallback(async (): Promise<
     DiagnosticaChiamata | undefined
   > => {
@@ -422,7 +431,14 @@ export const useChiamate = (managerOverride?: CallCoordinator) => {
     [manager],
   );
 
+  const getRemoteScreenStream = useCallback(
+    (participantKey: string): MediaStream | undefined =>
+      manager?.getRemoteScreenStream?.(participantKey),
+    [manager],
+  );
+
   const localStream = manager?.getLocalStream();
+  const localScreenStream = manager?.getLocalScreenStream?.();
   const supportsScreenShare =
     typeof manager?.supportsDisplayMedia === 'function'
       ? manager.supportsDisplayMedia()
@@ -435,11 +451,14 @@ export const useChiamate = (managerOverride?: CallCoordinator) => {
     chiamateAltriDispositivi: chiamate.chiamateAltriDispositivi,
     iceServers: chiamate.iceServers,
     volumiPartecipanti: chiamate.volumiPartecipanti,
+    adattamentoVideoPartecipanti: chiamate.adattamentoVideoPartecipanti,
     erroreChiamata: chiamate.erroreChiamata,
     streamsVersion,
     localStream,
+    localScreenStream,
     supportsScreenShare,
     getRemoteStream,
+    getRemoteScreenStream,
     avviaChiamataContatto,
     accettaChiamataInArrivo,
     rifiutaChiamataInArrivo,
@@ -450,6 +469,7 @@ export const useChiamate = (managerOverride?: CallCoordinator) => {
     alternaWebcam,
     alternaCondivisioneSchermo,
     impostaVolumePartecipante,
+    impostaAdattamentoVideoPartecipante,
     ottieniDiagnosticaChiamata,
     cambiaDispositivoAudio,
     cambiaDispositivoVideo,

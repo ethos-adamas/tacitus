@@ -25,9 +25,10 @@ import {
 } from './callPorts';
 import {
   decodeValidSFrameSecret,
+  offerHasCameraVideoSlot,
   parse1to1SessionSignal,
   parseIceSignal,
-  sdpHasActiveVideoSection,
+  resolveRemoteVideoFlags,
   type CallAnswerSignal,
   type CallOfferSignal,
 } from './callSignals';
@@ -37,8 +38,11 @@ import {
   startLocalSpeakingDetector,
 } from './localMediaStreams';
 import {
+  applyRemoteDualVideoMetadata,
   attachLocalTracksToPeer,
-  attachOrReplaceVideoTrackOnPeer,
+  attachOrReplaceCameraTrackOnPeer,
+  attachOrReplaceScreenTrackOnPeer,
+  buildLocalVideoSignalFields,
   cleanupActiveCallResources,
   createPeerSession,
   flushPendingOutboundIce,
@@ -167,8 +171,10 @@ export const createDirectCallFlow = (
         dtlsFingerprint,
         sframeKey: encodedSecret,
         keyId,
-        video: options.video,
-        screenShare: false,
+        ...buildLocalVideoSignalFields(ctx, peer, {
+          videoLocale: options.video,
+          screenShare: false,
+        }),
         sframeSupported: peer.sframeActive,
         multiDeviceSupported: true,
       };
@@ -211,7 +217,7 @@ export const createDirectCallFlow = (
       });
 
       if (options.video) {
-        ctx.localVideoClaimedAt = ctx.clock();
+        ctx.localCameraClaimedAt = ctx.clock();
       }
       startLocalSpeakingDetector(ctx, stream);
       notifyStreamsChanged(ctx);
@@ -388,7 +394,7 @@ export const createDirectCallFlow = (
       return false;
     }
 
-    const offerHasVideo = offer.video || sdpHasActiveVideoSection(offer.sdp);
+    const offerHasVideo = offerHasCameraVideoSlot(offer, offer.sdp);
     const needsFollowUpVideoRenegotiation = options.video && !offerHasVideo;
 
     try {
@@ -417,13 +423,15 @@ export const createDirectCallFlow = (
         }
         remoteSFrameKey.fill(0);
 
+        applyRemoteDualVideoMetadata(peer, offer);
         hintPeerVideoCodecFromSdp(peer, offer.sdp);
         await peer.pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
         peer.remoteDescriptionSet = true;
 
-        // RC-2: attach audio (and video only if offer had video m-line) before RFC-3264 createAnswer.
+        // RC-2: attach audio (and video only if offer had camera video slot) before RFC-3264 createAnswer.
         await attachLocalTracksToPeer(ctx, peer, {
           skipVideo: needsFollowUpVideoRenegotiation,
+          skipScreen: true,
         });
 
         const answer = await peer.pc.createAnswer();
@@ -451,8 +459,10 @@ export const createDirectCallFlow = (
         dtlsFingerprint: answerFingerprint,
         sframeKey: encodedSecret,
         keyId,
-        video: options.video,
-        screenShare: false,
+        ...buildLocalVideoSignalFields(ctx, peer, {
+          videoLocale: options.video,
+          screenShare: false,
+        }),
         sframeSupported: peer.sframeActive,
         multiDeviceSupported: true,
       };
@@ -465,8 +475,9 @@ export const createDirectCallFlow = (
       ctx.cachedIncomingOffers.delete(incoming.callId);
       const now = ctx.clock();
       if (options.video) {
-        ctx.localVideoClaimedAt = now;
+        ctx.localCameraClaimedAt = now;
       }
+      const remoteFlags = resolveRemoteVideoFlags(offer);
       ctx.stateSink.clearIncomingCall(incoming.callId);
       ctx.stateSink.startCall({
         callId: incoming.callId,
@@ -492,10 +503,7 @@ export const createDirectCallFlow = (
             ...(incoming.fromDeviceId
               ? { deviceId: incoming.fromDeviceId }
               : {}),
-            video: offer.video,
-            condivisioneSchermo: offer.video
-              ? offer.screenShare === true
-              : false,
+            ...remoteFlags,
             audioMuto: false,
             parlando: false,
             connesso: peer.pc.getConnectionState() === 'connected',
@@ -553,7 +561,7 @@ export const createDirectCallFlow = (
             peerQueueKey(ctx, 'contatto', peer.key),
             async () => {
               if (ctx.peers.get(peer.key) !== peer || !ctx.localStream) return;
-              const needsReneg = await attachOrReplaceVideoTrackOnPeer(
+              const needsReneg = await attachOrReplaceCameraTrackOnPeer(
                 ctx,
                 peer,
                 localVideoTrack,
@@ -702,6 +710,7 @@ export const createDirectCallFlow = (
           remoteKeyBytes.fill(0);
         }
 
+        applyRemoteDualVideoMetadata(peer, answer);
         hintPeerVideoCodecFromSdp(peer, answer.sdp);
         await peer.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
         peer.remoteDescriptionSet = true;
@@ -710,6 +719,7 @@ export const createDirectCallFlow = (
         const modalitaE2ee: ModalitaE2eeMedia = peer.sframeActive
           ? 'sframe-dtls'
           : 'dtls-verified';
+        const remoteFlags = resolveRemoteVideoFlags(answer);
 
         ctx.stateSink.updateCallState({
           callId: frame.callId,
@@ -723,10 +733,7 @@ export const createDirectCallFlow = (
           chiave: peer.key,
           tacitusId: frame.fromId,
           ...(frame.fromDeviceId ? { deviceId: frame.fromDeviceId } : {}),
-          video: answer.video,
-          condivisioneSchermo: answer.video
-            ? answer.screenShare === true
-            : false,
+          ...remoteFlags,
           connesso: peer.pc.getConnectionState() === 'connected',
         });
         callbacks.broadcastSiblingCallState();
@@ -747,23 +754,45 @@ export const createDirectCallFlow = (
         }
 
         // RC-2: if caller toggled webcam/screen share while ringing, negotiate now that call is stable.
-        if (peer.needsVideoSyncAfterConnect) {
+        if (
+          peer.needsVideoSyncAfterConnect ||
+          peer.needsScreenSyncAfterConnect
+        ) {
+          const syncCamera = peer.needsVideoSyncAfterConnect;
+          const syncScreen = peer.needsScreenSyncAfterConnect;
           peer.needsVideoSyncAfterConnect = false;
-          const liveVideoTrack = ctx.localStream
-            ?.getVideoTracks()
-            .find(track => track.readyState !== 'ended');
-          if (liveVideoTrack && ctx.localStream) {
-            const needsReneg = await attachOrReplaceVideoTrackOnPeer(
-              ctx,
-              peer,
-              liveVideoTrack,
-              ctx.localStream,
-            );
-            if (needsReneg) {
-              await mediaNegotiation.send1to1RenegotiationOfferInternal(peer);
-            } else {
-              await mediaNegotiation.broadcast1to1MediaState();
+          peer.needsScreenSyncAfterConnect = false;
+          let needsReneg = false;
+          if (syncCamera && ctx.localStream) {
+            const liveCameraTrack = ctx.localStream
+              .getVideoTracks()
+              .find(track => track.readyState !== 'ended');
+            if (liveCameraTrack) {
+              const cameraReneg = await attachOrReplaceCameraTrackOnPeer(
+                ctx,
+                peer,
+                liveCameraTrack,
+                ctx.localStream,
+              );
+              needsReneg = needsReneg || cameraReneg;
             }
+          }
+          if (syncScreen && ctx.localScreenStream) {
+            const liveScreenTrack = ctx.localScreenStream
+              .getVideoTracks()
+              .find(track => track.readyState !== 'ended');
+            if (liveScreenTrack) {
+              const screenReneg = await attachOrReplaceScreenTrackOnPeer(
+                ctx,
+                peer,
+                liveScreenTrack,
+                ctx.localScreenStream,
+              );
+              needsReneg = needsReneg || screenReneg;
+            }
+          }
+          if (needsReneg) {
+            await mediaNegotiation.send1to1RenegotiationOfferInternal(peer);
           } else {
             await mediaNegotiation.broadcast1to1MediaState();
           }

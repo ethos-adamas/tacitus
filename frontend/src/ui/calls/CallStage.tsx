@@ -14,6 +14,7 @@ import {
   DEFAULT_VOLUME_PARTECIPANTE,
   formatDurataChiamata,
   raggruppaPartecipantiPerIdentita,
+  type AdattamentoVideoChiamata,
   type ChiamataAttiva,
 } from '../../domain/chiamate';
 import type { TacitusId } from '../../domain/tacitusId';
@@ -24,8 +25,10 @@ import {
   CallParticipantTile,
   type CallParticipantTileData,
 } from './CallParticipantTile';
+import { CallTileContextMenu } from './CallTileContextMenu';
 import { pickLiveVideoTrack } from './callVideoTracks';
 import { useCallStageResizer } from './useCallStageResizer';
+import { useCallTileContextTrigger } from './useCallTileContextTrigger';
 
 export type { CallParticipantTileData };
 
@@ -40,14 +43,19 @@ export type CallStageProps = {
   localTacitusId: TacitusId;
   localNome: string;
   localStream?: MediaStream;
+  localScreenStream?: MediaStream;
   streamsVersion?: number;
   resolveParticipantName: (tacitusId: TacitusId) => string;
   getRemoteStream: (chiave: string) => MediaStream | undefined;
+  getRemoteScreenStream?: (chiave: string) => MediaStream | undefined;
   availableDevices?: AvailableMediaDevices;
   selectedAudioDeviceId?: string;
   selectedVideoDeviceId?: string;
   supportsScreenShare?: boolean;
   volumiPartecipanti?: Readonly<Record<string, number>>;
+  adattamentoVideoPartecipanti?: Readonly<
+    Record<string, AdattamentoVideoChiamata>
+  >;
   onToggleMute: () => void;
   onToggleVideo: () => void;
   onToggleScreenShare?: () => void;
@@ -57,17 +65,25 @@ export type CallStageProps = {
   onSelectAudioDevice?: (deviceId: string) => void;
   onSelectVideoDevice?: (deviceId: string) => void;
   onChangeParticipantVolume?: (chiave: string, volume: number) => void;
+  onChangeParticipantVideoFit?: (
+    chiave: string,
+    adattamento: AdattamentoVideoChiamata,
+  ) => void;
   nowMs?: number;
 };
 
 const CallStage = ({
+  adattamentoVideoPartecipanti,
   availableDevices,
   chiamata,
+  getRemoteScreenStream,
   getRemoteStream,
   localNome,
+  localScreenStream,
   localStream,
   localTacitusId,
   nowMs,
+  onChangeParticipantVideoFit,
   onChangeParticipantVolume,
   onHangUp,
   onRequestDevices,
@@ -93,9 +109,26 @@ const CallStage = ({
   const [openVolumeKey, setOpenVolumeKey] = useState<string | undefined>(
     undefined,
   );
+  const [localFitState, setLocalFitState] = useState<{
+    callId: string;
+    fits: Record<string, AdattamentoVideoChiamata>;
+  }>({ callId: chiamata.callId, fits: {} });
   const [tickNow, setTickNow] = useState<number>(() => Date.now());
   const [isMobile, setIsMobile] = useState<boolean>(readIsMobileViewport);
   const prevRemoteScreenShareRef = useRef<Map<string, boolean> | null>(null);
+
+  const isDualStreamMode =
+    localScreenStream !== undefined || getRemoteScreenStream !== undefined;
+
+  const handleBeforeOpenContextMenu = useCallback(() => {
+    setDevicesOpen(false);
+    setOpenVolumeKey(undefined);
+  }, []);
+
+  const contextTrigger = useCallTileContextTrigger({
+    scopeKey: chiamata.callId,
+    onBeforeOpen: handleBeforeOpenContextMenu,
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -165,11 +198,182 @@ const CallStage = ({
     }
     prevRemoteScreenShareRef.current = next;
     if (newlySharingKey !== undefined) {
-      setSpotlightKey(newlySharingKey);
+      setSpotlightKey(
+        isDualStreamMode ? `${newlySharingKey}::screen` : newlySharingKey,
+      );
     }
-  }, [remoteGroups]);
+  }, [isDualStreamMode, remoteGroups]);
 
   const participants = useMemo<CallParticipantTileData[]>(() => {
+    const list: CallParticipantTileData[] = [];
+    const aggregatedLocalAudioMuted =
+      chiamata.audioMuto && ownSiblings.every(sibling => sibling.audioMuto);
+    const aggregatedLocalSpeaking =
+      chiamata.parlandoLocale || ownSiblings.some(sibling => sibling.parlando);
+
+    if (isDualStreamMode) {
+      let selfVideo = chiamata.videoLocale;
+      let selfStream = localStream;
+      let selfIsLocalPreview = true;
+      let selfMirrorVideo = true;
+
+      if (!selfVideo && ownSiblings.length > 0) {
+        const siblingWithCamera = ownSiblings.find(sibling => {
+          if (!sibling.video) return false;
+          return (
+            pickLiveVideoTrack(getRemoteStream(sibling.chiave)) !== undefined
+          );
+        });
+        if (siblingWithCamera) {
+          selfVideo = true;
+          selfStream = getRemoteStream(siblingWithCamera.chiave);
+          selfIsLocalPreview = false;
+          selfMirrorVideo = false;
+        }
+      }
+
+      list.push({
+        chiave: 'local',
+        ownerKey: 'local',
+        tileKind: 'camera',
+        tacitusId: localTacitusId,
+        nome: `${localNome} (Tu)`,
+        isLocale: true,
+        isLocalPreview: selfIsLocalPreview,
+        mirrorVideo: selfMirrorVideo,
+        video: selfVideo,
+        condivisioneSchermo: false,
+        audioMuto: aggregatedLocalAudioMuted,
+        parlando: aggregatedLocalSpeaking,
+        connesso: true,
+        stream: selfStream,
+        streamVersion: streamsVersion,
+      });
+
+      const localScreenActive = Boolean(chiamata.condivisioneSchermoLocale);
+      const siblingScreenDevice = !localScreenActive
+        ? ownSiblings.find(sibling => sibling.condivisioneSchermo === true)
+        : undefined;
+      if (localScreenActive || siblingScreenDevice) {
+        let resolvedLocalScreenStream: MediaStream | undefined =
+          localScreenActive ? localScreenStream : undefined;
+        if (!localScreenActive && siblingScreenDevice) {
+          const dedicated = getRemoteScreenStream?.(siblingScreenDevice.chiave);
+          resolvedLocalScreenStream =
+            pickLiveVideoTrack(dedicated) !== undefined
+              ? dedicated
+              : !siblingScreenDevice.video
+                ? getRemoteStream(siblingScreenDevice.chiave)
+                : dedicated;
+        }
+        list.push({
+          chiave: 'local::screen',
+          ownerKey: 'local',
+          tileKind: 'screen',
+          tacitusId: localTacitusId,
+          nome: 'Il tuo schermo',
+          isLocale: true,
+          isLocalPreview: localScreenActive,
+          mirrorVideo: false,
+          video: false,
+          condivisioneSchermo: true,
+          audioMuto: false,
+          parlando: false,
+          connesso: true,
+          stream: resolvedLocalScreenStream,
+          streamVersion: streamsVersion,
+        });
+      }
+
+      for (const group of remoteGroups) {
+        const remoteName = resolveParticipantName(group.tacitusId);
+        const orderedDevices = [
+          group.principale,
+          ...group.dispositivi.filter(device => device !== group.principale),
+        ];
+        const cameraDevices = orderedDevices.filter(device => device.video);
+        const cameraDeviceWithTrack = cameraDevices.find(
+          device =>
+            pickLiveVideoTrack(getRemoteStream(device.chiave)) !== undefined,
+        );
+        const cameraStream =
+          cameraDeviceWithTrack !== undefined
+            ? getRemoteStream(cameraDeviceWithTrack.chiave)
+            : cameraDevices[0]
+              ? getRemoteStream(cameraDevices[0].chiave)
+              : getRemoteStream(group.principale.chiave);
+
+        list.push({
+          chiave: group.tacitusId,
+          ownerKey: group.tacitusId,
+          tileKind: 'camera',
+          tacitusId: group.tacitusId,
+          nome: remoteName,
+          isLocale: false,
+          isLocalPreview: false,
+          mirrorVideo: false,
+          video: group.haVideo,
+          condivisioneSchermo: false,
+          audioMuto: group.audioMuto,
+          parlando: group.parlando,
+          connesso: group.connesso,
+          stream: cameraStream,
+          streamVersion: streamsVersion,
+          fallbackVolumeKeys: group.dispositivi.map(device => device.chiave),
+        });
+
+        if (group.haCondivisioneSchermo) {
+          const screenDevices = orderedDevices.filter(
+            device => device.condivisioneSchermo === true,
+          );
+          let remoteScreenStream: MediaStream | undefined;
+          for (const device of screenDevices) {
+            const dedicated = getRemoteScreenStream?.(device.chiave);
+            if (pickLiveVideoTrack(dedicated) !== undefined) {
+              remoteScreenStream = dedicated;
+              break;
+            }
+          }
+          if (!remoteScreenStream) {
+            for (const device of screenDevices) {
+              if (!device.video) {
+                const legacyStream = getRemoteStream(device.chiave);
+                if (pickLiveVideoTrack(legacyStream) !== undefined) {
+                  remoteScreenStream = legacyStream;
+                  break;
+                }
+              }
+            }
+          }
+          if (!remoteScreenStream && screenDevices[0]) {
+            remoteScreenStream = getRemoteScreenStream?.(
+              screenDevices[0].chiave,
+            );
+          }
+
+          list.push({
+            chiave: `${group.tacitusId}::screen`,
+            ownerKey: group.tacitusId,
+            tileKind: 'screen',
+            tacitusId: group.tacitusId,
+            nome: `Schermo di ${remoteName}`,
+            isLocale: false,
+            isLocalPreview: false,
+            mirrorVideo: false,
+            video: false,
+            condivisioneSchermo: true,
+            audioMuto: false,
+            parlando: false,
+            connesso: group.connesso,
+            stream: remoteScreenStream,
+            streamVersion: streamsVersion,
+          });
+        }
+      }
+
+      return list;
+    }
+
     const localHasOwnVideo =
       chiamata.videoLocale || Boolean(chiamata.condivisioneSchermoLocale);
     let selfVideo = chiamata.videoLocale;
@@ -202,26 +406,21 @@ const CallStage = ({
       }
     }
 
-    const list: CallParticipantTileData[] = [
-      {
-        chiave: 'local',
-        tacitusId: localTacitusId,
-        nome: `${localNome} (Tu)`,
-        isLocale: true,
-        isLocalPreview: selfIsLocalPreview,
-        mirrorVideo: selfMirrorVideo,
-        video: selfVideo,
-        condivisioneSchermo: selfScreenShare,
-        audioMuto:
-          chiamata.audioMuto && ownSiblings.every(sibling => sibling.audioMuto),
-        parlando:
-          chiamata.parlandoLocale ||
-          ownSiblings.some(sibling => sibling.parlando),
-        connesso: true,
-        stream: selfStream,
-        streamVersion: streamsVersion,
-      },
-    ];
+    list.push({
+      chiave: 'local',
+      tacitusId: localTacitusId,
+      nome: `${localNome} (Tu)`,
+      isLocale: true,
+      isLocalPreview: selfIsLocalPreview,
+      mirrorVideo: selfMirrorVideo,
+      video: selfVideo,
+      condivisioneSchermo: selfScreenShare,
+      audioMuto: aggregatedLocalAudioMuted,
+      parlando: aggregatedLocalSpeaking,
+      connesso: true,
+      stream: selfStream,
+      streamVersion: streamsVersion,
+    });
 
     for (const group of remoteGroups) {
       const orderedDevices = [
@@ -267,8 +466,11 @@ const CallStage = ({
     chiamata.condivisioneSchermoLocale,
     chiamata.parlandoLocale,
     chiamata.videoLocale,
+    getRemoteScreenStream,
     getRemoteStream,
+    isDualStreamMode,
     localNome,
+    localScreenStream,
     localStream,
     localTacitusId,
     ownSiblings,
@@ -276,6 +478,39 @@ const CallStage = ({
     resolveParticipantName,
     streamsVersion,
   ]);
+
+  const effectiveFitMap = useMemo<
+    Readonly<Record<string, AdattamentoVideoChiamata>>
+  >(() => {
+    if (adattamentoVideoPartecipanti !== undefined) {
+      return adattamentoVideoPartecipanti;
+    }
+    return localFitState.callId === chiamata.callId ? localFitState.fits : {};
+  }, [adattamentoVideoPartecipanti, chiamata.callId, localFitState]);
+
+  const handleChangeVideoFit = useCallback(
+    (chiave: string, adattamento: AdattamentoVideoChiamata) => {
+      if (onChangeParticipantVideoFit) {
+        onChangeParticipantVideoFit(chiave, adattamento);
+        return;
+      }
+      setLocalFitState(current => ({
+        callId: chiamata.callId,
+        fits: {
+          ...(current.callId === chiamata.callId ? current.fits : {}),
+          [chiave]: adattamento,
+        },
+      }));
+    },
+    [chiamata.callId, onChangeParticipantVideoFit],
+  );
+
+  const resolveTileVideoFit = useCallback(
+    (tile: CallParticipantTileData): AdattamentoVideoChiamata =>
+      effectiveFitMap[tile.chiave] ??
+      (tile.condivisioneSchermo ? 'contain' : 'cover'),
+    [effectiveFitMap],
+  );
 
   const activeSpotlight =
     spotlightKey && participants.some(p => p.chiave === spotlightKey)
@@ -288,12 +523,25 @@ const CallStage = ({
       ? openVolumeKey
       : undefined;
 
+  const activeContextParticipant = contextTrigger.activeTarget
+    ? participants.find(p => p.chiave === contextTrigger.activeTarget?.chiave)
+    : undefined;
+  const activeContextTarget = activeContextParticipant
+    ? contextTrigger.activeTarget
+    : undefined;
+
   useEffect(() => {
     if (!chiamata.vistaEspansaMobile) return;
     const handleEscapeKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (event.defaultPrevented) return;
-      if (devicesOpen || activeOpenVolumeKey !== undefined) return;
+      if (
+        devicesOpen ||
+        activeOpenVolumeKey !== undefined ||
+        activeContextTarget !== undefined
+      ) {
+        return;
+      }
       event.preventDefault();
       onToggleExpand();
     };
@@ -302,6 +550,7 @@ const CallStage = ({
       window.removeEventListener('keydown', handleEscapeKey);
     };
   }, [
+    activeContextTarget,
     activeOpenVolumeKey,
     chiamata.vistaEspansaMobile,
     devicesOpen,
@@ -314,22 +563,29 @@ const CallStage = ({
 
   const handleVolumePopoverOpenChange = useCallback(
     (chiave: string, open: boolean) => {
+      if (open) {
+        contextTrigger.closeMenu();
+      }
       setOpenVolumeKey(current => {
         if (open) return chiave;
         return current === chiave ? undefined : current;
       });
     },
-    [],
+    [contextTrigger],
   );
 
   const handleDevicesOpenChange = useCallback(
     (open: boolean) => {
+      if (open) {
+        contextTrigger.closeMenu();
+        setOpenVolumeKey(undefined);
+      }
       setDevicesOpen(open);
       if (open) {
         onRequestDevices?.();
       }
     },
-    [onRequestDevices],
+    [contextTrigger, onRequestDevices],
   );
 
   const handleSelectAudio = useCallback(
@@ -371,9 +627,25 @@ const CallStage = ({
   const spotlightParticipant = activeSpotlight
     ? participants.find(p => p.chiave === activeSpotlight)
     : undefined;
-  const stripParticipants = spotlightParticipant
-    ? participants.filter(p => p.chiave !== spotlightParticipant.chiave)
-    : [];
+
+  const stripParticipants = useMemo(() => {
+    if (!spotlightParticipant) return [];
+    const others = participants.filter(
+      p => p.chiave !== spotlightParticipant.chiave,
+    );
+    if (
+      spotlightParticipant.tileKind === 'screen' &&
+      spotlightParticipant.ownerKey !== undefined
+    ) {
+      const ownerKey = spotlightParticipant.ownerKey;
+      const presenterIndex = others.findIndex(p => p.chiave === ownerKey);
+      if (presenterIndex > 0) {
+        const [presenter] = others.splice(presenterIndex, 1);
+        others.unshift(presenter);
+      }
+    }
+    return others;
+  }, [participants, spotlightParticipant]);
 
   const stageStyle = !chiamata.vistaEspansaMobile
     ? ({ '--call-grid-height': `${resizer.height}px` } as CSSProperties)
@@ -402,11 +674,20 @@ const CallStage = ({
         key={participant.chiave}
         participant={participant}
         isSpotlight={isSpotlight}
+        videoFit={resolveTileVideoFit(participant)}
+        contextMenuOpen={activeContextTarget?.chiave === participant.chiave}
         volume={clampVolumePartecipante(resolvedVolume)}
         volumePopoverOpen={activeOpenVolumeKey === participant.chiave}
         onToggleSpotlight={handleToggleSpotlight}
         onVolumePopoverOpenChange={handleVolumePopoverOpenChange}
         onChangeVolume={onChangeParticipantVolume}
+        onTileContextMenu={contextTrigger.handleTileContextMenu}
+        onTilePointerDown={contextTrigger.handleTilePointerDown}
+        onTilePointerMove={contextTrigger.handleTilePointerMove}
+        onTilePointerUp={contextTrigger.handleTilePointerUp}
+        onTilePointerCancel={contextTrigger.handleTilePointerCancel}
+        onTriggerKeyDown={contextTrigger.handleTriggerKeyDown}
+        onOpenContextMenuButton={contextTrigger.handleOpenContextMenuButton}
       />
     );
   };
@@ -519,6 +800,19 @@ const CallStage = ({
           onTouchStart={resizer.handlers.onTouchStart}
         />
       )}
+
+      <CallTileContextMenu
+        target={activeContextTarget}
+        participantName={activeContextParticipant?.nome}
+        effectiveFit={
+          activeContextParticipant
+            ? resolveTileVideoFit(activeContextParticipant)
+            : 'cover'
+        }
+        stageRef={stageRef}
+        onChangeFit={handleChangeVideoFit}
+        onClose={contextTrigger.closeMenu}
+      />
     </section>
   );
 

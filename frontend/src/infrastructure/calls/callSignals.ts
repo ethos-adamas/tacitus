@@ -6,6 +6,14 @@ import {
   type VideoCodecPayloadTypeMap,
 } from './sframeCodec';
 
+export type DualVideoSignalMetadata = {
+  cameraVideo?: boolean;
+  dualVideoSupported?: boolean;
+  cameraMid?: string;
+  screenMid?: string;
+  screenStreamId?: string;
+};
+
 export type CallOfferSignal = {
   kind: 'call.offer';
   sdp: string;
@@ -16,7 +24,7 @@ export type CallOfferSignal = {
   screenShare?: boolean;
   sframeSupported?: boolean;
   multiDeviceSupported?: boolean;
-};
+} & DualVideoSignalMetadata;
 
 export type CallAnswerSignal = {
   kind: 'call.answer';
@@ -28,7 +36,7 @@ export type CallAnswerSignal = {
   screenShare?: boolean;
   sframeSupported?: boolean;
   multiDeviceSupported?: boolean;
-};
+} & DualVideoSignalMetadata;
 
 export type CallIceSignal = {
   kind: 'call.ice';
@@ -43,7 +51,7 @@ export type CallMediaStateSignal = {
   renegotiateOfferSdp?: string;
   renegotiateAnswerSdp?: string;
   dtlsFingerprint?: string;
-};
+} & DualVideoSignalMetadata;
 
 export type CallDeviceOfferOrAnswerSignal = {
   kind: 'call.device_offer' | 'call.device_answer';
@@ -56,7 +64,7 @@ export type CallDeviceOfferOrAnswerSignal = {
   audioMuto: boolean;
   sframeSupported?: boolean;
   mode?: ModalitaAccessoChiamata;
-};
+} & DualVideoSignalMetadata;
 
 export type CallDeviceLeaveSignal = {
   kind: 'call.device_leave';
@@ -74,7 +82,7 @@ export type SiblingWebRtcOfferOrAnswerSignal = {
   screenShare?: boolean;
   audioMuto: boolean;
   sframeSupported?: boolean;
-};
+} & DualVideoSignalMetadata;
 
 export type SiblingWebRtcIceSignal = {
   kind: 'webrtc.ice';
@@ -92,7 +100,7 @@ export type GroupOfferOrAnswerSignal = {
   screenShare?: boolean;
   audioMuto: boolean;
   sframeSupported?: boolean;
-};
+} & DualVideoSignalMetadata;
 
 export type GroupIceSignal = {
   kind: 'ice';
@@ -110,7 +118,7 @@ export type GroupMediaStateSignal = {
   video: boolean;
   screenShare?: boolean;
   audioMuto: boolean;
-};
+} & DualVideoSignalMetadata;
 
 const VIDEO_CODEC_RTPMAP_PATTERN =
   /^a=rtpmap:(\d+)\s+(H264|VP8|VP9|AV1)\/90000(?:\s|$|\/)/i;
@@ -257,6 +265,83 @@ export const sdpHasActiveVideoSection = (sdp?: string): boolean => {
   return false;
 };
 
+export const resolveRemoteVideoFlags = (signal: {
+  video: boolean;
+  cameraVideo?: boolean;
+  screenShare?: boolean;
+}): { video: boolean; condivisioneSchermo: boolean } => {
+  if (signal.cameraVideo !== undefined) {
+    return {
+      video: signal.cameraVideo,
+      condivisioneSchermo: signal.screenShare === true,
+    };
+  }
+  const condivisioneSchermo = signal.video && signal.screenShare === true;
+  return {
+    video: signal.video && !condivisioneSchermo,
+    condivisioneSchermo,
+  };
+};
+
+export const offerHasCameraVideoSlot = (
+  offer: {
+    video: boolean;
+    cameraVideo?: boolean;
+    dualVideoSupported?: boolean;
+    cameraMid?: string;
+    screenMid?: string;
+  },
+  offerSdp: string,
+): boolean => {
+  if (offer.dualVideoSupported) {
+    if (offer.cameraMid !== undefined) return true;
+    if (offer.cameraVideo === true) return true;
+    if (offer.screenMid !== undefined) return false;
+  }
+  return offer.video || sdpHasActiveVideoSection(offerSdp);
+};
+
+const parseOptionalTrimmedString = (
+  value: unknown,
+): { valid: true; value?: string } | { valid: false } => {
+  if (value === undefined) return { valid: true };
+  if (typeof value !== 'string') return { valid: false };
+  const trimmed = value.trim();
+  return { valid: true, ...(trimmed ? { value: trimmed } : {}) };
+};
+
+const parseDualVideoMetadata = (
+  record: Record<string, unknown>,
+): DualVideoSignalMetadata | undefined => {
+  if (
+    (record.cameraVideo !== undefined &&
+      typeof record.cameraVideo !== 'boolean') ||
+    (record.dualVideoSupported !== undefined &&
+      typeof record.dualVideoSupported !== 'boolean')
+  ) {
+    return undefined;
+  }
+  const cameraMid = parseOptionalTrimmedString(record.cameraMid);
+  const screenMid = parseOptionalTrimmedString(record.screenMid);
+  const screenStreamId = parseOptionalTrimmedString(record.screenStreamId);
+  if (!cameraMid.valid || !screenMid.valid || !screenStreamId.valid) {
+    return undefined;
+  }
+  return {
+    ...(record.cameraVideo !== undefined
+      ? { cameraVideo: record.cameraVideo }
+      : {}),
+    ...(record.dualVideoSupported !== undefined
+      ? { dualVideoSupported: record.dualVideoSupported }
+      : {}),
+    ...(cameraMid.value !== undefined ? { cameraMid: cameraMid.value } : {}),
+    ...(screenMid.value !== undefined ? { screenMid: screenMid.value } : {}),
+    ...(screenStreamId.value !== undefined
+      ? { screenStreamId: screenStreamId.value }
+      : {}),
+  };
+};
+
 export const parse1to1SessionSignal = <K extends 'call.offer' | 'call.answer'>(
   raw: string,
   expectedKind: K,
@@ -281,6 +366,8 @@ export const parse1to1SessionSignal = <K extends 'call.offer' | 'call.answer'>(
   ) {
     return undefined;
   }
+  const dualMeta = parseDualVideoMetadata(record);
+  if (!dualMeta) return undefined;
   if (!isValidEncodedSFrameSecret(record.sframeKey)) return undefined;
   return {
     kind: expectedKind,
@@ -294,6 +381,7 @@ export const parse1to1SessionSignal = <K extends 'call.offer' | 'call.answer'>(
       : {}),
     sframeSupported: record.sframeSupported === true,
     multiDeviceSupported: record.multiDeviceSupported === true,
+    ...dualMeta,
   } as K extends 'call.offer' ? CallOfferSignal : CallAnswerSignal;
 };
 
@@ -323,6 +411,8 @@ export const parse1to1MediaStateSignal = (
   ) {
     return undefined;
   }
+  const dualMeta = parseDualVideoMetadata(record);
+  if (!dualMeta) return undefined;
   const renegotiateOfferSdp =
     typeof record.renegotiateOfferSdp === 'string'
       ? record.renegotiateOfferSdp
@@ -345,6 +435,7 @@ export const parse1to1MediaStateSignal = (
     ...(renegotiateOfferSdp !== undefined ? { renegotiateOfferSdp } : {}),
     ...(renegotiateAnswerSdp !== undefined ? { renegotiateAnswerSdp } : {}),
     ...(dtlsFingerprint !== undefined ? { dtlsFingerprint } : {}),
+    ...dualMeta,
   };
 };
 
@@ -373,6 +464,8 @@ export const parse1to1DeviceOfferOrAnswerSignal = (
   ) {
     return undefined;
   }
+  const dualMeta = parseDualVideoMetadata(record);
+  if (!dualMeta) return undefined;
   if (!isValidEncodedSFrameSecret(record.sframeKey)) return undefined;
   return {
     kind: expectedKind,
@@ -387,6 +480,7 @@ export const parse1to1DeviceOfferOrAnswerSignal = (
     audioMuto: record.audioMuto,
     sframeSupported: record.sframeSupported === true,
     ...(record.mode !== undefined ? { mode: record.mode } : {}),
+    ...dualMeta,
   };
 };
 
@@ -436,6 +530,8 @@ export const parseSiblingWebRtcOfferOrAnswerSignal = (
   ) {
     return undefined;
   }
+  const dualMeta = parseDualVideoMetadata(record);
+  if (!dualMeta) return undefined;
   if (!isValidEncodedSFrameSecret(record.sframeKey)) return undefined;
   return {
     kind: expectedKind,
@@ -450,6 +546,7 @@ export const parseSiblingWebRtcOfferOrAnswerSignal = (
       : {}),
     audioMuto: record.audioMuto,
     sframeSupported: record.sframeSupported === true,
+    ...dualMeta,
   };
 };
 
@@ -502,6 +599,8 @@ export const parseGroupOfferOrAnswerSignal = (
   ) {
     return undefined;
   }
+  const dualMeta = parseDualVideoMetadata(record);
+  if (!dualMeta) return undefined;
   if (!isValidEncodedSFrameSecret(record.sframeKey)) return undefined;
   return {
     kind: expectedKind,
@@ -515,6 +614,7 @@ export const parseGroupOfferOrAnswerSignal = (
       : {}),
     audioMuto: record.audioMuto,
     sframeSupported: record.sframeSupported === true,
+    ...dualMeta,
   };
 };
 
@@ -547,6 +647,8 @@ export const parseGroupMediaStateSignal = (
   ) {
     return undefined;
   }
+  const dualMeta = parseDualVideoMetadata(record);
+  if (!dualMeta) return undefined;
   return {
     kind: 'media_state',
     video: record.video,
@@ -554,5 +656,6 @@ export const parseGroupMediaStateSignal = (
       ? { screenShare: record.screenShare }
       : {}),
     audioMuto: record.audioMuto,
+    ...dualMeta,
   };
 };

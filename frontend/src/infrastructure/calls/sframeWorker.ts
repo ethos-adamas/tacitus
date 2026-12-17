@@ -90,6 +90,7 @@ type StoredReceiverEpochKey = {
   rawSecret: Uint8Array<ArrayBuffer>;
   audioSecret: Uint8Array<ArrayBuffer>;
   videoSecret: Uint8Array<ArrayBuffer>;
+  screenSecret: Uint8Array<ArrayBuffer>;
   keyId: number;
 };
 
@@ -167,10 +168,16 @@ const getGlobalFrameCtor = (
     : undefined;
 };
 
+const isVideoMediaKind = (kind?: SFrameMediaKind): boolean =>
+  kind === 'video' || kind === 'screen';
+
 const resolveFrameMediaKind = (
   frame: EncodedRtcFrameLike,
   optionKind?: SFrameMediaKind,
 ): SFrameMediaKind => {
+  if (optionKind === 'screen') {
+    return 'screen';
+  }
   if (
     frame.type === 'key' ||
     frame.type === 'delta' ||
@@ -258,13 +265,17 @@ const zeroStoredKey = (entry: StoredReceiverEpochKey): void => {
   entry.rawSecret.fill(0);
   entry.audioSecret.fill(0);
   entry.videoSecret.fill(0);
+  entry.screenSecret.fill(0);
 };
 
 const secretForKind = (
   entry: StoredReceiverEpochKey,
   kind: SFrameMediaKind,
-): Uint8Array<ArrayBuffer> =>
-  kind === 'video' ? entry.videoSecret : entry.audioSecret;
+): Uint8Array<ArrayBuffer> => {
+  if (kind === 'screen') return entry.screenSecret;
+  if (kind === 'video') return entry.videoSecret;
+  return entry.audioSecret;
+};
 
 export const createSFrameWorkerRuntime = (
   options?: SFrameWorkerRuntimeOptions,
@@ -272,6 +283,7 @@ export const createSFrameWorkerRuntime = (
   const now = options?.now ?? Date.now;
   let audioSender: SFrameSenderState | undefined;
   let videoSender: SFrameSenderState | undefined;
+  let screenSender: SFrameSenderState | undefined;
   let passthrough = false;
   let hintedVideoCodec: VideoCodecHint | undefined;
   const videoCodecByPayloadType = new Map<number, VideoCodecHint>();
@@ -294,6 +306,8 @@ export const createSFrameWorkerRuntime = (
     slot.receivers.audio = undefined;
     slot.receivers.video?.dispose();
     slot.receivers.video = undefined;
+    slot.receivers.screen?.dispose();
+    slot.receivers.screen = undefined;
   };
 
   const clearAllDecryptReceivers = () => {
@@ -412,7 +426,10 @@ export const createSFrameWorkerRuntime = (
     const transitionedFromEmpty =
       (!hadHintedCodec && hasHintedCodec) || (!hadCodecMap && hasCodecMap);
 
-    if (transitionedFromEmpty && videoSender !== undefined) {
+    if (
+      transitionedFromEmpty &&
+      (videoSender !== undefined || screenSender !== undefined)
+    ) {
       for (const transformer of videoEncryptTransformers) {
         triggerGenerateKeyFrame(transformer);
       }
@@ -429,6 +446,8 @@ export const createSFrameWorkerRuntime = (
       audioSender = undefined;
       videoSender?.dispose();
       videoSender = undefined;
+      screenSender?.dispose();
+      screenSender = undefined;
       clearReceiverKeyHistory();
       clearAllDecryptReceivers();
       return;
@@ -444,30 +463,37 @@ export const createSFrameWorkerRuntime = (
         return;
       }
       if (message.type === 'set-sender-key') {
-        const [audioSecret, videoSecret] = await Promise.all([
+        const [audioSecret, videoSecret, screenSecret] = await Promise.all([
           deriveMediaKindEpochSecret(secret, 'audio'),
           deriveMediaKindEpochSecret(secret, 'video'),
+          deriveMediaKindEpochSecret(secret, 'screen'),
         ]);
         try {
-          const [nextAudioSender, nextVideoSender] = await Promise.all([
-            createSFrameSender(audioSecret, message.keyId),
-            createSFrameSender(videoSecret, message.keyId),
-          ]);
+          const [nextAudioSender, nextVideoSender, nextScreenSender] =
+            await Promise.all([
+              createSFrameSender(audioSecret, message.keyId),
+              createSFrameSender(videoSecret, message.keyId),
+              createSFrameSender(screenSecret, message.keyId),
+            ]);
           if (disposed) {
             nextAudioSender.dispose();
             nextVideoSender.dispose();
+            nextScreenSender.dispose();
             return;
           }
           audioSender?.dispose();
           videoSender?.dispose();
+          screenSender?.dispose();
           audioSender = nextAudioSender;
           videoSender = nextVideoSender;
+          screenSender = nextScreenSender;
           for (const transformer of videoEncryptTransformers) {
             triggerGenerateKeyFrame(transformer);
           }
         } finally {
           audioSecret.fill(0);
           videoSecret.fill(0);
+          screenSecret.fill(0);
         }
         return;
       }
@@ -476,13 +502,15 @@ export const createSFrameWorkerRuntime = (
       if (isLatestReceiverKeySame(secret, maskedId)) {
         return;
       }
-      const [audioSecret, videoSecret] = await Promise.all([
+      const [audioSecret, videoSecret, screenSecret] = await Promise.all([
         deriveMediaKindEpochSecret(secret, 'audio'),
         deriveMediaKindEpochSecret(secret, 'video'),
+        deriveMediaKindEpochSecret(secret, 'screen'),
       ]);
       if (disposed) {
         audioSecret.fill(0);
         videoSecret.fill(0);
+        screenSecret.fill(0);
         return;
       }
       const rawSecretCopy = new Uint8Array(secret.byteLength);
@@ -491,6 +519,7 @@ export const createSFrameWorkerRuntime = (
         rawSecret: rawSecretCopy,
         audioSecret,
         videoSecret,
+        screenSecret,
         keyId: maskedId,
       };
       recordReceiverEpochKey(entry);
@@ -503,6 +532,7 @@ export const createSFrameWorkerRuntime = (
           if (slot.kind) kindsToUpdate.add(slot.kind);
           if (slot.receivers.audio) kindsToUpdate.add('audio');
           if (slot.receivers.video) kindsToUpdate.add('video');
+          if (slot.receivers.screen) kindsToUpdate.add('screen');
 
           for (const kind of kindsToUpdate) {
             const existing = slot.receivers[kind];
@@ -571,7 +601,7 @@ export const createSFrameWorkerRuntime = (
     }
 
     const optionKind = transformer.options?.kind;
-    if (operation === 'encrypt' && optionKind === 'video') {
+    if (operation === 'encrypt' && isVideoMediaKind(optionKind)) {
       videoEncryptTransformers.add(transformer);
     }
 
@@ -585,7 +615,7 @@ export const createSFrameWorkerRuntime = (
         : undefined;
 
     if (decryptSlot) {
-      if (optionKind === 'video') {
+      if (isVideoMediaKind(optionKind)) {
         videoDecryptSlots.add(decryptSlot);
       }
       await enqueueControl(async () => {
@@ -610,9 +640,10 @@ export const createSFrameWorkerRuntime = (
     >({
       transform: async (frame, controller) => {
         const frameKind = resolveFrameMediaKind(frame, optionKind);
+        const isVideoFrame = isVideoMediaKind(frameKind);
 
         if (operation === 'encrypt') {
-          if (frameKind === 'video') {
+          if (isVideoFrame) {
             videoEncryptTransformers.add(transformer);
           } else {
             videoEncryptTransformers.delete(transformer);
@@ -620,7 +651,7 @@ export const createSFrameWorkerRuntime = (
         }
         if (decryptSlot) {
           decryptSlot.kind = frameKind;
-          if (frameKind === 'video') {
+          if (isVideoFrame) {
             videoDecryptSlots.add(decryptSlot);
           } else {
             videoDecryptSlots.delete(decryptSlot);
@@ -634,7 +665,11 @@ export const createSFrameWorkerRuntime = (
 
         if (operation === 'encrypt') {
           const activeSender =
-            frameKind === 'video' ? videoSender : audioSender;
+            frameKind === 'screen'
+              ? screenSender
+              : frameKind === 'video'
+                ? videoSender
+                : audioSender;
           if (!activeSender) {
             // Never forward unencrypted frames before a sender key is installed.
             return;
@@ -642,7 +677,7 @@ export const createSFrameWorkerRuntime = (
           try {
             const raw = new Uint8Array(frame.data);
             let encrypted: Uint8Array<ArrayBuffer>;
-            if (frameKind === 'video') {
+            if (isVideoFrame) {
               const codecKind = detectVideoCodecKind(
                 raw,
                 resolveVideoCodecHint(frame),
@@ -680,7 +715,7 @@ export const createSFrameWorkerRuntime = (
         try {
           const raw = new Uint8Array(frame.data);
           let decrypted: Uint8Array<ArrayBuffer>;
-          if (frameKind === 'video') {
+          if (isVideoFrame) {
             const codecKind = detectVideoCodecKind(
               raw,
               resolveVideoCodecHint(frame),
@@ -705,7 +740,7 @@ export const createSFrameWorkerRuntime = (
           controller.enqueue(frame);
         } catch (err) {
           if (
-            frameKind === 'video' &&
+            isVideoFrame &&
             err instanceof SFrameError &&
             (err.code === 'UnknownKeyId' || err.code === 'DecryptionFailed')
           ) {
@@ -742,6 +777,8 @@ export const createSFrameWorkerRuntime = (
     audioSender = undefined;
     videoSender?.dispose();
     videoSender = undefined;
+    screenSender?.dispose();
+    screenSender = undefined;
     clearReceiverKeyHistory();
     clearAllDecryptReceivers();
     decryptStreams.clear();

@@ -1308,6 +1308,21 @@ describe('GroupConversation', () => {
 
     // Then: aggiorna volumiPartecipanti nello store Redux (indicizzato per identità tacitusId)
     expect(store.getState().chiamate.volumiPartecipanti[aliceId]).toBe(170);
+
+    // When: apre il menu contestuale sul riquadro remoto nel gruppo e sceglie Adatta al riquadro
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Opzioni riquadro di Alice Progetto',
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Adatta al riquadro' }),
+    );
+
+    // Then: aggiorna adattamentoVideoPartecipanti nello store Redux
+    expect(
+      store.getState().chiamate.adattamentoVideoPartecipanti[aliceId],
+    ).toBe('contain');
   });
 
   it('mostra SiblingCallBanner al posto di GroupCallActiveBar quando un proprio dispositivo gemello è già nella chiamata di gruppo', () => {

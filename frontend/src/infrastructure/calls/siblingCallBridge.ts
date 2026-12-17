@@ -34,6 +34,7 @@ export type SiblingCallControlEnvelope =
       kind: 'call.sibling_media_state';
       callId: string;
       video: boolean;
+      cameraVideo?: boolean;
       screenShare?: boolean;
       audioMuto: boolean;
     };

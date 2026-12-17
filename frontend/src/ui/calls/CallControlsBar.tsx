@@ -1,7 +1,6 @@
 import {
   Mic,
   MicOff,
-  MonitorOff,
   MonitorUp,
   PhoneOff,
   Video,
@@ -98,11 +97,7 @@ export const CallControlsBar = ({
             : 'Condividi schermo'
         }
         onClick={onToggleScreenShare}>
-        {condivisioneSchermoLocale ? (
-          <MonitorOff size={20} aria-hidden="true" />
-        ) : (
-          <MonitorUp size={20} aria-hidden="true" />
-        )}
+        <MonitorUp size={20} aria-hidden="true" />
       </Button>
     )}
 

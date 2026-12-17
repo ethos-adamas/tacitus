@@ -1460,6 +1460,21 @@ describe('Conversation messaggi vocali e chiamate E2EE 1:1', () => {
 
     // Then: aggiorna volumiPartecipanti nello store Redux (indicizzato per identità tacitusId)
     expect(store.getState().chiamate.volumiPartecipanti[bobId]).toBe(145);
+
+    // When: apre il menu contestuale sul riquadro remoto e sceglie Adatta al riquadro
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Opzioni riquadro di Roberto Studio',
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Adatta al riquadro' }),
+    );
+
+    // Then: aggiorna adattamentoVideoPartecipanti nello store Redux
+    expect(store.getState().chiamate.adattamentoVideoPartecipanti[bobId]).toBe(
+      'contain',
+    );
   });
 
   it('mostra SiblingCallBanner nella chat 1:1 quando un proprio altro dispositivo è in chiamata con il contatto e disabilita l avvio duplicato', () => {

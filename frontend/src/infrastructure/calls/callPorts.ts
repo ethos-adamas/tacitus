@@ -296,7 +296,9 @@ export type CallCoordinator = {
   subscribeStreams: (listener: () => void) => () => void;
   getStreamsVersion: () => number;
   getLocalStream: () => MediaStream | undefined;
+  getLocalScreenStream: () => MediaStream | undefined;
   getRemoteStream: (participantKey: string) => MediaStream | undefined;
+  getRemoteScreenStream: (participantKey: string) => MediaStream | undefined;
   dispose: () => void;
 };
 
@@ -313,7 +315,9 @@ export type PeerSession = {
   attachedSFrameReceivers: WeakSet<RTCRtpReceiver>;
   boundRemoteTracks: WeakSet<MediaStreamTrack>;
   trackCleanups: Map<MediaStreamTrack, () => void>;
-  videoSender?: RTCRtpSender;
+  cameraSender?: RTCRtpSender;
+  screenSender?: RTCRtpSender;
+  cameraBitrateCapped: boolean;
   localTracksAttached: boolean;
   installedSenderEpochCounter?: number;
   acceptInProgress?: boolean;
@@ -321,11 +325,17 @@ export type PeerSession = {
   needsPostRollbackRenegotiation: boolean;
   pendingLocalRenegotiation: boolean;
   needsVideoSyncAfterConnect: boolean;
+  needsScreenSyncAfterConnect: boolean;
   iceRestartCount: number;
   iceDisconnectTimer?: ReturnType<typeof setTimeout>;
   handshakeWatchdogTimer?: ReturnType<typeof setTimeout>;
   handshakeWatchdogAttempts: number;
   remoteStream: MediaStream;
+  remoteScreenStream: MediaStream;
+  remoteDualVideoSupported: boolean;
+  remoteCameraMid?: string;
+  remoteScreenMid?: string;
+  remoteScreenStreamId?: string;
   remoteDescriptionSet: boolean;
   pendingRemoteIce: RTCIceCandidateInit[];
   pendingOutboundIce: RTCIceCandidateInit[];
@@ -378,6 +388,7 @@ export type CallRuntimeContext = {
   readonly ringTimeoutMs: number;
 
   localStream?: MediaStream;
+  localScreenStream?: MediaStream;
   activeScreenTrack?: MediaStreamTrack;
   localSFrameSender?: SFrameSenderState;
   localEpochSecret?: Uint8Array;
@@ -396,8 +407,10 @@ export type CallRuntimeContext = {
   drainingCryptoReady: boolean;
   rerunCryptoReadyDrain: boolean;
   awaitingGroupRejoinConfirm?: GroupId;
-  localVideoClaimedAt: number;
+  localCameraClaimedAt: number;
+  localScreenClaimedAt: number;
   lastSiblingCameraClaim?: SiblingCameraClaimRecord;
+  lastSiblingScreenClaim?: SiblingCameraClaimRecord;
 
   readonly peers: Map<string, PeerSession>;
   readonly peerSignalQueues: Map<string, Promise<void>>;
@@ -440,7 +453,8 @@ export const createCallRuntimeContext = (
   mediaToggleQueue: Promise.resolve(),
   drainingCryptoReady: false,
   rerunCryptoReadyDrain: false,
-  localVideoClaimedAt: 0,
+  localCameraClaimedAt: 0,
+  localScreenClaimedAt: 0,
   peers: new Map<string, PeerSession>(),
   peerSignalQueues: new Map<string, Promise<void>>(),
   earlyIncomingIce: new Map(),
