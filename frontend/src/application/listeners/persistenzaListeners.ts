@@ -117,7 +117,7 @@ import {
   relazioneSincronizzataApplicata,
   relazioniCaricate,
 } from '../store/relazioniSlice';
-import type { RootState } from '../store/store';
+import type { RootState } from '../store/rootReducer';
 import type { PersistedState } from '../../domain/persistenza';
 import type {
   GestoreSessioniGruppo,

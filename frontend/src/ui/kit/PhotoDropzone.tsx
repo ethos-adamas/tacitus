@@ -1,6 +1,6 @@
 import { useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { FileUp, Image as ImageIcon } from 'lucide-react';
-import { contieneFile, getFilesFromEvent } from './photoDropHelpers';
+import { contieneFile, getFilesFromEvent } from './photoDropPolicy';
 
 type DropMode = 'photo' | 'file';
 

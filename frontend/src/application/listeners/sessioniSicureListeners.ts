@@ -16,7 +16,7 @@ import {
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
-import type { RootState } from '../store/store';
+import type { RootState } from '../store/rootReducer';
 import {
   resolveApplicationPorts,
   type ApplicationPorts,

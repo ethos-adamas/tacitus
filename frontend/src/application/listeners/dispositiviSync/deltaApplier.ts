@@ -107,7 +107,7 @@ import {
   contattoNicknameLocaleSincronizzato,
   relazioneSincronizzataApplicata,
 } from '../../store/relazioniSlice';
-import type { RootState } from '../../store/store';
+import type { RootState } from '../../store/rootReducer';
 import { sceltaTemaCambiata } from '../../store/temaSlice';
 import type { DeviceSyncEnvelope } from './envelopeCodec';
 import {

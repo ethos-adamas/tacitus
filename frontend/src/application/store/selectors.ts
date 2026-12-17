@@ -19,7 +19,7 @@ import {
   type StatoContatto,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
-import type { RootState } from './store';
+import type { RootState } from './rootReducer';
 
 const EMPTY_PRESENCES: Record<TacitusId, boolean> = {};
 const EMPTY_CHAT_FISSATE: readonly ChiaveChat[] = [];

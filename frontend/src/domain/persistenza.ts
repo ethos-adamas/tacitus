@@ -1,3 +1,4 @@
+import type { ConsensoFoto, PreferenzeAlbum } from './album';
 import type { Conversazione } from './conversazioni';
 import type { ChiaveChat } from './elencoChat';
 import type { GroupId, Gruppo } from './gruppi';
@@ -20,12 +21,7 @@ import type {
 } from './sincronizzazioneDispositivi';
 import type { TacitusId } from './tacitusId';
 
-export type ConsensoFoto = 'ask' | 'allow' | 'block';
-
-export type PreferenzeAlbum = {
-  abilitate: boolean;
-  contatti: Record<TacitusId, ConsensoFoto>;
-};
+export type { ConsensoFoto, PreferenzeAlbum };
 
 export type OutboxItem =
   | {

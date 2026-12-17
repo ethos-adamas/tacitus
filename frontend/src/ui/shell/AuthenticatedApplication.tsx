@@ -37,7 +37,7 @@ import SavedMessagesConversation from '../conversation/SavedMessagesConversation
 import ConversationList from '../contacts/ConversationList';
 import Feedback from '../feedback/Feedback';
 import GroupConversation from '../groups/GroupConversation';
-import { usePhotoDropProtection } from '../kit/photoDropHelpers';
+import { usePhotoDropProtection } from '../kit/photoDropPolicy';
 import AppHeader from './AppHeader';
 import { useAutoLockTimer } from './useAutoLockTimer';
 import {

@@ -47,7 +47,7 @@ import {
 import { erroreMostrato } from '../../store/feedbackSlice';
 import type { StartListening } from '../../store/listenerMiddleware';
 import { outboxAccodata } from '../../store/outboxSlice';
-import type { RootState } from '../../store/store';
+import type { RootState } from '../../store/rootReducer';
 import {
   canDeliverGroupNow,
   encryptAndSendGroupMessage,

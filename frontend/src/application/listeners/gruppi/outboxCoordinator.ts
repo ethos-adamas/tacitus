@@ -16,7 +16,7 @@ import {
 import { prontezzaGruppoCambiata } from '../../store/gruppiSlice';
 import type { StartListening } from '../../store/listenerMiddleware';
 import { outboxAccodata, outboxRimossa } from '../../store/outboxSlice';
-import type { RootState } from '../../store/store';
+import type { RootState } from '../../store/rootReducer';
 import type { GruppiListenerContext } from './shared';
 
 export const canDeliverGroupNow = (

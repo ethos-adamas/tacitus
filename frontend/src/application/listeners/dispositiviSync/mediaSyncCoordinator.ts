@@ -41,7 +41,7 @@ import {
 import { getPeerSyncKey } from '../../../infrastructure/security/deviceSyncCrypto';
 import { loadAndDecryptVoiceMessage } from '../../media/voiceMessaging';
 import { assetSincronizzato } from '../../store/eventi';
-import type { RootState } from '../../store/store';
+import type { RootState } from '../../store/rootReducer';
 import { SYNC_ASSET_CHUNK_BYTES } from './envelopeCodec';
 import {
   getAllSiblingDevices,

@@ -37,7 +37,7 @@ import {
 } from '../store/gruppiSlice';
 import { identitaLocaleAssente } from '../store/identitaLocaleSlice';
 import type { StartListening } from '../store/listenerMiddleware';
-import type { AppStore, RootState } from '../store/store';
+import type { AppStore, RootState } from '../store/rootReducer';
 
 export type GroupTransferFrameBase = Extract<
   ContenutoMessaggio,

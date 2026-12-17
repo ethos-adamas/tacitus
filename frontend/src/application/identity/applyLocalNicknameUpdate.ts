@@ -12,7 +12,7 @@ import { saveIdentity } from '../../infrastructure/persistence/localPersistence'
 import type { ApplicationPorts } from '../runtime/applicationPorts';
 import { nicknameProprioInGruppiAggiornato } from '../store/gruppiSlice';
 import { nicknameLocaleAggiornato } from '../store/identitaLocaleSlice';
-import type { RootState } from '../store/store';
+import type { RootState } from '../store/rootReducer';
 
 export type LocalNicknameUpdateParams = Readonly<{
   dispatch: (action: UnknownAction) => unknown;

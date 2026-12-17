@@ -1,5 +1,6 @@
 import { configureStore } from '@reduxjs/toolkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createReduxCallStateSink } from '../../../application/calls/reduxCallStateSink';
 import { chiamateReducer } from '../../../application/store/chiamateSlice';
 import {
   dispositiviReducer,
@@ -23,10 +24,10 @@ import type {
 } from '../../relay/relayConnection';
 import type { CallRingtoneController } from '../callRingtone';
 import {
-  createCallManager,
+  createCallCoordinator,
+  type CallCoordinator,
   type CallCryptoPort,
-  type CallManager,
-} from '../callManager';
+} from '../callCoordinator';
 import type {
   SiblingCallReceiver,
   SiblingCallTransport,
@@ -643,7 +644,7 @@ type ChaosNode = {
   key: string;
   fingerprint: string;
   store: ReturnType<typeof createNodeStore>;
-  manager: CallManager;
+  manager: CallCoordinator;
   peerConnections: StatefulUnifiedPlanPcHarness[];
   sframeRecords: SFrameSpyRecord[];
   lastScreenTrack?: FakeTrack;
@@ -1110,9 +1111,8 @@ const createDistributedChaosNetwork = () => {
       },
     };
 
-    const manager = createCallManager({
-      dispatch: store.dispatch,
-      getState: store.getState,
+    const manager = createCallCoordinator({
+      stateSink: createReduxCallStateSink(store.dispatch, store.getState),
       getIdentity: () => ({
         tacitusId: params.tacitusId,
         deviceId: params.deviceId,

@@ -1,6 +1,6 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import type { ConsensoFoto, PreferenzeAlbum } from '../../domain/album';
 import type { GroupId } from '../../domain/gruppi';
-import type { ConsensoFoto, PreferenzeAlbum } from '../../domain/persistenza';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
   contattoBloccato,

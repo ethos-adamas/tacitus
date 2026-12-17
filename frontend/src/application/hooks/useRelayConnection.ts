@@ -59,7 +59,8 @@ import {
 import { contattoNicknameAggiornato } from '../store/relazioniSlice';
 import { useDispatch, useSelector, useStore } from '../store/hooks';
 import { listenerMiddleware } from '../store/listenerMiddleware';
-import { createCallManager } from '../../infrastructure/calls/callManager';
+import { createCallCoordinator } from '../../infrastructure/calls/callCoordinator';
+import { createReduxCallStateSink } from '../calls/reduxCallStateSink';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import { startTabSessionGuard } from '../../infrastructure/layout/tabSessionGuard';
 import {
@@ -113,9 +114,8 @@ export const useRelayConnection = (): void => {
         isInternalCallCryptoDispatch = false;
       }
     };
-    const callManager = createCallManager({
-      dispatch: store.dispatch,
-      getState: store.getState,
+    const callCoordinator = createCallCoordinator({
+      stateSink: createReduxCallStateSink(store.dispatch, store.getState),
       getIdentity: readCurrentIdentity,
       getRelay: leggiRelay,
       crypto: createDefaultCallCryptoPort({
@@ -141,12 +141,12 @@ export const useRelayConnection = (): void => {
         }
       },
     });
-    registerCallManager(callManager);
+    registerCallManager(callCoordinator);
     const unsubscribeCryptoListener = listenerMiddleware.startListening({
       actionCreator: statoCrittograficoAggiornato,
       effect: () => {
         if (!disposed && !isInternalCallCryptoDispatch) {
-          callManager.notificaSessioneCrittograficaPronta();
+          callCoordinator.notificaSessioneCrittograficaPronta();
         }
       },
     });
@@ -159,7 +159,7 @@ export const useRelayConnection = (): void => {
         previousProntiPerGruppo = nextPronti;
         const activeCall = state.chiamate.chiamataAttiva;
         if (activeCall?.scopeKind === 'gruppo') {
-          callManager.notificaSessioneCrittograficaPronta();
+          callCoordinator.notificaSessioneCrittograficaPronta();
         }
       }
     });
@@ -169,9 +169,9 @@ export const useRelayConnection = (): void => {
       unsubscribeStore();
       unsubscribeCryptoListener();
       azzeraMediaToken();
-      callManager.terminaChiamata('hangup');
-      callManager.dispose();
-      unregisterCallManager(callManager);
+      callCoordinator.terminaChiamata('hangup');
+      callCoordinator.dispose();
+      unregisterCallManager(callCoordinator);
     };
     const handleSuperseded = () => {
       if (superseded) return;
@@ -199,7 +199,7 @@ export const useRelayConnection = (): void => {
             active?.scopeKind === 'contatto' &&
             (!error.callId || active.callId === error.callId)
           ) {
-            callManager.gestisciChiamataTerminata({
+            callCoordinator.gestisciChiamataTerminata({
               fromId: active.scopeId as TacitusId,
               ...(active.peerDeviceId
                 ? { fromDeviceId: active.peerDeviceId }
@@ -216,7 +216,7 @@ export const useRelayConnection = (): void => {
             active?.scopeKind === 'gruppo' &&
             (!error.groupId || active.scopeId === error.groupId)
           ) {
-            callManager.terminaChiamata('hangup');
+            callCoordinator.terminaChiamata('hangup');
           }
           dispatch(erroreChiamataImpostato(label));
           return;
@@ -244,7 +244,7 @@ export const useRelayConnection = (): void => {
         }
         const incoming = store.getState().chiamate.chiamataInArrivo;
         if (incoming) {
-          callManager.gestisciChiamataTerminata({
+          callCoordinator.gestisciChiamataTerminata({
             fromId: incoming.fromId,
             ...(incoming.fromDeviceId
               ? { fromDeviceId: incoming.fromDeviceId }
@@ -344,11 +344,11 @@ export const useRelayConnection = (): void => {
             );
             if (disconnectedGroupCallId === frame.groupId) {
               disconnectedGroupCallId = undefined;
-              callManager.gestisciRiconnessioneGruppo(frame.groupId);
+              callCoordinator.gestisciRiconnessioneGruppo(frame.groupId);
             }
             queueMicrotask(() => {
               if (!disposed) {
-                callManager.notificaSessioneCrittograficaPronta();
+                callCoordinator.notificaSessioneCrittograficaPronta();
               }
             });
             break;
@@ -466,7 +466,7 @@ export const useRelayConnection = (): void => {
             );
             queueMicrotask(() => {
               if (!disposed) {
-                callManager.notificaSessioneCrittograficaPronta();
+                callCoordinator.notificaSessioneCrittograficaPronta();
               }
             });
             break;
@@ -551,31 +551,31 @@ export const useRelayConnection = (): void => {
           case 'chiamata-inviata':
             break;
           case 'chiamata-ricevuta':
-            callManager.gestisciChiamataRicevuta(frame);
+            callCoordinator.gestisciChiamataRicevuta(frame);
             break;
           case 'chiamata-accettata':
-            void callManager.gestisciChiamataAccettata(frame);
+            void callCoordinator.gestisciChiamataAccettata(frame);
             break;
           case 'chiamata-ice':
-            void callManager.gestisciIceRicevuto(frame);
+            void callCoordinator.gestisciIceRicevuto(frame);
             break;
           case 'chiamata-terminata':
-            callManager.gestisciChiamataTerminata(frame);
+            callCoordinator.gestisciChiamataTerminata(frame);
             break;
           case 'chiamata-stato-media':
-            void callManager.gestisciStatoMediaRicevuto(frame);
+            void callCoordinator.gestisciStatoMediaRicevuto(frame);
             break;
           case 'stato-chiamata-gruppo':
-            void callManager.gestisciStatoChiamataGruppo(frame);
+            void callCoordinator.gestisciStatoChiamataGruppo(frame);
             break;
           case 'partecipante-chiamata-gruppo-entrato':
-            void callManager.gestisciPartecipanteGruppoEntrato(frame);
+            void callCoordinator.gestisciPartecipanteGruppoEntrato(frame);
             break;
           case 'partecipante-chiamata-gruppo-uscito':
-            void callManager.gestisciPartecipanteGruppoUscito(frame);
+            void callCoordinator.gestisciPartecipanteGruppoUscito(frame);
             break;
           case 'segnale-chiamata-gruppo':
-            void callManager.gestisciSegnaleChiamataGruppo(frame);
+            void callCoordinator.gestisciSegnaleChiamataGruppo(frame);
             break;
           case 'autenticazione-richiesta':
           case 'autenticazione-completata':

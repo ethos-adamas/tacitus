@@ -24,7 +24,7 @@ import {
 } from '../../infrastructure/persistence/localPersistence';
 import { offertaFileChiusa, offertaFileRicevuta } from '../store/albumSlice';
 import type { StartListening } from '../store/listenerMiddleware';
-import type { AppStore } from '../store/store';
+import type { AppStore } from '../store/rootReducer';
 import {
   createDirectOfferTransferController,
   type DirectOutgoingChunk,

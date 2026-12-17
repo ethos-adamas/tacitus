@@ -15,7 +15,7 @@ import {
   reazioneGruppoApplicata,
 } from '../store/eventi';
 import type { StartListening } from '../store/listenerMiddleware';
-import type { RootState } from '../store/store';
+import type { RootState } from '../store/rootReducer';
 
 const rimuoviSeArchiviata = (
   state: Partial<RootState>,

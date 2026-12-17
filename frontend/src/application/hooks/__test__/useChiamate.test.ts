@@ -7,7 +7,7 @@ import type { DiagnosticaChiamata } from '../../../domain/chiamate';
 import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import * as callAudioMixer from '../../../infrastructure/calls/callAudioMixer';
-import type { CallManager } from '../../../infrastructure/calls/callManager';
+import type { CallCoordinator } from '../../../infrastructure/calls/callCoordinator';
 import {
   memorizzaIdentitaLocale,
   rimuoviIdentitaLocale,
@@ -293,7 +293,7 @@ describe('useChiamate hook contract', () => {
       getStreamsVersion: vi.fn(() => 0),
       getLocalStream: vi.fn(() => undefined),
       getRemoteStream: vi.fn(() => undefined),
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
 
     const resumeAudioSpy = vi
       .spyOn(callAudioMixer, 'resumeSharedAudioContext')

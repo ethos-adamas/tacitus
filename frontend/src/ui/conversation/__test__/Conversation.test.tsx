@@ -43,7 +43,7 @@ import {
 import { createTestStore } from '../../../application/store/store';
 import { chiavePartecipanteChiamata } from '../../../domain/chiamate';
 import { parseTacitusId } from '../../../domain/tacitusId';
-import type { CallManager } from '../../../infrastructure/calls/callManager';
+import type { CallCoordinator } from '../../../infrastructure/calls/callCoordinator';
 import { REACTION_FREQUENCY_KEY } from '../../../infrastructure/emoji/reactionFrequency';
 import Conversation from '../Conversation';
 
@@ -1281,7 +1281,7 @@ describe('Conversation messaggi vocali e chiamate E2EE 1:1', () => {
       getStreamsVersion: () => 0,
       getLocalStream: () => undefined,
       getRemoteStream: () => undefined,
-    } as unknown as CallManager);
+    } as unknown as CallCoordinator);
 
     const { store } = renderConversation({
       relayOnline: true,
@@ -1360,7 +1360,7 @@ describe('Conversation messaggi vocali e chiamate E2EE 1:1', () => {
       getStreamsVersion: () => 0,
       getLocalStream: () => undefined,
       getRemoteStream: () => undefined,
-    } as unknown as CallManager);
+    } as unknown as CallCoordinator);
 
     const { store } = renderConversation({
       relayOnline: true,
@@ -1475,7 +1475,7 @@ describe('Conversation messaggi vocali e chiamate E2EE 1:1', () => {
       getStreamsVersion: () => 0,
       getLocalStream: () => undefined,
       getRemoteStream: () => undefined,
-    } as unknown as CallManager);
+    } as unknown as CallCoordinator);
 
     const { store } = renderConversation({
       relayOnline: true,

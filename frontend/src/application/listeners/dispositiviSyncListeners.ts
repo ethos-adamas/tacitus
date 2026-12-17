@@ -40,7 +40,7 @@ import {
 } from '../store/eventi';
 import { avvisoMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
-import type { RootState } from '../store/store';
+import type { RootState } from '../store/rootReducer';
 import {
   handleDecryptedEnvelope,
   handleLocalSyncableEvent,

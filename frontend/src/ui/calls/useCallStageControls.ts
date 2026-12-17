@@ -1,34 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  useDispatch as useReduxDispatch,
-  useSelector as useReduxSelector,
-} from 'react-redux';
 import { useChiamate } from '../../application/hooks/useChiamate';
-import {
-  volumePartecipanteImpostato,
-  type ChiamateState,
-} from '../../application/store/chiamateSlice';
 import type { AvailableMediaDevices } from '../../infrastructure/calls/webrtcAdapter';
 
-type StateWithChiamate = {
-  chiamate?: ChiamateState;
-};
-
-type ChiamateHookExtensions = ReturnType<typeof useChiamate> & {
-  volumiPartecipanti?: Readonly<Record<string, number>>;
-  impostaVolumePartecipante?: (chiave: string, volume: number) => void;
-  alternaCondivisioneSchermo?: () => Promise<void>;
-  supportsScreenShare?: boolean;
-};
-
-const EMPTY_VOLUMES: Readonly<Record<string, number>> = {};
-
 export const useCallStageControls = () => {
-  const dispatch = useReduxDispatch();
-  const storeVolumes = useReduxSelector(
-    (state: StateWithChiamate) => state.chiamate?.volumiPartecipanti,
-  );
-  const chiamate = useChiamate() as ChiamateHookExtensions;
+  const chiamate = useChiamate();
   const {
     alternaCondivisioneSchermo,
     alternaMicrofono,
@@ -39,12 +14,10 @@ export const useCallStageControls = () => {
     elencaDispositivi,
     impostaVistaEspansaMobile,
     impostaVolumePartecipante,
+    supportsScreenShare,
     terminaChiamata,
+    volumiPartecipanti,
   } = chiamate;
-
-  const volumiPartecipanti =
-    chiamate.volumiPartecipanti ?? storeVolumes ?? EMPTY_VOLUMES;
-  const supportsScreenShare = Boolean(chiamate.supportsScreenShare);
 
   const [availableDevices, setAvailableDevices] = useState<
     AvailableMediaDevices | undefined
@@ -73,18 +46,14 @@ export const useCallStageControls = () => {
   }, [alternaWebcam]);
 
   const handleToggleScreenShare = useCallback(() => {
-    void alternaCondivisioneSchermo?.();
+    void alternaCondivisioneSchermo();
   }, [alternaCondivisioneSchermo]);
 
   const handleChangeParticipantVolume = useCallback(
     (chiave: string, volume: number) => {
-      if (impostaVolumePartecipante) {
-        impostaVolumePartecipante(chiave, volume);
-        return;
-      }
-      dispatch(volumePartecipanteImpostato({ chiave, volume }));
+      impostaVolumePartecipante(chiave, volume);
     },
-    [dispatch, impostaVolumePartecipante],
+    [impostaVolumePartecipante],
   );
 
   const handleHangUp = useCallback(() => {

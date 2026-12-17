@@ -22,7 +22,7 @@ import {
 } from '../store/gruppiSlice';
 import { identitaLocaleAssente } from '../store/identitaLocaleSlice';
 import type { StartListening } from '../store/listenerMiddleware';
-import type { AppStore, RootState } from '../store/store';
+import type { AppStore, RootState } from '../store/rootReducer';
 import { inviaAlbum } from './trasferimentiAlbum';
 import { inviaAlbumGruppo } from './trasferimentiAlbumGruppo';
 

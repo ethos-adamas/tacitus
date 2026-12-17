@@ -22,7 +22,7 @@ import {
   type ChiamataAttiva,
 } from '../../../domain/chiamate';
 import { parseTacitusId } from '../../../domain/tacitusId';
-import type { CallManager } from '../../../infrastructure/calls/callManager';
+import type { CallCoordinator } from '../../../infrastructure/calls/callCoordinator';
 import CallStage from '../CallStage';
 
 const ALICE_ID = parseTacitusId('01234-56789-ABCDE-FGHJK-MNPQR0');
@@ -948,7 +948,7 @@ describe('CallStage & useChiamate', () => {
       getStreamsVersion: () => 1,
       getLocalStream: () => undefined,
       getRemoteStream: () => undefined,
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
 
     const Probe = () => {
       const {

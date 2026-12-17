@@ -14,7 +14,7 @@ import {
   verifyAndEstablishPeerSyncKey,
   type SyncHandshakeMessage,
 } from '../../../infrastructure/security/deviceSyncCrypto';
-import type { RootState } from '../../store/store';
+import type { RootState } from '../../store/rootReducer';
 import {
   MAX_PLAINTEXT_BYTES,
   utf8ByteLength,

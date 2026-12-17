@@ -7,7 +7,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PhotoDropzone } from '../PhotoDropzone';
-import { usePhotoDropProtection } from '../photoDropHelpers';
+import { usePhotoDropProtection } from '../photoDropPolicy';
 
 const DropProtection = () => {
   usePhotoDropProtection();

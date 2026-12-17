@@ -23,7 +23,7 @@ import type { MessaggioGruppo } from '../../../domain/gruppi';
 import type { SyncedAssetKind } from '../../../infrastructure/media/assetSyncBridge';
 import { applyLocalNicknameUpdate } from '../../identity/applyLocalNicknameUpdate';
 import type { ApplicationPorts } from '../../runtime/applicationPorts';
-import type { RootState } from '../../store/store';
+import type { RootState } from '../../store/rootReducer';
 import { createSerialKeyedQueue } from '../serialKeyedQueue';
 import {
   isBase64UrlWithLength,

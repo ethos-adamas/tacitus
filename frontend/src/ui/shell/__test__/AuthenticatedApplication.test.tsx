@@ -33,7 +33,7 @@ import { contattoNicknameLocaleImpostato } from '../../../application/store/rela
 import { createTestStore } from '../../../application/store/store';
 import type { GroupId } from '../../../domain/gruppi';
 import { parseTacitusId } from '../../../domain/tacitusId';
-import type { CallManager } from '../../../infrastructure/calls/callManager';
+import type { CallCoordinator } from '../../../infrastructure/calls/callCoordinator';
 import { SIDEBAR_WIDTH_KEY } from '../../../infrastructure/layout/sidebarWidth';
 import AuthenticatedApplication from '../AuthenticatedApplication';
 
@@ -772,7 +772,7 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       getStreamsVersion: () => 0,
       getLocalStream: () => undefined,
       getRemoteStream: () => undefined,
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
     registerCallManager(mockManager);
 
     const { store } = renderShell(1440);
@@ -844,7 +844,7 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       getStreamsVersion: () => 0,
       getLocalStream: () => undefined,
       getRemoteStream: () => undefined,
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
     registerCallManager(mockManager);
 
     const { container, store } = renderShell(390);
@@ -1005,7 +1005,7 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       getLocalStream: () => undefined,
       getRemoteStream: (key: string) =>
         key === bobKey ? remoteStream : undefined,
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
     registerCallManager(mockManager);
 
     const { container, store } = renderShell(390);
@@ -1100,7 +1100,7 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       getStreamsVersion: () => 0,
       getLocalStream: () => undefined,
       getRemoteStream: () => undefined,
-    } as unknown as CallManager);
+    } as unknown as CallCoordinator);
 
     const { store } = renderShell(1440);
     act(() => {

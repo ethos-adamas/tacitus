@@ -1,9 +1,4 @@
-import {
-  combineReducers,
-  configureStore,
-  createListenerMiddleware,
-  type UnknownAction,
-} from '@reduxjs/toolkit';
+import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
 import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
@@ -21,76 +16,21 @@ import {
   resolveApplicationPorts,
   type ApplicationPorts,
 } from '../runtime/applicationPorts';
-import { albumReducer } from './albumSlice';
-import { changelogReducer } from './changelogSlice';
-import { chatArchiviateReducer } from './chatArchiviateSlice';
-import { chatFissateReducer } from './chatFissateSlice';
-import { chiamateReducer } from './chiamateSlice';
-import { connessioneRelayReducer } from './connessioneRelaySlice';
-import { conversazioniReducer } from './conversazioniSlice';
-import { dispositiviReducer } from './dispositiviSlice';
-import { statoApplicazioneBloccato } from './eventi';
-import { feedbackReducer } from './feedbackSlice';
-import { gruppiReducer } from './gruppiSlice';
-import { identitaLocaleReducer } from './identitaLocaleSlice';
-import { listenerMiddleware, type StartListening } from './listenerMiddleware';
-import { messaggiSalvatiReducer } from './messaggiSalvatiSlice';
-import { navigazioneReducer } from './navigazioneSlice';
-import { notificheReducer } from './notificheSlice';
-import { outboxReducer } from './outboxSlice';
-import { presenzeContattiReducer } from './presenzeContattiSlice';
-import { relazioniReducer } from './relazioniSlice';
-import { sessioniSicureReducer } from './sessioniSicureSlice';
-import { temaReducer } from './temaSlice';
-
-const reducers = {
-  album: albumReducer,
-  changelog: changelogReducer,
-  chatArchiviate: chatArchiviateReducer,
-  chatFissate: chatFissateReducer,
-  chiamate: chiamateReducer,
-  connessioneRelay: connessioneRelayReducer,
-  conversazioni: conversazioniReducer,
-  dispositivi: dispositiviReducer,
-  feedback: feedbackReducer,
-  gruppi: gruppiReducer,
-  identitaLocale: identitaLocaleReducer,
-  messaggiSalvati: messaggiSalvatiReducer,
-  notifiche: notificheReducer,
-  navigazione: navigazioneReducer,
-  outbox: outboxReducer,
-  presenzeContatti: presenzeContattiReducer,
-  relazioni: relazioniReducer,
-  sessioniSicure: sessioniSicureReducer,
-  tema: temaReducer,
-};
-
-const combinedReducer = combineReducers(reducers);
-
-type CombinedRootState = ReturnType<typeof combinedReducer>;
-
-const rootReducer = (
-  state: CombinedRootState | undefined,
-  action: UnknownAction,
-) => {
-  if (statoApplicazioneBloccato.match(action) && state) {
-    return combinedReducer(
-      {
-        changelog: state.changelog,
-        identitaLocale: state.identitaLocale,
-        tema: state.tema,
-        notifiche: state.notifiche,
-        feedback: state.feedback,
-      } as CombinedRootState,
-      action,
-    );
-  }
-  return combinedReducer(state, action);
-};
+import {
+  listenerMiddleware,
+  type AppListenerDispatch,
+  type StartListening,
+} from './listenerMiddleware';
+import {
+  rootReducer,
+  type AppDispatch,
+  type AppStore,
+  type RootState,
+} from './rootReducer';
 
 const mergePreloadedState = (
-  preloadedState?: Partial<CombinedRootState>,
-): CombinedRootState | undefined =>
+  preloadedState?: Partial<RootState>,
+): RootState | undefined =>
   preloadedState
     ? {
         ...rootReducer(undefined, { type: '@@INIT' }),
@@ -133,13 +73,13 @@ const registerCoreListeners = (
 
 export const createAppStore = (
   ports?: Partial<ApplicationPorts>,
-  preloadedState?: Partial<CombinedRootState>,
+  preloadedState?: Partial<RootState>,
 ) => {
-  const isolatedListenerMiddleware = createListenerMiddleware();
-  registerCoreListeners(
-    isolatedListenerMiddleware.startListening as StartListening,
-    ports,
-  );
+  const isolatedListenerMiddleware = createListenerMiddleware<
+    RootState,
+    AppListenerDispatch
+  >();
+  registerCoreListeners(isolatedListenerMiddleware.startListening, ports);
   const merged = mergePreloadedState(preloadedState);
   return configureStore({
     reducer: rootReducer,
@@ -150,7 +90,7 @@ export const createAppStore = (
 };
 
 export const createTestStore = (
-  preloadedState?: Partial<CombinedRootState>,
+  preloadedState?: Partial<RootState>,
   ports?: Partial<ApplicationPorts>,
 ) => {
   if (ports !== undefined) {
@@ -191,6 +131,4 @@ registerAlbumGruppoListeners(listenerMiddleware.startListening, store);
 registerAnteprimeAlbum(listenerMiddleware.startListening, store);
 registerFileListeners(listenerMiddleware.startListening, store);
 
-export type AppDispatch = typeof store.dispatch;
-export type AppStore = typeof store;
-export type RootState = CombinedRootState;
+export type { AppDispatch, AppStore, RootState };

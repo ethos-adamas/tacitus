@@ -24,7 +24,7 @@ import {
 import { erroreMostrato } from '../store/feedbackSlice';
 import { identitaLocaleAssente } from '../store/identitaLocaleSlice';
 import type { StartListening } from '../store/listenerMiddleware';
-import type { AppStore } from '../store/store';
+import type { AppStore } from '../store/rootReducer';
 import { sendEncryptedPeerContentFrame } from './sendEncryptedPeerFrame';
 
 export type DirectTransferFrameBase = {

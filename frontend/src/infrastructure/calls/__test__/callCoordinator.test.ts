@@ -1,5 +1,6 @@
 import { configureStore } from '@reduxjs/toolkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createReduxCallStateSink } from '../../../application/calls/reduxCallStateSink';
 import { chiamateReducer } from '../../../application/store/chiamateSlice';
 import {
   dispositiviReducer,
@@ -13,7 +14,7 @@ import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import { fromBase64Url, toBase64Url } from '../../encoding/base64Url';
 import type { RelayCommands } from '../../relay/relayConnection';
 import type { CallRingtoneController } from '../callRingtone';
-import { createCallManager, type CallCryptoPort } from '../callManager';
+import { createCallCoordinator, type CallCryptoPort } from '../callCoordinator';
 import { derivePerPeerEpochSecret } from '../sframeCodec';
 import {
   getSiblingCallReceiver,
@@ -499,9 +500,8 @@ const createTestHarness = (params: {
   let nextSeed = 0x10;
   let now = 10_000;
 
-  const manager = createCallManager({
-    dispatch: store.dispatch,
-    getState: store.getState,
+  const manager = createCallCoordinator({
+    stateSink: createReduxCallStateSink(store.dispatch, store.getState),
     getIdentity: () => ({
       tacitusId: params.tacitusId,
       ...(params.deviceId ? { deviceId: params.deviceId } : {}),
@@ -534,7 +534,7 @@ const createTestHarness = (params: {
   };
 };
 
-describe('callManager & webrtcAdapter', () => {
+describe('callCoordinator & webrtcAdapter', () => {
   afterEach(() => {
     vi.useRealTimers();
   });

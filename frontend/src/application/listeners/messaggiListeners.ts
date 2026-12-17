@@ -71,7 +71,7 @@ import {
   outboxContattoPulita,
   outboxRimossa,
 } from '../store/outboxSlice';
-import type { RootState } from '../store/store';
+import type { RootState } from '../store/rootReducer';
 import {
   generaMessaggioId,
   type GestoreSessioniSicure,

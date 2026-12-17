@@ -17,9 +17,9 @@ import type {
 import type { TacitusId } from '../../domain/tacitusId';
 import { resumeSharedAudioContext } from '../../infrastructure/calls/callAudioMixer';
 import type {
+  CallCoordinator,
   CallCryptoPort,
-  CallManager,
-} from '../../infrastructure/calls/callManager';
+} from '../../infrastructure/calls/callCoordinator';
 import {
   isDisplayMediaSupported,
   type AvailableMediaDevices,
@@ -40,22 +40,22 @@ type StateWithChiamate = {
   chiamate?: ChiamateState;
 };
 
-let registeredCallManager: CallManager | undefined;
+let registeredCallManager: CallCoordinator | undefined;
 
-export const registerCallManager = (manager: CallManager): void => {
+export const registerCallManager = (manager: CallCoordinator): void => {
   registeredCallManager = manager;
 };
 
-export const unregisterCallManager = (manager?: CallManager): void => {
+export const unregisterCallManager = (manager?: CallCoordinator): void => {
   if (manager === undefined || registeredCallManager === manager) {
     registeredCallManager = undefined;
   }
 };
 
-export const getRegisteredCallManager = (): CallManager | undefined =>
+export const getRegisteredCallManager = (): CallCoordinator | undefined =>
   registeredCallManager;
 
-export const CallManagerContext = createContext<CallManager | undefined>(
+export const CallManagerContext = createContext<CallCoordinator | undefined>(
   undefined,
 );
 
@@ -258,7 +258,7 @@ export const createDefaultCallCryptoPort = (
 const EMPTY_SUBSCRIBE = () => () => {};
 const ZERO_SNAPSHOT = () => 0;
 
-export const useChiamate = (managerOverride?: CallManager) => {
+export const useChiamate = (managerOverride?: CallCoordinator) => {
   const dispatch = useReduxDispatch();
   const contextManager = useContext(CallManagerContext);
   const manager = managerOverride ?? contextManager ?? registeredCallManager;

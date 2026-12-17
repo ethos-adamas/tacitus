@@ -1,3 +1,4 @@
+import type { ConsensoFoto } from './album';
 import type { ChiaveChat } from './elencoChat';
 import type {
   CertificatoMembroGruppo,
@@ -10,7 +11,6 @@ import type {
   StatoGruppo,
 } from './gruppi';
 import type { Messaggio } from './messaggi';
-import type { ConsensoFoto } from './persistenza';
 import type { SceltaTema } from './preferenze';
 import type { Contatto, Relazione } from './relazioni';
 import { parseTacitusId, type TacitusId } from './tacitusId';

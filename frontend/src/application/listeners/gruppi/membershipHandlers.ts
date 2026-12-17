@@ -45,7 +45,7 @@ import {
 import { identitaLocaleAssente } from '../../store/identitaLocaleSlice';
 import type { StartListening } from '../../store/listenerMiddleware';
 import { outboxGruppoPulita } from '../../store/outboxSlice';
-import type { RootState } from '../../store/store';
+import type { RootState } from '../../store/rootReducer';
 import { dispatchBufferedFrame } from './messageHandlers';
 import { flushGroupOutbox } from './outboxCoordinator';
 import type { GruppiListenerContext, SyncToken } from './shared';

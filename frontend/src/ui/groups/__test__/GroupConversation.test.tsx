@@ -36,7 +36,7 @@ import { createTestStore } from '../../../application/store/store';
 import { chiavePartecipanteChiamata } from '../../../domain/chiamate';
 import type { GroupId, Gruppo } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
-import type { CallManager } from '../../../infrastructure/calls/callManager';
+import type { CallCoordinator } from '../../../infrastructure/calls/callCoordinator';
 import { contactField } from '../../contacts/contactField';
 import GroupConversation from '../GroupConversation';
 
@@ -1170,7 +1170,7 @@ describe('GroupConversation', () => {
       getStreamsVersion: () => 0,
       getLocalStream: () => undefined,
       getRemoteStream: () => undefined,
-    } as unknown as CallManager);
+    } as unknown as CallCoordinator);
 
     const { store } = renderGroupConversation(
       {
@@ -1323,7 +1323,7 @@ describe('GroupConversation', () => {
       getStreamsVersion: () => 0,
       getLocalStream: () => undefined,
       getRemoteStream: () => undefined,
-    } as unknown as CallManager);
+    } as unknown as CallCoordinator);
 
     const { store } = renderGroupConversation(
       {

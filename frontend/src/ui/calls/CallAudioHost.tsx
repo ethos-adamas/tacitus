@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Volume2 } from 'lucide-react';
 import { useSelector as useReduxSelector } from 'react-redux';
 import { useChiamate } from '../../application/hooks/useChiamate';
-import type { ChiamateState } from '../../application/store/chiamateSlice';
 import type { IdentitaLocaleState } from '../../application/store/identitaLocaleSlice';
 import {
   clampVolumePartecipante,
@@ -18,13 +17,8 @@ import {
 } from '../../infrastructure/calls/callAudioMixer';
 import { Button } from '../kit/Button';
 
-type StateWithChiamate = {
-  chiamate?: ChiamateState;
+type StateWithIdentitaLocale = {
   identitaLocale?: IdentitaLocaleState;
-};
-
-type ChiamateWithVolumes = ReturnType<typeof useChiamate> & {
-  volumiPartecipanti?: Readonly<Record<string, number>>;
 };
 
 type BlockedAudioState = {
@@ -32,7 +26,6 @@ type BlockedAudioState = {
   keys: Record<string, boolean>;
 };
 
-const EMPTY_VOLUMES: Readonly<Record<string, number>> = {};
 const EMPTY_BLOCKED_KEYS: Readonly<Record<string, boolean>> = {};
 
 const isNotAllowedError = (error: unknown): boolean =>
@@ -262,18 +255,17 @@ const RemoteAudioElement = ({
 };
 
 const CallAudioHost = () => {
-  const chiamate = useChiamate() as ChiamateWithVolumes;
-  const { chiamataAttiva, getRemoteStream, streamsVersion } = chiamate;
-  const storeVolumes = useReduxSelector(
-    (state: StateWithChiamate) => state.chiamate?.volumiPartecipanti,
-  );
-  const localTacitusId = useReduxSelector((state: StateWithChiamate) =>
+  const {
+    chiamataAttiva,
+    getRemoteStream,
+    streamsVersion,
+    volumiPartecipanti,
+  } = useChiamate();
+  const localTacitusId = useReduxSelector((state: StateWithIdentitaLocale) =>
     state.identitaLocale && 'identita' in state.identitaLocale
       ? state.identitaLocale.identita.tacitusId
       : undefined,
   );
-  const volumiPartecipanti =
-    chiamate.volumiPartecipanti ?? storeVolumes ?? EMPTY_VOLUMES;
 
   const [audioContextRunning, setAudioContextRunning] = useState<boolean>(
     isSharedAudioContextRunning,

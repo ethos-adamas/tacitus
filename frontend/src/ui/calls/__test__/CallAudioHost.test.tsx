@@ -26,7 +26,7 @@ import {
 } from '../../../domain/chiamate';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import { disposeSharedCallAudioMixer } from '../../../infrastructure/calls/callAudioMixer';
-import type { CallManager } from '../../../infrastructure/calls/callManager';
+import type { CallCoordinator } from '../../../infrastructure/calls/callCoordinator';
 import CallAudioHost from '../CallAudioHost';
 
 const ALICE_ID = parseTacitusId('01234-56789-ABCDE-FGHJK-MNPQR0');
@@ -113,7 +113,7 @@ describe('CallAudioHost', () => {
       getStreamsVersion: () => version,
       getLocalStream: () => undefined,
       getRemoteStream: (key: string) => streams.get(key),
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
 
     // When: monta solo CallAudioHost (nessun CallStage presente nel DOM)
     const { container } = render(
@@ -299,7 +299,7 @@ describe('CallAudioHost', () => {
       getLocalStream: () => undefined,
       getRemoteStream: (key: string) =>
         key === BOB_KEY ? mixedStream : undefined,
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
 
     // When: monta CallAudioHost mentre AudioContext è sospeso
     const { container } = render(
@@ -365,7 +365,7 @@ describe('CallAudioHost', () => {
       getLocalStream: () => undefined,
       getRemoteStream: (key: string) =>
         key === BOB_KEY ? bobStream : undefined,
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
 
     // When: monta CallAudioHost
     render(
@@ -433,7 +433,7 @@ describe('CallAudioHost', () => {
       getLocalStream: () => undefined,
       getRemoteStream: (key: string) =>
         key === BOB_KEY ? lateStream : undefined,
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
 
     // When: monta CallAudioHost con stream ancora vuoto
     const { container } = render(
@@ -545,7 +545,7 @@ describe('CallAudioHost', () => {
         if (key === BOB_SECOND_KEY) return bobStream2;
         return undefined;
       },
-    } as unknown as CallManager;
+    } as unknown as CallCoordinator;
 
     // When: monta CallAudioHost
     const { container } = render(
