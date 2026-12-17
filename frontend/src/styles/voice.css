@@ -285,6 +285,10 @@
   background: var(--outgoing);
 }
 
+.voice-player[data-state='error'] {
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+}
+
 .voice-player-play {
   width: 40px;
   min-width: 40px;
@@ -367,6 +371,7 @@
 
 .voice-player-error {
   display: block;
+  margin: 0;
   color: var(--danger);
   font: 400 12px/16px var(--font-reading);
 }
@@ -442,6 +447,10 @@
   border-color: var(--line);
 }
 
+:root[data-theme='retro'] .voice-player[data-state='error'] {
+  border-color: var(--danger);
+}
+
 :root[data-theme='retro'] .voice-recorder-bar-item,
 :root[data-theme='retro'] .voice-player-bar {
   border-radius: 0;
@@ -468,6 +477,14 @@
     inset 0 0 0 0.5px var(--line-strong),
     inset -3px 0 0 var(--action);
   background: var(--outgoing);
+}
+
+:root[data-theme='evangelion'] .voice-player[data-state='error'],
+:root[data-theme='evangelion'] .voice-player.outgoing[data-state='error'],
+:root[data-theme='evangelion']
+  .message.outgoing
+  .voice-player[data-state='error'] {
+  border-color: var(--eva-alert);
 }
 
 :root[data-theme='evangelion'] .voice-player-play,

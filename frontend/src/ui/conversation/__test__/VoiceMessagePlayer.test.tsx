@@ -49,19 +49,47 @@ const createSampleVocale = (
   waveform: [10, 30, 50, 70, 90, 60, 40, 20],
 });
 
-const stubAudioPlayback = (audio: HTMLAudioElement) => {
+const stubAudioPlayback = (
+  audio: HTMLAudioElement,
+  options?: { readyOnPlay?: boolean },
+) => {
+  const readyOnPlay = options?.readyOnPlay ?? true;
   let paused = true;
+  let ended = false;
+  let readyState = 0;
+  let duration = Number.NaN;
   let currentTime = 0;
   let playbackRate = 1;
+  let mediaError: MediaError | null = null;
+  const currentTimeSetterSpy = vi.fn((value: number) => {
+    currentTime = value;
+  });
+
   Object.defineProperty(audio, 'paused', {
     configurable: true,
     get: () => paused,
+  });
+  Object.defineProperty(audio, 'ended', {
+    configurable: true,
+    get: () => ended,
+  });
+  Object.defineProperty(audio, 'readyState', {
+    configurable: true,
+    get: () => readyState,
+  });
+  Object.defineProperty(audio, 'duration', {
+    configurable: true,
+    get: () => duration,
+  });
+  Object.defineProperty(audio, 'error', {
+    configurable: true,
+    get: () => mediaError,
   });
   Object.defineProperty(audio, 'currentTime', {
     configurable: true,
     get: () => currentTime,
     set: (value: number) => {
-      currentTime = value;
+      currentTimeSetterSpy(value);
     },
   });
   Object.defineProperty(audio, 'playbackRate', {
@@ -71,8 +99,20 @@ const stubAudioPlayback = (audio: HTMLAudioElement) => {
       playbackRate = value;
     },
   });
+  const loadSpy = vi.spyOn(audio, 'load').mockImplementation(() => {
+    paused = true;
+    ended = false;
+    mediaError = null;
+    readyState = 0;
+    currentTime = 0;
+    playbackRate = 1;
+  });
   const playSpy = vi.spyOn(audio, 'play').mockImplementation(async () => {
     paused = false;
+    ended = false;
+    if (readyOnPlay) {
+      readyState = 4;
+    }
   });
   const pauseSpy = vi.spyOn(audio, 'pause').mockImplementation(() => {
     if (!paused) {
@@ -83,8 +123,24 @@ const stubAudioPlayback = (audio: HTMLAudioElement) => {
   return {
     playSpy,
     pauseSpy,
+    loadSpy,
+    currentTimeSetterSpy,
     getCurrentTime: () => currentTime,
     getPlaybackRate: () => playbackRate,
+    setDuration: (value: number) => {
+      duration = value;
+    },
+    setReadyState: (value: number) => {
+      readyState = value;
+    },
+    setMediaError: (error: MediaError | null) => {
+      mediaError = error;
+    },
+    triggerEnded: () => {
+      paused = true;
+      ended = true;
+      fireEvent(audio, new Event('ended'));
+    },
   };
 };
 
@@ -327,10 +383,12 @@ describe('VoiceMessagePlayer', () => {
       'Messaggio vocale scaduto o non più disponibile.',
     );
 
-    // When: secondo tentativo riesce
+    // When: secondo tentativo riesce cliccando il pulsante di riprova
     await act(async () => {
       fireEvent.click(
-        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+        screen.getByRole('button', {
+          name: 'Riprova a riprodurre il messaggio vocale',
+        }),
       );
     });
 
@@ -443,5 +501,402 @@ describe('VoiceMessagePlayer', () => {
     expect(
       screen.getByRole('button', { name: 'Metti in pausa messaggio vocale' }),
     ).toBeDefined();
+  });
+
+  it('consente riproduzioni ripetute (Play -> ended -> 2° Play -> ended -> 3° Play) senza seek sincrono in ended, ricaricando con load() e preservando playbackRate', async () => {
+    // Given
+    const vocale = createSampleVocale();
+    const loadAudioBytes = vi
+      .fn()
+      .mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
+    const { container } = render(
+      <VoiceMessagePlayer
+        vocale={vocale}
+        direction="ricevuto"
+        loadAudioBytes={loadAudioBytes}
+      />,
+    );
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    const {
+      currentTimeSetterSpy,
+      getPlaybackRate,
+      loadSpy,
+      playSpy,
+      triggerEnded,
+    } = stubAudioPlayback(audio);
+
+    // Imposta velocità 1.5x prima della riproduzione
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Velocità di riproduzione' }),
+    );
+    expect(getPlaybackRate()).toBe(1.5);
+
+    // When: 1° Play -> ended
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(loadSpy).not.toHaveBeenCalled();
+
+    currentTimeSetterSpy.mockClear();
+    act(() => {
+      triggerEnded();
+    });
+
+    // Then: handleAudioEnded non esegue audio.currentTime = 0 sincrono
+    expect(currentTimeSetterSpy).not.toHaveBeenCalled();
+    expect(screen.getByText('0:00 / 0:20')).toBeDefined();
+
+    // When: 2° Play -> ended
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+
+    // Then: audio.load() è chiamato per resettare la pipeline e playbackRate 1.5x è ripristinato
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(getPlaybackRate()).toBe(1.5);
+    expect(loadAudioBytes).toHaveBeenCalledTimes(1);
+
+    currentTimeSetterSpy.mockClear();
+    act(() => {
+      triggerEnded();
+    });
+    expect(currentTimeSetterSpy).not.toHaveBeenCalled();
+
+    // When: 3° Play
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+
+    // Then: 3° riascolto riesce senza errori e mantiene velocità 1.5x
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+    expect(playSpy).toHaveBeenCalledTimes(3);
+    expect(getPlaybackRate()).toBe(1.5);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Metti in pausa messaggio vocale' }),
+    ).toBeDefined();
+  });
+
+  it('su onError invalida la sorgente, resetta <audio>, revoca ObjectURL e consente un retry pulito', async () => {
+    // Given
+    const vocale = createSampleVocale();
+    const loadAudioBytes = vi
+      .fn()
+      .mockResolvedValue(new Uint8Array([11, 22, 33, 44]));
+    const { container } = render(
+      <VoiceMessagePlayer
+        vocale={vocale}
+        direction="ricevuto"
+        loadAudioBytes={loadAudioBytes}
+      />,
+    );
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    const { loadSpy, playSpy, setMediaError } = stubAudioPlayback(audio);
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+    const firstUrl = vi.mocked(URL.createObjectURL).mock.results[0]
+      .value as string;
+    expect(loadAudioBytes).toHaveBeenCalledTimes(1);
+
+    // When: l'elemento <audio> emette un evento error (es. MEDIA_ERR_NETWORK)
+    act(() => {
+      setMediaError({
+        code: 2,
+        message: 'FFmpegDemuxer: demuxer seek failed',
+      } as MediaError);
+      fireEvent(audio, new Event('error'));
+    });
+
+    // Then: revoca l'URL, stacca src, chiama load() per resettare e passa allo stato error in italiano
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(firstUrl);
+    expect(audio.hasAttribute('src')).toBe(false);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('.voice-player')?.getAttribute('data-state'),
+    ).toBe('error');
+    const alertText = screen.getByRole('alert').textContent ?? '';
+    expect(alertText).toBe(
+      'Impossibile riprodurre il messaggio vocale. Tocca per riprovare.',
+    );
+    expect(alertText).not.toMatch(/FFmpeg|demuxer|seek failed/i);
+
+    // When: l'utente clicca Riprova
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: 'Riprova a riprodurre il messaggio vocale',
+        }),
+      );
+    });
+
+    // Then: ricarica i byte, crea un nuovo ObjectURL e riproduce senza errori
+    expect(loadAudioBytes).toHaveBeenCalledTimes(2);
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Metti in pausa messaggio vocale' }),
+    ).toBeDefined();
+  });
+
+  it('tenta automaticamente il fallback PCM WAV una volta tramite AudioContext.decodeAudioData su onError', async () => {
+    // Given: AudioContext disponibile con decodeAudioData valido
+    const closeSpy = vi.fn().mockResolvedValue(undefined);
+    const decodeAudioDataSpy = vi.fn().mockResolvedValue({
+      numberOfChannels: 1,
+      sampleRate: 16_000,
+      length: 4,
+      getChannelData: () => new Float32Array([0, 0.5, -0.5, 0.25]),
+    });
+    const FakeAudioContext = vi.fn(function (this: unknown) {
+      return {
+        state: 'running',
+        decodeAudioData: decodeAudioDataSpy,
+        close: closeSpy,
+      };
+    });
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+
+    const createdBlobs: Blob[] = [];
+    vi.mocked(URL.createObjectURL).mockImplementation(blob => {
+      createdBlobs.push(blob as Blob);
+      return `blob:tacitus-fallback-${createdBlobs.length}`;
+    });
+
+    const vocale = createSampleVocale();
+    const loadAudioBytes = vi
+      .fn()
+      .mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
+    const { container } = render(
+      <VoiceMessagePlayer
+        vocale={vocale}
+        direction="ricevuto"
+        loadAudioBytes={loadAudioBytes}
+      />,
+    );
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    const { playSpy } = stubAudioPlayback(audio);
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+    expect(playSpy).toHaveBeenCalledTimes(1);
+
+    // When: <audio> emette error durante la riproduzione
+    await act(async () => {
+      fireEvent(audio, new Event('error'));
+    });
+
+    // Then: decodifica via Web Audio, genera un Blob audio/wav valido RIFF/WAVE e riprende la riproduzione
+    await waitFor(() => expect(playSpy).toHaveBeenCalledTimes(2));
+    expect(decodeAudioDataSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(createdBlobs[1].type).toBe('audio/wav');
+    const wavHeader = new TextDecoder().decode(
+      new Uint8Array(await createdBlobs[1].arrayBuffer()).slice(0, 12),
+    );
+    expect(wavHeader.slice(0, 4)).toBe('RIFF');
+    expect(wavHeader.slice(8, 12)).toBe('WAVE');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Metti in pausa messaggio vocale' }),
+    ).toBeDefined();
+  });
+
+  it('localizza i DOMException in italiano senza mai esporre messaggi inglesi e mostra il pulsante Riprova con icona RotateCcw', async () => {
+    // Given
+    const loadAudioBytes = vi
+      .fn()
+      .mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
+    const { container } = render(
+      <VoiceMessagePlayer
+        vocale={createSampleVocale()}
+        direction="ricevuto"
+        loadAudioBytes={loadAudioBytes}
+      />,
+    );
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    const { playSpy } = stubAudioPlayback(audio);
+
+    // When: NotAllowedError con messaggio inglese del browser
+    playSpy.mockRejectedValueOnce(
+      new DOMException(
+        'play() failed because the user did not interact with the document first.',
+        'NotAllowedError',
+      ),
+    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+
+    // Then: messaggio italiano naturale, nessuna parola inglese, aria-label/title Riprova e icona RotateCcw
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Riproduzione bloccata dal browser. Tocca per riprovare.',
+    );
+    const retryButton = screen.getByRole('button', {
+      name: 'Riprova a riprodurre il messaggio vocale',
+    });
+    expect(retryButton.getAttribute('title')).toBe('Riprova');
+    expect(retryButton.querySelector('svg.lucide-rotate-ccw')).not.toBeNull();
+
+    // When: NotSupportedError con messaggio inglese del browser
+    playSpy.mockRejectedValueOnce(
+      new DOMException(
+        'Failed to load because no supported source was found.',
+        'NotSupportedError',
+      ),
+    );
+    await act(async () => {
+      fireEvent.click(retryButton);
+    });
+
+    // Then
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Formato audio non supportato su questo dispositivo.',
+    );
+
+    // When: AbortError mentre il componente è montato sul token corrente (non va ignorato silenziosamente)
+    playSpy.mockRejectedValueOnce(
+      new DOMException(
+        'The play() request was interrupted by a call to pause().',
+        'AbortError',
+      ),
+    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: 'Riprova a riprodurre il messaggio vocale',
+        }),
+      );
+    });
+
+    // Then: mostra errore italiano pulito senza esporre il testo inglese del DOMException
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Impossibile riprodurre il messaggio vocale. Tocca per riprovare.',
+    );
+  });
+
+  it('differisce il seek sulla waveform prima del caricamento e lo applica su loadedmetadata (azzerando lo stato error allo scrub)', async () => {
+    // Given: audio non ancora caricato (readyState = 0)
+    const vocale = createSampleVocale();
+    const loadAudioBytes = vi
+      .fn()
+      .mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
+    const { container } = render(
+      <VoiceMessagePlayer
+        vocale={vocale}
+        direction="ricevuto"
+        loadAudioBytes={loadAudioBytes}
+      />,
+    );
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    const { currentTimeSetterSpy, getCurrentTime, setDuration, setReadyState } =
+      stubAudioPlayback(audio, { readyOnPlay: false });
+    const slider = screen.getByRole('slider', {
+      name: 'Posizione messaggio vocale',
+    });
+
+    // When: seek a 10s (2x ArrowRight) prima di aver mai premuto Play
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+
+    // Then: UI aggiornata a 10s, ma audio.currentTime non è toccato con readyState === 0
+    expect(slider.getAttribute('aria-valuenow')).toBe('10000');
+    expect(currentTimeSetterSpy).not.toHaveBeenCalled();
+
+    // When: clicca Play (ancora prima di loadedmetadata)
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+    expect(currentTimeSetterSpy).not.toHaveBeenCalled();
+
+    // When: il browser emette loadedmetadata con durata reale 8s (inferiore al target 10s)
+    act(() => {
+      setDuration(8);
+      setReadyState(1);
+      fireEvent(audio, new Event('loadedmetadata'));
+    });
+
+    // Then: pendingSeek viene applicato e clamped alla durata reale (8s)
+    expect(currentTimeSetterSpy).toHaveBeenCalledWith(8);
+    expect(getCurrentTime()).toBe(8);
+    expect(screen.getByText('0:08 / 0:08')).toBeDefined();
+
+    // When: entra in stato error e l'utente fa scrub sulla waveform
+    act(() => {
+      fireEvent(audio, new Event('error'));
+    });
+    expect(screen.getByRole('alert')).toBeDefined();
+
+    fireEvent.keyDown(slider, { key: 'Home' });
+
+    // Then: lo scrub azzera l'errore e riporta il player a idle pronto al Play
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(
+      container.querySelector('.voice-player')?.getAttribute('data-state'),
+    ).toBe('idle');
+    expect(
+      screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+    ).toBeDefined();
+  });
+
+  it('ripara in modo trasparente un vocale WebM Firefox già salvato prima di creare il Blob di riproduzione', async () => {
+    // Given: byte Firefox WebM con flags=0x00 e Duration=0.0 restituiti da loadAudioBytes
+    const firefoxWebm = new Uint8Array([
+      0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
+      0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0x15, 0x49, 0xa9, 0x66, 0x87, 0x44, 0x89, 0x84, 0x00, 0x00, 0x00, 0x00,
+      0x16, 0x54, 0xae, 0x6b, 0x88, 0xae, 0x86, 0xd7, 0x81, 0x01, 0x83, 0x81,
+      0x02, 0x1f, 0x43, 0xb6, 0x75, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0xff, 0xa3, 0x86, 0x81, 0x00, 0x00, 0x00, 0xfc, 0x01,
+    ]);
+    const flagsOffset = firefoxWebm.length - 3;
+    let capturedBlob: Blob | undefined;
+    vi.mocked(URL.createObjectURL).mockImplementation(blob => {
+      capturedBlob = blob as Blob;
+      return 'blob:repaired-firefox-voice';
+    });
+
+    const vocale = createSampleVocale();
+    const loadAudioBytes = vi.fn().mockResolvedValue(firefoxWebm);
+    const { container } = render(
+      <VoiceMessagePlayer
+        vocale={vocale}
+        direction="ricevuto"
+        loadAudioBytes={loadAudioBytes}
+      />,
+    );
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    stubAudioPlayback(audio);
+
+    // When
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Riproduci messaggio vocale' }),
+      );
+    });
+
+    // Then: il Blob passato al player ha il flag keyframe 0x80 riparato
+    expect(capturedBlob).toBeDefined();
+    const blobBytes = new Uint8Array(await capturedBlob!.arrayBuffer());
+    expect(blobBytes[flagsOffset]).toBe(0x80);
   });
 });

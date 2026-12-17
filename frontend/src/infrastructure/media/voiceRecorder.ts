@@ -2,6 +2,7 @@ import {
   isValidVoiceMimeType,
   MAX_VOICE_DURATION_MS,
 } from '../../domain/messaggi';
+import { repairWebmAudioContainer } from './voiceWebmRepair';
 
 export const VOICE_RECORDER_BITRATE = 32_000;
 export const VOICE_LEVEL_SAMPLE_INTERVAL_MS = 40;
@@ -293,7 +294,10 @@ const resolveVoiceMimeType = (
   recorderMimeType: string | undefined,
   selectedMimeType: string,
 ): string => {
-  const candidate = recorderMimeType?.trim();
+  const candidate = recorderMimeType
+    ?.trim()
+    .replace(/\s+/g, '')
+    .replace(/"/g, '');
   if (candidate && isValidVoiceMimeType(candidate)) {
     return candidate;
   }
@@ -531,14 +535,17 @@ export const createVoiceRecordingSession = async (
         selectedMimeType,
       );
       const combined = new Blob(chunks, { type: mimeType });
-      const bytes = await readBlobBytes(combined);
-      if (bytes.byteLength === 0) {
+      const rawBytes = await readBlobBytes(combined);
+      if (rawBytes.byteLength === 0) {
         throw new Error('Nessun audio registrato.');
       }
       const durationMs = Math.max(
         1,
         Math.min(maxDurationMs, Math.round(stoppedAt - startedAt)),
       );
+      const bytes = mimeType.startsWith('audio/webm')
+        ? repairWebmAudioContainer(rawBytes, durationMs)
+        : rawBytes;
       return {
         bytes,
         mimeType,

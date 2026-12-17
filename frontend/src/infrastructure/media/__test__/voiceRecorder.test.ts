@@ -344,4 +344,57 @@ describe('voiceRecorder', () => {
     const clip = await session.stop();
     expect(clip.bytes).toEqual(new Uint8Array([9, 8, 7]));
   });
+
+  it('normalizza spazi/virgolette nel MIME del MediaRecorder e ripara il container WebM Firefox allo stop', async () => {
+    // Given: un WebM minimale stile Firefox con Duration 0.0 (float32) e SimpleBlock audio con flags = 0x00
+    vi.useFakeTimers();
+    let currentNow = 20_000;
+    const { stream } = createFakeStream();
+    const firefoxWebm = new Uint8Array([
+      // EBML header (len 6): DocType "webm"
+      0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
+      // Segment (unknown size)
+      0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      // Info (len 7): Duration float32 = 0.0
+      0x15, 0x49, 0xa9, 0x66, 0x87, 0x44, 0x89, 0x84, 0x00, 0x00, 0x00, 0x00,
+      // Tracks (len 8) -> TrackEntry (len 6): TrackNumber=1, TrackType=2 (audio)
+      0x16,
+      0x54, 0xae, 0x6b, 0x88, 0xae, 0x86, 0xd7, 0x81, 0x01, 0x83, 0x81, 0x02,
+      // Cluster (unknown size) -> SimpleBlock (len 6): track 1, tc=0, flags=0x00, payload=[0xfc, 0x01]
+      0x1f,
+      0x43, 0xb6, 0x75, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xa3,
+      0x86, 0x81, 0x00, 0x00, 0x00, 0xfc, 0x01,
+    ]);
+    const durationOffset = 12 + 12 + 5 + 3;
+    const flagsOffset = firefoxWebm.length - 3;
+    const recorder = createFakeRecorder(
+      firefoxWebm,
+      ' audio/webm; codecs="opus" ',
+    );
+
+    // When: avvia, avanza di 2.5s e ferma la registrazione
+    const session = await createVoiceRecordingSession(
+      { onLevel: vi.fn(), onElapsedMs: vi.fn() },
+      {
+        mediaDevices: { getUserMedia: vi.fn().mockResolvedValue(stream) },
+        isTypeSupported: () => true,
+        createMediaRecorder: () => recorder,
+        createAudioContext: () => undefined,
+        now: () => currentNow,
+      },
+    );
+    currentNow += 2_500;
+    const clip = await session.stop();
+
+    // Then: MIME normalizzato senza spazi/virgolette, Duration valorizzata e keyframe flag impostato
+    expect(clip.mimeType).toBe('audio/webm;codecs=opus');
+    expect(clip.durationMs).toBe(2_500);
+    expect(clip.bytes[flagsOffset]).toBe(0x80);
+    const view = new DataView(
+      clip.bytes.buffer,
+      clip.bytes.byteOffset,
+      clip.bytes.byteLength,
+    );
+    expect(view.getFloat32(durationOffset, false)).toBeCloseTo(2_500, 3);
+  });
 });
