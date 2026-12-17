@@ -509,10 +509,10 @@ fn group_receiver_key_rejects_forged_signature_replay_and_excessive_skip() {
         .try_into()
         .unwrap();
     type HmacSha256 = Hmac<Sha256>;
-    let mut next_mac = <HmacSha256 as Mac>::new_from_slice(&chain_bytes).unwrap();
+    let mut next_mac = HmacSha256::new_from_slice(&chain_bytes).unwrap();
     next_mac.update(&[2]);
     let chain_iter1: [u8; 32] = next_mac.finalize().into_bytes().into();
-    let mut msg_mac = <HmacSha256 as Mac>::new_from_slice(&chain_iter1).unwrap();
+    let mut msg_mac = HmacSha256::new_from_slice(&chain_iter1).unwrap();
     msg_mac.update(&[1]);
     let forged_msg_key: [u8; 32] = msg_mac.finalize().into_bytes().into();
 

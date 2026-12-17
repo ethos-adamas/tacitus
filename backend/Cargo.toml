@@ -4,18 +4,19 @@ version = "4.2.0"
 edition = "2024"
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
-base64 = "0.22"
-hkdf = "0.12"
+base64 = "0.23"
+getrandom = "0.4"
+hkdf = "0.13"
 p256 = { version = "0.14", features = ["ecdsa", "ecdh", "getrandom"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 tacitus-protocol = { path = "../protocol", default-features = false }
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net"] }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
@@ -23,4 +24,4 @@ url = "2"
 [dev-dependencies]
 futures-util = "0.3"
 tacitus-protocol = { path = "../protocol", default-features = false, features = ["client-crypto"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"

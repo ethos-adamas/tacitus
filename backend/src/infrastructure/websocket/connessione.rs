@@ -995,8 +995,7 @@ async fn chiudi_socket(socket: &mut WebSocket, motivo: MotivoChiusura) -> Result
 
 fn nuova_sessione() -> SessionId {
     let mut bytes = [0_u8; 16];
-    p256::elliptic_curve::common::getrandom::fill(&mut bytes)
-        .expect("generatore casuale OS non disponibile");
+    getrandom::fill(&mut bytes).expect("generatore casuale OS non disponibile");
     SessionId::new(URL_SAFE_NO_PAD.encode(bytes))
         .expect("un identificativo casuale è sempre valido")
 }

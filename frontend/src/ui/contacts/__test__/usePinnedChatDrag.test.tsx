@@ -253,9 +253,9 @@ describe('usePinnedChatDrag', () => {
     expect(onDragStart).toHaveBeenCalledTimes(1);
     expect(list.getAttribute('data-reordering')).toBe('true');
     expect(items[0].getAttribute('data-dragging')).toBe('true');
-    expect(items[0].style.transform).toBe('translate3d(0, 100px, 0)');
-    expect(items[1].style.transform).toBe('translate3d(0, -62px, 0)');
-    expect(items[2].style.transform).toBe('translate3d(0, -62px, 0)');
+    expect(items[0].style.transform).toBe('translate3d(0px, 100px, 0px)');
+    expect(items[1].style.transform).toBe('translate3d(0px, -62px, 0px)');
+    expect(items[2].style.transform).toBe('translate3d(0px, -62px, 0px)');
 
     // When: rilascia il puntatore e arriva il click residuo del browser
     fireEvent.pointerUp(window, {
@@ -463,9 +463,9 @@ describe('usePinnedChatDrag', () => {
 
     // Then: 0 re-render durante tutti i frame di pointermove, deltaY clampato a -124px, fratelli traslati in basso di +62px
     expect(onRender).not.toHaveBeenCalled();
-    expect(items[2].style.transform).toBe('translate3d(0, -124px, 0)');
-    expect(items[0].style.transform).toBe('translate3d(0, 62px, 0)');
-    expect(items[1].style.transform).toBe('translate3d(0, 62px, 0)');
+    expect(items[2].style.transform).toBe('translate3d(0px, -124px, 0px)');
+    expect(items[0].style.transform).toBe('translate3d(0px, 62px, 0px)');
+    expect(items[1].style.transform).toBe('translate3d(0px, 62px, 0px)');
 
     // When: rilascia
     fireEvent.pointerUp(window, {
@@ -699,15 +699,15 @@ describe('usePinnedChatDrag', () => {
       pointerType: 'mouse',
       clientY: 40,
     });
-    expect(items[0].style.transform).toBe('translate3d(0, 10px, 0)');
+    expect(items[0].style.transform).toBe('translate3d(0px, 10px, 0px)');
 
     scrollContainer.scrollTop = 100;
     fireEvent.scroll(scrollContainer);
 
     // Then: rawDeltaY include scrollDelta (+90) -> totale 100px e fratelli traslati per targetIndex 2
-    expect(items[0].style.transform).toBe('translate3d(0, 100px, 0)');
-    expect(items[1].style.transform).toBe('translate3d(0, -62px, 0)');
-    expect(items[2].style.transform).toBe('translate3d(0, -62px, 0)');
+    expect(items[0].style.transform).toBe('translate3d(0px, 100px, 0px)');
+    expect(items[1].style.transform).toBe('translate3d(0px, -62px, 0px)');
+    expect(items[2].style.transform).toBe('translate3d(0px, -62px, 0px)');
 
     // When: rilascia
     fireEvent.pointerUp(window, {
@@ -767,13 +767,13 @@ describe('usePinnedChatDrag', () => {
     // Then: invert transform applicato e layout flushato con getBoundingClientRect prima del rAF
     expect(items[0].getAttribute('data-settling')).toBe('true');
     expect(items[0].style.transition).toBe('none');
-    expect(items[0].style.transform).toBe('translate3d(0, 8px, 0)');
+    expect(items[0].style.transform).toBe('translate3d(0px, 8px, 0px)');
     expect(rectSpy).toHaveBeenCalled();
 
     // When: il frame rAF scatta -> attiva la transizione verso translate3d(0, 0, 0)
     rafCallbacks.forEach(cb => cb(16));
     expect(items[0].style.transition).toContain('transform 160ms');
-    expect(items[0].style.transform).toBe('translate3d(0, 0, 0)');
+    expect(items[0].style.transform).toBe('translate3d(0px, 0px, 0px)');
 
     // When: nuovo drag lascia un pendingSettle, ma un nuovo pointerDown lo sovrascrive prima che keys cambi
     const reorderedItems = mockItemRects(container);

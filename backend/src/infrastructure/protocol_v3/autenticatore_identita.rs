@@ -14,8 +14,7 @@ pub struct AutenticatoreProtocolloV3;
 impl AutenticatoreIdentita for AutenticatoreProtocolloV3 {
     fn nuova_sfida(&self) -> SfidaAutenticazione {
         let mut nonce = [0_u8; 32];
-        p256::elliptic_curve::common::getrandom::fill(&mut nonce)
-            .expect("generatore casuale OS non disponibile");
+        getrandom::fill(&mut nonce).expect("generatore casuale OS non disponibile");
         SfidaAutenticazione(nonce)
     }
 

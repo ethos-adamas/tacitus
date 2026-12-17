@@ -5,7 +5,7 @@ use hkdf::Hkdf;
 use p256::{
     PublicKey, SecretKey,
     ecdh::diffie_hellman,
-    elliptic_curve::{Generate, common::getrandom, sec1::ToSec1Point, zeroize::Zeroizing},
+    elliptic_curve::{Generate, sec1::ToSec1Point, zeroize::Zeroizing},
 };
 use sha2::Sha256;
 
@@ -100,7 +100,7 @@ pub fn encrypt_rfc8291_with_ephemeral(
     let cipher =
         Aes128Gcm::new_from_slice(&*cek).map_err(|_| ErroreRfc8291::CrittografiaFallita)?;
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&*nonce), padded.as_slice())
+        .encrypt(&Nonce::from(*nonce), padded.as_slice())
         .map_err(|_| ErroreRfc8291::CrittografiaFallita)?;
 
     let mut output = Vec::with_capacity(16 + 4 + 1 + 65 + ciphertext.len());

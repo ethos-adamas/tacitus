@@ -1104,11 +1104,10 @@ fn ratchet_keys(root: &[u8; 32], shared: &[u8; 32]) -> Result<RatchetKeyPair, Pr
 
 pub(crate) fn chain_keys(chain: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     type HmacSha256 = Hmac<Sha256>;
-    let mut next = <HmacSha256 as Mac>::new_from_slice(chain).expect("HMAC accepts any key size");
+    let mut next = HmacSha256::new_from_slice(chain).expect("HMAC accepts any key size");
     next.update(&[2]);
     let next: [u8; 32] = next.finalize().into_bytes().into();
-    let mut message =
-        <HmacSha256 as Mac>::new_from_slice(chain).expect("HMAC accepts any key size");
+    let mut message = HmacSha256::new_from_slice(chain).expect("HMAC accepts any key size");
     message.update(&[1]);
     let message: [u8; 32] = message.finalize().into_bytes().into();
     (next, message)

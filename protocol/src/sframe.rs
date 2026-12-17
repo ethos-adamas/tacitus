@@ -190,7 +190,7 @@ impl SFrameSender {
         let cipher = Aes128Gcm::new((&self.key).into());
         let ciphertext = cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload {
                     msg: plaintext,
                     aad,
@@ -368,7 +368,7 @@ impl SFrameReceiver {
         let cipher = Aes128Gcm::new((&slot.key).into());
         let plaintext = cipher
             .decrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload {
                     msg: ciphertext,
                     aad,

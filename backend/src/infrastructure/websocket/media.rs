@@ -149,8 +149,7 @@ fn estrai_bearer_token(headers: &HeaderMap) -> Option<&str> {
 
 fn genera_blob_id() -> String {
     let mut bytes = [0_u8; 32];
-    p256::elliptic_curve::common::getrandom::fill(&mut bytes)
-        .expect("generatore casuale OS non disponibile");
+    getrandom::fill(&mut bytes).expect("generatore casuale OS non disponibile");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 

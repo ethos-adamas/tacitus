@@ -30,8 +30,7 @@ impl MediaTokenSigner {
     /// Generates a fresh 256-bit OS-random signing key.
     pub fn random() -> Self {
         let mut key = [0_u8; 32];
-        p256::elliptic_curve::common::getrandom::fill(&mut key)
-            .expect("generatore casuale OS non disponibile");
+        getrandom::fill(&mut key).expect("generatore casuale OS non disponibile");
         Self {
             secret: Arc::new(key),
         }

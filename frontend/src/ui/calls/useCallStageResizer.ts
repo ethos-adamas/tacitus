@@ -138,7 +138,11 @@ export const useCallStageResizer = ({
       startHeight,
       currentHeight: startHeight,
     };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Ignora errori di cattura su eventi puntatore sintetici o già terminati.
+    }
     setIsDragging(true);
   };
 

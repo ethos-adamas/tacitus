@@ -107,7 +107,7 @@ fn decrypt_rfc8291(
 
     let cipher = Aes128Gcm::new_from_slice(&cek).map_err(|_| "aes key failed".to_owned())?;
     let mut plaintext = cipher
-        .decrypt(Nonce::from_slice(&nonce), ciphertext)
+        .decrypt(&Nonce::from(nonce), ciphertext)
         .map_err(|_| "aes-gcm decrypt failed".to_owned())?;
 
     while plaintext.last() == Some(&0x00) {

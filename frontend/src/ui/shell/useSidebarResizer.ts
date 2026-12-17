@@ -55,7 +55,11 @@ export const useSidebarResizer = ({
       startWidth: effectiveSidebarWidth,
       currentWidth: effectiveSidebarWidth,
     };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Ignora errori di cattura su eventi puntatore sintetici o già terminati.
+    }
     setIsDragging(true);
   };
 
@@ -78,7 +82,11 @@ export const useSidebarResizer = ({
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
+      try {
+        event.currentTarget.releasePointerCapture?.(event.pointerId);
+      } catch {
+        // Ignora se la cattura del puntatore è già stata rilasciata dal browser.
+      }
     }
     if (commit) {
       applySidebarWidth(drag.currentWidth, true);
