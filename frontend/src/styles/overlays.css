@@ -1443,6 +1443,10 @@
   .attachment-menu-popover {
     animation: none;
   }
+
+  .transfer-status-popover {
+    animation: none;
+  }
 }
 
 @media (forced-colors: active) {
@@ -1470,6 +1474,7 @@
   .message-context-actions,
   .chat-context-menu,
   .attachment-menu-popover,
+  .transfer-status-popover,
   .reaction-bar,
   .unread-reaction-jump,
   .new-messages-jump,
@@ -1519,5 +1524,13 @@
   .project-github-link,
   .photo-viewer-feedback {
     border: 1px solid ButtonText;
+  }
+
+  .transfer-status-ring-track {
+    stroke: ButtonText;
+  }
+
+  .transfer-status-ring-arc {
+    stroke: Highlight;
   }
 }

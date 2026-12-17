@@ -1579,4 +1579,90 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       expect(block).not.toMatch(/backdrop-filter/);
     }
   });
+
+  it('stila l indicatore compatto di trasferimento (.transfer-status-popover) con ponte hover, line-height px, vetro satinato (+ .call-tile-context-menu), Evangelion e accessibilità (#32, #34)', async () => {
+    // Given: i fogli di stile modulari e il tema Evangelion
+    const css = await loadIndexCss();
+    const glassCss = await readStylesheetFile('src/styles/glass.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    // When: si estraggono le regole di .transfer-status-indicator, popover, ponte ::after, testo, annulla, reduced-motion e forced-colors
+    const indicatorBlock = extractRuleBody(
+      css,
+      /\n\.transfer-status-indicator\s*\{([^}]+)\}/,
+    );
+    const popoverBlock = extractRuleBody(
+      css,
+      /\n\.transfer-status-popover\s*\{([^}]+)\}/,
+    );
+    const hoverBridgeBlock = extractRuleBody(
+      css,
+      /\n\.transfer-status-popover::after\s*\{([^}]+)\}/,
+    );
+    const textBlock = extractRuleBody(
+      css,
+      /\n\.transfer-status-text\s*\{([^}]+)\}/,
+    );
+    const cancelBlock = extractRuleBody(
+      css,
+      /\n\.transfer-status-cancel\s*\{([^}]+)\}/,
+    );
+    const evaPopoverBlock = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.transfer-status-popover\s*\{([^}]+)\}/,
+    );
+    const reducedMotionBlock =
+      css.match(
+        /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/,
+      )?.[1] ?? '';
+    const forcedColorsBlock =
+      css.match(
+        /@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/,
+      )?.[1] ?? '';
+
+    // Then: ancoraggio sopra il compositore senza coprire la chat, ponte hover ::after e line-height espliciti in px
+    expect(indicatorBlock).toMatch(/position:\s*relative\s*;/);
+    expect(indicatorBlock).toMatch(/height:\s*100%\s*;/);
+    expect(indicatorBlock).toMatch(/display:\s*flex\s*;/);
+    expect(indicatorBlock).toMatch(/align-items:\s*center\s*;/);
+
+    expect(popoverBlock).toMatch(/position:\s*absolute\s*;/);
+    expect(popoverBlock).toMatch(/bottom:\s*calc\(100%\s*\+\s*8px\)\s*;/);
+    expect(popoverBlock).toMatch(/z-index:\s*25\s*;/);
+    expect(popoverBlock).toMatch(/border-radius:\s*var\(--radius-panel\)\s*;/);
+    expect(popoverBlock).toMatch(/background:\s*var\(--surface\)\s*;/);
+    expect(popoverBlock).toMatch(/box-shadow:\s*var\(--overlay-shadow\)\s*;/);
+    expect(popoverBlock).toMatch(/animation:\s*attachment-menu-enter\b/);
+
+    expect(hoverBridgeBlock).toMatch(/content:\s*''\s*;/);
+    expect(hoverBridgeBlock).toMatch(/position:\s*absolute\s*;/);
+    expect(hoverBridgeBlock).toMatch(/top:\s*100%\s*;/);
+    expect(hoverBridgeBlock).toMatch(/height:\s*12px\s*;/);
+
+    expect(textBlock).toContain('calc(13px * var(--ui))/18px');
+    expect(cancelBlock).toMatch(/height:\s*32px\s*;/);
+    expect(cancelBlock).toMatch(/min-height:\s*32px\s*;/);
+    expect(cancelBlock).toContain('calc(12px * var(--ui))/16px');
+
+    // Then: Vetro Satinato copre .transfer-status-popover e .call-tile-context-menu, Evangelion non altera metriche né border-radius
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.transfer-status-popover\b/,
+    );
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.call-tile-context-menu\b/,
+    );
+    expect(evaPopoverBlock).toMatch(/var\(--line-strong\)/);
+    expect(evaPopoverBlock).toMatch(/var\(--surface-2\)/);
+    expect(evaPopoverBlock).not.toMatch(/(?:^|;)\s*(?:min-)?height:/);
+    expect(evaPopoverBlock).not.toMatch(/(?:^|;)\s*padding/);
+    expect(evaPopoverBlock).not.toMatch(/border-radius/);
+    expect(evaPopoverBlock).not.toMatch(/backdrop-filter/);
+
+    // Then: prefers-reduced-motion disattiva l'animazione e forced-colors preserva bordi e contrasto anello
+    expect(reducedMotionBlock).toMatch(
+      /\.transfer-status-popover\s*\{[^}]*animation:\s*none\s*;/,
+    );
+    expect(forcedColorsBlock).toMatch(/\.transfer-status-popover\b/);
+    expect(forcedColorsBlock).toMatch(/\.transfer-status-ring-arc\b/);
+  });
 });

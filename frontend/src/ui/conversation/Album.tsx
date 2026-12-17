@@ -12,13 +12,10 @@ import { ReactReduxContext } from 'react-redux';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import {
-  annullaAlbum,
   rifiutaFoto,
   rispondiAlbum,
 } from '../../application/album/trasferimentiAlbum';
-import { annullaAlbumGruppo } from '../../application/album/trasferimentiAlbumGruppo';
 import {
-  annullaFile,
   rifiutaFileContatto,
   rispondiFileContatto,
 } from '../../application/files/trasferimentiFile';
@@ -368,7 +365,6 @@ export const AlbumTransferStatus = (props: AlbumTransferStatusProps) => {
       ? undefined
       : state.album.offerteFile[props.tacitusId],
   );
-  const progress = useSelector(state => state.album.progresso[props.tacitusId]);
   const accept = () => {
     if (props.scope !== 'gruppo') rispondiAlbum(props.tacitusId, true);
   };
@@ -381,12 +377,7 @@ export const AlbumTransferStatus = (props: AlbumTransferStatusProps) => {
   const rejectFile = () => {
     if (props.scope !== 'gruppo') rifiutaFileContatto(props.tacitusId);
   };
-  const cancelTransfer = () => {
-    annullaFile(props.tacitusId);
-    if (props.scope === 'gruppo') annullaAlbumGruppo(props.tacitusId);
-    else annullaAlbum(props.tacitusId);
-  };
-  if (!offer && !fileOffer && !progress) return null;
+  if (!offer && !fileOffer) return null;
   return (
     <div className="album-transfer-status">
       {offer && (
@@ -421,18 +412,6 @@ export const AlbumTransferStatus = (props: AlbumTransferStatusProps) => {
             </Button>
             <Button type="button" onClick={rejectFile}>
               Rifiuta
-            </Button>
-          </div>
-        </div>
-      )}
-      {progress && (
-        <div className="album-progress" role="status">
-          <p>{progress}</p>
-          <div className="album-transfer-actions">
-            <Button type="button" onClick={cancelTransfer}>
-              {/album|foto/i.test(progress)
-                ? 'Interrompi album'
-                : 'Interrompi trasferimento'}
             </Button>
           </div>
         </div>

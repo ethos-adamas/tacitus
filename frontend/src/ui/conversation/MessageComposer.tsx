@@ -27,6 +27,7 @@ import AttachmentMenu, {
   type ShareContactAttachmentConfig,
 } from './AttachmentMenu';
 import ReplyBanner from './ReplyBanner';
+import TransferStatusIndicator from './TransferStatusIndicator';
 import {
   useVoiceRecorderState,
   VoiceMicButton,
@@ -287,15 +288,25 @@ const PhotoMessageComposer = ({
       : { scope: 'contatto', targetId: target.tacitusId, disabled };
 
   const attachment: ReactNode = (
-    <AttachmentMenu
-      photosDisabled={photosDisabled}
-      photoTitle={photosDisabledTitle}
-      onFiles={onFiles}
-      filesDisabled={photosDisabled}
-      fileTitle={photosDisabledTitle ?? 'Allega file'}
-      onFile={handleSendFile}
-      shareContact={shareContact}
-    />
+    <>
+      <AttachmentMenu
+        photosDisabled={photosDisabled}
+        photoTitle={photosDisabledTitle}
+        onFiles={onFiles}
+        filesDisabled={photosDisabled}
+        fileTitle={photosDisabledTitle ?? 'Allega file'}
+        onFile={handleSendFile}
+        shareContact={shareContact}
+      />
+      {target.scope === 'gruppo' ? (
+        <TransferStatusIndicator scope="gruppo" tacitusId={target.tacitusId} />
+      ) : (
+        <TransferStatusIndicator
+          scope="contatto"
+          tacitusId={target.tacitusId}
+        />
+      )}
+    </>
   );
 
   const rightAction: ReactNode = !voiceEnabled

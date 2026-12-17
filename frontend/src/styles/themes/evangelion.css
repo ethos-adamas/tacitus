@@ -585,6 +585,7 @@
   .composer:has(
     > .message-input textarea:focus,
     > .composer-attachment .attachment-menu-trigger:focus-visible,
+    > .composer-attachment .transfer-status-trigger:focus-visible,
     > .emoji-toggle:focus-visible
   )::before {
   outline: none;
@@ -815,6 +816,26 @@
 :root[data-theme='evangelion'] .attachment-menu-item:hover:not(:disabled) svg,
 :root[data-theme='evangelion'] .attachment-menu-item:focus-visible svg {
   color: var(--action);
+}
+
+:root[data-theme='evangelion'] .transfer-status-popover {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-2);
+  box-shadow: var(--overlay-shadow);
+}
+
+:root[data-theme='evangelion'] .transfer-status-trigger[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--action);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root[data-theme='evangelion'] .transfer-status-ring-track {
+  stroke: var(--line-strong);
+}
+
+:root[data-theme='evangelion'] .transfer-status-ring-arc {
+  stroke: var(--action);
 }
 
 :root[data-theme='evangelion'] .message-context-popover .reaction-bar {

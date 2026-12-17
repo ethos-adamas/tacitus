@@ -71,6 +71,7 @@ afterEach(() => {
   cleanup();
   album.photosDisabled = false;
   album.foto = [{ id: 'foto-1', src: 'data:image/webp;base64,AAAA' }];
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -211,8 +212,22 @@ it('raggruppa i comandi del trasferimento e conserva i relativi handler', () => 
   expect(transfers.rifiutaFoto).toHaveBeenCalledWith(tacitusId);
 });
 
-it('mostra il progresso nel gruppo annullabile del trasferimento', () => {
+it('mostra il progresso nell icona compatta dentro il compositore (senza barra ingombrante sopra) e si espande su hover desktop per interrompere (#32)', () => {
   // Given
+  class TestPointerEvent extends MouseEvent {
+    readonly pointerId: number;
+    readonly pointerType: string;
+    constructor(
+      type: string,
+      init: MouseEventInit & { pointerId?: number; pointerType?: string } = {},
+    ) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 1;
+      this.pointerType = init.pointerType ?? 'mouse';
+    }
+  }
+  vi.stubGlobal('PointerEvent', TestPointerEvent);
+  vi.useFakeTimers();
   album.foto = [];
   const store = createTestStore();
   store.dispatch(
@@ -221,7 +236,7 @@ it('mostra il progresso nel gruppo annullabile del trasferimento', () => {
       testo: 'Invio foto 1 di 2…',
     }),
   );
-  render(
+  const { container } = render(
     <Provider store={store}>
       <MessageComposer
         tacitusId={tacitusId}
@@ -236,11 +251,43 @@ it('mostra il progresso nel gruppo annullabile del trasferimento', () => {
     </Provider>,
   );
 
-  // When
+  // Then: nessuna fascia .album-transfer-status sopra il compositore; solo icona compatta + role="status" accessibile
+  expect(container.querySelector('.album-transfer-status')).toBeNull();
+  const indicator = container.querySelector('.transfer-status-indicator');
+  expect(indicator).not.toBeNull();
+  expect(indicator?.closest('.composer-attachment')).not.toBeNull();
+  expect(screen.getByRole('status').textContent).toBe('Invio foto 1 di 2…');
+  expect(screen.queryByRole('button', { name: 'Interrompi album' })).toBeNull();
+
+  // When: il puntatore mouse entra sull'icona compatta
+  fireEvent.pointerEnter(indicator!, { pointerType: 'mouse' });
+
+  // Then: rivela la barra allungata con stato e pulsante Interrompi album
+  expect(screen.getByRole('status').className).toContain(
+    'transfer-status-popover',
+  );
+  expect(screen.getByRole('status').className).toContain('album-progress');
+
+  // When: il puntatore esce ma rientra entro 140ms (ponte hover) -> resta aperto
+  fireEvent.pointerLeave(indicator!, { pointerType: 'mouse' });
+  act(() => {
+    vi.advanceTimersByTime(100);
+  });
+  expect(
+    screen.getByRole('button', { name: 'Interrompi album' }),
+  ).toBeDefined();
+  fireEvent.pointerEnter(indicator!, { pointerType: 'mouse' });
+  act(() => {
+    vi.advanceTimersByTime(200);
+  });
+  expect(
+    screen.getByRole('button', { name: 'Interrompi album' }),
+  ).toBeDefined();
+
+  // When: clicca Interrompi album
   fireEvent.click(screen.getByRole('button', { name: 'Interrompi album' }));
 
   // Then
-  expect(screen.getByRole('status').className).toContain('album-progress');
   expect(transfers.annullaAlbum).toHaveBeenCalledWith(tacitusId);
 });
 
@@ -380,7 +427,7 @@ it('mostra ReplyBanner, annulla con × o Escape idle e mette a fuoco su focusSig
   expect(onFocusInput).toHaveBeenCalled();
 });
 
-it('supporta scope="gruppo" per useAnteprimaAlbum e annullaAlbumGruppo', () => {
+it('supporta scope="gruppo" per useAnteprimaAlbum e annullaAlbumGruppo tramite indicatore compatto (#32)', () => {
   // Given
   album.foto = [];
   const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
@@ -391,7 +438,7 @@ it('supporta scope="gruppo" per useAnteprimaAlbum e annullaAlbumGruppo', () => {
       testo: 'Invio foto 1/2 · 50%',
     }),
   );
-  render(
+  const { container } = render(
     <Provider store={store}>
       <MessageComposer
         scope="gruppo"
@@ -407,7 +454,11 @@ it('supporta scope="gruppo" per useAnteprimaAlbum e annullaAlbumGruppo', () => {
     </Provider>,
   );
 
-  // When
+  // When: apre l'indicatore compatto (anello determinato 50%) e clicca Interrompi album
+  expect(container.querySelector('.album-transfer-status')).toBeNull();
+  const arc = container.querySelector('.transfer-status-ring-arc');
+  expect(arc?.classList.contains('is-indeterminate')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Invio foto 1/2 · 50%' }));
   fireEvent.click(screen.getByRole('button', { name: 'Interrompi album' }));
 
   // Then
@@ -1240,4 +1291,115 @@ it('segnala errori di registrazione vocale nello slice feedback se onVoiceError 
 
   // Then
   expect(store.getState().feedback.errore).toBe('Accesso al microfono negato.');
+});
+
+it('espande TransferStatusIndicator da tastiera su focus, chiude con Escape ripristinando il focus senza riaprire e supporta tap/outside tap su mobile (#32)', () => {
+  // Given: trasferimento foto in ricezione (senza % -> anello indeterminato)
+  class TestPointerEvent extends MouseEvent {
+    readonly pointerId: number;
+    readonly pointerType: string;
+    constructor(
+      type: string,
+      init: MouseEventInit & { pointerId?: number; pointerType?: string } = {},
+    ) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 1;
+      this.pointerType = init.pointerType ?? 'touch';
+    }
+  }
+  vi.stubGlobal('PointerEvent', TestPointerEvent);
+  album.foto = [];
+  const store = createTestStore();
+  store.dispatch(
+    progressoAlbumCambiato({
+      tacitusId,
+      testo: 'Ricezione foto 1/3',
+    }),
+  );
+  const { container } = render(
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  const indicator = container.querySelector('.transfer-status-indicator')!;
+  const trigger = screen.getByRole('button', { name: 'Ricezione foto 1/3' });
+  const arc = container.querySelector('.transfer-status-ring-arc');
+
+  // Then: anello indeterminato e chiuso di default
+  expect(arc?.classList.contains('is-indeterminate')).toBe(true);
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByRole('button', { name: 'Interrompi album' })).toBeNull();
+
+  // When: focus da tastiera sul trigger
+  fireEvent.focus(trigger);
+
+  // Then: apre la barra espansa con il pulsante di annullamento raggiungibile via Tab
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  const cancelBtn = screen.getByRole('button', { name: 'Interrompi album' });
+  cancelBtn.focus();
+  expect(document.activeElement).toBe(cancelBtn);
+
+  // When: preme Escape mentre il focus è dentro il popover
+  fireEvent.keyDown(document, { key: 'Escape' });
+
+  // Then: chiude il popover e riporta il focus sul trigger senza riaprirlo
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByRole('button', { name: 'Interrompi album' })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+
+  // When: su mobile pointerEnter touch viene ignorato; tap apre e tap successivo chiude
+  fireEvent.pointerEnter(indicator, { pointerType: 'touch' });
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+  fireEvent.pointerDown(trigger, { pointerType: 'touch' });
+  fireEvent.focus(trigger);
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  expect(
+    screen.getByRole('button', { name: 'Interrompi album' }),
+  ).toBeDefined();
+
+  // When: tap fuori dal contenitore
+  fireEvent.pointerDown(document.body, { pointerType: 'touch' });
+
+  // Then: si chiude
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByRole('button', { name: 'Interrompi album' })).toBeNull();
+
+  // When: riapre con tap e tocca di nuovo il trigger -> richiude
+  fireEvent.pointerDown(trigger, { pointerType: 'touch' });
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.pointerDown(trigger, { pointerType: 'touch' });
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+  // When: trasferimento file generico (non foto/album) -> etichetta Interrompi trasferimento e stato chiuso al riavvio
+  act(() => {
+    store.dispatch(progressoAlbumCambiato({ tacitusId, testo: undefined }));
+  });
+  expect(container.querySelector('.transfer-status-indicator')).toBeNull();
+  act(() => {
+    store.dispatch(
+      progressoAlbumCambiato({ tacitusId, testo: 'Invio report.pdf · 40%' }),
+    );
+  });
+  const fileTrigger = screen.getByRole('button', {
+    name: 'Invio report.pdf · 40%',
+  });
+  expect(fileTrigger.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(fileTrigger);
+  expect(
+    screen.getByRole('button', { name: 'Interrompi trasferimento' }),
+  ).toBeDefined();
 });
