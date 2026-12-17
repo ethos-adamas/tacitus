@@ -13,6 +13,7 @@ type FsModule = {
     options: { withFileTypes: true },
   ) => DirentLike[];
   readFileSync: (filePath: string, encoding: 'utf8') => string;
+  statSync: (filePath: string) => { size: number };
 };
 
 type PathModule = {
@@ -222,6 +223,76 @@ const fileStem = (relPath: string): string => {
 
 const dirBasename = (relPath: string): string =>
   relPath.slice(relPath.lastIndexOf('/') + 1).toLowerCase();
+
+const MAX_CALL_SUBSYSTEM_FILE_LOC = 900;
+const MAX_WASM_BINARY_BYTES = 665_600;
+
+const resolveExistingProductionTarget = (
+  resolvedBase: string,
+  productionFileSet: ReadonlySet<string>,
+): string | undefined => {
+  const normalized = resolvedBase.replace(/\.js$/, '');
+  const candidates = [
+    resolvedBase,
+    `${normalized}.ts`,
+    `${normalized}.tsx`,
+    `${normalized}/index.ts`,
+    `${normalized}/index.tsx`,
+  ];
+  return candidates.find(candidate => productionFileSet.has(candidate));
+};
+
+const findStronglyConnectedCycles = (
+  adjacency: ReadonlyMap<string, readonly string[]>,
+): string[][] => {
+  let currentIndex = 0;
+  const indices = new Map<string, number>();
+  const lowlink = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const cycles: string[][] = [];
+
+  const strongConnect = (node: string): void => {
+    indices.set(node, currentIndex);
+    lowlink.set(node, currentIndex);
+    currentIndex += 1;
+    stack.push(node);
+    onStack.add(node);
+
+    for (const neighbor of adjacency.get(node) ?? []) {
+      if (neighbor === node) {
+        cycles.push([node, node]);
+      }
+      if (!indices.has(neighbor)) {
+        strongConnect(neighbor);
+        lowlink.set(node, Math.min(lowlink.get(node)!, lowlink.get(neighbor)!));
+      } else if (onStack.has(neighbor)) {
+        lowlink.set(node, Math.min(lowlink.get(node)!, indices.get(neighbor)!));
+      }
+    }
+
+    if (lowlink.get(node) === indices.get(node)) {
+      const component: string[] = [];
+      while (stack.length > 0) {
+        const member = stack.pop()!;
+        onStack.delete(member);
+        component.push(member);
+        if (member === node) break;
+      }
+      if (component.length > 1) {
+        component.sort();
+        cycles.push(component);
+      }
+    }
+  };
+
+  for (const node of adjacency.keys()) {
+    if (!indices.has(node)) {
+      strongConnect(node);
+    }
+  }
+  return cycles;
+};
 
 describe('Automated Architectural Fitness Functions (Frontend)', () => {
   it('Fitness 1 — mantiene chiuso il layer domain/ senza dipendenze verso application, infrastructure, ui, generated o framework', async () => {
@@ -498,5 +569,174 @@ describe('Automated Architectural Fitness Functions (Frontend)', () => {
     expect(functionDeclViolations).toEqual([]);
     expect(linearFindViolations).toEqual([]);
     expect(woffViolations).toEqual([]);
+  });
+
+  it('Fitness 6 — impedisce import verso src/application/ da qualsiasi file di produzione in src/infrastructure/', async () => {
+    // Given: tutti i file sorgente non-test sotto frontend/src/infrastructure/
+    const { fs, path } = await loadNodeModules();
+    const frontendRoot = resolveFrontendRoot(fs, path);
+    const { files } = walkDirectory(
+      fs,
+      path,
+      frontendRoot,
+      'src/infrastructure',
+    );
+    const infraFiles = files.filter(
+      relPath => isTsOrTsxFile(relPath) && !isTestFile(relPath),
+    );
+
+    // When: si controllano tutti gli import dei moduli infrastrutturali
+    const violations: string[] = [];
+    for (const relPath of infraFiles) {
+      const content = fs.readFileSync(path.join(frontendRoot, relPath), 'utf8');
+      for (const { specifier } of extractModuleSpecifiers(content)) {
+        const resolved = resolveImportTarget(
+          path,
+          frontendRoot,
+          relPath,
+          specifier,
+        );
+        const importsApplication =
+          specifier.startsWith('@/application/') ||
+          specifier === '@/application' ||
+          (resolved?.startsWith('src/application/') ?? false) ||
+          resolved === 'src/application';
+        if (importsApplication) {
+          violations.push(`${relPath} -> '${specifier}'`);
+        }
+      }
+    }
+
+    // Then: nessun modulo in src/infrastructure/ dipende da src/application/
+    expect(infraFiles.length).toBeGreaterThan(0);
+    expect(violations).toEqual([]);
+  });
+
+  it('Fitness 7 — verifica assenza di cicli di import circolari (Tarjan SCC) tra tutti i file di produzione TS/TSX in frontend/src/', async () => {
+    // Given: il grafo completo delle dipendenze tra tutti i file di produzione TS/TSX
+    const { fs, path } = await loadNodeModules();
+    const frontendRoot = resolveFrontendRoot(fs, path);
+    const { files } = walkDirectory(fs, path, frontendRoot, 'src');
+    const productionFiles = files.filter(
+      relPath =>
+        isTsOrTsxFile(relPath) &&
+        !isTestFile(relPath) &&
+        !isGeneratedFile(relPath),
+    );
+    const productionFileSet = new Set(productionFiles);
+    const adjacency = new Map<string, string[]>();
+
+    // When: si costruiscono gli archi del grafo e si calcolano le componenti fortemente connesse
+    for (const relPath of productionFiles) {
+      const content = fs.readFileSync(path.join(frontendRoot, relPath), 'utf8');
+      const neighbors = new Set<string>();
+      for (const { specifier } of extractModuleSpecifiers(content)) {
+        const resolvedBase = resolveImportTarget(
+          path,
+          frontendRoot,
+          relPath,
+          specifier,
+        );
+        if (!resolvedBase) continue;
+        const target = resolveExistingProductionTarget(
+          resolvedBase,
+          productionFileSet,
+        );
+        if (target) {
+          neighbors.add(target);
+        }
+      }
+      adjacency.set(relPath, [...neighbors].sort());
+    }
+    const cycles = findStronglyConnectedCycles(adjacency);
+
+    // Then: 0 cicli di import (nessuna SCC con dimensione > 1)
+    expect(productionFiles.length).toBeGreaterThan(0);
+    expect(cycles).toEqual([]);
+  });
+
+  it('Fitness 8 — vieta file *Manager.ts / *Helpers.ts e impone un limite <= 900 LOC ai moduli di chiamata', async () => {
+    // Given: tutti i file sorgente di produzione in frontend/src/ e nei moduli calls/
+    const { fs, path } = await loadNodeModules();
+    const frontendRoot = resolveFrontendRoot(fs, path);
+    const { files } = walkDirectory(fs, path, frontendRoot, 'src');
+    const productionFiles = files.filter(
+      relPath =>
+        isTsOrTsxFile(relPath) &&
+        !isTestFile(relPath) &&
+        !isGeneratedFile(relPath),
+    );
+
+    // When: si controllano nomi *Manager.ts / *Helpers.ts e il conteggio righe di calls/
+    const forbiddenFilenamePattern = /(?:Manager|Helpers)\.tsx?$/;
+    const filenameViolations = productionFiles.filter(relPath =>
+      forbiddenFilenamePattern.test(relPath),
+    );
+    const callFiles = productionFiles.filter(
+      relPath =>
+        relPath.startsWith('src/infrastructure/calls/') ||
+        relPath.startsWith('src/ui/calls/'),
+    );
+    const locViolations: string[] = [];
+    for (const relPath of callFiles) {
+      const content = fs.readFileSync(path.join(frontendRoot, relPath), 'utf8');
+      const loc = content.split('\n').length;
+      if (loc > MAX_CALL_SUBSYSTEM_FILE_LOC) {
+        locViolations.push(`${relPath}: ${loc} LOC`);
+      }
+    }
+
+    // Then: 0 nomi vietati e ogni modulo calls/ rispetta il tetto di 900 righe
+    expect(callFiles.length).toBeGreaterThan(0);
+    expect(filenameViolations).toEqual([]);
+    expect(locViolations).toEqual([]);
+  });
+
+  it('Fitness 9 — garantisce budget binario WASM <= 650 KiB e assenza totale di ECDH classico in security/ e secure-session/', async () => {
+    // Given: il binario WASM generato e i moduli crittografici di produzione
+    const { fs, path } = await loadNodeModules();
+    const frontendRoot = resolveFrontendRoot(fs, path);
+    const wasmPath = path.join(
+      frontendRoot,
+      'src/generated/tacitus_protocol_bg.wasm',
+    );
+    const securityWalk = walkDirectory(
+      fs,
+      path,
+      frontendRoot,
+      'src/infrastructure/security',
+    );
+    const secureSessionWalk = walkDirectory(
+      fs,
+      path,
+      frontendRoot,
+      'src/infrastructure/secure-session',
+    );
+    const cryptoFiles = [
+      ...securityWalk.files,
+      ...secureSessionWalk.files,
+    ].filter(relPath => isTsOrTsxFile(relPath) && !isTestFile(relPath));
+
+    // When: si misura la dimensione del binario WASM e si cercano utilizzi di 'ECDH' / "ECDH"
+    expect(fs.existsSync(wasmPath), `Binario WASM mancante: ${wasmPath}`).toBe(
+      true,
+    );
+    const wasmBytes = fs.statSync(wasmPath).size;
+
+    const classicalEcdhPattern = /['"]ECDH['"]/;
+    const ecdhViolations: string[] = [];
+    for (const relPath of cryptoFiles) {
+      const content = fs.readFileSync(path.join(frontendRoot, relPath), 'utf8');
+      const withoutComments = stripJsComments(content);
+      if (classicalEcdhPattern.test(withoutComments)) {
+        ecdhViolations.push(relPath);
+      }
+    }
+
+    // Then: il WASM non supera 650 KiB (665_600 B) e vi sono 0 usi di ECDH classico
+    expect(wasmBytes).toBeGreaterThan(0);
+    expect(wasmBytes).toBeLessThanOrEqual(MAX_WASM_BINARY_BYTES);
+    expect(cryptoFiles.length).toBeGreaterThan(0);
+    expect(ecdhViolations).toEqual([]);
   });
 });

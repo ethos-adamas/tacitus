@@ -1,15 +1,15 @@
 const textEncoder = new TextEncoder();
 
-export const SFRAME_HKDF_SALT = textEncoder.encode('tacitus-sframe-v4');
-export const SFRAME_KEY_INFO = textEncoder.encode('aes-128-gcm-key');
-export const SFRAME_IV_INFO = textEncoder.encode('aes-128-gcm-iv');
+export const SFRAME_HKDF_SALT = textEncoder.encode('tacitus-sframe-v5');
+export const SFRAME_KEY_INFO = textEncoder.encode('aes-256-gcm-key');
+export const SFRAME_IV_INFO = textEncoder.encode('aes-256-gcm-iv');
 export const SFRAME_RATCHET_SALT = textEncoder.encode(
-  'tacitus-sframe-ratchet-v4',
+  'tacitus-sframe-ratchet-v5',
 );
 export const SFRAME_RATCHET_INFO = textEncoder.encode('next-epoch');
-export const SFRAME_PEER_HKDF_SALT = textEncoder.encode(
-  'tacitus-sframe-peer-v4',
-);
+export const SFRAME_PEER_SALT = textEncoder.encode('tacitus-sframe-peer-v5');
+export const SFRAME_PEER_HKDF_SALT = SFRAME_PEER_SALT;
+export const SFRAME_HKDF_HASH = 'SHA-384' as const;
 export const SFRAME_REPLAY_WINDOW = 128n;
 export const SFRAME_SECRET_LEN = 32;
 
@@ -126,17 +126,17 @@ export const deriveSFrameEpochMaterial = async (
     crypto.subtle.deriveBits(
       {
         name: 'HKDF',
-        hash: 'SHA-256',
+        hash: SFRAME_HKDF_HASH,
         salt: toOwnedBuffer(SFRAME_HKDF_SALT),
         info: toOwnedBuffer(SFRAME_KEY_INFO),
       },
       ikm,
-      128,
+      256,
     ),
     crypto.subtle.deriveBits(
       {
         name: 'HKDF',
-        hash: 'SHA-256',
+        hash: SFRAME_HKDF_HASH,
         salt: toOwnedBuffer(SFRAME_HKDF_SALT),
         info: toOwnedBuffer(SFRAME_IV_INFO),
       },
@@ -172,7 +172,7 @@ export const ratchetSFrameEpochSecret = async (
     const nextBits = await crypto.subtle.deriveBits(
       {
         name: 'HKDF',
-        hash: 'SHA-256',
+        hash: SFRAME_HKDF_HASH,
         salt: toOwnedBuffer(SFRAME_RATCHET_SALT),
         info: toOwnedBuffer(SFRAME_RATCHET_INFO),
       },
@@ -204,8 +204,8 @@ export const derivePerPeerEpochSecret = async (
     const derivedBits = await crypto.subtle.deriveBits(
       {
         name: 'HKDF',
-        hash: 'SHA-256',
-        salt: toOwnedBuffer(SFRAME_PEER_HKDF_SALT),
+        hash: SFRAME_HKDF_HASH,
+        salt: toOwnedBuffer(SFRAME_PEER_SALT),
         info: toOwnedBuffer(textEncoder.encode(`peer:${peerKey}`)),
       },
       ikm,

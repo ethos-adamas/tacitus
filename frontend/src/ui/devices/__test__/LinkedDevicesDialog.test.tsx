@@ -173,15 +173,16 @@ describe('LinkedDevicesDialog — UI paritaria e pulizia microcopy', () => {
     });
   });
 
-  it('autorizza un codice tacitus-pair://v2 direttamente senza Passkey', async () => {
+  it('autorizza un codice tacitus-pair://v3 direttamente senza Passkey', async () => {
     // Given
     renderDialog();
-    const v2Code = creaCodiceAccoppiamento({
-      v: 2,
+    const v3Code = creaCodiceAccoppiamento({
+      v: 3,
+      tacitusId: aliceId,
       deviceId: '12345-6789A-BCDEF-GHJKM-NPQRS1',
-      devicePublicKey: 'DEVICE_PUB',
-      ephPublicKey: 'EPH_PUB',
       label: 'Tablet',
+      commitment:
+        '831d24a08fa6a9f5c8cc93f3225f74f3030c63a3bdcec03db31ecee85489541b',
     });
 
     // When
@@ -189,7 +190,7 @@ describe('LinkedDevicesDialog — UI paritaria e pulizia microcopy', () => {
       screen.getByPlaceholderText(
         'Incolla il codice generato dall’altro dispositivo',
       ),
-      { target: { value: v2Code } },
+      { target: { value: v3Code } },
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Aggiungi dispositivo' }),
@@ -197,7 +198,7 @@ describe('LinkedDevicesDialog — UI paritaria e pulizia microcopy', () => {
 
     // Then
     await waitFor(() => {
-      expect(autorizzaDispositivoDaCodiceMock).toHaveBeenCalledWith(v2Code);
+      expect(autorizzaDispositivoDaCodiceMock).toHaveBeenCalledWith(v3Code);
     });
   });
 

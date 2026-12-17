@@ -5,13 +5,15 @@ import {
   copyTextToClipboard,
   extractTacitusIdInput,
 } from '../../infrastructure/contacts/contactLink';
-import { toBase64Url } from '../../infrastructure/encoding/base64Url';
 import {
   createPendingDevicePairing,
   type BrowserIdentity,
   type PendingDevicePairing,
 } from '../../infrastructure/identity/identityProvider';
-import { probeLinkedDeviceAuthorization } from '../../infrastructure/relay/relayConnection';
+import {
+  probeLinkedDeviceAuthorization,
+  publishPairingPrekeyBundle,
+} from '../../infrastructure/relay/relayConnection';
 import { avvisoMostrato } from '../store/feedbackSlice';
 import { useDispatch } from '../store/hooks';
 
@@ -97,12 +99,21 @@ export const useDevicePairingFlow = ({
         if (!mountedRef.current || generationRef.current !== generation) {
           return false;
         }
+        const published = await publishPairingPrekeyBundle(pairing);
+        if (!mountedRef.current || generationRef.current !== generation) {
+          return false;
+        }
+        if (published.commitment !== pairing.commitment) {
+          throw new Error(
+            'Impronta crittografica del dispositivo non corrispondente.',
+          );
+        }
         const code = creaCodiceAccoppiamento({
-          v: 2,
+          v: 3,
+          tacitusId: pairing.tacitusId,
           deviceId: pairing.deviceId,
-          devicePublicKey: toBase64Url(pairing.devicePublicKey),
-          ephPublicKey: toBase64Url(pairing.ephPublicKey),
           label: pairing.label,
+          commitment: published.commitment,
         });
         setPendingDevice(pairing);
         setPairingCode(code);

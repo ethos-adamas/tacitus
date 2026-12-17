@@ -41,6 +41,7 @@ import {
   reazioneGruppoApplicata,
   relayConnesso,
   relayDisconnesso,
+  revocheGruppoApplicate,
   sessioniGruppoRipristinate,
   statoGruppoApplicato,
 } from './eventi';
@@ -690,6 +691,37 @@ const gruppiSlice = createSlice({
         state.presenzePerGruppo[payload.groupId] = presenze;
         state.dispositiviOnlinePerMembro[payload.groupId] =
           dispositiviPerMembro;
+      })
+      .addCase(revocheGruppoApplicate, (state, { payload }) => {
+        const gruppo = state.perGruppo[payload.groupId];
+        if (!gruppo || gruppo.stato !== 'attivo') return;
+        for (const revoca of payload.revoche) {
+          const prev = gruppo.revoche[revoca.targetId];
+          if (!prev || revoca.epoca > prev.epoca) {
+            gruppo.revoche[revoca.targetId] = revoca;
+          }
+          gruppo.epocaCorrente = Math.max(gruppo.epocaCorrente, revoca.epoca);
+          if (
+            gruppo.membri[revoca.targetId] &&
+            gruppo.membri[revoca.targetId].epoca <= revoca.epoca
+          ) {
+            delete gruppo.membri[revoca.targetId];
+            if (state.presenzePerGruppo[payload.groupId]) {
+              delete state.presenzePerGruppo[payload.groupId][revoca.targetId];
+            }
+            if (state.dispositiviOnlinePerMembro[payload.groupId]) {
+              delete state.dispositiviOnlinePerMembro[payload.groupId][
+                revoca.targetId
+              ];
+            }
+          }
+          if (
+            gruppo.invitatiInAttesa[revoca.targetId] &&
+            gruppo.invitatiInAttesa[revoca.targetId].epoca <= revoca.epoca
+          ) {
+            delete gruppo.invitatiInAttesa[revoca.targetId];
+          }
+        }
       })
       .addCase(membroGruppoOnlineRicevuto, (state, { payload }) => {
         const gruppo = state.perGruppo[payload.groupId];

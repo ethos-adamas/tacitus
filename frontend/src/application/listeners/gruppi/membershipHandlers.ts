@@ -31,6 +31,8 @@ import {
   membroGruppoUscitoRicevuto,
   relayConnesso,
   relayDisconnesso,
+  revocheGruppoApplicate,
+  revocheGruppoSincronizzateRicevute,
   statoCrittograficoAggiornato,
   statoGruppoApplicato,
   statoGruppoRicevuto,
@@ -386,6 +388,21 @@ export const registerGroupMembershipListeners = (
         }),
       );
 
+      if (
+        payload.totalRevocations !== undefined &&
+        payload.totalRevocations > payload.revoche.length
+      ) {
+        try {
+          ctx.relayAttivo().sincronizzaRevocheGruppo?.({
+            groupId: payload.groupId,
+            offset: payload.revoche.length,
+            revocations: [],
+          });
+        } catch {
+          // Best-effort revocation pagination; state already synced for current page.
+        }
+      }
+
       const nextState = getState() as RootState;
       const gruppo = nextState.gruppi.perGruppo[payload.groupId];
       if (!gruppo || gruppo.stato !== 'attivo') return;
@@ -472,6 +489,96 @@ export const registerGroupMembershipListeners = (
         flushGroupOutbox(ctx, payload.groupId, getState, dispatch);
       }
       dispatch(statoCrittograficoAggiornato());
+    },
+  });
+
+  startListening({
+    actionCreator: revocheGruppoSincronizzateRicevute,
+    effect: ({ payload }, { dispatch, getState }) => {
+      const state = getState() as RootState;
+      const gruppo = state.gruppi.perGruppo[payload.groupId];
+      if (!gruppo || gruppo.stato !== 'attivo') return;
+
+      let creatorPublicKeyBytes: Uint8Array;
+      try {
+        creatorPublicKeyBytes = fromBase64Url(
+          gruppo.certificatoMembro.creatorePublicKey,
+        );
+      } catch {
+        return;
+      }
+      const verifiedRevocations = withVerifiedCreatorIdentity(
+        gruppo.creatoreId,
+        gruppo.certificatoMembro.creatoreIdentityNickname ??
+          gruppo.certificatoMembro.creatoreNickname,
+        creatorPublicKeyBytes,
+        verifier => {
+          const valid: RevocaGruppo[] = [];
+          for (const rev of payload.revoche) {
+            try {
+              verifier.verifyRevoke(
+                payload.groupId,
+                rev.targetId,
+                rev.epoca,
+                fromBase64Url(rev.firma),
+              );
+              valid.push(rev);
+            } catch {
+              continue;
+            }
+          }
+          return valid;
+        },
+      );
+      if (verifiedRevocations === undefined) return;
+
+      const ownId = ctx.ownIdFromState(state);
+      const ownRevoked = verifiedRevocations.find(r => r.targetId === ownId);
+      if (ownRevoked && ownRevoked.epoca >= gruppo.certificatoMembro.epoca) {
+        ctx.clearGroupSyncState(payload.groupId);
+        ctx.sessioniGruppo.eliminaGruppo(payload.groupId);
+        dispatch(
+          gruppoStatoCambiato({
+            groupId: payload.groupId,
+            stato: 'rimosso',
+          }),
+        );
+        return;
+      }
+
+      if (verifiedRevocations.length > 0) {
+        dispatch(
+          revocheGruppoApplicate({
+            groupId: payload.groupId,
+            revoche: verifiedRevocations,
+          }),
+        );
+        syncGroupSessions(
+          ctx,
+          payload.groupId,
+          getState() as RootState,
+          dispatch,
+          getState,
+        );
+        dispatch(statoCrittograficoAggiornato());
+      }
+
+      const nextOffset = payload.offset + payload.revoche.length;
+      if (
+        payload.haAltre &&
+        payload.revoche.length > 0 &&
+        nextOffset < payload.totale
+      ) {
+        try {
+          ctx.relayAttivo().sincronizzaRevocheGruppo?.({
+            groupId: payload.groupId,
+            offset: nextOffset,
+            revocations: [],
+          });
+        } catch {
+          // Best-effort revocation pagination.
+        }
+      }
     },
   });
 

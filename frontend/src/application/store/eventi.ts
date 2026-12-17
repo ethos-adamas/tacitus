@@ -222,6 +222,7 @@ export const statoGruppoRicevuto = createAction<{
   membri: Array<MembroGruppo & { online?: boolean; deviceIds?: string[] }>;
   membriAutoritativi?: boolean;
   revoche: RevocaGruppo[];
+  totalRevocations?: number;
   creatoIl?: number;
 }>('gruppi/statoGruppoRicevuto');
 
@@ -234,6 +235,19 @@ export const statoGruppoApplicato = createAction<{
   revoche: RevocaGruppo[];
   creatoIl?: number;
 }>('gruppi/statoGruppoApplicato');
+
+export const revocheGruppoSincronizzateRicevute = createAction<{
+  groupId: GroupId;
+  offset: number;
+  totale: number;
+  haAltre: boolean;
+  revoche: RevocaGruppo[];
+}>('gruppi/revocheGruppoSincronizzateRicevute');
+
+export const revocheGruppoApplicate = createAction<{
+  groupId: GroupId;
+  revoche: RevocaGruppo[];
+}>('gruppi/revocheGruppoApplicate');
 
 export const membroGruppoOnlineRicevuto = createAction<{
   groupId: GroupId;

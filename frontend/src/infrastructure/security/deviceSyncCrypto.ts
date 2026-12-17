@@ -2,31 +2,45 @@ import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 import {
   sign,
-  unsealIdentityPkcs8,
+  unsealIdentityMaterial,
   type LocalIdentity,
 } from '../identity/identityProvider';
 import {
+  MLDSA65_SEED_BYTES,
+  pqOpenPairingBundle,
+  pqSealPairingBundle,
+} from '../protocol/protocolAdapter';
+import {
   createMonotonicTimestampGenerator,
   createReplayGuard,
-  deriveEcdhAesGcmKey,
-  generateEcdhP256KeyPair,
+  decapsulateHybridAesGcmKey,
+  encapsulateHybridAesGcmKey,
   generateHandshakeNonce,
+  generateHybridKemPair,
+  isValidHybridKemCtB64,
+  isValidHybridKemEkB64,
+  isValidHybridSignatureB64,
+  isValidNonceB64,
   openAesGcmBytes,
   sealAesGcmBytes,
   toArrayBufferBytes,
-  verifyEcdsaP256Signature,
+  verifyHybridIdentitySignature,
 } from './signedEcdhChannel';
 
-const HANDSHAKE_PREFIX = new TextEncoder().encode(
-  'tacitus/device-sync-ecdh/v2',
+const HANDSHAKE_OFFER_PREFIX = new TextEncoder().encode(
+  'tacitus/device-sync-pq/offer/v5',
 );
-const HKDF_SALT = new TextEncoder().encode('tacitus/device-sync-salt/v2');
-const SYNC_AAD = new TextEncoder().encode('tacitus/device-sync-frame/v1');
+const HANDSHAKE_ANSWER_PREFIX = new TextEncoder().encode(
+  'tacitus/device-sync-pq/answer/v5',
+);
+const HKDF_SALT = new TextEncoder().encode('tacitus/device-sync-salt/v5');
+const SYNC_AAD = new TextEncoder().encode('tacitus/device-sync-frame/v5');
 const ACCOUNT_SYNC_HKDF_SALT = new TextEncoder().encode(
-  'tacitus/account-sync/v1',
+  'tacitus/account-sync/v5',
 );
-const PAIR_HKDF_SALT = new TextEncoder().encode('tacitus/device-pair/v2');
 const PAIR_MAX_KEY_BUNDLE_BYTES = 32 * 1024;
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
 
 export type AccountSyncContext = Readonly<{
   tacitusId: TacitusId;
@@ -34,12 +48,28 @@ export type AccountSyncContext = Readonly<{
   toDeviceId: string;
 }>;
 
-export type SyncHandshakeMessage = {
-  kind: 'sync.ecdh';
-  ephemeralPublicKey: string;
+export type SyncHandshakeOffer = {
+  kind: 'sync.pq.offer';
+  ephKemEk: string;
   handshakeNonce: string;
   sessionTimestamp: number;
   signature: string;
+};
+
+export type SyncHandshakeAnswer = {
+  kind: 'sync.pq.answer';
+  ephKemCt: string;
+  offerNonce: string;
+  handshakeNonce: string;
+  sessionTimestamp: number;
+  signature: string;
+};
+
+export type SyncHandshakeMessage = SyncHandshakeOffer | SyncHandshakeAnswer;
+
+export type PeerSyncHandshakeResult = {
+  readonly key?: CryptoKey;
+  readonly reply?: SyncHandshakeMessage;
 };
 
 type EncryptedSyncFrame = {
@@ -54,79 +84,118 @@ type EncryptedAccountSyncFrame = {
   ct: string;
 };
 
-type LocalHandshakeState = {
-  privateKey: CryptoKey;
-  publicKeyRaw: Uint8Array;
+type LocalOfferState = {
+  ekB64: string;
+  skB64: string;
   handshakeNonce: string;
   handshakeNonceRaw: Uint8Array;
+  offerMessage?: SyncHandshakeOffer;
 };
 
-const localHandshakesByScope = new Map<string, Promise<LocalHandshakeState>>();
+const localOffersByScope = new Map<string, LocalOfferState>();
 const peerSyncKeys = new Map<string, CryptoKey>();
 let accountSyncKeyCache = new WeakMap<LocalIdentity, Promise<CryptoKey>>();
 const replayGuard = createReplayGuard();
 const monotonicTimestamps = createMonotonicTimestampGenerator();
 
-const buildHandshakePayload = (
+const buildOfferPayload = (
   tacitusId: string,
   deviceId: string,
-  ephemeralPublicKey: Uint8Array,
+  ephKemEk: Uint8Array,
   handshakeNonce: Uint8Array,
   sessionTimestamp: number,
 ): Uint8Array => {
-  const meta = new TextEncoder().encode(`|${tacitusId}|${deviceId}|`);
-  const tsBytes = new TextEncoder().encode(`|${sessionTimestamp}`);
+  const meta = utf8Encoder.encode(`|${tacitusId}|${deviceId}|`);
+  const tsBytes = utf8Encoder.encode(`|${sessionTimestamp}`);
   const payload = new Uint8Array(
-    HANDSHAKE_PREFIX.length +
+    HANDSHAKE_OFFER_PREFIX.length +
       meta.length +
-      ephemeralPublicKey.length +
+      ephKemEk.length +
       handshakeNonce.length +
       tsBytes.length,
   );
   let offset = 0;
-  payload.set(HANDSHAKE_PREFIX, offset);
-  offset += HANDSHAKE_PREFIX.length;
+  payload.set(HANDSHAKE_OFFER_PREFIX, offset);
+  offset += HANDSHAKE_OFFER_PREFIX.length;
   payload.set(meta, offset);
   offset += meta.length;
-  payload.set(ephemeralPublicKey, offset);
-  offset += ephemeralPublicKey.length;
+  payload.set(ephKemEk, offset);
+  offset += ephKemEk.length;
   payload.set(handshakeNonce, offset);
   offset += handshakeNonce.length;
   payload.set(tsBytes, offset);
   return payload;
 };
 
-const getOrCreateLocalHandshake = (
-  scope: string,
-): Promise<LocalHandshakeState> => {
-  const existing = localHandshakesByScope.get(scope);
+const buildAnswerPayload = (
+  tacitusId: string,
+  responderDeviceId: string,
+  initiatorDeviceId: string,
+  ephKemCt: Uint8Array,
+  offerNonce: Uint8Array,
+  handshakeNonce: Uint8Array,
+  sessionTimestamp: number,
+): Uint8Array => {
+  const meta = utf8Encoder.encode(
+    `|${tacitusId}|${responderDeviceId}|${initiatorDeviceId}|`,
+  );
+  const tsBytes = utf8Encoder.encode(`|${sessionTimestamp}`);
+  const payload = new Uint8Array(
+    HANDSHAKE_ANSWER_PREFIX.length +
+      meta.length +
+      ephKemCt.length +
+      offerNonce.length +
+      handshakeNonce.length +
+      tsBytes.length,
+  );
+  let offset = 0;
+  payload.set(HANDSHAKE_ANSWER_PREFIX, offset);
+  offset += HANDSHAKE_ANSWER_PREFIX.length;
+  payload.set(meta, offset);
+  offset += meta.length;
+  payload.set(ephKemCt, offset);
+  offset += ephKemCt.length;
+  payload.set(offerNonce, offset);
+  offset += offerNonce.length;
+  payload.set(handshakeNonce, offset);
+  offset += handshakeNonce.length;
+  payload.set(tsBytes, offset);
+  return payload;
+};
+
+const buildSyncHkdfInfo = (
+  tacitusId: string,
+  initiatorDeviceId: string,
+  responderDeviceId: string,
+  offerNonce: string,
+  answerNonce: string,
+): Uint8Array =>
+  utf8Encoder.encode(
+    `tacitus/device-sync-aes/v5|${tacitusId}|${initiatorDeviceId}|${responderDeviceId}|${offerNonce}|${answerNonce}`,
+  );
+
+const getOrCreateLocalOffer = (scope: string): LocalOfferState => {
+  const existing = localOffersByScope.get(scope);
   if (existing) return existing;
-  const created = (async () => {
-    const pair = await generateEcdhP256KeyPair();
-    const nonce = generateHandshakeNonce();
-    return {
-      privateKey: pair.privateKey,
-      publicKeyRaw: pair.publicKeyRaw,
-      handshakeNonce: nonce.b64,
-      handshakeNonceRaw: nonce.raw,
-    };
-  })();
-  localHandshakesByScope.set(scope, created);
-  void created.catch(() => {
-    if (localHandshakesByScope.get(scope) === created) {
-      localHandshakesByScope.delete(scope);
-    }
-  });
-  return created;
+  const pair = generateHybridKemPair();
+  const nonce = generateHandshakeNonce();
+  const state: LocalOfferState = {
+    ekB64: pair.ekB64,
+    skB64: pair.skB64,
+    handshakeNonce: nonce.b64,
+    handshakeNonceRaw: nonce.raw,
+  };
+  localOffersByScope.set(scope, state);
+  return state;
 };
 
 export const resetDeviceSyncSession = (): void => {
-  localHandshakesByScope.clear();
+  localOffersByScope.clear();
   peerSyncKeys.clear();
 };
 
 export const resetDeviceSyncCrypto = (): void => {
-  localHandshakesByScope.clear();
+  localOffersByScope.clear();
   peerSyncKeys.clear();
   accountSyncKeyCache = new WeakMap();
   replayGuard.clear();
@@ -136,9 +205,9 @@ export const resetDeviceSyncCrypto = (): void => {
 export const deletePeerSyncKey = (peerDeviceId: string): void => {
   peerSyncKeys.delete(peerDeviceId);
   const suffix = `::${peerDeviceId}`;
-  for (const key of Array.from(localHandshakesByScope.keys())) {
+  for (const key of Array.from(localOffersByScope.keys())) {
     if (key.endsWith(suffix)) {
-      localHandshakesByScope.delete(key);
+      localOffersByScope.delete(key);
     }
   }
 };
@@ -153,28 +222,40 @@ export const createSignedSyncHandshake = async (
   identity: LocalIdentity,
   localDeviceId: string,
   peerDeviceId?: string,
-): Promise<SyncHandshakeMessage> => {
+): Promise<SyncHandshakeOffer> => {
   const scope = peerDeviceId
     ? `${localDeviceId}::${peerDeviceId}`
     : localDeviceId;
-  const { publicKeyRaw, handshakeNonce, handshakeNonceRaw } =
-    await getOrCreateLocalHandshake(scope);
+  const offerState = getOrCreateLocalOffer(scope);
   const sessionTimestamp = monotonicTimestamps.next();
-  const payload = buildHandshakePayload(
+  const payload = buildOfferPayload(
     identity.tacitusId,
     localDeviceId,
-    publicKeyRaw,
-    handshakeNonceRaw,
+    fromBase64Url(offerState.ekB64),
+    offerState.handshakeNonceRaw,
     sessionTimestamp,
   );
-  const signature = await sign(identity, payload);
-  return {
-    kind: 'sync.ecdh',
-    ephemeralPublicKey: toBase64Url(publicKeyRaw),
-    handshakeNonce,
+  let signature: Uint8Array;
+  try {
+    signature = await sign(identity, payload);
+  } catch (err) {
+    if (
+      localOffersByScope.get(scope) === offerState &&
+      !offerState.offerMessage
+    ) {
+      localOffersByScope.delete(scope);
+    }
+    throw err;
+  }
+  const message: SyncHandshakeOffer = {
+    kind: 'sync.pq.offer',
+    ephKemEk: offerState.ekB64,
+    handshakeNonce: offerState.handshakeNonce,
     sessionTimestamp,
     signature: toBase64Url(signature),
   };
+  offerState.offerMessage = message;
+  return message;
 };
 
 export const parseSyncHandshake = (
@@ -191,46 +272,62 @@ export const parseSyncHandshake = (
     }
     const obj = parsed as Record<string, unknown>;
     if (
-      obj.kind !== 'sync.ecdh' ||
-      typeof obj.ephemeralPublicKey !== 'string' ||
       typeof obj.handshakeNonce !== 'string' ||
+      !isValidNonceB64(obj.handshakeNonce) ||
       typeof obj.sessionTimestamp !== 'number' ||
       !Number.isSafeInteger(obj.sessionTimestamp) ||
       obj.sessionTimestamp < 1 ||
-      typeof obj.signature !== 'string'
+      typeof obj.signature !== 'string' ||
+      !isValidHybridSignatureB64(obj.signature)
     ) {
       return undefined;
     }
-    const ecdhRaw = fromBase64Url(obj.ephemeralPublicKey);
-    const nonceRaw = fromBase64Url(obj.handshakeNonce);
-    const sigRaw = fromBase64Url(obj.signature);
-    if (
-      ecdhRaw.length !== 65 ||
-      ecdhRaw[0] !== 0x04 ||
-      nonceRaw.length !== 16 ||
-      sigRaw.length !== 64
-    ) {
-      return undefined;
+    if (obj.kind === 'sync.pq.offer') {
+      if (
+        typeof obj.ephKemEk !== 'string' ||
+        !isValidHybridKemEkB64(obj.ephKemEk)
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'sync.pq.offer',
+        ephKemEk: obj.ephKemEk,
+        handshakeNonce: obj.handshakeNonce,
+        sessionTimestamp: obj.sessionTimestamp,
+        signature: obj.signature,
+      };
     }
-    return {
-      kind: 'sync.ecdh',
-      ephemeralPublicKey: obj.ephemeralPublicKey,
-      handshakeNonce: obj.handshakeNonce,
-      sessionTimestamp: obj.sessionTimestamp,
-      signature: obj.signature,
-    };
+    if (obj.kind === 'sync.pq.answer') {
+      if (
+        typeof obj.ephKemCt !== 'string' ||
+        !isValidHybridKemCtB64(obj.ephKemCt) ||
+        typeof obj.offerNonce !== 'string' ||
+        !isValidNonceB64(obj.offerNonce)
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'sync.pq.answer',
+        ephKemCt: obj.ephKemCt,
+        offerNonce: obj.offerNonce,
+        handshakeNonce: obj.handshakeNonce,
+        sessionTimestamp: obj.sessionTimestamp,
+        signature: obj.signature,
+      };
+    }
+    return undefined;
   } catch {
     return undefined;
   }
 };
 
-const verifyWithPublicKeyB64 = async (
+const verifyWithPublicKeyB64 = (
   publicKeyB64: string,
   payload: Uint8Array,
   signatureRaw: Uint8Array,
-): Promise<boolean> => {
+): boolean => {
   try {
-    return await verifyEcdsaP256Signature(
+    return verifyHybridIdentitySignature(
       fromBase64Url(publicKeyB64),
       payload,
       signatureRaw,
@@ -240,35 +337,171 @@ const verifyWithPublicKeyB64 = async (
   }
 };
 
+const verifyPeerSignature = (
+  peerIdentityPublicKeyB64: string,
+  fallbackPeerPublicKeyB64: string | undefined,
+  payload: Uint8Array,
+  signatureRaw: Uint8Array,
+): boolean => {
+  if (verifyWithPublicKeyB64(peerIdentityPublicKeyB64, payload, signatureRaw)) {
+    return true;
+  }
+  if (
+    fallbackPeerPublicKeyB64 &&
+    fallbackPeerPublicKeyB64 !== peerIdentityPublicKeyB64
+  ) {
+    return verifyWithPublicKeyB64(
+      fallbackPeerPublicKeyB64,
+      payload,
+      signatureRaw,
+    );
+  }
+  return false;
+};
+
 export const verifyAndEstablishPeerSyncKey = async (params: {
   tacitusId: string;
+  localIdentity: LocalIdentity;
   localDeviceId?: string;
   peerDeviceId: string;
   peerIdentityPublicKeyB64: string;
   fallbackPeerPublicKeyB64?: string;
   handshake: SyncHandshakeMessage;
-}): Promise<CryptoKey> => {
+}): Promise<PeerSyncHandshakeResult> => {
   if (
     !Number.isSafeInteger(params.handshake.sessionTimestamp) ||
     params.handshake.sessionTimestamp < 1
   ) {
     throw new Error('Richiesta di sincronizzazione non valida.');
   }
-  const peerEcdhRaw = fromBase64Url(params.handshake.ephemeralPublicKey);
-  const nonceRaw = fromBase64Url(params.handshake.handshakeNonce);
-  const signatureRaw = fromBase64Url(params.handshake.signature);
-  if (
-    peerEcdhRaw.length !== 65 ||
-    peerEcdhRaw[0] !== 0x04 ||
-    nonceRaw.length !== 16 ||
-    signatureRaw.length !== 64
-  ) {
-    throw new Error('Richiesta di sincronizzazione non valida.');
+  const localId = params.localDeviceId || '__default__';
+  const scopedKey = `${localId}::${params.peerDeviceId}`;
+
+  if (params.handshake.kind === 'sync.pq.offer') {
+    if (
+      !isValidHybridKemEkB64(params.handshake.ephKemEk) ||
+      !isValidNonceB64(params.handshake.handshakeNonce) ||
+      !isValidHybridSignatureB64(params.handshake.signature)
+    ) {
+      throw new Error('Richiesta di sincronizzazione non valida.');
+    }
+    const nonceKey = `${params.peerDeviceId}:${params.handshake.handshakeNonce}`;
+    if (replayGuard.hasNonce(nonceKey)) {
+      throw new Error('Richiesta di sincronizzazione già utilizzata.');
+    }
+    if (
+      !replayGuard.isTimestampFresh(
+        params.peerDeviceId,
+        params.handshake.sessionTimestamp,
+      )
+    ) {
+      throw new Error('Richiesta di sincronizzazione non aggiornata.');
+    }
+    const ekRaw = fromBase64Url(params.handshake.ephKemEk);
+    const nonceRaw = fromBase64Url(params.handshake.handshakeNonce);
+    const sigRaw = fromBase64Url(params.handshake.signature);
+    const payload = buildOfferPayload(
+      params.tacitusId,
+      params.peerDeviceId,
+      ekRaw,
+      nonceRaw,
+      params.handshake.sessionTimestamp,
+    );
+    if (
+      !verifyPeerSignature(
+        params.peerIdentityPublicKeyB64,
+        params.fallbackPeerPublicKeyB64,
+        payload,
+        sigRaw,
+      )
+    ) {
+      throw new Error('Verifica del dispositivo non riuscita.');
+    }
+
+    const pendingOffer =
+      localOffersByScope.get(scopedKey) ??
+      (params.localDeviceId
+        ? localOffersByScope.get(params.localDeviceId)
+        : undefined);
+    if (
+      pendingOffer?.offerMessage &&
+      !peerSyncKeys.has(params.peerDeviceId) &&
+      params.localDeviceId &&
+      params.localDeviceId < params.peerDeviceId
+    ) {
+      return { reply: pendingOffer.offerMessage };
+    }
+
+    replayGuard.recordNonce(nonceKey);
+    replayGuard.recordTimestamp(
+      params.peerDeviceId,
+      params.handshake.sessionTimestamp,
+    );
+    localOffersByScope.delete(scopedKey);
+
+    const answerNonce = generateHandshakeNonce();
+    const answerTimestamp = monotonicTimestamps.next();
+    const responderDeviceId = params.localDeviceId ?? '';
+    const hkdfInfo = buildSyncHkdfInfo(
+      params.tacitusId,
+      params.peerDeviceId,
+      responderDeviceId,
+      params.handshake.handshakeNonce,
+      answerNonce.b64,
+    );
+    const { ctB64, aesKey } = await encapsulateHybridAesGcmKey({
+      peerEkB64: params.handshake.ephKemEk,
+      salt: HKDF_SALT,
+      info: hkdfInfo,
+    });
+    const answerPayload = buildAnswerPayload(
+      params.tacitusId,
+      responderDeviceId,
+      params.peerDeviceId,
+      fromBase64Url(ctB64),
+      nonceRaw,
+      answerNonce.raw,
+      answerTimestamp,
+    );
+    const answerSig = await sign(params.localIdentity, answerPayload);
+    const reply: SyncHandshakeAnswer = {
+      kind: 'sync.pq.answer',
+      ephKemCt: ctB64,
+      offerNonce: params.handshake.handshakeNonce,
+      handshakeNonce: answerNonce.b64,
+      sessionTimestamp: answerTimestamp,
+      signature: toBase64Url(answerSig),
+    };
+    peerSyncKeys.set(params.peerDeviceId, aesKey);
+    return { key: aesKey, reply };
   }
 
-  const nonceKey = `${params.peerDeviceId}:${params.handshake.handshakeNonce}`;
-  if (replayGuard.hasNonce(nonceKey)) {
-    throw new Error('Richiesta di sincronizzazione già utilizzata.');
+  if (
+    !isValidHybridKemCtB64(params.handshake.ephKemCt) ||
+    !isValidNonceB64(params.handshake.offerNonce) ||
+    !isValidNonceB64(params.handshake.handshakeNonce) ||
+    !isValidHybridSignatureB64(params.handshake.signature)
+  ) {
+    throw new Error('Risposta di sincronizzazione non valida.');
+  }
+  const materialScope = localOffersByScope.has(scopedKey)
+    ? scopedKey
+    : params.localDeviceId && localOffersByScope.has(params.localDeviceId)
+      ? params.localDeviceId
+      : undefined;
+  const pendingOffer = materialScope
+    ? localOffersByScope.get(materialScope)
+    : undefined;
+  if (
+    !pendingOffer ||
+    pendingOffer.handshakeNonce !== params.handshake.offerNonce
+  ) {
+    throw new Error('Risposta di sincronizzazione inattesa.');
+  }
+
+  const answerNonceKey = `${params.peerDeviceId}:ans:${params.handshake.handshakeNonce}`;
+  if (replayGuard.hasNonce(answerNonceKey)) {
+    throw new Error('Risposta di sincronizzazione già utilizzata.');
   }
   if (
     !replayGuard.isTimestampFresh(
@@ -276,73 +509,64 @@ export const verifyAndEstablishPeerSyncKey = async (params: {
       params.handshake.sessionTimestamp,
     )
   ) {
-    throw new Error('Richiesta di sincronizzazione non aggiornata.');
+    throw new Error('Risposta di sincronizzazione non aggiornata.');
   }
 
-  const payload = buildHandshakePayload(
+  const ctRaw = fromBase64Url(params.handshake.ephKemCt);
+  const offerNonceRaw = fromBase64Url(params.handshake.offerNonce);
+  const answerNonceRaw = fromBase64Url(params.handshake.handshakeNonce);
+  const sigRaw = fromBase64Url(params.handshake.signature);
+  const initiatorDeviceId = params.localDeviceId ?? '';
+  const payload = buildAnswerPayload(
     params.tacitusId,
     params.peerDeviceId,
-    peerEcdhRaw,
-    nonceRaw,
+    initiatorDeviceId,
+    ctRaw,
+    offerNonceRaw,
+    answerNonceRaw,
     params.handshake.sessionTimestamp,
   );
-  let valid = await verifyWithPublicKeyB64(
-    params.peerIdentityPublicKeyB64,
-    payload,
-    signatureRaw,
-  );
   if (
-    !valid &&
-    params.fallbackPeerPublicKeyB64 &&
-    params.fallbackPeerPublicKeyB64 !== params.peerIdentityPublicKeyB64
-  ) {
-    valid = await verifyWithPublicKeyB64(
+    !verifyPeerSignature(
+      params.peerIdentityPublicKeyB64,
       params.fallbackPeerPublicKeyB64,
       payload,
-      signatureRaw,
-    );
-  }
-  if (!valid) {
+      sigRaw,
+    )
+  ) {
     throw new Error('Verifica del dispositivo non riuscita.');
   }
 
-  replayGuard.recordNonce(nonceKey);
+  replayGuard.recordNonce(answerNonceKey);
   replayGuard.recordTimestamp(
     params.peerDeviceId,
     params.handshake.sessionTimestamp,
   );
-
-  const localId = params.localDeviceId || '__default__';
-  const scopedKey = `${localId}::${params.peerDeviceId}`;
-  const materialScope = localHandshakesByScope.has(scopedKey)
-    ? scopedKey
-    : params.localDeviceId && localHandshakesByScope.has(params.localDeviceId)
-      ? params.localDeviceId
-      : scopedKey;
-  const { privateKey, handshakeNonce } =
-    await getOrCreateLocalHandshake(materialScope);
-  const orderedNonces = [
-    handshakeNonce,
+  const hkdfInfo = buildSyncHkdfInfo(
+    params.tacitusId,
+    initiatorDeviceId,
+    params.peerDeviceId,
+    params.handshake.offerNonce,
     params.handshake.handshakeNonce,
-  ].sort();
-  const hkdfInfo = new TextEncoder().encode(
-    `tacitus/device-sync-aes/v2|${params.tacitusId}|${orderedNonces[0]}|${orderedNonces[1]}`,
   );
-  const aesKey = await deriveEcdhAesGcmKey({
-    ownPrivateKey: privateKey,
-    peerPublicKeyRaw: peerEcdhRaw,
+  const aesKey = await decapsulateHybridAesGcmKey({
+    ownSkB64: pendingOffer.skB64,
+    peerCtB64: params.handshake.ephKemCt,
     salt: HKDF_SALT,
     info: hkdfInfo,
   });
+  if (materialScope) {
+    localOffersByScope.delete(materialScope);
+  }
   peerSyncKeys.set(params.peerDeviceId, aesKey);
-  return aesKey;
+  return { key: aesKey };
 };
 
 export const encryptSyncPayload = async (
   key: CryptoKey,
   envelope: unknown,
 ): Promise<string> => {
-  const plaintext = new TextEncoder().encode(JSON.stringify(envelope));
+  const plaintext = utf8Encoder.encode(JSON.stringify(envelope));
   const { iv, ciphertext } = await sealAesGcmBytes(key, plaintext, SYNC_AAD);
   const frame: EncryptedSyncFrame = {
     v: 1,
@@ -370,7 +594,7 @@ export const decryptSyncPayload = async (
     fromBase64Url(obj.ct),
     SYNC_AAD,
   );
-  return JSON.parse(new TextDecoder().decode(plaintext));
+  return JSON.parse(utf8Decoder.decode(plaintext));
 };
 
 const buildAccountSyncAad = (context: AccountSyncContext): Uint8Array => {
@@ -378,38 +602,51 @@ const buildAccountSyncAad = (context: AccountSyncContext): Uint8Array => {
   if (!context.fromDeviceId.trim() || !context.toDeviceId.trim()) {
     throw new Error('Contesto di sincronizzazione account non valido.');
   }
-  return new TextEncoder().encode(
+  return utf8Encoder.encode(
     `${tacitusId}|${context.fromDeviceId}|${context.toDeviceId}`,
   );
 };
 
 export const deriveAccountSyncKey = async (
   identityPrivateKeyPkcs8: Uint8Array,
+  identityMldsa65Seed: Uint8Array,
   tacitusId: TacitusId,
 ): Promise<CryptoKey> => {
-  if (identityPrivateKeyPkcs8.byteLength === 0) {
+  if (
+    identityPrivateKeyPkcs8.byteLength === 0 ||
+    identityMldsa65Seed.byteLength !== MLDSA65_SEED_BYTES
+  ) {
     throw new Error('Chiave privata di identità non valida.');
   }
   const canonicalId = parseTacitusId(tacitusId);
-  const hkdfKey = await crypto.subtle.importKey(
-    'raw',
-    toArrayBufferBytes(identityPrivateKeyPkcs8),
-    'HKDF',
-    false,
-    ['deriveKey'],
+  const combinedIkm = new Uint8Array(
+    identityPrivateKeyPkcs8.byteLength + identityMldsa65Seed.byteLength,
   );
-  return crypto.subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: toArrayBufferBytes(ACCOUNT_SYNC_HKDF_SALT),
-      info: toArrayBufferBytes(new TextEncoder().encode(canonicalId)),
-    },
-    hkdfKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
+  combinedIkm.set(identityPrivateKeyPkcs8, 0);
+  combinedIkm.set(identityMldsa65Seed, identityPrivateKeyPkcs8.byteLength);
+  try {
+    const hkdfKey = await crypto.subtle.importKey(
+      'raw',
+      toArrayBufferBytes(combinedIkm),
+      'HKDF',
+      false,
+      ['deriveKey'],
+    );
+    return await crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-384',
+        salt: toArrayBufferBytes(ACCOUNT_SYNC_HKDF_SALT),
+        info: toArrayBufferBytes(utf8Encoder.encode(canonicalId)),
+      },
+      hkdfKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+  } finally {
+    combinedIkm.fill(0);
+  }
 };
 
 export const getAccountSyncKeyForIdentity = async (
@@ -419,11 +656,16 @@ export const getAccountSyncKeyForIdentity = async (
   let pending = accountSyncKeyCache.get(identity);
   if (!pending) {
     pending = (async () => {
-      const pkcs8 = await unsealIdentityPkcs8(identity);
+      const { p256Pkcs8, mldsa65Seed } = await unsealIdentityMaterial(identity);
       try {
-        return await deriveAccountSyncKey(pkcs8, identity.tacitusId);
+        return await deriveAccountSyncKey(
+          p256Pkcs8,
+          mldsa65Seed,
+          identity.tacitusId,
+        );
       } finally {
-        pkcs8.fill(0);
+        p256Pkcs8.fill(0);
+        mldsa65Seed.fill(0);
       }
     })();
     accountSyncKeyCache.set(identity, pending);
@@ -442,7 +684,7 @@ export const encryptAccountSyncPayload = async (
   context: AccountSyncContext,
 ): Promise<string> => {
   const aad = buildAccountSyncAad(context);
-  const plaintext = new TextEncoder().encode(JSON.stringify(envelope));
+  const plaintext = utf8Encoder.encode(JSON.stringify(envelope));
   const { iv, ciphertext } = await sealAesGcmBytes(key, plaintext, aad);
   const frame: EncryptedAccountSyncFrame = {
     v: 'acct1',
@@ -479,7 +721,7 @@ export const decryptAccountSyncPayload = async (
     fromBase64Url(obj.ct),
     buildAccountSyncAad(context),
   );
-  return JSON.parse(new TextDecoder().decode(plaintext));
+  return JSON.parse(utf8Decoder.decode(plaintext));
 };
 
 export const detectSyncEnvelopeVersion = (
@@ -502,58 +744,36 @@ export const detectSyncEnvelopeVersion = (
   }
 };
 
-type PairingKeyBundleEnvelope = {
-  v: 2;
-  ephPublicKey: string;
-  iv: string;
-  ciphertext: string;
-};
-
 type PairingKeyBundlePlaintext = {
-  v: 2;
+  v: 5;
   tacitusId: TacitusId;
   identityNickname: string;
   nickname: string;
   nicknameUpdatedAt?: number;
   identityPkcs8Base64: string;
+  identityMldsa65SeedBase64: string;
 };
 
-const derivePairingAesKey = async (
-  ephPrivateKey: CryptoKey,
-  peerEphPublicKeyRaw: Uint8Array,
-  tacitusId: TacitusId,
-  deviceId: string,
-): Promise<{ aesKey: CryptoKey; contextBytes: Uint8Array }> => {
-  const contextBytes = new TextEncoder().encode(`${tacitusId}|${deviceId}`);
-  const aesKey = await deriveEcdhAesGcmKey({
-    ownPrivateKey: ephPrivateKey,
-    peerPublicKeyRaw: peerEphPublicKeyRaw,
-    salt: PAIR_HKDF_SALT,
-    info: contextBytes,
-  });
-  return { aesKey, contextBytes };
-};
+const pairingBundleAad = (tacitusId: TacitusId, deviceId: string): string =>
+  `tacitus/device-pair/v5|${parseTacitusId(tacitusId)}|${parseTacitusId(deviceId)}`;
 
-export const encryptPairingKeyBundle = async (params: {
+export const encryptPairingKeyBundle = (params: {
   tacitusId: TacitusId;
   identityNickname: string;
   nickname: string;
   nicknameUpdatedAt?: number;
   identityPkcs8: Uint8Array;
+  identityMldsa65Seed: Uint8Array;
   deviceId: string;
-  peerEphPublicKeyB64: string;
-}): Promise<string> => {
-  const ephPair = await generateEcdhP256KeyPair();
-  const peerEphRaw = fromBase64Url(params.peerEphPublicKeyB64);
-  const { aesKey, contextBytes } = await derivePairingAesKey(
-    ephPair.privateKey,
-    peerEphRaw,
-    params.tacitusId,
-    params.deviceId,
-  );
+  peerEphKemEkB64: string;
+}): string => {
+  if (params.identityMldsa65Seed.length !== MLDSA65_SEED_BYTES) {
+    throw new Error('Materiale crittografico di accoppiamento non valido.');
+  }
+  const canonicalTacitusId = parseTacitusId(params.tacitusId);
   const payload: PairingKeyBundlePlaintext = {
-    v: 2,
-    tacitusId: params.tacitusId,
+    v: 5,
+    tacitusId: canonicalTacitusId,
     identityNickname: params.identityNickname,
     nickname: params.nickname,
     ...(params.nicknameUpdatedAt !== undefined &&
@@ -562,103 +782,79 @@ export const encryptPairingKeyBundle = async (params: {
       ? { nicknameUpdatedAt: params.nicknameUpdatedAt }
       : {}),
     identityPkcs8Base64: toBase64Url(params.identityPkcs8),
+    identityMldsa65SeedBase64: toBase64Url(params.identityMldsa65Seed),
   };
-  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
-  try {
-    const { iv, ciphertext } = await sealAesGcmBytes(
-      aesKey,
-      plaintext,
-      contextBytes,
-    );
-    const envelope: PairingKeyBundleEnvelope = {
-      v: 2,
-      ephPublicKey: ephPair.publicKeyB64,
-      iv: toBase64Url(iv),
-      ciphertext: toBase64Url(ciphertext),
-    };
-    const serialized = JSON.stringify(envelope);
-    if (
-      new TextEncoder().encode(serialized).length > PAIR_MAX_KEY_BUNDLE_BYTES
-    ) {
-      throw new Error('Dati di collegamento del dispositivo troppo grandi.');
-    }
-    return serialized;
-  } finally {
-    plaintext.fill(0);
+  const serialized = pqSealPairingBundle(
+    params.peerEphKemEkB64,
+    JSON.stringify(payload),
+    pairingBundleAad(canonicalTacitusId, params.deviceId),
+  );
+  if (utf8Encoder.encode(serialized).length > PAIR_MAX_KEY_BUNDLE_BYTES) {
+    throw new Error('Dati di collegamento del dispositivo troppo grandi.');
   }
+  return serialized;
 };
 
-export const decryptPairingKeyBundle = async (params: {
-  ephPrivateKey: CryptoKey;
+export const decryptPairingKeyBundle = (params: {
+  ephKemSkB64: string;
   tacitusId: TacitusId;
   deviceId: string;
   keyBundleJson: string;
-}): Promise<{
+}): {
   tacitusId: TacitusId;
   identityNickname: string;
   nickname: string;
   nicknameUpdatedAt?: number;
   identityPkcs8: Uint8Array;
-}> => {
-  const parsed = JSON.parse(params.keyBundleJson) as unknown;
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+  identityMldsa65Seed: Uint8Array;
+} => {
+  const expectedTacitusId = parseTacitusId(params.tacitusId);
+  const plaintextJson = pqOpenPairingBundle(
+    params.ephKemSkB64,
+    params.keyBundleJson,
+    pairingBundleAad(expectedTacitusId, params.deviceId),
+  );
+  const inner = JSON.parse(plaintextJson) as unknown;
+  if (typeof inner !== 'object' || inner === null || Array.isArray(inner)) {
     throw new Error('Dati di collegamento del dispositivo non validi.');
   }
-  const obj = parsed as Record<string, unknown>;
+  const payload = inner as Record<string, unknown>;
   if (
-    obj.v !== 2 ||
-    typeof obj.ephPublicKey !== 'string' ||
-    typeof obj.iv !== 'string' ||
-    typeof obj.ciphertext !== 'string'
+    payload.v !== 5 ||
+    typeof payload.tacitusId !== 'string' ||
+    typeof payload.identityNickname !== 'string' ||
+    typeof payload.nickname !== 'string' ||
+    typeof payload.identityPkcs8Base64 !== 'string' ||
+    typeof payload.identityMldsa65SeedBase64 !== 'string' ||
+    (payload.nicknameUpdatedAt !== undefined &&
+      (typeof payload.nicknameUpdatedAt !== 'number' ||
+        !Number.isSafeInteger(payload.nicknameUpdatedAt) ||
+        payload.nicknameUpdatedAt < 1))
   ) {
     throw new Error('Dati di collegamento del dispositivo non validi.');
   }
-  const expectedTacitusId = parseTacitusId(params.tacitusId);
-  const { aesKey, contextBytes } = await derivePairingAesKey(
-    params.ephPrivateKey,
-    fromBase64Url(obj.ephPublicKey),
-    expectedTacitusId,
-    params.deviceId,
-  );
-  const plaintext = await openAesGcmBytes(
-    aesKey,
-    fromBase64Url(obj.iv),
-    fromBase64Url(obj.ciphertext),
-    contextBytes,
-  );
-  try {
-    const inner = JSON.parse(new TextDecoder().decode(plaintext)) as unknown;
-    if (typeof inner !== 'object' || inner === null || Array.isArray(inner)) {
-      throw new Error('Dati di collegamento del dispositivo non validi.');
-    }
-    const payload = inner as Record<string, unknown>;
-    if (
-      payload.v !== 2 ||
-      typeof payload.tacitusId !== 'string' ||
-      typeof payload.identityNickname !== 'string' ||
-      typeof payload.nickname !== 'string' ||
-      typeof payload.identityPkcs8Base64 !== 'string' ||
-      (payload.nicknameUpdatedAt !== undefined &&
-        (typeof payload.nicknameUpdatedAt !== 'number' ||
-          !Number.isSafeInteger(payload.nicknameUpdatedAt) ||
-          payload.nicknameUpdatedAt < 1))
-    ) {
-      throw new Error('Dati di collegamento del dispositivo non validi.');
-    }
-    const bundleTacitusId = parseTacitusId(payload.tacitusId);
-    if (bundleTacitusId !== expectedTacitusId) {
-      throw new Error('I dati ricevuti appartengono a un altro Tacitus ID.');
-    }
-    return {
-      tacitusId: bundleTacitusId,
-      identityNickname: payload.identityNickname.trim().toLowerCase(),
-      nickname: payload.nickname.trim().toLowerCase(),
-      ...(typeof payload.nicknameUpdatedAt === 'number'
-        ? { nicknameUpdatedAt: payload.nicknameUpdatedAt }
-        : {}),
-      identityPkcs8: fromBase64Url(payload.identityPkcs8Base64),
-    };
-  } finally {
-    plaintext.fill(0);
+  const bundleTacitusId = parseTacitusId(payload.tacitusId);
+  if (bundleTacitusId !== expectedTacitusId) {
+    throw new Error('I dati ricevuti appartengono a un altro Tacitus ID.');
   }
+  const identityPkcs8 = fromBase64Url(payload.identityPkcs8Base64);
+  const identityMldsa65Seed = fromBase64Url(payload.identityMldsa65SeedBase64);
+  if (
+    identityPkcs8.length === 0 ||
+    identityMldsa65Seed.length !== MLDSA65_SEED_BYTES
+  ) {
+    identityPkcs8.fill(0);
+    identityMldsa65Seed.fill(0);
+    throw new Error('Dati di collegamento del dispositivo non validi.');
+  }
+  return {
+    tacitusId: bundleTacitusId,
+    identityNickname: payload.identityNickname.trim().toLowerCase(),
+    nickname: payload.nickname.trim().toLowerCase(),
+    ...(typeof payload.nicknameUpdatedAt === 'number'
+      ? { nicknameUpdatedAt: payload.nicknameUpdatedAt }
+      : {}),
+    identityPkcs8,
+    identityMldsa65Seed,
+  };
 };

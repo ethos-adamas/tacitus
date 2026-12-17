@@ -74,6 +74,11 @@ import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { validAlbumId } from '../album/album';
 import { base64UrlDecodedByteLength } from '../encoding/base64Url';
 import type { LocalIdentity } from '../identity/localIdentityTypes';
+import {
+  HYBRID_PUBLIC_KEY_BYTES,
+  HYBRID_SIGNATURE_BYTES,
+  isHybridPublicKeyBytes,
+} from '../protocol/protocolAdapter';
 import { parseStrictPersistedCompositePeerKey } from '../secure-session/compositePeerKey';
 import {
   getActiveLockKey,
@@ -476,7 +481,10 @@ const parseBase64UrlLengths = (
   expectedLengths: readonly number[],
 ): string => {
   const encoded = string(value);
-  if (encoded.length < 1 || encoded.length > 128) return invalidData();
+  const maxEncodedLength = Math.ceil((Math.max(...expectedLengths) * 4) / 3);
+  if (encoded.length < 1 || encoded.length > maxEncodedLength) {
+    return invalidData();
+  }
   const decodedLength = base64UrlDecodedByteLength(encoded);
   if (decodedLength === undefined || !expectedLengths.includes(decodedLength)) {
     return invalidData();
@@ -490,8 +498,8 @@ const parseReconnectReceipt = (value: unknown): RicevutaRiconnessione => {
   if (!nickname.trim()) return invalidData();
   return {
     nickname,
-    publicKey: parseBase64UrlLengths(item.publicKey, [65]),
-    signature: parseBase64UrlLengths(item.signature, [64]),
+    publicKey: parseBase64UrlLengths(item.publicKey, [HYBRID_PUBLIC_KEY_BYTES]),
+    signature: parseBase64UrlLengths(item.signature, [HYBRID_SIGNATURE_BYTES]),
   };
 };
 
@@ -542,9 +550,11 @@ const parseGroupCertificate = (
           ),
         }
       : {}),
-    creatorePublicKey: parseBase64UrlLengths(item.creatorePublicKey, [33, 65]),
+    creatorePublicKey: parseBase64UrlLengths(item.creatorePublicKey, [
+      HYBRID_PUBLIC_KEY_BYTES,
+    ]),
     epoca: positiveInteger(item.epoca),
-    firma: parseBase64UrlLengths(item.firma, [64]),
+    firma: parseBase64UrlLengths(item.firma, [HYBRID_SIGNATURE_BYTES]),
   };
 };
 
@@ -573,7 +583,7 @@ const parseGroupPendingInvite = (
     tacitusId,
     nickname: nonEmptyString(value.nickname),
     epoca: positiveInteger(value.epoca),
-    firma: parseBase64UrlLengths(value.firma, [64]),
+    firma: parseBase64UrlLengths(value.firma, [HYBRID_SIGNATURE_BYTES]),
   };
 };
 
@@ -587,7 +597,7 @@ const parseGroupRevocation = (
   return {
     targetId,
     epoca: positiveInteger(value.epoca),
-    firma: parseBase64UrlLengths(value.firma, [64]),
+    firma: parseBase64UrlLengths(value.firma, [HYBRID_SIGNATURE_BYTES]),
   };
 };
 
@@ -1508,7 +1518,8 @@ export const parseLocalIdentity = (value: unknown): LocalIdentity => {
     ...optionalMetadata,
     tacitusId: parseTacitusId(string(identity.tacitusId)),
     publicKey:
-      identity.publicKey instanceof Uint8Array
+      identity.publicKey instanceof Uint8Array &&
+      isHybridPublicKeyBytes(identity.publicKey)
         ? new Uint8Array(identity.publicKey)
         : invalidData(),
   };

@@ -6,9 +6,11 @@ import {
   createAppLock,
   getActiveLockKey,
   isLockWrappedSnapshot,
+  LEGACY_PBKDF2_ITERATIONS,
   openWithLockKey,
   parseAppLockRecord,
   parseAutoLockMinutes,
+  PBKDF2_ITERATIONS,
   sealWithLockKey,
   setActiveLockKey,
   unlockAppLock,
@@ -36,8 +38,12 @@ describe('appLock (cifratura locale con passcode)', () => {
     const unlockedKey = await unlockAppLock(parsed, 'segreto-2026');
 
     // Then
+    expect(PBKDF2_ITERATIONS).toBe(600_000);
+    expect(LEGACY_PBKDF2_ITERATIONS).toBe(210_000);
     expect(unlockedKey).toBeDefined();
     expect(lockKey).toBeDefined();
+    expect(record.iterations).toBe(600_000);
+    expect(parsed.iterations).toBe(600_000);
     expect(parsed.autoLockMinutes).toBe(5);
     await expect(unlockAppLock(parsed, 'sbagliato')).rejects.toThrow(
       'Passcode non valido.',
@@ -188,5 +194,165 @@ describe('appLock (cifratura locale con passcode)', () => {
     expect(detected).toBe(true);
     expect(opened.nonce).toEqual(inner.nonce);
     expect(opened.ciphertext).toEqual(inner.ciphertext);
+  });
+
+  it('salva 600.000 iterazioni PBKDF2-SHA-256 sui nuovi record, sblocca record legacy a 210.000 iterazioni e aggiorna a 600.000 al cambio passcode', async () => {
+    // Given: un record legacy cifrato con PBKDF2-HMAC-SHA256 a 210.000 iterazioni (sia senza campo iterations sia con iterations: 210_000)
+    const legacyPasscode = 'legacy-pass-210k';
+    const rawDek = crypto.getRandomValues(new Uint8Array(32));
+    const legacyDek = await crypto.subtle.importKey(
+      'raw',
+      rawDek,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const baseKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(legacyPasscode),
+      'PBKDF2',
+      false,
+      ['deriveKey'],
+    );
+    const legacyWrappingKey = await crypto.subtle.deriveKey(
+      {
+        name: 'PBKDF2',
+        salt,
+        iterations: 210_000,
+        hash: 'SHA-256',
+      },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    const wrappedKey = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv },
+        legacyWrappingKey,
+        rawDek,
+      ),
+    );
+    const verifierIv = crypto.getRandomValues(new Uint8Array(12));
+    const verifierCiphertext = new Uint8Array(
+      await crypto.subtle.encrypt(
+        {
+          name: 'AES-GCM',
+          iv: verifierIv,
+          additionalData: new TextEncoder().encode(
+            'tacitus/app-lock-verifier/v1',
+          ),
+        },
+        legacyDek,
+        new TextEncoder().encode('tacitus/app-lock/v1'),
+      ),
+    );
+    const inner = {
+      nonce: new Uint8Array(12).fill(3),
+      ciphertext: new Uint8Array([42, 43, 44, 45]),
+    };
+    const sealedWithLegacyDek = await sealWithLockKey(legacyDek, inner);
+
+    const legacyRawWithoutField = {
+      version: 1,
+      salt,
+      iv,
+      wrappedKey,
+      verifierIv,
+      verifierCiphertext,
+      autoLockMinutes: 5,
+    };
+    const legacyRawExplicit210k = {
+      ...legacyRawWithoutField,
+      iterations: 210_000,
+    };
+
+    const deriveKeySpy = vi.spyOn(crypto.subtle, 'deriveKey');
+
+    try {
+      // When: parsiamo e sblocchiamo entrambi i record legacy, creiamo un record nuovo e cambiamo passcode al record legacy
+      const parsedOmitted = parseAppLockRecord(legacyRawWithoutField);
+      const parsedExplicit = parseAppLockRecord(legacyRawExplicit210k);
+      const unlockedOmitted = await unlockAppLock(
+        parsedOmitted,
+        legacyPasscode,
+      );
+      const unlockedExplicit = await unlockAppLock(
+        parsedExplicit,
+        legacyPasscode,
+      );
+      const openedFromLegacy = await openWithLockKey(
+        unlockedOmitted,
+        sealedWithLegacyDek,
+      );
+
+      const { record: freshRecord } = await createAppLock('fresh-pass-600k', 5);
+      const upgradedRecord = await changeAppLockPasscode(
+        parsedOmitted,
+        legacyPasscode,
+        'upgraded-pass-600k',
+      );
+      const unlockedUpgraded = await unlockAppLock(
+        upgradedRecord,
+        'upgraded-pass-600k',
+      );
+      const openedAfterUpgrade = await openWithLockKey(
+        unlockedUpgraded,
+        sealedWithLegacyDek,
+      );
+
+      // Then: legacy usa 210.000 iterazioni e decifra i dati; i nuovi record e il cambio passcode usano 600.000 iterazioni
+      expect(parsedOmitted.iterations).toBe(210_000);
+      expect(parsedExplicit.iterations).toBe(210_000);
+      expect(unlockedExplicit).toBeDefined();
+      expect(openedFromLegacy.nonce).toEqual(inner.nonce);
+      expect(openedFromLegacy.ciphertext).toEqual(inner.ciphertext);
+
+      expect(freshRecord.iterations).toBe(600_000);
+      expect(parseAppLockRecord(freshRecord).iterations).toBe(600_000);
+      expect(upgradedRecord.iterations).toBe(600_000);
+      expect(openedAfterUpgrade.nonce).toEqual(inner.nonce);
+      expect(openedAfterUpgrade.ciphertext).toEqual(inner.ciphertext);
+
+      const observedIterations = deriveKeySpy.mock.calls.map(
+        call => (call[0] as Pbkdf2Params).iterations,
+      );
+      expect(observedIterations).toEqual([
+        210_000, 210_000, 600_000, 210_000, 600_000, 600_000,
+      ]);
+
+      await expect(unlockAppLock(parsedOmitted, 'errato')).rejects.toThrow(
+        'Passcode non valido.',
+      );
+    } finally {
+      deriveKeySpy.mockRestore();
+    }
+  });
+
+  it('rifiuta valori di iterations non validi, degradati o eccessivi in parseAppLockRecord', async () => {
+    // Given: un record AppLock valido come base
+    const { record } = await createAppLock('valid-pass-bounds', 5);
+
+    // When / Then: downgrade sotto 210.000, tipi non interi e valori DoS sono rifiutati
+    const invalidValues: unknown[] = [
+      0,
+      1,
+      100_000,
+      209_999,
+      -600_000,
+      600_000.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      '600000',
+      null,
+      5_000_000,
+    ];
+    for (const iterations of invalidValues) {
+      expect(() => parseAppLockRecord({ ...record, iterations })).toThrow(
+        'Impostazioni del blocco app non valide.',
+      );
+    }
   });
 });

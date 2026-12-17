@@ -60,6 +60,7 @@ import {
   reazioneGruppoRichiesta,
   relayConnesso,
   relayDisconnesso,
+  revocheGruppoSincronizzateRicevute,
   statoCrittograficoAggiornato,
   statoGruppoRicevuto,
 } from '../../store/eventi';
@@ -132,6 +133,7 @@ const createMockRelay = (): RelayCommands => ({
   inviaHandshake: vi.fn(),
   inviaMessaggio: vi.fn(),
   uniscitiAlGruppo: vi.fn(),
+  sincronizzaRevocheGruppo: vi.fn(),
   inviaInvitoGruppo: vi.fn(),
   annullaInvitoGruppo: vi.fn(),
   rispondiInvitoGruppo: vi.fn(),
@@ -4116,5 +4118,181 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
       },
     ]);
     outboxSessions.eliminaTutti();
+  });
+
+  it('pagina automaticamente le revoche del gruppo su group.state con totalRevocations > revoche.length e verifica tutte le pagine group.revocations.synced', async () => {
+    // Given: Bob è membro attivo del gruppo creato da Alice e riceve group.state con 1 revoca ma totalRevocations = 3
+    const groupId = parseGroupId(generateGroupId());
+    const bobCertSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          bob.tacitusId,
+          1n,
+          'PagedGroup',
+        ),
+      ),
+    );
+    const rev1Target = (await createIdentity('mallory_rev')).tacitusId;
+    const rev1Sig = toBase64Url(
+      await sign(
+        alice,
+        groupRevokePayload(groupId, alice.tacitusId, rev1Target, 2n),
+      ),
+    );
+    const rev2Target = (await createIdentity('carol_rev')).tacitusId;
+    const rev2Sig = toBase64Url(
+      await sign(
+        alice,
+        groupRevokePayload(groupId, alice.tacitusId, rev2Target, 3n),
+      ),
+    );
+    const rev3Target = (await createIdentity('dave_rev')).tacitusId;
+    const rev3Sig = toBase64Url(
+      await sign(
+        alice,
+        groupRevokePayload(groupId, alice.tacitusId, rev3Target, 4n),
+      ),
+    );
+
+    const relay = createMockRelay();
+    const sessions = createSessioniGruppo(vi.fn());
+    const listenerMw = createListenerMiddleware();
+    registerGruppiListeners(
+      listenerMw.startListening as StartListening,
+      sessions,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(listenerMw.middleware),
+    });
+    memorizzaIdentitaLocale(bob);
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: bob.nickname,
+        tacitusId: bob.tacitusId,
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'PagedGroup',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatoreIdentityNickname: alice.identityNickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: bobCertSig,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    // When: arriva group.state con 1 revoca ma totalRevocations = 3
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'PagedGroup',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [{ targetId: rev1Target, epoca: 2, firma: rev1Sig }],
+        totalRevocations: 3,
+      }),
+    );
+
+    // Then: richiede subito la pagina successiva a partire da offset = 1
+    expect(relay.sincronizzaRevocheGruppo).toHaveBeenCalledTimes(1);
+    expect(relay.sincronizzaRevocheGruppo).toHaveBeenLastCalledWith({
+      groupId,
+      offset: 1,
+      revocations: [],
+    });
+
+    // When: arriva pagina 2 (offset: 1, haAltre: true) con una revoca valida
+    store.dispatch(
+      revocheGruppoSincronizzateRicevute({
+        groupId,
+        offset: 1,
+        totale: 3,
+        haAltre: true,
+        revoche: [{ targetId: rev2Target, epoca: 3, firma: rev2Sig }],
+      }),
+    );
+
+    // Then: fonde la revoca verificata e richiede pagina 3 (offset = 2)
+    expect(
+      store.getState().gruppi.perGruppo[groupId].revoche[rev2Target],
+    ).toEqual({
+      targetId: rev2Target,
+      epoca: 3,
+      firma: rev2Sig,
+    });
+    expect(relay.sincronizzaRevocheGruppo).toHaveBeenCalledTimes(2);
+    expect(relay.sincronizzaRevocheGruppo).toHaveBeenLastCalledWith({
+      groupId,
+      offset: 2,
+      revocations: [],
+    });
+
+    // When: arriva l'ultima pagina (offset: 2, haAltre: false) con revoca valida
+    store.dispatch(
+      revocheGruppoSincronizzateRicevute({
+        groupId,
+        offset: 2,
+        totale: 3,
+        haAltre: false,
+        revoche: [{ targetId: rev3Target, epoca: 4, firma: rev3Sig }],
+      }),
+    );
+
+    // Then: tutte e 3 le revoche verificate sono presenti nello stato e non partono altre richieste
+    expect(
+      Object.keys(store.getState().gruppi.perGruppo[groupId].revoche).sort(),
+    ).toEqual([rev1Target, rev2Target, rev3Target].sort());
+    expect(relay.sincronizzaRevocheGruppo).toHaveBeenCalledTimes(2);
+    sessions.eliminaTutti();
   });
 });

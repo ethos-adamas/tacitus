@@ -1,12 +1,23 @@
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
+import {
+  CRYPTO_SUITE_V5,
+  HYBRID_KEM_CT_BYTES,
+  HYBRID_KEM_EK_BYTES,
+  HYBRID_PUBLIC_KEY_BYTES,
+  HYBRID_SHARED_SECRET_BYTES,
+  HYBRID_SIGNATURE_BYTES,
+  decapsulateHybridKemB64,
+  encapsulateHybridKem,
+  generateHybridKemKeypair,
+  verifyHybridSignature,
+  type HybridKemKeypairB64,
+} from '../protocol/protocolAdapter';
 
 export const DEFAULT_REPLAY_GUARD_CAPACITY = 2048;
 
-export type EcdhKeyPairMaterial = {
-  privateKey: CryptoKey;
-  publicKeyRaw: Uint8Array;
-  publicKeyB64: string;
-};
+const EMPTY_DOMAIN = new Uint8Array(0);
+
+export type HybridKemKeyPairMaterial = HybridKemKeypairB64;
 
 export type HandshakeNonceMaterial = {
   raw: Uint8Array;
@@ -30,32 +41,36 @@ export const toArrayBufferBytes = (
   value: Uint8Array,
 ): Uint8Array<ArrayBuffer> => new Uint8Array(value);
 
-export const generateEcdhP256KeyPair =
-  async (): Promise<EcdhKeyPairMaterial> => {
-    const pair = await crypto.subtle.generateKey(
-      { name: 'ECDH', namedCurve: 'P-256' },
-      false,
-      ['deriveBits'],
-    );
-    const publicKeyRaw = new Uint8Array(
-      await crypto.subtle.exportKey('raw', pair.publicKey),
-    );
-    return {
-      privateKey: pair.privateKey,
-      publicKeyRaw,
-      publicKeyB64: toBase64Url(publicKeyRaw),
-    };
-  };
+export const generateHybridKemPair = (): HybridKemKeyPairMaterial =>
+  generateHybridKemKeypair();
 
 export const generateHandshakeNonce = (): HandshakeNonceMaterial => {
   const raw = crypto.getRandomValues(new Uint8Array(16));
   return { raw, b64: toBase64Url(raw) };
 };
 
-export const isValidUncompressedP256B64 = (value: string): boolean => {
+export const isValidHybridPublicKeyB64 = (value: string): boolean => {
   try {
     const raw = fromBase64Url(value);
-    return raw.length === 65 && raw[0] === 0x04;
+    return raw.length === HYBRID_PUBLIC_KEY_BYTES && raw[0] === CRYPTO_SUITE_V5;
+  } catch {
+    return false;
+  }
+};
+
+export const isValidHybridKemEkB64 = (value: string): boolean => {
+  try {
+    const raw = fromBase64Url(value);
+    return raw.length === HYBRID_KEM_EK_BYTES && raw[0] === CRYPTO_SUITE_V5;
+  } catch {
+    return false;
+  }
+};
+
+export const isValidHybridKemCtB64 = (value: string): boolean => {
+  try {
+    const raw = fromBase64Url(value);
+    return raw.length === HYBRID_KEM_CT_BYTES && raw[0] === CRYPTO_SUITE_V5;
   } catch {
     return false;
   }
@@ -69,59 +84,39 @@ export const isValidNonceB64 = (value: string): boolean => {
   }
 };
 
-export const isValidSignatureB64 = (value: string): boolean => {
+export const isValidHybridSignatureB64 = (value: string): boolean => {
   try {
-    return fromBase64Url(value).length === 64;
+    const raw = fromBase64Url(value);
+    return raw.length === HYBRID_SIGNATURE_BYTES && raw[0] === CRYPTO_SUITE_V5;
   } catch {
     return false;
   }
 };
 
-export const verifyEcdsaP256Signature = async (
+export const verifyHybridIdentitySignature = (
   publicKeyRaw: Uint8Array,
   payload: Uint8Array,
   signatureRaw: Uint8Array,
-): Promise<boolean> => {
+): boolean => {
   try {
-    const verifyKey = await crypto.subtle.importKey(
-      'raw',
-      toArrayBufferBytes(publicKeyRaw),
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      false,
-      ['verify'],
-    );
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      verifyKey,
-      toArrayBufferBytes(signatureRaw),
-      toArrayBufferBytes(payload),
-    );
+    verifyHybridSignature(publicKeyRaw, EMPTY_DOMAIN, payload, signatureRaw);
+    return true;
   } catch {
     return false;
   }
 };
 
-export const deriveEcdhAesGcmKey = async (params: {
-  ownPrivateKey: CryptoKey;
-  peerPublicKeyRaw: Uint8Array;
+export const deriveHybridAesGcmKey = async (params: {
+  sharedSecret: Uint8Array;
   salt: Uint8Array;
   info: Uint8Array;
 }): Promise<CryptoKey> => {
-  const peerPub = await crypto.subtle.importKey(
-    'raw',
-    toArrayBufferBytes(params.peerPublicKeyRaw),
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    [],
-  );
-  const sharedBits = await crypto.subtle.deriveBits(
-    { name: 'ECDH', public: peerPub },
-    params.ownPrivateKey,
-    256,
-  );
+  if (params.sharedSecret.length !== HYBRID_SHARED_SECRET_BYTES) {
+    throw new Error('Segreto condiviso ibrido non valido.');
+  }
   const hkdfKey = await crypto.subtle.importKey(
     'raw',
-    sharedBits,
+    toArrayBufferBytes(params.sharedSecret),
     'HKDF',
     false,
     ['deriveKey'],
@@ -129,7 +124,7 @@ export const deriveEcdhAesGcmKey = async (params: {
   return crypto.subtle.deriveKey(
     {
       name: 'HKDF',
-      hash: 'SHA-256',
+      hash: 'SHA-384',
       salt: toArrayBufferBytes(params.salt),
       info: toArrayBufferBytes(params.info),
     },
@@ -138,6 +133,51 @@ export const deriveEcdhAesGcmKey = async (params: {
     false,
     ['encrypt', 'decrypt'],
   );
+};
+
+export const encapsulateHybridAesGcmKey = async (params: {
+  peerEkB64: string;
+  salt: Uint8Array;
+  info: Uint8Array;
+}): Promise<{ ctB64: string; aesKey: CryptoKey }> => {
+  const { ctB64, ssB64 } = encapsulateHybridKem(
+    params.peerEkB64,
+    toBase64Url(params.info),
+  );
+  const sharedSecret = fromBase64Url(ssB64);
+  try {
+    const aesKey = await deriveHybridAesGcmKey({
+      sharedSecret,
+      salt: params.salt,
+      info: params.info,
+    });
+    return { ctB64, aesKey };
+  } finally {
+    sharedSecret.fill(0);
+  }
+};
+
+export const decapsulateHybridAesGcmKey = async (params: {
+  ownSkB64: string;
+  peerCtB64: string;
+  salt: Uint8Array;
+  info: Uint8Array;
+}): Promise<CryptoKey> => {
+  const ssB64 = decapsulateHybridKemB64(
+    params.ownSkB64,
+    params.peerCtB64,
+    toBase64Url(params.info),
+  );
+  const sharedSecret = fromBase64Url(ssB64);
+  try {
+    return await deriveHybridAesGcmKey({
+      sharedSecret,
+      salt: params.salt,
+      info: params.info,
+    });
+  } finally {
+    sharedSecret.fill(0);
+  }
 };
 
 export const sealAesGcmBytes = async (

@@ -1,4 +1,5 @@
 import {
+  HYBRID_SIGNATURE_BYTES,
   reconnectReceiptPayload,
   verifyReconnectReceiptSignature,
 } from '../../infrastructure/protocol/protocolAdapter';
@@ -78,12 +79,16 @@ import {
 } from '../../infrastructure/secure-session/sessioniSicure';
 
 const RECONNECT_RECEIPT_TYPE = 'reconnect.receipt';
-const BASE64URL_SIGNATURE = /^[A-Za-z0-9_-]{1,128}$/;
+const MAX_RECONNECT_RECEIPT_JSON_LENGTH = 6_144;
+const BASE64URL_SIGNATURE_CHARS = /^[A-Za-z0-9_-]+$/;
+const MAX_HYBRID_SIGNATURE_B64_LENGTH = Math.ceil(
+  (HYBRID_SIGNATURE_BYTES * 4) / 3,
+);
 
 const parseReconnectReceipt = (
   content: string,
 ): { signature: string } | undefined => {
-  if (content.length > 1024) return undefined;
+  if (content.length > MAX_RECONNECT_RECEIPT_JSON_LENGTH) return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
@@ -102,7 +107,9 @@ const parseReconnectReceipt = (
   if (
     !('signature' in parsed) ||
     typeof parsed.signature !== 'string' ||
-    !BASE64URL_SIGNATURE.test(parsed.signature)
+    parsed.signature.length < 1 ||
+    parsed.signature.length > MAX_HYBRID_SIGNATURE_B64_LENGTH ||
+    !BASE64URL_SIGNATURE_CHARS.test(parsed.signature)
   ) {
     throw new Error('Ricevuta di riconnessione non valida.');
   }
@@ -118,7 +125,7 @@ const verificaRicevutaRiconnessione = (
   ports: Pick<ApplicationPorts, 'getIdentity'>,
 ): RicevutaRiconnessione | undefined => {
   const signatureBytes = fromBase64Url(signature);
-  if (signatureBytes.length !== 64) {
+  if (signatureBytes.length !== HYBRID_SIGNATURE_BYTES) {
     throw new Error('Ricevuta di riconnessione non valida.');
   }
   const contatto = state.relazioni?.contatti?.[tacitusId];

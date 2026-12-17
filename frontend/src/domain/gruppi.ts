@@ -20,6 +20,7 @@ export const MAX_ACTIVE_GROUPS = 16;
 export const MAX_GROUP_MEMBERS = 32;
 export const MAX_GROUP_PENDING_INVITES = 32;
 export const MAX_GROUP_REVOCATIONS = 256;
+export const MAX_GROUP_REVOCATIONS_PER_FRAME = 16;
 export const MAX_GROUP_MENTIONS = MAX_GROUP_MEMBERS;
 
 export type MuteGruppo = number | 'sempre';

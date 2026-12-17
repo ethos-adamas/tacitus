@@ -8,6 +8,7 @@ import type {
   PersistedState,
 } from '../../domain/persistenza';
 import type { LocalIdentity } from '../identity/localIdentityTypes';
+import { isHybridPublicKeyBytes } from '../protocol/protocolAdapter';
 import {
   clearActiveLockKey,
   getActiveLockKey,
@@ -114,12 +115,24 @@ onDatabaseConnectionReset(() => {
 });
 
 export const resetLegacyData = async (): Promise<void> => {
-  if (localStorage.getItem(STORAGE_VERSION_KEY) === '3') return;
+  if (localStorage.getItem(STORAGE_VERSION_KEY) === '5') return;
   await deleteDatabase(LEGACY_DATABASE);
   localStorage.removeItem('tacitus.theme');
   localStorage.removeItem('tacitus.notifications');
   localStorage.removeItem('tacitus.notifications.denied');
-  localStorage.setItem(STORAGE_VERSION_KEY, '3');
+  localStorage.setItem(STORAGE_VERSION_KEY, '5');
+};
+
+const isLegacyPreV5IdentityRecord = (value: unknown): boolean => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    record.provider === 'browser' &&
+    record.publicKey instanceof Uint8Array &&
+    !isHybridPublicKeyBytes(record.publicKey)
+  );
 };
 
 export const loadIdentity = async (): Promise<LocalIdentity | undefined> => {
@@ -127,6 +140,16 @@ export const loadIdentity = async (): Promise<LocalIdentity | undefined> => {
   const database = await openDatabase();
   const value = await idbRead(database, IDENTITY_STORE, 'current');
   if (!value) return undefined;
+  if (isLegacyPreV5IdentityRecord(value)) {
+    await clearLocalData();
+    releaseWipedLatch();
+    try {
+      localStorage.setItem(STORAGE_VERSION_KEY, '5');
+    } catch {
+      // Ignore storage quota / sandbox errors during cutover cleanup.
+    }
+    return undefined;
+  }
   return parseLocalIdentity(value);
 };
 

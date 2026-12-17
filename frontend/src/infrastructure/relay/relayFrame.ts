@@ -13,6 +13,15 @@ import {
 import type { TacitusId } from '../../domain/tacitusId';
 import { parseTacitusId } from '../../domain/tacitusId';
 import { fromBase64Url } from '../encoding/base64Url';
+import {
+  HYBRID_PUBLIC_KEY_BYTES,
+  HYBRID_SIGNATURE_BYTES,
+} from '../protocol/protocolAdapter';
+
+export const PROTOCOL_VERSION = 5;
+export const MAX_RELAY_BODY_BYTES = 65_536;
+export const MAX_OFFLINE_PAYLOAD_BYTES = 98_304;
+export const MAX_WS_FRAME_BYTES = 131_072;
 
 export const RELAY_CLIENT_FEATURES = [
   RECONNECT_RECEIPT_FEATURE,
@@ -158,6 +167,16 @@ export type RelayFrame =
       membri: MembroStatoGruppo[];
       membriAutoritativi: boolean;
       revoche: RevocaGruppo[];
+      totalRevocations?: number;
+    }
+  | {
+      tipo: 'revoche-gruppo-sincronizzate';
+      richiesta: string;
+      groupId: GroupId;
+      offset: number;
+      totale: number;
+      haAltre: boolean;
+      revoche: RevocaGruppo[];
     }
   | {
       tipo: 'membro-gruppo-online';
@@ -272,6 +291,21 @@ export type RelayFrame =
       body: string;
     }
   | {
+      tipo: 'prekey-pairing-pubblicata';
+      richiesta: string;
+      deviceId: string;
+      commitment: string;
+      scadeIl: number;
+    }
+  | {
+      tipo: 'prekey-pairing-ricevuta';
+      richiesta: string;
+      deviceId: string;
+      bundle: string;
+      commitment: string;
+      scadeIl: number;
+    }
+  | {
       tipo: 'nickname-identita-aggiornato';
       richiesta?: string;
       nickname: string;
@@ -363,7 +397,9 @@ export type RelayFrame =
 
 type FrameParser = (record: Record<string, unknown>) => RelayFrame;
 
-const BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
+const VAPID_BASE64URL = /^[A-Za-z0-9_-]{1,128}$/;
+const BASE64URL_CHARS = /^[A-Za-z0-9_-]+$/;
+const COMMITMENT_HEX = /^[0-9a-f]{64}$/;
 const ICE_SERVER_URL_PATTERN = /^(?:stuns?|turns?):.+$/i;
 const MAX_CALL_ID_LENGTH = 128;
 const MAX_MEDIA_TOKEN_LENGTH = 1024;
@@ -644,10 +680,37 @@ const base64UrlOf = (
   expectedLengths: readonly number[],
 ): string => {
   const encoded = stringOf(record, field);
-  if (!BASE64URL.test(encoded)) throw invalidFrame();
+  const maxEncodedLength = Math.ceil((Math.max(...expectedLengths) * 4) / 3);
+  if (
+    encoded.length < 1 ||
+    encoded.length > maxEncodedLength ||
+    !BASE64URL_CHARS.test(encoded)
+  ) {
+    throw invalidFrame();
+  }
   const decoded = fromBase64Url(encoded);
   if (!expectedLengths.includes(decoded.length)) throw invalidFrame();
   return encoded;
+};
+
+const commitmentHexOf = (
+  record: Record<string, unknown>,
+  field: string,
+): string => {
+  const value = stringOf(record, field);
+  if (!COMMITMENT_HEX.test(value)) throw invalidFrame();
+  return value;
+};
+
+const nonNegativeIntOf = (
+  record: Record<string, unknown>,
+  field: string,
+): number => {
+  const value = record[field];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw invalidFrame();
+  }
+  return value;
 };
 
 const optionalVapidKeyOf = (
@@ -656,7 +719,9 @@ const optionalVapidKeyOf = (
 ): string | undefined => {
   const raw = record[field];
   if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== 'string' || !BASE64URL.test(raw)) throw invalidFrame();
+  if (typeof raw !== 'string' || !VAPID_BASE64URL.test(raw)) {
+    throw invalidFrame();
+  }
   const decoded = fromBase64Url(raw);
   if (decoded.length !== 65 || decoded[0] !== 0x04) throw invalidFrame();
   return raw;
@@ -746,7 +811,9 @@ const decodeGroupRevocations = (
     return {
       targetId: tacitusIdOf(entry, 'target_id'),
       epoca: positiveEpochOf(entry, 'epoch'),
-      firma: base64UrlOf(entry, 'revocation_signature', [64]),
+      firma: base64UrlOf(entry, 'revocation_signature', [
+        HYBRID_SIGNATURE_BYTES,
+      ]),
     };
   });
 };
@@ -897,6 +964,10 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
       record,
       'members',
     );
+    const totalRevocations = optionalNonNegativeIntOf(
+      record,
+      'total_revocations',
+    );
     return {
       tipo: 'gruppo-stato',
       richiesta: stringOf(record, 'request_id'),
@@ -906,8 +977,18 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
       membri,
       membriAutoritativi,
       revoche: decodeGroupRevocations(record, 'revocations'),
+      ...(totalRevocations !== undefined ? { totalRevocations } : {}),
     };
   },
+  'group.revocations.synced': record => ({
+    tipo: 'revoche-gruppo-sincronizzate',
+    richiesta: stringOf(record, 'request_id'),
+    groupId: groupIdOf(record, 'group_id'),
+    offset: nonNegativeIntOf(record, 'offset'),
+    totale: nonNegativeIntOf(record, 'total'),
+    haAltre: booleanOf(record, 'has_more'),
+    revoche: decodeGroupRevocations(record, 'revocations'),
+  }),
   'group.member.online': record => {
     const deviceId = optionalStringOf(record, 'device_id');
     return {
@@ -949,12 +1030,16 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
     groupId: groupIdOf(record, 'group_id'),
     targetId: tacitusIdOf(record, 'target_id'),
     epoca: positiveEpochOf(record, 'epoch'),
-    firma: base64UrlOf(record, 'revocation_signature', [64]),
+    firma: base64UrlOf(record, 'revocation_signature', [
+      HYBRID_SIGNATURE_BYTES,
+    ]),
   }),
   'group.dissolved': record => ({
     tipo: 'gruppo-sciolto',
     groupId: groupIdOf(record, 'group_id'),
-    firma: base64UrlOf(record, 'dissolution_signature', [64]),
+    firma: base64UrlOf(record, 'dissolution_signature', [
+      HYBRID_SIGNATURE_BYTES,
+    ]),
   }),
   'group.invite.received': record => {
     const creatoreIdentityNickname = optionalStringOf(
@@ -970,9 +1055,11 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
       ...(creatoreIdentityNickname !== undefined
         ? { creatoreIdentityNickname }
         : {}),
-      creatorePublicKey: base64UrlOf(record, 'creator_public_key', [33, 65]),
+      creatorePublicKey: base64UrlOf(record, 'creator_public_key', [
+        HYBRID_PUBLIC_KEY_BYTES,
+      ]),
       epoca: positiveEpochOf(record, 'member_epoch'),
-      firma: base64UrlOf(record, 'member_signature', [64]),
+      firma: base64UrlOf(record, 'member_signature', [HYBRID_SIGNATURE_BYTES]),
     };
   },
   'group.invite.sent': record => {
@@ -1105,6 +1192,21 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
       body: stringOf(record, 'body'),
     };
   },
+  'device.pairing.published': record => ({
+    tipo: 'prekey-pairing-pubblicata',
+    richiesta: nonEmptyStringOf(record, 'request_id'),
+    deviceId: nonEmptyStringOf(record, 'device_id'),
+    commitment: commitmentHexOf(record, 'commitment'),
+    scadeIl: positiveEpochOf(record, 'expires_at'),
+  }),
+  'device.pairing.fetched': record => ({
+    tipo: 'prekey-pairing-ricevuta',
+    richiesta: nonEmptyStringOf(record, 'request_id'),
+    deviceId: nonEmptyStringOf(record, 'device_id'),
+    bundle: nonEmptyStringOf(record, 'bundle'),
+    commitment: commitmentHexOf(record, 'commitment'),
+    scadeIl: positiveEpochOf(record, 'expires_at'),
+  }),
   'identity.nickname.updated': record => {
     const richiesta = optionalStringOf(record, 'request_id');
     return {
@@ -1227,7 +1329,7 @@ const FRAME_PARSERS: Record<string, FrameParser> = {
 };
 
 const parseRecord = (record: Record<string, unknown>): RelayFrame => {
-  if (record.v !== 4) throw invalidFrame();
+  if (record.v !== PROTOCOL_VERSION) throw invalidFrame();
   const type = stringOf(record, 'type');
   const parser = Object.hasOwn(FRAME_PARSERS, type)
     ? FRAME_PARSERS[type]

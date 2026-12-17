@@ -1,6 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initProtocolForTest } from '../../protocol/initProtocolForTest';
 import {
+  CRYPTO_SUITE_V5,
+  HYBRID_PUBLIC_KEY_BYTES,
+  HYBRID_SIGNATURE_BYTES,
+  MLDSA65_SEED_BYTES,
   deriveIdentitySummary,
   verifyNicknameUpdate,
 } from '../../protocol/protocolAdapter';
@@ -20,12 +24,12 @@ import {
   ensureIdentityDeviceMetadata,
   identityDocument,
   signNicknameUpdate,
-  unsealIdentityPkcs8,
+  unsealIdentityMaterial,
   updateStoredIdentityNickname,
   type BrowserIdentity,
 } from '../identityProvider';
 
-describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-trust', () => {
+describe('identityProvider — identità ibrida Suite 0x05 & handoff PQ zero-trust', () => {
   beforeAll(() => {
     initProtocolForTest();
   });
@@ -34,7 +38,7 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
     vi.unstubAllGlobals();
   });
 
-  it('crea un’identità browser sigillando la chiave condivisa in AES-GCM e assegnando deviceId univoco', async () => {
+  it('crea un’identità browser ibrida (2018 B) sigillando {v:5, p256Pkcs8, mldsa65Seed} in AES-GCM', async () => {
     // Given / When
     const created = (await createIdentity('alice')) as BrowserIdentity;
 
@@ -44,13 +48,16 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
     expect(created.deviceId).not.toBe('primary');
     expect(created.label).toBeDefined();
     expect(created.identityNickname).toBe('alice');
+    expect(created.publicKey.length).toBe(HYBRID_PUBLIC_KEY_BYTES);
+    expect(created.publicKey[0]).toBe(CRYPTO_SUITE_V5);
     expect(canExportIdentityKey(created)).toBe(true);
 
-    const pkcs8 = await unsealIdentityPkcs8(created);
-    expect(pkcs8.length).toBeGreaterThan(32);
+    const material = await unsealIdentityMaterial(created);
+    expect(material.p256Pkcs8.length).toBeGreaterThan(32);
+    expect(material.mldsa65Seed.length).toBe(MLDSA65_SEED_BYTES);
     const reimported = await crypto.subtle.importKey(
       'pkcs8',
-      new Uint8Array(pkcs8).buffer,
+      new Uint8Array(material.p256Pkcs8).buffer,
       { name: 'ECDSA', namedCurve: 'P-256' },
       false,
       ['sign'],
@@ -58,32 +65,36 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
     expect(reimported.type).toBe('private');
   });
 
-  it('trasferisce l’identità condivisa via key_bundle v2 su un secondo nodo paritario e rifiuta tacitusId falsificati', async () => {
-    // Given: dispositivo A esistente e dispositivo B in attesa di accoppiamento
+  it('trasferisce l’identità condivisa via key_bundle PQ su un secondo nodo paritario e rifiuta tacitusId falsificati', async () => {
+    // Given: dispositivo A esistente e dispositivo B in attesa di accoppiamento PQ
     const aliceA = (await createIdentity('alice')) as BrowserIdentity;
     const pairingB = await createPendingDevicePairing(
       aliceA.tacitusId,
       'Tablet',
     );
-    const pkcs8A = await unsealIdentityPkcs8(aliceA);
+    const materialA = await unsealIdentityMaterial(aliceA);
 
-    // When: A cifra il key_bundle e B lo decifra ricostruendo un'identità paritaria
-    const bundleJson = await encryptPairingKeyBundle({
+    // When: A cifra il key_bundle PQ e B lo decifra ricostruendo un'identità paritaria Suite 0x05
+    const bundleJson = encryptPairingKeyBundle({
       tacitusId: aliceA.tacitusId,
       identityNickname: aliceA.identityNickname ?? aliceA.nickname,
       nickname: 'alice_nuovo',
-      identityPkcs8: pkcs8A,
+      identityPkcs8: materialA.p256Pkcs8,
+      identityMldsa65Seed: materialA.mldsa65Seed,
       deviceId: pairingB.deviceId,
-      peerEphPublicKeyB64: toBase64Url(pairingB.ephPublicKey),
+      peerEphKemEkB64: pairingB.ephKemEkB64,
     });
-    const opened = await decryptPairingKeyBundle({
-      ephPrivateKey: pairingB.ephPrivateKey,
+    const opened = decryptPairingKeyBundle({
+      ephKemSkB64: pairingB.ephKemSkB64,
       tacitusId: pairingB.tacitusId,
       deviceId: pairingB.deviceId,
       keyBundleJson: bundleJson,
     });
+    const openedCopyPkcs8 = new Uint8Array(opened.identityPkcs8);
+    const openedCopySeed = new Uint8Array(opened.identityMldsa65Seed);
     const aliceB = await createSymmetricIdentityFromKeyBundle({
       pkcs8: opened.identityPkcs8,
+      mldsa65Seed: opened.identityMldsa65Seed,
       tacitusId: opened.tacitusId,
       identityNickname: opened.identityNickname,
       nickname: opened.nickname,
@@ -91,7 +102,7 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
       label: pairingB.label,
     });
 
-    // Then: B possiede identità simmetrica indipendente, stessa chiave pubblica/ID, diverso deviceId, esportabile
+    // Then: B possiede identità simmetrica Suite 0x05 indipendente, stessa chiave pubblica/ID, firma 3374 B
     expect(aliceB.tacitusId).toBe(aliceA.tacitusId);
     expect(aliceB.publicKey).toEqual(aliceA.publicKey);
     expect(aliceB.deviceId).toBe(pairingB.deviceId);
@@ -111,13 +122,15 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
       aliceB,
       toBase64Url(new Uint8Array(32).fill(5)),
     );
-    expect(authSig.length).toBe(64);
+    expect(authSig.length).toBe(HYBRID_SIGNATURE_BYTES);
+    expect(authSig[0]).toBe(CRYPTO_SUITE_V5);
 
     // And: zero-trust rifiuta tacitusId non corrispondente alla chiave nel key_bundle
     const wrongId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
     await expect(
       createSymmetricIdentityFromKeyBundle({
-        pkcs8: opened.identityPkcs8,
+        pkcs8: openedCopyPkcs8,
+        mldsa65Seed: openedCopySeed,
         tacitusId: wrongId,
         identityNickname: opened.identityNickname,
         nickname: 'Mallory',
@@ -127,20 +140,22 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
     ).rejects.toThrow();
   });
 
-  it('normalizza i metadati di un’identità legacy sostituendo primary ma mantenendo canExportIdentityKey false', () => {
+  it('normalizza i metadati di un’identità priva di sealedIdentityKey sostituendo primary ma mantenendo canExportIdentityKey false', () => {
     // Given
-    const legacy = {
+    const pk = new Uint8Array(HYBRID_PUBLIC_KEY_BYTES);
+    pk[0] = CRYPTO_SUITE_V5;
+    const withoutSealed = {
       provider: 'browser' as const,
       nickname: 'legacy_alice',
       tacitusId: parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC'),
       deviceId: 'primary',
-      publicKey: new Uint8Array(65).fill(4),
+      publicKey: pk,
       privateKey: {} as CryptoKey,
       storageKey: {} as CryptoKey,
     } satisfies BrowserIdentity;
 
     // When
-    const { identity, changed } = ensureIdentityDeviceMetadata(legacy);
+    const { identity, changed } = ensureIdentityDeviceMetadata(withoutSealed);
 
     // Then
     expect(changed).toBe(true);
@@ -151,14 +166,15 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
     expect(canExportIdentityKey(identity)).toBe(false);
   });
 
-  it('firma nicknameUpdatePayload per browser simmetrico e browser legacy verificabile via WASM', async () => {
-    // Given: identità browser simmetrica
+  it('firma nicknameUpdatePayload con firma ibrida Suite 0x05 verificabile via WASM e rifiuta firme manomesse', async () => {
+    // Given: identità browser Suite 0x05
     const alice = (await createIdentity('alice_orig')) as BrowserIdentity;
 
     // When
     const signature = await signNicknameUpdate(alice, '  Alice_Nuova ', 1_234);
 
     // Then: verifica WASM conferma il nickname normalizzato e identityDocument mantiene identityNickname
+    expect(signature.length).toBe(HYBRID_SIGNATURE_BYTES);
     expect(
       verifyNicknameUpdate(
         alice.tacitusId,
@@ -168,31 +184,21 @@ describe('identityProvider — identità simmetrica sigillata & handoff v2 zero-
         signature,
       ),
     ).toBe('alice_nuova');
+    const tampered = new Uint8Array(signature);
+    tampered[tampered.length - 1] ^= 0xff;
+    expect(() =>
+      verifyNicknameUpdate(
+        alice.tacitusId,
+        'alice_nuova',
+        1_234n,
+        alice.publicKey,
+        tampered,
+      ),
+    ).toThrow();
     const doc = identityDocument({ ...alice, nickname: 'alice_nuova' });
     expect(doc.nickname).toBe('alice_orig');
     expect(parseTacitusId(doc.id)).toBe(alice.tacitusId);
     doc.free();
-
-    // Given: identità browser legacy (senza sealedIdentityKey)
-    const legacy: BrowserIdentity = {
-      provider: 'browser',
-      nickname: 'alice_nuova',
-      identityNickname: 'alice_orig',
-      tacitusId: alice.tacitusId,
-      publicKey: alice.publicKey,
-      privateKey: alice.privateKey,
-      storageKey: alice.storageKey,
-    };
-    const legacySig = await signNicknameUpdate(legacy, 'legacy_2', 1_235);
-    expect(
-      verifyNicknameUpdate(
-        legacy.tacitusId,
-        'legacy_2',
-        1_235n,
-        legacy.publicKey,
-        legacySig,
-      ),
-    ).toBe('legacy_2');
   });
 
   it('updateStoredIdentityNickname aggiorna solo nickname in IndexedDB senza toccare chiavi o identità', async () => {

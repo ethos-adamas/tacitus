@@ -16,6 +16,8 @@ import type { Contatto, Relazione } from './relazioni';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
 export const MAX_SYNC_LOG_ENTRIES = 500;
+export const MAX_PAIRING_PREKEY_BYTES = 8_192;
+export const PAIRING_PREKEY_TTL_SECS = 600;
 
 export type HlcTimestamp = Readonly<{
   wallMs: number;
@@ -147,23 +149,24 @@ export type EventoLogSync = Readonly<{
   op: OperazioneSync;
 }>;
 
-export type PayloadAccoppiamentoDispositivoV1 = Readonly<{
-  version: 1;
+export type PayloadAccoppiamentoDispositivoV3 = Readonly<{
+  v: 3;
+  tacitusId: TacitusId;
   deviceId: string;
-  devicePublicKey: string;
   label: string;
+  commitment: string;
 }>;
 
-export type PayloadAccoppiamentoDispositivoV2 = Readonly<{
-  v: 2;
+export type BundlePrekeyPairingV3 = Readonly<{
+  v: 3;
+  tacitusId: TacitusId;
   deviceId: string;
-  devicePublicKey: string;
-  ephPublicKey: string;
   label: string;
+  devicePublicKey: string;
+  ephKemEk: string;
 }>;
 
-export type PayloadAccoppiamentoDispositivo =
-  PayloadAccoppiamentoDispositivoV1 | PayloadAccoppiamentoDispositivoV2;
+export type PayloadAccoppiamentoDispositivo = PayloadAccoppiamentoDispositivoV3;
 
 export const confrontaHlc = (a: HlcTimestamp, b: HlcTimestamp): -1 | 0 | 1 => {
   if (a.wallMs !== b.wallMs) return a.wallMs < b.wallMs ? -1 : 1;
@@ -383,8 +386,9 @@ export const applicaDeltaIdempotente = (
   };
 };
 
+const SHA256_COMMITMENT_HEX_RE = /^[0-9a-f]{64}$/;
+
 export const validaPayloadAccoppiamento = (
-  version: 1 | 2,
   parsed: unknown,
 ): PayloadAccoppiamentoDispositivo => {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -392,40 +396,24 @@ export const validaPayloadAccoppiamento = (
   }
   const record = parsed as Record<string, unknown>;
   if (
+    record.v !== 3 ||
+    typeof record.tacitusId !== 'string' ||
     typeof record.deviceId !== 'string' ||
-    typeof record.devicePublicKey !== 'string' ||
-    !record.devicePublicKey.trim() ||
     typeof record.label !== 'string' ||
     record.label.trim().length < 1 ||
-    record.label.trim().length > 32
+    record.label.trim().length > 32 ||
+    typeof record.commitment !== 'string' ||
+    !SHA256_COMMITMENT_HEX_RE.test(record.commitment)
   ) {
     throw new Error('Dati di collegamento dispositivo non validi.');
   }
-  // Validates Crockford Base32 26-char device ID format
-  parseTacitusId(record.deviceId);
-  if (version === 2) {
-    if (
-      record.v !== 2 ||
-      typeof record.ephPublicKey !== 'string' ||
-      !record.ephPublicKey.trim()
-    ) {
-      throw new Error('Dati di collegamento dispositivo non validi.');
-    }
-    return {
-      v: 2,
-      deviceId: record.deviceId.trim().toUpperCase(),
-      devicePublicKey: record.devicePublicKey.trim(),
-      ephPublicKey: record.ephPublicKey.trim(),
-      label: record.label.trim(),
-    };
-  }
-  if (record.version !== 1) {
-    throw new Error('Dati di collegamento dispositivo non validi.');
-  }
+  const tacitusId = parseTacitusId(record.tacitusId);
+  const deviceId = parseTacitusId(record.deviceId);
   return {
-    version: 1,
-    deviceId: record.deviceId.trim().toUpperCase(),
-    devicePublicKey: record.devicePublicKey.trim(),
+    v: 3,
+    tacitusId,
+    deviceId,
     label: record.label.trim(),
+    commitment: record.commitment,
   };
 };

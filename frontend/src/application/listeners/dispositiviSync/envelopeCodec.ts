@@ -59,6 +59,10 @@ import {
   fromBase64Url,
 } from '../../../infrastructure/encoding/base64Url';
 import type { SyncedAssetKind } from '../../../infrastructure/media/assetSyncBridge';
+import {
+  HYBRID_PUBLIC_KEY_BYTES,
+  HYBRID_SIGNATURE_BYTES,
+} from '../../../infrastructure/protocol/protocolAdapter';
 
 export type SnapshotContactEntry = ContattoMigrazione & {
   nicknameLocale?: string;
@@ -205,11 +209,11 @@ export type DeviceSyncEnvelope =
   | { kind: 'sync.migration_ack' };
 
 export const MAX_CHUNK_ITEMS = 25;
-export const MAX_PLAINTEXT_BYTES = 24_000;
-export const MAX_ENCRYPTED_BYTES = 48_000;
+export const MAX_PLAINTEXT_BYTES = 40_000;
+export const MAX_ENCRYPTED_BYTES = 60_000;
 
 const utf8Encoder = new TextEncoder();
-const BASE64URL_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const SYNC_BLOB_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const SYNC_KEY_32B_RE = /^[A-Za-z0-9_-]{43}$/;
 const SYNC_IV_12B_RE = /^[A-Za-z0-9_-]{16}$/;
@@ -347,7 +351,15 @@ export const isBase64UrlWithLength = (
   value: unknown,
   allowedLengths: readonly number[],
 ): value is string => {
-  if (typeof value !== 'string' || !BASE64URL_RE.test(value)) return false;
+  if (typeof value !== 'string') return false;
+  const maxEncodedLength = Math.ceil((Math.max(...allowedLengths) * 4) / 3);
+  if (
+    value.length < 1 ||
+    value.length > maxEncodedLength ||
+    !BASE64URL_RE.test(value)
+  ) {
+    return false;
+  }
   try {
     return allowedLengths.includes(fromBase64Url(value).length);
   } catch {
@@ -361,8 +373,8 @@ const parseReconnectReceipt = (
   if (!isRecord(value)) return undefined;
   if (
     !isNonEmptyString(value.nickname) ||
-    !isBase64UrlWithLength(value.publicKey, [33, 65]) ||
-    !isBase64UrlWithLength(value.signature, [64])
+    !isBase64UrlWithLength(value.publicKey, [HYBRID_PUBLIC_KEY_BYTES]) ||
+    !isBase64UrlWithLength(value.signature, [HYBRID_SIGNATURE_BYTES])
   ) {
     return undefined;
   }
@@ -425,8 +437,10 @@ const parseGroupCertificatePayload = (
   }
   if (
     !isNonEmptyString(value.creatoreNickname) ||
-    !isBase64UrlWithLength(value.creatorePublicKey, [33, 65]) ||
-    !isBase64UrlWithLength(value.firma, [64])
+    !isBase64UrlWithLength(value.creatorePublicKey, [
+      HYBRID_PUBLIC_KEY_BYTES,
+    ]) ||
+    !isBase64UrlWithLength(value.firma, [HYBRID_SIGNATURE_BYTES])
   ) {
     return undefined;
   }
@@ -485,7 +499,7 @@ const parseGroupInvitesMap = (
       itemId !== keyId ||
       !isNonEmptyString(rawItem.nickname) ||
       !isPositiveSafeInt(rawItem.epoca) ||
-      !isBase64UrlWithLength(rawItem.firma, [64])
+      !isBase64UrlWithLength(rawItem.firma, [HYBRID_SIGNATURE_BYTES])
     ) {
       return undefined;
     }
@@ -511,7 +525,7 @@ const parseGroupRevokesMap = (
     if (
       targetId !== keyId ||
       !isPositiveSafeInt(rawItem.epoca) ||
-      !isBase64UrlWithLength(rawItem.firma, [64])
+      !isBase64UrlWithLength(rawItem.firma, [HYBRID_SIGNATURE_BYTES])
     ) {
       return undefined;
     }

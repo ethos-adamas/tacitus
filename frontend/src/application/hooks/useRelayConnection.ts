@@ -31,6 +31,7 @@ import {
   relayConnesso,
   relayDisconnesso,
   relayInConnessione,
+  revocheGruppoSincronizzateRicevute,
   richiestaContattoRicevuta,
   richiestaContattoRimossa,
   statoCrittograficoAggiornato,
@@ -340,6 +341,9 @@ export const useRelayConnection = (): void => {
                 membri: frame.membri,
                 membriAutoritativi: frame.membriAutoritativi,
                 revoche: frame.revoche,
+                ...(frame.totalRevocations !== undefined
+                  ? { totalRevocations: frame.totalRevocations }
+                  : {}),
               }),
             );
             if (disconnectedGroupCallId === frame.groupId) {
@@ -351,6 +355,17 @@ export const useRelayConnection = (): void => {
                 callCoordinator.notificaSessioneCrittograficaPronta();
               }
             });
+            break;
+          case 'revoche-gruppo-sincronizzate':
+            dispatch(
+              revocheGruppoSincronizzateRicevute({
+                groupId: frame.groupId,
+                offset: frame.offset,
+                totale: frame.totale,
+                haAltre: frame.haAltre,
+                revoche: frame.revoche,
+              }),
+            );
             break;
           case 'membro-gruppo-online':
             dispatch(
@@ -522,6 +537,9 @@ export const useRelayConnection = (): void => {
                 body: frame.body,
               }),
             );
+            break;
+          case 'prekey-pairing-pubblicata':
+          case 'prekey-pairing-ricevuta':
             break;
           case 'nickname-identita-aggiornato':
             void applyLocalNicknameUpdate({

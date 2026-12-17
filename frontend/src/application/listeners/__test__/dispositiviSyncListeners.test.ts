@@ -10,6 +10,8 @@ import {
 } from 'vitest';
 import { initProtocolForTest } from '../../../infrastructure/protocol/initProtocolForTest';
 import {
+  HYBRID_PUBLIC_KEY_BYTES,
+  HYBRID_SIGNATURE_BYTES,
   generateGroupId,
   groupMemberPayload,
 } from '../../../infrastructure/protocol/protocolAdapter';
@@ -62,12 +64,15 @@ import {
   createSignedSyncHandshake,
   decryptAccountSyncPayload,
   decryptSyncPayload,
+  deletePeerSyncKey,
   detectSyncEnvelopeVersion,
   encryptAccountSyncPayload,
   encryptSyncPayload,
   getAccountSyncKeyForIdentity,
   getPeerSyncKey,
+  parseSyncHandshake,
   resetDeviceSyncCrypto,
+  verifyAndEstablishPeerSyncKey,
 } from '../../../infrastructure/security/deviceSyncCrypto';
 import { sessioniGruppoAttive } from '../../../infrastructure/secure-session/sessioniGruppoAttive';
 import {
@@ -413,15 +418,31 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
       }),
     );
 
-    const peerHandshake = await createSignedSyncHandshake(
-      peerIdentity,
-      peerDeviceId,
-    );
+    await flushMicrotasks();
+    const sentOfferFrame = [...sentSyncFrames]
+      .reverse()
+      .find(
+        frame =>
+          frame.syncKind === 'handshake' && frame.toDeviceId === peerDeviceId,
+      );
+    expect(sentOfferFrame).toBeDefined();
+    const sentOffer = parseSyncHandshake(sentOfferFrame!.body);
+    expect(sentOffer?.kind).toBe('sync.pq.offer');
+    const peerRes = await verifyAndEstablishPeerSyncKey({
+      tacitusId: peerIdentity.tacitusId,
+      localIdentity: peerIdentity,
+      localDeviceId: peerDeviceId,
+      peerDeviceId: localDeviceId,
+      peerIdentityPublicKeyB64: toBase64Url(localIdentity.publicKey),
+      handshake: sentOffer!,
+    });
+    deletePeerSyncKey(localDeviceId);
+    expect(peerRes.reply?.kind).toBe('sync.pq.answer');
     store.dispatch(
       syncDispositivoRicevuto({
         fromDeviceId: peerDeviceId,
         syncKind: 'handshake',
-        body: JSON.stringify(peerHandshake),
+        body: JSON.stringify(peerRes.reply),
       }),
     );
     await flushMicrotasks();
@@ -1214,7 +1235,7 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     expect(mockRelay.elencaDispositivi).toHaveBeenCalled();
 
     // When: un dispositivo legacy B_LEGACY firma con la propria devicePublicKey diversa dalla IdentityKey (dopo device.list)
-    const legacyDeviceId = 'dev_legacy03';
+    const legacyDeviceId = 'dev_00legacy';
     store.dispatch(
       statoDispositiviAggiornato({
         dispositivi: [
@@ -1236,6 +1257,7 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
         revoche: [],
       }),
     );
+    await flushMicrotasks();
     const legacyHandshake = await createSignedSyncHandshake(
       {
         ...pairingOnlyIdentity,
@@ -1692,8 +1714,8 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     const store = createTestStore();
     const ricevuta = {
       nickname: 'bob',
-      publicKey: toBase64Url(new Uint8Array(65).fill(1)),
-      signature: toBase64Url(new Uint8Array(64).fill(2)),
+      publicKey: toBase64Url(new Uint8Array(HYBRID_PUBLIC_KEY_BYTES).fill(1)),
+      signature: toBase64Url(new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(2)),
     };
     store.dispatch(
       contattoAssociato({
@@ -1739,8 +1761,8 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     // When: cambia il nickname del contatto o arriva una ricevuta aggiornata
     const updatedReceipt = {
       nickname: 'bob_nuovo',
-      publicKey: toBase64Url(new Uint8Array(65).fill(1)),
-      signature: toBase64Url(new Uint8Array(64).fill(3)),
+      publicKey: toBase64Url(new Uint8Array(HYBRID_PUBLIC_KEY_BYTES).fill(1)),
+      signature: toBase64Url(new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(3)),
     };
     store.dispatch(
       contattoAssociato({
@@ -1806,13 +1828,13 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     // When: Beta invia delta relazione.imposta con ricevuta per Bob (già attivo) e Carol (bloccata)
     const bobReceipt = {
       nickname: 'bob',
-      publicKey: toBase64Url(new Uint8Array(65).fill(4)),
-      signature: toBase64Url(new Uint8Array(64).fill(5)),
+      publicKey: toBase64Url(new Uint8Array(HYBRID_PUBLIC_KEY_BYTES).fill(4)),
+      signature: toBase64Url(new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(5)),
     };
     const carolReceipt = {
       nickname: 'carol',
-      publicKey: toBase64Url(new Uint8Array(65).fill(6)),
-      signature: toBase64Url(new Uint8Array(64).fill(7)),
+      publicKey: toBase64Url(new Uint8Array(HYBRID_PUBLIC_KEY_BYTES).fill(6)),
+      signature: toBase64Url(new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(7)),
     };
     const cipher = await encryptSyncPayload(syncKey, {
       kind: 'sync.delta',
@@ -1874,23 +1896,23 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
 
     const bobReceiptOld = {
       nickname: 'bob',
-      publicKey: toBase64Url(new Uint8Array(65).fill(10)),
-      signature: toBase64Url(new Uint8Array(64).fill(11)),
+      publicKey: toBase64Url(new Uint8Array(HYBRID_PUBLIC_KEY_BYTES).fill(10)),
+      signature: toBase64Url(new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(11)),
     };
     const bobReceiptNew = {
       nickname: 'bob_v2',
-      publicKey: toBase64Url(new Uint8Array(65).fill(10)),
-      signature: toBase64Url(new Uint8Array(64).fill(12)),
+      publicKey: toBase64Url(new Uint8Array(HYBRID_PUBLIC_KEY_BYTES).fill(10)),
+      signature: toBase64Url(new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(12)),
     };
     const carolReceipt = {
       nickname: 'carol',
-      publicKey: toBase64Url(new Uint8Array(65).fill(13)),
-      signature: toBase64Url(new Uint8Array(64).fill(14)),
+      publicKey: toBase64Url(new Uint8Array(HYBRID_PUBLIC_KEY_BYTES).fill(13)),
+      signature: toBase64Url(new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(14)),
     };
     const daveReceipt = {
       nickname: 'dave',
-      publicKey: toBase64Url(new Uint8Array(65).fill(15)),
-      signature: toBase64Url(new Uint8Array(64).fill(16)),
+      publicKey: toBase64Url(new Uint8Array(HYBRID_PUBLIC_KEY_BYTES).fill(15)),
+      signature: toBase64Url(new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(16)),
     };
 
     // When: Beta invia un sync.delta con 2 nuovi contatti (Bob aggiornato due volte, Carol) e Dave poi rimosso nello stesso batch
@@ -2394,9 +2416,15 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     const pendingContact2 = await createIdentity('elena');
     const noReceiptContact = await createIdentity('senzaricevuta');
 
-    const validPublicKey = toBase64Url(new Uint8Array(65).fill(4));
-    const validSignature1 = toBase64Url(new Uint8Array(64).fill(7));
-    const validSignature2 = toBase64Url(new Uint8Array(64).fill(9));
+    const validPublicKey = toBase64Url(
+      new Uint8Array(HYBRID_PUBLIC_KEY_BYTES).fill(4),
+    );
+    const validSignature1 = toBase64Url(
+      new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(7),
+    );
+    const validSignature2 = toBase64Url(
+      new Uint8Array(HYBRID_SIGNATURE_BYTES).fill(9),
+    );
 
     store.dispatch(
       contattoAssociato({

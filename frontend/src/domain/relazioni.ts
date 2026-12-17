@@ -1,6 +1,7 @@
 import type { TacitusId } from './tacitusId';
 
 export const MAX_RECONNECT_RECEIPTS = 64;
+export const MAX_RECONNECT_RECEIPTS_PER_FRAME = 8;
 export const MASSIMO_BLOCCHI_PER_IDENTITA = 1_024;
 export const MAX_LOCAL_NICKNAME_LENGTH = 32;
 export const MAX_GROUP_CONTEXT_NICKNAME_LENGTH = 64;

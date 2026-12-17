@@ -15,15 +15,17 @@ import {
 import {
   createMonotonicTimestampGenerator,
   createReplayGuard,
-  deriveEcdhAesGcmKey,
-  generateEcdhP256KeyPair,
+  decapsulateHybridAesGcmKey,
+  encapsulateHybridAesGcmKey,
   generateHandshakeNonce,
+  generateHybridKemPair,
+  isValidHybridKemCtB64,
+  isValidHybridKemEkB64,
+  isValidHybridSignatureB64,
   isValidNonceB64,
-  isValidSignatureB64,
-  isValidUncompressedP256B64,
   openAesGcmBytes,
   sealAesGcmBytes,
-  verifyEcdsaP256Signature,
+  verifyHybridIdentitySignature,
   type ReplayGuard,
 } from '../security/signedEcdhChannel';
 import {
@@ -55,11 +57,11 @@ type SiblingPairwiseSession = {
   startedAt?: number;
   lastOfferSentAt?: number;
   offerEnvelope?: string;
-  ephPrivateKey?: CryptoKey;
-  ephPublicRaw?: Uint8Array;
+  ephKemSkB64?: string;
+  ephKemEkB64?: string;
   offerNonce?: string;
   offerTimestamp?: number;
-  peerEphPublicKeyB64?: string;
+  peerEphKemEkB64?: string;
   aesKey?: CryptoKey;
 };
 
@@ -77,7 +79,7 @@ type GroupSessionState = {
 };
 
 const SIBLING_KEY_SALT = new TextEncoder().encode(
-  'tacitus/group-sibling-key/v2',
+  'tacitus/group-sibling-key/v5',
 );
 
 const siblingOfferTimestamps = createMonotonicTimestampGenerator();
@@ -90,12 +92,12 @@ const siblingOfferPayload = (
   groupId: GroupId,
   fromDeviceId: string,
   toDeviceId: string,
-  ephPublicKeyB64: string,
+  ephKemEkB64: string,
   handshakeNonce: string,
   sessionTimestamp: number,
 ): Uint8Array =>
   encodeUtf8(
-    `tacitus/group-sibling/offer/v2|${tacitusId}|${groupId}|${fromDeviceId}|${toDeviceId}|${ephPublicKeyB64}|${handshakeNonce}|${sessionTimestamp}`,
+    `tacitus/group-sibling/offer/v5|${tacitusId}|${groupId}|${fromDeviceId}|${toDeviceId}|${ephKemEkB64}|${handshakeNonce}|${sessionTimestamp}`,
   );
 
 const siblingAnswerPayload = (
@@ -103,13 +105,13 @@ const siblingAnswerPayload = (
   groupId: GroupId,
   fromDeviceId: string,
   toDeviceId: string,
-  ownEphPublicKeyB64: string,
-  peerEphPublicKeyB64: string,
+  ephKemCtB64: string,
+  peerEphKemEkB64: string,
   answerNonce: string,
   offerNonce: string,
 ): Uint8Array =>
   encodeUtf8(
-    `tacitus/group-sibling/answer/v2|${tacitusId}|${groupId}|${fromDeviceId}|${toDeviceId}|${ownEphPublicKeyB64}|${peerEphPublicKeyB64}|${answerNonce}|${offerNonce}`,
+    `tacitus/group-sibling/answer/v5|${tacitusId}|${groupId}|${fromDeviceId}|${toDeviceId}|${ephKemCtB64}|${peerEphKemEkB64}|${answerNonce}|${offerNonce}`,
   );
 
 const siblingSenderKeyAad = (
@@ -119,7 +121,7 @@ const siblingSenderKeyAad = (
   toDeviceId: string,
 ): Uint8Array =>
   encodeUtf8(
-    `tacitus/group-sibling-sk/v2|${tacitusId}|${groupId}|${fromDeviceId}|${toDeviceId}`,
+    `tacitus/group-sibling-sk/v5|${tacitusId}|${groupId}|${fromDeviceId}|${toDeviceId}`,
   );
 
 const siblingCallSignalAad = (
@@ -136,38 +138,30 @@ const verifyOwnIdentitySignature = (
   ownPublicKey: Uint8Array,
   payload: Uint8Array,
   signatureB64: string,
-): Promise<boolean> => {
+): boolean => {
   try {
-    return verifyEcdsaP256Signature(
+    return verifyHybridIdentitySignature(
       ownPublicKey,
       payload,
       fromBase64Url(signatureB64),
     );
   } catch {
-    return Promise.resolve(false);
+    return false;
   }
 };
 
-const deriveSiblingAesKey = (params: {
+const siblingHkdfInfo = (params: {
   tacitusId: TacitusId;
   groupId: GroupId;
   ownDeviceId: string;
   peerDeviceId: string;
   offerNonce: string;
   answerNonce: string;
-  ownEphPrivateKey: CryptoKey;
-  peerEphPublicRaw: Uint8Array;
-}): Promise<CryptoKey> => {
+}): Uint8Array => {
   const pair = [params.ownDeviceId, params.peerDeviceId].sort().join('|');
-  const info = encodeUtf8(
-    `tacitus/group-sibling-aes/v2|${params.tacitusId}|${params.groupId}|${pair}|${params.offerNonce}|${params.answerNonce}`,
+  return encodeUtf8(
+    `tacitus/group-sibling-aes/v5|${params.tacitusId}|${params.groupId}|${pair}|${params.offerNonce}|${params.answerNonce}`,
   );
-  return deriveEcdhAesGcmKey({
-    ownPrivateKey: params.ownEphPrivateKey,
-    peerPublicKeyRaw: params.peerEphPublicRaw,
-    salt: SIBLING_KEY_SALT,
-    info,
-  });
 };
 
 export type GestoreSessioniGruppo = {
@@ -444,9 +438,7 @@ export const createSessioniGruppo = (
     state.siblingPairwise.set(siblingDeviceId, session);
     void (async () => {
       try {
-        const ephPair = await generateEcdhP256KeyPair();
-        const ephPubRaw = ephPair.publicKeyRaw;
-        const ephPubB64 = ephPair.publicKeyB64;
+        const kemPair = generateHybridKemPair();
         const handshakeNonce = generateHandshakeNonce().b64;
         const sessionTimestamp = siblingOfferTimestamps.next();
         const signature = await sign(
@@ -456,7 +448,7 @@ export const createSessioniGruppo = (
             groupId,
             localDeviceId,
             siblingDeviceId,
-            ephPubB64,
+            kemPair.ekB64,
             handshakeNonce,
             sessionTimestamp,
           ),
@@ -468,15 +460,15 @@ export const createSessioniGruppo = (
           return;
         }
         const offerEnvelope = JSON.stringify({
-          v: 2,
+          v: 5,
           type: 'sibling.offer',
-          ephPublicKey: ephPubB64,
+          ephKemEk: kemPair.ekB64,
           handshakeNonce,
           sessionTimestamp,
           signature: toBase64Url(signature),
         });
-        session.ephPrivateKey = ephPair.privateKey;
-        session.ephPublicRaw = ephPubRaw;
+        session.ephKemSkB64 = kemPair.skB64;
+        session.ephKemEkB64 = kemPair.ekB64;
         session.offerNonce = handshakeNonce;
         session.offerTimestamp = sessionTimestamp;
         session.offerEnvelope = offerEnvelope;
@@ -555,23 +547,23 @@ export const createSessioniGruppo = (
       typeof parsed !== 'object' ||
       parsed === null ||
       !('v' in parsed) ||
-      parsed.v !== 2 ||
+      parsed.v !== 5 ||
       !('type' in parsed) ||
-      !('ephPublicKey' in parsed) ||
-      typeof parsed.ephPublicKey !== 'string' ||
-      !isValidUncompressedP256B64(parsed.ephPublicKey) ||
       !('handshakeNonce' in parsed) ||
       typeof parsed.handshakeNonce !== 'string' ||
       !isValidNonceB64(parsed.handshakeNonce) ||
       !('signature' in parsed) ||
       typeof parsed.signature !== 'string' ||
-      !isValidSignatureB64(parsed.signature)
+      !isValidHybridSignatureB64(parsed.signature)
     ) {
       throw new Error('Richiesta di verifica dispositivo non valida.');
     }
 
     if (parsed.type === 'sibling.offer') {
       if (
+        !('ephKemEk' in parsed) ||
+        typeof parsed.ephKemEk !== 'string' ||
+        !isValidHybridKemEkB64(parsed.ephKemEk) ||
         !('sessionTimestamp' in parsed) ||
         typeof parsed.sessionTimestamp !== 'number' ||
         !Number.isSafeInteger(parsed.sessionTimestamp) ||
@@ -614,20 +606,17 @@ export const createSessioniGruppo = (
       ) {
         throw new Error('Offerta di handshake scaduta.');
       }
-      if (
-        existing?.ready &&
-        existing.peerEphPublicKeyB64 === parsed.ephPublicKey
-      ) {
+      if (existing?.ready && existing.peerEphKemEkB64 === parsed.ephKemEk) {
         throw new Error('Offerta di handshake già attiva.');
       }
-      const validSig = await verifyOwnIdentitySignature(
+      const validSig = verifyOwnIdentitySignature(
         identita.publicKey,
         siblingOfferPayload(
           identita.tacitusId,
           groupId,
           fromDeviceId,
           localDeviceId,
-          parsed.ephPublicKey,
+          parsed.ephKemEk,
           parsed.handshakeNonce,
           parsed.sessionTimestamp,
         ),
@@ -641,10 +630,20 @@ export const createSessioniGruppo = (
         fromDeviceId,
         parsed.sessionTimestamp,
       );
-      const peerEphRaw = fromBase64Url(parsed.ephPublicKey);
-      const ephPair = await generateEcdhP256KeyPair();
-      const ownEphB64 = ephPair.publicKeyB64;
       const answerNonce = generateHandshakeNonce().b64;
+      const info = siblingHkdfInfo({
+        tacitusId: identita.tacitusId,
+        groupId,
+        ownDeviceId: localDeviceId,
+        peerDeviceId: fromDeviceId,
+        offerNonce: parsed.handshakeNonce,
+        answerNonce,
+      });
+      const { ctB64, aesKey } = await encapsulateHybridAesGcmKey({
+        peerEkB64: parsed.ephKemEk,
+        salt: SIBLING_KEY_SALT,
+        info,
+      });
       const signature = await sign(
         identita,
         siblingAnswerPayload(
@@ -652,22 +651,12 @@ export const createSessioniGruppo = (
           groupId,
           localDeviceId,
           fromDeviceId,
-          ownEphB64,
-          parsed.ephPublicKey,
+          ctB64,
+          parsed.ephKemEk,
           answerNonce,
           parsed.handshakeNonce,
         ),
       );
-      const aesKey = await deriveSiblingAesKey({
-        tacitusId: identita.tacitusId,
-        groupId,
-        ownDeviceId: localDeviceId,
-        peerDeviceId: fromDeviceId,
-        offerNonce: parsed.handshakeNonce,
-        answerNonce,
-        ownEphPrivateKey: ephPair.privateKey,
-        peerEphPublicRaw: peerEphRaw,
-      });
       if (gruppi.get(groupId) !== state) {
         return { prontaPairwise: false, pronto: false };
       }
@@ -675,7 +664,7 @@ export const createSessioniGruppo = (
         ready: true,
         initiating: false,
         aesKey,
-        peerEphPublicKeyB64: parsed.ephPublicKey,
+        peerEphKemEkB64: parsed.ephKemEk,
       });
       state.distributedKeyIds.delete(senderCompositeKey);
       sendPairwiseToDevice(
@@ -684,9 +673,9 @@ export const createSessioniGruppo = (
         fromDeviceId,
         'handshake',
         JSON.stringify({
-          v: 2,
+          v: 5,
           type: 'sibling.answer',
-          ephPublicKey: ownEphB64,
+          ephKemCt: ctB64,
           handshakeNonce: answerNonce,
           offerNonce: parsed.handshakeNonce,
           signature: toBase64Url(signature),
@@ -697,12 +686,19 @@ export const createSessioniGruppo = (
     }
 
     if (parsed.type === 'sibling.answer') {
+      if (
+        !('ephKemCt' in parsed) ||
+        typeof parsed.ephKemCt !== 'string' ||
+        !isValidHybridKemCtB64(parsed.ephKemCt)
+      ) {
+        throw new Error('Risposta di verifica dispositivo non valida.');
+      }
       const session = state.siblingPairwise.get(fromDeviceId);
       if (
         !session ||
         session.ready ||
-        !session.ephPrivateKey ||
-        !session.ephPublicRaw ||
+        !session.ephKemSkB64 ||
+        !session.ephKemEkB64 ||
         !session.offerNonce
       ) {
         throw new Error('Risposta di verifica dispositivo inattesa.');
@@ -718,16 +714,15 @@ export const createSessioniGruppo = (
       if (state.siblingReplayGuard.hasNonce(answerNonceKey)) {
         throw new Error('Risposta di verifica dispositivo già utilizzata.');
       }
-      const ownEphB64 = toBase64Url(session.ephPublicRaw);
-      const validSig = await verifyOwnIdentitySignature(
+      const validSig = verifyOwnIdentitySignature(
         identita.publicKey,
         siblingAnswerPayload(
           identita.tacitusId,
           groupId,
           fromDeviceId,
           localDeviceId,
-          parsed.ephPublicKey,
-          ownEphB64,
+          parsed.ephKemCt,
+          session.ephKemEkB64,
           parsed.handshakeNonce,
           session.offerNonce,
         ),
@@ -737,15 +732,19 @@ export const createSessioniGruppo = (
         throw new Error('Verifica risposta dispositivo gemello non riuscita.');
       }
       state.siblingReplayGuard.recordNonce(answerNonceKey);
-      const aesKey = await deriveSiblingAesKey({
+      const info = siblingHkdfInfo({
         tacitusId: identita.tacitusId,
         groupId,
         ownDeviceId: localDeviceId,
         peerDeviceId: fromDeviceId,
         offerNonce: session.offerNonce,
         answerNonce: parsed.handshakeNonce,
-        ownEphPrivateKey: session.ephPrivateKey,
-        peerEphPublicRaw: fromBase64Url(parsed.ephPublicKey),
+      });
+      const aesKey = await decapsulateHybridAesGcmKey({
+        ownSkB64: session.ephKemSkB64,
+        peerCtB64: parsed.ephKemCt,
+        salt: SIBLING_KEY_SALT,
+        info,
       });
       if (
         gruppi.get(groupId) !== state ||
@@ -755,9 +754,8 @@ export const createSessioniGruppo = (
       }
       session.ready = true;
       session.aesKey = aesKey;
-      session.peerEphPublicKeyB64 = parsed.ephPublicKey;
-      session.ephPrivateKey = undefined;
-      session.ephPublicRaw = undefined;
+      session.ephKemSkB64 = undefined;
+      session.ephKemEkB64 = undefined;
       session.offerEnvelope = undefined;
       await distribuisciChiaveSibling(groupId, state, identita, fromDeviceId);
       return { prontaPairwise: true, pronto: isReady(state) };

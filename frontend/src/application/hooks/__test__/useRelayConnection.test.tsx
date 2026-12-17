@@ -110,7 +110,7 @@ describe('useRelayConnection Web Push integration', () => {
     const socket = FakeWebSocket.instances[0];
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'auth.ready',
         nickname: 'alice',
         tacitus_id: aliceId,
@@ -129,7 +129,7 @@ describe('useRelayConnection Web Push integration', () => {
     const okReqId = JSON.parse(socket.sent[0]).request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'push.subscribed',
         request_id: okReqId,
       }),
@@ -149,7 +149,7 @@ describe('useRelayConnection Web Push integration', () => {
     const failReqId = JSON.parse(socket.sent[1]).request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'error',
         request_id: failReqId,
         code: 'server_unavailable',
@@ -226,7 +226,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: auth.ready restituisce un nickname più recente dal server
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'auth.ready',
         nickname: 'alice_server',
         identity_nickname: 'alice',
@@ -252,7 +252,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: arriva richiesta di contatto in entrata e poi identity.nickname.updated / contact.nickname.updated / group.member.nickname.updated
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'contact.request.received',
         tacitus_id: carolId,
         nickname: 'carol',
@@ -261,7 +261,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'identity.nickname.updated',
         nickname: 'alice_gemello',
         updated_at: 9_000,
@@ -269,7 +269,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'contact.nickname.updated',
         tacitus_id: bobId,
         nickname: 'bobby',
@@ -278,7 +278,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'contact.nickname.updated',
         tacitus_id: carolId,
         nickname: 'carol_new',
@@ -287,7 +287,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'group.member.nickname.updated',
         group_id: groupId,
         tacitus_id: bobId,
@@ -377,7 +377,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: auth.ready porta blocked_ids e nickname_updated_at dal servizio
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'auth.ready',
         nickname: 'alice_sync',
         identity_nickname: 'alice_originale',
@@ -404,7 +404,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: arriva broadcast contact.unblocked da un altro dispositivo per bob
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'contact.unblocked',
         tacitus_id: bobId,
       }),
@@ -446,7 +446,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: arriva auth.ready con media_token e ice_servers
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'auth.ready',
         nickname: 'alice',
         tacitus_id: aliceId,
@@ -475,7 +475,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: arrivano i frame di chiamata 1:1 e di gruppo V4
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'call.invited',
         from_id: bobId,
         from_device_id: 'dev-bob',
@@ -486,7 +486,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'group.call.state',
         group_id: groupId,
         participants: [
@@ -496,7 +496,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'group.call.participant_joined',
         group_id: groupId,
         tacitus_id: aliceId,
@@ -520,7 +520,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: arriva call.ended e group.call.participant_left
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'call.ended',
         from_id: bobId,
         call_id: 'call-in-42',
@@ -529,7 +529,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'group.call.participant_left',
         group_id: groupId,
         tacitus_id: bobId,
@@ -570,7 +570,7 @@ describe('useRelayConnection Web Push integration', () => {
     const inviteReqId = JSON.parse(socket.sent.at(-1) ?? '{}').request_id;
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'error',
         request_id: inviteReqId,
         code: 'contact_unavailable',
@@ -648,7 +648,7 @@ describe('useRelayConnection Web Push integration', () => {
     const socket = FakeWebSocket.instances[0];
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'auth.ready',
         nickname: 'alice',
         tacitus_id: aliceId,
@@ -678,7 +678,7 @@ describe('useRelayConnection Web Push integration', () => {
     // When: arriva un group.call.signal mentre il pairwise di Bob non è ancora pronto
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'group.call.signal',
         group_id: groupId,
         from_id: bobId,
@@ -704,7 +704,7 @@ describe('useRelayConnection Web Push integration', () => {
     const notifySpy = vi.spyOn(manager, 'notificaSessioneCrittograficaPronta');
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'group.pairwise.received',
         group_id: groupId,
         from_id: bobId,
@@ -732,7 +732,7 @@ describe('useRelayConnection Web Push integration', () => {
     reconnectedSocket.sent.length = 0;
     reconnectedSocket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'auth.ready',
         nickname: 'alice',
         tacitus_id: aliceId,
@@ -740,7 +740,7 @@ describe('useRelayConnection Web Push integration', () => {
     });
     reconnectedSocket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'group.state',
         request_id: 'req-gstate-1',
         group_id: groupId,
@@ -798,7 +798,7 @@ describe('useRelayConnection Web Push integration', () => {
     const before = Date.now();
     socket.onmessage?.({
       data: JSON.stringify({
-        v: 4,
+        v: 5,
         type: 'contact.matched',
         tacitus_id: bobId,
         nickname: 'bob',

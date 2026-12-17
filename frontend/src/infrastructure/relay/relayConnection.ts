@@ -1,7 +1,11 @@
-import type { GroupId } from '../../domain/gruppi';
+import {
+  MAX_GROUP_REVOCATIONS_PER_FRAME,
+  type GroupId,
+} from '../../domain/gruppi';
 import {
   MASSIMO_BLOCCHI_PER_IDENTITA,
   MAX_RECONNECT_RECEIPTS,
+  MAX_RECONNECT_RECEIPTS_PER_FRAME,
   type RicevutaRiconnessione,
   type RispostaRichiestaContatto,
 } from '../../domain/relazioni';
@@ -13,11 +17,14 @@ import {
 import { toBase64Url } from '../encoding/base64Url';
 import {
   probeLinkedDeviceAuthorization,
+  publishPairingPrekeyBundle,
   type LinkedDeviceAuthProbe,
+  type PublishedPairingPrekey,
 } from './devicePairingProbe';
 import { createReconnectBackoffPolicy } from './reconnectPolicy';
 import {
   parseRelayFrame,
+  PROTOCOL_VERSION,
   RELAY_CLIENT_FEATURES,
   RELAY_ERROR_LABELS,
   resolveRelaySocketUrl,
@@ -29,7 +36,9 @@ import {
 
 export {
   probeLinkedDeviceAuthorization,
+  publishPairingPrekeyBundle,
   type LinkedDeviceAuthProbe,
+  type PublishedPairingPrekey,
   type CallEndReason,
   type GroupCallSignalKind,
   type IceServerConfig,
@@ -43,6 +52,7 @@ export type VoceRiconnessione = RicevutaRiconnessione & {
 
 export type AzioneGruppoRelay =
   | 'join'
+  | 'revocations-sync'
   | 'invite-send'
   | 'invite-cancel'
   | 'invite-respond'
@@ -120,6 +130,29 @@ export type InviaSegnaleChiamataGruppoPayload = {
   toDeviceId?: string;
   signalKind: GroupCallSignalKind;
   body: string;
+};
+
+export type SincronizzaRevocheGruppoPayload = {
+  groupId: GroupId;
+  offset: number;
+  revocations: Array<{
+    targetId: TacitusId;
+    epoch: number;
+    revocationSignature: string;
+  }>;
+};
+
+export type PubblicaPrekeyPairingPayload = {
+  tacitusId: TacitusId;
+  deviceId: string;
+  bundle: string;
+};
+
+export type PrekeyPairingRecuperata = {
+  deviceId: string;
+  bundle: string;
+  commitment: string;
+  expiresAt: number;
 };
 
 export type UniscitiAlGruppoPayload = {
@@ -244,6 +277,7 @@ export type RelayCommands = {
     toDeviceId?: string,
   ) => string | void;
   uniscitiAlGruppo: (params: UniscitiAlGruppoPayload) => void;
+  sincronizzaRevocheGruppo?: (params: SincronizzaRevocheGruppoPayload) => void;
   inviaInvitoGruppo: (params: InviaInvitoGruppoPayload) => void;
   annullaInvitoGruppo: (groupId: GroupId, targetId: TacitusId) => void;
   rispondiInvitoGruppo: (groupId: GroupId, accepted: boolean) => void;
@@ -269,6 +303,12 @@ export type RelayCommands = {
     body: string,
     toDeviceId?: string,
   ) => void;
+  pubblicaPrekeyPairing?: (
+    params: PubblicaPrekeyPairingPayload,
+  ) => Promise<PublishedPairingPrekey>;
+  recuperaPrekeyPairing?: (
+    deviceId: string,
+  ) => Promise<PrekeyPairingRecuperata>;
   aggiornaNickname?: (
     nickname: string,
     updatedAt: number,
@@ -295,6 +335,7 @@ export type RelayConnection = RelayCommands & {
 
 const CONNECTION_ERROR_MESSAGE = 'Connessione non riuscita.';
 const NICKNAME_UPDATE_TIMEOUT_MS = 10_000;
+const PAIRING_PREKEY_TIMEOUT_MS = 10_000;
 const MAX_PENDING_CALL_REQUESTS = 256;
 
 export const createRelayConnection = ({
@@ -338,6 +379,22 @@ export const createRelayConnection = ({
       timer: number;
     }
   >();
+  const richiestePairingPublishPendenti = new Map<
+    string,
+    {
+      resolve: (value: PublishedPairingPrekey) => void;
+      reject: (reason: Error) => void;
+      timer: number;
+    }
+  >();
+  const richiestePairingFetchPendenti = new Map<
+    string,
+    {
+      resolve: (value: PrekeyPairingRecuperata) => void;
+      reject: (reason: Error) => void;
+      timer: number;
+    }
+  >();
   let socket: WebSocket | undefined;
 
   const rejectPendingNicknameRequests = (message: string) => {
@@ -348,6 +405,19 @@ export const createRelayConnection = ({
     richiesteNicknamePendenti.clear();
   };
 
+  const rejectPendingPairingRequests = (message: string) => {
+    for (const pending of richiestePairingPublishPendenti.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(message));
+    }
+    richiestePairingPublishPendenti.clear();
+    for (const pending of richiestePairingFetchPendenti.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(message));
+    }
+    richiestePairingFetchPendenti.clear();
+  };
+
   const clearPendingRequests = () => {
     richiesteModificaBlocchiPendenti.clear();
     richiesteMessaggiPendenti.clear();
@@ -356,6 +426,7 @@ export const createRelayConnection = ({
     richiestePushPendenti.clear();
     richiesteSyncPendenti.clear();
     rejectPendingNicknameRequests('Connessione interrotta.');
+    rejectPendingPairingRequests('Connessione interrotta.');
   };
 
   const shouldReportConnectionError = (): boolean => {
@@ -378,7 +449,7 @@ export const createRelayConnection = ({
     const requestId = crypto.randomUUID();
     socket.send(
       JSON.stringify({
-        v: 4,
+        v: PROTOCOL_VERSION,
         type,
         request_id: requestId,
         ...fields,
@@ -428,7 +499,7 @@ export const createRelayConnection = ({
         return;
       socket.send(
         JSON.stringify({
-          v: 4,
+          v: PROTOCOL_VERSION,
           type: 'auth.respond',
           nickname: identity.nickname,
           ...(identity.identityNickname
@@ -444,7 +515,7 @@ export const createRelayConnection = ({
       );
       socket.send(
         JSON.stringify({
-          v: 4,
+          v: PROTOCOL_VERSION,
           type: 'contact.blocks.sync',
           tacitus_ids: leggiBlocchi().slice(0, MASSIMO_BLOCCHI_PER_IDENTITA),
         }),
@@ -493,12 +564,20 @@ export const createRelayConnection = ({
       const nicknamePendente = frame.richiesta
         ? richiesteNicknamePendenti.get(frame.richiesta)
         : undefined;
+      const pairingPublishPendente = frame.richiesta
+        ? richiestePairingPublishPendenti.get(frame.richiesta)
+        : undefined;
+      const pairingFetchPendente = frame.richiesta
+        ? richiestePairingFetchPendenti.get(frame.richiesta)
+        : undefined;
       if (frame.richiesta) {
         richiesteGruppoPendenti.delete(frame.richiesta);
         richiesteChiamataPendenti.delete(frame.richiesta);
         richiestePushPendenti.delete(frame.richiesta);
         richiesteMessaggiPendenti.delete(frame.richiesta);
         richiesteNicknamePendenti.delete(frame.richiesta);
+        richiestePairingPublishPendenti.delete(frame.richiesta);
+        richiestePairingFetchPendenti.delete(frame.richiesta);
       }
       if (pendente) {
         onGroupError?.({ codice: frame.codice, ...pendente });
@@ -522,11 +601,21 @@ export const createRelayConnection = ({
         clearTimeout(nicknamePendente.timer);
         nicknamePendente.reject(new Error(errorMessage));
       }
+      if (pairingPublishPendente) {
+        clearTimeout(pairingPublishPendente.timer);
+        pairingPublishPendente.reject(new Error(errorMessage));
+      }
+      if (pairingFetchPendente) {
+        clearTimeout(pairingFetchPendente.timer);
+        pairingFetchPendente.reject(new Error(errorMessage));
+      }
       if (pushPendente === 'subscribe') {
         onPushError?.(errorMessage);
       }
       const suppressRaceToast =
         Boolean(nicknamePendente) ||
+        Boolean(pairingPublishPendente) ||
+        Boolean(pairingFetchPendente) ||
         syncPendente ||
         (pushPendente === 'subscribe' && onPushError !== undefined) ||
         pushPendente === 'unsubscribe' ||
@@ -580,6 +669,32 @@ export const createRelayConnection = ({
       }
       onFrame(frame);
       return;
+    }
+    if (frame.tipo === 'prekey-pairing-pubblicata') {
+      const pending = richiestePairingPublishPendenti.get(frame.richiesta);
+      if (pending) {
+        clearTimeout(pending.timer);
+        richiestePairingPublishPendenti.delete(frame.richiesta);
+        pending.resolve({
+          commitment: frame.commitment,
+          expiresAt: frame.scadeIl,
+        });
+        return;
+      }
+    }
+    if (frame.tipo === 'prekey-pairing-ricevuta') {
+      const pending = richiestePairingFetchPendenti.get(frame.richiesta);
+      if (pending) {
+        clearTimeout(pending.timer);
+        richiestePairingFetchPendenti.delete(frame.richiesta);
+        pending.resolve({
+          deviceId: frame.deviceId,
+          bundle: frame.bundle,
+          commitment: frame.commitment,
+          expiresAt: frame.scadeIl,
+        });
+        return;
+      }
     }
     if (frame.tipo === 'nickname-identita-aggiornato' && frame.richiesta) {
       const nicknamePendente = richiesteNicknamePendenti.get(frame.richiesta);
@@ -904,16 +1019,31 @@ export const createRelayConnection = ({
     },
     sincronizzaRiconnessioni: contacts => {
       if (contacts.length === 0) return;
-      send('contact.reconnect.sync', {
-        contacts: contacts.slice(0, MAX_RECONNECT_RECEIPTS).map(contact => ({
-          tacitus_id: contact.tacitusId,
-          nickname: contact.nickname,
-          public_key: contact.publicKey,
-          signature: contact.signature,
-        })),
-      });
+      const bounded = contacts.slice(0, MAX_RECONNECT_RECEIPTS);
+      for (
+        let offset = 0;
+        offset < bounded.length;
+        offset += MAX_RECONNECT_RECEIPTS_PER_FRAME
+      ) {
+        const chunk = bounded.slice(
+          offset,
+          offset + MAX_RECONNECT_RECEIPTS_PER_FRAME,
+        );
+        send('contact.reconnect.sync', {
+          contacts: chunk.map(contact => ({
+            tacitus_id: contact.tacitusId,
+            nickname: contact.nickname,
+            public_key: contact.publicKey,
+            signature: contact.signature,
+          })),
+        });
+      }
     },
     uniscitiAlGruppo: params => {
+      const initialRevocations = params.revocations.slice(
+        0,
+        MAX_GROUP_REVOCATIONS_PER_FRAME,
+      );
       sendGroup(
         'group.join',
         {
@@ -927,7 +1057,7 @@ export const createRelayConnection = ({
           creator_public_key: params.creatorPublicKey,
           member_epoch: params.memberEpoch,
           member_signature: params.memberSignature,
-          revocations: params.revocations.map(rev => ({
+          revocations: initialRevocations.map(rev => ({
             target_id: rev.targetId,
             epoch: rev.epoch,
             revocation_signature: rev.revocationSignature,
@@ -935,6 +1065,66 @@ export const createRelayConnection = ({
         },
         { groupId: params.groupId, azione: 'join' },
       );
+      for (
+        let offset = MAX_GROUP_REVOCATIONS_PER_FRAME;
+        offset < params.revocations.length;
+        offset += MAX_GROUP_REVOCATIONS_PER_FRAME
+      ) {
+        const chunk = params.revocations.slice(
+          offset,
+          offset + MAX_GROUP_REVOCATIONS_PER_FRAME,
+        );
+        sendGroup(
+          'group.revocations.sync',
+          {
+            group_id: params.groupId,
+            offset,
+            revocations: chunk.map(rev => ({
+              target_id: rev.targetId,
+              epoch: rev.epoch,
+              revocation_signature: rev.revocationSignature,
+            })),
+          },
+          { groupId: params.groupId, azione: 'revocations-sync' },
+        );
+      }
+    },
+    sincronizzaRevocheGruppo: params => {
+      if (params.revocations.length === 0) {
+        sendGroup(
+          'group.revocations.sync',
+          {
+            group_id: params.groupId,
+            offset: params.offset,
+            revocations: [],
+          },
+          { groupId: params.groupId, azione: 'revocations-sync' },
+        );
+        return;
+      }
+      for (
+        let i = 0;
+        i < params.revocations.length;
+        i += MAX_GROUP_REVOCATIONS_PER_FRAME
+      ) {
+        const chunk = params.revocations.slice(
+          i,
+          i + MAX_GROUP_REVOCATIONS_PER_FRAME,
+        );
+        sendGroup(
+          'group.revocations.sync',
+          {
+            group_id: params.groupId,
+            offset: params.offset + i,
+            revocations: chunk.map(rev => ({
+              target_id: rev.targetId,
+              epoch: rev.epoch,
+              revocation_signature: rev.revocationSignature,
+            })),
+          },
+          { groupId: params.groupId, azione: 'revocations-sync' },
+        );
+      }
     },
     registraPasskey: params => {
       send('device.passkey.register', {
@@ -985,6 +1175,54 @@ export const createRelayConnection = ({
       });
       richiesteSyncPendenti.add(requestId);
     },
+    pubblicaPrekeyPairing: params =>
+      new Promise((resolve, reject) => {
+        if (socket?.readyState !== WebSocket.OPEN) {
+          reject(new Error('Connessione non disponibile.'));
+          return;
+        }
+        const requestId = send('device.pairing.publish', {
+          tacitus_id: params.tacitusId,
+          device_id: params.deviceId,
+          bundle: params.bundle,
+        });
+        const timer = window.setTimeout(() => {
+          if (!richiestePairingPublishPendenti.delete(requestId)) return;
+          reject(
+            new Error(
+              'Tempo scaduto durante la pubblicazione del codice di collegamento.',
+            ),
+          );
+        }, PAIRING_PREKEY_TIMEOUT_MS);
+        richiestePairingPublishPendenti.set(requestId, {
+          resolve,
+          reject,
+          timer,
+        });
+      }),
+    recuperaPrekeyPairing: deviceId =>
+      new Promise((resolve, reject) => {
+        if (socket?.readyState !== WebSocket.OPEN) {
+          reject(new Error('Connessione non disponibile.'));
+          return;
+        }
+        const requestId = send('device.pairing.fetch', {
+          device_id: deviceId,
+        });
+        const timer = window.setTimeout(() => {
+          if (!richiestePairingFetchPendenti.delete(requestId)) return;
+          reject(
+            new Error(
+              'Tempo scaduto durante il recupero dei dati del dispositivo.',
+            ),
+          );
+        }, PAIRING_PREKEY_TIMEOUT_MS);
+        richiestePairingFetchPendenti.set(requestId, {
+          resolve,
+          reject,
+          timer,
+        });
+      }),
     aggiornaNickname: (nickname, updatedAt, signature) =>
       new Promise((resolve, reject) => {
         if (socket?.readyState !== WebSocket.OPEN) {

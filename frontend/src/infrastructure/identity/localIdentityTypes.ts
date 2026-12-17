@@ -25,8 +25,11 @@ export type PendingDevicePairing = {
   label: string;
   devicePublicKey: Uint8Array;
   devicePrivateKey: CryptoKey;
-  ephPublicKey: Uint8Array;
-  ephPrivateKey: CryptoKey;
+  deviceMldsa65SeedB64: string;
+  ephKemEkB64: string;
+  ephKemSkB64: string;
+  prekeyBundleJson: string;
+  commitment: string;
 };
 
 export type LocalIdentity = BrowserIdentity;

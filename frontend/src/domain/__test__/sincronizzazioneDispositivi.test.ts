@@ -85,21 +85,28 @@ describe('Eventual Consistency & Multi-Device Sync (CRDT / HLC)', () => {
     expect(stateB.nuoviEventi).toHaveLength(1);
   });
 
-  it('codifica e valida il codice di accoppiamento dispositivo tacitus-pair://v1', () => {
+  it('codifica e valida il codice di accoppiamento dispositivo tacitus-pair://v3', () => {
     // Given
+    const tacitusId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const commitment =
+      '831d24a08fa6a9f5c8cc93f3225f74f3030c63a3bdcec03db31ecee85489541b';
     const rawCode = creaCodiceAccoppiamento({
-      version: 1,
-      deviceId: '0AAAAAAAAAAAAAAAAAAAAAAAAA',
-      devicePublicKey: 'BPUBKEY_EXAMPLE_BASE64URL',
+      v: 3,
+      tacitusId,
+      deviceId: '0AAAA-AAAAA-AAAAA-AAAAA-AAAAAA',
       label: 'MacBook Pro',
+      commitment,
     });
 
     // When
     const parsed = parseCodiceAccoppiamento(rawCode);
 
     // Then
-    expect(parsed.deviceId).toBe('0AAAAAAAAAAAAAAAAAAAAAAAAA');
+    expect(parsed.v).toBe(3);
+    expect(parsed.tacitusId).toBe(tacitusId);
+    expect(parsed.deviceId).toBe('0AAAA-AAAAA-AAAAA-AAAAA-AAAAAA');
     expect(parsed.label).toBe('MacBook Pro');
+    expect(parsed.commitment).toBe(commitment);
     expect(() => parseCodiceAccoppiamento('invalid://code')).toThrow();
   });
 
@@ -126,36 +133,35 @@ describe('Eventual Consistency & Multi-Device Sync (CRDT / HLC)', () => {
     expect(extracted[64]).toBe(0xab);
   });
 
-  it('codifica e decodifica tacitus-pair://v2 con etichetta UTF-8 e rifiuta payload v2 privi di ephPublicKey', () => {
+  it('codifica e decodifica tacitus-pair://v3 con etichetta UTF-8 e rifiuta commitment non validi', () => {
     // Given
+    const tacitusId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const commitment =
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const rawCode = creaCodiceAccoppiamento({
-      v: 2,
+      v: 3,
+      tacitusId,
       deviceId: '01234-56789-ABCDE-FGHJK-MNPQR0',
-      devicePublicKey: 'BDEVICE_PUB_BASE64URL',
-      ephPublicKey: 'BEPH_PUB_BASE64URL',
       label: 'Telefono di Nicolò',
+      commitment,
     });
 
     // When
     const parsed = parseCodiceAccoppiamento(rawCode);
 
     // Then
-    expect(rawCode.startsWith('tacitus-pair://v2/')).toBe(true);
+    expect(rawCode.startsWith('tacitus-pair://v3/')).toBe(true);
     expect(parsed).toEqual({
-      v: 2,
+      v: 3,
+      tacitusId,
       deviceId: '01234-56789-ABCDE-FGHJK-MNPQR0',
-      devicePublicKey: 'BDEVICE_PUB_BASE64URL',
-      ephPublicKey: 'BEPH_PUB_BASE64URL',
       label: 'Telefono di Nicolò',
+      commitment,
     });
 
-    const brokenV2 = creaCodiceAccoppiamento({
-      version: 1,
-      deviceId: '01234-56789-ABCDE-FGHJK-MNPQR0',
-      devicePublicKey: 'BDEVICE_PUB_BASE64URL',
-      label: 'Laptop',
-    }).replace('tacitus-pair://v1/', 'tacitus-pair://v2/');
-    expect(() => parseCodiceAccoppiamento(brokenV2)).toThrow();
+    expect(() =>
+      parseCodiceAccoppiamento('tacitus-pair://v3/eyJ2IjozfQ'),
+    ).toThrow();
   });
 
   it('converge in modo idempotente sui nuovi delta di relazione, blocco, lettura e gruppo', () => {

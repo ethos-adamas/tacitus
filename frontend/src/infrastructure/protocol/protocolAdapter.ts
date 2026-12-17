@@ -1,16 +1,24 @@
 import initWasm, {
+  DeviceAuthProof,
   GroupReceiverKey,
   GroupSenderKey,
   IdentityDocument,
   PeerSession,
   authenticationPayload,
+  composeHybridPublicKeyB64,
+  composeHybridSignatureB64,
+  decapsulateHybridKemB64,
   deviceAuthPayload,
   deviceCertificatePayload,
   deviceRevocationPayload,
+  encapsulateHybridKemJson,
   encodeWebP,
   formatGroupId,
   generateDeviceId,
   generateGroupId,
+  generateHybridKemKeypairJson,
+  generateHybridKeypairJson,
+  generateMldsa65SeedB64,
   groupDissolvePayload,
   groupMemberPayload,
   groupRevokePayload,
@@ -19,16 +27,22 @@ import initWasm, {
   normalizeGroupName,
   normalizeNickname,
   parseGroupId as parseProtocolGroupId,
+  pqOpenPairingBundle,
+  pqSealPairingBundle,
   readJpegExifOrientation as wasmReadJpegExifOrientation,
   reconnectReceiptPayload,
+  signMldsa65WithSeedB64,
   solveContactRequestPow,
   stripImageMetadata as wasmStripImageMetadata,
+  validateHybridPublicKey,
   verifyContactRequestPow,
   verifyDeviceCertificate,
   verifyDeviceRevocation,
   verifyGroupDissolve,
   verifyGroupMember,
   verifyGroupRevoke,
+  verifyHybridSignature,
+  verifyHybridSignatureB64,
   verifyNicknameUpdate,
   verifyReconnectReceipt,
   type InitInput,
@@ -37,18 +51,58 @@ import initWasm, {
 } from '../../generated/tacitus_protocol';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 
+export const CRYPTO_SUITE_V5 = 0x05;
+export const P256_PUBLIC_KEY_BYTES = 65;
+export const P256_SIGNATURE_BYTES = 64;
+export const MLDSA65_SEED_BYTES = 32;
+export const MLDSA65_VERIFYING_KEY_BYTES = 1_952;
+export const MLDSA65_SIGNATURE_BYTES = 3_309;
+export const HYBRID_PUBLIC_KEY_BYTES = 2_018;
+export const HYBRID_SIGNATURE_BYTES = 3_374;
+export const HYBRID_KEM_EK_BYTES = 1_217;
+export const HYBRID_KEM_CT_BYTES = 1_121;
+export const HYBRID_KEM_SK_BYTES = 96;
+export const HYBRID_SHARED_SECRET_BYTES = 32;
+
+export const isHybridPublicKeyBytes = (bytes: Uint8Array): boolean =>
+  bytes.length === HYBRID_PUBLIC_KEY_BYTES && bytes[0] === CRYPTO_SUITE_V5;
+
+export interface HybridSigningKeypairB64 {
+  readonly publicKeyB64: string;
+  readonly p256SecretB64: string;
+  readonly mldsa65SeedB64: string;
+}
+
+export interface HybridKemKeypairB64 {
+  readonly ekB64: string;
+  readonly skB64: string;
+}
+
+export interface HybridKemEncapsulationB64 {
+  readonly ctB64: string;
+  readonly ssB64: string;
+}
+
 export {
+  DeviceAuthProof,
   GroupReceiverKey,
   GroupSenderKey,
   PeerSession,
   authenticationPayload,
+  composeHybridPublicKeyB64,
+  composeHybridSignatureB64,
+  decapsulateHybridKemB64,
   deviceAuthPayload,
   deviceCertificatePayload,
   deviceRevocationPayload,
+  encapsulateHybridKemJson,
   encodeWebP,
   formatGroupId,
   generateDeviceId,
   generateGroupId,
+  generateHybridKemKeypairJson,
+  generateHybridKeypairJson,
+  generateMldsa65SeedB64,
   groupDissolvePayload,
   groupMemberPayload,
   groupRevokePayload,
@@ -56,15 +110,35 @@ export {
   normalizeGroupName,
   normalizeNickname,
   parseProtocolGroupId,
+  pqOpenPairingBundle,
+  pqSealPairingBundle,
   reconnectReceiptPayload,
+  signMldsa65WithSeedB64,
   solveContactRequestPow,
+  validateHybridPublicKey,
   verifyContactRequestPow,
   verifyDeviceCertificate,
   verifyDeviceRevocation,
+  verifyHybridSignature,
+  verifyHybridSignatureB64,
   verifyNicknameUpdate,
 };
 
 export type { IdentityDocument, InitInput, InitOutput, SyncInitInput };
+
+export const generateHybridKeypair = (): HybridSigningKeypairB64 =>
+  JSON.parse(generateHybridKeypairJson()) as HybridSigningKeypairB64;
+
+export const generateHybridKemKeypair = (): HybridKemKeypairB64 =>
+  JSON.parse(generateHybridKemKeypairJson()) as HybridKemKeypairB64;
+
+export const encapsulateHybridKem = (
+  peerEkB64: string,
+  contextB64: string,
+): HybridKemEncapsulationB64 =>
+  JSON.parse(
+    encapsulateHybridKemJson(peerEkB64, contextB64),
+  ) as HybridKemEncapsulationB64;
 
 export const initProtocol = (
   moduleOrPath?:

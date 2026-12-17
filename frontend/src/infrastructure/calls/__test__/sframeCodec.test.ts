@@ -15,6 +15,14 @@ import {
   isH264AnnexBFrame,
   ratchetSFrameEpochSecret,
   removeEmulationPreventionBytes,
+  SFRAME_HKDF_HASH,
+  SFRAME_HKDF_SALT,
+  SFRAME_IV_INFO,
+  SFRAME_KEY_INFO,
+  SFRAME_PEER_HKDF_SALT,
+  SFRAME_PEER_SALT,
+  SFRAME_RATCHET_INFO,
+  SFRAME_RATCHET_SALT,
   SFrameError,
 } from '../sframeCodec';
 import {
@@ -29,8 +37,104 @@ import {
   DEFLATE_B64_PREFIX,
 } from '../webrtcAdapter';
 
+type FsModule = {
+  existsSync: (filePath: string) => boolean;
+  readFileSync: (filePath: string, encoding: 'utf8') => string;
+};
+
+type PathModule = {
+  resolve: (...segments: string[]) => string;
+};
+
+type SFrameV5PeerMediaVector = {
+  info: string;
+  epochSecretHex: string;
+  keyHex: string;
+  baseIvHex: string;
+  frameCounter0Hex: string;
+};
+
+type SFrameV5ContractVectors = {
+  version: number;
+  cipher: string;
+  hkdfHash: string;
+  salts: {
+    epoch: string;
+    ratchet: string;
+    peer: string;
+  };
+  info: {
+    key: string;
+    iv: string;
+    ratchet: string;
+  };
+  epochSecretHex: string;
+  plaintextUtf8: string;
+  keyId: number;
+  epoch0: {
+    keyHex: string;
+    baseIvHex: string;
+    frameCounter0Hex: string;
+    frameCounter300Hex: string;
+  };
+  epoch1: {
+    keyId: number;
+    epochSecretHex: string;
+    keyHex: string;
+    baseIvHex: string;
+    frameCounter0Hex: string;
+  };
+  peerMedia: {
+    audio: SFrameV5PeerMediaVector;
+    video: SFrameV5PeerMediaVector;
+    screen: SFrameV5PeerMediaVector;
+  };
+};
+
+const loadNodeModules = async (): Promise<{
+  fs: FsModule;
+  path: PathModule;
+}> => {
+  const fsSpecifier = 'node:fs';
+  const pathSpecifier = 'node:path';
+  const [fs, path] = (await Promise.all([
+    import(/* @vite-ignore */ fsSpecifier),
+    import(/* @vite-ignore */ pathSpecifier),
+  ])) as [FsModule, PathModule];
+  return { fs, path };
+};
+
+const loadSFrameV5Vectors = async (): Promise<SFrameV5ContractVectors> => {
+  const { fs, path } = await loadNodeModules();
+  const cwd = (
+    globalThis as unknown as { process: { cwd: () => string } }
+  ).process.cwd();
+  const candidatePaths = [
+    '../protocol/contracts/sframe_v5_vectors.json',
+    'protocol/contracts/sframe_v5_vectors.json',
+  ].map(relativePath => path.resolve(cwd, relativePath));
+  const resolved = candidatePaths.find(candidate => fs.existsSync(candidate));
+  if (!resolved) {
+    throw new Error(
+      `Could not locate protocol/contracts/sframe_v5_vectors.json from ${cwd}`,
+    );
+  }
+  return JSON.parse(
+    fs.readFileSync(resolved, 'utf8'),
+  ) as SFrameV5ContractVectors;
+};
+
 const toHex = (bytes: Uint8Array): string =>
   Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+
+const fromHex = (hex: string): Uint8Array => {
+  expect(hex.length % 2).toBe(0);
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+};
 
 const utf8 = (text: string): Uint8Array =>
   Uint8Array.from(new TextEncoder().encode(text));
@@ -67,57 +171,103 @@ const collectStreamFrames = async (
 };
 
 describe('sframeCodec — cross-language Rust/WebCrypto golden vectors & security invariants', () => {
-  it('riproduce bit-per-bit i 3 golden vector di protocol/src/sframe.rs (chiave, IV, ratchet e frame)', async () => {
-    // Given: epoch_secret = [0x42; 32], plaintext = "tacitus-sframe-vector"
-    const epochSecret = new Uint8Array(32).fill(0x42);
-    const plaintext = utf8('tacitus-sframe-vector');
-    expect(toHex(plaintext)).toBe('746163697475732d736672616d652d766563746f72');
+  it('riproduce bit-per-bit tutti i golden vector SFrame v5 (AES-256-GCM + HKDF-SHA-384) di protocol/contracts/sframe_v5_vectors.json', async () => {
+    // Given: il contratto condiviso protocol/contracts/sframe_v5_vectors.json letto da disco
+    const vectors = await loadSFrameV5Vectors();
+    expect(vectors.version).toBe(5);
+    expect(vectors.cipher).toBe('AES-256-GCM');
+    expect(vectors.hkdfHash).toBe('SHA-384');
+    expect(SFRAME_HKDF_HASH).toBe(vectors.hkdfHash);
+    expect(toHex(SFRAME_HKDF_SALT)).toBe(toHex(utf8(vectors.salts.epoch)));
+    expect(toHex(SFRAME_RATCHET_SALT)).toBe(toHex(utf8(vectors.salts.ratchet)));
+    expect(toHex(SFRAME_PEER_SALT)).toBe(toHex(utf8(vectors.salts.peer)));
+    expect(toHex(SFRAME_PEER_HKDF_SALT)).toBe(toHex(utf8(vectors.salts.peer)));
+    expect(toHex(SFRAME_KEY_INFO)).toBe(toHex(utf8(vectors.info.key)));
+    expect(toHex(SFRAME_IV_INFO)).toBe(toHex(utf8(vectors.info.iv)));
+    expect(toHex(SFRAME_RATCHET_INFO)).toBe(toHex(utf8(vectors.info.ratchet)));
 
+    const epochSecret = fromHex(vectors.epochSecretHex);
+    const plaintext = utf8(vectors.plaintextUtf8);
+
+    // When: deriviamo epoca 0, cifriamo counter 0 e 300, ed eseguiamo ratchet a epoca 1
     const material0 = await deriveSFrameEpochMaterial(epochSecret);
-    expect(toHex(material0.rawKey)).toBe('683491eafb9ebd9beeef2c2a9ac478b6');
-    expect(toHex(material0.baseIv)).toBe('18eae1c69ec5aff5c7a5b692');
+    expect(material0.rawKey.byteLength).toBe(32);
+    expect((material0.aesKey.algorithm as AesKeyAlgorithm).length).toBe(256);
+    expect(toHex(material0.rawKey)).toBe(vectors.epoch0.keyHex);
+    expect(toHex(material0.baseIv)).toBe(vectors.epoch0.baseIvHex);
 
-    // When: Vector 1 (keyId = 1, counter = 0)
-    const sender1 = await createSFrameSender(epochSecret, 1, 0n);
-    const vector1 = await sender1.encryptFrame(plaintext);
+    const sender1 = await createSFrameSender(epochSecret, vectors.keyId, 0n);
+    const frameCounter0 = await sender1.encryptFrame(plaintext);
 
-    // When: Vector 2 (1 HKDF ratchet -> keyId = 2, counter = 0)
     const ratcheted = await sender1.ratchet();
-    const vector2 = await sender1.encryptFrame(plaintext);
+    const frameEpoch1Counter0 = await sender1.encryptFrame(plaintext);
 
-    // When: Vector 3 (epoch_secret = [0x42; 32], keyId = 1, counter = 300)
-    const sender3 = await createSFrameSender(epochSecret, 1, 300n);
-    const vector3 = await sender3.encryptFrame(plaintext);
+    const sender300 = await createSFrameSender(
+      epochSecret,
+      vectors.keyId,
+      300n,
+    );
+    const frameCounter300 = await sender300.encryptFrame(plaintext);
 
-    // Then: tutti e tre i vettori corrispondono bit-per-bit ai test di Rust protocol/src/sframe.rs
-    expect(toHex(vector1)).toBe(
-      '20003fc293b09002b6201320514faa3d4cf2f95e67bd4fc0c7c6d5e7076b6e546af9a5ac4dc986',
-    );
-    expect(ratcheted.keyId).toBe(2);
-    expect(toHex(ratcheted.epochSecret)).toBe(
-      '18b22d17b2fe96775747d1a097d6239eb530fbefb5be9fb4a68f5f89f820d0c0',
-    );
-    const material1 = await deriveSFrameEpochMaterial(ratcheted.epochSecret);
-    expect(toHex(material1.rawKey)).toBe('511ecbf9b7ce65acab8500f20356ace2');
-    expect(toHex(material1.baseIv)).toBe('6436a16380b46f755f3bc6c5');
-    expect(toHex(vector2)).toBe(
-      '4000abc4e34bba0ffcd702b77a47a4ab6a5a0eda35be9230156e410285537ba776ce7949eb407e',
-    );
-    expect(toHex(vector3)).toBe(
-      '24012c1b0e8e14ef5184e0e490d03ad049c71acd4b08fbf830186e4a98df6bc14bc473439d9826ea',
-    );
+    // Then: epoca 0 e epoca 1 corrispondono bit-per-bit al contratto JSON di Rust
+    expect(toHex(frameCounter0)).toBe(vectors.epoch0.frameCounter0Hex);
+    expect(toHex(frameCounter300)).toBe(vectors.epoch0.frameCounter300Hex);
 
-    // Then: il ricevitore decifra tutti e tre i vettori correttamente
-    const receiver = await createSFrameReceiver(epochSecret, 1);
-    expect(await receiver.decryptFrame(vector1)).toEqual(plaintext);
-    expect(await receiver.decryptFrame(vector3)).toEqual(plaintext);
-    await receiver.setEpochKey(ratcheted.epochSecret, 2);
-    expect(await receiver.decryptFrame(vector2)).toEqual(plaintext);
-
-    // Verifica ratchet stand-alone
+    expect(ratcheted.keyId).toBe(vectors.epoch1.keyId);
+    expect(toHex(ratcheted.epochSecret)).toBe(vectors.epoch1.epochSecretHex);
     expect(toHex(await ratchetSFrameEpochSecret(epochSecret))).toBe(
-      '18b22d17b2fe96775747d1a097d6239eb530fbefb5be9fb4a68f5f89f820d0c0',
+      vectors.epoch1.epochSecretHex,
     );
+
+    const material1 = await deriveSFrameEpochMaterial(ratcheted.epochSecret);
+    expect(material1.rawKey.byteLength).toBe(32);
+    expect(toHex(material1.rawKey)).toBe(vectors.epoch1.keyHex);
+    expect(toHex(material1.baseIv)).toBe(vectors.epoch1.baseIvHex);
+    expect(toHex(frameEpoch1Counter0)).toBe(vectors.epoch1.frameCounter0Hex);
+
+    // Then: il ricevitore decifra tutti i frame di epoca 0 ed epoca 1
+    const receiver = await createSFrameReceiver(epochSecret, vectors.keyId);
+    expect(await receiver.decryptFrame(frameCounter0)).toEqual(plaintext);
+    expect(await receiver.decryptFrame(frameCounter300)).toEqual(plaintext);
+    await receiver.setEpochKey(ratcheted.epochSecret, vectors.epoch1.keyId);
+    expect(await receiver.decryptFrame(frameEpoch1Counter0)).toEqual(plaintext);
+    sender1.dispose();
+    sender300.dispose();
+    receiver.dispose();
+
+    // When / Then: i vettori per-peer media kind ('audio' | 'video' | 'screen') corrispondono bit-per-bit
+    for (const kind of ['audio', 'video', 'screen'] as const) {
+      const entry = vectors.peerMedia[kind];
+      expect(entry.info).toBe(`peer:media:${kind}`);
+
+      const mediaSecret = await deriveMediaKindEpochSecret(epochSecret, kind);
+      const perPeerMediaSecret = await derivePerPeerEpochSecret(
+        epochSecret,
+        `media:${kind}`,
+      );
+      expect(toHex(mediaSecret)).toBe(entry.epochSecretHex);
+      expect(toHex(perPeerMediaSecret)).toBe(entry.epochSecretHex);
+
+      const mediaMaterial = await deriveSFrameEpochMaterial(mediaSecret);
+      expect(mediaMaterial.rawKey.byteLength).toBe(32);
+      expect(toHex(mediaMaterial.rawKey)).toBe(entry.keyHex);
+      expect(toHex(mediaMaterial.baseIv)).toBe(entry.baseIvHex);
+
+      const mediaSender = await createSFrameSender(
+        mediaSecret,
+        vectors.keyId,
+        0n,
+      );
+      const mediaReceiver = await createSFrameReceiver(
+        mediaSecret,
+        vectors.keyId,
+      );
+      const mediaFrame = await mediaSender.encryptFrame(plaintext);
+      expect(toHex(mediaFrame)).toBe(entry.frameCounter0Hex);
+      expect(await mediaReceiver.decryptFrame(mediaFrame)).toEqual(plaintext);
+      mediaSender.dispose();
+      mediaReceiver.dispose();
+    }
   });
 
   it('rifiuta header manomessi, tag corrotti e contatori non canonici senza inquinare la finestra anti-replay', async () => {

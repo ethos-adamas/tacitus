@@ -344,7 +344,8 @@ describe('ChangeNicknameDialog', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(onClose).not.toHaveBeenCalled();
 
-    // Cleanup: completa la promise pendente
+    // Cleanup: attende che la firma ibrida completi e raggiunga aggiornaNickname, poi risolve
+    await waitFor(() => expect(aggiornaNickname).toHaveBeenCalledTimes(1));
     resolveUpdate?.({ nickname: 'alice_busy', updatedAt: Date.now() });
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });

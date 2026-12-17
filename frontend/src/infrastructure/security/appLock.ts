@@ -11,6 +11,7 @@ export type AppLockRecord = {
   verifierIv: Uint8Array;
   verifierCiphertext: Uint8Array;
   autoLockMinutes: AutoLockMinutes;
+  iterations: number;
 };
 
 export type LegacyLockWrappedSnapshot = {
@@ -22,7 +23,9 @@ export type LegacyLockWrappedSnapshot = {
 
 export type LockWrappedSnapshot = Uint8Array | LegacyLockWrappedSnapshot;
 
-const PBKDF2_ITERATIONS = 210_000;
+export const PBKDF2_ITERATIONS = 600_000;
+export const LEGACY_PBKDF2_ITERATIONS = 210_000;
+const MAX_PBKDF2_ITERATIONS = 2_000_000;
 const VERIFIER_TEXT = 'tacitus/app-lock/v1';
 const VERIFIER_AAD = new TextEncoder().encode('tacitus/app-lock-verifier/v1');
 const ENVELOPE_AAD = new TextEncoder().encode('tacitus/app-lock-envelope/v1');
@@ -80,9 +83,16 @@ export const clearActiveLockKey = (): void => {
   activeLockKey = undefined;
 };
 
+const isValidPbkdf2Iterations = (value: unknown): value is number =>
+  typeof value === 'number' &&
+  Number.isInteger(value) &&
+  value >= LEGACY_PBKDF2_ITERATIONS &&
+  value <= MAX_PBKDF2_ITERATIONS;
+
 const deriveWrappingKey = async (
   passcode: string,
   salt: Uint8Array,
+  iterations: number,
 ): Promise<CryptoKey> => {
   const baseKey = await crypto.subtle.importKey(
     'raw',
@@ -95,7 +105,7 @@ const deriveWrappingKey = async (
     {
       name: 'PBKDF2',
       salt: toBuffer(salt),
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
       hash: 'SHA-256',
     },
     baseKey,
@@ -108,10 +118,16 @@ const deriveWrappingKey = async (
 const wrapRawLockKey = async (
   rawLockKey: Uint8Array,
   passcode: string,
-): Promise<{ salt: Uint8Array; iv: Uint8Array; wrappedKey: Uint8Array }> => {
+  iterations: number = PBKDF2_ITERATIONS,
+): Promise<{
+  salt: Uint8Array;
+  iv: Uint8Array;
+  wrappedKey: Uint8Array;
+  iterations: number;
+}> => {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const wrappingKey = await deriveWrappingKey(passcode, salt);
+  const wrappingKey = await deriveWrappingKey(passcode, salt, iterations);
   const wrapped = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: toBuffer(iv) },
     wrappingKey,
@@ -121,6 +137,7 @@ const wrapRawLockKey = async (
     salt,
     iv,
     wrappedKey: new Uint8Array(wrapped),
+    iterations,
   };
 };
 
@@ -142,7 +159,10 @@ export const createAppLock = async (
 
   const rawLockKey = crypto.getRandomValues(new Uint8Array(32));
   const lockKey = await importLockKey(rawLockKey);
-  const { salt, iv, wrappedKey } = await wrapRawLockKey(rawLockKey, passcode);
+  const { salt, iv, wrappedKey, iterations } = await wrapRawLockKey(
+    rawLockKey,
+    passcode,
+  );
   const verifierIv = crypto.getRandomValues(new Uint8Array(12));
   const verifierCiphertext = new Uint8Array(
     await crypto.subtle.encrypt(
@@ -166,6 +186,7 @@ export const createAppLock = async (
       verifierIv,
       verifierCiphertext,
       autoLockMinutes,
+      iterations,
     },
     lockKey,
   };
@@ -175,7 +196,14 @@ const unwrapRawLockKey = async (
   record: AppLockRecord,
   passcode: string,
 ): Promise<Uint8Array> => {
-  const wrappingKey = await deriveWrappingKey(passcode, record.salt);
+  if (!isValidPbkdf2Iterations(record.iterations)) {
+    throw new Error('Impostazioni del blocco app non valide.');
+  }
+  const wrappingKey = await deriveWrappingKey(
+    passcode,
+    record.salt,
+    record.iterations,
+  );
   try {
     const raw = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: toBuffer(record.iv) },
@@ -240,12 +268,17 @@ export const changeAppLockPasscode = async (
   try {
     const lockKey = await importLockKey(raw);
     await verifyLockKey(record, lockKey);
-    const { salt, iv, wrappedKey } = await wrapRawLockKey(raw, nextPasscode);
+    const { salt, iv, wrappedKey, iterations } = await wrapRawLockKey(
+      raw,
+      nextPasscode,
+      PBKDF2_ITERATIONS,
+    );
     return {
       ...record,
       salt,
       iv,
       wrappedKey,
+      iterations,
     };
   } finally {
     raw.fill(0);
@@ -280,6 +313,8 @@ export const parseAppLockRecord = (value: unknown): AppLockRecord => {
     throw new Error('Impostazioni del blocco app non valide.');
   }
   const item = value as Record<string, unknown>;
+  const iterations =
+    item.iterations === undefined ? LEGACY_PBKDF2_ITERATIONS : item.iterations;
   if (
     item.version !== 1 ||
     !(item.salt instanceof Uint8Array) ||
@@ -292,7 +327,8 @@ export const parseAppLockRecord = (value: unknown): AppLockRecord => {
     item.verifierIv.length !== 12 ||
     !(item.verifierCiphertext instanceof Uint8Array) ||
     item.verifierCiphertext.length < 16 ||
-    !isAutoLockMinutes(item.autoLockMinutes)
+    !isAutoLockMinutes(item.autoLockMinutes) ||
+    !isValidPbkdf2Iterations(iterations)
   ) {
     throw new Error('Impostazioni del blocco app non valide.');
   }
@@ -304,6 +340,7 @@ export const parseAppLockRecord = (value: unknown): AppLockRecord => {
     verifierIv: new Uint8Array(item.verifierIv),
     verifierCiphertext: new Uint8Array(item.verifierCiphertext),
     autoLockMinutes: item.autoLockMinutes,
+    iterations,
   };
 };
 

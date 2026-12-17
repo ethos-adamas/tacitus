@@ -3,7 +3,11 @@ import {
   deviceCertificatePayload,
   deviceRevocationPayload,
 } from '../../infrastructure/protocol/protocolAdapter';
-import { parseCodiceAccoppiamento } from '../../infrastructure/devices/pairingUri';
+import {
+  calcolaCommitmentPairingHex,
+  parseBundlePrekeyPairing,
+  parseCodiceAccoppiamento,
+} from '../../infrastructure/devices/pairingUri';
 import {
   fromBase64Url,
   toBase64Url,
@@ -12,7 +16,7 @@ import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocal
 import {
   canExportIdentityKey,
   sign,
-  unsealIdentityPkcs8,
+  unsealIdentityMaterial,
 } from '../../infrastructure/identity/identityProvider';
 import {
   isPasskeySupported,
@@ -56,7 +60,39 @@ export const useDispositivi = () => {
     async (codice: string) => {
       const identita = leggiIdentitaLocale();
       const parsed = parseCodiceAccoppiamento(codice);
-      const devicePubKey = fromBase64Url(parsed.devicePublicKey);
+      if (parsed.tacitusId !== identita.tacitusId) {
+        throw new Error(
+          'Il codice di collegamento appartiene a un’altra identità.',
+        );
+      }
+      const relay = leggiRelay();
+      if (!relay.recuperaPrekeyPairing) {
+        throw new Error('Connessione non disponibile.');
+      }
+      const fetched = await relay.recuperaPrekeyPairing(parsed.deviceId);
+      const computedCommitment = await calcolaCommitmentPairingHex(
+        fetched.bundle,
+      );
+      if (
+        fetched.deviceId !== parsed.deviceId ||
+        fetched.commitment !== parsed.commitment ||
+        computedCommitment !== parsed.commitment
+      ) {
+        throw new Error(
+          'Verifica del codice di collegamento fallita: impronta non corrispondente.',
+        );
+      }
+      const prekeyBundle = parseBundlePrekeyPairing(fetched.bundle);
+      if (
+        prekeyBundle.tacitusId !== identita.tacitusId ||
+        prekeyBundle.deviceId !== parsed.deviceId ||
+        prekeyBundle.label !== parsed.label
+      ) {
+        throw new Error(
+          'Verifica del codice di collegamento fallita: dati non corrispondenti.',
+        );
+      }
+      const devicePubKey = fromBase64Url(prekeyBundle.devicePublicKey);
       const existing = store
         .getState()
         .dispositivi.dispositivi.find(d => d.deviceId === parsed.deviceId);
@@ -73,32 +109,32 @@ export const useDispositivi = () => {
         currentIdentityState.stato === 'pronta'
           ? currentIdentityState.nicknameUpdatedAt
           : undefined;
-      let keyBundle: string | undefined;
-      if ('v' in parsed && parsed.v === 2) {
-        const pkcs8 = await unsealIdentityPkcs8(identita);
-        try {
-          keyBundle = await encryptPairingKeyBundle({
-            tacitusId: identita.tacitusId,
-            identityNickname: identita.identityNickname ?? identita.nickname,
-            nickname: identita.nickname,
-            ...(nicknameUpdatedAt !== undefined ? { nicknameUpdatedAt } : {}),
-            identityPkcs8: pkcs8,
-            deviceId: parsed.deviceId,
-            peerEphPublicKeyB64: parsed.ephPublicKey,
-          });
-        } finally {
-          pkcs8.fill(0);
-        }
+      const { p256Pkcs8, mldsa65Seed } = await unsealIdentityMaterial(identita);
+      let keyBundle: string;
+      try {
+        keyBundle = encryptPairingKeyBundle({
+          tacitusId: identita.tacitusId,
+          identityNickname: identita.identityNickname ?? identita.nickname,
+          nickname: identita.nickname,
+          ...(nicknameUpdatedAt !== undefined ? { nicknameUpdatedAt } : {}),
+          identityPkcs8: p256Pkcs8,
+          identityMldsa65Seed: mldsa65Seed,
+          deviceId: parsed.deviceId,
+          peerEphKemEkB64: prekeyBundle.ephKemEk,
+        });
+      } finally {
+        p256Pkcs8.fill(0);
+        mldsa65Seed.fill(0);
       }
       const signature = await sign(identita, payload);
-      leggiRelay().autorizzaDispositivo?.({
+      relay.autorizzaDispositivo?.({
         deviceId: parsed.deviceId,
         label: parsed.label,
-        devicePublicKey: parsed.devicePublicKey,
+        devicePublicKey: prekeyBundle.devicePublicKey,
         epoch,
         authKind: 'direct',
         signature: toBase64Url(signature),
-        ...(keyBundle ? { keyBundle } : {}),
+        keyBundle,
       });
       dispatch(avvisoMostrato(`Dispositivo “${parsed.label}” aggiunto.`));
     },

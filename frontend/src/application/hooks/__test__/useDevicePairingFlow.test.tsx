@@ -7,15 +7,20 @@ import type {
   BrowserIdentity,
   PendingDevicePairing,
 } from '../../../infrastructure/identity/identityProvider';
-import type { LinkedDeviceAuthProbe } from '../../../infrastructure/relay/relayConnection';
+import type {
+  LinkedDeviceAuthProbe,
+  PublishedPairingPrekey,
+} from '../../../infrastructure/relay/relayConnection';
 import { createTestStore } from '../../store/store';
 import { useDevicePairingFlow } from '../useDevicePairingFlow';
 
-const { createPairingMock, probeMock } = vi.hoisted(() => ({
+const { createPairingMock, publishMock, probeMock } = vi.hoisted(() => ({
   createPairingMock:
     vi.fn<
       (targetId: string, label?: string) => Promise<PendingDevicePairing>
     >(),
+  publishMock:
+    vi.fn<(pairing: PendingDevicePairing) => Promise<PublishedPairingPrekey>>(),
   probeMock:
     vi.fn<(pairing: PendingDevicePairing) => Promise<LinkedDeviceAuthProbe>>(),
 }));
@@ -36,21 +41,27 @@ vi.mock('../../../infrastructure/relay/relayConnection', async () => {
   >('../../../infrastructure/relay/relayConnection');
   return {
     ...actual,
+    publishPairingPrekeyBundle: publishMock,
     probeLinkedDeviceAuthorization: probeMock,
   };
 });
 
 const ALICE_ID = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
 const BOB_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const SAMPLE_COMMITMENT =
+  '831d24a08fa6a9f5c8cc93f3225f74f3030c63a3bdcec03db31ecee85489541b';
 
 const makePendingPairing = (): PendingDevicePairing => ({
   tacitusId: BOB_ID,
   deviceId: '01234-56789-ABCDE-FGHJK-MNPQR0',
   label: 'Laptop',
-  devicePublicKey: new Uint8Array([1, 2, 3, 4]),
+  devicePublicKey: new Uint8Array([5, 1, 2, 3]),
   devicePrivateKey: {} as CryptoKey,
-  ephPublicKey: new Uint8Array([5, 6, 7, 8]),
-  ephPrivateKey: {} as CryptoKey,
+  deviceMldsa65SeedB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  ephKemEkB64: 'BQAAAA',
+  ephKemSkB64: 'AAAAAA',
+  prekeyBundleJson: '{"v":3}',
+  commitment: SAMPLE_COMMITMENT,
 });
 
 const makeWrapper = () => {
@@ -65,6 +76,10 @@ describe('useDevicePairingFlow', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     createPairingMock.mockResolvedValue(makePendingPairing());
+    publishMock.mockResolvedValue({
+      commitment: SAMPLE_COMMITMENT,
+      expiresAt: 1_740_000_600,
+    });
     probeMock.mockResolvedValue({
       authorized: false,
       reason: 'In attesa di approvazione.',
@@ -140,7 +155,8 @@ describe('useDevicePairingFlow', () => {
     await act(async () => {
       await result.current.generate(BOB_ID, 'Laptop');
     });
-    expect(result.current.pairingCode).toContain('tacitus-pair://v2');
+    expect(publishMock).toHaveBeenCalledTimes(1);
+    expect(result.current.pairingCode).toContain('tacitus-pair://v3/');
 
     // When: scattano 3 intervalli di polling da 2.5s mentre il primo probe è ancora in volo
     await act(async () => {

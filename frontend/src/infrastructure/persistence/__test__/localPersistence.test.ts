@@ -8,6 +8,11 @@ import { parseTacitusId } from '../../../domain/tacitusId';
 import { toBase64Url } from '../../encoding/base64Url';
 import { REACTION_FREQUENCY_KEY } from '../../emoji/reactionFrequency';
 import {
+  CRYPTO_SUITE_V5,
+  HYBRID_PUBLIC_KEY_BYTES,
+  HYBRID_SIGNATURE_BYTES,
+} from '../../protocol/protocolAdapter';
+import {
   clearActiveLockKey,
   createAppLock,
   setActiveLockKey,
@@ -42,12 +47,23 @@ import {
   VOICE_CACHE_DB,
 } from '../voiceCache';
 
+const makeValidHybridPublicKey = (): Uint8Array => {
+  const bytes = new Uint8Array(HYBRID_PUBLIC_KEY_BYTES);
+  bytes[0] = CRYPTO_SUITE_V5;
+  bytes.fill(1, 1);
+  return bytes;
+};
+const makeValidHybridSignature = (): Uint8Array => {
+  const bytes = new Uint8Array(HYBRID_SIGNATURE_BYTES);
+  bytes[0] = CRYPTO_SUITE_V5;
+  bytes.fill(2, 1);
+  return bytes;
+};
+
 const ALICE_ID = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const GROUP_ID = parseGroupId('5G5DX-6P175-0PJ6E-Q37T0-Q94YJC');
-const VALID_PUBLIC_KEY = toBase64Url(
-  new Uint8Array([4, ...new Array(64).fill(1)]),
-);
-const VALID_SIGNATURE = toBase64Url(new Uint8Array(64).fill(2));
+const VALID_PUBLIC_KEY = toBase64Url(makeValidHybridPublicKey());
+const VALID_SIGNATURE = toBase64Url(makeValidHybridSignature());
 
 const createMemoryIndexedDb = () => {
   const stores = new Map<string, Map<IDBValidKey, unknown>>();
@@ -728,7 +744,7 @@ describe('snapshot locale cifrato', () => {
       provider: 'browser' as const,
       nickname: 'alice',
       tacitusId: ALICE_ID,
-      publicKey: new Uint8Array(65),
+      publicKey: makeValidHybridPublicKey(),
       privateKey: keyPair.privateKey,
       storageKey,
     };
@@ -1098,7 +1114,7 @@ describe('snapshot locale cifrato', () => {
       provider: 'browser' as const,
       nickname: 'alice',
       tacitusId: ALICE_ID,
-      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      publicKey: makeValidHybridPublicKey(),
       privateKey: pair.privateKey,
       storageKey,
     };
@@ -1143,7 +1159,7 @@ describe('snapshot locale cifrato', () => {
       provider: 'browser' as const,
       nickname: 'alice',
       tacitusId: ALICE_ID,
-      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      publicKey: makeValidHybridPublicKey(),
       privateKey: pair.privateKey,
       storageKey,
     };
@@ -1211,7 +1227,7 @@ describe('snapshot locale cifrato', () => {
       provider: 'browser' as const,
       nickname: 'alice',
       tacitusId: ALICE_ID,
-      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      publicKey: makeValidHybridPublicKey(),
       privateKey: pair.privateKey,
       storageKey,
     };
@@ -1290,7 +1306,7 @@ describe('snapshot locale cifrato', () => {
       provider: 'browser' as const,
       nickname: 'alice',
       tacitusId: ALICE_ID,
-      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      publicKey: makeValidHybridPublicKey(),
       privateKey: pair.privateKey,
       storageKey,
     };
@@ -1397,7 +1413,7 @@ describe('snapshot locale cifrato', () => {
       provider: 'browser' as const,
       nickname: 'alice',
       tacitusId: ALICE_ID,
-      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      publicKey: makeValidHybridPublicKey(),
       privateKey: pair.privateKey,
       storageKey,
     };
@@ -1442,7 +1458,7 @@ describe('snapshot locale cifrato', () => {
       provider: 'browser' as const,
       nickname: 'alice_base',
       tacitusId: ALICE_ID,
-      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      publicKey: makeValidHybridPublicKey(),
       privateKey: pair.privateKey,
       storageKey,
     };
@@ -1482,7 +1498,7 @@ describe('snapshot locale cifrato', () => {
       provider: 'browser' as const,
       nickname: 'alice',
       tacitusId: ALICE_ID,
-      publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+      publicKey: makeValidHybridPublicKey(),
       privateKey: pair.privateKey,
       storageKey,
     };
@@ -2698,5 +2714,66 @@ describe('snapshot locale cifrato', () => {
 
     const loadedAlbum = await loadAlbum(identity, CONTACT_A, albumId);
     expect(loadedAlbum).toHaveLength(1);
+  });
+
+  it('esegue il cutover pulito da identità legacy v4 (65 B) azzerando il DB e consentendo subito una nuova identità v5', async () => {
+    // Given: un'identità legacy pre-v5 con chiave pubblica P-256 da 65 byte in IndexedDB
+    const mem = createMemoryIndexedDb();
+    const deleteDatabaseSpy = vi.fn(() => {
+      mem.stores.clear();
+      const request: { onsuccess?: () => void; onerror?: () => void } = {};
+      queueMicrotask(() => request.onsuccess?.());
+      return request;
+    });
+    vi.stubGlobal('indexedDB', {
+      ...mem.indexedDB,
+      deleteDatabase: deleteDatabaseSpy,
+    });
+    const keyPair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    );
+    const storageKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+    mem.stores.set(
+      'identity',
+      new Map([
+        [
+          'current',
+          {
+            provider: 'browser',
+            nickname: 'legacy_alice',
+            tacitusId: ALICE_ID,
+            publicKey: new Uint8Array([4, ...new Array(64).fill(1)]),
+            privateKey: keyPair.privateKey,
+            storageKey,
+          },
+        ],
+      ]),
+    );
+
+    // When: loadIdentity rileva l'identità v4 legacy al boot
+    const loadedLegacy = await loadIdentity();
+
+    // Then: cancella i dati legacy, restituisce undefined e rilascia il latch permettendo subito il salvataggio v5
+    expect(loadedLegacy).toBeUndefined();
+    expect(deleteDatabaseSpy).toHaveBeenCalled();
+
+    const freshV5Identity = {
+      provider: 'browser' as const,
+      nickname: 'v5_alice',
+      tacitusId: ALICE_ID,
+      publicKey: makeValidHybridPublicKey(),
+      privateKey: keyPair.privateKey,
+      storageKey,
+    };
+    await saveIdentity(freshV5Identity);
+    const reloaded = await loadIdentity();
+    expect(reloaded?.nickname).toBe('v5_alice');
+    expect(reloaded?.publicKey.length).toBe(HYBRID_PUBLIC_KEY_BYTES);
   });
 });

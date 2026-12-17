@@ -10,7 +10,6 @@ import { toBase64Url } from '../../../infrastructure/encoding/base64Url';
 import { getSiblingCallReceiver } from '../../../infrastructure/calls/siblingCallBridge';
 import {
   createSignedSyncHandshake,
-  getPeerSyncKey,
   verifyAndEstablishPeerSyncKey,
   type SyncHandshakeMessage,
 } from '../../../infrastructure/security/deviceSyncCrypto';
@@ -440,10 +439,11 @@ export const processPeerHandshake = async (
   const peerDevice = state.dispositivi.dispositivi.find(
     d => d.deviceId === fromDeviceId,
   );
-  const hadPeerKeyBefore = Boolean(getPeerSyncKey(fromDeviceId));
+  let result: Awaited<ReturnType<typeof verifyAndEstablishPeerSyncKey>>;
   try {
-    await verifyAndEstablishPeerSyncKey({
+    result = await verifyAndEstablishPeerSyncKey({
       tacitusId: state.identitaLocale.identita.tacitusId,
+      localIdentity,
       localDeviceId: state.dispositivi.deviceIdLocale,
       peerDeviceId: fromDeviceId,
       peerIdentityPublicKeyB64: toBase64Url(localIdentity.publicKey),
@@ -469,15 +469,24 @@ export const processPeerHandshake = async (
       // Best-effort device directory refresh.
     }
   }
-  if (!ctx.handshakeSentToPeer.has(fromDeviceId)) {
-    await initiateHandshakeWithPeer(ctx, state, fromDeviceId, false);
-  } else if (
-    hadPeerKeyBefore &&
-    ctx.lastRepliedPeerNonce.get(fromDeviceId) !== handshake.handshakeNonce
-  ) {
-    ctx.lastRepliedPeerNonce.set(fromDeviceId, handshake.handshakeNonce);
-    await initiateHandshakeWithPeer(ctx, state, fromDeviceId, true);
+  if (result.reply) {
+    ctx.handshakeSentToPeer.add(fromDeviceId);
+    try {
+      ctx.ports
+        .getRelay()
+        .inviaSyncDispositivo?.(
+          'handshake',
+          JSON.stringify(result.reply),
+          fromDeviceId,
+        );
+    } catch {
+      // Ignore if disconnected.
+    }
   }
+  if (!result.key) {
+    return false;
+  }
+  ctx.handshakeSentToPeer.add(fromDeviceId);
   await runPostHandshakeSync(ctx, getState, fromDeviceId);
   return true;
 };

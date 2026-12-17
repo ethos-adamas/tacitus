@@ -8,7 +8,11 @@ import {
 } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import { fromBase64Url } from '../../../infrastructure/encoding/base64Url';
-import { withVerifiedCreatorIdentity } from '../../../infrastructure/protocol/protocolAdapter';
+import {
+  HYBRID_PUBLIC_KEY_BYTES,
+  HYBRID_SIGNATURE_BYTES,
+  withVerifiedCreatorIdentity,
+} from '../../../infrastructure/protocol/protocolAdapter';
 import {
   encryptAccountSyncPayload,
   encryptSyncPayload,
@@ -148,8 +152,8 @@ const isValidGroupCertificate = (cert?: CertificatoMembroGruppo): boolean =>
     cert &&
     typeof cert.creatoreNickname === 'string' &&
     cert.creatoreNickname.trim() &&
-    isBase64UrlWithLength(cert.creatorePublicKey, [33, 65]) &&
-    isBase64UrlWithLength(cert.firma, [64]) &&
+    isBase64UrlWithLength(cert.creatorePublicKey, [HYBRID_PUBLIC_KEY_BYTES]) &&
+    isBase64UrlWithLength(cert.firma, [HYBRID_SIGNATURE_BYTES]) &&
     Number.isSafeInteger(cert.epoca) &&
     cert.epoca >= 1,
   );
@@ -200,7 +204,7 @@ export const verifyRecoveredGroupPayload = (params: {
             typeof rev.targetId !== 'string' ||
             !Number.isSafeInteger(rev.epoca) ||
             rev.epoca < 1 ||
-            !isBase64UrlWithLength(rev.firma, [64])
+            !isBase64UrlWithLength(rev.firma, [HYBRID_SIGNATURE_BYTES])
           ) {
             continue;
           }

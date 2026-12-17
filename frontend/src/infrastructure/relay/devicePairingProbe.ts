@@ -8,6 +8,7 @@ import {
 import { decryptPairingKeyBundle } from '../security/deviceSyncCrypto';
 import {
   parseRelayFrame,
+  PROTOCOL_VERSION,
   RELAY_CLIENT_FEATURES,
   RELAY_ERROR_LABELS,
   resolveRelaySocketUrl,
@@ -18,6 +19,96 @@ const PROBE_TIMEOUT_MS = 8_000;
 export type LinkedDeviceAuthProbe =
   | { authorized: true; identity: BrowserIdentity }
   | { authorized: false; reason: string };
+
+export type PublishedPairingPrekey = {
+  commitment: string;
+  expiresAt: number;
+};
+
+export const publishPairingPrekeyBundle = (
+  pairing: PendingDevicePairing,
+): Promise<PublishedPairingPrekey> =>
+  new Promise((resolve, reject) => {
+    let settled = false;
+    const probeSocket = new WebSocket(resolveRelaySocketUrl());
+    const finishResolve = (result: PublishedPairingPrekey) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        probeSocket.close();
+      } catch {
+        // Ignore close errors.
+      }
+      resolve(result);
+    };
+    const finishReject = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        probeSocket.close();
+      } catch {
+        // Ignore close errors.
+      }
+      reject(new Error(message));
+    };
+    const timer = window.setTimeout(
+      () =>
+        finishReject(
+          'Connessione non riuscita durante la preparazione del codice.',
+        ),
+      PROBE_TIMEOUT_MS,
+    );
+    probeSocket.onmessage = ({ data }) => {
+      try {
+        const frame = parseRelayFrame(String(data));
+        if (frame.tipo === 'autenticazione-richiesta') {
+          if (settled || probeSocket.readyState !== WebSocket.OPEN) return;
+          probeSocket.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              type: 'device.pairing.publish',
+              request_id: crypto.randomUUID(),
+              tacitus_id: pairing.tacitusId,
+              device_id: pairing.deviceId,
+              bundle: pairing.prekeyBundleJson,
+            }),
+          );
+          return;
+        }
+        if (frame.tipo === 'prekey-pairing-pubblicata') {
+          if (
+            frame.deviceId !== pairing.deviceId ||
+            frame.commitment !== pairing.commitment
+          ) {
+            finishReject(
+              'Impronta crittografica del dispositivo non corrispondente.',
+            );
+            return;
+          }
+          finishResolve({
+            commitment: frame.commitment,
+            expiresAt: frame.scadeIl,
+          });
+          return;
+        }
+        if (frame.tipo === 'errore') {
+          finishReject(
+            RELAY_ERROR_LABELS[frame.codice] ??
+              'Pubblicazione del codice di collegamento non riuscita.',
+          );
+        }
+      } catch {
+        finishReject('Risposta non valida durante la preparazione del codice.');
+      }
+    };
+    probeSocket.onerror = () => finishReject('Connessione non riuscita.');
+    probeSocket.onclose = () =>
+      finishReject(
+        'Connessione chiusa prima della conferma del codice di collegamento.',
+      );
+  });
 
 export const probeLinkedDeviceAuthorization = (
   pairing: PendingDevicePairing,
@@ -53,7 +144,7 @@ export const probeLinkedDeviceAuthorization = (
             if (settled || probeSocket.readyState !== WebSocket.OPEN) return;
             probeSocket.send(
               JSON.stringify({
-                v: 4,
+                v: PROTOCOL_VERSION,
                 type: 'auth.respond',
                 nickname: 'tacitus',
                 public_key: toBase64Url(pairing.devicePublicKey),
@@ -66,7 +157,7 @@ export const probeLinkedDeviceAuthorization = (
             );
             probeSocket.send(
               JSON.stringify({
-                v: 4,
+                v: PROTOCOL_VERSION,
                 type: 'contact.blocks.sync',
                 tacitus_ids: [],
               }),
@@ -82,8 +173,8 @@ export const probeLinkedDeviceAuthorization = (
               });
               return;
             }
-            const bundle = await decryptPairingKeyBundle({
-              ephPrivateKey: pairing.ephPrivateKey,
+            const bundle = decryptPairingKeyBundle({
+              ephKemSkB64: pairing.ephKemSkB64,
               tacitusId: pairing.tacitusId,
               deviceId: pairing.deviceId,
               keyBundleJson: frame.keyBundle,
@@ -92,6 +183,7 @@ export const probeLinkedDeviceAuthorization = (
               bundle.nicknameUpdatedAt ?? frame.nicknameUpdatedAt;
             const identity = await createSymmetricIdentityFromKeyBundle({
               pkcs8: bundle.identityPkcs8,
+              mldsa65Seed: bundle.identityMldsa65Seed,
               tacitusId: bundle.tacitusId,
               identityNickname: bundle.identityNickname,
               nickname: bundle.nickname,

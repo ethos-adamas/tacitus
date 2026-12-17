@@ -1,39 +1,46 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { toBase64Url } from '../../encoding/base64Url';
+import { createIdentity, sign } from '../../identity/identityProvider';
+import { initProtocolForTest } from '../../protocol/initProtocolForTest';
 import {
   createMonotonicTimestampGenerator,
   createReplayGuard,
-  deriveEcdhAesGcmKey,
-  generateEcdhP256KeyPair,
+  decapsulateHybridAesGcmKey,
+  encapsulateHybridAesGcmKey,
   generateHandshakeNonce,
+  generateHybridKemPair,
+  isValidHybridKemCtB64,
+  isValidHybridKemEkB64,
+  isValidHybridPublicKeyB64,
+  isValidHybridSignatureB64,
   isValidNonceB64,
-  isValidSignatureB64,
-  isValidUncompressedP256B64,
   openAesGcmBytes,
   sealAesGcmBytes,
-  verifyEcdsaP256Signature,
+  verifyHybridIdentitySignature,
 } from '../signedEcdhChannel';
 
-describe('signedEcdhChannel', () => {
-  it('deriva la stessa chiave simmetrica AES-256-GCM da due coppie ECDH P-256 e cifra/decifra con AAD vincolato', async () => {
+describe('signedEcdhChannel (PQ Hybrid Suite 0x05)', () => {
+  beforeAll(() => {
+    initProtocolForTest();
+  });
+
+  it('deriva la stessa chiave simmetrica AES-256-GCM via Hybrid KEM (X25519 + ML-KEM-768) e cifra/decifra con AAD vincolato', async () => {
     // Given
-    const alice = await generateEcdhP256KeyPair();
-    const bob = await generateEcdhP256KeyPair();
-    const salt = new TextEncoder().encode('tacitus/test-salt/v1');
-    const info = new TextEncoder().encode('tacitus/test-info/v1');
-    const aad = new TextEncoder().encode('tacitus/test-aad/v1');
-    const wrongAad = new TextEncoder().encode('tacitus/wrong-aad/v1');
+    const aliceKem = generateHybridKemPair();
+    const salt = new TextEncoder().encode('tacitus/test-salt/v5');
+    const info = new TextEncoder().encode('tacitus/test-info/v5');
+    const aad = new TextEncoder().encode('tacitus/test-aad/v5');
+    const wrongAad = new TextEncoder().encode('tacitus/wrong-aad/v5');
 
     // When
-    const aliceKey = await deriveEcdhAesGcmKey({
-      ownPrivateKey: alice.privateKey,
-      peerPublicKeyRaw: bob.publicKeyRaw,
+    const { ctB64, aesKey: bobKey } = await encapsulateHybridAesGcmKey({
+      peerEkB64: aliceKem.ekB64,
       salt,
       info,
     });
-    const bobKey = await deriveEcdhAesGcmKey({
-      ownPrivateKey: bob.privateKey,
-      peerPublicKeyRaw: alice.publicKeyRaw,
+    const aliceKey = await decapsulateHybridAesGcmKey({
+      ownSkB64: aliceKem.skB64,
+      peerCtB64: ctB64,
       salt,
       info,
     });
@@ -50,41 +57,31 @@ describe('signedEcdhChannel', () => {
     );
 
     // Then
-    expect(isValidUncompressedP256B64(alice.publicKeyB64)).toBe(true);
-    expect(isValidUncompressedP256B64(bob.publicKeyB64)).toBe(true);
+    expect(isValidHybridKemEkB64(aliceKem.ekB64)).toBe(true);
+    expect(isValidHybridKemCtB64(ctB64)).toBe(true);
     expect(new TextDecoder().decode(opened)).toBe('messaggio segreto');
     await expect(
       openAesGcmBytes(bobKey, sealed.iv, sealed.ciphertext, wrongAad),
     ).rejects.toThrow();
   });
 
-  it('verifica firme ECDSA P-256 valide e rifiuta payload manomessi', async () => {
+  it('verifica firme ibride Suite 0x05 (ECDSA P-256 + ML-DSA-65) valide e rifiuta payload manomessi', async () => {
     // Given
-    const keyPair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    );
-    const publicKeyRaw = new Uint8Array(
-      await crypto.subtle.exportKey('raw', keyPair.publicKey),
-    );
+    const identity = await createIdentity('alice');
     const payload = new TextEncoder().encode('handshake-payload');
-    const signature = new Uint8Array(
-      await crypto.subtle.sign(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        keyPair.privateKey,
-        payload,
-      ),
-    );
+    const signature = await sign(identity, payload);
 
     // When / Then
-    expect(isValidSignatureB64(toBase64Url(signature))).toBe(true);
+    expect(isValidHybridPublicKeyB64(toBase64Url(identity.publicKey))).toBe(
+      true,
+    );
+    expect(isValidHybridSignatureB64(toBase64Url(signature))).toBe(true);
     expect(
-      await verifyEcdsaP256Signature(publicKeyRaw, payload, signature),
+      verifyHybridIdentitySignature(identity.publicKey, payload, signature),
     ).toBe(true);
     expect(
-      await verifyEcdsaP256Signature(
-        publicKeyRaw,
+      verifyHybridIdentitySignature(
+        identity.publicKey,
         new TextEncoder().encode('tampered'),
         signature,
       ),
