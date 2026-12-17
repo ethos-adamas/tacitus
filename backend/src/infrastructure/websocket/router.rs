@@ -16,7 +16,7 @@ use crate::{
         configurazione::Configurazione,
         media_token::MediaTokenSigner,
         osservabilita::{EsitoConnessioneWs, Metriche},
-        protocol_v3::{AutenticatoreProtocolloV3, VERSIONE_PROTOCOLLO},
+        wire::{AutenticatoreProtocolloV3, VERSIONE_PROTOCOLLO},
     },
 };
 

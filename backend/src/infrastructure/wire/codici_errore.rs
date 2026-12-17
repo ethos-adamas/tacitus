@@ -74,3 +74,19 @@ impl From<ErroreCoordinatore> for CodiceErrore {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErroreFrame {
+    NonValido,
+    VersioneNonSupportata,
+    DatiTroppoGrandi,
+}
+
+impl From<ErroreFrame> for CodiceErrore {
+    fn from(errore: ErroreFrame) -> Self {
+        match errore {
+            ErroreFrame::NonValido | ErroreFrame::VersioneNonSupportata => Self::InvalidRequest,
+            ErroreFrame::DatiTroppoGrandi => Self::PayloadTooLarge,
+        }
+    }
+}

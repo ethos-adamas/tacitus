@@ -213,17 +213,15 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
-        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
-            if attiva != *sessione {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: attiva,
-                    evento: EventoSessione::RichiestaContattoInviata {
-                        richiesta: None,
-                        tacitus_id: destinatario.clone(),
-                    },
-                });
-            }
-        }
+        self.notifica_altre_sessioni_identita(
+            &mittente,
+            sessione,
+            EventoSessione::RichiestaContattoInviata {
+                richiesta: None,
+                tacitus_id: destinatario.clone(),
+            },
+            &mut eventi,
+        );
         let sessioni_destinatario = self.tutte_sessioni_attive_identita(&destinatario);
         if !sessioni_destinatario.is_empty() {
             for sessione_destinatario in sessioni_destinatario {
@@ -264,36 +262,13 @@ impl Relay {
         let intento = IntentoDiContatto::new(mittente.clone(), destinatario.clone());
         self.intenti.remove(&intento);
         self.intenti_riconnessione.remove(&intento);
-        let mut eventi = vec![EventoRelay::Consegna {
-            sessione: sessione.clone(),
-            evento: EventoSessione::RichiestaContattoRimossa {
-                richiesta: Some(richiesta),
-                tacitus_id: destinatario.clone(),
-            },
-        }];
-        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
-            if attiva != *sessione {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: attiva,
-                    evento: EventoSessione::RichiestaContattoRimossa {
-                        richiesta: None,
-                        tacitus_id: destinatario.clone(),
-                    },
-                });
-            }
-        }
-        if rimossa {
-            for sessione_destinatario in self.tutte_sessioni_attive_identita(&destinatario) {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: sessione_destinatario,
-                    evento: EventoSessione::RichiestaContattoRimossa {
-                        richiesta: None,
-                        tacitus_id: mittente.clone(),
-                    },
-                });
-            }
-        }
-        Ok(eventi)
+        Ok(self.eventi_richiesta_contatto_rimossa(
+            &mittente,
+            sessione,
+            richiesta,
+            &destinatario,
+            rimossa,
+        ))
     }
 
     pub(super) fn rispondi_richiesta_contatto(
@@ -325,38 +300,13 @@ impl Relay {
                     return Err(ErroreRelay::ServizioNonDisponibile);
                 }
                 let era_presente = self.richieste_contatto.remove(&chiave).is_some();
-                let mut eventi = vec![EventoRelay::Consegna {
-                    sessione: sessione.clone(),
-                    evento: EventoSessione::RichiestaContattoRimossa {
-                        richiesta: Some(richiesta),
-                        tacitus_id: mittente_richiesta.clone(),
-                    },
-                }];
-                for attiva in self.tutte_sessioni_attive_identita(&destinatario) {
-                    if attiva != *sessione {
-                        eventi.push(EventoRelay::Consegna {
-                            sessione: attiva,
-                            evento: EventoSessione::RichiestaContattoRimossa {
-                                richiesta: None,
-                                tacitus_id: mittente_richiesta.clone(),
-                            },
-                        });
-                    }
-                }
-                if era_presente {
-                    for sessione_mittente in
-                        self.tutte_sessioni_attive_identita(&mittente_richiesta)
-                    {
-                        eventi.push(EventoRelay::Consegna {
-                            sessione: sessione_mittente,
-                            evento: EventoSessione::RichiestaContattoRimossa {
-                                richiesta: None,
-                                tacitus_id: destinatario.clone(),
-                            },
-                        });
-                    }
-                }
-                Ok(eventi)
+                Ok(self.eventi_richiesta_contatto_rimossa(
+                    &destinatario,
+                    sessione,
+                    richiesta,
+                    &mittente_richiesta,
+                    era_presente,
+                ))
             }
             RispostaRichiestaContatto::Accetta => {
                 if self.esiste_blocco(&destinatario, &mittente_richiesta) {
@@ -541,15 +491,14 @@ impl Relay {
             },
         ];
         if richiesta_rimossa {
-            for sessione_destinatario in self.tutte_sessioni_attive_identita(&destinatario) {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: sessione_destinatario,
-                    evento: EventoSessione::RichiestaContattoRimossa {
-                        richiesta: None,
-                        tacitus_id: mittente.clone(),
-                    },
-                });
-            }
+            self.notifica_sessioni_identita(
+                &destinatario,
+                EventoSessione::RichiestaContattoRimossa {
+                    richiesta: None,
+                    tacitus_id: mittente,
+                },
+                &mut eventi,
+            );
         }
         Ok(eventi)
     }
@@ -585,24 +534,21 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
-        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
-            if attiva != *sessione {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: attiva,
-                    evento: EventoSessione::RelazioneTerminata {
-                        tacitus_id: destinatario.clone(),
-                    },
-                });
-            }
-        }
-        for sessione_destinatario in self.tutte_sessioni_attive_identita(&destinatario) {
-            eventi.push(EventoRelay::Consegna {
-                sessione: sessione_destinatario,
-                evento: EventoSessione::RelazioneTerminata {
-                    tacitus_id: mittente.clone(),
-                },
-            });
-        }
+        self.notifica_altre_sessioni_identita(
+            &mittente,
+            sessione,
+            EventoSessione::RelazioneTerminata {
+                tacitus_id: destinatario.clone(),
+            },
+            &mut eventi,
+        );
+        self.notifica_sessioni_identita(
+            &destinatario,
+            EventoSessione::RelazioneTerminata {
+                tacitus_id: mittente,
+            },
+            &mut eventi,
+        );
         Ok(eventi)
     }
 
@@ -666,16 +612,14 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
-        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
-            if attiva != *sessione {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: attiva,
-                    evento: EventoSessione::RelazioneTerminata {
-                        tacitus_id: destinatario.clone(),
-                    },
-                });
-            }
-        }
+        self.notifica_altre_sessioni_identita(
+            &mittente,
+            sessione,
+            EventoSessione::RelazioneTerminata {
+                tacitus_id: destinatario.clone(),
+            },
+            &mut eventi,
+        );
         eventi.extend(self.rimuovi_inviti_gruppo_bloccati_per_identita(&mittente, esito_coda));
         for sessione_destinatario in self.tutte_sessioni_attive_identita(&destinatario) {
             if richiesta_da_mittente || richiesta_da_destinatario {
@@ -721,17 +665,15 @@ impl Relay {
                 tacitus_id: destinatario.clone(),
             },
         }];
-        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
-            if attiva != *sessione {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: attiva,
-                    evento: EventoSessione::SbloccoConfermato {
-                        richiesta: None,
-                        tacitus_id: destinatario.clone(),
-                    },
-                });
-            }
-        }
+        self.notifica_altre_sessioni_identita(
+            &mittente,
+            sessione,
+            EventoSessione::SbloccoConfermato {
+                richiesta: None,
+                tacitus_id: destinatario,
+            },
+            &mut eventi,
+        );
         Ok(eventi)
     }
 
@@ -817,6 +759,43 @@ impl Relay {
             },
         });
         Ok(eventi)
+    }
+
+    fn eventi_richiesta_contatto_rimossa(
+        &self,
+        attore: &TacitusId,
+        sessione: &SessionId,
+        richiesta: RichiestaId,
+        controparte: &TacitusId,
+        notifica_controparte: bool,
+    ) -> Vec<EventoRelay> {
+        let mut eventi = vec![EventoRelay::Consegna {
+            sessione: sessione.clone(),
+            evento: EventoSessione::RichiestaContattoRimossa {
+                richiesta: Some(richiesta),
+                tacitus_id: controparte.clone(),
+            },
+        }];
+        self.notifica_altre_sessioni_identita(
+            attore,
+            sessione,
+            EventoSessione::RichiestaContattoRimossa {
+                richiesta: None,
+                tacitus_id: controparte.clone(),
+            },
+            &mut eventi,
+        );
+        if notifica_controparte {
+            self.notifica_sessioni_identita(
+                controparte,
+                EventoSessione::RichiestaContattoRimossa {
+                    richiesta: None,
+                    tacitus_id: attore.clone(),
+                },
+                &mut eventi,
+            );
+        }
+        eventi
     }
 
     fn ha_intento_reciproco_attivo(&self, da: &TacitusId, verso: &TacitusId) -> bool {

@@ -1669,7 +1669,7 @@ async fn group_join_propaga_revoche_con_creatore_offline_e_blocchi_filtrano_invi
 
 #[test]
 fn parse_frame_client_valida_campi_dei_frame_gruppo() {
-    use tacitus_backend::infrastructure::protocol_v3::{ErroreFrame, parse_frame_client};
+    use tacitus_backend::infrastructure::wire::{ErroreFrame, parse_frame_client};
 
     let gid = format_group_id(&[0x01_u8; 16]);
     let tid = format_tacitus_id(&[0x02_u8; 16]);

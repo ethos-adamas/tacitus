@@ -1,6 +1,6 @@
 use tacitus_backend::{
     domain::identita::TacitusId,
-    infrastructure::protocol_v3::{ErroreFrame, FrameClient, parse_frame_client},
+    infrastructure::wire::{ErroreFrame, FrameClient, parse_frame_client},
 };
 
 #[test]
@@ -115,7 +115,7 @@ fn auth_respond_valida_e_deduplica_features() {
 
 #[test]
 fn contact_matched_omette_peer_features_vuote_e_include_quelle_presenti() {
-    use tacitus_backend::infrastructure::protocol_v3::FrameServer;
+    use tacitus_backend::infrastructure::wire::FrameServer;
 
     // Given
     let legacy = FrameServer::ContattoAssociato {
@@ -290,7 +290,7 @@ fn identity_nickname_update_enforces_positive_max_safe_integer_bounds() {
 
 #[test]
 fn auth_ready_and_contact_unblocked_wire_formats_omit_or_include_optional_fields() {
-    use tacitus_backend::infrastructure::protocol_v3::{FrameServer, IceServerConfigWire};
+    use tacitus_backend::infrastructure::wire::{FrameServer, IceServerConfigWire};
 
     // Given
     let ready_minimal = FrameServer::AutenticazioneCompletata {

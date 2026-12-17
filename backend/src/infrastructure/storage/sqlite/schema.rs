@@ -1,6 +1,6 @@
 use rusqlite::{Connection, params};
 
-use crate::infrastructure::protocol_v3::FrameServer;
+use crate::infrastructure::wire::FrameServer;
 
 use super::ErroreStorage;
 

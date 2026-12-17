@@ -19,7 +19,7 @@ use crate::{
         relay::{CorpoCifrato, TipoPayload},
         relazioni::{BLOCK_TOMBSTONE_TTL_SECS, Blocco},
     },
-    infrastructure::protocol_v3::FrameServer,
+    infrastructure::wire::FrameServer,
 };
 
 use super::*;

@@ -1200,7 +1200,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
 
 #[tokio::test]
 async fn protocol_v3_push_frame_parsing_e_rifiuto_prima_di_auth_ready() {
-    use tacitus_backend::infrastructure::protocol_v3::{
+    use tacitus_backend::infrastructure::wire::{
         ErroreFrame, FrameClient, FrameServer, parse_frame_client,
     };
 

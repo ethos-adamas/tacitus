@@ -15,7 +15,7 @@ use axum::{
 };
 
 use crate::application::relay::SnapshotStatoRelay;
-pub use crate::infrastructure::protocol_v3::CodiceErrore;
+pub use crate::infrastructure::wire::CodiceErrore;
 
 const SOGLIE_DURATA_SESSIONE: &[f64] = &[5.0, 30.0, 60.0, 300.0, 900.0, 1800.0, 3600.0, 14400.0];
 const ETICHETTE_DURATA_SESSIONE: &[&str] =

@@ -8,6 +8,8 @@ use crate::{
     domain::identita::{IdentitaAutenticata, TacitusId},
 };
 
+use super::{FrameServer, VERSIONE_PROTOCOLLO};
+
 #[derive(Clone, Copy, Default)]
 pub struct AutenticatoreProtocolloV3;
 
@@ -51,5 +53,3 @@ pub fn frame_sfida(sfida: &SfidaAutenticazione) -> FrameServer {
         nonce: URL_SAFE_NO_PAD.encode(sfida.0),
     }
 }
-
-use super::{FrameServer, VERSIONE_PROTOCOLLO};

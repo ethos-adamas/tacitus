@@ -1,12 +1,9 @@
 use std::collections::HashSet;
 
-use tacitus_protocol::verify_nickname_update;
-
 use crate::domain::{
     dispositivi::{DEFAULT_DEVICE_LABEL, DeviceId, MAX_DISPOSITIVI_PER_IDENTITA},
     gruppi::GroupId,
     identita::{IdentitaAutenticata, Nickname, TacitusId},
-    relay::RichiestaId,
     relazioni::{Blocco, MASSIMO_BLOCCHI_PER_IDENTITA, Relazione},
     sessioni::{Presenza, SessionId, has_offline_delivery},
 };
@@ -19,6 +16,11 @@ use crate::application::{
     ports::archivio_relay::{MetaIdentita, RegistrazioneIdentitaPersistenza},
     relay::{EventoSessione, MotivoChiusura},
 };
+
+struct EsitoDrenaggioCoda {
+    eventi: Vec<EventoRelay>,
+    inviti_drenati: HashSet<(GroupId, u64)>,
+}
 
 impl Relay {
     pub(super) fn normalizza_evento_accodato(&self, mut evento: EventoSessione) -> EventoSessione {
@@ -133,11 +135,11 @@ impl Relay {
         });
 
         let ora = self.ora_unix_corrente();
-        self.pulisci_tombstone_blocchi_scaduti(ora);
-        let blocchi_effettivi: Vec<Blocco> = blocchi
-            .into_iter()
-            .filter(|b| !self.block_tombstones.contains_key(b))
-            .collect();
+        let blocchi_effettivi =
+            match self.filtra_e_valida_blocchi_effettivi(&tacitus_id, blocchi, ora) {
+                Ok(blocchi) => blocchi,
+                Err(errore) => return (Err(errore), esito_coda),
+            };
         let dev_ha_offline = has_offline_delivery(&features);
         let altri_hanno_offline = self.identita.get(&tacitus_id).is_some_and(|r| {
             r.connessioni
@@ -160,21 +162,6 @@ impl Relay {
         } else {
             Vec::new()
         };
-
-        let nuovi_blocchi_verso: HashSet<&TacitusId> =
-            blocchi_effettivi.iter().map(|nb| &nb.verso).collect();
-        let existing_blocks_count = self
-            .blocchi_per_autore
-            .get(&tacitus_id)
-            .map_or(0, |targets| {
-                targets
-                    .iter()
-                    .filter(|verso| !nuovi_blocchi_verso.contains(*verso))
-                    .count()
-            });
-        if existing_blocks_count + blocchi_effettivi.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
-            return (Err(ErroreRelay::RichiestaNonValida), esito_coda);
-        }
 
         let existing_epoch = self
             .dispositivi_per_identita
@@ -253,31 +240,7 @@ impl Relay {
         }
 
         let mut eventi = Vec::new();
-        let replaced_session = self
-            .identita
-            .get_mut(&tacitus_id)
-            .and_then(|esistente| esistente.connessioni.remove(&device_id))
-            .map(|old| old.sessione);
-        if let Some(precedente) = replaced_session {
-            self.identita_per_sessione.remove(&precedente);
-            self.sessione_dispositivo.remove(&precedente);
-            eventi.extend(self.disconnetti_sessione_da_gruppi(
-                &tacitus_id,
-                &device_id,
-                &precedente,
-            ));
-            let era_unico_dispositivo = self
-                .identita
-                .get(&tacitus_id)
-                .is_some_and(|r| r.connessioni.is_empty());
-            if era_unico_dispositivo {
-                self.rimuovi_intenti_uscenti(&tacitus_id);
-            }
-            eventi.push(EventoRelay::ChiudiSessione {
-                sessione: precedente,
-                motivo: MotivoChiusura::SessioneSostituita,
-            });
-        }
+        self.sostituisci_sessione_dispositivo(&tacitus_id, &device_id, true, &mut eventi);
 
         if !ha_offline {
             self.declassa_relazioni_offline_locali(&tacitus_id);
@@ -318,18 +281,16 @@ impl Relay {
         self.sessione_dispositivo
             .insert(sessione.clone(), (tacitus_id.clone(), device_id.clone()));
 
-        for attiva in self.tutte_sessioni_attive_identita(&tacitus_id) {
-            if attiva != sessione {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: attiva,
-                    evento: EventoSessione::PresenzaDispositivoCambiata {
-                        device_id: device_id.clone(),
-                        label: effective_label.clone(),
-                        online: true,
-                    },
-                });
-            }
-        }
+        self.notifica_altre_sessioni_identita(
+            &tacitus_id,
+            &sessione,
+            EventoSessione::PresenzaDispositivoCambiata {
+                device_id: device_id.clone(),
+                label: effective_label,
+                online: true,
+            },
+            &mut eventi,
+        );
         eventi.extend(self.sincronizza_blocchi(&tacitus_id, blocchi_effettivi, &mut esito_coda));
         let blocked_ids = self.blocchi_attivi_identita(&tacitus_id);
         eventi.push(EventoRelay::Consegna {
@@ -347,53 +308,21 @@ impl Relay {
         eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione, true));
         eventi.extend(self.snapshot_richieste_contatto(&tacitus_id, &sessione, ora));
         if dev_ha_offline {
-            let mut inviti_gia_drenati = HashSet::new();
-            if let Some(archivio) = self.archivio.as_ref() {
-                match archivio.drena_coda_offline_dispositivo(&tacitus_id, Some(&device_id), ora) {
-                    Ok((voci, scaduti)) => {
-                        if scaduti > 0 {
-                            esito_coda.expired += scaduti as u64;
-                            esito_coda.queue_changed = true;
-                        }
-                        for mut voce in voci {
-                            voce.evento = self.normalizza_evento_accodato(voce.evento);
-                            if let EventoSessione::InvitoGruppoRicevuto {
-                                ref group_id,
-                                epoca,
-                                ..
-                            } = voce.evento
-                            {
-                                inviti_gia_drenati.insert((group_id.clone(), epoca));
-                            }
-                            eventi.push(EventoRelay::ConsegnaAccodata {
-                                sessione: sessione.clone(),
-                                queue_id: voce.id,
-                                evento: voce.evento,
-                            });
-                        }
-                    }
-                    Err(_) => {
-                        tracing::warn!(evento = "errore_archivio_drena_coda");
-                        self.identita_per_sessione.remove(&sessione);
-                        self.sessione_dispositivo.remove(&sessione);
-                        let remove_identity =
-                            if let Some(runtime) = self.identita.get_mut(&tacitus_id) {
-                                runtime.connessioni.remove(&device_id);
-                                runtime.connessioni.is_empty()
-                            } else {
-                                false
-                            };
-                        if remove_identity {
-                            self.identita.remove(&tacitus_id);
-                        }
-                        return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
-                    }
-                }
-            }
+            let drenaggio = match self.drena_coda_dispositivo_o_rollback(
+                &tacitus_id,
+                &device_id,
+                &sessione,
+                ora,
+                &mut esito_coda,
+            ) {
+                Ok(esito) => esito,
+                Err(errore) => return (Err(errore), esito_coda),
+            };
+            eventi.extend(drenaggio.eventi);
             eventi.extend(self.snapshot_inviti_gruppo_escludendo(
                 &tacitus_id,
                 &sessione,
-                &inviti_gia_drenati,
+                &drenaggio.inviti_drenati,
             ));
             eventi.push(EventoRelay::Consegna {
                 sessione,
@@ -476,25 +405,11 @@ impl Relay {
         }
 
         let ora = self.ora_unix_corrente();
-        self.pulisci_tombstone_blocchi_scaduti(ora);
-        let blocchi_effettivi: Vec<Blocco> = blocchi
-            .into_iter()
-            .filter(|b| !self.block_tombstones.contains_key(b))
-            .collect();
-        let nuovi_blocchi_verso: HashSet<&TacitusId> =
-            blocchi_effettivi.iter().map(|nb| &nb.verso).collect();
-        let existing_blocks_count = self
-            .blocchi_per_autore
-            .get(&tacitus_id)
-            .map_or(0, |targets| {
-                targets
-                    .iter()
-                    .filter(|verso| !nuovi_blocchi_verso.contains(*verso))
-                    .count()
-            });
-        if existing_blocks_count + blocchi_effettivi.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
-            return (Err(ErroreRelay::RichiestaNonValida), esito_coda);
-        }
+        let blocchi_effettivi =
+            match self.filtra_e_valida_blocchi_effettivi(&tacitus_id, blocchi, ora) {
+                Ok(blocchi) => blocchi,
+                Err(errore) => return (Err(errore), esito_coda),
+            };
         if !blocchi_effettivi.is_empty()
             && let Some(archivio) = self.archivio.as_ref()
             && archivio
@@ -550,24 +465,7 @@ impl Relay {
         }
 
         let mut eventi = Vec::new();
-        let replaced_session = self
-            .identita
-            .get_mut(&tacitus_id)
-            .and_then(|esistente| esistente.connessioni.remove(&device_id))
-            .map(|old| old.sessione);
-        if let Some(precedente) = replaced_session {
-            self.identita_per_sessione.remove(&precedente);
-            self.sessione_dispositivo.remove(&precedente);
-            eventi.extend(self.disconnetti_sessione_da_gruppi(
-                &tacitus_id,
-                &device_id,
-                &precedente,
-            ));
-            eventi.push(EventoRelay::ChiudiSessione {
-                sessione: precedente,
-                motivo: MotivoChiusura::SessioneSostituita,
-            });
-        }
+        self.sostituisci_sessione_dispositivo(&tacitus_id, &device_id, false, &mut eventi);
 
         let seq = self.alloc_seq();
         let (nickname, identity_nickname, nickname_updated_at, dev_ha_offline) = {
@@ -603,18 +501,16 @@ impl Relay {
         self.sessione_dispositivo
             .insert(sessione.clone(), (tacitus_id.clone(), device_id.clone()));
 
-        for attiva in self.tutte_sessioni_attive_identita(&tacitus_id) {
-            if attiva != sessione {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: attiva,
-                    evento: EventoSessione::PresenzaDispositivoCambiata {
-                        device_id: device_id.clone(),
-                        label: device_label.clone(),
-                        online: true,
-                    },
-                });
-            }
-        }
+        self.notifica_altre_sessioni_identita(
+            &tacitus_id,
+            &sessione,
+            EventoSessione::PresenzaDispositivoCambiata {
+                device_id: device_id.clone(),
+                label: device_label,
+                online: true,
+            },
+            &mut eventi,
+        );
 
         eventi.extend(self.sincronizza_blocchi(&tacitus_id, blocchi_effettivi, &mut esito_coda));
 
@@ -635,52 +531,22 @@ impl Relay {
         eventi.extend(self.snapshot_relazioni(&tacitus_id, &sessione, notify_peers));
         eventi.extend(self.snapshot_richieste_contatto(&tacitus_id, &sessione, ora));
 
-        let mut inviti_gia_drenati = HashSet::new();
-        if dev_ha_offline
-            && notify_peers
-            && let Some(archivio) = self.archivio.as_ref()
-        {
-            match archivio.drena_coda_offline_dispositivo(&tacitus_id, Some(&device_id), ora) {
-                Ok((voci, scaduti)) => {
-                    if scaduti > 0 {
-                        esito_coda.expired += scaduti as u64;
-                        esito_coda.queue_changed = true;
-                    }
-                    for mut voce in voci {
-                        voce.evento = self.normalizza_evento_accodato(voce.evento);
-                        if let EventoSessione::InvitoGruppoRicevuto {
-                            ref group_id,
-                            epoca,
-                            ..
-                        } = voce.evento
-                        {
-                            inviti_gia_drenati.insert((group_id.clone(), epoca));
-                        }
-                        eventi.push(EventoRelay::ConsegnaAccodata {
-                            sessione: sessione.clone(),
-                            queue_id: voce.id,
-                            evento: voce.evento,
-                        });
-                    }
-                }
-                Err(_) => {
-                    tracing::warn!(evento = "errore_archivio_drena_coda");
-                    self.identita_per_sessione.remove(&sessione);
-                    self.sessione_dispositivo.remove(&sessione);
-                    let remove_identity = if let Some(runtime) = self.identita.get_mut(&tacitus_id)
-                    {
-                        runtime.connessioni.remove(&device_id);
-                        runtime.connessioni.is_empty()
-                    } else {
-                        false
-                    };
-                    if remove_identity {
-                        self.identita.remove(&tacitus_id);
-                    }
-                    return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
-                }
-            }
-        }
+        let inviti_gia_drenati = if dev_ha_offline && notify_peers {
+            let drenaggio = match self.drena_coda_dispositivo_o_rollback(
+                &tacitus_id,
+                &device_id,
+                &sessione,
+                ora,
+                &mut esito_coda,
+            ) {
+                Ok(esito) => esito,
+                Err(errore) => return (Err(errore), esito_coda),
+            };
+            eventi.extend(drenaggio.eventi);
+            drenaggio.inviti_drenati
+        } else {
+            HashSet::new()
+        };
         eventi.extend(self.snapshot_inviti_gruppo_escludendo(
             &tacitus_id,
             &sessione,
@@ -693,178 +559,124 @@ impl Relay {
         (Ok(eventi), esito_coda)
     }
 
-    pub(super) fn aggiorna_nickname(
+    fn filtra_e_valida_blocchi_effettivi(
         &mut self,
-        sessione: &SessionId,
-        richiesta: Option<RichiestaId>,
-        nickname: Nickname,
-        updated_at: u64,
-        firma: Vec<u8>,
-    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
-        let mittente = self.identita_della_sessione(sessione)?.clone();
-        let (current_ts, public_key) = {
-            let runtime = self
-                .identita
-                .get(&mittente)
-                .ok_or(ErroreRelay::AutenticazioneFallita)?;
-            (
-                runtime.nickname_updated_at,
-                runtime.identita.documento_pubblico().to_vec(),
-            )
-        };
-        if updated_at <= current_ts {
+        tacitus_id: &TacitusId,
+        blocchi: Vec<Blocco>,
+        ora: i64,
+    ) -> Result<Vec<Blocco>, ErroreRelay> {
+        self.pulisci_tombstone_blocchi_scaduti(ora);
+        let blocchi_effettivi: Vec<Blocco> = blocchi
+            .into_iter()
+            .filter(|b| !self.block_tombstones.contains_key(b))
+            .collect();
+        let nuovi_blocchi_verso: HashSet<&TacitusId> =
+            blocchi_effettivi.iter().map(|nb| &nb.verso).collect();
+        let existing_blocks_count = self
+            .blocchi_per_autore
+            .get(tacitus_id)
+            .map_or(0, |targets| {
+                targets
+                    .iter()
+                    .filter(|verso| !nuovi_blocchi_verso.contains(*verso))
+                    .count()
+            });
+        if existing_blocks_count + blocchi_effettivi.len() > MASSIMO_BLOCCHI_PER_IDENTITA {
             return Err(ErroreRelay::RichiestaNonValida);
         }
-        let normalized = verify_nickname_update(
-            &mittente.to_bytes(),
-            nickname.as_str(),
-            updated_at,
-            &public_key,
-            &firma,
-        )
-        .map_err(|_| ErroreRelay::RichiestaNonValida)?;
-        let validated_nickname =
-            Nickname::parse(&normalized).map_err(|_| ErroreRelay::RichiestaNonValida)?;
+        Ok(blocchi_effettivi)
+    }
 
-        let ora = self.ora_unix_corrente();
-        if let Some(archivio) = self.archivio.as_ref()
-            && archivio
-                .aggiorna_nickname_identita(&mittente, validated_nickname.as_str(), updated_at, ora)
-                .is_err()
-        {
-            tracing::warn!(evento = "errore_archivio_aggiorna_nickname");
-            return Err(ErroreRelay::ServizioNonDisponibile);
-        }
-
-        let meta_aggiornata = self.identita.get_mut(&mittente).map(|runtime| {
-            runtime.identita.imposta_nickname(validated_nickname);
-            runtime.nickname_updated_at = updated_at;
-            MetaIdentita {
-                tacitus_id: mittente.clone(),
-                nickname: normalized.clone(),
-                identity_nickname: runtime.identita.identity_nickname().to_owned(),
-                nickname_updated_at: updated_at,
-                public_key: Some(runtime.identita.documento_pubblico().to_vec()),
-                features: runtime.features.clone(),
+    fn sostituisci_sessione_dispositivo(
+        &mut self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        rimuovi_intenti_se_unico: bool,
+        eventi: &mut Vec<EventoRelay>,
+    ) {
+        let replaced_session = self
+            .identita
+            .get_mut(tacitus_id)
+            .and_then(|esistente| esistente.connessioni.remove(device_id))
+            .map(|old| old.sessione);
+        if let Some(precedente) = replaced_session {
+            self.identita_per_sessione.remove(&precedente);
+            self.sessione_dispositivo.remove(&precedente);
+            eventi.extend(self.disconnetti_sessione_da_gruppi(tacitus_id, device_id, &precedente));
+            if rimuovi_intenti_se_unico
+                && self
+                    .identita
+                    .get(tacitus_id)
+                    .is_some_and(|r| r.connessioni.is_empty())
+            {
+                self.rimuovi_intenti_uscenti(tacitus_id);
             }
-        });
-        if let Some(meta) = meta_aggiornata {
-            self.aggiorna_cache_meta_identita(meta);
-        }
-
-        let mut peer_targets: HashSet<TacitusId> = self
-            .relazioni_per_identita
-            .get(&mittente)
-            .cloned()
-            .unwrap_or_default();
-
-        for ((da, verso), req) in &mut self.richieste_contatto {
-            if da == &mittente {
-                req.mittente_nickname = normalized.clone();
-                peer_targets.insert(verso.clone());
-            }
-        }
-
-        let mut group_notifications: Vec<(GroupId, Vec<TacitusId>)> = Vec::new();
-        let gruppi_candidati: Vec<GroupId> = self
-            .gruppi_per_identita
-            .get(&mittente)
-            .map(|set| set.iter().cloned().collect())
-            .unwrap_or_default();
-        for group_id in gruppi_candidati {
-            let Some(gruppo) = self.gruppi.get_mut(&group_id) else {
-                continue;
-            };
-            let mut touched_group = false;
-            if let Some(member) = gruppo.membri_verificati.get_mut(&mittente) {
-                member.nickname = normalized.clone();
-                touched_group = true;
-            }
-            if let Some(dev_sessions) = gruppo.sessioni_online.get_mut(&mittente) {
-                for entry in dev_sessions.values_mut() {
-                    entry.nickname = normalized.clone();
-                }
-            }
-            let mut touched_invite_targets: Vec<TacitusId> = Vec::new();
-            for (target_id, inv) in &mut gruppo.inviti_pendenti {
-                if inv.creatore_id == mittente {
-                    inv.creatore_nickname = normalized.clone();
-                    if *target_id != mittente {
-                        touched_invite_targets.push(target_id.clone());
-                    }
-                }
-            }
-            if touched_group || !touched_invite_targets.is_empty() {
-                let mut peers_set: HashSet<TacitusId> = if touched_group {
-                    gruppo
-                        .membri_verificati
-                        .keys()
-                        .filter(|id| *id != &mittente)
-                        .cloned()
-                        .collect()
-                } else {
-                    HashSet::new()
-                };
-                peers_set.extend(touched_invite_targets);
-                let mut peers: Vec<TacitusId> = peers_set.into_iter().collect();
-                peers.sort();
-                group_notifications.push((group_id, peers));
-            }
-        }
-        group_notifications.sort_by(|(a, _), (b, _)| a.cmp(b));
-
-        let mut eventi = Vec::new();
-        for attiva in self.tutte_sessioni_attive_identita(&mittente) {
-            let req = if attiva == *sessione {
-                richiesta.clone()
-            } else {
-                None
-            };
-            eventi.push(EventoRelay::Consegna {
-                sessione: attiva,
-                evento: EventoSessione::NicknameIdentitaAggiornato {
-                    richiesta: req,
-                    nickname: normalized.clone(),
-                    updated_at,
-                },
+            eventi.push(EventoRelay::ChiudiSessione {
+                sessione: precedente,
+                motivo: MotivoChiusura::SessioneSostituita,
             });
         }
+    }
 
-        let mut sorted_peers: Vec<TacitusId> = peer_targets.into_iter().collect();
-        sorted_peers.sort();
-        for peer_id in sorted_peers {
-            for target_session in self.tutte_sessioni_attive_identita(&peer_id) {
-                eventi.push(EventoRelay::Consegna {
-                    sessione: target_session,
-                    evento: EventoSessione::NicknameContattoAggiornato {
-                        tacitus_id: mittente.clone(),
-                        nickname: normalized.clone(),
-                        updated_at,
-                    },
-                });
-            }
-        }
-
-        for (group_id, peers) in group_notifications {
-            for peer_id in peers {
-                if self.esiste_blocco(&mittente, &peer_id) {
-                    continue;
+    fn drena_coda_dispositivo_o_rollback(
+        &mut self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        sessione: &SessionId,
+        ora: i64,
+        esito_coda: &mut EsitoCodaRelay,
+    ) -> Result<EsitoDrenaggioCoda, ErroreRelay> {
+        let mut eventi = Vec::new();
+        let mut inviti_drenati = HashSet::new();
+        let Some(archivio) = self.archivio.as_ref() else {
+            return Ok(EsitoDrenaggioCoda {
+                eventi,
+                inviti_drenati,
+            });
+        };
+        match archivio.drena_coda_offline_dispositivo(tacitus_id, Some(device_id), ora) {
+            Ok((voci, scaduti)) => {
+                if scaduti > 0 {
+                    esito_coda.expired += scaduti as u64;
+                    esito_coda.queue_changed = true;
                 }
-                for target_session in self.tutte_sessioni_attive_identita(&peer_id) {
-                    eventi.push(EventoRelay::Consegna {
-                        sessione: target_session,
-                        evento: EventoSessione::NicknameMembroGruppoAggiornato {
-                            group_id: group_id.clone(),
-                            tacitus_id: mittente.clone(),
-                            nickname: normalized.clone(),
-                            updated_at,
-                        },
+                for mut voce in voci {
+                    voce.evento = self.normalizza_evento_accodato(voce.evento);
+                    if let EventoSessione::InvitoGruppoRicevuto {
+                        ref group_id,
+                        epoca,
+                        ..
+                    } = voce.evento
+                    {
+                        inviti_drenati.insert((group_id.clone(), epoca));
+                    }
+                    eventi.push(EventoRelay::ConsegnaAccodata {
+                        sessione: sessione.clone(),
+                        queue_id: voce.id,
+                        evento: voce.evento,
                     });
                 }
+                Ok(EsitoDrenaggioCoda {
+                    eventi,
+                    inviti_drenati,
+                })
+            }
+            Err(_) => {
+                tracing::warn!(evento = "errore_archivio_drena_coda");
+                self.identita_per_sessione.remove(sessione);
+                self.sessione_dispositivo.remove(sessione);
+                let remove_identity = if let Some(runtime) = self.identita.get_mut(tacitus_id) {
+                    runtime.connessioni.remove(device_id);
+                    runtime.connessioni.is_empty()
+                } else {
+                    false
+                };
+                if remove_identity {
+                    self.identita.remove(tacitus_id);
+                }
+                Err(ErroreRelay::ServizioNonDisponibile)
             }
         }
-
-        Ok(eventi)
     }
 
     fn valida_blocchi(&self, identita: &TacitusId, blocchi: &[Blocco]) -> Result<(), ErroreRelay> {
@@ -1025,46 +837,28 @@ impl Relay {
         sessione: &SessionId,
         ora: i64,
     ) -> Vec<EventoRelay> {
-        let mut entranti: Vec<(i64, TacitusId, String)> = self
-            .richieste_contatto
-            .iter()
-            .filter_map(|((da, verso), req)| {
-                if verso != identita
-                    || req.scade_il <= ora
-                    || self.esiste_blocco(da, verso)
-                    || self
-                        .relazioni
-                        .contains(&crate::domain::relazioni::Relazione::new(
-                            da.clone(),
-                            verso.clone(),
-                        ))
-                {
-                    return None;
-                }
-                Some((req.creato_il, da.clone(), req.mittente_nickname.clone()))
-            })
-            .collect();
+        let mut entranti: Vec<(i64, TacitusId, String)> = Vec::new();
+        let mut uscenti: Vec<(i64, TacitusId)> = Vec::new();
+        for ((da, verso), req) in &self.richieste_contatto {
+            let is_entrante = verso == identita;
+            let is_uscente = da == identita;
+            if (!is_entrante && !is_uscente)
+                || req.scade_il <= ora
+                || self.esiste_blocco(da, verso)
+                || self
+                    .relazioni
+                    .contains(&Relazione::new(da.clone(), verso.clone()))
+            {
+                continue;
+            }
+            if is_entrante {
+                entranti.push((req.creato_il, da.clone(), req.mittente_nickname.clone()));
+            }
+            if is_uscente {
+                uscenti.push((req.creato_il, verso.clone()));
+            }
+        }
         entranti.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-        let mut uscenti: Vec<(i64, TacitusId)> = self
-            .richieste_contatto
-            .iter()
-            .filter_map(|((da, verso), req)| {
-                if da != identita
-                    || req.scade_il <= ora
-                    || self.esiste_blocco(da, verso)
-                    || self
-                        .relazioni
-                        .contains(&crate::domain::relazioni::Relazione::new(
-                            da.clone(),
-                            verso.clone(),
-                        ))
-                {
-                    return None;
-                }
-                Some((req.creato_il, verso.clone()))
-            })
-            .collect();
         uscenti.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
         let mut eventi = Vec::with_capacity(entranti.len() + uscenti.len());

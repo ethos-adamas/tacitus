@@ -21,15 +21,15 @@ use tacitus_backend::{
         relazioni::{MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE},
     },
     infrastructure::{
-        protocol_v3::{
+        websocket::{
+            WS_CLOSE_DEVICE_REVOKED_CODE, WS_CLOSE_DEVICE_REVOKED_REASON,
+            WS_CLOSE_SESSION_REPLACED_REASON,
+        },
+        wire::{
             CodiceErrore, DispositivoWire, FrameClient, FrameServer, IceServerConfigWire,
             MembroGruppoWire, PartecipanteChiamataGruppoWire, PasskeyIdentitaWire,
             RevocaDispositivoWire, RevocaGruppoWire, TIPI_FRAME_CLIENT_WIRE,
             TIPI_FRAME_SERVER_WIRE, VERSIONE_PROTOCOLLO, parse_frame_client,
-        },
-        websocket::{
-            WS_CLOSE_DEVICE_REVOKED_CODE, WS_CLOSE_DEVICE_REVOKED_REASON,
-            WS_CLOSE_SESSION_REPLACED_REASON,
         },
     },
 };

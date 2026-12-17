@@ -15,7 +15,7 @@ use crate::{
         identita::TacitusId,
         relay::TipoPayload,
     },
-    infrastructure::protocol_v3::FrameServer,
+    infrastructure::wire::FrameServer,
 };
 
 use super::{ErroreOp, ErroreStorage, SqliteStore, esegui_archivio};

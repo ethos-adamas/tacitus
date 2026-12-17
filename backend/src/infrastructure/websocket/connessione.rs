@@ -22,11 +22,11 @@ use crate::{
         configurazione::Configurazione,
         media_token::MediaTokenSigner,
         osservabilita::{CodiceErrore, EsitoAuth, Metriche},
-        protocol_v3::{
+        storage::SqliteStore,
+        wire::{
             AutenticatoreProtocolloV3, ErroreFrame, FrameClient, FrameServer, IceServerConfigWire,
             VERSIONE_PROTOCOLLO, codice_errore, parse_frame_client,
         },
-        storage::SqliteStore,
     },
 };
 

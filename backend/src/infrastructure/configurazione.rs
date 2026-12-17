@@ -8,8 +8,8 @@ use crate::domain::identita::TacitusId;
 
 use super::{
     media_token::genera_credenziali_turn,
-    protocol_v3::IceServerConfigWire,
     push::{ErroreVapid, VapidConfig},
+    wire::IceServerConfigWire,
 };
 
 const INDIRIZZO_METRICHE_DEFAULT: &str = "0.0.0.0:9090";

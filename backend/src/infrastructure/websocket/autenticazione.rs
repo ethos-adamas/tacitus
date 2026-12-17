@@ -13,7 +13,7 @@ use crate::{
     },
     infrastructure::{
         osservabilita::{CodiceErrore, Metriche},
-        protocol_v3::{AutenticatoreProtocolloV3, FrameClient, frame_sfida, parse_frame_client},
+        wire::{AutenticatoreProtocolloV3, FrameClient, frame_sfida, parse_frame_client},
     },
 };
 
