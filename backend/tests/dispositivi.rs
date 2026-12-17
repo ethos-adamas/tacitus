@@ -32,10 +32,11 @@ use tacitus_backend::{
     },
 };
 use tacitus_protocol::{
-    CONTACT_REQUEST_POW_BITS, IdentityDocument, MAX_SAFE_INTEGER, authentication_payload,
-    device_auth_payload, device_certificate_payload, device_revocation_payload, format_tacitus_id,
-    generate_device_id, generate_group_id, group_dissolve_payload, group_member_payload,
-    group_revoke_payload, nickname_update_payload, parse_device_id, parse_group_id,
+    CONTACT_REQUEST_POW_BITS, HybridKemKeypair, HybridSigningKey, IdentityDocument,
+    MAX_SAFE_INTEGER, authentication_payload, device_auth_payload, device_certificate_payload,
+    device_revocation_payload, format_tacitus_id, generate_device_id, generate_group_id,
+    group_dissolve_payload, group_member_payload, group_revoke_payload, nickname_update_payload,
+    parse_device_id, parse_group_id, pq_open_pairing_bundle, pq_seal_pairing_bundle,
     reconnect_receipt_payload, solve_contact_request_pow, webauthn_challenge_for_payload,
 };
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
@@ -44,7 +45,17 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
 };
 
-fn keypair(seed: u8) -> (SigningKey, Vec<u8>) {
+fn keypair(seed: u8) -> (HybridSigningKey, Vec<u8>) {
+    let mut raw = [0u8; 32];
+    raw[31] = seed;
+    let mut ml = [seed.wrapping_add(100); 32];
+    ml[0] = seed;
+    let sk = HybridSigningKey::from_parts(raw, ml).unwrap();
+    let pk = sk.public_key().unwrap();
+    (sk, pk)
+}
+
+fn passkey_keypair(seed: u8) -> (SigningKey, Vec<u8>) {
     let mut raw = [0u8; 32];
     raw[31] = seed;
     let sk = SigningKey::from_bytes(&raw.into()).unwrap();
@@ -97,7 +108,7 @@ fn passkey_authorizes_concurrent_device_routes_e2ee_sync_and_revokes() {
         .unwrap();
 
     // 1. Register Passkey
-    let (passkey_sk, passkey_pk) = keypair(20);
+    let (passkey_sk, passkey_pk) = passkey_keypair(20);
     let passkey = PasskeyIdentita::new(
         "cred-alice-1".to_owned(),
         passkey_pk,
@@ -373,7 +384,7 @@ fn equal_devices_share_groups_and_aggregated_presence_until_last_disconnect() {
         "GANG",
     )
     .unwrap();
-    let member_sig: Signature = alice_sk.sign(&member_payload);
+    let member_sig = alice_sk.sign(&member_payload).unwrap();
     relay
         .esegui(ComandoRelay::UniscitiAlGruppo {
             sessione: s_alice_laptop.clone(),
@@ -385,7 +396,7 @@ fn equal_devices_share_groups_and_aggregated_presence_until_last_disconnect() {
             creatore_identity_nickname: Some("alice".to_owned()),
             creatore_chiave_pubblica: alice_pk.clone(),
             epoca: 1,
-            firma: member_sig.to_bytes().to_vec(),
+            firma: member_sig.clone(),
             revoche: Vec::new(),
         })
         .unwrap();
@@ -400,7 +411,7 @@ fn equal_devices_share_groups_and_aggregated_presence_until_last_disconnect() {
             creatore_identity_nickname: Some("alice".to_owned()),
             creatore_chiave_pubblica: alice_pk,
             epoca: 1,
-            firma: member_sig.to_bytes().to_vec(),
+            firma: member_sig,
             revoche: Vec::new(),
         })
         .unwrap();
@@ -581,7 +592,7 @@ async fn ws_wait_for_type(socket: &mut WsClient, expected_type: &str) -> Value {
 
 async fn ws_connect_symmetric_device(
     address: std::net::SocketAddr,
-    sk: &SigningKey,
+    sk: &HybridSigningKey,
     doc: &IdentityDocument,
     display_nickname: &str,
     device_id: &str,
@@ -594,16 +605,18 @@ async fn ws_connect_symmetric_device(
     let nonce = URL_SAFE_NO_PAD
         .decode(challenge["nonce"].as_str().unwrap())
         .unwrap();
-    let sig: Signature = sk.sign(&authentication_payload(doc, &nonce).unwrap());
+    let sig = sk
+        .sign(&authentication_payload(doc, &nonce).unwrap())
+        .unwrap();
     ws_send(
         &mut socket,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "auth.respond",
             "nickname": display_nickname,
             "identity_nickname": doc.nickname(),
             "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
-            "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&sig),
             "features": ["offline_delivery", "groups", "reconnect_receipt"],
             "device_id": device_id,
             "label": label,
@@ -613,7 +626,7 @@ async fn ws_connect_symmetric_device(
     ws_send(
         &mut socket,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.blocks.sync",
             "tacitus_ids": blocked_ids,
         }),
@@ -700,7 +713,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     .await;
     ws_send(
         &mut ws_alice_b,
-        json!({ "v": 4, "type": "contact.add", "request_id": "add-blocked-dave", "tacitus_id": dave_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "add-blocked-dave", "tacitus_id": dave_tid }),
     )
     .await;
     let blocked_err = ws_wait_for_type(&mut ws_alice_b, "error").await;
@@ -710,7 +723,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     // device.list from B returns real labels & NEVER "Dispositivo principale"
     ws_send(
         &mut ws_alice_b,
-        json!({ "v": 4, "type": "device.list", "request_id": "dl-1" }),
+        json!({ "v": 5, "type": "device.list", "request_id": "dl-1" }),
     )
     .await;
     let list_state = ws_wait_for_type(&mut ws_alice_b, "device.list.state").await;
@@ -767,12 +780,12 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     .await;
     ws_send(
         &mut ws_alice_b,
-        json!({ "v": 4, "type": "contact.add", "request_id": "ca-b", "tacitus_id": bob_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "ca-b", "tacitus_id": bob_tid }),
     )
     .await;
     ws_send(
         &mut ws_bob,
-        json!({ "v": 4, "type": "contact.add", "request_id": "cb-a", "tacitus_id": alice_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "cb-a", "tacitus_id": alice_tid }),
     )
     .await;
     let bob_match = ws_wait_for_type(&mut ws_bob, "contact.matched").await;
@@ -782,17 +795,16 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
 
     let gid_str = generate_group_id().unwrap();
     let gid_bytes = parse_group_id(&gid_str).unwrap();
-    let alice_join_sig: Signature = alice_sk.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "Team").unwrap(),
-    );
-    let bob_inv_sig: Signature = bob_sk.sign(&[0_u8; 1]); // unused; sign with alice_sk below:
-    let _ = bob_inv_sig;
-    let bob_cert_sig: Signature = alice_sk
-        .sign(&group_member_payload(&gid_bytes, alice_doc.id(), bob_doc.id(), 1, "Team").unwrap());
+    let alice_join_sig = alice_sk
+        .sign(&group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "Team").unwrap())
+        .unwrap();
+    let bob_cert_sig = alice_sk
+        .sign(&group_member_payload(&gid_bytes, alice_doc.id(), bob_doc.id(), 1, "Team").unwrap())
+        .unwrap();
     ws_send(
         &mut ws_alice_b,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.join",
             "request_id": "gj-b",
             "group_id": gid_str,
@@ -802,7 +814,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
             "creator_identity_nickname": "alice",
             "creator_public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
             "member_epoch": 1,
-            "member_signature": URL_SAFE_NO_PAD.encode(alice_join_sig.to_bytes()),
+            "member_signature": URL_SAFE_NO_PAD.encode(&alice_join_sig),
             "revocations": [],
         }),
     )
@@ -812,7 +824,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     ws_send(
         &mut ws_alice_b,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.invite.send",
             "request_id": "gi-b",
             "group_id": gid_str,
@@ -822,7 +834,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
             "creator_identity_nickname": "alice",
             "creator_public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
             "member_epoch": 1,
-            "member_signature": URL_SAFE_NO_PAD.encode(bob_cert_sig.to_bytes()),
+            "member_signature": URL_SAFE_NO_PAD.encode(&bob_cert_sig),
         }),
     )
     .await;
@@ -832,7 +844,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
 
     ws_send(
         &mut ws_bob,
-        json!({ "v": 4, "type": "group.invite.respond", "request_id": "gir", "group_id": gid_str, "accepted": true }),
+        json!({ "v": 5, "type": "group.invite.respond", "request_id": "gir", "group_id": gid_str, "accepted": true }),
     )
     .await;
     let bob_gstate = ws_wait_for_type(&mut ws_bob, "group.state").await;
@@ -842,7 +854,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     ws_send(
         &mut ws_alice_a,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.join",
             "request_id": "gj-a",
             "group_id": gid_str,
@@ -852,7 +864,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
             "creator_identity_nickname": "alice",
             "creator_public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
             "member_epoch": 1,
-            "member_signature": URL_SAFE_NO_PAD.encode(alice_join_sig.to_bytes()),
+            "member_signature": URL_SAFE_NO_PAD.encode(&alice_join_sig),
             "revocations": [],
         }),
     )
@@ -870,7 +882,7 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
 
     ws_send(
         &mut ws_alice_a,
-        json!({ "v": 4, "type": "group.message.send", "request_id": "gm-1", "group_id": gid_str, "body": "grp-cipher-from-a" }),
+        json!({ "v": 5, "type": "group.message.send", "request_id": "gm-1", "group_id": gid_str, "body": "grp-cipher-from-a" }),
     )
     .await;
     let bob_gm = ws_wait_for_type(&mut ws_bob, "group.message.received").await;
@@ -895,14 +907,14 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
 
     ws_send(
         &mut ws_bob,
-        json!({ "v": 4, "type": "message.send", "request_id": "msg-a", "to_id": alice_tid, "to_device_id": dev_a, "body": "secret-for-a" }),
+        json!({ "v": 5, "type": "message.send", "request_id": "msg-a", "to_id": alice_tid, "to_device_id": dev_a, "body": "secret-for-a" }),
     )
     .await;
     let ack_a = ws_wait_for_type(&mut ws_bob, "message.sent").await;
     assert_eq!(ack_a["queued"], true);
     ws_send(
         &mut ws_bob,
-        json!({ "v": 4, "type": "message.send", "request_id": "msg-b", "to_id": alice_tid, "to_device_id": dev_b, "body": "secret-for-b" }),
+        json!({ "v": 5, "type": "message.send", "request_id": "msg-b", "to_id": alice_tid, "to_device_id": dev_b, "body": "secret-for-b" }),
     )
     .await;
     let ack_b = ws_wait_for_type(&mut ws_bob, "message.sent").await;
@@ -947,18 +959,19 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
 
     // Equal revocation privilege: dev_b cannot self-revoke, CAN revoke dev_a, and revoked dev_a is rejected on reconnect!
     let dev_b_bytes = parse_device_id(&dev_b).unwrap();
-    let self_rev_sig: Signature =
-        alice_sk.sign(&device_revocation_payload(alice_doc.id(), &dev_b_bytes, 2).unwrap());
+    let self_rev_sig = alice_sk
+        .sign(&device_revocation_payload(alice_doc.id(), &dev_b_bytes, 2).unwrap())
+        .unwrap();
     ws_send(
         &mut ws_alice_b2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "device.revoke",
             "request_id": "self-rev",
             "target_device_id": dev_b,
             "epoch": 2,
             "auth_kind": "direct",
-            "signature": URL_SAFE_NO_PAD.encode(self_rev_sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&self_rev_sig),
         }),
     )
     .await;
@@ -966,18 +979,19 @@ async fn symmetric_multi_device_ws_equal_privileges_block_merge_targeted_offline
     assert_eq!(self_rev_err["code"], "invalid_request");
 
     let dev_a_bytes = parse_device_id(&dev_a).unwrap();
-    let rev_a_sig: Signature =
-        alice_sk.sign(&device_revocation_payload(alice_doc.id(), &dev_a_bytes, 2).unwrap());
+    let rev_a_sig = alice_sk
+        .sign(&device_revocation_payload(alice_doc.id(), &dev_a_bytes, 2).unwrap())
+        .unwrap();
     ws_send(
         &mut ws_alice_b2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "device.revoke",
             "request_id": "rev-a",
             "target_device_id": dev_a,
             "epoch": 2,
             "auth_kind": "direct",
-            "signature": URL_SAFE_NO_PAD.encode(rev_a_sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&rev_a_sig),
         }),
     )
     .await;
@@ -1038,15 +1052,17 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
         )
         .await;
 
-        let cert_sig: Signature = alice_sk.sign(
-            &device_certificate_payload(alice_doc.id(), &pair_bytes, &pair_pk, "New Tablet", 1)
-                .unwrap(),
-        );
+        let cert_sig = alice_sk
+            .sign(
+                &device_certificate_payload(alice_doc.id(), &pair_bytes, &pair_pk, "New Tablet", 1)
+                    .unwrap(),
+            )
+            .unwrap();
         // Oversized key_bundle (> 32 KiB) must be rejected cleanly with payload_too_large
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "device.authorize",
                 "request_id": "auth-too-big",
                 "device_id": pair_dev,
@@ -1054,7 +1070,7 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
                 "device_public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
                 "epoch": 1,
                 "auth_kind": "direct",
-                "signature": URL_SAFE_NO_PAD.encode(cert_sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&cert_sig),
                 "key_bundle": "x".repeat(32 * 1024 + 1),
             }),
         )
@@ -1067,7 +1083,7 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "device.authorize",
                 "request_id": "auth-ok",
                 "device_id": pair_dev,
@@ -1075,7 +1091,7 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
                 "device_public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
                 "epoch": 1,
                 "auth_kind": "direct",
-                "signature": URL_SAFE_NO_PAD.encode(cert_sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&cert_sig),
                 "key_bundle": opaque_blob,
             }),
         )
@@ -1100,15 +1116,15 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
             let nonce_b64 = ch["nonce"].as_str().unwrap().to_owned();
             let payload =
                 device_auth_payload(&alice_id_bytes, &pair_bytes, &pair_pk, &nonce_b64).unwrap();
-            let sig: Signature = pair_sk.sign(&payload);
+            let sig = pair_sk.sign(&payload).unwrap();
             ws_send(
                 &mut sock,
                 json!({
-                    "v": 4,
+                    "v": 5,
                     "type": "auth.respond",
                     "nickname": "pairing",
                     "public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
-                    "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                    "signature": URL_SAFE_NO_PAD.encode(&sig),
                     "features": ["offline_delivery", "groups"],
                     "device_id": pair_dev,
                     "tacitus_id": alice_tid,
@@ -1117,7 +1133,7 @@ async fn opaque_pairing_key_bundle_ws_handoff_one_time_delivery_and_size_cap() {
             .await;
             ws_send(
                 &mut sock,
-                json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+                json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] }),
             )
             .await;
             let ready = ws_next_json(&mut sock).await;
@@ -1169,24 +1185,33 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
 
     let gid_str = generate_group_id().unwrap();
     let gid_bytes = parse_group_id(&gid_str).unwrap();
-    let alice_join_sig: Signature = alice_sk.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "RoomNick").unwrap(),
-    );
-    let bob_join_sig: Signature = bob_sk.sign(&[0_u8; 1]);
-    let _ = bob_join_sig;
-    let bob_cert_sig: Signature = alice_sk.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), bob_doc.id(), 1, "RoomNick").unwrap(),
-    );
-    let dave_cert_sig: Signature = alice_sk.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), dave_doc.id(), 1, "RoomNick").unwrap(),
-    );
+    let alice_join_sig = alice_sk
+        .sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "RoomNick")
+                .unwrap(),
+        )
+        .unwrap();
+    let bob_cert_sig = alice_sk
+        .sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), bob_doc.id(), 1, "RoomNick").unwrap(),
+        )
+        .unwrap();
+    let dave_cert_sig = alice_sk
+        .sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), dave_doc.id(), 1, "RoomNick")
+                .unwrap(),
+        )
+        .unwrap();
     // Cryptographic receipts/certificates signed BEFORE nickname change (must stay valid AFTER!):
-    let reconnect_sig: Signature =
-        alice_sk.sign(&reconnect_receipt_payload(bob_doc.id(), alice_doc.id()).unwrap());
-    let revoke_dave_sig: Signature =
-        alice_sk.sign(&group_revoke_payload(&gid_bytes, alice_doc.id(), dave_doc.id(), 2).unwrap());
-    let dissolve_sig: Signature =
-        alice_sk.sign(&group_dissolve_payload(&gid_bytes, alice_doc.id()).unwrap());
+    let reconnect_sig = alice_sk
+        .sign(&reconnect_receipt_payload(bob_doc.id(), alice_doc.id()).unwrap())
+        .unwrap();
+    let revoke_dave_sig = alice_sk
+        .sign(&group_revoke_payload(&gid_bytes, alice_doc.id(), dave_doc.id(), 2).unwrap())
+        .unwrap();
+    let dissolve_sig = alice_sk
+        .sign(&group_dissolve_payload(&gid_bytes, alice_doc.id()).unwrap())
+        .unwrap();
 
     {
         let srv = WsTestServer::start(&db.path).await;
@@ -1248,12 +1273,12 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         // Match Alice & Bob, join group G for Alice & Bob, send async contact.request to offline Carol + group invite to offline Dave
         ws_send(
             &mut ws_alice_a,
-            json!({ "v": 4, "type": "contact.add", "request_id": "ca-b", "tacitus_id": bob_tid }),
+            json!({ "v": 5, "type": "contact.add", "request_id": "ca-b", "tacitus_id": bob_tid }),
         )
         .await;
         ws_send(
             &mut ws_bob,
-            json!({ "v": 4, "type": "contact.add", "request_id": "cb-a", "tacitus_id": alice_tid }),
+            json!({ "v": 5, "type": "contact.add", "request_id": "cb-a", "tacitus_id": alice_tid }),
         )
         .await;
         let _ = ws_wait_for_type(&mut ws_bob, "contact.matched").await;
@@ -1265,7 +1290,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         );
         ws_send(
             &mut ws_alice_a,
-            json!({ "v": 4, "type": "contact.request", "request_id": "cr-c", "tacitus_id": carol_tid, "pow_nonce": pow_nonce }),
+            json!({ "v": 5, "type": "contact.request", "request_id": "cr-c", "tacitus_id": carol_tid, "pow_nonce": pow_nonce }),
         )
         .await;
         let _ = ws_wait_for_type(&mut ws_alice_a, "contact.request.sent").await;
@@ -1273,17 +1298,17 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 4,
-                "type": "group.join",
-                "request_id": "gj-a",
-                "group_id": gid_str,
-                "group_name": "RoomNick",
-                "creator_id": alice_tid,
-                "creator_nickname": "alice_orig",
-                "creator_identity_nickname": "alice_orig",
-                "creator_public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
-                "member_epoch": 1,
-                "member_signature": URL_SAFE_NO_PAD.encode(alice_join_sig.to_bytes()),
+                    "v": 5,
+                    "type": "group.join",
+                    "request_id": "gj-a",
+                    "group_id": gid_str,
+                    "group_name": "RoomNick",
+                    "creator_id": alice_tid,
+                    "creator_nickname": "alice_orig",
+                    "creator_identity_nickname": "alice_orig",
+                    "creator_public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
+                    "member_epoch": 1,
+                "member_signature": URL_SAFE_NO_PAD.encode(&alice_join_sig),
                 "revocations": [],
             }),
         )
@@ -1292,7 +1317,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_bob,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "group.join",
                 "request_id": "gj-b",
                 "group_id": gid_str,
@@ -1302,7 +1327,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
                 "creator_identity_nickname": "alice_orig",
                 "creator_public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
                 "member_epoch": 1,
-                "member_signature": URL_SAFE_NO_PAD.encode(bob_cert_sig.to_bytes()),
+                "member_signature": URL_SAFE_NO_PAD.encode(&bob_cert_sig),
                 "revocations": [],
             }),
         )
@@ -1312,7 +1337,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "group.invite.send",
                 "request_id": "gi-d",
                 "group_id": gid_str,
@@ -1322,7 +1347,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
                 "creator_identity_nickname": "alice_orig",
                 "creator_public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
                 "member_epoch": 1,
-                "member_signature": URL_SAFE_NO_PAD.encode(dave_cert_sig.to_bytes()),
+                "member_signature": URL_SAFE_NO_PAD.encode(&dave_cert_sig),
             }),
         )
         .await;
@@ -1332,7 +1357,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "identity.nickname.update",
                 "request_id": "nick-bad",
                 "nickname": "BadSigNick",
@@ -1346,16 +1371,16 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
 
         // When: valid signed identity.nickname.update -> broadcasts to dev_b, online Bob contact & group room
         let nick_payload = nickname_update_payload(alice_doc.id(), "Alice_Nova", 100).unwrap();
-        let nick_sig: Signature = alice_sk.sign(&nick_payload);
+        let nick_sig = alice_sk.sign(&nick_payload).unwrap();
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "identity.nickname.update",
                 "request_id": "nick-1",
                 "nickname": "Alice_Nova",
                 "updated_at": 100,
-                "signature": URL_SAFE_NO_PAD.encode(nick_sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&nick_sig),
             }),
         )
         .await;
@@ -1375,16 +1400,16 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
 
         // Replay with non-increasing timestamp (100 <= 100) MUST be rejected
         let replay_payload = nickname_update_payload(alice_doc.id(), "Replay", 100).unwrap();
-        let replay_sig: Signature = alice_sk.sign(&replay_payload);
+        let replay_sig = alice_sk.sign(&replay_payload).unwrap();
         ws_send(
             &mut ws_alice_a,
             json!({
-                "v": 4,
-                "type": "identity.nickname.update",
-                "request_id": "nick-replay",
-                "nickname": "Replay",
-                "updated_at": 100,
-                "signature": URL_SAFE_NO_PAD.encode(replay_sig.to_bytes()),
+            "v": 5,
+            "type": "identity.nickname.update",
+            "request_id": "nick-replay",
+            "nickname": "Replay",
+            "updated_at": 100,
+            "signature": URL_SAFE_NO_PAD.encode(&replay_sig),
             }),
         )
         .await;
@@ -1453,7 +1478,7 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
 
     ws_send(
         &mut ws_dave2,
-        json!({ "v": 4, "type": "group.invite.respond", "request_id": "dave-acc", "group_id": gid_str, "accepted": true }),
+        json!({ "v": 5, "type": "group.invite.respond", "request_id": "dave-acc", "group_id": gid_str, "accepted": true }),
     )
     .await;
     let dave_gstate = ws_wait_for_type(&mut ws_dave2, "group.state").await;
@@ -1477,14 +1502,14 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
     ws_send(
         &mut ws_bob2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.reconnect.sync",
             "request_id": "rs-after-rename",
             "contacts": [{
                 "tacitus_id": alice_tid,
                 "nickname": alice_doc.nickname(),
                 "public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
-                "signature": URL_SAFE_NO_PAD.encode(reconnect_sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&reconnect_sig),
             }],
         }),
     )
@@ -1496,13 +1521,13 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
     ws_send(
         &mut ws_alice_c,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.member.remove",
             "request_id": "rev-dave",
             "group_id": gid_str,
             "target_id": dave_tid,
             "epoch": 2,
-            "revocation_signature": URL_SAFE_NO_PAD.encode(revoke_dave_sig.to_bytes()),
+            "revocation_signature": URL_SAFE_NO_PAD.encode(&revoke_dave_sig),
         }),
     )
     .await;
@@ -1512,11 +1537,11 @@ async fn signed_nickname_update_broadcasts_persists_and_preserves_crypto_proofs(
     ws_send(
         &mut ws_alice_c,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.delete",
             "request_id": "del-g",
             "group_id": gid_str,
-            "dissolution_signature": URL_SAFE_NO_PAD.encode(dissolve_sig.to_bytes()),
+            "dissolution_signature": URL_SAFE_NO_PAD.encode(&dissolve_sig),
         }),
     )
     .await;
@@ -1557,14 +1582,22 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
         assert!(ready_a.get("nickname_updated_at").is_none());
         assert!(ready_a.get("blocked_ids").is_none());
 
-        let cert_sig: Signature = alice_sk.sign(
-            &device_certificate_payload(alice_doc.id(), &dev_b_bytes, &pair_pk, "PairedPhone", 1)
+        let cert_sig = alice_sk
+            .sign(
+                &device_certificate_payload(
+                    alice_doc.id(),
+                    &dev_b_bytes,
+                    &pair_pk,
+                    "PairedPhone",
+                    1,
+                )
                 .unwrap(),
-        );
+            )
+            .unwrap();
         ws_send(
             &mut ws_a,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "device.authorize",
                 "request_id": "auth-b",
                 "device_id": dev_b,
@@ -1572,7 +1605,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
                 "device_public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
                 "epoch": 1,
                 "auth_kind": "direct",
-                "signature": URL_SAFE_NO_PAD.encode(cert_sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&cert_sig),
                 "key_bundle": "v1.sealed-bundle",
             }),
         )
@@ -1583,17 +1616,17 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
         let mut ws_pair = ws_open(srv.address).await;
         let ch = ws_next_json(&mut ws_pair).await;
         let nonce_b64 = ch["nonce"].as_str().unwrap().to_owned();
-        let pair_sig: Signature = pair_sk.sign(
-            &device_auth_payload(alice_doc.id(), &dev_b_bytes, &pair_pk, &nonce_b64).unwrap(),
-        );
+        let pair_sig = pair_sk
+            .sign(&device_auth_payload(alice_doc.id(), &dev_b_bytes, &pair_pk, &nonce_b64).unwrap())
+            .unwrap();
         ws_send(
             &mut ws_pair,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "auth.respond",
                 "nickname": "pairing",
                 "public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
-                "signature": URL_SAFE_NO_PAD.encode(pair_sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&pair_sig),
                 "features": ["offline_delivery", "groups"],
                 "device_id": dev_b,
                 "tacitus_id": alice_tid,
@@ -1602,7 +1635,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
         .await;
         ws_send(
             &mut ws_pair,
-            json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+            json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] }),
         )
         .await;
         let pair_ready = ws_next_json(&mut ws_pair).await;
@@ -1642,7 +1675,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
     .await;
     ws_send(
         &mut ws_a2,
-        json!({ "v": 4, "type": "device.list", "request_id": "dl-after-restart" }),
+        json!({ "v": 5, "type": "device.list", "request_id": "dl-after-restart" }),
     )
     .await;
     let list_state = ws_wait_for_type(&mut ws_a2, "device.list.state").await;
@@ -1661,16 +1694,17 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
     let mut ws_stale_pair = ws_open(srv2.address).await;
     let ch2 = ws_next_json(&mut ws_stale_pair).await;
     let nonce2_b64 = ch2["nonce"].as_str().unwrap().to_owned();
-    let stale_sig: Signature = pair_sk
-        .sign(&device_auth_payload(alice_doc.id(), &dev_b_bytes, &pair_pk, &nonce2_b64).unwrap());
+    let stale_sig = pair_sk
+        .sign(&device_auth_payload(alice_doc.id(), &dev_b_bytes, &pair_pk, &nonce2_b64).unwrap())
+        .unwrap();
     ws_send(
         &mut ws_stale_pair,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "auth.respond",
             "nickname": "pairing",
             "public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
-            "signature": URL_SAFE_NO_PAD.encode(stale_sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&stale_sig),
             "features": ["offline_delivery", "groups"],
             "device_id": dev_b,
             "tacitus_id": alice_tid,
@@ -1679,7 +1713,7 @@ async fn symmetric_auth_after_pairing_updates_sqlite_linked_devices_public_key_a
     .await;
     ws_send(
         &mut ws_stale_pair,
-        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     let stale_err = ws_next_json(&mut ws_stale_pair).await;
@@ -1769,7 +1803,7 @@ async fn multi_device_unblock_creates_tombstone_notifies_siblings_and_prevents_s
         ws_send(
             &mut ws_a,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.unblock",
                 "request_id": "unblock-dave",
                 "tacitus_id": dave_tid,
@@ -1830,12 +1864,12 @@ async fn multi_device_unblock_creates_tombstone_notifies_siblings_and_prevents_s
     .await;
     ws_send(
         &mut ws_b3,
-        json!({ "v": 4, "type": "contact.add", "request_id": "add-dave", "tacitus_id": dave_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "add-dave", "tacitus_id": dave_tid }),
     )
     .await;
     ws_send(
         &mut ws_dave,
-        json!({ "v": 4, "type": "contact.add", "request_id": "add-alice", "tacitus_id": alice_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "add-alice", "tacitus_id": alice_tid }),
     )
     .await;
     let matched_dave = ws_wait_for_type(&mut ws_b3, "contact.matched").await;
@@ -1844,7 +1878,7 @@ async fn multi_device_unblock_creates_tombstone_notifies_siblings_and_prevents_s
     // Explicit contact.block clears the tombstone and blocks Dave again
     ws_send(
         &mut ws_b3,
-        json!({ "v": 4, "type": "contact.block", "request_id": "reblock-dave", "tacitus_id": dave_tid }),
+        json!({ "v": 5, "type": "contact.block", "request_id": "reblock-dave", "tacitus_id": dave_tid }),
     )
     .await;
     let reblk = ws_wait_for_type(&mut ws_b3, "contact.blocked").await;
@@ -1879,7 +1913,7 @@ async fn multi_device_unblock_creates_tombstone_notifies_siblings_and_prevents_s
     assert_eq!(ready_carol["blocked_ids"], json!([dave_tid]));
     ws_send(
         &mut ws_carol,
-        json!({ "v": 4, "type": "contact.unblock", "request_id": "unblk-single", "tacitus_id": dave_tid }),
+        json!({ "v": 5, "type": "contact.unblock", "request_id": "unblk-single", "tacitus_id": dave_tid }),
     )
     .await;
     let unblk_carol = ws_wait_for_type(&mut ws_carol, "contact.unblocked").await;
@@ -1924,13 +1958,18 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
 
     let gid_str = generate_group_id().unwrap();
     let gid_bytes = parse_group_id(&gid_str).unwrap();
-    let alice_join_sig: Signature = alice_sk.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "PendingRoom")
-            .unwrap(),
-    );
-    let eve_cert_sig: Signature = alice_sk.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), eve_doc.id(), 1, "PendingRoom").unwrap(),
-    );
+    let alice_join_sig = alice_sk
+        .sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "PendingRoom")
+                .unwrap(),
+        )
+        .unwrap();
+    let eve_cert_sig = alice_sk
+        .sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), eve_doc.id(), 1, "PendingRoom")
+                .unwrap(),
+        )
+        .unwrap();
 
     {
         let srv = WsTestServer::start(&db.path).await;
@@ -1947,13 +1986,16 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
         assert!(ready_initial.get("nickname_updated_at").is_none());
 
         // Authorize paired device B so we can test auth.ready.nickname_updated_at on DispositivoCollegato too
-        let cert_sig: Signature = alice_sk.sign(
-            &device_certificate_payload(alice_doc.id(), &dev_b_bytes, &pair_pk, "DevB", 1).unwrap(),
-        );
+        let cert_sig = alice_sk
+            .sign(
+                &device_certificate_payload(alice_doc.id(), &dev_b_bytes, &pair_pk, "DevB", 1)
+                    .unwrap(),
+            )
+            .unwrap();
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "device.authorize",
                 "request_id": "auth-b",
                 "device_id": dev_b,
@@ -1961,7 +2003,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
                 "device_public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
                 "epoch": 1,
                 "auth_kind": "direct",
-                "signature": URL_SAFE_NO_PAD.encode(cert_sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&cert_sig),
             }),
         )
         .await;
@@ -1981,7 +2023,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "group.join",
                 "request_id": "gj-a",
                 "group_id": gid_str,
@@ -1991,7 +2033,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
                 "creator_identity_nickname": "alice_orig",
                 "creator_public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
                 "member_epoch": 1,
-                "member_signature": URL_SAFE_NO_PAD.encode(alice_join_sig.to_bytes()),
+                "member_signature": URL_SAFE_NO_PAD.encode(&alice_join_sig),
                 "revocations": [],
             }),
         )
@@ -2001,7 +2043,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "group.invite.send",
                 "request_id": "gi-e",
                 "group_id": gid_str,
@@ -2011,7 +2053,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
                 "creator_identity_nickname": "alice_orig",
                 "creator_public_key": URL_SAFE_NO_PAD.encode(&alice_pk),
                 "member_epoch": 1,
-                "member_signature": URL_SAFE_NO_PAD.encode(eve_cert_sig.to_bytes()),
+                "member_signature": URL_SAFE_NO_PAD.encode(&eve_cert_sig),
             }),
         )
         .await;
@@ -2024,7 +2066,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
             ws_send(
                 &mut ws_alice,
                 json!({
-                    "v": 4,
+                    "v": 5,
                     "type": "identity.nickname.update",
                     "request_id": format!("bad-ts-{bad_ts}"),
                     "nickname": "alice_bad",
@@ -2041,16 +2083,16 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
         let valid_ts = 555_000_u64;
         let nick_payload =
             nickname_update_payload(alice_doc.id(), "Alice_Renamed", valid_ts).unwrap();
-        let nick_sig: Signature = alice_sk.sign(&nick_payload);
+        let nick_sig = alice_sk.sign(&nick_payload).unwrap();
         ws_send(
             &mut ws_alice,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "identity.nickname.update",
                 "request_id": "nick-valid",
                 "nickname": "Alice_Renamed",
                 "updated_at": valid_ts,
-                "signature": URL_SAFE_NO_PAD.encode(nick_sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&nick_sig),
             }),
         )
         .await;
@@ -2088,16 +2130,17 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
     let mut ws_pair = ws_open(srv2.address).await;
     let ch = ws_next_json(&mut ws_pair).await;
     let nonce_b64 = ch["nonce"].as_str().unwrap().to_owned();
-    let pair_sig: Signature = pair_sk
-        .sign(&device_auth_payload(alice_doc.id(), &dev_b_bytes, &pair_pk, &nonce_b64).unwrap());
+    let pair_sig = pair_sk
+        .sign(&device_auth_payload(alice_doc.id(), &dev_b_bytes, &pair_pk, &nonce_b64).unwrap())
+        .unwrap();
     ws_send(
         &mut ws_pair,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "auth.respond",
             "nickname": "pairing",
             "public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
-            "signature": URL_SAFE_NO_PAD.encode(pair_sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&pair_sig),
             "features": ["offline_delivery", "groups"],
             "device_id": dev_b,
             "tacitus_id": alice_tid,
@@ -2106,7 +2149,7 @@ async fn nickname_update_bounds_auth_ready_timestamp_and_notifies_online_pending
     .await;
     ws_send(
         &mut ws_pair,
-        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     let ready_linked = ws_next_json(&mut ws_pair).await;
@@ -2156,14 +2199,16 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
         &[],
     )
     .await;
-    let cert_sig: Signature = alice_sk.sign(
-        &device_certificate_payload(alice_doc.id(), &dev_b_bytes, &dev_b_pk, "LinkedTablet", 1)
-            .unwrap(),
-    );
+    let cert_sig = alice_sk
+        .sign(
+            &device_certificate_payload(alice_doc.id(), &dev_b_bytes, &dev_b_pk, "LinkedTablet", 1)
+                .unwrap(),
+        )
+        .unwrap();
     ws_send(
         &mut ws_alice_a,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "device.authorize",
             "request_id": "auth-linked-b",
             "device_id": dev_b,
@@ -2171,7 +2216,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
             "device_public_key": URL_SAFE_NO_PAD.encode(&dev_b_pk),
             "epoch": 1,
             "auth_kind": "direct",
-            "signature": URL_SAFE_NO_PAD.encode(cert_sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&cert_sig),
         }),
     )
     .await;
@@ -2201,12 +2246,12 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     // Match Alice with Bob and Carol
     ws_send(
         &mut ws_alice_a,
-        json!({ "v": 4, "type": "contact.add", "request_id": "a-bob", "tacitus_id": bob_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "a-bob", "tacitus_id": bob_tid }),
     )
     .await;
     ws_send(
         &mut ws_bob,
-        json!({ "v": 4, "type": "contact.add", "request_id": "bob-a", "tacitus_id": alice_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "bob-a", "tacitus_id": alice_tid }),
     )
     .await;
     let _ = ws_wait_for_type(&mut ws_alice_a, "contact.matched").await;
@@ -2214,12 +2259,12 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
 
     ws_send(
         &mut ws_alice_a,
-        json!({ "v": 4, "type": "contact.add", "request_id": "a-carol", "tacitus_id": carol_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "a-carol", "tacitus_id": carol_tid }),
     )
     .await;
     ws_send(
         &mut ws_carol,
-        json!({ "v": 4, "type": "contact.add", "request_id": "carol-a", "tacitus_id": alice_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "carol-a", "tacitus_id": alice_tid }),
     )
     .await;
     let _ = ws_wait_for_type(&mut ws_alice_a, "contact.matched").await;
@@ -2235,7 +2280,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     ws_send(
         &mut ws_bob,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "m-dev-b",
             "to_id": alice_tid,
@@ -2250,7 +2295,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     ws_send(
         &mut ws_bob,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "m-dev-a",
             "to_id": alice_tid,
@@ -2264,16 +2309,21 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
 
     let gid_str = generate_group_id().unwrap();
     let gid_bytes = parse_group_id(&gid_str).unwrap();
-    let bob_join_sig: Signature = bob_sk.sign(
-        &group_member_payload(&gid_bytes, bob_doc.id(), bob_doc.id(), 1, "LinkedRoom").unwrap(),
-    );
-    let alice_inv_sig: Signature = bob_sk.sign(
-        &group_member_payload(&gid_bytes, bob_doc.id(), alice_doc.id(), 1, "LinkedRoom").unwrap(),
-    );
+    let bob_join_sig = bob_sk
+        .sign(
+            &group_member_payload(&gid_bytes, bob_doc.id(), bob_doc.id(), 1, "LinkedRoom").unwrap(),
+        )
+        .unwrap();
+    let alice_inv_sig = bob_sk
+        .sign(
+            &group_member_payload(&gid_bytes, bob_doc.id(), alice_doc.id(), 1, "LinkedRoom")
+                .unwrap(),
+        )
+        .unwrap();
     ws_send(
         &mut ws_bob,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.join",
             "request_id": "gj-bob",
             "group_id": gid_str,
@@ -2283,7 +2333,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
             "creator_identity_nickname": "bob",
             "creator_public_key": URL_SAFE_NO_PAD.encode(&bob_pk),
             "member_epoch": 1,
-            "member_signature": URL_SAFE_NO_PAD.encode(bob_join_sig.to_bytes()),
+            "member_signature": URL_SAFE_NO_PAD.encode(&bob_join_sig),
             "revocations": [],
         }),
     )
@@ -2293,7 +2343,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     ws_send(
         &mut ws_bob,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.invite.send",
             "request_id": "gi-alice",
             "group_id": gid_str,
@@ -2303,7 +2353,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
             "creator_identity_nickname": "bob",
             "creator_public_key": URL_SAFE_NO_PAD.encode(&bob_pk),
             "member_epoch": 1,
-            "member_signature": URL_SAFE_NO_PAD.encode(alice_inv_sig.to_bytes()),
+            "member_signature": URL_SAFE_NO_PAD.encode(&alice_inv_sig),
         }),
     )
     .await;
@@ -2323,15 +2373,15 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
             let nonce_b64 = ch["nonce"].as_str().unwrap().to_owned();
             let payload =
                 device_auth_payload(&alice_id_bytes, &dev_b_bytes, &dev_b_pk, &nonce_b64).unwrap();
-            let sig: Signature = dev_b_sk.sign(&payload);
+            let sig = dev_b_sk.sign(&payload).unwrap();
             ws_send(
                 &mut sock,
                 json!({
-                    "v": 4,
+                    "v": 5,
                     "type": "auth.respond",
                     "nickname": "alice",
                     "public_key": URL_SAFE_NO_PAD.encode(&dev_b_pk),
-                    "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                    "signature": URL_SAFE_NO_PAD.encode(&sig),
                     "features": ["offline_delivery", "groups"],
                     "device_id": dev_b,
                     "tacitus_id": alice_tid,
@@ -2341,7 +2391,7 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
             ws_send(
                 &mut sock,
                 json!({
-                    "v": 4,
+                    "v": 5,
                     "type": "contact.blocks.sync",
                     "tacitus_ids": blocked_ids,
                 }),
@@ -2423,5 +2473,211 @@ async fn linked_device_auth_applies_block_sync_and_drains_targeted_offline_messa
     ws_linked2.close(None).await.unwrap();
     ws_bob.close(None).await.unwrap();
     ws_carol.close(None).await.unwrap();
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn pq_pairing_prekey_publish_preauth_fetch_commitment_e_consumo_su_authorize() {
+    // Given: Alice's existing primary device + a brand-new unpaired device with Suite 0x05 Hybrid KEM + Signing keys
+    let db = TempDb::new("ws_pq_pairing_prekey");
+    let srv = WsTestServer::start(&db.path).await;
+
+    let (alice_sk, alice_pk) = keypair(111);
+    let alice_doc = IdentityDocument::new("alice", alice_pk).unwrap();
+    let alice_tid = format_tacitus_id(alice_doc.id());
+    let dev_a = generate_device_id().unwrap();
+
+    let (pair_sk, pair_pk) = keypair(112);
+    let pair_kem = HybridKemKeypair::generate().unwrap();
+    let pair_ek = pair_kem.encapsulation_key().unwrap();
+    let pair_dev = generate_device_id().unwrap();
+    let pair_dev_bytes = parse_device_id(&pair_dev).unwrap();
+
+    let prekey_bundle = json!({
+        "v": 5,
+        "device_id": pair_dev,
+        "device_public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
+        "kem_ek": URL_SAFE_NO_PAD.encode(&pair_ek),
+    })
+    .to_string();
+
+    // 1. Oversized prekey bundle (> 8 KiB) pre-auth is rejected with payload_too_large
+    {
+        let mut ws_big = ws_open(srv.address).await;
+        let ch = ws_next_json(&mut ws_big).await;
+        assert_eq!(ch["type"], "auth.challenge");
+        ws_send(
+            &mut ws_big,
+            json!({
+                "v": 5,
+                "type": "device.pairing.publish",
+                "request_id": "pub-big",
+                "tacitus_id": alice_tid,
+                "device_id": pair_dev,
+                "bundle": "x".repeat(8 * 1024 + 1),
+            }),
+        )
+        .await;
+        let err = ws_next_json(&mut ws_big).await;
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["code"], "payload_too_large");
+    }
+
+    // 2. When: unpaired device publishes its PQ prekey bundle pre-auth over /ws
+    let mut ws_unpaired = ws_open(srv.address).await;
+    let ch = ws_next_json(&mut ws_unpaired).await;
+    assert_eq!(ch["v"], 5);
+    assert_eq!(ch["type"], "auth.challenge");
+    ws_send(
+        &mut ws_unpaired,
+        json!({
+            "v": 5,
+            "type": "device.pairing.publish",
+            "request_id": "pub-1",
+            "tacitus_id": alice_tid,
+            "device_id": pair_dev,
+            "bundle": prekey_bundle,
+        }),
+    )
+    .await;
+    let pub_ack = ws_next_json(&mut ws_unpaired).await;
+    assert_eq!(pub_ack["v"], 5);
+    assert_eq!(pub_ack["type"], "device.pairing.published");
+    assert_eq!(pub_ack["request_id"], "pub-1");
+    assert_eq!(pub_ack["device_id"], pair_dev);
+    let published_commitment = pub_ack["commitment"].as_str().unwrap().to_owned();
+    assert_eq!(published_commitment.len(), 64);
+
+    // 3. Authorizing device fetches the bundle over authenticated WS and verifies SHA-256 commitment
+    let (mut ws_alice, _, _) = ws_connect_symmetric_device(
+        srv.address,
+        &alice_sk,
+        &alice_doc,
+        "alice",
+        &dev_a,
+        "Primary",
+        &[],
+    )
+    .await;
+    ws_send(
+        &mut ws_alice,
+        json!({
+            "v": 5,
+            "type": "device.pairing.fetch",
+            "request_id": "fetch-1",
+            "device_id": pair_dev,
+        }),
+    )
+    .await;
+    let fetched = ws_wait_for_type(&mut ws_alice, "device.pairing.fetched").await;
+    assert_eq!(fetched["request_id"], "fetch-1");
+    assert_eq!(fetched["device_id"], pair_dev);
+    assert_eq!(fetched["bundle"], prekey_bundle);
+    assert_eq!(fetched["commitment"], published_commitment);
+
+    // Verify commitment matches SHA-256(bundle) locally
+    let fetched_bundle_str = fetched["bundle"].as_str().unwrap();
+    let local_hash = Sha256::digest(fetched_bundle_str.as_bytes());
+    let local_hex: String = local_hash.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(local_hex, published_commitment);
+
+    // 4. Authorizing device seals identity key bundle via PQ Hybrid X25519 + ML-KEM-768 and sends device.authorize
+    let parsed_bundle: Value = serde_json::from_str(fetched_bundle_str).unwrap();
+    let fetched_ek = URL_SAFE_NO_PAD
+        .decode(parsed_bundle["kem_ek"].as_str().unwrap())
+        .unwrap();
+    let fetched_pk = URL_SAFE_NO_PAD
+        .decode(parsed_bundle["device_public_key"].as_str().unwrap())
+        .unwrap();
+    let aad = format!("{alice_tid}:{pair_dev}");
+    let plaintext_identity_bundle = r#"{"identity":"pq-secret-seed-v5","nickname":"alice"}"#;
+    let sealed_key_bundle = pq_seal_pairing_bundle(
+        &fetched_ek,
+        plaintext_identity_bundle.as_bytes(),
+        aad.as_bytes(),
+    )
+    .unwrap();
+
+    let cert_sig = alice_sk
+        .sign(
+            &device_certificate_payload(alice_doc.id(), &pair_dev_bytes, &fetched_pk, "PQPhone", 1)
+                .unwrap(),
+        )
+        .unwrap();
+    ws_send(
+        &mut ws_alice,
+        json!({
+            "v": 5,
+            "type": "device.authorize",
+            "request_id": "auth-pq-phone",
+            "device_id": pair_dev,
+            "label": "PQPhone",
+            "device_public_key": URL_SAFE_NO_PAD.encode(&fetched_pk),
+            "epoch": 1,
+            "auth_kind": "direct",
+            "signature": URL_SAFE_NO_PAD.encode(&cert_sig),
+            "key_bundle": sealed_key_bundle,
+        }),
+    )
+    .await;
+    let auth_ack = ws_wait_for_type(&mut ws_alice, "device.authorized").await;
+    assert_eq!(auth_ack["request_id"], "auth-pq-phone");
+
+    // 5. Consumed pairing prekey MUST be deleted atomically on device.authorize
+    ws_send(
+        &mut ws_alice,
+        json!({
+            "v": 5,
+            "type": "device.pairing.fetch",
+            "request_id": "fetch-after-auth",
+            "device_id": pair_dev,
+        }),
+    )
+    .await;
+    let gone_err = ws_wait_for_type(&mut ws_alice, "error").await;
+    assert_eq!(gone_err["request_id"], "fetch-after-auth");
+    assert_eq!(gone_err["code"], "contact_unavailable");
+
+    // 6. New device polls via DispositivoCollegato auth, receives sealed key_bundle, and decrypts via ML-KEM-768+X25519
+    let mut ws_poll = ws_open(srv.address).await;
+    let ch_poll = ws_next_json(&mut ws_poll).await;
+    let nonce_b64 = ch_poll["nonce"].as_str().unwrap().to_owned();
+    let poll_payload =
+        device_auth_payload(alice_doc.id(), &pair_dev_bytes, &pair_pk, &nonce_b64).unwrap();
+    let poll_sig = pair_sk.sign(&poll_payload).unwrap();
+    ws_send(
+        &mut ws_poll,
+        json!({
+            "v": 5,
+            "type": "auth.respond",
+            "nickname": "pairing",
+            "public_key": URL_SAFE_NO_PAD.encode(&pair_pk),
+            "signature": URL_SAFE_NO_PAD.encode(&poll_sig),
+            "features": ["offline_delivery", "groups"],
+            "device_id": pair_dev,
+            "tacitus_id": alice_tid,
+        }),
+    )
+    .await;
+    ws_send(
+        &mut ws_poll,
+        json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+    )
+    .await;
+    let poll_ready = ws_next_json(&mut ws_poll).await;
+    assert_eq!(poll_ready["type"], "auth.ready");
+    let received_bundle = poll_ready["key_bundle"]
+        .as_str()
+        .expect("sealed PQ key_bundle delivered");
+    let opened = pq_open_pairing_bundle(
+        pair_kem.to_secret_bytes().as_slice(),
+        received_bundle,
+        aad.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(opened, plaintext_identity_bundle.as_bytes());
+
+    ws_poll.close(None).await.unwrap();
+    ws_alice.close(None).await.unwrap();
     srv.shutdown().await;
 }

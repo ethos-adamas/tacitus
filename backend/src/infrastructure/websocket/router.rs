@@ -67,6 +67,11 @@ pub fn crea_router_con_metriche(
             post(carica_voce).layer(voice_upload_limit),
         )
         .route("/api/v4/media/voice/{blob_id}", get(scarica_voce))
+        .route(
+            "/api/v5/media/voice",
+            post(carica_voce).layer(voice_upload_limit),
+        )
+        .route("/api/v5/media/voice/{blob_id}", get(scarica_voce))
         .route("/ws/media/sync", post(carica_sync).layer(sync_upload_limit))
         .route("/ws/media/sync/{blob_id}", get(scarica_sync))
         .route(
@@ -74,6 +79,11 @@ pub fn crea_router_con_metriche(
             post(carica_sync).layer(sync_upload_limit),
         )
         .route("/api/v4/media/sync/{blob_id}", get(scarica_sync))
+        .route(
+            "/api/v5/media/sync",
+            post(carica_sync).layer(sync_upload_limit),
+        )
+        .route("/api/v5/media/sync/{blob_id}", get(scarica_sync))
         .with_state(StatoHttp {
             relay,
             ingresso,

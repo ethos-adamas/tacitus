@@ -1,12 +1,18 @@
 use std::fmt;
 
-use tacitus_protocol::{format_device_id, normalize_device_label, parse_device_id};
+use tacitus_protocol::{
+    HYBRID_SIGNATURE_LEN, P256_PUBLIC_KEY_LEN, format_device_id, normalize_device_label,
+    parse_device_id,
+};
 
 pub const MAX_DISPOSITIVI_PER_IDENTITA: usize = 5;
 pub const LEGACY_DEVICE_ID: &str = "legacy";
 pub const DEFAULT_DEVICE_LABEL: &str = "Dispositivo";
 pub const MAX_PAIRING_KEY_BUNDLE_BYTES: usize = 32 * 1024;
 pub const PAIRING_KEY_BUNDLE_TTL_SECS: i64 = 600;
+pub const MAX_PAIRING_PREKEY_BYTES: usize = 8 * 1024;
+pub const PAIRING_PREKEY_TTL_SECS: i64 = 600;
+pub const MAX_PAIRING_PREKEYS_PER_IDENTITY: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DispositivoNonValido;
@@ -70,7 +76,7 @@ impl PasskeyIdentita {
     ) -> Result<Self, DispositivoNonValido> {
         if credential_id.is_empty()
             || credential_id.len() > 256
-            || public_key.len() != 65
+            || public_key.len() != P256_PUBLIC_KEY_LEN
             || public_key[0] != 0x04
             || rp_id.is_empty()
             || rp_id.len() > 128
@@ -111,7 +117,7 @@ pub enum FirmaAutorizzazione {
 
 impl FirmaAutorizzazione {
     pub fn diretta(firma: Vec<u8>) -> Result<Self, DispositivoNonValido> {
-        if firma.is_empty() || firma.len() > 128 {
+        if firma.len() != HYBRID_SIGNATURE_LEN {
             return Err(DispositivoNonValido);
         }
         Ok(Self::Diretta { firma })

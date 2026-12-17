@@ -2,6 +2,10 @@ use std::{str::FromStr, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Deserializer, de};
+use tacitus_protocol::{
+    CRYPTO_SUITE_V5, HYBRID_PUBLIC_KEY_LEN, HYBRID_SIGNATURE_LEN, P256_PUBLIC_KEY_LEN,
+    validate_hybrid_public_key,
+};
 
 use crate::domain::{
     chiamate::{CallId, MotivoFineChiamata, TipoSegnaleChiamataGruppo},
@@ -13,28 +17,45 @@ use crate::domain::{
 
 use super::codici_errore::{CodiceErrore, ErroreFrame};
 
-pub const VERSIONE_PROTOCOLLO: u8 = 4;
-const MASSIMA_LUNGHEZZA_BASE64_BREVE: usize = 128;
+pub const VERSIONE_PROTOCOLLO: u8 = 5;
+const MASSIMA_LUNGHEZZA_B64_CHIAVE_IBRIDA: usize = HYBRID_PUBLIC_KEY_LEN.div_ceil(3) * 4;
+const MASSIMA_LUNGHEZZA_B64_FIRMA_IBRIDA: usize = HYBRID_SIGNATURE_LEN.div_ceil(3) * 4;
+const MASSIMA_LUNGHEZZA_B64_PASSKEY_P256: usize = 128;
 
 pub(super) type StrStatica = &'static str;
 
 pub(super) fn decodifica_chiave_pubblica(chiave_b64: &str) -> Result<Vec<u8>, ErroreFrame> {
-    if chiave_b64.len() > MASSIMA_LUNGHEZZA_BASE64_BREVE {
+    if chiave_b64.len() > MASSIMA_LUNGHEZZA_B64_CHIAVE_IBRIDA {
         return Err(ErroreFrame::NonValido);
     }
-    URL_SAFE_NO_PAD
+    let chiave = URL_SAFE_NO_PAD
         .decode(chiave_b64)
-        .map_err(|_| ErroreFrame::NonValido)
+        .map_err(|_| ErroreFrame::NonValido)?;
+    validate_hybrid_public_key(&chiave).map_err(|_| ErroreFrame::NonValido)?;
+    Ok(chiave)
+}
+
+pub(super) fn decodifica_chiave_passkey_p256(chiave_b64: &str) -> Result<Vec<u8>, ErroreFrame> {
+    if chiave_b64.len() > MASSIMA_LUNGHEZZA_B64_PASSKEY_P256 {
+        return Err(ErroreFrame::NonValido);
+    }
+    let chiave = URL_SAFE_NO_PAD
+        .decode(chiave_b64)
+        .map_err(|_| ErroreFrame::NonValido)?;
+    if chiave.len() != P256_PUBLIC_KEY_LEN || chiave[0] != 0x04 {
+        return Err(ErroreFrame::NonValido);
+    }
+    Ok(chiave)
 }
 
 pub(super) fn decodifica_firma(firma_b64: &str) -> Result<Vec<u8>, ErroreFrame> {
-    if firma_b64.len() > MASSIMA_LUNGHEZZA_BASE64_BREVE {
+    if firma_b64.len() > MASSIMA_LUNGHEZZA_B64_FIRMA_IBRIDA {
         return Err(ErroreFrame::NonValido);
     }
     let firma = URL_SAFE_NO_PAD
         .decode(firma_b64)
         .map_err(|_| ErroreFrame::NonValido)?;
-    if firma.len() != 64 {
+    if firma.len() != HYBRID_SIGNATURE_LEN || firma[0] != CRYPTO_SUITE_V5 {
         return Err(ErroreFrame::NonValido);
     }
     Ok(firma)

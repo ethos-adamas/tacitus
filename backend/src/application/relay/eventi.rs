@@ -91,6 +91,15 @@ pub enum EventoSessione {
         creatore_id: TacitusId,
         membri: Vec<MembroStatoGruppo>,
         revoche: Vec<RevocaGruppo>,
+        totale_revoche: Option<usize>,
+    },
+    RevocheGruppoSincronizzate {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        offset: usize,
+        totale: usize,
+        has_more: bool,
+        revoche: Vec<RevocaGruppo>,
     },
     MembroGruppoOnline {
         group_id: GroupId,

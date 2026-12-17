@@ -1,0 +1,54 @@
+{
+  "version": 5,
+  "cipher": "AES-256-GCM",
+  "hkdfHash": "SHA-384",
+  "salts": {
+    "epoch": "tacitus-sframe-v5",
+    "ratchet": "tacitus-sframe-ratchet-v5",
+    "peer": "tacitus-sframe-peer-v5"
+  },
+  "info": {
+    "key": "aes-256-gcm-key",
+    "iv": "aes-256-gcm-iv",
+    "ratchet": "next-epoch"
+  },
+  "epochSecretHex": "4242424242424242424242424242424242424242424242424242424242424242",
+  "plaintextUtf8": "tacitus-sframe-vector",
+  "keyId": 1,
+  "epoch0": {
+    "keyHex": "0c24c7f15304bf824cd2779472e1410d3aa00fec6c0f71bd239345ba4456bfb6",
+    "baseIvHex": "d33a93af4ca5c1edd5bf660a",
+    "frameCounter0Hex": "20003851d53c20fad0db70e49f3144899f87a6feb541bc4b40d3503b56164f4a1385e759fa3453",
+    "frameCounter300Hex": "24012c3d0f548e89984718db284932832f947f0def70e558ddae9fb598c5f6b7088b99f46c8f44ec"
+  },
+  "epoch1": {
+    "keyId": 2,
+    "epochSecretHex": "e2eb3cbbfef294aedc49d1a86a156993a9d5467d1e7942c2e0e54c3fc78419c8",
+    "keyHex": "163e57ad877a4d91e575c8f70b1d4a88d085eebe2641b9ddc224483b9e9aee62",
+    "baseIvHex": "7e91f7c4077d505f73163a8c",
+    "frameCounter0Hex": "40000fb648c3e11eac52f9c44fe7263865101b2df249e5424a9a43dd573aa1c2d5a81b853469d2"
+  },
+  "peerMedia": {
+    "audio": {
+      "info": "peer:media:audio",
+      "epochSecretHex": "6c9bb737e392e140db6f4629be7a90f39e0240d43607fa65bd2856cbe7d7c942",
+      "keyHex": "6655408ab5fb01955e773275e6bf9e8f176c8cd5cb131b4afd72d7b17227e079",
+      "baseIvHex": "459822147c87b795b13ac130",
+      "frameCounter0Hex": "2000cb4be704e1a0a625d4af504d3e444b1d52a57fe805efb68a38ba615cf7be1da87d6bac1c62"
+    },
+    "video": {
+      "info": "peer:media:video",
+      "epochSecretHex": "474ff37e636e4112219c14341c965c7225915073373307db13f80b0196051340",
+      "keyHex": "7331753bddca53267cd5b59abb7c2248a48e4bb07395d1d00dac0d59eb3fee20",
+      "baseIvHex": "fa17cfb9a99fe812ba465b4c",
+      "frameCounter0Hex": "20000e8b957ccf9f55c961a7b37e16fa7a1188704b06e1c38227d582958e4a71dec9b44f4b9b18"
+    },
+    "screen": {
+      "info": "peer:media:screen",
+      "epochSecretHex": "2fbb053b2952fbba5c189ac427895182b9b710c03ec105f6211741afa95e2220",
+      "keyHex": "4b14bcb6b7a45d140f457482b37e9fc9495f6fc86d94bafdea77c6d36fe103d2",
+      "baseIvHex": "575a54f9b7e1988246eead4e",
+      "frameCounter0Hex": "2000c919d71a8c5b8fc6ec14bad51a6581a35c7bea2f86aa3a58c3cec50df912702a41399b0463"
+    }
+  }
+}

@@ -4,20 +4,23 @@ use tacitus_backend::{
 };
 
 #[test]
-fn rifiuta_frame_v2_e_v3_senza_percorso_di_compatibilita() {
+fn rifiuta_frame_v2_v3_e_v4_senza_percorso_di_compatibilita() {
     use tacitus_backend::infrastructure::osservabilita::CodiceErrore;
 
     // Given
     let frame_v2 = r#"{"v":2,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
     let frame_v3 = r#"{"v":3,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
+    let frame_v4 = r#"{"v":4,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
 
     // When
     let risultato_v2 = parse_frame_client(frame_v2);
     let risultato_v3 = parse_frame_client(frame_v3);
+    let risultato_v4 = parse_frame_client(frame_v4);
 
     // Then
     assert_eq!(risultato_v2, Err(ErroreFrame::VersioneNonSupportata));
     assert_eq!(risultato_v3, Err(ErroreFrame::VersioneNonSupportata));
+    assert_eq!(risultato_v4, Err(ErroreFrame::VersioneNonSupportata));
     assert_eq!(
         CodiceErrore::from(ErroreFrame::VersioneNonSupportata).as_str(),
         "invalid_request"
@@ -27,7 +30,7 @@ fn rifiuta_frame_v2_e_v3_senza_percorso_di_compatibilita() {
 #[test]
 fn canonicalizza_il_tacitus_id_al_confine_del_protocollo() {
     // Given
-    let frame = r#"{"v":4,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
+    let frame = r#"{"v":5,"type":"contact.add","request_id":"r1","tacitus_id":"2g2dx6p1750pj6eq37t0q94yjc"}"#;
 
     // When
     let risultato = parse_frame_client(frame).unwrap();
@@ -44,7 +47,7 @@ fn canonicalizza_il_tacitus_id_al_confine_del_protocollo() {
 fn legge_la_sincronizzazione_iniziale_dei_blocchi() {
     // Given
     let frame =
-        r#"{"v":4,"type":"contact.blocks.sync","tacitus_ids":["2G2DX-6P175-0PJ6E-Q37T0-Q94YJC"]}"#;
+        r#"{"v":5,"type":"contact.blocks.sync","tacitus_ids":["2G2DX-6P175-0PJ6E-Q37T0-Q94YJC"]}"#;
 
     // When
     let risultato = parse_frame_client(frame).unwrap();
@@ -60,7 +63,7 @@ fn legge_la_sincronizzazione_iniziale_dei_blocchi() {
 fn auth_respond_accetta_assenza_di_features_per_compatibilita_1_4_0() {
     // Given
     let frame =
-        r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig"}"#;
+        r#"{"v":5,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig"}"#;
 
     // When
     let risultato = parse_frame_client(frame).unwrap();
@@ -75,19 +78,19 @@ fn auth_respond_accetta_assenza_di_features_per_compatibilita_1_4_0() {
 #[test]
 fn auth_respond_valida_e_deduplica_features() {
     // Given
-    let valida = r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["reconnect_receipt","groups","reconnect_receipt"]}"#;
+    let valida = r#"{"v":5,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["reconnect_receipt","groups","reconnect_receipt"]}"#;
     let troppe = format!(
-        r#"{{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":[{}]}}"#,
+        r#"{{"v":5,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":[{}]}}"#,
         (0..17)
             .map(|i| format!(r#""f_{i}""#))
             .collect::<Vec<_>>()
             .join(",")
     );
-    let vuota = r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":[""]}"#;
-    let maiuscola = r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["Groups"]}"#;
-    let carattere_non_valido = r#"{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["reconnect-receipt"]}"#;
+    let vuota = r#"{"v":5,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":[""]}"#;
+    let maiuscola = r#"{"v":5,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["Groups"]}"#;
+    let carattere_non_valido = r#"{"v":5,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["reconnect-receipt"]}"#;
     let troppo_lunga = format!(
-        r#"{{"v":4,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["{}"]}}"#,
+        r#"{{"v":5,"type":"auth.respond","nickname":"alice","public_key":"pk","signature":"sig","features":["{}"]}}"#,
         "a".repeat(33)
     );
 
@@ -119,7 +122,7 @@ fn contact_matched_omette_peer_features_vuote_e_include_quelle_presenti() {
 
     // Given
     let legacy = FrameServer::ContattoAssociato {
-        v: 4,
+        v: 5,
         tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC".to_owned(),
         nickname: "alice".to_owned(),
         online: true,
@@ -127,7 +130,7 @@ fn contact_matched_omette_peer_features_vuote_e_include_quelle_presenti() {
         devices: vec![],
     };
     let moderno = FrameServer::ContattoAssociato {
-        v: 4,
+        v: 5,
         tacitus_id: "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC".to_owned(),
         nickname: "bob".to_owned(),
         online: true,
@@ -150,44 +153,38 @@ fn contact_matched_omette_peer_features_vuote_e_include_quelle_presenti() {
 }
 
 #[test]
-fn contact_reconnect_sync_rifiuta_oltre_64_voci_e_salta_voci_non_valide() {
+fn contact_reconnect_sync_rifiuta_oltre_8_voci_per_frame_e_salta_voci_non_valide() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use p256::ecdsa::{Signature, SigningKey, signature::Signer};
-    use tacitus_protocol::{IdentityDocument, format_tacitus_id, reconnect_receipt_payload};
+    use tacitus_protocol::{
+        HYBRID_PUBLIC_KEY_LEN, HybridSigningKey, IdentityDocument, format_tacitus_id,
+        reconnect_receipt_payload,
+    };
 
     // Given
-    let alice_key = SigningKey::from_bytes((&[1_u8; 32]).into()).unwrap();
-    let alice_pk = alice_key
-        .verifying_key()
-        .to_sec1_point(false)
-        .as_bytes()
-        .to_vec();
+    let alice_key = HybridSigningKey::from_parts([1_u8; 32], [101_u8; 32]).unwrap();
+    let alice_pk = alice_key.public_key().unwrap();
     let alice_doc = IdentityDocument::new("alice", alice_pk).unwrap();
-    let bob_key = SigningKey::from_bytes((&[2_u8; 32]).into()).unwrap();
-    let bob_pk = bob_key
-        .verifying_key()
-        .to_sec1_point(false)
-        .as_bytes()
-        .to_vec();
+    let bob_key = HybridSigningKey::from_parts([2_u8; 32], [102_u8; 32]).unwrap();
+    let bob_pk = bob_key.public_key().unwrap();
     let bob_doc = IdentityDocument::new("bob", bob_pk.clone()).unwrap();
     let bob_id = format_tacitus_id(bob_doc.id());
     let payload = reconnect_receipt_payload(alice_doc.id(), bob_doc.id()).unwrap();
-    let sig: Signature = bob_key.sign(&payload);
+    let sig = bob_key.sign(&payload).unwrap();
     let valid_entry = serde_json::json!({
         "tacitus_id": bob_id,
         "nickname": "bob",
         "public_key": URL_SAFE_NO_PAD.encode(&bob_pk),
-        "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(&sig),
     });
     let too_many = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "contact.reconnect.sync",
         "request_id": "sync-overflow",
-        "contacts": vec![valid_entry.clone(); 65],
+        "contacts": vec![valid_entry.clone(); 9],
     })
     .to_string();
     let mixed = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "contact.reconnect.sync",
         "request_id": "sync-mixed",
         "contacts": [
@@ -201,42 +198,42 @@ fn contact_reconnect_sync_rifiuta_oltre_64_voci_e_salta_voci_non_valide() {
                 "tacitus_id": bob_id,
                 "nickname": "bob",
                 "public_key": "not=base64!",
-                "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&sig),
             },
             {
                 "tacitus_id": bob_id,
                 "nickname": "ab",
                 "public_key": URL_SAFE_NO_PAD.encode(&bob_pk),
-                "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&sig),
             },
             {
                 "tacitus_id": bob_id,
                 "nickname": "bob",
-                "public_key": URL_SAFE_NO_PAD.encode([0_u8; 65]),
-                "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                "public_key": URL_SAFE_NO_PAD.encode(vec![0_u8; HYBRID_PUBLIC_KEY_LEN]),
+                "signature": URL_SAFE_NO_PAD.encode(&sig),
             },
             {
                 "tacitus_id": format_tacitus_id(alice_doc.id()),
                 "nickname": "bob",
                 "public_key": URL_SAFE_NO_PAD.encode(&bob_pk),
-                "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&sig),
             },
             valid_entry.clone(),
         ],
     })
     .to_string();
     let max_batch = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "contact.reconnect.sync",
-        "request_id": "sync-64",
-        "contacts": vec![valid_entry; 64],
+        "request_id": "sync-8",
+        "contacts": vec![valid_entry; 8],
     })
     .to_string();
 
     // When
     let overflow = parse_frame_client(&too_many);
     let parsed = parse_frame_client(&mixed).unwrap();
-    let parsed_64 = parse_frame_client(&max_batch).unwrap();
+    let parsed_8 = parse_frame_client(&max_batch).unwrap();
 
     // Then
     assert_eq!(overflow, Err(ErroreFrame::NonValido));
@@ -245,21 +242,23 @@ fn contact_reconnect_sync_rifiuta_oltre_64_voci_e_salta_voci_non_valide() {
         FrameClient::SincronizzaRiconnessioni { contatti, .. } if contatti.len() == 1
     ));
     assert!(matches!(
-        parsed_64,
-        FrameClient::SincronizzaRiconnessioni { contatti, .. } if contatti.len() == 64
+        parsed_8,
+        FrameClient::SincronizzaRiconnessioni { contatti, .. } if contatti.len() == 8
     ));
 }
 
 #[test]
 fn identity_nickname_update_enforces_positive_max_safe_integer_bounds() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use tacitus_protocol::MAX_SAFE_INTEGER;
+    use tacitus_protocol::{HYBRID_SIGNATURE_LEN, MAX_SAFE_INTEGER};
 
     // Given
-    let sig = URL_SAFE_NO_PAD.encode([1_u8; 64]);
+    let mut sig_bytes = vec![1_u8; HYBRID_SIGNATURE_LEN];
+    sig_bytes[0] = 0x05;
+    let sig = URL_SAFE_NO_PAD.encode(sig_bytes);
     let make_frame = |updated_at: u64| {
         serde_json::json!({
-            "v": 4,
+            "v": 5,
             "type": "identity.nickname.update",
             "request_id": "nick-bounds",
             "nickname": "alice_ok",
@@ -369,10 +368,10 @@ fn auth_ready_and_contact_unblocked_wire_formats_omit_or_include_optional_fields
 fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large() {
     use tacitus_backend::infrastructure::osservabilita::CodiceErrore;
 
-    // Given: handshake.send and message.send frames with empty body and oversized (> 48 KiB) body
+    // Given: handshake.send and message.send frames with empty body and oversized (> 64 KiB) body
     let peer_id = "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC";
     let empty_message = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "message.send",
         "request_id": "m-empty",
         "to_id": peer_id,
@@ -380,16 +379,16 @@ fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large()
     })
     .to_string();
     let empty_handshake = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "handshake.send",
         "request_id": "h-empty",
         "to_id": peer_id,
         "body": "",
     })
     .to_string();
-    let oversized_body = "x".repeat(48 * 1024 + 1);
+    let oversized_body = "x".repeat(64 * 1024 + 1);
     let oversized_message = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "message.send",
         "request_id": "m-big",
         "to_id": peer_id,
@@ -397,7 +396,7 @@ fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large()
     })
     .to_string();
     let oversized_handshake = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "handshake.send",
         "request_id": "h-big",
         "to_id": peer_id,
@@ -432,18 +431,19 @@ fn payload_vuoto_restituisce_invalid_request_e_troppo_grande_payload_too_large()
 fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protocollo() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use tacitus_backend::domain::dispositivi::FirmaAutorizzazione;
+    use tacitus_protocol::HybridSigningKey;
 
     // Given: device.authorize and device.revoke frames exercising direct, webauthn, and invalid auth_kind combos
     let device_id = "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC";
-    let mut pk = vec![0x04_u8; 65];
-    pk[1] = 0x11;
-    let pk_b64 = URL_SAFE_NO_PAD.encode(&pk);
-    let sig_b64 = URL_SAFE_NO_PAD.encode([0x22_u8; 64]);
+    let dev_key = HybridSigningKey::from_parts([0x41; 32], [0x42; 32]).unwrap();
+    let pk_b64 = URL_SAFE_NO_PAD.encode(dev_key.public_key().unwrap());
+    let hybrid_sig_b64 = URL_SAFE_NO_PAD.encode(dev_key.sign(b"test-auth").unwrap());
+    let webauthn_sig_b64 = URL_SAFE_NO_PAD.encode([0x22_u8; 64]);
     let auth_data_b64 = URL_SAFE_NO_PAD.encode([0x33_u8; 37]);
     let client_data_b64 = URL_SAFE_NO_PAD.encode(br#"{"type":"webauthn.get","challenge":"abc"}"#);
 
     let auth_invalid_kind = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "device.authorize",
         "request_id": "da-bad-kind",
         "device_id": device_id,
@@ -451,11 +451,11 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
         "device_public_key": pk_b64,
         "epoch": 1,
         "auth_kind": "password",
-        "signature": sig_b64,
+        "signature": hybrid_sig_b64,
     })
     .to_string();
     let auth_webauthn_missing_auth_data = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "device.authorize",
         "request_id": "da-no-ad",
         "device_id": device_id,
@@ -463,12 +463,12 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
         "device_public_key": pk_b64,
         "epoch": 1,
         "auth_kind": "webauthn",
-        "signature": sig_b64,
+        "signature": webauthn_sig_b64,
         "client_data_json": client_data_b64,
     })
     .to_string();
     let auth_webauthn_missing_client_data = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "device.authorize",
         "request_id": "da-no-cd",
         "device_id": device_id,
@@ -476,12 +476,12 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
         "device_public_key": pk_b64,
         "epoch": 1,
         "auth_kind": "webauthn",
-        "signature": sig_b64,
+        "signature": webauthn_sig_b64,
         "authenticator_data": auth_data_b64,
     })
     .to_string();
     let auth_direct_with_stray_webauthn = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "device.authorize",
         "request_id": "da-stray",
         "device_id": device_id,
@@ -489,12 +489,12 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
         "device_public_key": pk_b64,
         "epoch": 1,
         "auth_kind": "direct",
-        "signature": sig_b64,
+        "signature": hybrid_sig_b64,
         "authenticator_data": auth_data_b64,
     })
     .to_string();
     let auth_direct_valid = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "device.authorize",
         "request_id": "da-direct",
         "device_id": device_id,
@@ -502,11 +502,11 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
         "device_public_key": pk_b64,
         "epoch": 1,
         "auth_kind": "direct",
-        "signature": sig_b64,
+        "signature": hybrid_sig_b64,
     })
     .to_string();
     let auth_webauthn_valid = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "device.authorize",
         "request_id": "da-webauthn",
         "device_id": device_id,
@@ -514,40 +514,40 @@ fn device_authorize_e_revoke_validano_firma_autorizzazione_al_confine_del_protoc
         "device_public_key": pk_b64,
         "epoch": 1,
         "auth_kind": "webauthn",
-        "signature": sig_b64,
+        "signature": webauthn_sig_b64,
         "authenticator_data": auth_data_b64,
         "client_data_json": client_data_b64,
     })
     .to_string();
 
     let revoke_invalid_kind = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "device.revoke",
         "request_id": "dr-bad-kind",
         "target_device_id": device_id,
         "epoch": 2,
         "auth_kind": "unknown",
-        "signature": sig_b64,
+        "signature": hybrid_sig_b64,
     })
     .to_string();
     let revoke_webauthn_missing_fields = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "device.revoke",
         "request_id": "dr-missing",
         "target_device_id": device_id,
         "epoch": 2,
         "auth_kind": "webauthn",
-        "signature": sig_b64,
+        "signature": webauthn_sig_b64,
     })
     .to_string();
     let revoke_webauthn_valid = serde_json::json!({
-        "v": 4,
+        "v": 5,
         "type": "device.revoke",
         "request_id": "dr-ok",
         "target_device_id": device_id,
         "epoch": 2,
         "auth_kind": "webauthn",
-        "signature": sig_b64,
+        "signature": webauthn_sig_b64,
         "authenticator_data": auth_data_b64,
         "client_data_json": client_data_b64,
     })

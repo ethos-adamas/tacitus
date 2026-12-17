@@ -1,7 +1,7 @@
 #[cfg(any(feature = "client-crypto", feature = "wasm"))]
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 #[cfg(feature = "client-crypto")]
-use p256::elliptic_curve::zeroize::Zeroize;
+use zeroize::Zeroize;
 
 use crate::{ProtocolError, error};
 

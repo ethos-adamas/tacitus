@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-const MAX_RELAY_BODY_BYTES: usize = 48 * 1024;
+pub const MAX_RELAY_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_VOICE_BLOB_BYTES: usize = 2 * 1024 * 1024;
 pub const VOICE_BLOB_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 pub const MAX_SYNC_BLOB_BYTES: usize = 5 * 1024 * 1024;

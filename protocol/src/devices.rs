@@ -10,7 +10,10 @@ use crate::codec::random_array;
 use crate::codec::{fixed, format_tacitus_id, parse_tacitus_id};
 #[cfg(feature = "wasm")]
 use crate::wasm::js_error;
-use crate::{ProtocolError, error};
+use crate::{
+    ProtocolError, error,
+    pqc::{HYBRID_PUBLIC_KEY_LEN, validate_hybrid_public_key, verify_hybrid_signature},
+};
 
 const MIN_DEVICE_LABEL_CHARS: usize = 1;
 const MAX_DEVICE_LABEL_CHARS: usize = 32;
@@ -150,13 +153,15 @@ pub fn device_certificate_payload(
     check_epoch(epoch)?;
     let tacitus_id = fixed::<16>(tacitus_id, "invalid Tacitus ID")?;
     let device_id = fixed::<16>(device_id, "invalid Device ID")?;
-    let _ = parse_p256_public_key(device_public_key)?;
+    validate_hybrid_public_key(device_public_key)
+        .map_err(|_| error("invalid hybrid device public key"))?;
     let normalized = normalize_device_label(label)?;
     let label_bytes = normalized.as_bytes();
     let label_len = u8::try_from(label_bytes.len()).map_err(|_| error("invalid device label"))?;
 
-    let mut payload =
-        Vec::with_capacity(DEVICE_CERT_DOMAIN.len() + 16 + 16 + 65 + 8 + 1 + label_bytes.len());
+    let mut payload = Vec::with_capacity(
+        DEVICE_CERT_DOMAIN.len() + 16 + 16 + HYBRID_PUBLIC_KEY_LEN + 8 + 1 + label_bytes.len(),
+    );
     payload.extend_from_slice(DEVICE_CERT_DOMAIN);
     payload.extend_from_slice(&tacitus_id);
     payload.extend_from_slice(&device_id);
@@ -197,9 +202,12 @@ pub fn device_auth_payload(
     }
     let tacitus_id = fixed::<16>(tacitus_id, "invalid Tacitus ID")?;
     let device_id = fixed::<16>(device_id, "invalid Device ID")?;
-    let _ = parse_p256_public_key(device_public_key)?;
+    validate_hybrid_public_key(device_public_key)
+        .map_err(|_| error("invalid hybrid device public key"))?;
 
-    let mut payload = Vec::with_capacity(DEVICE_AUTH_DOMAIN.len() + 16 + 16 + 65 + nonce.len());
+    let mut payload = Vec::with_capacity(
+        DEVICE_AUTH_DOMAIN.len() + 16 + 16 + HYBRID_PUBLIC_KEY_LEN + nonce.len(),
+    );
     payload.extend_from_slice(DEVICE_AUTH_DOMAIN);
     payload.extend_from_slice(&tacitus_id);
     payload.extend_from_slice(&device_id);
@@ -268,7 +276,7 @@ fn verify_authority_signature(
 ) -> Result<(), ProtocolError> {
     match proof {
         DeviceAuthProof::Direct { signature } => {
-            verify_direct_p256_signature(authority_public_key, payload, signature)
+            verify_hybrid_signature(authority_public_key, b"", payload, signature)
         }
         DeviceAuthProof::WebAuthn {
             signature,
@@ -459,6 +467,8 @@ pub fn wasm_verify_device_revocation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pqc::{CRYPTO_SUITE_V5, HYBRID_PUBLIC_KEY_LEN, HYBRID_SIGNATURE_LEN};
+    use ml_dsa::{KeyExport, MlDsa65, Seed, SigningKey as MlDsaSigningKey};
     use p256::ecdsa::{SigningKey, signature::Signer};
 
     fn signing_key_from_byte(seed: u8) -> (SigningKey, Vec<u8>) {
@@ -467,6 +477,31 @@ mod tests {
         let sk = SigningKey::from_bytes(&bytes.into()).unwrap();
         let pk = sk.verifying_key().to_sec1_point(false).as_bytes().to_vec();
         (sk, pk)
+    }
+
+    fn hybrid_key_from_byte(seed: u8) -> (SigningKey, MlDsaSigningKey<MlDsa65>, Vec<u8>) {
+        let (p256_sk, p256_pk) = signing_key_from_byte(seed);
+        let mldsa_sk = MlDsaSigningKey::<MlDsa65>::from_seed(&Seed::from([seed; 32]));
+        let mldsa_vk = mldsa_sk.as_ref().to_bytes();
+        let mut composite = Vec::with_capacity(HYBRID_PUBLIC_KEY_LEN);
+        composite.push(CRYPTO_SUITE_V5);
+        composite.extend_from_slice(&p256_pk);
+        composite.extend_from_slice(mldsa_vk.as_slice());
+        (p256_sk, mldsa_sk, composite)
+    }
+
+    fn sign_hybrid(
+        p256_sk: &SigningKey,
+        mldsa_sk: &MlDsaSigningKey<MlDsa65>,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let p256_sig: Signature = p256_sk.sign(payload);
+        let mldsa_sig = mldsa_sk.sign(payload).encode();
+        let mut out = Vec::with_capacity(HYBRID_SIGNATURE_LEN);
+        out.push(CRYPTO_SUITE_V5);
+        out.extend_from_slice(p256_sig.to_bytes().as_slice());
+        out.extend_from_slice(mldsa_sig.as_slice());
+        out
     }
 
     #[test]
@@ -487,15 +522,14 @@ mod tests {
 
     #[test]
     fn direct_device_certificate_and_revocation_verify_and_reject_tampering() {
-        let (root_sk, root_pk) = signing_key_from_byte(11);
-        let (_dev_sk, dev_pk) = signing_key_from_byte(22);
+        let (root_p256, root_mldsa, root_pk) = hybrid_key_from_byte(11);
+        let (_dev_p256, _dev_mldsa, dev_pk) = hybrid_key_from_byte(22);
         let tid = [0x01u8; 16];
         let did = [0x02u8; 16];
 
         let cert_payload =
             device_certificate_payload(&tid, &did, &dev_pk, "Desktop Linux", 1).unwrap();
-        let cert_sig: Signature = root_sk.sign(&cert_payload);
-        let cert_sig_bytes = cert_sig.to_bytes();
+        let cert_sig_bytes = sign_hybrid(&root_p256, &root_mldsa, &cert_payload);
         verify_device_certificate(&DeviceCertificateCheck {
             tacitus_id: &tid,
             authority_public_key: &root_pk,
@@ -525,8 +559,7 @@ mod tests {
         );
 
         let rev_payload = device_revocation_payload(&tid, &did, 2).unwrap();
-        let rev_sig: Signature = root_sk.sign(&rev_payload);
-        let rev_sig_bytes = rev_sig.to_bytes();
+        let rev_sig_bytes = sign_hybrid(&root_p256, &root_mldsa, &rev_payload);
         verify_device_revocation(&DeviceRevocationCheck {
             tacitus_id: &tid,
             authority_public_key: &root_pk,
@@ -542,7 +575,7 @@ mod tests {
     #[test]
     fn webauthn_passkey_signature_verifies_der_and_rejects_wrong_challenge() {
         let (passkey_sk, passkey_pk) = signing_key_from_byte(33);
-        let (_dev_sk, dev_pk) = signing_key_from_byte(44);
+        let (_dev_p256, _dev_mldsa, dev_pk) = hybrid_key_from_byte(44);
         let tid = [0x05u8; 16];
         let did = [0x06u8; 16];
 

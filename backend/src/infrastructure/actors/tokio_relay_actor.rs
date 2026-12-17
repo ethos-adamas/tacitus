@@ -608,6 +608,7 @@ impl RelayActor {
             | ComandoRelay::Blocca { sessione, .. }
             | ComandoRelay::Sblocca { sessione, .. }
             | ComandoRelay::UniscitiAlGruppo { sessione, .. }
+            | ComandoRelay::SincronizzaRevocheGruppo { sessione, .. }
             | ComandoRelay::InviaInvitoGruppo { sessione, .. }
             | ComandoRelay::AnnullaInvitoGruppo { sessione, .. }
             | ComandoRelay::RispondiInvitoGruppo { sessione, .. }

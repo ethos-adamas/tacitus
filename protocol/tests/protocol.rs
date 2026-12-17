@@ -4,31 +4,26 @@ use aes_gcm_siv::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
-use p256::{
-    ecdsa::{Signature, SigningKey, signature::Signer},
-    elliptic_curve::Generate,
-};
-use sha2::Sha256;
+use sha2::{Digest, Sha256, Sha384};
 use tacitus_protocol::{
-    GroupReceiverKey, GroupSenderKey, IdentityDocument, MAX_SAFE_INTEGER, PeerSession,
-    authentication_payload, format_group_id, format_tacitus_id, generate_group_id,
-    group_dissolve_payload, group_member_payload, group_revoke_payload, nickname_update_payload,
-    normalize_group_name, normalize_nickname, parse_group_id, parse_tacitus_id,
-    reconnect_receipt_payload, verify_authentication, verify_group_dissolve, verify_group_member,
-    verify_group_revoke, verify_nickname_update, verify_reconnect_receipt,
+    GroupReceiverKey, GroupSenderKey, HYBRID_PUBLIC_KEY_LEN, HYBRID_SIGNATURE_LEN,
+    HybridSigningKey, IdentityDocument, MAX_SAFE_INTEGER, PeerSession, authentication_payload,
+    format_group_id, format_tacitus_id, generate_group_id, group_dissolve_payload,
+    group_member_payload, group_revoke_payload, nickname_update_payload, normalize_group_name,
+    normalize_nickname, parse_group_id, parse_tacitus_id, reconnect_receipt_payload,
+    verify_authentication, verify_group_dissolve, verify_group_member, verify_group_revoke,
+    verify_nickname_update, verify_reconnect_receipt,
 };
 
-fn identity(nickname: &str) -> (SigningKey, IdentityDocument) {
-    let key = SigningKey::generate();
-    let public_key = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+fn identity(nickname: &str) -> (HybridSigningKey, IdentityDocument) {
+    let key = HybridSigningKey::generate().unwrap();
+    let public_key = key.public_key().unwrap();
     (key, IdentityDocument::new(nickname, public_key).unwrap())
 }
 
-fn sign(session: &mut PeerSession, key: &SigningKey) {
-    let signature: Signature = key.sign(&session.signature_payload().unwrap());
-    session
-        .complete_signature(signature.to_bytes().as_slice())
-        .unwrap();
+fn sign(session: &mut PeerSession, key: &HybridSigningKey) {
+    let signature = key.sign(&session.signature_payload().unwrap()).unwrap();
+    session.complete_signature(&signature).unwrap();
 }
 
 fn connected() -> (PeerSession, PeerSession) {
@@ -51,17 +46,18 @@ fn connected() -> (PeerSession, PeerSession) {
 
 #[test]
 fn tacitus_id_is_a_stable_128_bit_crockford_code() {
-    let key = SigningKey::from_slice(&[1_u8; 32]).unwrap();
-    let public_key = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
-    let identity = IdentityDocument::new(" Alice ", public_key).unwrap();
+    let key = HybridSigningKey::from_parts([1_u8; 32], [2_u8; 32]).unwrap();
+    let public_key = key.public_key().unwrap();
+    assert_eq!(public_key.len(), HYBRID_PUBLIC_KEY_LEN);
+    let identity = IdentityDocument::new(" Alice ", public_key.clone()).unwrap();
+    let identity_again = IdentityDocument::new("alice", public_key).unwrap();
     assert_eq!(identity.nickname(), "alice");
     assert_eq!(identity.id().len(), 16);
+    assert_eq!(identity.id(), identity_again.id());
+    let formatted = format_tacitus_id(identity.id());
+    assert_eq!(formatted.len(), 30);
     assert_eq!(
-        format_tacitus_id(identity.id()),
-        "2G2DX-6P175-0PJ6E-Q37T0-Q94YJC"
-    );
-    assert_eq!(
-        parse_tacitus_id("2g2dx6p1750pj6eq37t0q94yjc").unwrap(),
+        parse_tacitus_id(&formatted.to_ascii_lowercase().replace('-', "")).unwrap(),
         *identity.id()
     );
 }
@@ -70,11 +66,12 @@ fn tacitus_id_is_a_stable_128_bit_crockford_code() {
 fn websocket_authentication_is_bound_to_identity_and_challenge() {
     let (key, identity) = identity("alice");
     let nonce = [7_u8; 32];
-    let signature: Signature = key.sign(&authentication_payload(&identity, &nonce).unwrap());
-    assert!(verify_authentication(&identity, &nonce, signature.to_bytes().as_slice()).is_ok());
-    assert!(
-        verify_authentication(&identity, &[8_u8; 32], signature.to_bytes().as_slice()).is_err()
-    );
+    let signature = key
+        .sign(&authentication_payload(&identity, &nonce).unwrap())
+        .unwrap();
+    assert_eq!(signature.len(), HYBRID_SIGNATURE_LEN);
+    assert!(verify_authentication(&identity, &nonce, &signature).is_ok());
+    assert!(verify_authentication(&identity, &[8_u8; 32], &signature).is_err());
 }
 
 #[test]
@@ -104,10 +101,10 @@ fn tampering_replay_and_wrong_identity_are_rejected() {
     let mut initiator = PeerSession::initiator(alice_id, bob_id.id()).unwrap();
     let offer = initiator.take_outbound().unwrap();
     let mut imposter = PeerSession::responder(mallory, initiator.own_id(), &offer).unwrap();
-    let fake: Signature = alice_key.sign(&imposter.signature_payload().unwrap());
-    imposter
-        .complete_signature(fake.to_bytes().as_slice())
+    let fake = alice_key
+        .sign(&imposter.signature_payload().unwrap())
         .unwrap();
+    imposter.complete_signature(&fake).unwrap();
     assert!(
         initiator
             .receive_handshake(&imposter.take_outbound().unwrap())
@@ -219,20 +216,19 @@ fn reconnect_receipt_verifies_valid_signature_and_rejects_wrong_beneficiary_or_s
     assert_eq!(&payload[37..53], bob.id());
     assert_eq!(payload.len(), 53);
 
-    let signature: Signature = bob_key.sign(&payload);
-    let sig_bytes = signature.to_bytes();
+    let signature = bob_key.sign(&payload).unwrap();
 
-    assert!(verify_reconnect_receipt(alice.id(), &bob, sig_bytes.as_slice()).is_ok());
-    assert!(verify_reconnect_receipt(carol.id(), &bob, sig_bytes.as_slice()).is_err());
-    assert!(verify_reconnect_receipt(alice.id(), &carol, sig_bytes.as_slice()).is_err());
+    assert!(verify_reconnect_receipt(alice.id(), &bob, &signature).is_ok());
+    assert!(verify_reconnect_receipt(carol.id(), &bob, &signature).is_err());
+    assert!(verify_reconnect_receipt(alice.id(), &carol, &signature).is_err());
 
-    let mut tampered = sig_bytes.to_vec();
-    tampered[0] ^= 0xff;
+    let mut tampered = signature.clone();
+    tampered[1] ^= 0xff;
     assert!(verify_reconnect_receipt(alice.id(), &bob, &tampered).is_err());
 
     assert!(reconnect_receipt_payload(&[1_u8; 15], bob.id()).is_err());
     assert!(reconnect_receipt_payload(alice.id(), alice.id()).is_err());
-    assert!(verify_reconnect_receipt(bob.id(), &bob, sig_bytes.as_slice()).is_err());
+    assert!(verify_reconnect_receipt(bob.id(), &bob, &signature).is_err());
 }
 
 #[test]
@@ -273,7 +269,7 @@ fn group_member_revoke_and_dissolve_certificates_verify_with_epoch_rules() {
     assert_eq!(creator_self_payload[80], 10);
     assert_eq!(&creator_self_payload[81..], b"Team Alpha");
 
-    let creator_self_sig: Signature = alice_key.sign(&creator_self_payload);
+    let creator_self_sig = alice_key.sign(&creator_self_payload).unwrap();
     assert!(
         verify_group_member(
             &group_id,
@@ -281,14 +277,14 @@ fn group_member_revoke_and_dissolve_certificates_verify_with_epoch_rules() {
             alice.id(),
             1,
             "Team Alpha",
-            creator_self_sig.to_bytes().as_slice(),
+            &creator_self_sig,
         )
         .is_ok()
     );
 
     let bob_member_payload =
         group_member_payload(&group_id, alice.id(), bob.id(), 1, "Team Alpha").unwrap();
-    let bob_member_sig: Signature = alice_key.sign(&bob_member_payload);
+    let bob_member_sig = alice_key.sign(&bob_member_payload).unwrap();
     assert!(
         verify_group_member(
             &group_id,
@@ -296,7 +292,7 @@ fn group_member_revoke_and_dissolve_certificates_verify_with_epoch_rules() {
             bob.id(),
             1,
             "Team Alpha",
-            bob_member_sig.to_bytes().as_slice(),
+            &bob_member_sig,
         )
         .is_ok()
     );
@@ -307,7 +303,7 @@ fn group_member_revoke_and_dissolve_certificates_verify_with_epoch_rules() {
             bob.id(),
             0,
             "Team Alpha",
-            bob_member_sig.to_bytes().as_slice(),
+            &bob_member_sig,
         )
         .is_err()
     );
@@ -318,7 +314,7 @@ fn group_member_revoke_and_dissolve_certificates_verify_with_epoch_rules() {
             bob.id(),
             2,
             "Team Alpha",
-            bob_member_sig.to_bytes().as_slice(),
+            &bob_member_sig,
         )
         .is_err()
     );
@@ -329,20 +325,12 @@ fn group_member_revoke_and_dissolve_certificates_verify_with_epoch_rules() {
             carol.id(),
             1,
             "Team Alpha",
-            bob_member_sig.to_bytes().as_slice(),
+            &bob_member_sig,
         )
         .is_err()
     );
     assert!(
-        verify_group_member(
-            &group_id,
-            &bob,
-            bob.id(),
-            1,
-            "Team Alpha",
-            bob_member_sig.to_bytes().as_slice(),
-        )
-        .is_err()
+        verify_group_member(&group_id, &bob, bob.id(), 1, "Team Alpha", &bob_member_sig,).is_err()
     );
     assert!(
         verify_group_member(
@@ -351,7 +339,7 @@ fn group_member_revoke_and_dissolve_certificates_verify_with_epoch_rules() {
             bob.id(),
             1,
             "Other Team",
-            bob_member_sig.to_bytes().as_slice(),
+            &bob_member_sig,
         )
         .is_err()
     );
@@ -362,73 +350,27 @@ fn group_member_revoke_and_dissolve_certificates_verify_with_epoch_rules() {
     assert_eq!(&revoke_payload[40..56], alice.id());
     assert_eq!(&revoke_payload[56..72], bob.id());
     assert_eq!(&revoke_payload[72..80], &2_u64.to_be_bytes());
-    let revoke_sig: Signature = alice_key.sign(&revoke_payload);
-    assert!(
-        verify_group_revoke(
-            &group_id,
-            &alice,
-            bob.id(),
-            2,
-            revoke_sig.to_bytes().as_slice()
-        )
-        .is_ok()
-    );
-    assert!(
-        verify_group_revoke(
-            &group_id,
-            &alice,
-            bob.id(),
-            0,
-            revoke_sig.to_bytes().as_slice()
-        )
-        .is_err()
-    );
-    assert!(
-        verify_group_revoke(
-            &group_id,
-            &alice,
-            bob.id(),
-            3,
-            revoke_sig.to_bytes().as_slice()
-        )
-        .is_err()
-    );
-    assert!(
-        verify_group_revoke(
-            &group_id,
-            &bob,
-            bob.id(),
-            2,
-            revoke_sig.to_bytes().as_slice()
-        )
-        .is_err()
-    );
+    let revoke_sig = alice_key.sign(&revoke_payload).unwrap();
+    assert!(verify_group_revoke(&group_id, &alice, bob.id(), 2, &revoke_sig).is_ok());
+    assert!(verify_group_revoke(&group_id, &alice, bob.id(), 0, &revoke_sig).is_err());
+    assert!(verify_group_revoke(&group_id, &alice, bob.id(), 3, &revoke_sig).is_err());
+    assert!(verify_group_revoke(&group_id, &bob, bob.id(), 2, &revoke_sig).is_err());
 
     let reinvite_payload =
         group_member_payload(&group_id, alice.id(), bob.id(), 3, "Team Alpha").unwrap();
-    let reinvite_sig: Signature = alice_key.sign(&reinvite_payload);
+    let reinvite_sig = alice_key.sign(&reinvite_payload).unwrap();
     assert!(
-        verify_group_member(
-            &group_id,
-            &alice,
-            bob.id(),
-            3,
-            "Team Alpha",
-            reinvite_sig.to_bytes().as_slice(),
-        )
-        .is_ok()
+        verify_group_member(&group_id, &alice, bob.id(), 3, "Team Alpha", &reinvite_sig,).is_ok()
     );
 
     let dissolve_payload = group_dissolve_payload(&group_id, alice.id()).unwrap();
     assert_eq!(&dissolve_payload[..26], b"tacitus/group-dissolve/v1\0");
     assert_eq!(&dissolve_payload[26..42], &group_id);
     assert_eq!(&dissolve_payload[42..58], alice.id());
-    let dissolve_sig: Signature = alice_key.sign(&dissolve_payload);
-    assert!(verify_group_dissolve(&group_id, &alice, dissolve_sig.to_bytes().as_slice()).is_ok());
-    assert!(verify_group_dissolve(&group_id, &bob, dissolve_sig.to_bytes().as_slice()).is_err());
-    assert!(
-        verify_group_dissolve(&[9_u8; 16], &alice, dissolve_sig.to_bytes().as_slice()).is_err()
-    );
+    let dissolve_sig = alice_key.sign(&dissolve_payload).unwrap();
+    assert!(verify_group_dissolve(&group_id, &alice, &dissolve_sig).is_ok());
+    assert!(verify_group_dissolve(&group_id, &bob, &dissolve_sig).is_err());
+    assert!(verify_group_dissolve(&[9_u8; 16], &alice, &dissolve_sig).is_err());
 }
 
 #[test]
@@ -501,24 +443,28 @@ fn group_receiver_key_rejects_forged_signature_replay_and_excessive_skip() {
     assert!(bob_rx.decrypt(&msg0).is_err());
 
     // Forge a valid AES-GCM-SIV message using Alice's leaked chain_key & key_id from distribution,
-    // but signed with an attacker's own P-256 SigningKey (since Alice's SigningKey never leaves GroupSenderKey).
+    // but signed with an attacker's own HybridSigningKey (since Alice's signing key never leaves GroupSenderKey).
     let dist_value: serde_json::Value = serde_json::from_str(&dist_json).unwrap();
     let chain_bytes: [u8; 32] = URL_SAFE_NO_PAD
         .decode(dist_value["chain_key"].as_str().unwrap())
         .unwrap()
         .try_into()
         .unwrap();
-    type HmacSha256 = Hmac<Sha256>;
-    let mut next_mac = HmacSha256::new_from_slice(&chain_bytes).unwrap();
+    type HmacSha384 = Hmac<Sha384>;
+    let mut next_mac = HmacSha384::new_from_slice(&chain_bytes).unwrap();
     next_mac.update(&[2]);
-    let chain_iter1: [u8; 32] = next_mac.finalize().into_bytes().into();
-    let mut msg_mac = HmacSha256::new_from_slice(&chain_iter1).unwrap();
+    let chain_iter1_full = next_mac.finalize().into_bytes();
+    let mut chain_iter1 = [0_u8; 32];
+    chain_iter1.copy_from_slice(&chain_iter1_full[..32]);
+    let mut msg_mac = HmacSha384::new_from_slice(&chain_iter1).unwrap();
     msg_mac.update(&[1]);
-    let forged_msg_key: [u8; 32] = msg_mac.finalize().into_bytes().into();
+    let forged_msg_key_full = msg_mac.finalize().into_bytes();
+    let mut forged_msg_key = [0_u8; 32];
+    forged_msg_key.copy_from_slice(&forged_msg_key_full[..32]);
 
     let forged_nonce = [42_u8; 12];
     let mut forged_plaintext = vec![0_u8; 256];
-    forged_plaintext[0] = 2;
+    forged_plaintext[0] = 5;
     forged_plaintext[1..9].copy_from_slice(&20_u64.to_be_bytes());
     forged_plaintext[9..25].copy_from_slice(&[7_u8; 16]);
     forged_plaintext[25..27].copy_from_slice(&6_u16.to_be_bytes());
@@ -528,7 +474,7 @@ fn group_receiver_key_rejects_forged_signature_replay_and_excessive_skip() {
         .decode(dist_value["key_id"].as_str().unwrap())
         .unwrap();
     let mut ad = Vec::new();
-    ad.extend_from_slice(b"tacitus/group-msg/v1\0");
+    ad.extend_from_slice(b"tacitus/group-msg/v5\0");
     ad.extend_from_slice(&group_id);
     ad.extend_from_slice(alice.id());
     ad.extend_from_slice(&key_id_bytes);
@@ -546,10 +492,8 @@ fn group_receiver_key_rejects_forged_signature_replay_and_excessive_skip() {
             },
         )
         .unwrap();
-    let attacker_key = SigningKey::generate();
-    let mut signed_bytes = ad.clone();
-    signed_bytes.extend_from_slice(&forged_ct);
-    let forged_sig: Signature = attacker_key.sign(&signed_bytes);
+    let attacker_key = HybridSigningKey::generate().unwrap();
+    let forged_sig = attacker_key.sign_with_domain(&ad, &forged_ct).unwrap();
     let forged_envelope = serde_json::json!({
         "header": {
             "group_id": format_group_id(&group_id),
@@ -560,7 +504,7 @@ fn group_receiver_key_rejects_forged_signature_replay_and_excessive_skip() {
             "nonce": URL_SAFE_NO_PAD.encode(forged_nonce),
         },
         "ciphertext": URL_SAFE_NO_PAD.encode(&forged_ct),
-        "signature": URL_SAFE_NO_PAD.encode(forged_sig.to_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(&forged_sig),
     })
     .to_string();
     assert!(bob_rx.decrypt(&forged_envelope).is_err());
@@ -746,7 +690,7 @@ fn peer_session_exports_and_imports_ready_state_and_rejects_identity_mismatch() 
     );
 
     let mut wrong_version: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
-    wrong_version["version"] = serde_json::json!(2);
+    wrong_version["version"] = serde_json::json!(1);
     assert!(
         PeerSession::import_state_json(bob_doc.clone(), alice_doc.id(), &wrong_version.to_string())
             .is_err()
@@ -760,7 +704,11 @@ fn peer_session_exports_and_imports_ready_state_and_rejects_identity_mismatch() 
     );
 
     let mut bad_ratchet_pair: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
-    bad_ratchet_pair["own_public"] = serde_json::json!(URL_SAFE_NO_PAD.encode([9_u8; 32]));
+    let mut mutated_ek = URL_SAFE_NO_PAD
+        .decode(bad_ratchet_pair["own_kem_ek"].as_str().unwrap())
+        .unwrap();
+    mutated_ek[1] ^= 0xFF;
+    bad_ratchet_pair["own_kem_ek"] = serde_json::json!(URL_SAFE_NO_PAD.encode(&mutated_ek));
     assert!(
         PeerSession::import_state_json(
             bob_doc.clone(),
@@ -786,7 +734,7 @@ fn peer_session_exports_and_imports_ready_state_and_rejects_identity_mismatch() 
     entries.clear();
     for i in 0..65_u32 {
         entries.push(serde_json::json!({
-            "ratchet_key": URL_SAFE_NO_PAD.encode([7_u8; 32]),
+            "ratchet_id": URL_SAFE_NO_PAD.encode([7_u8; 32]),
             "message_number": i,
             "message_key": URL_SAFE_NO_PAD.encode([8_u8; 32]),
         }));
@@ -802,7 +750,7 @@ fn peer_session_exports_and_imports_ready_state_and_rejects_identity_mismatch() 
 
     let mut zero_ratchet_skipped: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
     zero_ratchet_skipped["skipped_keys"] = serde_json::json!([{
-        "ratchet_key": URL_SAFE_NO_PAD.encode([0_u8; 32]),
+        "ratchet_id": URL_SAFE_NO_PAD.encode([0_u8; 32]),
         "message_number": 0,
         "message_key": URL_SAFE_NO_PAD.encode([8_u8; 32]),
     }]);
@@ -817,9 +765,12 @@ fn peer_session_exports_and_imports_ready_state_and_rejects_identity_mismatch() 
 
     let mut future_ratchet_skipped: serde_json::Value = serde_json::from_str(&bob_json).unwrap();
     let bob_received = future_ratchet_skipped["received"].as_u64().unwrap();
-    let bob_peer_public = future_ratchet_skipped["peer_public"].clone();
+    let bob_peer_ek = URL_SAFE_NO_PAD
+        .decode(future_ratchet_skipped["peer_kem_ek"].as_str().unwrap())
+        .unwrap();
+    let bob_peer_ratchet_id = URL_SAFE_NO_PAD.encode(Sha256::digest(&bob_peer_ek));
     future_ratchet_skipped["skipped_keys"] = serde_json::json!([{
-        "ratchet_key": bob_peer_public,
+        "ratchet_id": bob_peer_ratchet_id,
         "message_number": bob_received,
         "message_key": URL_SAFE_NO_PAD.encode([8_u8; 32]),
     }]);
@@ -890,19 +841,19 @@ fn group_sender_and_receiver_keys_export_and_import_state_preserving_skipped_key
     assert!(GroupSenderKey::import_state_json(&group_id, bob.id(), &sender_json).is_err());
 
     let mut bad_sender_ver: serde_json::Value = serde_json::from_str(&sender_json).unwrap();
-    bad_sender_ver["version"] = serde_json::json!(2);
+    bad_sender_ver["version"] = serde_json::json!(1);
     assert!(
         GroupSenderKey::import_state_json(&group_id, alice.id(), &bad_sender_ver.to_string())
             .is_err()
     );
 
     let mut bad_signing_secret: serde_json::Value = serde_json::from_str(&sender_json).unwrap();
-    bad_signing_secret["signing_secret"] = serde_json::json!(URL_SAFE_NO_PAD.encode([0_u8; 32]));
+    bad_signing_secret["p256_secret"] = serde_json::json!(URL_SAFE_NO_PAD.encode([0_u8; 32]));
     assert!(
         GroupSenderKey::import_state_json(&group_id, alice.id(), &bad_signing_secret.to_string())
             .is_err()
     );
-    bad_signing_secret["signing_secret"] = serde_json::json!(URL_SAFE_NO_PAD.encode([1_u8; 31]));
+    bad_signing_secret["p256_secret"] = serde_json::json!(URL_SAFE_NO_PAD.encode([1_u8; 31]));
     assert!(
         GroupSenderKey::import_state_json(&group_id, alice.id(), &bad_signing_secret.to_string())
             .is_err()
@@ -1057,13 +1008,13 @@ fn nickname_update_payload_and_verify_work_without_changing_tacitus_id() {
     assert_eq!(&payload[47..55], &updated_at.to_be_bytes());
     assert_eq!(payload.len(), 55);
 
-    let sig: Signature = alice_key.sign(&payload);
+    let sig = alice_key.sign(&payload).unwrap();
     let verified = verify_nickname_update(
         alice_doc.id(),
         "  ALICE_NEW ",
         updated_at,
         alice_doc.public_key(),
-        sig.to_bytes().as_slice(),
+        &sig,
     )
     .unwrap();
     assert_eq!(verified, "alice_new");
@@ -1075,7 +1026,7 @@ fn nickname_update_payload_and_verify_work_without_changing_tacitus_id() {
             "alice_new",
             updated_at + 1,
             alice_doc.public_key(),
-            sig.to_bytes().as_slice(),
+            &sig,
         )
         .is_err()
     );
@@ -1085,7 +1036,7 @@ fn nickname_update_payload_and_verify_work_without_changing_tacitus_id() {
             "other_nick",
             updated_at,
             alice_doc.public_key(),
-            sig.to_bytes().as_slice(),
+            &sig,
         )
         .is_err()
     );
@@ -1095,7 +1046,7 @@ fn nickname_update_payload_and_verify_work_without_changing_tacitus_id() {
             "alice_new",
             updated_at,
             alice_doc.public_key(),
-            sig.to_bytes().as_slice(),
+            &sig,
         )
         .is_err()
     );
@@ -1105,7 +1056,7 @@ fn nickname_update_payload_and_verify_work_without_changing_tacitus_id() {
             "alice_new",
             updated_at,
             bob_doc.public_key(),
-            sig.to_bytes().as_slice(),
+            &sig,
         )
         .is_err()
     );
@@ -1125,7 +1076,7 @@ fn nickname_update_enforces_positive_js_max_safe_integer_timestamp_bounds() {
             "alice_ok",
             0,
             alice_doc.public_key(),
-            &[0_u8; 64],
+            &vec![0_u8; HYBRID_SIGNATURE_LEN],
         )
         .is_err()
     );
@@ -1135,7 +1086,7 @@ fn nickname_update_enforces_positive_js_max_safe_integer_timestamp_bounds() {
             "alice_ok",
             MAX_SAFE_INTEGER + 1,
             alice_doc.public_key(),
-            &[0_u8; 64],
+            &vec![0_u8; HYBRID_SIGNATURE_LEN],
         )
         .is_err()
     );
@@ -1143,13 +1094,13 @@ fn nickname_update_enforces_positive_js_max_safe_integer_timestamp_bounds() {
     // When / Then: inclusive boundaries 1 and MAX_SAFE_INTEGER succeed end-to-end
     for valid_ts in [1_u64, MAX_SAFE_INTEGER] {
         let payload = nickname_update_payload(alice_doc.id(), "alice_ok", valid_ts).unwrap();
-        let sig: Signature = alice_key.sign(&payload);
+        let sig = alice_key.sign(&payload).unwrap();
         let verified = verify_nickname_update(
             alice_doc.id(),
             "alice_ok",
             valid_ts,
             alice_doc.public_key(),
-            sig.to_bytes().as_slice(),
+            &sig,
         )
         .unwrap();
         assert_eq!(verified, "alice_ok");

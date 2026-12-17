@@ -5,7 +5,6 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use futures_util::{SinkExt, StreamExt};
-use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use serde_json::{Value, json};
 use tacitus_backend::{
     application::ports::coordinatore_relay::CoordinatoreRelay,
@@ -22,9 +21,9 @@ use tacitus_backend::{
     },
 };
 use tacitus_protocol::{
-    IdentityDocument, authentication_payload, device_certificate_payload, format_tacitus_id,
-    generate_device_id, generate_group_id, group_dissolve_payload, group_member_payload,
-    group_revoke_payload, parse_device_id, parse_group_id,
+    HybridSigningKey, IdentityDocument, authentication_payload, device_certificate_payload,
+    format_tacitus_id, generate_device_id, generate_group_id, group_dissolve_payload,
+    group_member_payload, group_revoke_payload, parse_device_id, parse_group_id,
 };
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tokio_tungstenite::{
@@ -96,9 +95,9 @@ impl TestServer {
     }
 }
 
-fn identity_for(seed: u8, nickname: &str) -> (SigningKey, IdentityDocument, String) {
-    let key = SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
-    let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+fn identity_for(seed: u8, nickname: &str) -> (HybridSigningKey, IdentityDocument, String) {
+    let key = HybridSigningKey::from_parts([seed; 32], [seed.wrapping_add(100); 32]).unwrap();
+    let pk = key.public_key().unwrap();
     let doc = IdentityDocument::new(nickname, pk).unwrap();
     let tid = format_tacitus_id(doc.id());
     (key, doc, tid)
@@ -139,7 +138,7 @@ async fn connect_auth(
     seed: u8,
     device_id: Option<&str>,
     features: Vec<&str>,
-) -> (WsStream, SigningKey, IdentityDocument, String, Value) {
+) -> (WsStream, HybridSigningKey, IdentityDocument, String, Value) {
     let (key, doc, tid) = identity_for(seed, nickname);
     let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
     request.headers_mut().insert(
@@ -148,18 +147,20 @@ async fn connect_auth(
     );
     let (mut ws, _) = connect_async(request).await.unwrap();
     let challenge = read_frame(&mut ws).await;
-    assert_eq!(challenge["v"], 4);
+    assert_eq!(challenge["v"], 5);
     assert_eq!(challenge["type"], "auth.challenge");
     let nonce = URL_SAFE_NO_PAD
         .decode(challenge["nonce"].as_str().unwrap())
         .unwrap();
-    let sig: Signature = key.sign(&authentication_payload(&doc, &nonce).unwrap());
+    let sig = key
+        .sign(&authentication_payload(&doc, &nonce).unwrap())
+        .unwrap();
     let mut auth = json!({
-        "v": 4,
+        "v": 5,
         "type": "auth.respond",
         "nickname": nickname,
         "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
-        "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(&sig),
         "features": features,
     });
     if let Some(did) = device_id {
@@ -169,18 +170,18 @@ async fn connect_auth(
     send_json(&mut ws, auth).await;
     send_json(
         &mut ws,
-        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     let ready = read_frame(&mut ws).await;
-    assert_eq!(ready["v"], 4);
+    assert_eq!(ready["v"], 5);
     assert_eq!(ready["type"], "auth.ready");
     (ws, key, doc, tid, ready)
 }
 
 async fn authorize_second_device(
     primary_ws: &mut WsStream,
-    owner_key: &SigningKey,
+    owner_key: &HybridSigningKey,
     owner_doc: &IdentityDocument,
     second_device_id: &str,
 ) {
@@ -193,11 +194,11 @@ async fn authorize_second_device(
         1,
     )
     .unwrap();
-    let sig: Signature = owner_key.sign(&payload);
+    let sig = owner_key.sign(&payload).unwrap();
     send_json(
         primary_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "device.authorize",
             "request_id": format!("auth-{second_device_id}"),
             "device_id": second_device_id,
@@ -205,7 +206,7 @@ async fn authorize_second_device(
             "device_public_key": URL_SAFE_NO_PAD.encode(owner_doc.public_key()),
             "epoch": 1,
             "auth_kind": "direct",
-            "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&sig),
         }),
     )
     .await;
@@ -216,13 +217,13 @@ async fn authorize_second_device(
 async fn match_pair(ws_a: &mut WsStream, tid_a: &str, ws_b: &mut WsStream, tid_b: &str) {
     send_json(
         ws_a,
-        json!({ "v": 4, "type": "contact.add", "request_id": format!("add-{tid_b}"), "tacitus_id": tid_b }),
+        json!({ "v": 5, "type": "contact.add", "request_id": format!("add-{tid_b}"), "tacitus_id": tid_b }),
     )
     .await;
     let _ = drain_until_type(ws_a, "contact.pending").await;
     send_json(
         ws_b,
-        json!({ "v": 4, "type": "contact.add", "request_id": format!("add-{tid_a}"), "tacitus_id": tid_a }),
+        json!({ "v": 5, "type": "contact.add", "request_id": format!("add-{tid_a}"), "tacitus_id": tid_a }),
     )
     .await;
     let _ = drain_until_type(ws_a, "contact.matched").await;
@@ -231,21 +232,23 @@ async fn match_pair(ws_a: &mut WsStream, tid_a: &str, ws_b: &mut WsStream, tid_b
 
 async fn join_group_as_member(
     ws: &mut WsStream,
-    creator_key: &SigningKey,
+    creator_key: &HybridSigningKey,
     creator_doc: &IdentityDocument,
     member_doc: &IdentityDocument,
     group_id: &str,
     group_name: &str,
 ) -> Value {
     let gid_bytes = parse_group_id(group_id).unwrap();
-    let sig: Signature = creator_key.sign(
-        &group_member_payload(&gid_bytes, creator_doc.id(), member_doc.id(), 1, group_name)
-            .unwrap(),
-    );
+    let sig = creator_key
+        .sign(
+            &group_member_payload(&gid_bytes, creator_doc.id(), member_doc.id(), 1, group_name)
+                .unwrap(),
+        )
+        .unwrap();
     send_json(
         ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.join",
             "request_id": format!("gj-{}", member_doc.nickname()),
             "group_id": group_id,
@@ -254,7 +257,7 @@ async fn join_group_as_member(
             "creator_nickname": creator_doc.nickname(),
             "creator_public_key": URL_SAFE_NO_PAD.encode(creator_doc.public_key()),
             "member_epoch": 1,
-            "member_signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            "member_signature": URL_SAFE_NO_PAD.encode(&sig),
         }),
     )
     .await;
@@ -277,7 +280,7 @@ async fn health_restituisce_protocollo_v4_e_websocket_rifiuta_v3_e_call_id_non_v
     // Then: status is 200 OK with {"status":"ok","protocol":4}
     assert_eq!(resp.status(), 200);
     let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
-    assert_eq!(body, json!({ "status": "ok", "protocol": 4 }));
+    assert_eq!(body, json!({ "status": "ok", "protocol": 5 }));
 
     // Given: an authenticated V4 WebSocket client
     let dev_a = generate_device_id().unwrap();
@@ -298,7 +301,7 @@ async fn health_restituisce_protocollo_v4_e_websocket_rifiuta_v3_e_call_id_non_v
     let err_v3 = read_frame(&mut alice_ws).await;
 
     // Then: rejected with v: 4 error invalid_request
-    assert_eq!(err_v3["v"], 4);
+    assert_eq!(err_v3["v"], 5);
     assert_eq!(err_v3["type"], "error");
     assert_eq!(err_v3["code"], "invalid_request");
 
@@ -307,7 +310,7 @@ async fn health_restituisce_protocollo_v4_e_websocket_rifiuta_v3_e_call_id_non_v
         send_json(
             &mut alice_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "call.invite",
                 "request_id": "bad-call-id",
                 "to_id": alice_tid,
@@ -350,7 +353,7 @@ async fn chiamata_uno_a_uno_fanout_accept_answered_elsewhere_ice_media_state_e_d
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.invite",
             "request_id": "c-inv-1",
             "to_id": bob_tid,
@@ -366,7 +369,7 @@ async fn chiamata_uno_a_uno_fanout_accept_answered_elsewhere_ice_media_state_e_d
     assert_eq!(
         sent,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.sent",
             "request_id": "c-inv-1",
             "to_id": bob_tid,
@@ -388,7 +391,7 @@ async fn chiamata_uno_a_uno_fanout_accept_answered_elsewhere_ice_media_state_e_d
     send_json(
         &mut bob_ws1,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.accept",
             "request_id": "c-acc-1",
             "to_id": alice_tid,
@@ -424,7 +427,7 @@ async fn chiamata_uno_a_uno_fanout_accept_answered_elsewhere_ice_media_state_e_d
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.ice",
             "request_id": "c-ice-1",
             "to_id": bob_tid,
@@ -442,7 +445,7 @@ async fn chiamata_uno_a_uno_fanout_accept_answered_elsewhere_ice_media_state_e_d
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.media_state",
             "request_id": "c-ms-1",
             "to_id": bob_tid,
@@ -461,7 +464,7 @@ async fn chiamata_uno_a_uno_fanout_accept_answered_elsewhere_ice_media_state_e_d
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.invite",
             "request_id": "c-inv-2",
             "to_id": bob_tid,
@@ -478,7 +481,7 @@ async fn chiamata_uno_a_uno_fanout_accept_answered_elsewhere_ice_media_state_e_d
     send_json(
         &mut bob_ws2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.hangup",
             "request_id": "c-dec-2",
             "to_id": alice_tid,
@@ -525,7 +528,7 @@ async fn chiamata_uno_a_uno_solo_online_rifiuta_offline_non_contatti_bloccati_e_
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.invite",
             "request_id": "self-call",
             "to_id": alice_tid,
@@ -542,7 +545,7 @@ async fn chiamata_uno_a_uno_solo_online_rifiuta_offline_non_contatti_bloccati_e_
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.invite",
             "request_id": "stranger-call",
             "to_id": carol_tid,
@@ -561,7 +564,7 @@ async fn chiamata_uno_a_uno_solo_online_rifiuta_offline_non_contatti_bloccati_e_
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.invite",
             "request_id": "offline-call",
             "to_id": bob_tid,
@@ -582,7 +585,7 @@ async fn chiamata_uno_a_uno_solo_online_rifiuta_offline_non_contatti_bloccati_e_
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.block",
             "request_id": "blk-carol",
             "tacitus_id": carol_tid,
@@ -593,7 +596,7 @@ async fn chiamata_uno_a_uno_solo_online_rifiuta_offline_non_contatti_bloccati_e_
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "call.invite",
             "request_id": "blocked-call",
             "to_id": carol_tid,
@@ -671,7 +674,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.call.join",
             "request_id": "gcj-a",
             "group_id": gid,
@@ -723,7 +726,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     send_json(
         &mut bob_ws1,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.call.signal",
             "request_id": "gcs-early",
             "group_id": gid,
@@ -743,7 +746,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     send_json(
         &mut bob_ws1,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.call.join",
             "request_id": "gcj-b1",
             "group_id": gid,
@@ -772,7 +775,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     send_json(
         &mut bob_ws1,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.call.signal",
             "request_id": "gcs-carol-not-in-call",
             "group_id": gid,
@@ -792,7 +795,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     send_json(
         &mut bob_ws1,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.call.signal",
             "request_id": "gcs-to-alice",
             "group_id": gid,
@@ -817,7 +820,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     // Cap enforcement: fill up to 8 participants (Alice, Bob B1, Carol + 5 more = 8), then 9th fails with server_busy
     send_json(
         &mut carol_ws,
-        json!({ "v": 4, "type": "group.call.join", "request_id": "gcj-c", "group_id": gid, "video": false }),
+        json!({ "v": 5, "type": "group.call.join", "request_id": "gcj-c", "group_id": gid, "video": false }),
     )
     .await;
     assert_eq!(read_frame(&mut carol_ws).await["type"], "group.call.state");
@@ -836,7 +839,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
         let _ = drain_until_type(&mut ws, "group.call.state").await;
         send_json(
             &mut ws,
-            json!({ "v": 4, "type": "group.call.join", "request_id": format!("gcj-{idx}"), "group_id": gid, "video": false }),
+            json!({ "v": 5, "type": "group.call.join", "request_id": format!("gcj-{idx}"), "group_id": gid, "video": false }),
         )
         .await;
         let st = read_frame(&mut ws).await;
@@ -851,7 +854,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     // 9th participant (Bob B2) trying to join must receive server_busy (CapacitaEsaurita)
     send_json(
         &mut bob_ws2,
-        json!({ "v": 4, "type": "group.call.join", "request_id": "gcj-9th", "group_id": gid, "video": false }),
+        json!({ "v": 5, "type": "group.call.join", "request_id": "gcj-9th", "group_id": gid, "video": false }),
     )
     .await;
     let cap_err = drain_until_type(&mut bob_ws2, "error").await;
@@ -861,7 +864,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     // Existing participant (Alice) toggling video while at 8/8 still succeeds!
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "group.call.join", "request_id": "gcj-a-vid", "group_id": gid, "video": true }),
+        json!({ "v": 5, "type": "group.call.join", "request_id": "gcj-a-vid", "group_id": gid, "video": true }),
     )
     .await;
     let vid_state = drain_until_type(&mut alice_ws, "group.call.state").await;
@@ -878,7 +881,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     // Cleanup 2: Carol sends group.leave -> Alice receives group.call.participant_left for Carol
     send_json(
         &mut carol_ws,
-        json!({ "v": 4, "type": "group.leave", "request_id": "gl-carol", "group_id": gid }),
+        json!({ "v": 5, "type": "group.leave", "request_id": "gl-carol", "group_id": gid }),
     )
     .await;
     let _ = drain_until_type(&mut carol_ws, "group.left").await;
@@ -889,18 +892,19 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     // Cleanup 3: Alice removes extra member 0 -> remaining member 1 receives participant_left for member 0
     let (_m0_ws, m0_doc, m0_tid, m0_dev) = extra_sockets.remove(0);
     let gid_bytes = parse_group_id(&gid).unwrap();
-    let rev_sig: Signature =
-        alice_key.sign(&group_revoke_payload(&gid_bytes, alice_doc.id(), m0_doc.id(), 2).unwrap());
+    let rev_sig = alice_key
+        .sign(&group_revoke_payload(&gid_bytes, alice_doc.id(), m0_doc.id(), 2).unwrap())
+        .unwrap();
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.member.remove",
             "request_id": "grm-m0",
             "group_id": gid,
             "target_id": m0_tid,
             "epoch": 2,
-            "revocation_signature": URL_SAFE_NO_PAD.encode(rev_sig.to_bytes()),
+            "revocation_signature": URL_SAFE_NO_PAD.encode(&rev_sig),
         }),
     )
     .await;
@@ -917,7 +921,7 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     let m1_dev = extra_sockets[0].3.clone();
     send_json(
         &mut extra_sockets[0].0,
-        json!({ "v": 4, "type": "group.call.leave", "request_id": "gcl-m1", "group_id": gid }),
+        json!({ "v": 5, "type": "group.call.leave", "request_id": "gcl-m1", "group_id": gid }),
     )
     .await;
     let left_state = drain_until_type(&mut extra_sockets[0].0, "group.call.state").await;
@@ -930,16 +934,17 @@ async fn chiamata_gruppo_join_unsolicited_state_signal_cap_8_e_cleanup_su_discon
     assert_eq!(left_notice["device_id"], m1_dev);
 
     // Cleanup 5: Alice dissolves group -> remaining online participant gets participant_left + group.dissolved
-    let dis_sig: Signature =
-        alice_key.sign(&group_dissolve_payload(&gid_bytes, alice_doc.id()).unwrap());
+    let dis_sig = alice_key
+        .sign(&group_dissolve_payload(&gid_bytes, alice_doc.id()).unwrap())
+        .unwrap();
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.delete",
             "request_id": "gdel-1",
             "group_id": gid,
-            "dissolution_signature": URL_SAFE_NO_PAD.encode(dis_sig.to_bytes()),
+            "dissolution_signature": URL_SAFE_NO_PAD.encode(&dis_sig),
         }),
     )
     .await;
@@ -1313,7 +1318,7 @@ async fn accettazione_invito_gruppo_consegna_subito_stato_chiamata_gruppo_attiva
 
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "group.call.join", "request_id": "inv-gcj-a", "group_id": gid, "video": false }),
+        json!({ "v": 5, "type": "group.call.join", "request_id": "inv-gcj-a", "group_id": gid, "video": false }),
     )
     .await;
     let _ = drain_until_type(&mut alice_ws, "group.call.state").await;
@@ -1321,7 +1326,7 @@ async fn accettazione_invito_gruppo_consegna_subito_stato_chiamata_gruppo_attiva
 
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "group.call.join", "request_id": "inv-gcj-b", "group_id": gid, "video": true }),
+        json!({ "v": 5, "type": "group.call.join", "request_id": "inv-gcj-b", "group_id": gid, "video": true }),
     )
     .await;
     let _ = drain_until_type(&mut bob_ws, "group.call.state").await;
@@ -1329,13 +1334,16 @@ async fn accettazione_invito_gruppo_consegna_subito_stato_chiamata_gruppo_attiva
 
     // When: Alice invites Carol and Carol accepts the group invite while the call is active
     let gid_bytes = parse_group_id(&gid).unwrap();
-    let carol_sig: Signature = alice_key.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), carol_doc.id(), 1, group_name).unwrap(),
-    );
+    let carol_sig = alice_key
+        .sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), carol_doc.id(), 1, group_name)
+                .unwrap(),
+        )
+        .unwrap();
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.invite.send",
             "request_id": "inv-carol",
             "group_id": gid,
@@ -1344,7 +1352,7 @@ async fn accettazione_invito_gruppo_consegna_subito_stato_chiamata_gruppo_attiva
             "creator_nickname": alice_doc.nickname(),
             "creator_public_key": URL_SAFE_NO_PAD.encode(alice_doc.public_key()),
             "member_epoch": 1,
-            "member_signature": URL_SAFE_NO_PAD.encode(carol_sig.to_bytes()),
+            "member_signature": URL_SAFE_NO_PAD.encode(&carol_sig),
         }),
     )
     .await;
@@ -1355,7 +1363,7 @@ async fn accettazione_invito_gruppo_consegna_subito_stato_chiamata_gruppo_attiva
     send_json(
         &mut carol_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.invite.respond",
             "request_id": "acc-carol",
             "group_id": gid,
@@ -1446,7 +1454,7 @@ async fn device_sync_delta_accoda_offline_per_dispositivo_mentre_realtime_resta_
     send_json(
         &mut ws1,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "device.sync.send",
             "request_id": "sync-targeted-1",
             "to_device_id": dev2,
@@ -1459,7 +1467,7 @@ async fn device_sync_delta_accoda_offline_per_dispositivo_mentre_realtime_resta_
     assert_eq!(
         sent_targeted,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "device.sync.sent",
             "request_id": "sync-targeted-1",
             "delivered": 1,
@@ -1471,7 +1479,7 @@ async fn device_sync_delta_accoda_offline_per_dispositivo_mentre_realtime_resta_
     send_json(
         &mut ws1,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "device.sync.send",
             "request_id": "sync-broadcast-1",
             "sync_kind": "delta",
@@ -1483,7 +1491,7 @@ async fn device_sync_delta_accoda_offline_per_dispositivo_mentre_realtime_resta_
     assert_eq!(
         sent_broadcast,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "device.sync.sent",
             "request_id": "sync-broadcast-1",
             "delivered": 2,
@@ -1501,7 +1509,7 @@ async fn device_sync_delta_accoda_offline_per_dispositivo_mentre_realtime_resta_
         send_json(
             &mut ws1,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "device.sync.send",
                 "request_id": format!("sync-rt-{kind}"),
                 "to_device_id": dev2,
@@ -1517,7 +1525,7 @@ async fn device_sync_delta_accoda_offline_per_dispositivo_mentre_realtime_resta_
     send_json(
         &mut ws1,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "device.sync.send",
             "request_id": "sync-unknown-dev",
             "to_device_id": unknown_dev,

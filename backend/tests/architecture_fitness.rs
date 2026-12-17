@@ -3,6 +3,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use tacitus_backend::{
+    domain::{
+        gruppi::MAX_GROUP_REVOCATIONS_PER_FRAME, relay::MAX_RELAY_BODY_BYTES,
+        relazioni::MAX_RECONNECT_RECEIPTS_PER_FRAME,
+    },
+    infrastructure::{
+        storage::MAX_OFFLINE_PAYLOAD_BYTES, websocket::MASSIMA_DIMENSIONE_FRAME,
+        wire::VERSIONE_PROTOCOLLO,
+    },
+};
+
 fn backend_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -463,5 +474,213 @@ fn fitness_5_backend_dependency_graph_stays_lean() {
     assert!(
         forbidden_direct_deps.is_empty(),
         "backend/Cargo.toml non deve dichiarare dipendenze dirette vietate sotto [dependencies]: {forbidden_direct_deps:?}"
+    );
+}
+
+fn production_source_prefix(source: &str) -> &str {
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test,") {
+            return &source[..offset];
+        }
+        offset += line.len();
+    }
+    source
+}
+
+fn is_test_only_rs_file(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some("tests.rs")
+}
+
+#[test]
+fn fitness_6_backend_never_compiles_ml_kem_or_client_crypto() {
+    // Given: i manifest backend/Cargo.toml e protocol/Cargo.toml
+    let backend_toml =
+        fs::read_to_string(backend_root().join("Cargo.toml")).expect("lettura backend/Cargo.toml");
+    let protocol_toml = fs::read_to_string(workspace_root().join("protocol/Cargo.toml"))
+        .expect("lettura protocol/Cargo.toml");
+
+    // When: si ispezionano [dependencies] del backend e [dependencies]/[features] di protocol
+    let backend_deps = extract_cargo_section(&backend_toml, "[dependencies]");
+    let protocol_deps = extract_cargo_section(&protocol_toml, "[dependencies]");
+    let protocol_features = extract_cargo_section(&protocol_toml, "[features]");
+
+    let protocol_dep_in_backend = backend_deps
+        .iter()
+        .find(|line| line.starts_with("tacitus-protocol"))
+        .expect("tacitus-protocol presente in backend/Cargo.toml");
+    let normalized_backend_proto: String = protocol_dep_in_backend
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+
+    let forbidden_backend_crates = [
+        "ml-kem",
+        "x25519-dalek",
+        "aes-gcm-siv",
+        "wasm-bindgen",
+        "image-webp",
+    ];
+    let backend_direct_violations: Vec<&str> = backend_deps
+        .iter()
+        .filter_map(|line| line.split_once('=').map(|(k, _)| k.trim()))
+        .filter(|key| forbidden_backend_crates.contains(key))
+        .collect();
+
+    let ml_kem_dep = protocol_deps
+        .iter()
+        .find(|line| line.starts_with("ml-kem"))
+        .expect("ml-kem dichiarato in protocol/Cargo.toml");
+    let ml_kem_norm: String = ml_kem_dep
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+
+    let ml_dsa_dep = protocol_deps
+        .iter()
+        .find(|line| line.starts_with("ml-dsa"))
+        .expect("ml-dsa dichiarato in protocol/Cargo.toml");
+    let ml_dsa_norm: String = ml_dsa_dep
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+
+    let mut feature_map: Vec<(String, String)> = Vec::new();
+    for line in &protocol_features {
+        if let Some((key, val)) = line.split_once('=') {
+            feature_map.push((key.trim().to_owned(), val.trim().to_owned()));
+        } else if let Some((_, last_val)) = feature_map.last_mut() {
+            last_val.push(' ');
+            last_val.push_str(line);
+        }
+    }
+
+    let client_crypto_feature = feature_map
+        .iter()
+        .find(|(k, _)| k == "client-crypto")
+        .map(|(_, v)| v.as_str())
+        .expect("feature client-crypto dichiarata in protocol/Cargo.toml");
+
+    let non_client_features_with_kem: Vec<&str> = feature_map
+        .iter()
+        .filter(|(k, v)| {
+            k != "client-crypto" && (v.contains("dep:ml-kem") || v.contains("ml-dsa/getrandom"))
+        })
+        .map(|(k, _)| k.as_str())
+        .collect();
+
+    // Then: il backend non abilita mai client-crypto/ml-kem e protocol confina ml-kem + ml-dsa/getrandom a client-crypto
+    assert!(
+        normalized_backend_proto.contains("default-features=false"),
+        "backend/Cargo.toml deve disabilitare le default-features di tacitus-protocol"
+    );
+    assert!(
+        !normalized_backend_proto.contains("client-crypto")
+            && !normalized_backend_proto.contains("wasm")
+            && !normalized_backend_proto.contains("images"),
+        "backend/Cargo.toml non deve abilitare feature client-only su tacitus-protocol: {protocol_dep_in_backend}"
+    );
+    assert!(
+        backend_direct_violations.is_empty(),
+        "backend/Cargo.toml non deve dipendere direttamente da crate client-only: {backend_direct_violations:?}"
+    );
+    assert!(
+        ml_kem_norm.contains("optional=true"),
+        "ml-kem in protocol/Cargo.toml deve essere `optional = true`: {ml_kem_dep}"
+    );
+    assert!(
+        ml_dsa_norm.contains("default-features=false") && !ml_dsa_norm.contains("getrandom"),
+        "ml-dsa base in protocol/Cargo.toml deve essere verify-only senza getrandom: {ml_dsa_dep}"
+    );
+    assert!(
+        client_crypto_feature.contains("dep:ml-kem")
+            && client_crypto_feature.contains("ml-dsa/getrandom"),
+        "client-crypto in protocol/Cargo.toml deve abilitare dep:ml-kem e ml-dsa/getrandom: {client_crypto_feature}"
+    );
+    assert!(
+        non_client_features_with_kem.is_empty(),
+        "solo client-crypto può attivare dep:ml-kem o ml-dsa/getrandom: {non_client_features_with_kem:?}"
+    );
+}
+
+#[test]
+fn fitness_7_wire_v5_pq_limits_and_no_hardcoded_p256_lengths() {
+    // Given: le costanti di protocollo Wire v5 e tutti i moduli di produzione in backend/src/
+    let backend_src = backend_root().join("src");
+    let backend_files = collect_rs_files(&backend_src);
+    let forbidden_patterns = [
+        "firma.len() != 64",
+        "firma.len() == 64",
+        "signature.len() != 64",
+        "signature.len() == 64",
+    ];
+
+    // When: si scansiona il codice di produzione per lunghezze firma P-256 hardcoded
+    let mut violations = Vec::new();
+    for path in &backend_files {
+        if is_test_only_rs_file(path) {
+            continue;
+        }
+        let source = fs::read_to_string(path)
+            .unwrap_or_else(|err| panic!("impossibile leggere {}: {err}", path.display()));
+        let prod = strip_rust_comments(production_source_prefix(&source));
+        let rel = path
+            .strip_prefix(workspace_root())
+            .unwrap_or(path)
+            .display();
+        for pattern in forbidden_patterns {
+            if prod.contains(pattern) {
+                violations.push(format!("{rel} -> `{pattern}`"));
+            }
+        }
+    }
+
+    // Then: limiti Wire v5 coerenti con Suite 0x05 e zero controlli firma P-256 hardcoded
+    assert_eq!(VERSIONE_PROTOCOLLO, 5);
+    const {
+        assert!(MASSIMA_DIMENSIONE_FRAME <= 131_072);
+        assert!(MAX_RELAY_BODY_BYTES >= 65_536);
+        assert!(MAX_OFFLINE_PAYLOAD_BYTES >= 98_304);
+    }
+    assert_eq!(MAX_RECONNECT_RECEIPTS_PER_FRAME, 8);
+    assert_eq!(MAX_GROUP_REVOCATIONS_PER_FRAME, 16);
+    assert!(
+        violations.is_empty(),
+        "Trovati controlli hardcoded di lunghezza firma 64 B in backend/src/:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn fitness_8_production_module_size_ceiling() {
+    // Given: tutti i file sorgente di produzione in backend/src/ e protocol/src/
+    const MAX_PROD_LOC: usize = 1_200;
+    let backend_files = collect_rs_files(&backend_root().join("src"));
+    let protocol_files = collect_rs_files(&workspace_root().join("protocol/src"));
+
+    // When: si contano le righe di produzione (prima di #[cfg(test)], escludendo tests.rs)
+    let mut violations = Vec::new();
+    for path in backend_files.iter().chain(protocol_files.iter()) {
+        if is_test_only_rs_file(path) {
+            continue;
+        }
+        let source = fs::read_to_string(path)
+            .unwrap_or_else(|err| panic!("impossibile leggere {}: {err}", path.display()));
+        let prod_loc = production_source_prefix(&source).lines().count();
+        if prod_loc > MAX_PROD_LOC {
+            let rel = path
+                .strip_prefix(workspace_root())
+                .unwrap_or(path)
+                .display();
+            violations.push(format!("{rel}: {prod_loc} righe (max {MAX_PROD_LOC})"));
+        }
+    }
+
+    // Then: ogni modulo di produzione resta <= 1.200 righe
+    assert!(
+        violations.is_empty(),
+        "Moduli di produzione oltre il tetto di {MAX_PROD_LOC} righe:\n{}",
+        violations.join("\n")
     );
 }

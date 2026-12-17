@@ -25,7 +25,7 @@ pub const MAX_OFFLINE_MESSAGES_PER_RECIPIENT: usize = 200;
 pub const MAX_OFFLINE_CONTROL_PER_RECIPIENT: usize = 64;
 pub const MAX_OFFLINE_SYNC_PER_DEVICE: usize = 200;
 /// Envelope ceiling wrapping up to 48 KiB `CorpoCifrato` payloads plus `FrameServer` JSON metadata.
-pub const MAX_OFFLINE_PAYLOAD_BYTES: usize = 64 * 1024;
+pub const MAX_OFFLINE_PAYLOAD_BYTES: usize = 96 * 1024;
 
 const DELETE_BATCH_CHUNK_SIZE: usize = 500;
 

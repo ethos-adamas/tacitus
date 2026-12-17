@@ -4,6 +4,7 @@ use std::{
 };
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use tacitus_protocol::HYBRID_SIGNATURE_LEN;
 
 use crate::{
     application::ports::archivio_relay::{
@@ -475,7 +476,7 @@ fn carica_gruppi_tx(
             if let (Ok(group_id), Ok(creatore_id)) = (
                 GroupId::from_str(&gid_raw),
                 TacitusId::from_str(&creator_raw),
-            ) && firma.len() == 64
+            ) && firma.len() == HYBRID_SIGNATURE_LEN
             {
                 stato.scioglimenti.push(ScioglimentoGruppoPersistito {
                     group_id,

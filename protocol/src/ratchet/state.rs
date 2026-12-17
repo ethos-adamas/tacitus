@@ -1,26 +1,27 @@
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
-use p256::elliptic_curve::zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
-use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
+use sha2::{Digest, Sha256, Sha384};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     ProtocolError,
-    codec::{decode, decode_fixed, decode_secret_fixed, encode, fixed, random_array},
+    codec::{decode, decode_fixed, decode_secret_fixed, encode, fixed},
     error,
     identity::IdentityDocument,
+    pqc::{HYBRID_KEM_CT_LEN, HYBRID_KEM_EK_LEN, HybridKemKeypair, MLKEM768_SEED_LEN},
 };
 
 use super::{MAX_SKIP, PeerSession, SessionState};
 
-const SESSION_STATE_VERSION: u8 = 1;
+const SESSION_STATE_VERSION: u8 = 2;
+const RATCHET_KEM_CONTEXT_DOMAIN: &[u8] = b"tacitus/ratchet-kem/v5\0";
 
 type RatchetKeyPair = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
 
 #[derive(Clone)]
 pub(super) struct SkippedKey {
-    pub(super) ratchet_key: [u8; 32],
+    pub(super) ratchet_id: [u8; 32],
     pub(super) message_number: u32,
     pub(super) message_key: [u8; 32],
 }
@@ -37,9 +38,11 @@ pub(super) struct Ratchet {
     pub(super) peer: IdentityDocument,
     pub(super) session_id: [u8; 16],
     pub(super) root: [u8; 32],
-    pub(super) own_secret: [u8; 32],
-    pub(super) own_public: [u8; 32],
-    pub(super) peer_public: [u8; 32],
+    pub(super) own_kem: HybridKemKeypair,
+    pub(super) own_kem_ek: Vec<u8>,
+    pub(super) peer_kem_ek: Vec<u8>,
+    pub(super) peer_ratchet_id: [u8; 32],
+    pub(super) send_kem_ct: Option<Vec<u8>>,
     pub(super) sending_chain: [u8; 32],
     pub(super) receiving_chain: [u8; 32],
     pub(super) sent: u32,
@@ -51,7 +54,6 @@ pub(super) struct Ratchet {
 impl Drop for Ratchet {
     fn drop(&mut self) {
         self.root.zeroize();
-        self.own_secret.zeroize();
         self.sending_chain.zeroize();
         self.receiving_chain.zeroize();
     }
@@ -70,7 +72,7 @@ impl Ratchet {
             self.receiving_chain.zeroize();
             self.receiving_chain = next_chain;
             next_chain.zeroize();
-            self.store_skipped_key(self.peer_public, self.received, message_key);
+            self.store_skipped_key(self.peer_ratchet_id, self.received, message_key);
             message_key.zeroize();
             self.received += 1;
         }
@@ -79,19 +81,21 @@ impl Ratchet {
 
     pub(super) fn store_skipped_key(
         &mut self,
-        ratchet_key: [u8; 32],
+        ratchet_id: [u8; 32],
         message_number: u32,
         message_key: [u8; 32],
     ) {
-        if let Some(existing) = self.skipped_keys.iter_mut().find(|entry| {
-            entry.ratchet_key == ratchet_key && entry.message_number == message_number
-        }) {
+        if let Some(existing) = self
+            .skipped_keys
+            .iter_mut()
+            .find(|entry| entry.ratchet_id == ratchet_id && entry.message_number == message_number)
+        {
             existing.message_key.zeroize();
             existing.message_key = message_key;
             return;
         }
         self.skipped_keys.push(SkippedKey {
-            ratchet_key,
+            ratchet_id,
             message_number,
             message_key,
         });
@@ -101,28 +105,37 @@ impl Ratchet {
         }
     }
 
-    pub(super) fn ratchet(&mut self, peer_public: [u8; 32]) -> Result<(), ProtocolError> {
-        let shared_recv = checked_dh(&self.own_secret, &peer_public)?;
+    pub(super) fn ratchet(
+        &mut self,
+        peer_kem_ek: Vec<u8>,
+        peer_kem_ct: &[u8],
+    ) -> Result<(), ProtocolError> {
+        HybridKemKeypair::validate_encapsulation_key(&peer_kem_ek)?;
+        let recv_ctx = ratchet_kem_context(&self.session_id, &peer_kem_ek);
+        let shared_recv = self.own_kem.decapsulate(peer_kem_ct, &recv_ctx)?;
         let (next_root, receiving_chain) = ratchet_keys(&self.root, &shared_recv)?;
         drop(shared_recv);
 
-        let next_own_secret = Zeroizing::new(random_array()?);
-        let next_own_public = x25519(*next_own_secret, X25519_BASEPOINT_BYTES);
-        let shared_send = checked_dh(&next_own_secret, &peer_public)?;
+        let next_own_kem = HybridKemKeypair::generate()?;
+        let next_own_ek = next_own_kem.encapsulation_key()?;
+        let send_ctx = ratchet_kem_context(&self.session_id, &next_own_ek);
+        let (next_send_ct, shared_send) = HybridKemKeypair::encapsulate(&peer_kem_ek, &send_ctx)?;
         let (final_root, sending_chain) = ratchet_keys(&next_root, &shared_send)?;
         drop(shared_send);
 
+        let peer_ratchet_id = ratchet_id_for_ek(&peer_kem_ek);
         self.previous_sent = self.sent;
         self.sent = 0;
         self.received = 0;
-        self.peer_public = peer_public;
+        self.peer_kem_ek = peer_kem_ek;
+        self.peer_ratchet_id = peer_ratchet_id;
         self.root.zeroize();
         self.root = *final_root;
         self.receiving_chain.zeroize();
         self.receiving_chain = *receiving_chain;
-        self.own_secret.zeroize();
-        self.own_secret = *next_own_secret;
-        self.own_public = next_own_public;
+        self.own_kem = next_own_kem;
+        self.own_kem_ek = next_own_ek;
+        self.send_kem_ct = Some(next_send_ct);
         self.sending_chain.zeroize();
         self.sending_chain = *sending_chain;
         Ok(())
@@ -139,7 +152,7 @@ struct IdentitySnapshot {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PeerSkippedKeySnapshot {
-    ratchet_key: String,
+    ratchet_id: String,
     message_number: u32,
     message_key: String,
 }
@@ -152,9 +165,12 @@ struct PeerSessionSnapshot {
     peer: IdentitySnapshot,
     session_id: String,
     root: String,
-    own_secret: String,
-    own_public: String,
-    peer_public: String,
+    own_x25519_secret: String,
+    own_mlkem_seed: String,
+    own_kem_ek: String,
+    peer_kem_ek: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    send_kem_ct: Option<String>,
     sending_chain: String,
     receiving_chain: String,
     sent: u32,
@@ -166,7 +182,8 @@ struct PeerSessionSnapshot {
 impl Drop for PeerSessionSnapshot {
     fn drop(&mut self) {
         self.root.zeroize();
-        self.own_secret.zeroize();
+        self.own_x25519_secret.zeroize();
+        self.own_mlkem_seed.zeroize();
         self.sending_chain.zeroize();
         self.receiving_chain.zeroize();
         for entry in &mut self.skipped_keys {
@@ -192,9 +209,11 @@ impl PeerSession {
             },
             session_id: encode(&ratchet.session_id),
             root: encode(&ratchet.root),
-            own_secret: encode(&ratchet.own_secret),
-            own_public: encode(&ratchet.own_public),
-            peer_public: encode(&ratchet.peer_public),
+            own_x25519_secret: encode(ratchet.own_kem.x25519_secret()),
+            own_mlkem_seed: encode(ratchet.own_kem.mlkem_seed()),
+            own_kem_ek: encode(&ratchet.own_kem_ek),
+            peer_kem_ek: encode(&ratchet.peer_kem_ek),
+            send_kem_ct: ratchet.send_kem_ct.as_deref().map(encode),
             sending_chain: encode(&ratchet.sending_chain),
             receiving_chain: encode(&ratchet.receiving_chain),
             sent: ratchet.sent,
@@ -204,7 +223,7 @@ impl PeerSession {
                 .skipped_keys
                 .iter()
                 .map(|entry| PeerSkippedKeySnapshot {
-                    ratchet_key: encode(&entry.ratchet_key),
+                    ratchet_id: encode(&entry.ratchet_id),
                     message_number: entry.message_number,
                     message_key: encode(&entry.message_key),
                 })
@@ -248,19 +267,48 @@ impl PeerSession {
             return Err(error("excessive skipped messages in session state"));
         }
         let session_id = decode_fixed::<16>(&snapshot.session_id, "invalid session")?;
-        let own_public = decode_fixed::<32>(&snapshot.own_public, "invalid ratchet key")?;
-        let peer_public = decode_fixed::<32>(&snapshot.peer_public, "invalid ratchet key")?;
-        if own_public == [0; 32] || peer_public == [0; 32] {
+        let own_kem_ek = decode(&snapshot.own_kem_ek, "invalid ratchet key")?;
+        let peer_kem_ek = decode(&snapshot.peer_kem_ek, "invalid ratchet key")?;
+        if own_kem_ek.len() != HYBRID_KEM_EK_LEN || peer_kem_ek.len() != HYBRID_KEM_EK_LEN {
             return Err(error("invalid ratchet key"));
         }
+        HybridKemKeypair::validate_encapsulation_key(&peer_kem_ek)?;
+
+        let send_kem_ct = match snapshot.send_kem_ct.as_deref() {
+            Some(raw) => {
+                let bytes = decode(raw, "invalid ratchet ciphertext")?;
+                if bytes.len() != HYBRID_KEM_CT_LEN {
+                    return Err(error("invalid ratchet ciphertext"));
+                }
+                Some(bytes)
+            }
+            None => None,
+        };
+
+        let x25519_sk = Zeroizing::new(decode_secret_fixed::<32>(
+            &snapshot.own_x25519_secret,
+            "invalid ratchet key",
+        )?);
+        let mlkem_seed = Zeroizing::new(decode_secret_fixed::<MLKEM768_SEED_LEN>(
+            &snapshot.own_mlkem_seed,
+            "invalid ratchet key",
+        )?);
+        let own_kem = HybridKemKeypair::from_seeds(*x25519_sk, *mlkem_seed)?;
+        if own_kem.encapsulation_key()? != own_kem_ek {
+            return Err(error("invalid ratchet key"));
+        }
+
+        let peer_ratchet_id = ratchet_id_for_ek(&peer_kem_ek);
         let mut ratchet = Ratchet {
             own,
             peer,
             session_id,
             root: [0; 32],
-            own_secret: [0; 32],
-            own_public,
-            peer_public,
+            own_kem,
+            own_kem_ek,
+            peer_kem_ek,
+            peer_ratchet_id,
+            send_kem_ct,
             sending_chain: [0; 32],
             receiving_chain: [0; 32],
             sent: snapshot.sent,
@@ -269,31 +317,26 @@ impl PeerSession {
             skipped_keys: Vec::with_capacity(snapshot.skipped_keys.len()),
         };
         ratchet.root = decode_secret_fixed::<32>(&snapshot.root, "invalid root key")?;
-        ratchet.own_secret =
-            decode_secret_fixed::<32>(&snapshot.own_secret, "invalid ratchet key")?;
-        if x25519(ratchet.own_secret, X25519_BASEPOINT_BYTES) != ratchet.own_public {
-            return Err(error("invalid ratchet key"));
-        }
         ratchet.sending_chain =
             decode_secret_fixed::<32>(&snapshot.sending_chain, "invalid chain key")?;
         ratchet.receiving_chain =
             decode_secret_fixed::<32>(&snapshot.receiving_chain, "invalid chain key")?;
         for entry in &snapshot.skipped_keys {
-            let ratchet_key = decode_fixed::<32>(&entry.ratchet_key, "invalid ratchet key")?;
-            if ratchet_key == [0; 32]
-                || (ratchet_key == ratchet.peer_public && entry.message_number >= ratchet.received)
+            let ratchet_id = decode_fixed::<32>(&entry.ratchet_id, "invalid ratchet key")?;
+            if ratchet_id == [0; 32]
+                || (ratchet_id == ratchet.peer_ratchet_id
+                    && entry.message_number >= ratchet.received)
             {
                 return Err(error("invalid skipped key in session state"));
             }
             if ratchet.skipped_keys.iter().any(|existing| {
-                existing.ratchet_key == ratchet_key
-                    && existing.message_number == entry.message_number
+                existing.ratchet_id == ratchet_id && existing.message_number == entry.message_number
             }) {
                 return Err(error("duplicate skipped key in session state"));
             }
             let message_key = decode_secret_fixed::<32>(&entry.message_key, "invalid message key")?;
             ratchet.skipped_keys.push(SkippedKey {
-                ratchet_key,
+                ratchet_id,
                 message_number: entry.message_number,
                 message_key,
             });
@@ -307,8 +350,22 @@ impl PeerSession {
     }
 }
 
+pub(super) fn ratchet_id_for_ek(ek: &[u8]) -> [u8; 32] {
+    Sha256::digest(ek).into()
+}
+
+pub(super) fn ratchet_kem_context(session_id: &[u8; 16], advertised_ek: &[u8]) -> Vec<u8> {
+    let mut ctx = Vec::with_capacity(
+        RATCHET_KEM_CONTEXT_DOMAIN.len() + session_id.len() + advertised_ek.len(),
+    );
+    ctx.extend_from_slice(RATCHET_KEM_CONTEXT_DOMAIN);
+    ctx.extend_from_slice(session_id);
+    ctx.extend_from_slice(advertised_ek);
+    ctx
+}
+
 pub(super) fn hkdf_key(
-    hkdf: &Hkdf<Sha256>,
+    hkdf: &Hkdf<Sha384>,
     label: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>, ProtocolError> {
     let mut key = Zeroizing::new([0_u8; 32]);
@@ -321,28 +378,23 @@ pub(super) fn ratchet_keys(
     root: &[u8; 32],
     shared: &[u8; 32],
 ) -> Result<RatchetKeyPair, ProtocolError> {
-    let hkdf = Hkdf::<Sha256>::new(Some(root), shared);
+    let hkdf = Hkdf::<Sha384>::new(Some(root), shared);
     Ok((hkdf_key(&hkdf, b"root")?, hkdf_key(&hkdf, b"chain")?))
 }
 
 pub(crate) fn chain_keys(chain: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
-    type HmacSha256 = Hmac<Sha256>;
-    let mut next = HmacSha256::new_from_slice(chain).expect("HMAC accepts any key size");
-    next.update(&[2]);
-    let next: [u8; 32] = next.finalize().into_bytes().into();
-    let mut message = HmacSha256::new_from_slice(chain).expect("HMAC accepts any key size");
-    message.update(&[1]);
-    let message: [u8; 32] = message.finalize().into_bytes().into();
-    (next, message)
-}
+    type HmacSha384 = Hmac<Sha384>;
+    let mut next_mac = HmacSha384::new_from_slice(chain).expect("HMAC accepts any key size");
+    next_mac.update(&[2]);
+    let next_full = next_mac.finalize().into_bytes();
+    let mut next = [0_u8; 32];
+    next.copy_from_slice(&next_full[..32]);
 
-pub(super) fn checked_dh(
-    secret: &[u8; 32],
-    public: &[u8; 32],
-) -> Result<Zeroizing<[u8; 32]>, ProtocolError> {
-    let shared = Zeroizing::new(x25519(*secret, *public));
-    if *shared == [0; 32] {
-        return Err(error("invalid Diffie-Hellman key"));
-    }
-    Ok(shared)
+    let mut msg_mac = HmacSha384::new_from_slice(chain).expect("HMAC accepts any key size");
+    msg_mac.update(&[1]);
+    let msg_full = msg_mac.finalize().into_bytes();
+    let mut message = [0_u8; 32];
+    message.copy_from_slice(&msg_full[..32]);
+
+    (next, message)
 }

@@ -1,9 +1,12 @@
-use tacitus_protocol::{IdentityDocument, parse_tacitus_id, verify_reconnect_receipt};
+use tacitus_protocol::{
+    HYBRID_SIGNATURE_LEN, IdentityDocument, parse_tacitus_id, verify_reconnect_receipt,
+};
 
 use crate::domain::identita::TacitusId;
 
 pub const MASSIMO_BLOCCHI_PER_IDENTITA: usize = 1_024;
 pub const MASSIMO_INTENTI_RICONNESSIONE: usize = 64;
+pub const MAX_RECONNECT_RECEIPTS_PER_FRAME: usize = 8;
 pub const MASSIME_RICHIESTE_CONTATTO_USCENTI: usize = 5;
 pub const MASSIME_RICHIESTE_CONTATTO_ENTRANTI: usize = 10;
 pub const MASSIME_RICHIESTE_CONTATTO_PER_FINESTRA: usize = 10;
@@ -18,26 +21,38 @@ pub enum RispostaRichiestaContatto {
     Blocca,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RicevutaRiconnessione {
     firmatario: TacitusId,
     nickname: String,
     chiave_pubblica: Vec<u8>,
     firma: Vec<u8>,
+    preverifica: Option<(TacitusId, bool)>,
 }
+
+impl PartialEq for RicevutaRiconnessione {
+    fn eq(&self, other: &Self) -> bool {
+        self.firmatario == other.firmatario
+            && self.nickname == other.nickname
+            && self.chiave_pubblica == other.chiave_pubblica
+            && self.firma == other.firma
+    }
+}
+
+impl Eq for RicevutaRiconnessione {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RicevutaNonValida;
 
 impl RicevutaRiconnessione {
-    /// Constructs and validates the signer identity document fields for a reconnect receipt.
+    /// Constructs and validates the signer identity document fields for a suite `0x05` reconnect receipt.
     pub fn new(
         firmatario: TacitusId,
         nickname: &str,
         chiave_pubblica: Vec<u8>,
         firma: Vec<u8>,
     ) -> Result<Self, RicevutaNonValida> {
-        if firma.len() != 64 {
+        if firma.len() != HYBRID_SIGNATURE_LEN {
             return Err(RicevutaNonValida);
         }
         let documento = IdentityDocument::new(nickname, chiave_pubblica.clone())
@@ -50,6 +65,7 @@ impl RicevutaRiconnessione {
             nickname: documento.nickname().to_owned(),
             chiave_pubblica,
             firma,
+            preverifica: None,
         })
     }
 
@@ -57,8 +73,24 @@ impl RicevutaRiconnessione {
         &self.firmatario
     }
 
-    /// Verifies the ECDSA P-256 reconnect signature for the given beneficiary identity.
+    /// Pre-verifies the hybrid reconnect signature off the actor thread and caches the outcome.
+    pub fn preverifica_beneficiario(&mut self, beneficiario: &TacitusId) -> bool {
+        let esito = self.verifica_beneficiario_crittografico(beneficiario);
+        self.preverifica = Some((beneficiario.clone(), esito));
+        esito
+    }
+
+    /// Verifies the suite `0x05` hybrid reconnect signature for the given beneficiary identity.
     pub fn verifica_beneficiario(&self, beneficiario: &TacitusId) -> bool {
+        if let Some((ref atteso, esito)) = self.preverifica
+            && atteso == beneficiario
+        {
+            return esito;
+        }
+        self.verifica_beneficiario_crittografico(beneficiario)
+    }
+
+    fn verifica_beneficiario_crittografico(&self, beneficiario: &TacitusId) -> bool {
         let Ok(beneficiario_bytes) = parse_tacitus_id(beneficiario.as_str()) else {
             return false;
         };

@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
-use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use serde_json::{Value, json};
 use tacitus_backend::{
     application::ports::coordinatore_relay::CoordinatoreRelay,
@@ -15,8 +14,8 @@ use tacitus_backend::{
     },
 };
 use tacitus_protocol::{
-    CONTACT_REQUEST_POW_BITS, IdentityDocument, authentication_payload, parse_tacitus_id,
-    solve_contact_request_pow,
+    CONTACT_REQUEST_POW_BITS, HybridSigningKey, IdentityDocument, authentication_payload,
+    parse_tacitus_id, solve_contact_request_pow,
 };
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tokio_tungstenite::{
@@ -28,7 +27,7 @@ type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct IdentityFixture {
     nickname: String,
-    signing_key: SigningKey,
+    signing_key: HybridSigningKey,
     public_key: Vec<u8>,
     document: IdentityDocument,
     tacitus_id: String,
@@ -39,12 +38,9 @@ impl IdentityFixture {
         let mut bytes = [seed; 32];
         bytes[0] = seed.wrapping_add(1);
         bytes[31] = seed.wrapping_add(3);
-        let signing_key = SigningKey::from_bytes((&bytes).into()).unwrap();
-        let public_key = signing_key
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec();
+        let signing_key =
+            HybridSigningKey::from_parts(bytes, [seed.wrapping_add(100); 32]).unwrap();
+        let public_key = signing_key.public_key().unwrap();
         let document = IdentityDocument::new(nickname, public_key.clone()).unwrap();
         let tacitus_id = tacitus_protocol::format_tacitus_id(document.id());
         Self {
@@ -123,17 +119,18 @@ impl TestServer {
         let nonce = URL_SAFE_NO_PAD
             .decode(challenge["nonce"].as_str().unwrap())
             .unwrap();
-        let sig: Signature = id
+        let sig = id
             .signing_key
-            .sign(&authentication_payload(&id.document, &nonce).unwrap());
+            .sign(&authentication_payload(&id.document, &nonce).unwrap())
+            .unwrap();
         send_json(
             &mut ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "auth.respond",
                 "nickname": id.nickname,
                 "public_key": URL_SAFE_NO_PAD.encode(&id.public_key),
-                "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&sig),
                 "features": ["reconnect_receipt", "groups", "offline_delivery"],
             }),
         )
@@ -141,7 +138,7 @@ impl TestServer {
         send_json(
             &mut ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.blocks.sync",
                 "tacitus_ids": [],
             }),
@@ -207,7 +204,7 @@ async fn richiesta_contatto_asincrona_sopravvive_a_riavvio_e_accetta_con_mittent
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request",
             "request_id": "req-bad",
             "tacitus_id": bob.tacitus_id,
@@ -224,7 +221,7 @@ async fn richiesta_contatto_asincrona_sopravvive_a_riavvio_e_accetta_con_mittent
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request",
             "request_id": "req-good",
             "tacitus_id": bob.tacitus_id,
@@ -251,7 +248,7 @@ async fn richiesta_contatto_asincrona_sopravvive_a_riavvio_e_accetta_con_mittent
     send_json(
         &mut bob_ws2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request.respond",
             "request_id": "resp-accept",
             "tacitus_id": alice.tacitus_id,
@@ -298,7 +295,7 @@ async fn richiesta_reciproca_associa_subito_e_rifiuto_annullamento_blocco_pulisc
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request",
             "request_id": "r1",
             "tacitus_id": bob.tacitus_id,
@@ -318,7 +315,7 @@ async fn richiesta_reciproca_associa_subito_e_rifiuto_annullamento_blocco_pulisc
     send_json(
         &mut bob_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request",
             "request_id": "r2",
             "tacitus_id": alice.tacitus_id,
@@ -333,7 +330,7 @@ async fn richiesta_reciproca_associa_subito_e_rifiuto_annullamento_blocco_pulisc
     send_json(
         &mut carol_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request",
             "request_id": "r3",
             "tacitus_id": alice.tacitus_id,
@@ -353,7 +350,7 @@ async fn richiesta_reciproca_associa_subito_e_rifiuto_annullamento_blocco_pulisc
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request.respond",
             "request_id": "r4",
             "tacitus_id": carol.tacitus_id,
@@ -374,7 +371,7 @@ async fn richiesta_reciproca_associa_subito_e_rifiuto_annullamento_blocco_pulisc
     send_json(
         &mut dave_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request",
             "request_id": "r5",
             "tacitus_id": alice.tacitus_id,
@@ -394,7 +391,7 @@ async fn richiesta_reciproca_associa_subito_e_rifiuto_annullamento_blocco_pulisc
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request.respond",
             "request_id": "r6",
             "tacitus_id": dave.tacitus_id,
@@ -411,7 +408,7 @@ async fn richiesta_reciproca_associa_subito_e_rifiuto_annullamento_blocco_pulisc
     send_json(
         &mut dave_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request",
             "request_id": "r7",
             "tacitus_id": alice.tacitus_id,
@@ -443,7 +440,7 @@ async fn limiti_antispam_5_uscenti_10_entranti_e_rate_limit_10_per_finestra() {
         send_json(
             &mut spam_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.request",
                 "request_id": format!("out-{i}"),
                 "tacitus_id": dummy_id,
@@ -460,7 +457,7 @@ async fn limiti_antispam_5_uscenti_10_entranti_e_rate_limit_10_per_finestra() {
     send_json(
         &mut spam_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request",
             "request_id": "out-6",
             "tacitus_id": dummy_ids[5],
@@ -477,7 +474,7 @@ async fn limiti_antispam_5_uscenti_10_entranti_e_rate_limit_10_per_finestra() {
         send_json(
             &mut spam_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.request.cancel",
                 "request_id": format!("cancel-{i}"),
                 "tacitus_id": dummy_id,
@@ -493,7 +490,7 @@ async fn limiti_antispam_5_uscenti_10_entranti_e_rate_limit_10_per_finestra() {
         send_json(
             &mut spam_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.request",
                 "request_id": format!("out-{i}"),
                 "tacitus_id": dummy_id,
@@ -509,7 +506,7 @@ async fn limiti_antispam_5_uscenti_10_entranti_e_rate_limit_10_per_finestra() {
     send_json(
         &mut spam_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request.cancel",
             "request_id": "cancel-5",
             "tacitus_id": dummy_ids[5],
@@ -524,7 +521,7 @@ async fn limiti_antispam_5_uscenti_10_entranti_e_rate_limit_10_per_finestra() {
     send_json(
         &mut spam_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.request",
             "request_id": "out-11",
             "tacitus_id": dummy_ids[10],
@@ -543,7 +540,7 @@ async fn limiti_antispam_5_uscenti_10_entranti_e_rate_limit_10_per_finestra() {
         send_json(
             &mut ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.request",
                 "request_id": format!("in-{i}"),
                 "tacitus_id": target.tacitus_id,

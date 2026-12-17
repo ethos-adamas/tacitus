@@ -1,8 +1,8 @@
 use std::{fmt, str::FromStr};
 
 use tacitus_protocol::{
-    IdentityDocument, format_group_id, normalize_group_name, parse_group_id, parse_tacitus_id,
-    verify_group_dissolve, verify_group_member, verify_group_revoke,
+    HYBRID_SIGNATURE_LEN, IdentityDocument, format_group_id, normalize_group_name, parse_group_id,
+    parse_tacitus_id, verify_group_dissolve, verify_group_member, verify_group_revoke,
 };
 
 use crate::domain::{
@@ -14,6 +14,7 @@ pub const MASSIMO_GRUPPI_PER_IDENTITA: usize = 16;
 pub const MASSIMO_MEMBRI_PER_GRUPPO: usize = 32;
 pub const MASSIMO_INVITI_PER_GRUPPO: usize = 32;
 pub const MASSIME_REVOCHE_PER_GRUPPO: usize = 256;
+pub const MAX_GROUP_REVOCATIONS_PER_FRAME: usize = 16;
 pub const MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA: usize = 64;
 pub const MASSIMI_GRUPPI_SCIOLTI: usize = 4_096;
 pub const MASSIMI_GRUPPI_IN_MEMORIA: usize = 4_096;
@@ -88,13 +89,13 @@ pub struct RevocaGruppo {
 }
 
 impl RevocaGruppo {
-    /// Constructs a revocation entry enforcing non-zero epoch and 64-byte P-256 signature length.
+    /// Constructs a revocation entry enforcing non-zero epoch and suite `0x05` hybrid signature length.
     pub fn new(
         destinatario: TacitusId,
         epoca: u64,
         firma: Vec<u8>,
     ) -> Result<Self, GruppoNonValido> {
-        if epoca == 0 || firma.len() != 64 {
+        if epoca == 0 || firma.len() != HYBRID_SIGNATURE_LEN {
             return Err(GruppoNonValido);
         }
         Ok(Self {

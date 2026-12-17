@@ -178,6 +178,18 @@ CREATE TABLE IF NOT EXISTS pairing_key_bundles (
 );
 CREATE INDEX IF NOT EXISTS idx_pairing_key_bundles_expires ON pairing_key_bundles (expires_at);
 
+CREATE TABLE IF NOT EXISTS pairing_prekeys (
+    tacitus_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    bundle_json TEXT NOT NULL,
+    commitment_hex TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (tacitus_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pairing_prekeys_expires ON pairing_prekeys (expires_at);
+CREATE INDEX IF NOT EXISTS idx_pairing_prekeys_created ON pairing_prekeys (tacitus_id, created_at);
+
 CREATE TABLE IF NOT EXISTS voice_blobs (
     blob_id TEXT PRIMARY KEY,
     ciphertext BLOB NOT NULL,
@@ -301,7 +313,11 @@ pub(super) fn migra_schema_conn(conn: &mut Connection) -> Result<(), ErroreStora
          CREATE INDEX IF NOT EXISTS idx_group_members_tacitus_id
             ON group_members (tacitus_id);
          CREATE INDEX IF NOT EXISTS idx_group_invites_creator_id
-            ON group_invites (creator_id);",
+            ON group_invites (creator_id);
+         CREATE INDEX IF NOT EXISTS idx_pairing_prekeys_expires
+            ON pairing_prekeys (expires_at);
+         CREATE INDEX IF NOT EXISTS idx_pairing_prekeys_created
+            ON pairing_prekeys (tacitus_id, created_at);",
     )?;
     Ok(())
 }

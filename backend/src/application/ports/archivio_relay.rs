@@ -111,6 +111,13 @@ pub struct PairingKeyBundlePersistito {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingPrekeyRecord {
+    pub bundle_json: String,
+    pub commitment_hex: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PushSubscriptionRecord {
     pub id: i64,
     pub tacitus_id: TacitusId,
@@ -356,6 +363,29 @@ pub trait ArchivioDispositivi: Send + Sync {
         device_id: &DeviceId,
         ora: i64,
     ) -> Result<Option<String>, ErroreArchivio>;
+
+    fn salva_pairing_prekey(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        bundle_json: &str,
+        commitment_hex: &str,
+        ora: i64,
+        expires_at: i64,
+    ) -> Result<(), ErroreArchivio>;
+
+    fn leggi_pairing_prekey(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        ora: i64,
+    ) -> Result<Option<PairingPrekeyRecord>, ErroreArchivio>;
+
+    fn elimina_pairing_prekey(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+    ) -> Result<(), ErroreArchivio>;
 }
 
 /// Port ristretto per la coda cifrata temporanea offline.

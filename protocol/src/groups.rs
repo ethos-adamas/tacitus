@@ -1,17 +1,11 @@
 #[cfg(feature = "client-crypto")]
-use p256::{
-    ecdsa::{
-        Signature, SigningKey, VerifyingKey,
-        signature::{MultipartSigner, MultipartVerifier},
-    },
-    elliptic_curve::zeroize::Zeroize,
-};
-#[cfg(feature = "client-crypto")]
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "client-crypto")]
 use std::collections::BTreeMap;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
+#[cfg(feature = "client-crypto")]
+use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(feature = "client-crypto")]
 use crate::codec::{decode, decode_fixed, decode_secret_fixed, encode, random_array};
@@ -19,6 +13,11 @@ use crate::codec::{fixed, format_tacitus_id, parse_tacitus_id};
 #[cfg(feature = "client-crypto")]
 use crate::identity::VERSION;
 use crate::identity::{IdentityDocument, verify_signature};
+#[cfg(feature = "client-crypto")]
+use crate::pqc::{
+    HYBRID_SIGNATURE_LEN, HybridSigningKey, MLDSA65_SEED_LEN, validate_hybrid_public_key,
+    verify_hybrid_signature,
+};
 #[cfg(feature = "client-crypto")]
 use crate::ratchet::{
     CONTENT_VERSION, DecryptedMessage, PADDING_BUCKETS, aead_encrypt, chain_keys,
@@ -32,14 +31,14 @@ use crate::{ProtocolError, error};
 pub const MIN_GROUP_NAME_CHARS: usize = 3;
 pub const MAX_GROUP_NAME_CHARS: usize = 32;
 #[cfg(feature = "client-crypto")]
-const STATE_VERSION: u8 = 1;
+const STATE_VERSION: u8 = 2;
 #[cfg(feature = "client-crypto")]
 const MAX_SKIP: u32 = 64;
 const GROUP_MEMBER_DOMAIN: &[u8] = b"tacitus/group-member/v1\0";
 const GROUP_REVOKE_DOMAIN: &[u8] = b"tacitus/group-revoke/v1\0";
 const GROUP_DISSOLVE_DOMAIN: &[u8] = b"tacitus/group-dissolve/v1\0";
 #[cfg(feature = "client-crypto")]
-const GROUP_MSG_DOMAIN: &[u8] = b"tacitus/group-msg/v1\0";
+const GROUP_MSG_DOMAIN: &[u8] = b"tacitus/group-msg/v5\0";
 
 /// Generates a random 128-bit Group ID formatted in Crockford Base32 (`5-5-5-5-6`).
 #[cfg(feature = "client-crypto")]
@@ -171,7 +170,7 @@ pub fn verify_group_dissolve(
     verify_signature(creator, &payload, signature)
 }
 
-/// Per-group sending chain state and ephemeral P-256 signing key for Sender Keys.
+/// Per-group sending chain state and ephemeral suite `0x05` hybrid signing key for Sender Keys.
 #[cfg(feature = "client-crypto")]
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub struct GroupSenderKey {
@@ -180,7 +179,7 @@ pub struct GroupSenderKey {
     key_id: [u8; 16],
     chain_key: [u8; 32],
     iteration: u32,
-    signing_key: SigningKey,
+    signing_key: HybridSigningKey,
 }
 
 #[cfg(feature = "client-crypto")]
@@ -192,13 +191,13 @@ impl Drop for GroupSenderKey {
 
 #[cfg(feature = "client-crypto")]
 impl GroupSenderKey {
-    /// Creates a fresh Sender Key with random `key_id`, `chain_key`, `iteration = 0`, and ephemeral P-256 signing key.
+    /// Creates a fresh Sender Key with random `key_id`, `chain_key`, `iteration = 0`, and ephemeral hybrid signing key.
     pub fn new(group_id: &[u8], sender_id: &[u8]) -> Result<Self, ProtocolError> {
         let group_id = fixed::<16>(group_id, "invalid Group ID")?;
         let sender_id = fixed::<16>(sender_id, "invalid sender identity")?;
         let key_id = random_array::<16>()?;
         let chain_key = random_array::<32>()?;
-        let signing_key = generate_ephemeral_signing_key()?;
+        let signing_key = HybridSigningKey::generate()?;
         Ok(Self {
             group_id,
             sender_id,
@@ -225,14 +224,9 @@ impl GroupSenderKey {
         self.iteration
     }
 
-    /// Serializes the current sender chain state and verifying key for pairwise distribution.
+    /// Serializes the current sender chain state and hybrid verifying key (`2_018 B`) for pairwise distribution.
     pub fn distribution_json(&self) -> Result<String, ProtocolError> {
-        let signing_public = self
-            .signing_key
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec();
+        let signing_public = self.signing_key.public_key()?;
         let mut distribution = SenderKeyDistribution {
             group_id: format_group_id(&self.group_id),
             sender_id: format_tacitus_id(&self.sender_id),
@@ -246,9 +240,8 @@ impl GroupSenderKey {
         encoded.map_err(|_| error("cannot encode sender key distribution"))
     }
 
-    /// Serializes the full sender key state (including signing secret) for encrypted local persistence.
+    /// Serializes the full sender key state (`32 B` P-256 scalar + `32 B` ML-DSA-65 seed) for encrypted local persistence.
     pub fn export_state_json(&self) -> Result<String, ProtocolError> {
-        let mut signing_bytes = self.signing_key.to_bytes();
         let snapshot = GroupSenderKeySnapshot {
             version: STATE_VERSION,
             group_id: format_group_id(&self.group_id),
@@ -256,9 +249,9 @@ impl GroupSenderKey {
             key_id: encode(&self.key_id),
             chain_key: encode(&self.chain_key),
             iteration: self.iteration,
-            signing_secret: encode(signing_bytes.as_slice()),
+            p256_secret: encode(self.signing_key.p256_secret()),
+            mldsa_seed: encode(self.signing_key.mldsa_seed()),
         };
-        signing_bytes.zeroize();
         serde_json::to_string(&snapshot).map_err(|_| error("cannot encode sender key state"))
     }
 
@@ -282,18 +275,25 @@ impl GroupSenderKey {
         }
         let key_id = decode_fixed::<16>(&snapshot.key_id, "invalid sender key id")?;
         let mut chain_key = decode_secret_fixed::<32>(&snapshot.chain_key, "invalid chain key")?;
-        let mut signing_bytes =
-            match decode_secret_fixed::<32>(&snapshot.signing_secret, "invalid sender signing key")
-            {
-                Ok(bytes) => bytes,
+        let p256_secret =
+            match decode_secret_fixed::<32>(&snapshot.p256_secret, "invalid sender signing key") {
+                Ok(bytes) => Zeroizing::new(bytes),
                 Err(err) => {
                     chain_key.zeroize();
                     return Err(err);
                 }
             };
-        let signing_result = SigningKey::from_slice(&signing_bytes);
-        signing_bytes.zeroize();
-        let signing_key = match signing_result {
+        let mldsa_seed = match decode_secret_fixed::<MLDSA65_SEED_LEN>(
+            &snapshot.mldsa_seed,
+            "invalid sender signing key",
+        ) {
+            Ok(bytes) => Zeroizing::new(bytes),
+            Err(err) => {
+                chain_key.zeroize();
+                return Err(err);
+            }
+        };
+        let signing_key = match HybridSigningKey::from_parts(*p256_secret, *mldsa_seed) {
             Ok(key) => key,
             Err(_) => {
                 chain_key.zeroize();
@@ -391,9 +391,9 @@ impl GroupSenderKey {
                     return Err(err);
                 }
             };
-            let signature: Signature = match self
+            let signature = match self
                 .signing_key
-                .try_multipart_sign(&[&associated_data, &ciphertext])
+                .sign_with_domain(&associated_data, &ciphertext)
             {
                 Ok(signature) => signature,
                 Err(_) => {
@@ -404,7 +404,7 @@ impl GroupSenderKey {
             let body = match serde_json::to_string(&GroupMessageEnvelope {
                 header,
                 ciphertext: encode(&ciphertext),
-                signature: encode(signature.to_bytes().as_slice()),
+                signature: encode(&signature),
             }) {
                 Ok(body) => body,
                 Err(_) => {
@@ -439,7 +439,7 @@ pub struct GroupReceiverKey {
     key_id: [u8; 16],
     chain_key: [u8; 32],
     iteration: u32,
-    signing_public: VerifyingKey,
+    signing_public: Vec<u8>,
     skipped_keys: BTreeMap<u32, [u8; 32]>,
 }
 
@@ -507,7 +507,6 @@ impl GroupReceiverKey {
 
     /// Serializes the receiver key state (including bounded `skipped_keys`) for encrypted local persistence.
     pub fn export_state_json(&self) -> Result<String, ProtocolError> {
-        let signing_public = self.signing_public.to_sec1_point(false).as_bytes().to_vec();
         let snapshot = GroupReceiverKeySnapshot {
             version: STATE_VERSION,
             group_id: format_group_id(&self.group_id),
@@ -515,7 +514,7 @@ impl GroupReceiverKey {
             key_id: encode(&self.key_id),
             chain_key: encode(&self.chain_key),
             iteration: self.iteration,
-            signing_public: encode(&signing_public),
+            signing_public: encode(&self.signing_public),
             skipped_keys: self
                 .skipped_keys
                 .iter()
@@ -574,7 +573,7 @@ impl GroupReceiverKey {
         Ok(receiver)
     }
 
-    /// Verifies the ephemeral P-256 signature, rejects replay or excessive skip (`> 64`), and decrypts the message.
+    /// Verifies the ephemeral hybrid `0x05` signature, rejects replay or excessive skip (`> 64`), and decrypts the message.
     pub fn decrypt(&mut self, body: &str) -> Result<DecryptedMessage, ProtocolError> {
         let envelope: GroupMessageEnvelope =
             serde_json::from_str(body).map_err(|_| error("invalid group message envelope"))?;
@@ -593,12 +592,17 @@ impl GroupReceiverKey {
         }
         let nonce = decode_fixed::<12>(&envelope.header.nonce, "invalid nonce")?;
         let associated_data = envelope.header.associated_data()?;
-        let signature_bytes = decode_fixed::<64>(&envelope.signature, "invalid message signature")?;
-        let signature = Signature::from_slice(&signature_bytes)
-            .map_err(|_| error("invalid message signature"))?;
-        self.signing_public
-            .multipart_verify(&[&associated_data, &ciphertext], &signature)
-            .map_err(|_| error("group message signature verification failed"))?;
+        let signature_bytes = decode(&envelope.signature, "invalid message signature")?;
+        if signature_bytes.len() != HYBRID_SIGNATURE_LEN {
+            return Err(error("invalid message signature"));
+        }
+        verify_hybrid_signature(
+            &self.signing_public,
+            &associated_data,
+            &ciphertext,
+            &signature_bytes,
+        )
+        .map_err(|_| error("group message signature verification failed"))?;
 
         let msg_iter = envelope.header.iteration;
         if msg_iter < self.iteration {
@@ -951,14 +955,16 @@ struct GroupSenderKeySnapshot {
     key_id: String,
     chain_key: String,
     iteration: u32,
-    signing_secret: String,
+    p256_secret: String,
+    mldsa_seed: String,
 }
 
 #[cfg(feature = "client-crypto")]
 impl Drop for GroupSenderKeySnapshot {
     fn drop(&mut self) {
         self.chain_key.zeroize();
-        self.signing_secret.zeroize();
+        self.p256_secret.zeroize();
+        self.mldsa_seed.zeroize();
     }
 }
 
@@ -1031,12 +1037,10 @@ struct GroupMessageEnvelope {
 }
 
 #[cfg(feature = "client-crypto")]
-fn decode_signing_public(encoded: &str) -> Result<VerifyingKey, ProtocolError> {
+fn decode_signing_public(encoded: &str) -> Result<Vec<u8>, ProtocolError> {
     let signing_bytes = decode(encoded, "invalid sender signing key")?;
-    if signing_bytes.len() != 65 || signing_bytes[0] != 0x04 {
-        return Err(error("invalid sender signing key"));
-    }
-    VerifyingKey::from_sec1_bytes(&signing_bytes).map_err(|_| error("invalid sender signing key"))
+    validate_hybrid_public_key(&signing_bytes).map_err(|_| error("invalid sender signing key"))?;
+    Ok(signing_bytes)
 }
 
 fn check_epoch(epoch: u64) -> Result<(), ProtocolError> {
@@ -1046,27 +1050,13 @@ fn check_epoch(epoch: u64) -> Result<(), ProtocolError> {
     Ok(())
 }
 
-#[cfg(feature = "client-crypto")]
-fn generate_ephemeral_signing_key() -> Result<SigningKey, ProtocolError> {
-    for _ in 0..32 {
-        let mut bytes = random_array::<32>()?;
-        let candidate = SigningKey::from_slice(&bytes);
-        bytes.zeroize();
-        if let Ok(key) = candidate {
-            return Ok(key);
-        }
-    }
-    Err(error("random generator unavailable"))
-}
-
 #[cfg(all(test, feature = "client-crypto"))]
 mod tests {
     use super::*;
-    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
 
     fn test_member(nickname: &str) -> IdentityDocument {
-        let key = SigningKey::generate();
-        let public_key = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+        let key = HybridSigningKey::generate().unwrap();
+        let public_key = key.public_key().unwrap();
         IdentityDocument::new(nickname, public_key).unwrap()
     }
 

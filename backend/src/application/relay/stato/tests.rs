@@ -1,7 +1,6 @@
-use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use tacitus_protocol::{
-    CONTACT_REQUEST_POW_BITS, IdentityDocument, device_certificate_payload, generate_device_id,
-    parse_device_id, solve_contact_request_pow,
+    CONTACT_REQUEST_POW_BITS, HybridSigningKey, IdentityDocument, device_certificate_payload,
+    generate_device_id, parse_device_id, solve_contact_request_pow,
 };
 
 use super::*;
@@ -19,12 +18,8 @@ use crate::{
 fn pulizia_periodica_rimuove_pairing_key_bundles_e_cronologia_richieste_scadute() {
     // Given: an authenticated identity with a pending pairing key bundle and contact request rate-limit history
     let mut relay = Relay::default();
-    let alice_sk = SigningKey::from_bytes((&[11_u8; 32]).into()).unwrap();
-    let alice_pk = alice_sk
-        .verifying_key()
-        .to_sec1_point(false)
-        .as_bytes()
-        .to_vec();
+    let alice_sk = HybridSigningKey::from_parts([11_u8; 32], [111_u8; 32]).unwrap();
+    let alice_pk = alice_sk.public_key().unwrap();
     let alice_doc = IdentityDocument::new("alice", alice_pk.clone()).unwrap();
     let alice_tid = TacitusId::from_bytes(*alice_doc.id());
     let alice_id =
@@ -46,15 +41,13 @@ fn pulizia_periodica_rimuove_pairing_key_bundles_e_cronologia_richieste_scadute(
     let dev2_str = generate_device_id().unwrap();
     let dev2 = DeviceId::parse(&dev2_str).unwrap();
     let dev2_bytes = parse_device_id(&dev2_str).unwrap();
-    let dev2_sk = SigningKey::from_bytes((&[12_u8; 32]).into()).unwrap();
-    let dev2_pk = dev2_sk
-        .verifying_key()
-        .to_sec1_point(false)
-        .as_bytes()
-        .to_vec();
-    let cert_sig: Signature = alice_sk.sign(
-        &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap(),
-    );
+    let dev2_sk = HybridSigningKey::from_parts([12_u8; 32], [112_u8; 32]).unwrap();
+    let dev2_pk = dev2_sk.public_key().unwrap();
+    let cert_sig = alice_sk
+        .sign(
+            &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap(),
+        )
+        .unwrap();
     relay
         .esegui(ComandoRelay::AutorizzaDispositivo {
             sessione: session.clone(),
@@ -64,7 +57,7 @@ fn pulizia_periodica_rimuove_pairing_key_bundles_e_cronologia_richieste_scadute(
                 label: "Phone".to_owned(),
                 device_public_key: dev2_pk,
                 epoch: 1,
-                autorizzazione: FirmaAutorizzazione::diretta(cert_sig.to_bytes().to_vec()).unwrap(),
+                autorizzazione: FirmaAutorizzazione::diretta(cert_sig).unwrap(),
             },
             key_bundle: Some("opaque-key-bundle".to_owned()),
         })
@@ -133,15 +126,13 @@ fn scadenze_ttl_deterministiche_con_orologio_fisso_senza_sleep() {
     let dev2_str = generate_device_id().unwrap();
     let dev2 = DeviceId::parse(&dev2_str).unwrap();
     let dev2_bytes = parse_device_id(&dev2_str).unwrap();
-    let dev2_sk = SigningKey::from_bytes((&[63_u8; 32]).into()).unwrap();
-    let dev2_pk = dev2_sk
-        .verifying_key()
-        .to_sec1_point(false)
-        .as_bytes()
-        .to_vec();
-    let cert_sig: Signature = alice_sk.sign(
-        &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap(),
-    );
+    let dev2_sk = HybridSigningKey::from_parts([63_u8; 32], [163_u8; 32]).unwrap();
+    let dev2_pk = dev2_sk.public_key().unwrap();
+    let cert_sig = alice_sk
+        .sign(
+            &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap(),
+        )
+        .unwrap();
     relay
         .esegui(ComandoRelay::AutorizzaDispositivo {
             sessione: session.clone(),
@@ -151,7 +142,7 @@ fn scadenze_ttl_deterministiche_con_orologio_fisso_senza_sleep() {
                 label: "Phone".to_owned(),
                 device_public_key: dev2_pk,
                 epoch: 1,
-                autorizzazione: FirmaAutorizzazione::diretta(cert_sig.to_bytes().to_vec()).unwrap(),
+                autorizzazione: FirmaAutorizzazione::diretta(cert_sig).unwrap(),
             },
             key_bundle: Some("deterministic-bundle".to_owned()),
         })
@@ -580,6 +571,38 @@ impl crate::application::ports::archivio_relay::ArchivioDispositivi for Counting
     ) -> Result<Option<String>, ErroreArchivio> {
         Ok(None)
     }
+
+    fn salva_pairing_prekey(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _bundle_json: &str,
+        _commitment_hex: &str,
+        _ora: i64,
+        _expires_at: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn leggi_pairing_prekey(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _ora: i64,
+    ) -> Result<
+        Option<crate::application::ports::archivio_relay::PairingPrekeyRecord>,
+        ErroreArchivio,
+    > {
+        Ok(None)
+    }
+
+    fn elimina_pairing_prekey(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
 }
 
 impl crate::application::ports::archivio_relay::ArchivioGruppi for CountingArchivio {
@@ -931,9 +954,12 @@ impl ArchivioRelay for CountingArchivio {
     }
 }
 
-fn make_identity(seed: u8, nick: &str) -> (SigningKey, IdentityDocument, IdentitaAutenticata) {
-    let sk = SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
-    let pk = sk.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+fn make_identity(
+    seed: u8,
+    nick: &str,
+) -> (HybridSigningKey, IdentityDocument, IdentitaAutenticata) {
+    let sk = HybridSigningKey::from_parts([seed; 32], [seed.wrapping_add(100); 32]).unwrap();
+    let pk = sk.public_key().unwrap();
     let doc = IdentityDocument::new(nick, pk.clone()).unwrap();
     let tid = TacitusId::from_bytes(*doc.id());
     let id = IdentitaAutenticata::new(tid, nick.to_owned(), pk).unwrap();
@@ -1019,9 +1045,12 @@ fn reverse_indexes_meta_cache_and_batch_group_enqueue_stay_consistent() {
     let gid_bytes = parse_group_id(&gid_str).unwrap();
     let gid = GroupId::from_bytes(gid_bytes);
     let nome = NomeGruppo::parse("PerfTeam").unwrap();
-    let alice_sig: Signature = alice_sk.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "PerfTeam").unwrap(),
-    );
+    let alice_sig = alice_sk
+        .sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "PerfTeam")
+                .unwrap(),
+        )
+        .unwrap();
     relay
         .esegui(ComandoRelay::UniscitiAlGruppo {
             sessione: s_alice.clone(),
@@ -1033,7 +1062,7 @@ fn reverse_indexes_meta_cache_and_batch_group_enqueue_stay_consistent() {
             creatore_identity_nickname: Some("alice".to_owned()),
             creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
             epoca: 1,
-            firma: alice_sig.to_bytes().to_vec(),
+            firma: alice_sig.clone(),
             revoche: vec![],
         })
         .unwrap();
@@ -1047,9 +1076,11 @@ fn reverse_indexes_meta_cache_and_batch_group_enqueue_stay_consistent() {
     .into_iter()
     .enumerate()
     {
-        let inv_sig: Signature = alice_sk.sign(
-            &group_member_payload(&gid_bytes, alice_doc.id(), doc.id(), 1, "PerfTeam").unwrap(),
-        );
+        let inv_sig = alice_sk
+            .sign(
+                &group_member_payload(&gid_bytes, alice_doc.id(), doc.id(), 1, "PerfTeam").unwrap(),
+            )
+            .unwrap();
         relay
             .esegui(ComandoRelay::InviaInvitoGruppo {
                 sessione: s_alice.clone(),
@@ -1061,7 +1092,7 @@ fn reverse_indexes_meta_cache_and_batch_group_enqueue_stay_consistent() {
                 creatore_identity_nickname: Some("alice".to_owned()),
                 creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
                 epoca: 1,
-                firma: inv_sig.to_bytes().to_vec(),
+                firma: inv_sig,
             })
             .unwrap();
         verifica_invarianti_indici(&relay);
@@ -1107,7 +1138,7 @@ fn reverse_indexes_meta_cache_and_batch_group_enqueue_stay_consistent() {
             creatore_identity_nickname: Some("alice".to_owned()),
             creatore_chiave_pubblica: alice_doc.public_key().to_vec(),
             epoca: 1,
-            firma: alice_sig.to_bytes().to_vec(),
+            firma: alice_sig,
             revoche: vec![],
         })
         .unwrap();
@@ -1139,15 +1170,16 @@ fn reverse_indexes_meta_cache_and_batch_group_enqueue_stay_consistent() {
     )));
 
     // When: Alice updates nickname, blocks Bob, and dissolves the group
-    let nick_sig: Signature =
-        alice_sk.sign(&nickname_update_payload(alice_doc.id(), "alice_fast", 100).unwrap());
+    let nick_sig = alice_sk
+        .sign(&nickname_update_payload(alice_doc.id(), "alice_fast", 100).unwrap())
+        .unwrap();
     relay
         .esegui(ComandoRelay::AggiornaNickname {
             sessione: s_alice_2.clone(),
             richiesta: Some(RichiestaId::new("nick-1").unwrap()),
             nickname: Nickname::parse("alice_fast").unwrap(),
             updated_at: 100,
-            firma: nick_sig.to_bytes().to_vec(),
+            firma: nick_sig,
         })
         .unwrap();
     assert_eq!(
@@ -1168,14 +1200,15 @@ fn reverse_indexes_meta_cache_and_batch_group_enqueue_stay_consistent() {
         .unwrap();
     verifica_invarianti_indici(&relay);
 
-    let diss_sig: Signature =
-        alice_sk.sign(&group_dissolve_payload(&gid_bytes, alice_doc.id()).unwrap());
+    let diss_sig = alice_sk
+        .sign(&group_dissolve_payload(&gid_bytes, alice_doc.id()).unwrap())
+        .unwrap();
     relay
         .esegui(ComandoRelay::EliminaGruppo {
             sessione: s_alice_2,
             richiesta: RichiestaId::new("del-g").unwrap(),
             group_id: gid,
-            firma: diss_sig.to_bytes().to_vec(),
+            firma: diss_sig,
         })
         .unwrap();
     verifica_invarianti_indici(&relay);

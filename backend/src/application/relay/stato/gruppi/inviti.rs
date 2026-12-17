@@ -522,7 +522,14 @@ impl Relay {
 
         let nome = gruppo.nome.clone();
         let stato_membri = Self::membri_stato_ordinati(gruppo);
-        let stato_revoche = Self::revoche_ordinate(gruppo);
+        let tutte_revoche = Self::revoche_ordinate(gruppo);
+        let totale_revoche = (tutte_revoche.len()
+            > crate::domain::gruppi::MAX_GROUP_REVOCATIONS_PER_FRAME)
+            .then_some(tutte_revoche.len());
+        let stato_revoche = tutte_revoche
+            .into_iter()
+            .take(crate::domain::gruppi::MAX_GROUP_REVOCATIONS_PER_FRAME)
+            .collect();
         let device_ids_mittente = Self::gruppo_device_ids_ordinati(gruppo, &mittente);
         let altre_sessioni_online: Vec<SessionId> = Self::gruppo_sessioni_tutte(gruppo)
             .into_iter()
@@ -539,6 +546,7 @@ impl Relay {
                 creatore_id: creatore_id.clone(),
                 membri: stato_membri,
                 revoche: stato_revoche,
+                totale_revoche,
             },
         }];
 

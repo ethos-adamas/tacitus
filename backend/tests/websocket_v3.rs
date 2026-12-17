@@ -1,6 +1,5 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
-use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use serde_json::{Value, json};
 use tacitus_backend::{
     application::ports::coordinatore_relay::CoordinatoreRelay,
@@ -8,7 +7,7 @@ use tacitus_backend::{
         actors::avvia_relay_actor, configurazione::Configurazione, websocket::crea_router,
     },
 };
-use tacitus_protocol::{IdentityDocument, authentication_payload};
+use tacitus_protocol::{HybridSigningKey, IdentityDocument, authentication_payload};
 use tokio::{net::TcpListener, sync::oneshot};
 use tokio_tungstenite::{
     connect_async,
@@ -52,12 +51,8 @@ async fn autentica_una_sessione_solo_dopo_la_sincronizzazione_dei_blocchi() {
         .headers_mut()
         .insert("origin", HeaderValue::from_static("http://localhost"));
     let (mut socket, _) = connect_async(richiesta).await.unwrap();
-    let signing_key = SigningKey::from_bytes((&[7_u8; 32]).into()).unwrap();
-    let public_key = signing_key
-        .verifying_key()
-        .to_sec1_point(false)
-        .as_bytes()
-        .to_vec();
+    let signing_key = HybridSigningKey::from_parts([7_u8; 32], [107_u8; 32]).unwrap();
+    let public_key = signing_key.public_key().unwrap();
     let identity = IdentityDocument::new("Alice", public_key.clone()).unwrap();
 
     // When
@@ -75,16 +70,17 @@ async fn autentica_una_sessione_solo_dopo_la_sincronizzazione_dei_blocchi() {
     let nonce = URL_SAFE_NO_PAD
         .decode(challenge["nonce"].as_str().unwrap())
         .unwrap();
-    let signature: Signature =
-        signing_key.sign(&authentication_payload(&identity, &nonce).unwrap());
+    let signature = signing_key
+        .sign(&authentication_payload(&identity, &nonce).unwrap())
+        .unwrap();
     socket
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "auth.respond",
                 "nickname": "Alice",
                 "public_key": URL_SAFE_NO_PAD.encode(public_key),
-                "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&signature),
             })
             .to_string()
             .into(),
@@ -93,7 +89,7 @@ async fn autentica_una_sessione_solo_dopo_la_sincronizzazione_dei_blocchi() {
         .unwrap();
     socket
         .send(Message::Text(
-            json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] })
+            json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] })
                 .to_string()
                 .into(),
         ))
@@ -113,7 +109,7 @@ async fn autentica_una_sessione_solo_dopo_la_sincronizzazione_dei_blocchi() {
 
     // Then
     assert_eq!(challenge["type"], "auth.challenge");
-    assert_eq!(challenge["v"], 4);
+    assert_eq!(challenge["v"], 5);
     assert_eq!(ready["type"], "auth.ready");
     assert_eq!(ready["nickname"], "alice");
 
@@ -354,7 +350,7 @@ async fn connetti_e_autentica(
     blocks: Vec<&str>,
 ) -> (
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    SigningKey,
+    HybridSigningKey,
     IdentityDocument,
 ) {
     let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
@@ -362,12 +358,9 @@ async fn connetti_e_autentica(
         .headers_mut()
         .insert("origin", HeaderValue::from_static("http://localhost"));
     let (mut socket, _) = connect_async(request).await.unwrap();
-    let signing_key = SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
-    let public_key = signing_key
-        .verifying_key()
-        .to_sec1_point(false)
-        .as_bytes()
-        .to_vec();
+    let signing_key =
+        HybridSigningKey::from_parts([seed; 32], [seed.wrapping_add(100); 32]).unwrap();
+    let public_key = signing_key.public_key().unwrap();
     let identity = IdentityDocument::new(nickname, public_key.clone()).unwrap();
     let challenge: Value = serde_json::from_str(
         socket
@@ -383,14 +376,15 @@ async fn connetti_e_autentica(
     let nonce = URL_SAFE_NO_PAD
         .decode(challenge["nonce"].as_str().unwrap())
         .unwrap();
-    let signature: Signature =
-        signing_key.sign(&authentication_payload(&identity, &nonce).unwrap());
+    let signature = signing_key
+        .sign(&authentication_payload(&identity, &nonce).unwrap())
+        .unwrap();
     let mut respond = json!({
-        "v": 4,
+        "v": 5,
         "type": "auth.respond",
         "nickname": nickname,
         "public_key": URL_SAFE_NO_PAD.encode(&public_key),
-        "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(&signature),
     });
     if let Some(features) = features {
         respond["features"] = json!(features);
@@ -401,7 +395,7 @@ async fn connetti_e_autentica(
         .unwrap();
     socket
         .send(Message::Text(
-            json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": blocks })
+            json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": blocks })
                 .to_string()
                 .into(),
         ))
@@ -480,7 +474,7 @@ async fn negoziazione_capability_tra_1_4_0_e_2_0_0_preserva_retrocompatibilita()
     legacy_socket
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.add",
                 "request_id": "r1",
                 "tacitus_id": tacitus_protocol::format_tacitus_id(modern_id.id()),
@@ -496,7 +490,7 @@ async fn negoziazione_capability_tra_1_4_0_e_2_0_0_preserva_retrocompatibilita()
     modern_socket
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.add",
                 "request_id": "r2",
                 "tacitus_id": tacitus_protocol::format_tacitus_id(legacy_id.id()),
@@ -579,18 +573,21 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     )
     .await;
 
-    let bob_sig: Signature =
-        bob_key.sign(&reconnect_receipt_payload(alice_doc.id(), bob_doc.id()).unwrap());
-    let carol_sig: Signature =
-        carol_key.sign(&reconnect_receipt_payload(alice_doc.id(), carol_doc.id()).unwrap());
-    let alice_self_sig: Signature =
-        alice_key.sign(&reconnect_receipt_payload(carol_doc.id(), alice_doc.id()).unwrap());
+    let bob_sig = bob_key
+        .sign(&reconnect_receipt_payload(alice_doc.id(), bob_doc.id()).unwrap())
+        .unwrap();
+    let carol_sig = carol_key
+        .sign(&reconnect_receipt_payload(alice_doc.id(), carol_doc.id()).unwrap())
+        .unwrap();
+    let alice_self_sig = alice_key
+        .sign(&reconnect_receipt_payload(carol_doc.id(), alice_doc.id()).unwrap())
+        .unwrap();
 
     // When: Alice sends contact.reconnect.sync with Bob (blocked), invalid, self, and Carol (valid)
     alice_socket
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-a1",
                 "contacts": [
@@ -598,25 +595,25 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
                         "tacitus_id": format_tacitus_id(bob_doc.id()),
                         "nickname": "bob",
                         "public_key": URL_SAFE_NO_PAD.encode(bob_doc.public_key()),
-                        "signature": URL_SAFE_NO_PAD.encode(bob_sig.to_bytes()),
+                        "signature": URL_SAFE_NO_PAD.encode(&bob_sig),
                     },
                     {
                         "tacitus_id": format_tacitus_id(carol_doc.id()),
                         "nickname": "carol",
                         "public_key": URL_SAFE_NO_PAD.encode(carol_doc.public_key()),
-                        "signature": URL_SAFE_NO_PAD.encode(bob_sig.to_bytes()),
+                        "signature": URL_SAFE_NO_PAD.encode(&bob_sig),
                     },
                     {
                         "tacitus_id": alice_tid,
                         "nickname": "alice",
                         "public_key": URL_SAFE_NO_PAD.encode(alice_doc.public_key()),
-                        "signature": URL_SAFE_NO_PAD.encode(alice_self_sig.to_bytes()),
+                        "signature": URL_SAFE_NO_PAD.encode(&alice_self_sig),
                     },
                     {
                         "tacitus_id": format_tacitus_id(carol_doc.id()),
                         "nickname": "carol",
                         "public_key": URL_SAFE_NO_PAD.encode(carol_doc.public_key()),
-                        "signature": URL_SAFE_NO_PAD.encode(carol_sig.to_bytes()),
+                        "signature": URL_SAFE_NO_PAD.encode(&carol_sig),
                     },
                 ],
             })
@@ -636,19 +633,20 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     assert_eq!(f2["request_id"], "sync-a1");
 
     // When: Carol sends contact.reconnect.sync with Alice's valid receipt
-    let alice_for_carol_sig: Signature =
-        alice_key.sign(&reconnect_receipt_payload(carol_doc.id(), alice_doc.id()).unwrap());
+    let alice_for_carol_sig = alice_key
+        .sign(&reconnect_receipt_payload(carol_doc.id(), alice_doc.id()).unwrap())
+        .unwrap();
     carol_socket
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-c1",
                 "contacts": [{
                     "tacitus_id": format_tacitus_id(alice_doc.id()),
                     "nickname": "alice",
                     "public_key": URL_SAFE_NO_PAD.encode(alice_doc.public_key()),
-                    "signature": URL_SAFE_NO_PAD.encode(alice_for_carol_sig.to_bytes()),
+                    "signature": URL_SAFE_NO_PAD.encode(&alice_for_carol_sig),
                 }],
             })
             .to_string()
@@ -669,23 +667,22 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     );
     assert_eq!(carol_synced["type"], "contact.reconnect.synced");
 
-    // Re-sending an already-synced contact ID across multiple frames is 100% idempotent
-    // even when raw entry counts exceed 64 across the session.
+    // Re-sending an already-synced contact ID across multiple frames (up to 8 per frame) is 100% idempotent.
     let carol_entry = json!({
         "tacitus_id": format_tacitus_id(carol_doc.id()),
         "nickname": "carol",
         "public_key": URL_SAFE_NO_PAD.encode(carol_doc.public_key()),
-        "signature": URL_SAFE_NO_PAD.encode(carol_sig.to_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(&carol_sig),
     });
     for (req_id, batch) in [
         ("sync-a2", vec![carol_entry.clone()]),
-        ("sync-a2-repeat-1", vec![carol_entry.clone(); 40]),
-        ("sync-a2-repeat-2", vec![carol_entry.clone(); 40]),
+        ("sync-a2-repeat-1", vec![carol_entry.clone(); 8]),
+        ("sync-a2-repeat-2", vec![carol_entry.clone(); 8]),
     ] {
         alice_socket
             .send(Message::Text(
                 json!({
-                    "v": 4,
+                    "v": 5,
                     "type": "contact.reconnect.sync",
                     "request_id": req_id,
                     "contacts": batch,
@@ -700,54 +697,56 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
         assert_eq!(synced["request_id"], req_id);
     }
 
-    // Fill the remaining 61 distinct contact slots (3 from sync-a1 + 61 new = 64 max) -> succeeds!
+    // Fill the remaining 61 distinct contact slots across 8-entry frames (3 from sync-a1 + 61 new = 64 max) -> succeeds!
     let distinct_entry = |idx: u8| {
         let mut seed = [0xA5_u8; 32];
         seed[0] = idx + 1;
-        let peer_key = SigningKey::from_bytes((&seed).into()).unwrap();
-        let peer_pk = peer_key
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec();
+        let mut ml_seed = [0x5A_u8; 32];
+        ml_seed[0] = idx + 1;
+        let peer_key = HybridSigningKey::from_parts(seed, ml_seed).unwrap();
+        let peer_pk = peer_key.public_key().unwrap();
         let peer_nick = format!("peer_{idx:02}");
         let peer_doc = IdentityDocument::new(&peer_nick, peer_pk).unwrap();
-        let peer_sig: Signature =
-            peer_key.sign(&reconnect_receipt_payload(alice_doc.id(), peer_doc.id()).unwrap());
+        let peer_sig = peer_key
+            .sign(&reconnect_receipt_payload(alice_doc.id(), peer_doc.id()).unwrap())
+            .unwrap();
         json!({
             "tacitus_id": format_tacitus_id(peer_doc.id()),
             "nickname": peer_nick,
             "public_key": URL_SAFE_NO_PAD.encode(peer_doc.public_key()),
-            "signature": URL_SAFE_NO_PAD.encode(peer_sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&peer_sig),
         })
     };
     let fill_batch: Vec<Value> = (0..61_u8).map(distinct_entry).collect();
-    alice_socket
-        .send(Message::Text(
-            json!({
-                "v": 4,
-                "type": "contact.reconnect.sync",
-                "request_id": "sync-a-fill-64",
-                "contacts": fill_batch,
-            })
-            .to_string()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    for _ in 0..61 {
-        let pending = leggi_frame(&mut alice_socket).await;
-        assert_eq!(pending["type"], "contact.pending");
+    for (chunk_idx, chunk) in fill_batch.chunks(8).enumerate() {
+        let req_id = format!("sync-a-fill-{chunk_idx}");
+        alice_socket
+            .send(Message::Text(
+                json!({
+                    "v": 5,
+                    "type": "contact.reconnect.sync",
+                    "request_id": req_id,
+                    "contacts": chunk,
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        for _ in 0..chunk.len() {
+            let pending = leggi_frame(&mut alice_socket).await;
+            assert_eq!(pending["type"], "contact.pending");
+        }
+        let filled_synced = leggi_frame(&mut alice_socket).await;
+        assert_eq!(filled_synced["type"], "contact.reconnect.synced");
+        assert_eq!(filled_synced["request_id"], req_id);
     }
-    let filled_synced = leggi_frame(&mut alice_socket).await;
-    assert_eq!(filled_synced["type"], "contact.reconnect.synced");
-    assert_eq!(filled_synced["request_id"], "sync-a-fill-64");
 
     // At 64/64 distinct contacts, re-syncing an already-synced contact ID STILL succeeds idempotently!
     alice_socket
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-a-at-cap-idempotent",
                 "contacts": [carol_entry],
@@ -765,7 +764,7 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     alice_socket
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-a-budget-overflow",
                 "contacts": [distinct_entry(61)],
@@ -780,7 +779,7 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     assert_eq!(budget_err["request_id"], "sync-a-budget-overflow");
     assert_eq!(budget_err["code"], "invalid_request");
 
-    // Reconnecting opens a new session; >64 rejects as invalid_request, then valid sync succeeds
+    // Reconnecting opens a new session; >8 per frame rejects as invalid_request, then valid sync succeeds
     alice_socket.close(None).await.unwrap();
     let (mut alice_socket_2, _, _) = connetti_e_autentica(
         address,
@@ -801,15 +800,15 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
         "tacitus_id": format_tacitus_id(carol_doc.id()),
         "nickname": "carol",
         "public_key": URL_SAFE_NO_PAD.encode(carol_doc.public_key()),
-        "signature": URL_SAFE_NO_PAD.encode(carol_sig.to_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(&carol_sig),
     });
     alice_socket_2
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-over",
-                "contacts": vec![overflow_entry; 65],
+                "contacts": vec![overflow_entry; 9],
             })
             .to_string()
             .into(),
@@ -823,7 +822,7 @@ async fn contact_reconnect_sync_riattiva_contatti_salta_bloccati_e_limita_una_vo
     alice_socket_2
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.reconnect.sync",
                 "request_id": "sync-a3",
                 "contacts": [],
@@ -876,22 +875,24 @@ async fn contact_reconnect_sync_prima_di_auth_ready_e_rifiutato() {
         .headers_mut()
         .insert("origin", HeaderValue::from_static("http://localhost"));
     let (mut socket, _) = connect_async(request).await.unwrap();
-    let key = SigningKey::from_bytes((&[81_u8; 32]).into()).unwrap();
-    let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+    let key = HybridSigningKey::from_parts([81_u8; 32], [181_u8; 32]).unwrap();
+    let pk = key.public_key().unwrap();
     let identity = IdentityDocument::new("alice", pk.clone()).unwrap();
     let challenge = leggi_frame(&mut socket).await;
     let nonce = URL_SAFE_NO_PAD
         .decode(challenge["nonce"].as_str().unwrap())
         .unwrap();
-    let sig: Signature = key.sign(&authentication_payload(&identity, &nonce).unwrap());
+    let sig = key
+        .sign(&authentication_payload(&identity, &nonce).unwrap())
+        .unwrap();
     socket
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "auth.respond",
                 "nickname": "alice",
                 "public_key": URL_SAFE_NO_PAD.encode(&pk),
-                "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&sig),
             })
             .to_string()
             .into(),
@@ -903,7 +904,7 @@ async fn contact_reconnect_sync_prima_di_auth_ready_e_rifiutato() {
     socket
         .send(Message::Text(
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.reconnect.sync",
                 "request_id": "pre-auth",
                 "contacts": [],
@@ -918,6 +919,152 @@ async fn contact_reconnect_sync_prima_di_auth_ready_e_rifiutato() {
     // Then
     assert_eq!(err["type"], "error");
     assert_eq!(err["code"], "invalid_request");
+
+    server.abort();
+    relay.arresta().await.unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verifica_pq_concorrente_non_blocca_instradamento_di_sessioni_sorelle() {
+    use tacitus_protocol::{format_tacitus_id, reconnect_receipt_payload};
+
+    // Given: multi-thread server with Alice+Bob matched for live messaging and Carol submitting an 8-sig ML-DSA-65 batch
+    let (relay, actor) = avvia_relay_actor(64);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = crea_router(
+        relay.clone(),
+        Configurazione {
+            indirizzo: address,
+            indirizzo_metriche: None,
+            origini_pubbliche: vec!["http://localhost".into()],
+            proxy_fidati: vec![],
+            database_path: None,
+            vapid: None,
+            ice_stun_urls: vec![],
+            turn: None,
+            media_token_secret: None,
+        },
+    );
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let (mut alice_ws, _, alice_doc) = connetti_e_autentica(
+        address,
+        "alice",
+        91,
+        Some(vec!["reconnect_receipt"]),
+        vec![],
+    )
+    .await;
+    let (mut bob_ws, _, bob_doc) =
+        connetti_e_autentica(address, "bob", 92, Some(vec!["reconnect_receipt"]), vec![]).await;
+    let (mut carol_ws, _, carol_doc) = connetti_e_autentica(
+        address,
+        "carol",
+        93,
+        Some(vec!["reconnect_receipt"]),
+        vec![],
+    )
+    .await;
+
+    let alice_tid = format_tacitus_id(alice_doc.id());
+    let bob_tid = format_tacitus_id(bob_doc.id());
+
+    alice_ws
+        .send(Message::Text(
+            json!({ "v": 5, "type": "contact.add", "request_id": "m1", "tacitus_id": bob_tid })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let _ = leggi_frame(&mut alice_ws).await;
+    bob_ws
+        .send(Message::Text(
+            json!({ "v": 5, "type": "contact.add", "request_id": "m2", "tacitus_id": alice_tid })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(leggi_frame(&mut alice_ws).await["type"], "contact.matched");
+    assert_eq!(leggi_frame(&mut bob_ws).await["type"], "contact.matched");
+
+    // Pre-build an 8-signature Suite 0x05 ML-DSA-65 + P-256 reconnect batch for Carol (> 4 triggers spawn_blocking)
+    let batch: Vec<Value> = (0..8_u8)
+        .map(|i| {
+            let k = HybridSigningKey::from_parts([0xC0 + i; 32], [0xD0 + i; 32]).unwrap();
+            let pk = k.public_key().unwrap();
+            let nick = format!("pqpeer_{i}");
+            let doc = IdentityDocument::new(&nick, pk).unwrap();
+            let sig = k
+                .sign(&reconnect_receipt_payload(carol_doc.id(), doc.id()).unwrap())
+                .unwrap();
+            json!({
+                "tacitus_id": format_tacitus_id(doc.id()),
+                "nickname": nick,
+                "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
+                "signature": URL_SAFE_NO_PAD.encode(&sig),
+            })
+        })
+        .collect();
+
+    // When: Carol fires 4 back-to-back 8-sig PQ batches concurrently while Alice routes a 60 KiB PQ message to Bob
+    let carol_task = tokio::spawn(async move {
+        for round in 0..4 {
+            carol_ws
+                .send(Message::Text(
+                    json!({
+                        "v": 5,
+                        "type": "contact.reconnect.sync",
+                        "request_id": format!("pq-batch-{round}"),
+                        "contacts": batch,
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            loop {
+                let frame = leggi_frame(&mut carol_ws).await;
+                if frame["type"] == "contact.reconnect.synced" {
+                    break;
+                }
+            }
+        }
+    });
+
+    let large_pq_body = "q".repeat(60 * 1024);
+    alice_ws
+        .send(Message::Text(
+            json!({
+                "v": 5,
+                "type": "message.send",
+                "request_id": "live-60k",
+                "to_id": bob_tid,
+                "body": large_pq_body,
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let recv = leggi_frame(&mut bob_ws).await;
+    let ack = leggi_frame(&mut alice_ws).await;
+    carol_task.await.unwrap();
+
+    // Then: Bob receives the 60 KiB PQ message cleanly and Carol's concurrent PQ batches finish without stalling
+    assert_eq!(recv["type"], "message.received");
+    assert_eq!(recv["body"].as_str().unwrap().len(), 60 * 1024);
+    assert_eq!(ack["type"], "message.sent");
 
     server.abort();
     relay.arresta().await.unwrap();

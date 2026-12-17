@@ -13,14 +13,30 @@ use crate::{
         relay::EventoSessione,
     },
     domain::{
-        dispositivi::{CertificatoDispositivo, DeviceId, FirmaAutorizzazione},
+        dispositivi::{
+            CertificatoDispositivo, DeviceId, FirmaAutorizzazione, MAX_PAIRING_PREKEY_BYTES,
+            MAX_PAIRING_PREKEYS_PER_IDENTITY, PAIRING_PREKEY_TTL_SECS,
+        },
         gruppi::{GroupId, NomeGruppo, RevocaGruppo, TipoPayloadPairwiseGruppo},
         identita::TacitusId,
         relay::{CorpoCifrato, TipoPayload},
         relazioni::{BLOCK_TOMBSTONE_TTL_SECS, Blocco},
     },
-    infrastructure::wire::FrameServer,
+    infrastructure::wire::{FrameServer, VERSIONE_PROTOCOLLO},
 };
+use tacitus_protocol::{HYBRID_PUBLIC_KEY_LEN, HYBRID_SIGNATURE_LEN, HybridSigningKey};
+
+fn fake_hybrid_pk(fill: u8) -> Vec<u8> {
+    let mut pk = vec![fill; HYBRID_PUBLIC_KEY_LEN];
+    pk[0] = 0x05;
+    pk
+}
+
+fn fake_hybrid_sig(fill: u8) -> Vec<u8> {
+    let mut sig = vec![fill; HYBRID_SIGNATURE_LEN];
+    sig[0] = 0x05;
+    sig
+}
 
 use super::*;
 
@@ -228,11 +244,11 @@ fn migrazione_idempotente_preserva_dati_legacy_e_isola_coda_per_dispositivo() {
             .execute(
                 "INSERT INTO group_invites (group_id, target_id, group_name, creator_id, creator_nickname, creator_public_key, member_epoch, member_signature, created_at, expires_at)
                  VALUES (?1, ?2, 'LegacyRoom', ?3, 'alice', ?4, 1, ?5, ?6, ?7)",
-                params![gid.as_str(), bob.as_str(), alice.as_str(), vec![1_u8; 65], vec![2_u8; 64], now, now + GROUP_INVITE_TTL_SECS],
+                params![gid.as_str(), bob.as_str(), alice.as_str(), fake_hybrid_pk(1), fake_hybrid_sig(2), now, now + GROUP_INVITE_TTL_SECS],
             )
             .unwrap();
         let legacy_payload = serde_json::to_string(&FrameServer::MessaggioRicevuto {
-            v: 4,
+            v: VERSIONE_PROTOCOLLO,
             from_id: alice.to_string(),
             from_device_id: None,
             body: Arc::from("legacy-msg"),
@@ -432,14 +448,14 @@ fn aggiorna_chiave_pubblica_dispositivo_persists_symmetric_key_across_reload() {
     let store = SqliteStore::in_memory().unwrap();
     let alice = TacitusId::from_bytes([0x81; 16]);
     let dev = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
-    let pair_pk = vec![4_u8; 65];
-    let identity_pk = vec![9_u8; 65];
+    let pair_pk = fake_hybrid_pk(4);
+    let identity_pk = fake_hybrid_pk(9);
     let cert = CertificatoDispositivo {
         device_id: dev.clone(),
         label: "Tablet".to_owned(),
         device_public_key: pair_pk,
         epoch: 1,
-        autorizzazione: FirmaAutorizzazione::diretta(vec![7_u8; 64]).unwrap(),
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(7)).unwrap(),
     };
     store
         .salva_dispositivo_collegato(&alice, &cert, 100)
@@ -542,6 +558,18 @@ fn fitness_hot_queries_use_indexes_without_full_table_scans() {
             "list_push_subscriptions",
             "SELECT id, tacitus_id, endpoint, p256dh, auth, updated_at FROM push_subscriptions WHERE tacitus_id = 'A' ORDER BY updated_at DESC, id DESC",
         ),
+        (
+            "pairing_prekey_lookup",
+            "SELECT bundle_json, commitment_hex, expires_at FROM pairing_prekeys WHERE tacitus_id = 'A' AND device_id = 'D' AND expires_at > 100",
+        ),
+        (
+            "pairing_prekey_expiry_sweep",
+            "DELETE FROM pairing_prekeys WHERE expires_at <= 100",
+        ),
+        (
+            "pairing_prekey_delete_single",
+            "DELETE FROM pairing_prekeys WHERE tacitus_id = 'A' AND device_id = 'D'",
+        ),
     ];
 
     // When / Then: every hot query MUST use an index / primary key and NEVER do a full SCAN
@@ -593,14 +621,14 @@ fn legacy_migration_backfills_sender_and_group_columns_and_indexed_deletes_work(
         )
         .unwrap();
         let dm_alice_bob = serde_json::to_string(&FrameServer::MessaggioRicevuto {
-            v: 4,
+            v: VERSIONE_PROTOCOLLO,
             from_id: alice.to_string(),
             from_device_id: None,
             body: Arc::from("dm-from-alice"),
         })
         .unwrap();
         let grp_msg_carol = serde_json::to_string(&FrameServer::MessaggioGruppoRicevuto {
-            v: 4,
+            v: VERSIONE_PROTOCOLLO,
             group_id: gid1.to_string(),
             from_id: carol.to_string(),
             from_device_id: None,
@@ -608,19 +636,19 @@ fn legacy_migration_backfills_sender_and_group_columns_and_indexed_deletes_work(
         })
         .unwrap();
         let grp_inv_gid1 = serde_json::to_string(&FrameServer::InvitoGruppoRicevuto {
-            v: 4,
+            v: VERSIONE_PROTOCOLLO,
             group_id: gid1.to_string(),
             group_name: "GruppoUno".to_owned(),
             creator_id: alice.to_string(),
             creator_nickname: "alice".to_owned(),
             creator_identity_nickname: Some("alice".to_owned()),
-            creator_public_key: URL_SAFE_NO_PAD.encode([1_u8; 65]),
+            creator_public_key: URL_SAFE_NO_PAD.encode(fake_hybrid_pk(1)),
             member_epoch: 1,
-            member_signature: URL_SAFE_NO_PAD.encode([2_u8; 64]),
+            member_signature: URL_SAFE_NO_PAD.encode(fake_hybrid_sig(2)),
         })
         .unwrap();
         let grp_msg_gid2 = serde_json::to_string(&FrameServer::MessaggioGruppoRicevuto {
-            v: 4,
+            v: VERSIONE_PROTOCOLLO,
             group_id: gid2.to_string(),
             from_id: carol.to_string(),
             from_device_id: None,
@@ -915,9 +943,9 @@ fn tutti_gli_undici_eventi_offline_roundtrip_via_frame_server_e_archivio_push_po
             creatore_id: alice.clone(),
             creatore_nickname: "alice".to_owned(),
             creatore_identity_nickname: Some("alice".to_owned()),
-            creatore_chiave_pubblica: vec![4_u8; 65],
+            creatore_chiave_pubblica: fake_hybrid_pk(4),
             epoca: 1,
-            firma: vec![5_u8; 64],
+            firma: fake_hybrid_sig(5),
         },
         EventoSessione::InvitoGruppoAnnullato {
             richiesta: None,
@@ -941,11 +969,11 @@ fn tutti_gli_undici_eventi_offline_roundtrip_via_frame_server_e_archivio_push_po
         EventoSessione::MembroGruppoRimosso {
             richiesta: None,
             group_id: gid.clone(),
-            revoca: RevocaGruppo::new(bob.clone(), 3, vec![6_u8; 64]).unwrap(),
+            revoca: RevocaGruppo::new(bob.clone(), 3, fake_hybrid_sig(6)).unwrap(),
         },
         EventoSessione::GruppoSciolto {
             group_id: gid,
-            firma: vec![7_u8; 64],
+            firma: fake_hybrid_sig(7),
         },
     ];
 
@@ -1329,16 +1357,16 @@ fn salva_dispositivo_con_pairing_bundle_commits_or_rolls_back_atomically() {
     let cert1 = CertificatoDispositivo {
         device_id: dev1.clone(),
         label: "Laptop".to_owned(),
-        device_public_key: vec![1_u8; 65],
+        device_public_key: fake_hybrid_pk(1),
         epoch: 1,
-        autorizzazione: FirmaAutorizzazione::diretta(vec![11_u8; 64]).unwrap(),
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(11)).unwrap(),
     };
     let cert2 = CertificatoDispositivo {
         device_id: dev2.clone(),
         label: "Phone".to_owned(),
-        device_public_key: vec![2_u8; 65],
+        device_public_key: fake_hybrid_pk(2),
         epoch: 1,
-        autorizzazione: FirmaAutorizzazione::diretta(vec![12_u8; 64]).unwrap(),
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(12)).unwrap(),
     };
 
     // When 1: happy path commits device and pairing key bundle in one transaction
@@ -1416,8 +1444,8 @@ fn persisti_registrazione_identita_commits_or_rolls_back_all_tables_atomically()
     let dave = TacitusId::from_bytes([0x74; 16]);
     let eve = TacitusId::from_bytes([0x75; 16]);
     let dev_a = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
-    let old_pk = vec![4_u8; 65];
-    let new_pk = vec![9_u8; 65];
+    let old_pk = fake_hybrid_pk(4);
+    let new_pk = fake_hybrid_pk(9);
     let t0 = 12_000_000_i64;
     let now = t0 + BLOCK_TOMBSTONE_TTL_SECS + 100;
 
@@ -1426,7 +1454,7 @@ fn persisti_registrazione_identita_commits_or_rolls_back_all_tables_atomically()
         label: "Desktop".to_owned(),
         device_public_key: old_pk.clone(),
         epoch: 1,
-        autorizzazione: FirmaAutorizzazione::diretta(vec![7_u8; 64]).unwrap(),
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(7)).unwrap(),
     };
     store
         .salva_dispositivo_collegato(&alice, &cert, t0)
@@ -1573,7 +1601,6 @@ fn persisti_registrazione_identita_commits_or_rolls_back_all_tables_atomically()
 
 #[test]
 fn relay_autorizza_dispositivo_rollback_impedisce_split_brain_tra_ram_e_sqlite() {
-    use p256::ecdsa::{Signature, SigningKey, signature::Signer};
     use tacitus_protocol::{
         IdentityDocument, device_certificate_payload, generate_device_id, parse_device_id,
     };
@@ -1586,12 +1613,8 @@ fn relay_autorizza_dispositivo_rollback_impedisce_split_brain_tra_ram_e_sqlite()
     // Given: a Relay backed by SqliteStore with Alice authenticated and a failing trigger on pairing_key_bundles
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let (mut relay, _) = Relay::con_archivio(store.clone()).unwrap();
-    let alice_sk = SigningKey::from_bytes((&[0x88; 32]).into()).unwrap();
-    let alice_pk = alice_sk
-        .verifying_key()
-        .to_sec1_point(false)
-        .as_bytes()
-        .to_vec();
+    let alice_sk = HybridSigningKey::from_parts([0x88; 32], [0x98; 32]).unwrap();
+    let alice_pk = alice_sk.public_key().unwrap();
     let alice_doc = IdentityDocument::new("alice", alice_pk.clone()).unwrap();
     let alice_tid = TacitusId::from_bytes(*alice_doc.id());
     let alice = IdentitaAutenticata::new(alice_tid.clone(), "alice".to_owned(), alice_pk).unwrap();
@@ -1625,15 +1648,13 @@ fn relay_autorizza_dispositivo_rollback_impedisce_split_brain_tra_ram_e_sqlite()
     let dev2_str = generate_device_id().unwrap();
     let dev2 = DeviceId::parse(&dev2_str).unwrap();
     let dev2_bytes = parse_device_id(&dev2_str).unwrap();
-    let dev2_sk = SigningKey::from_bytes((&[0x89; 32]).into()).unwrap();
-    let dev2_pk = dev2_sk
-        .verifying_key()
-        .to_sec1_point(false)
-        .as_bytes()
-        .to_vec();
-    let sig: Signature = alice_sk.sign(
-        &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap(),
-    );
+    let dev2_sk = HybridSigningKey::from_parts([0x89; 32], [0x99; 32]).unwrap();
+    let dev2_pk = dev2_sk.public_key().unwrap();
+    let sig = alice_sk
+        .sign(
+            &device_certificate_payload(alice_doc.id(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap(),
+        )
+        .unwrap();
 
     // When: AutorizzaDispositivo fails inside the atomic SQLite transaction
     let err = relay
@@ -1645,7 +1666,7 @@ fn relay_autorizza_dispositivo_rollback_impedisce_split_brain_tra_ram_e_sqlite()
                 label: "Phone".to_owned(),
                 device_public_key: dev2_pk,
                 epoch: 1,
-                autorizzazione: FirmaAutorizzazione::diretta(sig.to_bytes().to_vec()).unwrap(),
+                autorizzazione: FirmaAutorizzazione::diretta(sig).unwrap(),
             },
             key_bundle: Some("bundle-that-fails".to_owned()),
         })
@@ -2009,4 +2030,100 @@ fn migra_offline_queue_legacy_check_constraint_per_abilitare_sync_con_quota_indi
     let _ = std::fs::remove_file(&db_path);
     let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+}
+
+#[test]
+fn pairing_prekeys_rispetta_ttl_limite_8kib_lru_e_consumo_su_autorizzazione() {
+    // Given: a SqliteStore with an identity and multiple pairing prekey slots
+    let store = SqliteStore::in_memory().unwrap();
+    let alice = TacitusId::from_bytes([0xE1; 16]);
+    let now = 20_000_000_i64;
+    let expires = now + PAIRING_PREKEY_TTL_SECS;
+
+    // Oversized bundle (> 8 KiB) is rejected
+    let dev_big = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+    let oversized = "x".repeat(MAX_PAIRING_PREKEY_BYTES + 1);
+    assert!(matches!(
+        store.upsert_pairing_prekey(&alice, &dev_big, &oversized, &"a".repeat(64), now, expires),
+        Err(ErroreStorage::PayloadTooLarge)
+    ));
+
+    // When: inserting MAX_PAIRING_PREKEYS_PER_IDENTITY + 2 prekeys sequentially
+    let mut devices = Vec::new();
+    for i in 0..(MAX_PAIRING_PREKEYS_PER_IDENTITY + 2) {
+        let dev = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+        let bundle = format!("{{\"slot\":{i}}}");
+        let commitment = format!("{i:064x}");
+        store
+            .upsert_pairing_prekey(
+                &alice,
+                &dev,
+                &bundle,
+                &commitment,
+                now + i as i64,
+                expires + i as i64,
+            )
+            .unwrap();
+        devices.push(dev);
+    }
+
+    // Then: oldest 2 slots were LRU-evicted while the newest MAX_PAIRING_PREKEYS_PER_IDENTITY remain readable
+    assert!(
+        store
+            .get_pairing_prekey(&alice, &devices[0], now + 10)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .get_pairing_prekey(&alice, &devices[1], now + 10)
+            .unwrap()
+            .is_none()
+    );
+    let latest_dev = devices.last().unwrap().clone();
+    let fetched = store
+        .get_pairing_prekey(&alice, &latest_dev, now + 10)
+        .unwrap()
+        .expect("latest prekey must exist");
+    assert_eq!(
+        fetched.bundle_json,
+        format!("{{\"slot\":{}}}", MAX_PAIRING_PREKEYS_PER_IDENTITY + 1)
+    );
+
+    // When: authorizing latest_dev via salva_dispositivo_con_pairing_bundle
+    let cert = CertificatoDispositivo {
+        device_id: latest_dev.clone(),
+        label: "Phone".to_owned(),
+        device_public_key: fake_hybrid_pk(5),
+        epoch: 1,
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(8)).unwrap(),
+    };
+    store
+        .salva_dispositivo_con_pairing_bundle(&alice, &cert, Some(("sealed", expires)), now + 20)
+        .unwrap();
+
+    // Then: the consumed pairing prekey is deleted atomically in the same transaction
+    assert!(
+        store
+            .get_pairing_prekey(&alice, &latest_dev, now + 20)
+            .unwrap()
+            .is_none()
+    );
+
+    // When: TTL elapses and purge_expired_detailed runs
+    let after_ttl = expires + (MAX_PAIRING_PREKEYS_PER_IDENTITY as i64) + 10;
+    let remaining_dev = &devices[2];
+    assert!(
+        store
+            .get_pairing_prekey(&alice, remaining_dev, after_ttl)
+            .unwrap()
+            .is_none()
+    );
+    store.purge_expired_detailed(after_ttl).unwrap();
+    let count: i64 = store
+        .lock_writer()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM pairing_prekeys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
 }

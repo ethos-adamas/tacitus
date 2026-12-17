@@ -24,7 +24,7 @@ use hkdf::Hkdf;
 use p256::{
     PublicKey, SecretKey,
     ecdh::diffie_hellman,
-    ecdsa::{Signature, SigningKey, VerifyingKey, signature::Signer, signature::Verifier},
+    ecdsa::{Signature, SigningKey, VerifyingKey, signature::Verifier},
     elliptic_curve::sec1::ToSec1Point,
 };
 use serde_json::{Value, json};
@@ -46,7 +46,9 @@ use tacitus_backend::{
         websocket::crea_router_con_metriche,
     },
 };
-use tacitus_protocol::{IdentityDocument, authentication_payload, format_tacitus_id};
+use tacitus_protocol::{
+    HybridSigningKey, IdentityDocument, authentication_payload, format_tacitus_id,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -175,9 +177,9 @@ fn verify_vapid_header(
     claims
 }
 
-fn identity_for(seed: u8, nickname: &str) -> (SigningKey, IdentityDocument) {
-    let key = SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
-    let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+fn identity_for(seed: u8, nickname: &str) -> (HybridSigningKey, IdentityDocument) {
+    let key = HybridSigningKey::from_parts([seed; 32], [seed.wrapping_add(100); 32]).unwrap();
+    let pk = key.public_key().unwrap();
     let doc = IdentityDocument::new(nickname, pk).unwrap();
     (key, doc)
 }
@@ -206,7 +208,7 @@ async fn connect_auth(
     address: SocketAddr,
     nickname: &str,
     seed: u8,
-) -> (WsStream, SigningKey, IdentityDocument, Value) {
+) -> (WsStream, HybridSigningKey, IdentityDocument, Value) {
     let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
     request
         .headers_mut()
@@ -218,22 +220,24 @@ async fn connect_auth(
     let nonce = URL_SAFE_NO_PAD
         .decode(challenge["nonce"].as_str().unwrap())
         .unwrap();
-    let sig: Signature = key.sign(&authentication_payload(&doc, &nonce).unwrap());
+    let sig = key
+        .sign(&authentication_payload(&doc, &nonce).unwrap())
+        .unwrap();
     send_json(
         &mut socket,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "auth.respond",
             "nickname": nickname,
             "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
-            "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&sig),
             "features": ["reconnect_receipt", "groups", "offline_delivery"],
         }),
     )
     .await;
     send_json(
         &mut socket,
-        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     let ready = read_frame(&mut socket).await;
@@ -655,7 +659,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
         send_json(
             &mut ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "push.subscribe",
                 "request_id": "sub-disabled",
                 "endpoint": "https://fcm.googleapis.com/fcm/send/dev-disabled",
@@ -671,7 +675,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
         send_json(
             &mut ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "push.unsubscribe",
                 "request_id": "unsub-disabled",
                 "endpoint": "https://fcm.googleapis.com/fcm/send/dev-disabled",
@@ -681,7 +685,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
         let unsub = read_frame(&mut ws).await;
         assert_eq!(
             unsub,
-            json!({ "v": 4, "type": "push.unsubscribed", "request_id": "unsub-disabled" })
+            json!({ "v": 5, "type": "push.unsubscribed", "request_id": "unsub-disabled" })
         );
 
         let _ = ws.close(None).await;
@@ -798,13 +802,13 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     // Match Alice & Bob (offline_capable = 1) and Alice & Carol (for non-blocking check)
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "m-ab-1", "tacitus_id": bob_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "m-ab-1", "tacitus_id": bob_tid }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "m-ab-2", "tacitus_id": alice_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "m-ab-2", "tacitus_id": alice_tid }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -812,13 +816,13 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
 
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "m-ac-1", "tacitus_id": carol_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "m-ac-1", "tacitus_id": carol_tid }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut carol_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "m-ac-2", "tacitus_id": alice_tid }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "m-ac-2", "tacitus_id": alice_tid }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -834,7 +838,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     send_json(
         &mut bob_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "push.subscribe",
             "request_id": "bad-ssrf",
             "endpoint": "https://169.254.169.254/latest/meta-data",
@@ -852,7 +856,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     send_json(
         &mut bob_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "push.subscribe",
             "request_id": "sub-bob-1",
             "endpoint": bob_endpoint,
@@ -863,7 +867,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     let sub_ack = read_frame(&mut bob_ws).await;
     assert_eq!(
         sub_ack,
-        json!({ "v": 4, "type": "push.subscribed", "request_id": "sub-bob-1" })
+        json!({ "v": 5, "type": "push.subscribed", "request_id": "sub-bob-1" })
     );
 
     // Carol subscribes legitimately (using flat fields format to verify spec compatibility too)
@@ -875,7 +879,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     send_json(
         &mut carol_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "push.subscribe",
             "request_id": "sub-carol-1",
             "endpoint": carol_endpoint,
@@ -886,7 +890,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     .await;
     assert_eq!(
         read_frame(&mut carol_ws).await,
-        json!({ "v": 4, "type": "push.subscribed", "request_id": "sub-carol-1" })
+        json!({ "v": 5, "type": "push.subscribed", "request_id": "sub-carol-1" })
     );
 
     let m_sub = http_get(metrics_addr, "/metrics").await;
@@ -899,7 +903,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     send_json(
         &mut bob_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "push.unsubscribe",
             "request_id": "unsub-cross",
             "endpoint": carol_endpoint,
@@ -908,7 +912,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     .await;
     assert_eq!(
         read_frame(&mut bob_ws).await,
-        json!({ "v": 4, "type": "push.unsubscribed", "request_id": "unsub-cross" })
+        json!({ "v": 5, "type": "push.unsubscribed", "request_id": "unsub-cross" })
     );
     assert_eq!(store.count_push_subscriptions().unwrap(), 2);
 
@@ -925,7 +929,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
         send_json(
             &mut alice_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "message.send",
                 "request_id": format!("off-{idx}"),
                 "to_id": bob_tid,
@@ -986,7 +990,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "off-slow-redirect",
             "to_id": bob_tid,
@@ -1001,7 +1005,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "live-ac",
             "to_id": carol_tid,
@@ -1031,7 +1035,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "off-gone",
             "to_id": bob_tid,
@@ -1056,7 +1060,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     send_json(
         &mut carol_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "push.unsubscribe",
             "request_id": "unsub-carol",
             "endpoint": carol_endpoint
@@ -1065,7 +1069,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     .await;
     assert_eq!(
         read_frame(&mut carol_ws).await,
-        json!({ "v": 4, "type": "push.unsubscribed", "request_id": "unsub-carol" })
+        json!({ "v": 5, "type": "push.unsubscribed", "request_id": "unsub-carol" })
     );
 
     // Carol tests 404 auto-deletion + max 5 subscriptions per identity over WebSocket
@@ -1073,7 +1077,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
         send_json(
             &mut carol_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "push.subscribe",
                 "request_id": format!("carol-cap-{idx}"),
                 "endpoint": format!("https://web.push.apple.com/carol-cap-{idx}"),
@@ -1083,7 +1087,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
         .await;
         assert_eq!(
             read_frame(&mut carol_ws).await,
-            json!({ "v": 4, "type": "push.subscribed", "request_id": format!("carol-cap-{idx}") })
+            json!({ "v": 5, "type": "push.subscribed", "request_id": format!("carol-cap-{idx}") })
         );
     }
     assert_eq!(
@@ -1100,7 +1104,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
         send_json(
             &mut carol_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "push.unsubscribe",
                 "request_id": format!("carol-unsub-{idx}"),
                 "endpoint": format!("https://web.push.apple.com/carol-cap-{idx}"),
@@ -1122,7 +1126,7 @@ async fn websocket_web_push_end_to_end_consegna_coalescing_410_gone_e_metriche()
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "off-404",
             "to_id": bob_tid,
@@ -1205,11 +1209,11 @@ async fn protocol_v3_push_frame_parsing_e_rifiuto_prima_di_auth_ready() {
     };
 
     // Given / When: parse both nested keys and flat push.subscribe forms
-    let nested = r#"{"v":4,"type":"push.subscribe","request_id":"p1","endpoint":"https://fcm.googleapis.com/fcm/send/1","keys":{"p256dh":"pk","auth":"au"}}"#;
-    let flat = r#"{"v":4,"type":"push.subscribe","request_id":"p2","endpoint":"https://fcm.googleapis.com/fcm/send/2","p256dh":"pk","auth":"au"}"#;
-    let mixed = r#"{"v":4,"type":"push.subscribe","request_id":"p3","endpoint":"https://fcm.googleapis.com/fcm/send/3","p256dh":"pk","auth":"au","keys":{"p256dh":"pk","auth":"au"}}"#;
-    let unknown_field = r#"{"v":4,"type":"push.subscribe","request_id":"p4","endpoint":"https://fcm.googleapis.com/fcm/send/4","keys":{"p256dh":"pk","auth":"au","extra":1}}"#;
-    let unsub = r#"{"v":4,"type":"push.unsubscribe","request_id":"p5","endpoint":"https://fcm.googleapis.com/fcm/send/1"}"#;
+    let nested = r#"{"v":5,"type":"push.subscribe","request_id":"p1","endpoint":"https://fcm.googleapis.com/fcm/send/1","keys":{"p256dh":"pk","auth":"au"}}"#;
+    let flat = r#"{"v":5,"type":"push.subscribe","request_id":"p2","endpoint":"https://fcm.googleapis.com/fcm/send/2","p256dh":"pk","auth":"au"}"#;
+    let mixed = r#"{"v":5,"type":"push.subscribe","request_id":"p3","endpoint":"https://fcm.googleapis.com/fcm/send/3","p256dh":"pk","auth":"au","keys":{"p256dh":"pk","auth":"au"}}"#;
+    let unknown_field = r#"{"v":5,"type":"push.subscribe","request_id":"p4","endpoint":"https://fcm.googleapis.com/fcm/send/4","keys":{"p256dh":"pk","auth":"au","extra":1}}"#;
+    let unsub = r#"{"v":5,"type":"push.unsubscribe","request_id":"p5","endpoint":"https://fcm.googleapis.com/fcm/send/1"}"#;
 
     // Then
     assert!(matches!(
@@ -1232,7 +1236,7 @@ async fn protocol_v3_push_frame_parsing_e_rifiuto_prima_di_auth_ready() {
 
     let ready_none: Value = serde_json::from_str(
         &serde_json::to_string(&FrameServer::AutenticazioneCompletata {
-            v: 4,
+            v: 5,
             nickname: "alice".into(),
             identity_nickname: None,
             nickname_updated_at: None,
@@ -1251,7 +1255,7 @@ async fn protocol_v3_push_frame_parsing_e_rifiuto_prima_di_auth_ready() {
 
     let ready_some: Value = serde_json::from_str(
         &serde_json::to_string(&FrameServer::AutenticazioneCompletata {
-            v: 4,
+            v: 5,
             nickname: "alice".into(),
             identity_nickname: None,
             nickname_updated_at: None,
@@ -1313,15 +1317,17 @@ async fn protocol_v3_push_frame_parsing_e_rifiuto_prima_di_auth_ready() {
     let nonce = URL_SAFE_NO_PAD
         .decode(challenge["nonce"].as_str().unwrap())
         .unwrap();
-    let sig: Signature = key.sign(&authentication_payload(&doc, &nonce).unwrap());
+    let sig = key
+        .sign(&authentication_payload(&doc, &nonce).unwrap())
+        .unwrap();
     send_json(
         &mut ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "auth.respond",
             "nickname": "preauth",
             "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
-            "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&sig),
             "features": ["offline_delivery"],
         }),
     )
@@ -1330,7 +1336,7 @@ async fn protocol_v3_push_frame_parsing_e_rifiuto_prima_di_auth_ready() {
     send_json(
         &mut ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "push.subscribe",
             "request_id": "pre-sub",
             "endpoint": "https://fcm.googleapis.com/fcm/send/pre",

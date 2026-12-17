@@ -1,20 +1,22 @@
-use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use sha2::{Digest, Sha256};
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+#[cfg(feature = "client-crypto")]
+use crate::codec::take_bytes;
 use crate::{
     ProtocolError,
     codec::{fixed, put_bytes},
     error,
+    pqc::{validate_hybrid_public_key, verify_hybrid_signature},
 };
 
-pub(crate) const VERSION: u8 = 2;
+pub(crate) const VERSION: u8 = 5;
 const MAX_NICKNAME_BYTES: usize = 24;
 /// Maximum timestamp representable losslessly in JavaScript (`Number.MAX_SAFE_INTEGER`) and SQLite `i64`.
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-const ID_DOMAIN: &[u8] = b"tacitus/id/v2\0";
-const AUTH_DOMAIN: &[u8] = b"tacitus/auth/v2\0";
+const ID_DOMAIN: &[u8] = b"tacitus/id/v5\0";
+const AUTH_DOMAIN: &[u8] = b"tacitus/auth/v5\0";
 const RECONNECT_DOMAIN: &[u8] = b"tacitus/reconnect/v1\0";
 const NICKNAME_UPDATE_DOMAIN: &[u8] = b"tacitus/nickname/v1\0";
 const CONTACT_REQUEST_POW_DOMAIN: &[u8] = b"tacitus/contact-request-pow/v1\0";
@@ -32,9 +34,12 @@ pub struct IdentityDocument {
 impl IdentityDocument {
     pub fn new(nickname: &str, public_key: Vec<u8>) -> Result<Self, ProtocolError> {
         let nickname = normalize_nickname(nickname)?;
-        VerifyingKey::from_sec1_bytes(&public_key).map_err(|_| error("invalid identity key"))?;
-        let canonical = encode_identity_fields(&nickname, &public_key);
-        let digest = Sha256::digest([ID_DOMAIN, canonical.as_slice()].concat());
+        validate_hybrid_public_key(&public_key).map_err(|_| error("invalid identity key"))?;
+        let canonical = encode_identity_fields(&nickname, &public_key)?;
+        let mut hasher = Sha256::new();
+        hasher.update(ID_DOMAIN);
+        hasher.update(&canonical);
+        let digest = hasher.finalize();
         let mut id = [0_u8; 16];
         id.copy_from_slice(&digest[..16]);
         Ok(Self {
@@ -56,38 +61,34 @@ impl IdentityDocument {
         &self.id
     }
 
-    pub(crate) fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
         encode_identity_fields(&self.nickname, &self.public_key)
     }
 
     #[cfg(feature = "client-crypto")]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
-        if bytes.len() < 3 || bytes[0] != VERSION {
+        if bytes.is_empty() || bytes[0] != VERSION {
             return Err(error("invalid identity document"));
         }
-        let nickname_len = usize::from(bytes[1]);
-        let key_len_index = 2 + nickname_len;
-        if key_len_index >= bytes.len() {
+        let (nickname_bytes, remaining) =
+            take_bytes(&bytes[1..]).map_err(|_| error("invalid identity document"))?;
+        let (key_bytes, trailing) =
+            take_bytes(remaining).map_err(|_| error("invalid identity document"))?;
+        if !trailing.is_empty() {
             return Err(error("invalid identity document"));
         }
-        let key_len = usize::from(bytes[key_len_index]);
-        if key_len_index + 1 + key_len != bytes.len() {
-            return Err(error("invalid identity document"));
-        }
-        let nickname = std::str::from_utf8(&bytes[2..key_len_index])
-            .map_err(|_| error("invalid identity document"))?;
-        Self::new(nickname, bytes[key_len_index + 1..].to_vec())
+        let nickname =
+            std::str::from_utf8(nickname_bytes).map_err(|_| error("invalid identity document"))?;
+        Self::new(nickname, key_bytes.to_vec())
     }
 }
 
-fn encode_identity_fields(nickname: &str, public_key: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(3 + nickname.len() + public_key.len());
+fn encode_identity_fields(nickname: &str, public_key: &[u8]) -> Result<Vec<u8>, ProtocolError> {
+    let mut bytes = Vec::with_capacity(5 + nickname.len() + public_key.len());
     bytes.push(VERSION);
-    bytes.push(nickname.len() as u8);
-    bytes.extend_from_slice(nickname.as_bytes());
-    bytes.push(public_key.len() as u8);
-    bytes.extend_from_slice(public_key);
-    bytes
+    put_bytes(&mut bytes, nickname.as_bytes())?;
+    put_bytes(&mut bytes, public_key)?;
+    Ok(bytes)
 }
 
 pub fn normalize_nickname(nickname: &str) -> Result<String, ProtocolError> {
@@ -109,7 +110,7 @@ pub fn authentication_payload(
     if nonce.len() != 32 {
         return Err(error("invalid authentication challenge"));
     }
-    let document = identity.encode();
+    let document = identity.encode()?;
     let mut payload = Vec::with_capacity(AUTH_DOMAIN.len() + 2 + document.len() + nonce.len());
     payload.extend_from_slice(AUTH_DOMAIN);
     put_bytes(&mut payload, &document)?;
@@ -176,7 +177,7 @@ pub fn nickname_update_payload(
     Ok(payload)
 }
 
-/// Verifies an ECDSA P-256 signature over a mutable display nickname update and returns the normalized nickname.
+/// Verifies a suite `0x05` hybrid signature over a mutable display nickname update and returns the normalized nickname.
 pub fn verify_nickname_update(
     tacitus_id: &[u8; 16],
     new_nickname: &str,
@@ -186,11 +187,7 @@ pub fn verify_nickname_update(
 ) -> Result<String, ProtocolError> {
     let normalized = normalize_nickname(new_nickname)?;
     let payload = nickname_update_payload(tacitus_id, &normalized, updated_at)?;
-    let key =
-        VerifyingKey::from_sec1_bytes(public_key).map_err(|_| error("invalid identity key"))?;
-    let signature =
-        Signature::from_slice(signature).map_err(|_| error("invalid identity signature"))?;
-    key.verify(&payload, &signature)
+    verify_hybrid_signature(public_key, b"", &payload, signature)
         .map_err(|_| error("identity signature verification failed"))?;
     Ok(normalized)
 }
@@ -200,11 +197,7 @@ pub(crate) fn verify_signature(
     payload: &[u8],
     signature: &[u8],
 ) -> Result<(), ProtocolError> {
-    let key = VerifyingKey::from_sec1_bytes(identity.public_key())
-        .map_err(|_| error("invalid identity key"))?;
-    let signature =
-        Signature::from_slice(signature).map_err(|_| error("invalid identity signature"))?;
-    key.verify(payload, &signature)
+    verify_hybrid_signature(identity.public_key(), b"", payload, signature)
         .map_err(|_| error("identity signature verification failed"))
 }
 
@@ -272,60 +265,91 @@ pub fn solve_contact_request_pow(
 mod tests {
     use super::*;
     use crate::groups::{group_member_payload, verify_group_member};
+    use crate::pqc::{CRYPTO_SUITE_V5, HYBRID_PUBLIC_KEY_LEN, HYBRID_SIGNATURE_LEN};
+
+    fn test_hybrid_key(
+        seed_byte: u8,
+    ) -> (
+        p256::ecdsa::SigningKey,
+        ml_dsa::SigningKey<ml_dsa::MlDsa65>,
+        Vec<u8>,
+    ) {
+        use ml_dsa::{KeyExport, MlDsa65, Seed, SigningKey as MlDsaSigningKey};
+        use p256::ecdsa::SigningKey as P256SigningKey;
+
+        let mut p256_bytes = [0_u8; 32];
+        p256_bytes[31] = seed_byte;
+        let p256_sk = P256SigningKey::from_bytes(&p256_bytes.into()).unwrap();
+        let p256_pk = p256_sk.verifying_key().to_sec1_point(false);
+
+        let mldsa_seed = Seed::from([seed_byte; 32]);
+        let mldsa_sk = MlDsaSigningKey::<MlDsa65>::from_seed(&mldsa_seed);
+        let mldsa_vk = mldsa_sk.as_ref().to_bytes();
+
+        let mut composite = Vec::with_capacity(HYBRID_PUBLIC_KEY_LEN);
+        composite.push(CRYPTO_SUITE_V5);
+        composite.extend_from_slice(p256_pk.as_bytes());
+        composite.extend_from_slice(mldsa_vk.as_slice());
+        (p256_sk, mldsa_sk, composite)
+    }
+
+    fn sign_test_hybrid(
+        p256_sk: &p256::ecdsa::SigningKey,
+        mldsa_sk: &ml_dsa::SigningKey<ml_dsa::MlDsa65>,
+        msg: &[u8],
+    ) -> Vec<u8> {
+        use ml_dsa::Signer as _;
+        use p256::ecdsa::Signature as P256Signature;
+
+        let p256_sig: P256Signature = p256_sk.sign(msg);
+        let mldsa_sig = mldsa_sk.sign(msg).encode();
+        let mut out = Vec::with_capacity(HYBRID_SIGNATURE_LEN);
+        out.push(CRYPTO_SUITE_V5);
+        out.extend_from_slice(p256_sig.to_bytes().as_slice());
+        out.extend_from_slice(mldsa_sig.as_slice());
+        out
+    }
 
     #[test]
     fn core_backend_protocol_surface_works_without_default_features() {
-        use p256::{
-            ecdsa::{Signature, SigningKey, signature::Signer},
-            elliptic_curve::Generate,
-        };
-
-        // Given: an identity keypair and nonce (no wasm/client-crypto/images features needed)
-        let sk = SigningKey::generate();
-        let pk = sk.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+        // Given: suite 0x05 hybrid identity keypairs and nonce (no wasm/client-crypto/images features needed)
+        let (p256_sk, mldsa_sk, pk) = test_hybrid_key(11);
         let doc = IdentityDocument::new("alice", pk.clone()).unwrap();
-        let peer_sk = SigningKey::generate();
-        let peer_pk = peer_sk
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec();
+        let (_peer_p256, _peer_mldsa, peer_pk) = test_hybrid_key(22);
         let peer_doc = IdentityDocument::new("bob", peer_pk).unwrap();
 
         // When / Then: auth, reconnect receipt, nickname update, group cert, and PoW all verify
-        let auth_sig: Signature = sk.sign(&authentication_payload(&doc, &[5_u8; 32]).unwrap());
-        verify_authentication(&doc, &[5_u8; 32], auth_sig.to_bytes().as_slice()).unwrap();
+        let auth_sig = sign_test_hybrid(
+            &p256_sk,
+            &mldsa_sk,
+            &authentication_payload(&doc, &[5_u8; 32]).unwrap(),
+        );
+        verify_authentication(&doc, &[5_u8; 32], &auth_sig).unwrap();
 
-        let rr_sig: Signature =
-            sk.sign(&reconnect_receipt_payload(peer_doc.id(), doc.id()).unwrap());
-        verify_reconnect_receipt(peer_doc.id(), &doc, rr_sig.to_bytes().as_slice()).unwrap();
+        let rr_sig = sign_test_hybrid(
+            &p256_sk,
+            &mldsa_sk,
+            &reconnect_receipt_payload(peer_doc.id(), doc.id()).unwrap(),
+        );
+        verify_reconnect_receipt(peer_doc.id(), &doc, &rr_sig).unwrap();
 
-        let nick_sig: Signature =
-            sk.sign(&nickname_update_payload(doc.id(), "alice_v2", 123).unwrap());
+        let nick_sig = sign_test_hybrid(
+            &p256_sk,
+            &mldsa_sk,
+            &nickname_update_payload(doc.id(), "alice_v2", 123).unwrap(),
+        );
         assert_eq!(
-            verify_nickname_update(
-                doc.id(),
-                "alice_v2",
-                123,
-                &pk,
-                nick_sig.to_bytes().as_slice()
-            )
-            .unwrap(),
+            verify_nickname_update(doc.id(), "alice_v2", 123, &pk, &nick_sig).unwrap(),
             "alice_v2"
         );
 
         let gid = [0x5A_u8; 16];
-        let gm_sig: Signature =
-            sk.sign(&group_member_payload(&gid, doc.id(), peer_doc.id(), 1, "CoreRoom").unwrap());
-        verify_group_member(
-            &gid,
-            &doc,
-            peer_doc.id(),
-            1,
-            "CoreRoom",
-            gm_sig.to_bytes().as_slice(),
-        )
-        .unwrap();
+        let gm_sig = sign_test_hybrid(
+            &p256_sk,
+            &mldsa_sk,
+            &group_member_payload(&gid, doc.id(), peer_doc.id(), 1, "CoreRoom").unwrap(),
+        );
+        verify_group_member(&gid, &doc, peer_doc.id(), 1, "CoreRoom", &gm_sig).unwrap();
 
         let pow_nonce = solve_contact_request_pow(doc.id(), peer_doc.id(), 8).unwrap();
         assert!(verify_contact_request_pow(

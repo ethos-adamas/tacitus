@@ -329,6 +329,10 @@ impl SqliteStore {
             params![now],
         )?;
         tx.execute(
+            "DELETE FROM pairing_prekeys WHERE expires_at <= ?1",
+            params![now],
+        )?;
+        tx.execute(
             "DELETE FROM voice_blobs WHERE expires_at <= ?1",
             params![now],
         )?;

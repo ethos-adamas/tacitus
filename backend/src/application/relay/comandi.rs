@@ -87,6 +87,13 @@ pub enum ComandoRelay {
         firma: Vec<u8>,
         revoche: Vec<RevocaGruppo>,
     },
+    SincronizzaRevocheGruppo {
+        sessione: SessionId,
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        offset: usize,
+        revoche: Vec<RevocaGruppo>,
+    },
     InviaInvitoGruppo {
         sessione: SessionId,
         richiesta: RichiestaId,

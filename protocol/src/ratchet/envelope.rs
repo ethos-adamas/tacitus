@@ -2,14 +2,15 @@ use aes_gcm_siv::{
     Aes256GcmSiv, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
-use p256::elliptic_curve::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::{
     MAX_TEXT_CHARACTERS, ProtocolError,
-    codec::{decode_fixed, encode, fixed, parse_tacitus_id, random_array},
+    codec::{decode, decode_fixed, encode, fixed, parse_tacitus_id, put_bytes, random_array},
     error,
     identity::VERSION,
+    pqc::{HYBRID_KEM_CT_LEN, HYBRID_KEM_EK_LEN},
 };
 
 const MAX_TEXT_BYTES: usize = 16_000;
@@ -18,14 +19,17 @@ pub(crate) const CONTENT_VERSION: u8 = 3;
 const MAX_CONTENT_BYTES: usize = 32_000;
 pub(crate) const PADDING_BUCKETS: [usize; 8] =
     [256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768];
-const MESSAGE_DOMAIN: &[u8] = b"tacitus/message/v2\0";
+const MESSAGE_DOMAIN: &[u8] = b"tacitus/message/v5\0";
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct MessageHeader {
     pub(super) session_id: String,
     pub(super) from_id: String,
     pub(super) to_id: String,
-    pub(super) ratchet_key: String,
+    pub(super) ratchet_ek: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ratchet_ct: Option<String>,
     pub(super) previous_chain_length: u32,
     pub(super) message_number: u32,
     pub(super) bucket: u32,
@@ -34,15 +38,27 @@ pub(super) struct MessageHeader {
 
 impl MessageHeader {
     pub(super) fn associated_data(&self) -> Result<Vec<u8>, ProtocolError> {
-        let mut data = Vec::with_capacity(160);
+        let ek = decode(&self.ratchet_ek, "invalid ratchet key")?;
+        if ek.len() != HYBRID_KEM_EK_LEN {
+            return Err(error("invalid ratchet key"));
+        }
+        let ct = match self.ratchet_ct.as_deref() {
+            Some(raw) => {
+                let bytes = decode(raw, "invalid ratchet ciphertext")?;
+                if bytes.len() != HYBRID_KEM_CT_LEN {
+                    return Err(error("invalid ratchet ciphertext"));
+                }
+                bytes
+            }
+            None => Vec::new(),
+        };
+        let mut data = Vec::with_capacity(128 + ek.len() + ct.len());
         data.extend_from_slice(MESSAGE_DOMAIN);
         data.extend_from_slice(&decode_fixed::<16>(&self.session_id, "invalid session")?);
         data.extend_from_slice(&parse_tacitus_id(&self.from_id)?);
         data.extend_from_slice(&parse_tacitus_id(&self.to_id)?);
-        data.extend_from_slice(&decode_fixed::<32>(
-            &self.ratchet_key,
-            "invalid ratchet key",
-        )?);
+        put_bytes(&mut data, &ek)?;
+        put_bytes(&mut data, &ct)?;
         data.extend_from_slice(&self.previous_chain_length.to_be_bytes());
         data.extend_from_slice(&self.message_number.to_be_bytes());
         data.extend_from_slice(&self.bucket.to_be_bytes());

@@ -1,14 +1,149 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
-    application::ports::archivio_relay::{ArchivioDispositivi, ErroreArchivio},
+    application::ports::archivio_relay::{
+        ArchivioDispositivi, ErroreArchivio, PairingPrekeyRecord,
+    },
     domain::{
-        dispositivi::{CertificatoDispositivo, DeviceId, PasskeyIdentita, RevocaDispositivo},
+        dispositivi::{
+            CertificatoDispositivo, DeviceId, MAX_PAIRING_PREKEY_BYTES,
+            MAX_PAIRING_PREKEYS_PER_IDENTITY, PasskeyIdentita, RevocaDispositivo,
+        },
         identita::TacitusId,
     },
 };
 
-use super::{ErroreOp, SqliteStore, esegui_archivio};
+use super::{ErroreOp, ErroreStorage, SqliteStore, esegui_archivio};
+
+const MAX_PAIRING_PREKEYS_GLOBAL: usize = 10_000;
+
+impl SqliteStore {
+    /// Stores an ephemeral PQ pairing prekey bundle (max `8 KiB`, TTL `600 s`) with bounded per-identity and global caps.
+    pub fn upsert_pairing_prekey(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        bundle_json: &str,
+        commitment_hex: &str,
+        ora: i64,
+        expires_at: i64,
+    ) -> Result<(), ErroreStorage> {
+        if bundle_json.is_empty() || commitment_hex.is_empty() {
+            return Err(ErroreStorage::InvalidData);
+        }
+        if bundle_json.len() > MAX_PAIRING_PREKEY_BYTES {
+            return Err(ErroreStorage::PayloadTooLarge);
+        }
+        let mut conn = self.lock_writer()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM pairing_prekeys WHERE tacitus_id = ?1 AND expires_at <= ?2",
+            params![tacitus_id.as_str(), ora],
+        )?;
+        tx.execute(
+            "INSERT INTO pairing_prekeys (
+                 tacitus_id, device_id, bundle_json, commitment_hex, created_at, expires_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(tacitus_id, device_id) DO UPDATE SET
+                 bundle_json = excluded.bundle_json,
+                 commitment_hex = excluded.commitment_hex,
+                 created_at = excluded.created_at,
+                 expires_at = excluded.expires_at",
+            params![
+                tacitus_id.as_str(),
+                device_id.as_str(),
+                bundle_json,
+                commitment_hex,
+                ora,
+                expires_at
+            ],
+        )?;
+        let per_id_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM pairing_prekeys WHERE tacitus_id = ?1",
+            params![tacitus_id.as_str()],
+            |row| row.get(0),
+        )?;
+        if per_id_count as usize > MAX_PAIRING_PREKEYS_PER_IDENTITY {
+            let excess = (per_id_count as usize) - MAX_PAIRING_PREKEYS_PER_IDENTITY;
+            tx.execute(
+                "DELETE FROM pairing_prekeys
+                 WHERE rowid IN (
+                     SELECT rowid FROM pairing_prekeys
+                     WHERE tacitus_id = ?1
+                     ORDER BY created_at ASC, rowid ASC
+                     LIMIT ?2
+                 )",
+                params![tacitus_id.as_str(), excess as i64],
+            )?;
+        }
+        let global_count: i64 =
+            tx.query_row("SELECT COUNT(*) FROM pairing_prekeys", [], |row| row.get(0))?;
+        if global_count as usize > MAX_PAIRING_PREKEYS_GLOBAL {
+            tx.execute(
+                "DELETE FROM pairing_prekeys WHERE expires_at <= ?1",
+                params![ora],
+            )?;
+            let remaining: i64 =
+                tx.query_row("SELECT COUNT(*) FROM pairing_prekeys", [], |row| row.get(0))?;
+            if remaining as usize > MAX_PAIRING_PREKEYS_GLOBAL {
+                let excess = (remaining as usize) - MAX_PAIRING_PREKEYS_GLOBAL;
+                tx.execute(
+                    "DELETE FROM pairing_prekeys
+                     WHERE rowid IN (
+                         SELECT rowid FROM pairing_prekeys
+                         ORDER BY expires_at ASC, rowid ASC
+                         LIMIT ?1
+                     )",
+                    params![excess as i64],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reads an active (non-expired) PQ pairing prekey bundle using the non-blocking WAL reader connection.
+    pub fn get_pairing_prekey(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        ora: i64,
+    ) -> Result<Option<PairingPrekeyRecord>, ErroreStorage> {
+        let conn = self.lock_reader()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT bundle_json, commitment_hex, expires_at
+             FROM pairing_prekeys
+             WHERE tacitus_id = ?1 AND device_id = ?2 AND expires_at > ?3",
+        )?;
+        let row = stmt
+            .query_row(
+                params![tacitus_id.as_str(), device_id.as_str(), ora],
+                |row| {
+                    Ok(PairingPrekeyRecord {
+                        bundle_json: row.get(0)?,
+                        commitment_hex: row.get(1)?,
+                        expires_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Deletes a pairing prekey row for `(tacitus_id, device_id)`.
+    pub fn delete_pairing_prekey(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+    ) -> Result<(), ErroreStorage> {
+        let conn = self.lock_writer()?;
+        conn.execute(
+            "DELETE FROM pairing_prekeys WHERE tacitus_id = ?1 AND device_id = ?2",
+            params![tacitus_id.as_str(), device_id.as_str()],
+        )?;
+        Ok(())
+    }
+}
 
 pub(super) fn salva_dispositivo_collegato_conn(
     conn: &Connection,
@@ -156,6 +291,10 @@ impl ArchivioDispositivi for SqliteStore {
                     expires_at,
                 )?;
             }
+            tx.execute(
+                "DELETE FROM pairing_prekeys WHERE tacitus_id = ?1 AND device_id = ?2",
+                params![tacitus_id.as_str(), certificato.device_id.as_str()],
+            )?;
             tx.commit()?;
             Ok(())
         })
@@ -196,6 +335,10 @@ impl ArchivioDispositivi for SqliteStore {
             )?;
             tx.execute(
                 "DELETE FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
+                params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
+            )?;
+            tx.execute(
+                "DELETE FROM pairing_prekeys WHERE tacitus_id = ?1 AND device_id = ?2",
                 params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
             )?;
             tx.execute(
@@ -262,6 +405,48 @@ impl ArchivioDispositivi for SqliteStore {
             )?;
             tx.commit()?;
             Ok(row.and_then(|(bundle, expires_at)| (expires_at > ora).then_some(bundle)))
+        })
+    }
+
+    fn salva_pairing_prekey(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        bundle_json: &str,
+        commitment_hex: &str,
+        ora: i64,
+        expires_at: i64,
+    ) -> Result<(), ErroreArchivio> {
+        esegui_archivio("salva_pairing_prekey", || {
+            Ok(self.upsert_pairing_prekey(
+                tacitus_id,
+                device_id,
+                bundle_json,
+                commitment_hex,
+                ora,
+                expires_at,
+            )?)
+        })
+    }
+
+    fn leggi_pairing_prekey(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        ora: i64,
+    ) -> Result<Option<PairingPrekeyRecord>, ErroreArchivio> {
+        esegui_archivio("leggi_pairing_prekey", || {
+            Ok(self.get_pairing_prekey(tacitus_id, device_id, ora)?)
+        })
+    }
+
+    fn elimina_pairing_prekey(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+    ) -> Result<(), ErroreArchivio> {
+        esegui_archivio("elimina_pairing_prekey", || {
+            Ok(self.delete_pairing_prekey(tacitus_id, device_id)?)
         })
     }
 }

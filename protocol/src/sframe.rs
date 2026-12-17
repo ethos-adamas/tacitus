@@ -1,4 +1,4 @@
-//! Signal-style SFrame per-frame AES-128-GCM media encryption with HKDF epoch ratchet.
+//! Signal-style SFrame V5 per-frame AES-256-GCM media encryption with HKDF-SHA-384 epoch ratchet.
 //!
 //! Wire format per frame:
 //! - `header_byte`: `(key_id & 0x07) << 5 | ((ctr_len - 1) & 0x07) << 2`
@@ -8,28 +8,30 @@
 //! - `ctr_bytes`: minimal big-endian encoding of `counter: u64` (`0` encoded as `[0x00]`)
 //! - `aad`: `&[header_byte, ...ctr_bytes]`
 //! - `nonce` (12 bytes): `base_iv XOR zero_padded_12B_big_endian(counter)`
-//! - frame payload: `aad || aes_128_gcm_encrypt(key, nonce, plaintext, aad)`
+//! - frame payload: `aad || aes_256_gcm_encrypt(key, nonce, plaintext, aad)`
 
 use std::{fmt, mem};
 
 use aes_gcm::{
-    Aes128Gcm, KeyInit, Nonce,
+    Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
 use hkdf::Hkdf;
-use p256::elliptic_curve::zeroize::{Zeroize, ZeroizeOnDrop};
-use sha2::Sha256;
+use sha2::Sha384;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// HKDF salt for deriving the per-epoch AES-128-GCM key and 96-bit base IV.
-pub const SFRAME_HKDF_SALT: &[u8] = b"tacitus-sframe-v4";
-/// HKDF info label for deriving the 16-byte AES-128-GCM key.
-pub const SFRAME_KEY_INFO: &[u8] = b"aes-128-gcm-key";
-/// HKDF info label for deriving the 12-byte AES-128-GCM base IV.
-pub const SFRAME_IV_INFO: &[u8] = b"aes-128-gcm-iv";
-/// HKDF salt for ratcheting an epoch secret forward to the next epoch.
-pub const SFRAME_RATCHET_SALT: &[u8] = b"tacitus-sframe-ratchet-v4";
-/// HKDF info label for deriving the 32-byte next epoch secret.
+/// HKDF-SHA-384 salt for deriving the per-epoch AES-256-GCM key and 96-bit base IV.
+pub const SFRAME_HKDF_SALT: &[u8] = b"tacitus-sframe-v5";
+/// HKDF-SHA-384 info label for deriving the 32-byte AES-256-GCM key.
+pub const SFRAME_KEY_INFO: &[u8] = b"aes-256-gcm-key";
+/// HKDF-SHA-384 info label for deriving the 12-byte AES-256-GCM base IV.
+pub const SFRAME_IV_INFO: &[u8] = b"aes-256-gcm-iv";
+/// HKDF-SHA-384 salt for ratcheting an epoch secret forward to the next epoch.
+pub const SFRAME_RATCHET_SALT: &[u8] = b"tacitus-sframe-ratchet-v5";
+/// HKDF-SHA-384 info label for deriving the 32-byte next epoch secret.
 pub const SFRAME_RATCHET_INFO: &[u8] = b"next-epoch";
+/// HKDF-SHA-384 salt for deriving per-peer and per-media-kind epoch secrets.
+pub const SFRAME_PEER_SALT: &[u8] = b"tacitus-sframe-peer-v5";
 /// Size of the sliding anti-replay window in frames per `key_id`.
 pub const SFRAME_REPLAY_WINDOW: u64 = 128;
 
@@ -48,10 +50,12 @@ pub enum SFrameError {
     UnknownKeyId,
     /// Frame counter was already accepted or lies behind the 128-frame anti-replay window.
     ReplayDetected,
-    /// Underlying AES-128-GCM encryption failed.
+    /// Underlying AES-256-GCM encryption failed.
     EncryptionFailed,
-    /// AES-128-GCM authentication tag verification failed.
+    /// AES-256-GCM authentication tag verification failed.
     DecryptionFailed,
+    /// Peer or media-kind derivation input is invalid.
+    InvalidParameter,
 }
 
 impl fmt::Display for SFrameError {
@@ -63,6 +67,7 @@ impl fmt::Display for SFrameError {
             Self::ReplayDetected => "sframe replay detected",
             Self::EncryptionFailed => "sframe encryption failed",
             Self::DecryptionFailed => "sframe decryption failed",
+            Self::InvalidParameter => "invalid sframe parameter",
         };
         formatter.write_str(message)
     }
@@ -70,25 +75,53 @@ impl fmt::Display for SFrameError {
 
 impl std::error::Error for SFrameError {}
 
-/// Derives the 16-byte AES-128-GCM key and 12-byte base IV from a 32-byte epoch secret.
-fn derive_epoch_key_and_iv(epoch_secret: &[u8; 32]) -> ([u8; 16], [u8; 12]) {
-    let hkdf = Hkdf::<Sha256>::new(Some(SFRAME_HKDF_SALT), epoch_secret);
-    let mut key = [0_u8; 16];
+/// Derives the 32-byte AES-256-GCM key and 12-byte base IV from a 32-byte epoch secret via HKDF-SHA-384.
+pub fn derive_epoch_key_and_iv(epoch_secret: &[u8; 32]) -> ([u8; 32], [u8; 12]) {
+    let hkdf = Hkdf::<Sha384>::new(Some(SFRAME_HKDF_SALT), epoch_secret);
+    let mut key = [0_u8; 32];
     let mut base_iv = [0_u8; 12];
     hkdf.expand(SFRAME_KEY_INFO, &mut key)
-        .expect("HKDF-SHA256 output length 16 is valid");
+        .expect("HKDF-SHA384 output length 32 is valid");
     hkdf.expand(SFRAME_IV_INFO, &mut base_iv)
-        .expect("HKDF-SHA256 output length 12 is valid");
+        .expect("HKDF-SHA384 output length 12 is valid");
     (key, base_iv)
 }
 
-/// Advances a 32-byte epoch secret one step forward via HKDF-SHA256.
-fn ratchet_epoch_secret(epoch_secret: &[u8; 32]) -> [u8; 32] {
-    let hkdf = Hkdf::<Sha256>::new(Some(SFRAME_RATCHET_SALT), epoch_secret);
+/// Advances a 32-byte epoch secret one step forward via HKDF-SHA-384.
+pub fn ratchet_epoch_secret(epoch_secret: &[u8; 32]) -> [u8; 32] {
+    let hkdf = Hkdf::<Sha384>::new(Some(SFRAME_RATCHET_SALT), epoch_secret);
     let mut next_secret = [0_u8; 32];
     hkdf.expand(SFRAME_RATCHET_INFO, &mut next_secret)
-        .expect("HKDF-SHA256 output length 32 is valid");
+        .expect("HKDF-SHA384 output length 32 is valid");
     next_secret
+}
+
+/// Derives a scoped 32-byte epoch secret for `peer_key` using `HKDF-SHA-384(salt="tacitus-sframe-peer-v5", info="peer:<peer_key>")`.
+pub fn derive_per_peer_epoch_secret(
+    base_secret: &[u8; 32],
+    peer_key: &str,
+) -> Result<[u8; 32], SFrameError> {
+    if peer_key.is_empty() {
+        return Err(SFrameError::InvalidParameter);
+    }
+    let hkdf = Hkdf::<Sha384>::new(Some(SFRAME_PEER_SALT), base_secret);
+    let info = format!("peer:{peer_key}");
+    let mut derived = [0_u8; 32];
+    hkdf.expand(info.as_bytes(), &mut derived)
+        .map_err(|_| SFrameError::InvalidParameter)?;
+    Ok(derived)
+}
+
+/// Derives a 32-byte epoch secret for a specific media kind (`"audio"`, `"video"`, or `"screen"`),
+/// matching Web Crypto `derivePerPeerEpochSecret(base, "media:" + mediaKind)`.
+pub fn derive_peer_media_epoch_secret(
+    base_secret: &[u8; 32],
+    media_kind: &str,
+) -> Result<[u8; 32], SFrameError> {
+    if !matches!(media_kind, "audio" | "video" | "screen") {
+        return Err(SFrameError::InvalidParameter);
+    }
+    derive_per_peer_epoch_secret(base_secret, &format!("media:{media_kind}"))
 }
 
 /// Encodes `counter` in minimal big-endian form (`0` as `[0x00]`), returning `(buffer, len)`.
@@ -127,10 +160,10 @@ fn derive_nonce(base_iv: &[u8; 12], counter: u64) -> [u8; 12] {
     nonce
 }
 
-/// Sender-side SFrame media encryptor with monotonic frame counter and HKDF epoch ratchet.
+/// Sender-side SFrame V5 media encryptor with monotonic frame counter and HKDF-SHA-384 epoch ratchet.
 pub struct SFrameSender {
     epoch_secret: [u8; 32],
-    key: [u8; 16],
+    key: [u8; 32],
     base_iv: [u8; 12],
     key_id: u8,
     next_counter: Option<u64>,
@@ -159,7 +192,7 @@ impl SFrameSender {
         self.next_counter
     }
 
-    /// Advances the epoch secret via HKDF, increments `key_id = (key_id + 1) & 0x07`,
+    /// Advances the epoch secret via HKDF-SHA-384, increments `key_id = (key_id + 1) & 0x07`,
     /// resets the frame counter to `0`, and returns the new 32-byte epoch secret.
     pub fn ratchet(&mut self) -> [u8; 32] {
         let next_secret = ratchet_epoch_secret(&self.epoch_secret);
@@ -175,7 +208,7 @@ impl SFrameSender {
         next_secret
     }
 
-    /// Encrypts a media frame payload with AES-128-GCM and prepends the authenticated SFrame header.
+    /// Encrypts a media frame payload with AES-256-GCM and prepends the authenticated SFrame header.
     pub fn encrypt_frame(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, SFrameError> {
         let counter = self.next_counter.ok_or(SFrameError::CounterOverflow)?;
         let (ctr_buf, ctr_len) = encode_counter(counter);
@@ -187,7 +220,7 @@ impl SFrameSender {
         let aad = &aad_buf[..1 + ctr_len];
 
         let nonce = derive_nonce(&self.base_iv, counter);
-        let cipher = Aes128Gcm::new((&self.key).into());
+        let cipher = Aes256Gcm::new((&self.key).into());
         let ciphertext = cipher
             .encrypt(
                 &Nonce::from(nonce),
@@ -274,7 +307,7 @@ impl ReplayWindow {
 
 struct EpochKeySlot {
     key_id: u8,
-    key: [u8; 16],
+    key: [u8; 32],
     base_iv: [u8; 12],
     replay: ReplayWindow,
 }
@@ -300,7 +333,7 @@ impl Drop for EpochKeySlot {
 
 impl ZeroizeOnDrop for EpochKeySlot {}
 
-/// Receiver-side SFrame media decryptor with per-`key_id` 128-frame anti-replay window
+/// Receiver-side SFrame V5 media decryptor with per-`key_id` 128-frame anti-replay window
 /// and single-epoch grace retention for in-flight packets during key rotation.
 pub struct SFrameReceiver {
     current: EpochKeySlot,
@@ -365,7 +398,7 @@ impl SFrameReceiver {
         slot.replay.check(counter)?;
 
         let nonce = derive_nonce(&slot.base_iv, counter);
-        let cipher = Aes128Gcm::new((&slot.key).into());
+        let cipher = Aes256Gcm::new((&slot.key).into());
         let plaintext = cipher
             .decrypt(
                 &Nonce::from(nonce),
@@ -386,6 +419,7 @@ impl ZeroizeOnDrop for SFrameReceiver {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
 
     fn to_hex(bytes: &[u8]) -> String {
         let mut out = String::with_capacity(bytes.len() * 2);
@@ -396,8 +430,85 @@ mod tests {
         out
     }
 
+    fn from_hex(hex: &str) -> Vec<u8> {
+        assert_eq!(hex.len() % 2, 0);
+        (0..hex.len())
+            .step_by(2)
+            .map(|idx| u8::from_str_radix(&hex[idx..idx + 2], 16).unwrap())
+            .collect()
+    }
+
     fn expected_header(key_id: u8, ctr_len: u8) -> u8 {
         ((key_id & 0x07) << 5) | (((ctr_len - 1) & 0x07) << 2)
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SFrameV5Vectors {
+        version: u8,
+        cipher: String,
+        hkdf_hash: String,
+        salts: SFrameSalts,
+        info: SFrameInfos,
+        epoch_secret_hex: String,
+        plaintext_utf8: String,
+        key_id: u8,
+        epoch0: Epoch0Vector,
+        epoch1: Epoch1Vector,
+        peer_media: PeerMediaVectors,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SFrameSalts {
+        epoch: String,
+        ratchet: String,
+        peer: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SFrameInfos {
+        key: String,
+        iv: String,
+        ratchet: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Epoch0Vector {
+        key_hex: String,
+        base_iv_hex: String,
+        frame_counter0_hex: String,
+        frame_counter300_hex: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Epoch1Vector {
+        key_id: u8,
+        epoch_secret_hex: String,
+        key_hex: String,
+        base_iv_hex: String,
+        frame_counter0_hex: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PeerMediaEntry {
+        info: String,
+        epoch_secret_hex: String,
+        key_hex: String,
+        base_iv_hex: String,
+        frame_counter0_hex: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PeerMediaVectors {
+        audio: PeerMediaEntry,
+        video: PeerMediaEntry,
+        screen: PeerMediaEntry,
     }
 
     #[test]
@@ -629,51 +740,84 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_known_answer_golden_vectors_match_web_crypto() {
-        // Given: fixed epoch_secret = [0x42; 32], key_id = 1, plaintext = b"tacitus-sframe-vector"
-        let epoch_secret = [0x42_u8; 32];
-        let plaintext = b"tacitus-sframe-vector";
+    fn deterministic_known_answer_golden_vectors_match_sframe_v5_contract() {
+        // Given: the shared cross-language SFrame V5 AES-256-GCM + HKDF-SHA-384 contract file
+        let raw = include_str!("../contracts/sframe_v5_vectors.json");
+        let vectors: SFrameV5Vectors =
+            serde_json::from_str(raw).expect("valid sframe_v5_vectors.json");
+        assert_eq!(vectors.version, 5);
+        assert_eq!(vectors.cipher, "AES-256-GCM");
+        assert_eq!(vectors.hkdf_hash, "SHA-384");
+        assert_eq!(vectors.salts.epoch.as_bytes(), SFRAME_HKDF_SALT);
+        assert_eq!(vectors.salts.ratchet.as_bytes(), SFRAME_RATCHET_SALT);
+        assert_eq!(vectors.salts.peer.as_bytes(), SFRAME_PEER_SALT);
+        assert_eq!(vectors.info.key.as_bytes(), SFRAME_KEY_INFO);
+        assert_eq!(vectors.info.iv.as_bytes(), SFRAME_IV_INFO);
+        assert_eq!(vectors.info.ratchet.as_bytes(), SFRAME_RATCHET_INFO);
+
+        let epoch_secret: [u8; 32] = from_hex(&vectors.epoch_secret_hex)
+            .try_into()
+            .expect("32-byte epoch secret");
+        let plaintext = vectors.plaintext_utf8.as_bytes();
         let (derived_key, derived_iv) = derive_epoch_key_and_iv(&epoch_secret);
 
-        let mut sender = SFrameSender::new(&epoch_secret, 1);
-        let mut receiver = SFrameReceiver::new(&epoch_secret, 1);
+        let mut sender = SFrameSender::new(&epoch_secret, vectors.key_id);
+        let mut receiver = SFrameReceiver::new(&epoch_secret, vectors.key_id);
 
-        // When: encrypting counter = 0 on epoch 0, then counter = 300 on epoch 0, then ratcheting to epoch 1 (key_id = 2)
-        let frame_ctr_0 = sender.encrypt_frame(plaintext).expect("encrypt vector 1");
+        // When: encrypting counter 0 and 300 on epoch 0, ratcheting to epoch 1, and deriving audio/video/screen keys
+        let frame_ctr_0 = sender.encrypt_frame(plaintext).expect("encrypt ctr 0");
         sender.next_counter = Some(300);
-        let frame_ctr_300 = sender.encrypt_frame(plaintext).expect("encrypt vector 3");
+        let frame_ctr_300 = sender.encrypt_frame(plaintext).expect("encrypt ctr 300");
 
         let next_secret = sender.ratchet();
+        assert_eq!(sender.key_id(), vectors.epoch1.key_id);
         let (next_key, next_iv) = derive_epoch_key_and_iv(&next_secret);
-        let frame_ratcheted = sender.encrypt_frame(plaintext).expect("encrypt vector 2");
+        let frame_ratcheted = sender.encrypt_frame(plaintext).expect("encrypt epoch 1");
 
-        // Then: derived material and wire frames match the cross-language Web Crypto golden vectors bit-for-bit
-        assert_eq!(to_hex(&derived_key), "683491eafb9ebd9beeef2c2a9ac478b6");
-        assert_eq!(to_hex(&derived_iv), "18eae1c69ec5aff5c7a5b692");
-        assert_eq!(
-            to_hex(&frame_ctr_0),
-            "20003fc293b09002b6201320514faa3d4cf2f95e67bd4fc0c7c6d5e7076b6e546af9a5ac4dc986"
-        );
+        // Then: every key, IV, secret, and wire frame matches the shared JSON contract bit-for-bit
+        assert_eq!(to_hex(&derived_key), vectors.epoch0.key_hex);
+        assert_eq!(to_hex(&derived_iv), vectors.epoch0.base_iv_hex);
+        assert_eq!(to_hex(&frame_ctr_0), vectors.epoch0.frame_counter0_hex);
+        assert_eq!(to_hex(&frame_ctr_300), vectors.epoch0.frame_counter300_hex);
 
-        assert_eq!(
-            to_hex(&frame_ctr_300),
-            "24012c1b0e8e14ef5184e0e490d03ad049c71acd4b08fbf830186e4a98df6bc14bc473439d9826ea"
-        );
-
-        assert_eq!(
-            to_hex(&next_secret),
-            "18b22d17b2fe96775747d1a097d6239eb530fbefb5be9fb4a68f5f89f820d0c0"
-        );
-        assert_eq!(to_hex(&next_key), "511ecbf9b7ce65acab8500f20356ace2");
-        assert_eq!(to_hex(&next_iv), "6436a16380b46f755f3bc6c5");
-        assert_eq!(
-            to_hex(&frame_ratcheted),
-            "4000abc4e34bba0ffcd702b77a47a4ab6a5a0eda35be9230156e410285537ba776ce7949eb407e"
-        );
+        assert_eq!(to_hex(&next_secret), vectors.epoch1.epoch_secret_hex);
+        assert_eq!(to_hex(&next_key), vectors.epoch1.key_hex);
+        assert_eq!(to_hex(&next_iv), vectors.epoch1.base_iv_hex);
+        assert_eq!(to_hex(&frame_ratcheted), vectors.epoch1.frame_counter0_hex);
 
         assert_eq!(receiver.decrypt_frame(&frame_ctr_0).unwrap(), plaintext);
         assert_eq!(receiver.decrypt_frame(&frame_ctr_300).unwrap(), plaintext);
-        receiver.set_epoch_key(&next_secret, 2);
+        receiver.set_epoch_key(&next_secret, vectors.epoch1.key_id);
         assert_eq!(receiver.decrypt_frame(&frame_ratcheted).unwrap(), plaintext);
+
+        for (kind, entry) in [
+            ("audio", &vectors.peer_media.audio),
+            ("video", &vectors.peer_media.video),
+            ("screen", &vectors.peer_media.screen),
+        ] {
+            assert_eq!(entry.info, format!("peer:media:{kind}"));
+            let media_secret =
+                derive_peer_media_epoch_secret(&epoch_secret, kind).expect("derive media secret");
+            let (m_key, m_iv) = derive_epoch_key_and_iv(&media_secret);
+            let mut m_sender = SFrameSender::new(&media_secret, vectors.key_id);
+            let m_frame = m_sender
+                .encrypt_frame(plaintext)
+                .expect("encrypt media frame");
+            let mut m_receiver = SFrameReceiver::new(&media_secret, vectors.key_id);
+            assert_eq!(to_hex(&media_secret), entry.epoch_secret_hex);
+            assert_eq!(to_hex(&m_key), entry.key_hex);
+            assert_eq!(to_hex(&m_iv), entry.base_iv_hex);
+            assert_eq!(to_hex(&m_frame), entry.frame_counter0_hex);
+            assert_eq!(m_receiver.decrypt_frame(&m_frame).unwrap(), plaintext);
+        }
+
+        assert_eq!(
+            derive_peer_media_epoch_secret(&epoch_secret, "unknown"),
+            Err(SFrameError::InvalidParameter)
+        );
+        assert_eq!(
+            derive_per_peer_epoch_secret(&epoch_secret, ""),
+            Err(SFrameError::InvalidParameter)
+        );
     }
 }

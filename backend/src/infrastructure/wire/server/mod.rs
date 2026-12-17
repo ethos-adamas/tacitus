@@ -45,6 +45,7 @@ pub const TIPI_FRAME_SERVER_WIRE: &[&str] = &[
     "message.sent",
     "message.received",
     "group.state",
+    "group.revocations.synced",
     "group.member.online",
     "group.member.offline",
     "group.member.left",
@@ -70,6 +71,8 @@ pub const TIPI_FRAME_SERVER_WIRE: &[&str] = &[
     "device.presence",
     "device.sync.sent",
     "device.sync.received",
+    "device.pairing.published",
+    "device.pairing.fetched",
     "identity.nickname.updated",
     "contact.nickname.updated",
     "group.member.nickname.updated",
@@ -230,6 +233,18 @@ pub enum FrameServer {
         group_name: String,
         creator_id: String,
         members: Vec<MembroGruppoWire>,
+        revocations: Vec<RevocaGruppoWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_revocations: Option<usize>,
+    },
+    #[serde(rename = "group.revocations.synced")]
+    RevocheGruppoSincronizzate {
+        v: u8,
+        request_id: String,
+        group_id: String,
+        offset: usize,
+        total: usize,
+        has_more: bool,
         revocations: Vec<RevocaGruppoWire>,
     },
     #[serde(rename = "group.member.online")]
@@ -437,6 +452,23 @@ pub enum FrameServer {
         )]
         body: Arc<str>,
     },
+    #[serde(rename = "device.pairing.published")]
+    PrekeyPairingPubblicato {
+        v: u8,
+        request_id: String,
+        device_id: String,
+        commitment: String,
+        expires_at: i64,
+    },
+    #[serde(rename = "device.pairing.fetched")]
+    PrekeyPairingRecuperato {
+        v: u8,
+        request_id: String,
+        device_id: String,
+        bundle: String,
+        commitment: String,
+        expires_at: i64,
+    },
     #[serde(rename = "identity.nickname.updated")]
     NicknameIdentitaAggiornato {
         v: u8,
@@ -628,6 +660,7 @@ impl FrameServer {
             Self::MessaggioInviato { .. } => "message.sent",
             Self::MessaggioRicevuto { .. } => "message.received",
             Self::StatoGruppo { .. } => "group.state",
+            Self::RevocheGruppoSincronizzate { .. } => "group.revocations.synced",
             Self::MembroGruppoOnline { .. } => "group.member.online",
             Self::MembroGruppoOffline { .. } => "group.member.offline",
             Self::MembroGruppoUscito { .. } => "group.member.left",
@@ -653,6 +686,8 @@ impl FrameServer {
             Self::PresenzaDispositivoCambiata { .. } => "device.presence",
             Self::SyncDispositivoInviato { .. } => "device.sync.sent",
             Self::SyncDispositivoRicevuto { .. } => "device.sync.received",
+            Self::PrekeyPairingPubblicato { .. } => "device.pairing.published",
+            Self::PrekeyPairingRecuperato { .. } => "device.pairing.fetched",
             Self::NicknameIdentitaAggiornato { .. } => "identity.nickname.updated",
             Self::NicknameContattoAggiornato { .. } => "contact.nickname.updated",
             Self::NicknameMembroGruppoAggiornato { .. } => "group.member.nickname.updated",

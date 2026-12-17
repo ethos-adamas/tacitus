@@ -148,6 +148,20 @@ impl Relay {
                 },
                 &mut esito_coda,
             ),
+            ComandoRelay::SincronizzaRevocheGruppo {
+                sessione,
+                richiesta,
+                group_id,
+                offset,
+                revoche,
+            } => self.sincronizza_revoche_gruppo(
+                &sessione,
+                richiesta,
+                group_id,
+                offset,
+                revoche,
+                &mut esito_coda,
+            ),
             ComandoRelay::InviaInvitoGruppo {
                 sessione,
                 richiesta,

@@ -2,14 +2,16 @@ use serde::Deserialize;
 
 use crate::domain::dispositivi::{
     CertificatoDispositivo, DeviceId, FirmaAutorizzazione, MAX_PAIRING_KEY_BUNDLE_BYTES,
-    PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo, valida_etichetta_dispositivo,
+    MAX_PAIRING_PREKEY_BYTES, PasskeyIdentita, RevocaDispositivo, TipoSyncDispositivo,
+    valida_etichetta_dispositivo,
 };
 
 use super::{
     super::{
         codec::{
-            decodifica_bytes_b64, decodifica_chiave_pubblica, parse_corpo,
-            parse_optional_device_id, parse_richiesta,
+            decodifica_bytes_b64, decodifica_chiave_passkey_p256, decodifica_chiave_pubblica,
+            decodifica_firma, parse_corpo, parse_optional_device_id, parse_richiesta,
+            parse_tacitus_id,
         },
         codici_errore::ErroreFrame,
     },
@@ -78,10 +80,28 @@ pub(super) struct InstradaSyncDispositivoWire {
     body: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PubblicaPrekeyPairingWire {
+    pub(super) v: u8,
+    request_id: String,
+    tacitus_id: String,
+    device_id: String,
+    bundle: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecuperaPrekeyPairingWire {
+    pub(super) v: u8,
+    request_id: String,
+    device_id: String,
+}
+
 pub(super) fn parse_registra_passkey(
     wire: RegistraPasskeyWire,
 ) -> Result<FrameClient, ErroreFrame> {
-    let pk = decodifica_chiave_pubblica(&wire.public_key)?;
+    let pk = decodifica_chiave_passkey_p256(&wire.public_key)?;
     let passkey = PasskeyIdentita::new(wire.credential_id, pk, wire.rp_id)
         .map_err(|_| ErroreFrame::NonValido)?;
     Ok(FrameClient::RegistraPasskey {
@@ -170,13 +190,51 @@ pub(super) fn parse_instrada_sync_dispositivo(
     })
 }
 
+pub(super) fn parse_pubblica_prekey_pairing(
+    wire: PubblicaPrekeyPairingWire,
+) -> Result<FrameClient, ErroreFrame> {
+    if wire.bundle.is_empty() {
+        return Err(ErroreFrame::NonValido);
+    }
+    if wire.bundle.len() > MAX_PAIRING_PREKEY_BYTES {
+        return Err(ErroreFrame::DatiTroppoGrandi);
+    }
+    let device_id = DeviceId::parse(&wire.device_id).map_err(|_| ErroreFrame::NonValido)?;
+    if device_id.is_legacy() {
+        return Err(ErroreFrame::NonValido);
+    }
+    Ok(FrameClient::PubblicaPrekeyPairing {
+        richiesta: parse_richiesta(wire.request_id)?,
+        tacitus_id: parse_tacitus_id(wire.tacitus_id)?,
+        device_id,
+        bundle: wire.bundle,
+    })
+}
+
+pub(super) fn parse_recupera_prekey_pairing(
+    wire: RecuperaPrekeyPairingWire,
+) -> Result<FrameClient, ErroreFrame> {
+    let device_id = DeviceId::parse(&wire.device_id).map_err(|_| ErroreFrame::NonValido)?;
+    if device_id.is_legacy() {
+        return Err(ErroreFrame::NonValido);
+    }
+    Ok(FrameClient::RecuperaPrekeyPairing {
+        richiesta: parse_richiesta(wire.request_id)?,
+        device_id,
+    })
+}
+
 fn parse_firma_autorizzazione(
     auth_kind: &str,
     signature_b64: &str,
     authenticator_data_b64: Option<&str>,
     client_data_json_b64: Option<&str>,
 ) -> Result<FirmaAutorizzazione, ErroreFrame> {
-    let firma = decodifica_bytes_b64(signature_b64, 1, 128)?;
+    let firma = match auth_kind {
+        "direct" => decodifica_firma(signature_b64)?,
+        "webauthn" => decodifica_bytes_b64(signature_b64, 1, 128)?,
+        _ => return Err(ErroreFrame::NonValido),
+    };
     let authenticator_data = authenticator_data_b64
         .map(|raw| decodifica_bytes_b64(raw, 37, 1024))
         .transpose()?;

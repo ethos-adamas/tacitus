@@ -30,9 +30,12 @@ use crate::{
     },
 };
 
-use super::{autenticazione::autentica, limiti::LimitiConnessione};
+use super::{
+    autenticazione::{EsitoPreAuth, autentica},
+    limiti::LimitiConnessione,
+};
 
-pub const MASSIMA_DIMENSIONE_FRAME: usize = 64 * 1024;
+pub const MASSIMA_DIMENSIONE_FRAME: usize = 128 * 1024;
 pub const WS_CLOSE_DEVICE_REVOKED_CODE: u16 = 4001;
 pub const WS_CLOSE_DEVICE_REVOKED_REASON: &str = "device revoked";
 pub const WS_CLOSE_SESSION_REPLACED_REASON: &str = "session replaced";
@@ -65,10 +68,14 @@ pub(super) async fn gestisci_connessione(
     metriche: Metriche,
     contesto: ContestoAuthConnessione,
 ) {
-    let Some(esito) = autentica(&mut socket, &autenticatore, &metriche).await else {
-        metriche.registra_auth(EsitoAuth::Failed);
-        warn!(evento = "autenticazione_rifiutata");
-        return;
+    let esito = match autentica(&mut socket, &relay, &autenticatore, &metriche).await {
+        EsitoPreAuth::Autenticata(esito) => esito,
+        EsitoPreAuth::PairingPubblicato => return,
+        EsitoPreAuth::Fallita => {
+            metriche.registra_auth(EsitoAuth::Failed);
+            warn!(evento = "autenticazione_rifiutata");
+            return;
+        }
     };
     permesso.autenticata();
     let sessione = nuova_sessione();
@@ -413,12 +420,89 @@ async fn esegui_actor_sessione(
                                 }
                                 continue;
                             }
+                            FrameClient::PubblicaPrekeyPairing {
+                                richiesta,
+                                tacitus_id: req_tacitus_id,
+                                device_id,
+                                bundle,
+                            } => {
+                                if req_tacitus_id != tacitus_id {
+                                    metriche.registra_errore(CodiceErrore::InvalidRequest);
+                                    let _ = invia_errore(
+                                        &mut socket,
+                                        Some(richiesta.as_str()),
+                                        CodiceErrore::InvalidRequest.as_str(),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                                if let Err(errore) = limiti.contatto(Instant::now()) {
+                                    metriche.registra_errore(CodiceErrore::from(errore));
+                                    let _ = invia_errore(
+                                        &mut socket,
+                                        Some(richiesta.as_str()),
+                                        codice_errore(ErroreCoordinatore::Relay(errore)),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                                if !super::pairing::gestisci_pubblica_prekey(
+                                    &mut socket,
+                                    relay.store().clone(),
+                                    &metriche,
+                                    richiesta,
+                                    tacitus_id.clone(),
+                                    device_id,
+                                    bundle,
+                                )
+                                .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                            FrameClient::RecuperaPrekeyPairing {
+                                richiesta,
+                                device_id,
+                            } => {
+                                if let Err(errore) = limiti.contatto(Instant::now()) {
+                                    metriche.registra_errore(CodiceErrore::from(errore));
+                                    let _ = invia_errore(
+                                        &mut socket,
+                                        Some(richiesta.as_str()),
+                                        codice_errore(ErroreCoordinatore::Relay(errore)),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                                if !super::pairing::gestisci_recupera_prekey(
+                                    &mut socket,
+                                    relay.store().clone(),
+                                    &metriche,
+                                    richiesta,
+                                    tacitus_id.clone(),
+                                    device_id,
+                                )
+                                .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
                             other => {
                                 let scartate_riconnessioni = match &other {
                                     FrameClient::SincronizzaRiconnessioni { scartate, .. } => *scartate,
                                     _ => 0,
                                 };
                                 let richiesta = other.richiesta().map(|id| id.as_str().to_owned());
+                                let other = match super::verifica_pq::preverifica_frame(other, &tacitus_id).await {
+                                    Ok(frame) => frame,
+                                    Err(errore) => {
+                                        metriche.registra_errore(CodiceErrore::from(errore));
+                                        let _ = invia_errore(&mut socket, richiesta.as_deref(), codice_errore(ErroreCoordinatore::Relay(errore))).await;
+                                        continue;
+                                    }
+                                };
                                 let comando = match comando(other, &sessione, &mut limiti, &mut riconnessioni_sincronizzate) {
                                     Ok(comando) => comando,
                                     Err(errore) => {
@@ -617,6 +701,21 @@ fn comando(
                 epoca,
                 firma,
                 revoche,
+            })
+        }
+        FrameClient::SincronizzaRevocheGruppo {
+            richiesta,
+            group_id,
+            revoche,
+            offset,
+        } => {
+            limiti.gruppo(ora)?;
+            Ok(ComandoRelay::SincronizzaRevocheGruppo {
+                sessione: sessione.clone(),
+                richiesta,
+                group_id,
+                revoche,
+                offset,
             })
         }
         FrameClient::InviaInvitoGruppo {
@@ -942,7 +1041,9 @@ fn comando(
         FrameClient::RispostaAutenticazione { .. }
         | FrameClient::SincronizzaBlocchi { .. }
         | FrameClient::IscriviPush { .. }
-        | FrameClient::DisiscriviPush { .. } => Err(ErroreRelay::RichiestaNonValida),
+        | FrameClient::DisiscriviPush { .. }
+        | FrameClient::PubblicaPrekeyPairing { .. }
+        | FrameClient::RecuperaPrekeyPairing { .. } => Err(ErroreRelay::RichiestaNonValida),
     }
 }
 

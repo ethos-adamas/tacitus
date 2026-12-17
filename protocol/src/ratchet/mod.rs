@@ -2,15 +2,16 @@ mod envelope;
 mod handshake;
 mod state;
 
-use p256::elliptic_curve::zeroize::Zeroize;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
+use zeroize::Zeroize;
 
 use crate::{
     ProtocolError,
     codec::{decode, decode_fixed, encode, format_tacitus_id, parse_tacitus_id, random_array},
     error,
     identity::VERSION,
+    pqc::{HYBRID_KEM_CT_LEN, HYBRID_KEM_EK_LEN},
 };
 
 pub use envelope::DecryptedMessage;
@@ -23,7 +24,7 @@ pub(crate) use state::chain_keys;
 use self::{
     envelope::{MessageEnvelope, MessageHeader},
     handshake::{InitiatorSigning, InitiatorWaiting, ResponderSigning, ResponderWaiting},
-    state::{Ratchet, SkippedKey},
+    state::{Ratchet, SkippedKey, ratchet_id_for_ek},
 };
 
 const MAX_SKIP: usize = 64;
@@ -65,7 +66,7 @@ impl PeerSession {
         }
     }
 
-    /// Returns the authenticated peer's raw SEC1 public key once the session is ready.
+    /// Returns the authenticated peer's composite suite `0x05` hybrid public key once the session is ready.
     pub fn peer_public_key(&self) -> Option<Vec<u8>> {
         match &self.state {
             SessionState::Ready(state) => Some(state.peer.public_key().to_vec()),
@@ -130,7 +131,8 @@ impl PeerSession {
                 session_id: encode(&ratchet.session_id),
                 from_id: format_tacitus_id(ratchet.own.id()),
                 to_id: format_tacitus_id(ratchet.peer.id()),
-                ratchet_key: encode(&ratchet.own_public),
+                ratchet_ek: encode(&ratchet.own_kem_ek),
+                ratchet_ct: ratchet.send_kem_ct.as_deref().map(encode),
                 previous_chain_length: ratchet.previous_sent,
                 message_number: ratchet.sent,
                 bucket,
@@ -193,7 +195,12 @@ impl PeerSession {
         };
         let envelope: MessageEnvelope =
             serde_json::from_str(envelope).map_err(|_| error("invalid message envelope"))?;
-        let peer_public = decode_fixed::<32>(&envelope.header.ratchet_key, "invalid ratchet key")?;
+        let peer_kem_ek = decode(&envelope.header.ratchet_ek, "invalid ratchet key")?;
+        if peer_kem_ek.len() != HYBRID_KEM_EK_LEN {
+            return Err(error("invalid ratchet key"));
+        }
+        let header_ratchet_id = ratchet_id_for_ek(&peer_kem_ek);
+
         if envelope.header.session_id != encode(&ratchet.session_id)
             || parse_tacitus_id(&envelope.header.from_id)? != *ratchet.peer.id()
             || parse_tacitus_id(&envelope.header.to_id)? != *ratchet.own.id()
@@ -211,7 +218,7 @@ impl PeerSession {
         let associated_data = envelope.header.associated_data()?;
 
         if let Some(pos) = ratchet.skipped_keys.iter().position(|entry| {
-            entry.ratchet_key == peer_public
+            entry.ratchet_id == header_ratchet_id
                 && entry.message_number == envelope.header.message_number
         }) {
             let mut message_key = ratchet.skipped_keys[pos].message_key;
@@ -229,8 +236,8 @@ impl PeerSession {
             return Ok(message);
         }
 
-        // Fast path: same receiving ratchet chain avoids cloning Ratchet + up to 64 SkippedKeys.
-        if peer_public == ratchet.peer_public {
+        // Fast path: same receiving ratchet epoch avoids cloning Ratchet + running ML-KEM decapsulation.
+        if peer_kem_ek == ratchet.peer_kem_ek {
             if envelope.header.message_number < ratchet.received {
                 return Err(error("out-of-order or replayed message"));
             }
@@ -277,7 +284,7 @@ impl PeerSession {
                 candidate_chain = next_chain;
                 next_chain.zeroize();
                 newly_skipped.push(SkippedKey {
-                    ratchet_key: peer_public,
+                    ratchet_id: header_ratchet_id,
                     message_number: msg_num,
                     message_key: msg_key,
                 });
@@ -307,16 +314,24 @@ impl PeerSession {
             ratchet.received = next_received;
             for skipped in newly_skipped {
                 let key = skipped.message_key;
-                ratchet.store_skipped_key(skipped.ratchet_key, skipped.message_number, key);
+                ratchet.store_skipped_key(skipped.ratchet_id, skipped.message_number, key);
             }
             return Ok(message);
+        }
+
+        let Some(raw_ct) = envelope.header.ratchet_ct.as_deref() else {
+            return Err(error("missing ratchet ciphertext"));
+        };
+        let peer_kem_ct = decode(raw_ct, "invalid ratchet ciphertext")?;
+        if peer_kem_ct.len() != HYBRID_KEM_CT_LEN {
+            return Err(error("invalid ratchet ciphertext"));
         }
 
         let mut candidate = ratchet.clone();
         if envelope.header.previous_chain_length > candidate.received {
             candidate.skip_receiving_keys(envelope.header.previous_chain_length)?;
         }
-        candidate.ratchet(peer_public)?;
+        candidate.ratchet(peer_kem_ek, &peer_kem_ct)?;
         if envelope.header.message_number < candidate.received {
             return Err(error("out-of-order or replayed message"));
         }
@@ -359,23 +374,17 @@ impl PeerSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::IdentityDocument;
-    use p256::{
-        ecdsa::{Signature, SigningKey, signature::Signer},
-        elliptic_curve::Generate,
-    };
+    use crate::{identity::IdentityDocument, pqc::HybridSigningKey};
 
-    fn test_identity(nickname: &str) -> (SigningKey, IdentityDocument) {
-        let key = SigningKey::generate();
-        let public_key = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+    fn test_identity(nickname: &str) -> (HybridSigningKey, IdentityDocument) {
+        let key = HybridSigningKey::generate().unwrap();
+        let public_key = key.public_key().unwrap();
         (key, IdentityDocument::new(nickname, public_key).unwrap())
     }
 
-    fn sign_handshake(session: &mut PeerSession, key: &SigningKey) {
-        let signature: Signature = key.sign(&session.signature_payload().unwrap());
-        session
-            .complete_signature(signature.to_bytes().as_slice())
-            .unwrap();
+    fn sign_handshake(session: &mut PeerSession, key: &HybridSigningKey) {
+        let signature = key.sign(&session.signature_payload().unwrap()).unwrap();
+        session.complete_signature(&signature).unwrap();
     }
 
     fn connected_sessions() -> (PeerSession, PeerSession) {
@@ -444,8 +453,8 @@ mod tests {
     }
 
     #[test]
-    fn peer_session_decrypt_fast_path_preserves_atomicity_out_of_order_and_dh_ratchet() {
-        // Given: a ready session with a burst of in-order messages, tampered frames, out-of-order skips, and DH turns
+    fn peer_session_decrypt_fast_path_preserves_atomicity_out_of_order_and_pq_ratchet() {
+        // Given: a ready PQ session with a burst of in-order messages, tampered frames, out-of-order skips, and PQ ratchet turns
         let (mut alice, mut bob) = connected_sessions();
 
         // When: decrypting an in-order burst and injecting a tampered ciphertext mid-stream
@@ -456,7 +465,6 @@ mod tests {
 
         assert_eq!(bob.decrypt(&m0).unwrap().text, "msg-0");
 
-        // Tamper ciphertext of m1 on the in-order fast path
         let mut tampered: serde_json::Value = serde_json::from_str(&m1).unwrap();
         let mut raw_ct = decode(tampered["ciphertext"].as_str().unwrap(), "ct").unwrap();
         raw_ct[0] ^= 0xFF;
@@ -465,10 +473,8 @@ mod tests {
 
         // Then: ratchet state was NOT corrupted by failed fast-path decryption; genuine m1 still decrypts
         assert_eq!(bob.decrypt(&m1).unwrap().text, "msg-1");
-        // Replay of m1 is rejected on the fast path
         assert!(bob.decrypt(&m1).is_err());
 
-        // Out-of-order delivery on same chain (m3 before m2) + tampered m3 check + DH ratchet turn
         let mut tampered_m3: serde_json::Value = serde_json::from_str(&m3).unwrap();
         let mut raw_ct3 = decode(tampered_m3["ciphertext"].as_str().unwrap(), "ct").unwrap();
         raw_ct3[0] ^= 0x01;
@@ -478,10 +484,26 @@ mod tests {
         assert_eq!(bob.decrypt(&m3).unwrap().text, "msg-3");
         assert_eq!(bob.decrypt(&m2).unwrap().text, "msg-2");
 
-        // DH ratchet turn (Bob replies -> Alice decrypts -> Alice replies -> Bob decrypts)
+        // PQ DH+KEM ratchet turns (Bob replies -> Alice decrypts -> Alice replies -> Bob decrypts)
         let b0 = bob.encrypt("bob-reply", 1_777_000_000_010).unwrap();
         assert_eq!(alice.decrypt(&b0).unwrap().text, "bob-reply");
         let a_after = alice.encrypt("alice-turn-2", 1_777_000_000_011).unwrap();
+        assert!(a_after.len() <= 65_536);
         assert_eq!(bob.decrypt(&a_after).unwrap().text, "alice-turn-2");
+
+        // Verify worst-case 32 KiB bucket envelope stays well within 64 KiB relay body limit
+        let max_content = "x".repeat(31_500);
+        let max_env = alice
+            .encrypt_content(&max_content, 1_777_000_000_012)
+            .unwrap();
+        assert!(
+            max_env.len() <= 65_536,
+            "worst-case PQ envelope {} exceeds 64 KiB",
+            max_env.len()
+        );
+        assert_eq!(
+            bob.decrypt(&max_env).unwrap().content.as_deref(),
+            Some(max_content.as_str())
+        );
     }
 }

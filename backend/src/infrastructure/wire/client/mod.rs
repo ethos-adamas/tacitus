@@ -34,6 +34,7 @@ pub const TIPI_FRAME_CLIENT_WIRE: &[&str] = &[
     "handshake.send",
     "message.send",
     "group.join",
+    "group.revocations.sync",
     "group.invite.send",
     "group.invite.cancel",
     "group.invite.respond",
@@ -49,6 +50,8 @@ pub const TIPI_FRAME_CLIENT_WIRE: &[&str] = &[
     "device.revoke",
     "device.list",
     "device.sync.send",
+    "device.pairing.publish",
+    "device.pairing.fetch",
     "identity.nickname.update",
     "call.invite",
     "call.accept",
@@ -133,6 +136,12 @@ pub enum FrameClient {
         firma: Vec<u8>,
         revoche: Vec<RevocaGruppo>,
     },
+    SincronizzaRevocheGruppo {
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        offset: usize,
+        revoche: Vec<RevocaGruppo>,
+    },
     InviaInvitoGruppo {
         richiesta: RichiestaId,
         group_id: GroupId,
@@ -215,6 +224,16 @@ pub enum FrameClient {
         tipo: TipoSyncDispositivo,
         corpo: CorpoCifrato,
     },
+    PubblicaPrekeyPairing {
+        richiesta: RichiestaId,
+        tacitus_id: TacitusId,
+        device_id: DeviceId,
+        bundle: String,
+    },
+    RecuperaPrekeyPairing {
+        richiesta: RichiestaId,
+        device_id: DeviceId,
+    },
     AggiornaNickname {
         richiesta: Option<RichiestaId>,
         nickname: Nickname,
@@ -290,6 +309,7 @@ impl FrameClient {
             | Self::Sblocca { richiesta, .. }
             | Self::Instrada { richiesta, .. }
             | Self::UniscitiAlGruppo { richiesta, .. }
+            | Self::SincronizzaRevocheGruppo { richiesta, .. }
             | Self::InviaInvitoGruppo { richiesta, .. }
             | Self::AnnullaInvitoGruppo { richiesta, .. }
             | Self::RispondiInvitoGruppo { richiesta, .. }
@@ -305,6 +325,8 @@ impl FrameClient {
             | Self::RevocaDispositivo { richiesta, .. }
             | Self::ElencaDispositivi { richiesta, .. }
             | Self::InstradaSyncDispositivo { richiesta, .. }
+            | Self::PubblicaPrekeyPairing { richiesta, .. }
+            | Self::RecuperaPrekeyPairing { richiesta, .. }
             | Self::InvitaChiamata { richiesta, .. }
             | Self::AccettaChiamata { richiesta, .. }
             | Self::InviaIceChiamata { richiesta, .. }
@@ -350,6 +372,8 @@ enum FrameClientWire {
     InviaMessaggio(contatti::PayloadDirettoWire),
     #[serde(rename = "group.join")]
     UniscitiAlGruppo(gruppi::UniscitiAlGruppoWire),
+    #[serde(rename = "group.revocations.sync")]
+    SincronizzaRevocheGruppo(gruppi::SincronizzaRevocheGruppoWire),
     #[serde(rename = "group.invite.send")]
     InviaInvitoGruppo(gruppi::InviaInvitoGruppoWire),
     #[serde(rename = "group.invite.cancel")]
@@ -380,6 +404,10 @@ enum FrameClientWire {
     ElencaDispositivi(dispositivi::ElencaDispositiviWire),
     #[serde(rename = "device.sync.send")]
     InstradaSyncDispositivo(dispositivi::InstradaSyncDispositivoWire),
+    #[serde(rename = "device.pairing.publish")]
+    PubblicaPrekeyPairing(dispositivi::PubblicaPrekeyPairingWire),
+    #[serde(rename = "device.pairing.fetch")]
+    RecuperaPrekeyPairing(dispositivi::RecuperaPrekeyPairingWire),
     #[serde(rename = "identity.nickname.update")]
     AggiornaNickname(auth::AggiornaNicknameWire),
     #[serde(rename = "call.invite")]
@@ -416,6 +444,7 @@ impl FrameClientWire {
             Self::RispondiRichiestaContatto(w) => w.v,
             Self::InviaHandshake(w) | Self::InviaMessaggio(w) => w.v,
             Self::UniscitiAlGruppo(w) => w.v,
+            Self::SincronizzaRevocheGruppo(w) => w.v,
             Self::InviaInvitoGruppo(w) => w.v,
             Self::AnnullaInvitoGruppo(w) => w.v,
             Self::RispondiInvitoGruppo(w) => w.v,
@@ -431,6 +460,8 @@ impl FrameClientWire {
             Self::RevocaDispositivo(w) => w.v,
             Self::ElencaDispositivi(w) => w.v,
             Self::InstradaSyncDispositivo(w) => w.v,
+            Self::PubblicaPrekeyPairing(w) => w.v,
+            Self::RecuperaPrekeyPairing(w) => w.v,
             Self::AggiornaNickname(w) => w.v,
             Self::InvitaChiamata(w) => w.v,
             Self::AccettaChiamata(w) => w.v,
@@ -507,6 +538,7 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
             contatti::parse_payload_diretto(w, TipoPayload::Messaggio)
         }
         FrameClientWire::UniscitiAlGruppo(w) => gruppi::parse_unisciti_al_gruppo(w),
+        FrameClientWire::SincronizzaRevocheGruppo(w) => gruppi::parse_sincronizza_revoche_gruppo(w),
         FrameClientWire::InviaInvitoGruppo(w) => gruppi::parse_invia_invito_gruppo(w),
         FrameClientWire::AnnullaInvitoGruppo(w) => gruppi::parse_annulla_invito_gruppo(w),
         FrameClientWire::RispondiInvitoGruppo(w) => gruppi::parse_rispondi_invito_gruppo(w),
@@ -524,6 +556,8 @@ pub fn parse_frame_client(value: &str) -> Result<FrameClient, ErroreFrame> {
         FrameClientWire::InstradaSyncDispositivo(w) => {
             dispositivi::parse_instrada_sync_dispositivo(w)
         }
+        FrameClientWire::PubblicaPrekeyPairing(w) => dispositivi::parse_pubblica_prekey_pairing(w),
+        FrameClientWire::RecuperaPrekeyPairing(w) => dispositivi::parse_recupera_prekey_pairing(w),
         FrameClientWire::AggiornaNickname(w) => auth::parse_aggiorna_nickname(w),
         FrameClientWire::InvitaChiamata(w) => chiamate::parse_invita_chiamata(w),
         FrameClientWire::AccettaChiamata(w) => chiamate::parse_accetta_chiamata(w),
@@ -558,6 +592,7 @@ mod wire_coverage_tests {
             FrameClientWire::InviaHandshake(_) => "handshake.send",
             FrameClientWire::InviaMessaggio(_) => "message.send",
             FrameClientWire::UniscitiAlGruppo(_) => "group.join",
+            FrameClientWire::SincronizzaRevocheGruppo(_) => "group.revocations.sync",
             FrameClientWire::InviaInvitoGruppo(_) => "group.invite.send",
             FrameClientWire::AnnullaInvitoGruppo(_) => "group.invite.cancel",
             FrameClientWire::RispondiInvitoGruppo(_) => "group.invite.respond",
@@ -573,6 +608,8 @@ mod wire_coverage_tests {
             FrameClientWire::RevocaDispositivo(_) => "device.revoke",
             FrameClientWire::ElencaDispositivi(_) => "device.list",
             FrameClientWire::InstradaSyncDispositivo(_) => "device.sync.send",
+            FrameClientWire::PubblicaPrekeyPairing(_) => "device.pairing.publish",
+            FrameClientWire::RecuperaPrekeyPairing(_) => "device.pairing.fetch",
             FrameClientWire::AggiornaNickname(_) => "identity.nickname.update",
             FrameClientWire::InvitaChiamata(_) => "call.invite",
             FrameClientWire::AccettaChiamata(_) => "call.accept",
@@ -592,8 +629,8 @@ mod wire_coverage_tests {
         let unique: std::collections::HashSet<&str> =
             TIPI_FRAME_CLIENT_WIRE.iter().copied().collect();
 
-        // When / Then: count equals 38 with no duplicates
-        assert_eq!(TIPI_FRAME_CLIENT_WIRE.len(), 38);
+        // When / Then: count equals 41 with no duplicates
+        assert_eq!(TIPI_FRAME_CLIENT_WIRE.len(), 41);
         assert_eq!(unique.len(), TIPI_FRAME_CLIENT_WIRE.len());
     }
 }

@@ -38,6 +38,7 @@ pub(super) fn da_evento(evento: EventoSessione) -> FrameServer {
             creatore_id,
             membri,
             revoche,
+            totale_revoche,
         } => FrameServer::StatoGruppo {
             v: VERSIONE_PROTOCOLLO,
             request_id: richiesta.as_str().to_owned(),
@@ -54,6 +55,30 @@ pub(super) fn da_evento(evento: EventoSessione) -> FrameServer {
                     device_ids: m.device_ids.into_iter().map(|d| d.to_string()).collect(),
                 })
                 .collect(),
+            revocations: revoche
+                .into_iter()
+                .map(|r| RevocaGruppoWire {
+                    target_id: r.destinatario().to_string(),
+                    epoch: r.epoca(),
+                    revocation_signature: URL_SAFE_NO_PAD.encode(r.firma()),
+                })
+                .collect(),
+            total_revocations: totale_revoche,
+        },
+        EventoSessione::RevocheGruppoSincronizzate {
+            richiesta,
+            group_id,
+            offset,
+            totale,
+            has_more,
+            revoche,
+        } => FrameServer::RevocheGruppoSincronizzate {
+            v: VERSIONE_PROTOCOLLO,
+            request_id: richiesta.as_str().to_owned(),
+            group_id: group_id.to_string(),
+            offset,
+            total: totale,
+            has_more,
             revocations: revoche
                 .into_iter()
                 .map(|r| RevocaGruppoWire {

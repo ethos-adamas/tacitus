@@ -422,9 +422,14 @@ fn cinque_intenti_non_impediscono_un_match_immediato() {
     assert!(!relay.ha_intento(&sessione("alice"), &TacitusId::from_bytes([2; 16])));
 }
 
-fn identita_reale(seed: u8, nickname: &str) -> (IdentitaAutenticata, p256::ecdsa::SigningKey) {
-    let key = p256::ecdsa::SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
-    let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+fn identita_reale(
+    seed: u8,
+    nickname: &str,
+) -> (IdentitaAutenticata, tacitus_protocol::HybridSigningKey) {
+    let key =
+        tacitus_protocol::HybridSigningKey::from_parts([seed; 32], [seed.wrapping_add(100); 32])
+            .unwrap();
+    let pk = key.public_key().unwrap();
     let doc = tacitus_protocol::IdentityDocument::new(nickname, pk.clone()).unwrap();
     let id = TacitusId::from_bytes(*doc.id());
     (
@@ -436,20 +441,19 @@ fn identita_reale(seed: u8, nickname: &str) -> (IdentitaAutenticata, p256::ecdsa
 fn ricevuta_firmata(
     beneficiario: &TacitusId,
     firmatario: &IdentitaAutenticata,
-    chiave: &p256::ecdsa::SigningKey,
+    chiave: &tacitus_protocol::HybridSigningKey,
 ) -> tacitus_backend::domain::relazioni::RicevutaRiconnessione {
-    use p256::ecdsa::{Signature, signature::Signer};
     use tacitus_protocol::{parse_tacitus_id, reconnect_receipt_payload};
 
     let beneficiary_bytes = parse_tacitus_id(beneficiario.as_str()).unwrap();
     let signer_bytes = parse_tacitus_id(firmatario.tacitus_id().as_str()).unwrap();
     let payload = reconnect_receipt_payload(&beneficiary_bytes, &signer_bytes).unwrap();
-    let sig: Signature = chiave.sign(&payload);
+    let sig = chiave.sign(&payload).unwrap();
     tacitus_backend::domain::relazioni::RicevutaRiconnessione::new(
         firmatario.tacitus_id().clone(),
         firmatario.nickname(),
         firmatario.documento_pubblico().to_vec(),
-        sig.to_bytes().to_vec(),
+        sig,
     )
     .unwrap()
 }
@@ -971,7 +975,8 @@ fn passkey_identita_e_revoca_gruppo_incapsulano_gli_invarianti_con_getter() {
         bytes
     };
     let target = TacitusId::from_bytes([0x55; 16]);
-    let valid_sig = vec![0xBB_u8; 64];
+    let mut valid_sig = vec![0xBB_u8; tacitus_protocol::HYBRID_SIGNATURE_LEN];
+    valid_sig[0] = 0x05;
 
     // When / Then: constructors enforce domain invariants
     assert_eq!(
@@ -991,7 +996,11 @@ fn passkey_identita_e_revoca_gruppo_incapsulano_gli_invarianti_con_getter() {
         Err(GruppoNonValido)
     );
     assert_eq!(
-        RevocaGruppo::new(target.clone(), 1, vec![0xBB_u8; 63]),
+        RevocaGruppo::new(
+            target.clone(),
+            1,
+            vec![0xBB_u8; tacitus_protocol::HYBRID_SIGNATURE_LEN - 1]
+        ),
         Err(GruppoNonValido)
     );
 

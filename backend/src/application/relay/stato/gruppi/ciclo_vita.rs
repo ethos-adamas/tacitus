@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use tacitus_protocol::HYBRID_SIGNATURE_LEN;
+
 use crate::{
     application::{
         ports::archivio_relay::MembroGruppoPersistito,
@@ -9,8 +11,9 @@ use crate::{
         gruppi::{
             GroupId, MASSIME_REVOCHE_PER_GRUPPO, MASSIMI_GRUPPI_IN_MEMORIA, MASSIMI_GRUPPI_SCIOLTI,
             MASSIMI_GRUPPI_SCIOLTI_PER_IDENTITA, MASSIMO_GRUPPI_PER_IDENTITA,
-            MASSIMO_MEMBRI_PER_GRUPPO, MembroGruppoOnline, documento_creatore_atteso,
-            documento_da_identita, verifica_certificato_membro, verifica_scioglimento_gruppo,
+            MASSIMO_MEMBRI_PER_GRUPPO, MAX_GROUP_REVOCATIONS_PER_FRAME, MembroGruppoOnline,
+            RevocaGruppo, documento_creatore_atteso, documento_da_identita,
+            verifica_certificato_membro, verifica_scioglimento_gruppo,
         },
         identita::TacitusId,
         relay::RichiestaId,
@@ -44,7 +47,7 @@ impl Relay {
         } = comando;
         let mittente = self.identita_della_sessione(&sessione)?.clone();
         let device_id = self.device_id_della_sessione(&sessione);
-        if epoca == 0 || revoche.len() > MASSIME_REVOCHE_PER_GRUPPO {
+        if epoca == 0 || revoche.len() > MAX_GROUP_REVOCATIONS_PER_FRAME {
             return Err(ErroreRelay::RichiestaNonValida);
         }
         let creatore_identity_nick = creatore_identity_nickname
@@ -372,6 +375,12 @@ impl Relay {
         self.sincronizza_indice_gruppo_per_identita(&creatore_id, &group_id);
         self.sincronizza_indice_gruppo_per_identita(&mittente, &group_id);
 
+        let totale_revoche =
+            (stato_revoche.len() > MAX_GROUP_REVOCATIONS_PER_FRAME).then_some(stato_revoche.len());
+        let revoche_pagina: Vec<RevocaGruppo> = stato_revoche
+            .into_iter()
+            .take(MAX_GROUP_REVOCATIONS_PER_FRAME)
+            .collect();
         let mut eventi = vec![EventoRelay::Consegna {
             sessione: sessione.clone(),
             evento: EventoSessione::StatoGruppo {
@@ -380,7 +389,8 @@ impl Relay {
                 nome,
                 creatore_id,
                 membri: stato_membri,
-                revoche: stato_revoche,
+                revoche: revoche_pagina,
+                totale_revoche,
             },
         }];
 
@@ -458,6 +468,217 @@ impl Relay {
         Ok(eventi)
     }
 
+    pub(in crate::application::relay::stato) fn sincronizza_revoche_gruppo(
+        &mut self,
+        sessione: &SessionId,
+        richiesta: RichiestaId,
+        group_id: GroupId,
+        offset: usize,
+        revoche: Vec<RevocaGruppo>,
+        esito_coda: &mut EsitoCodaRelay,
+    ) -> Result<Vec<EventoRelay>, ErroreRelay> {
+        let mittente = self.identita_della_sessione(sessione)?.clone();
+        if revoche.len() > MAX_GROUP_REVOCATIONS_PER_FRAME {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+        let (creatore_id, creatore_id_nick) = {
+            let gruppo = self.gruppo_attivo(&group_id)?;
+            if gruppo.creatore_id != mittente && !gruppo.membri_verificati.contains_key(&mittente) {
+                return Err(ErroreRelay::GruppoNonDisponibile);
+            }
+            (
+                gruppo.creatore_id.clone(),
+                gruppo.creatore_identity_nickname.clone(),
+            )
+        };
+
+        let mut revoche_da_applicare = Vec::new();
+        if !revoche.is_empty() {
+            let (creatore_nick, creatore_pk) =
+                if let Some(runtime) = self.identita.get(&creatore_id) {
+                    (
+                        creatore_id_nick
+                            .unwrap_or_else(|| runtime.identita.identity_nickname().to_owned()),
+                        runtime.identita.documento_pubblico().to_vec(),
+                    )
+                } else if let Some(archivio) = self.archivio.as_ref()
+                    && let Ok(Some(meta)) = archivio.leggi_meta_identita(&creatore_id)
+                    && let Some(pk) = meta.public_key
+                {
+                    (creatore_id_nick.unwrap_or(meta.identity_nickname), pk)
+                } else {
+                    return Err(ErroreRelay::RichiestaNonValida);
+                };
+            let creatore_doc =
+                documento_creatore_atteso(&creatore_id, &creatore_nick, &creatore_pk)
+                    .map_err(|_| ErroreRelay::RichiestaNonValida)?;
+            for revoca in &revoche {
+                if !revoca.verifica(&group_id, &creatore_doc) {
+                    return Err(ErroreRelay::RichiestaNonValida);
+                }
+            }
+            let gruppo = self.gruppo_attivo(&group_id)?;
+            let existing_count = gruppo.revoche.len();
+            let mut inserted_new = 0_usize;
+            for revoca in revoche {
+                let aggiorna = match gruppo.revoche.get(revoca.destinatario()) {
+                    Some(esistente) => revoca.epoca() > esistente.epoca(),
+                    None => {
+                        if existing_count + inserted_new < MASSIME_REVOCHE_PER_GRUPPO {
+                            inserted_new += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if aggiorna {
+                    revoche_da_applicare.push(revoca);
+                }
+            }
+        }
+
+        let ora = self.ora_unix_corrente();
+        let persisti_gruppo = self
+            .gruppi
+            .get(&group_id)
+            .is_some_and(|gruppo| self.gruppo_ha_persistenza_attiva(gruppo));
+        if persisti_gruppo && let Some(archivio) = self.archivio.as_ref() {
+            for revoca in &revoche_da_applicare {
+                if archivio
+                    .salva_revoca_gruppo(&group_id, revoca, ora)
+                    .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_salva_revoca_gruppo");
+                    return Err(ErroreRelay::ServizioNonDisponibile);
+                }
+            }
+        }
+
+        let mut inviti_coda_da_rimuovere = Vec::new();
+        let mut membri_db_da_rimuovere = Vec::new();
+        let mut revoche_espulse = Vec::new();
+        let mut identita_revocate_toccate = Vec::new();
+        let (stato_revoche, altri_verificati) = {
+            let gruppo = self.gruppo_attivo_mut(&group_id)?;
+            for revoca in revoche_da_applicare {
+                let target_id = revoca.destinatario().clone();
+                let target_epoca = revoca.epoca();
+                gruppo.revoche.insert(target_id.clone(), revoca.clone());
+                if gruppo
+                    .inviti_pendenti
+                    .get(&target_id)
+                    .is_some_and(|inv| inv.epoca <= target_epoca)
+                {
+                    gruppo.inviti_pendenti.remove(&target_id);
+                    inviti_coda_da_rimuovere.push(target_id.clone());
+                }
+                let era_membro = gruppo
+                    .membri_verificati
+                    .get(&target_id)
+                    .is_some_and(|m| m.epoca <= target_epoca);
+                gruppo.sessioni_online.remove(&target_id);
+                if era_membro {
+                    gruppo.membri_verificati.remove(&target_id);
+                    membri_db_da_rimuovere.push(target_id.clone());
+                    revoche_espulse.push(revoca);
+                }
+                identita_revocate_toccate.push(target_id);
+            }
+            let stato_revoche = Self::revoche_ordinate(gruppo);
+            let altri_verificati: Vec<TacitusId> = gruppo
+                .membri_verificati
+                .keys()
+                .filter(|id| *id != &mittente)
+                .cloned()
+                .collect();
+            (stato_revoche, altri_verificati)
+        };
+        if let Some(archivio) = self.archivio.as_ref() {
+            for target_id in &inviti_coda_da_rimuovere {
+                if archivio
+                    .rimuovi_invito_gruppo(&group_id, target_id)
+                    .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_rimuovi_invito_gruppo");
+                }
+            }
+            for target_id in &membri_db_da_rimuovere {
+                if archivio
+                    .rimuovi_membro_gruppo(&group_id, target_id)
+                    .is_err()
+                {
+                    tracing::warn!(evento = "errore_archivio_rimuovi_membro_gruppo");
+                }
+            }
+        }
+        for target_id in inviti_coda_da_rimuovere {
+            self.rimuovi_invito_accodato_con_esito(&target_id, &group_id, esito_coda);
+        }
+        for target_id in identita_revocate_toccate {
+            self.sincronizza_indice_gruppo_per_identita(&target_id, &group_id);
+        }
+
+        let totale = stato_revoche.len();
+        let pagina: Vec<RevocaGruppo> = stato_revoche
+            .into_iter()
+            .skip(offset)
+            .take(MAX_GROUP_REVOCATIONS_PER_FRAME)
+            .collect();
+        let has_more = offset.saturating_add(pagina.len()) < totale;
+
+        let mut eventi = vec![EventoRelay::Consegna {
+            sessione: sessione.clone(),
+            evento: EventoSessione::RevocheGruppoSincronizzate {
+                richiesta,
+                group_id: group_id.clone(),
+                offset,
+                totale,
+                has_more,
+                revoche: pagina,
+            },
+        }];
+
+        for revoca in revoche_espulse {
+            eventi
+                .extend(self.rimuovi_identita_da_chiamata_gruppo(&group_id, revoca.destinatario()));
+            for peer_id in &altri_verificati {
+                if peer_id == revoca.destinatario() {
+                    continue;
+                }
+                self.consegna_o_accoda_gruppo(
+                    &mittente,
+                    peer_id,
+                    EventoSessione::MembroGruppoRimosso {
+                        richiesta: None,
+                        group_id: group_id.clone(),
+                        revoca: revoca.clone(),
+                    },
+                    ora,
+                    &mut eventi,
+                    esito_coda,
+                );
+            }
+            if revoca.destinatario() != &mittente {
+                let target = revoca.destinatario().clone();
+                self.consegna_o_accoda_gruppo(
+                    &mittente,
+                    &target,
+                    EventoSessione::MembroGruppoRimosso {
+                        richiesta: None,
+                        group_id: group_id.clone(),
+                        revoca,
+                    },
+                    ora,
+                    &mut eventi,
+                    esito_coda,
+                );
+            }
+        }
+
+        Ok(eventi)
+    }
+
     pub(in crate::application::relay::stato) fn elimina_gruppo(
         &mut self,
         sessione: &SessionId,
@@ -467,7 +688,7 @@ impl Relay {
         esito_coda: &mut EsitoCodaRelay,
     ) -> Result<Vec<EventoRelay>, ErroreRelay> {
         let mittente = self.identita_della_sessione(sessione)?.clone();
-        if firma.len() != 64 {
+        if firma.len() != HYBRID_SIGNATURE_LEN {
             return Err(ErroreRelay::RichiestaNonValida);
         }
         if self

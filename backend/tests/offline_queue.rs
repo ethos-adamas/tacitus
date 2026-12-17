@@ -10,7 +10,6 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
-use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use serde_json::{Value, json};
 use tacitus_backend::{
     application::{
@@ -48,9 +47,10 @@ use tacitus_backend::{
     },
 };
 use tacitus_protocol::{
-    GroupReceiverKey, GroupSenderKey, IdentityDocument, PeerSession, authentication_payload,
-    device_revocation_payload, format_group_id, format_tacitus_id, generate_device_id,
-    group_dissolve_payload, group_member_payload, group_revoke_payload, parse_device_id,
+    GroupReceiverKey, GroupSenderKey, HybridSigningKey, IdentityDocument, PeerSession,
+    authentication_payload, device_revocation_payload, format_group_id, format_tacitus_id,
+    generate_device_id, group_dissolve_payload, group_member_payload, group_revoke_payload,
+    parse_device_id,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -223,9 +223,9 @@ fn metric_value(body: &str, line_prefix: &str) -> Option<f64> {
     })
 }
 
-fn identity_for(seed: u8, nickname: &str) -> (SigningKey, IdentityDocument) {
-    let key = SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
-    let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+fn identity_for(seed: u8, nickname: &str) -> (HybridSigningKey, IdentityDocument) {
+    let key = HybridSigningKey::from_parts([seed; 32], [seed.wrapping_add(100); 32]).unwrap();
+    let pk = key.public_key().unwrap();
     let doc = IdentityDocument::new(nickname, pk).unwrap();
     (key, doc)
 }
@@ -236,7 +236,7 @@ async fn connect_auth_with_features(
     seed: u8,
     features: Option<Vec<&str>>,
     blocks: Vec<&str>,
-) -> (WsStream, SigningKey, IdentityDocument, Value) {
+) -> (WsStream, HybridSigningKey, IdentityDocument, Value) {
     let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
     request
         .headers_mut()
@@ -249,13 +249,15 @@ async fn connect_auth_with_features(
     let nonce = URL_SAFE_NO_PAD
         .decode(challenge["nonce"].as_str().unwrap())
         .unwrap();
-    let sig: Signature = key.sign(&authentication_payload(&doc, &nonce).unwrap());
+    let sig = key
+        .sign(&authentication_payload(&doc, &nonce).unwrap())
+        .unwrap();
     let mut respond = json!({
-        "v": 4,
+        "v": 5,
         "type": "auth.respond",
         "nickname": nickname,
         "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
-        "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(&sig),
     });
     if let Some(features) = features {
         respond["features"] = json!(features);
@@ -264,7 +266,7 @@ async fn connect_auth_with_features(
     send_json(
         &mut socket,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.blocks.sync",
             "tacitus_ids": blocks,
         }),
@@ -317,7 +319,7 @@ async fn assert_no_frame(socket: &mut WsStream) {
 }
 
 fn sign_member(
-    creator_key: &SigningKey,
+    creator_key: &HybridSigningKey,
     group_id: &[u8; 16],
     creator_doc: &IdentityDocument,
     member_doc: &IdentityDocument,
@@ -332,30 +334,30 @@ fn sign_member(
         group_name,
     )
     .unwrap();
-    let sig: Signature = creator_key.sign(&payload);
-    URL_SAFE_NO_PAD.encode(sig.to_bytes())
+    let sig = creator_key.sign(&payload).unwrap();
+    URL_SAFE_NO_PAD.encode(&sig)
 }
 
 fn sign_revoke(
-    creator_key: &SigningKey,
+    creator_key: &HybridSigningKey,
     group_id: &[u8; 16],
     creator_doc: &IdentityDocument,
     target_doc: &IdentityDocument,
     epoch: u64,
 ) -> String {
     let payload = group_revoke_payload(group_id, creator_doc.id(), target_doc.id(), epoch).unwrap();
-    let sig: Signature = creator_key.sign(&payload);
-    URL_SAFE_NO_PAD.encode(sig.to_bytes())
+    let sig = creator_key.sign(&payload).unwrap();
+    URL_SAFE_NO_PAD.encode(&sig)
 }
 
 fn sign_dissolve(
-    creator_key: &SigningKey,
+    creator_key: &HybridSigningKey,
     group_id: &[u8; 16],
     creator_doc: &IdentityDocument,
 ) -> String {
     let payload = group_dissolve_payload(group_id, creator_doc.id()).unwrap();
-    let sig: Signature = creator_key.sign(&payload);
-    URL_SAFE_NO_PAD.encode(sig.to_bytes())
+    let sig = creator_key.sign(&payload).unwrap();
+    URL_SAFE_NO_PAD.encode(&sig)
 }
 
 fn group_join_frame(
@@ -368,7 +370,7 @@ fn group_join_frame(
     revocations: Vec<Value>,
 ) -> Value {
     json!({
-        "v": 4,
+        "v": 5,
         "type": "group.join",
         "request_id": req_id,
         "group_id": group_id,
@@ -392,7 +394,7 @@ fn group_invite_frame(
     member_signature: &str,
 ) -> Value {
     json!({
-        "v": 4,
+        "v": 5,
         "type": "group.invite.send",
         "request_id": req_id,
         "group_id": group_id,
@@ -406,20 +408,24 @@ fn group_invite_frame(
 }
 
 fn complete_pairwise_handshake(
-    initiator_key: &SigningKey,
+    initiator_key: &HybridSigningKey,
     initiator_doc: IdentityDocument,
-    responder_key: &SigningKey,
+    responder_key: &HybridSigningKey,
     responder_doc: IdentityDocument,
 ) -> (PeerSession, PeerSession) {
     let mut init = PeerSession::initiator(initiator_doc.clone(), responder_doc.id()).unwrap();
     let offer = init.take_outbound().unwrap();
     let mut resp = PeerSession::responder(responder_doc, initiator_doc.id(), &offer).unwrap();
-    let resp_sig: Signature = responder_key.sign(&resp.signature_payload().unwrap());
-    resp.complete_signature(&resp_sig.to_bytes()).unwrap();
+    let resp_sig = responder_key
+        .sign(&resp.signature_payload().unwrap())
+        .unwrap();
+    resp.complete_signature(&resp_sig).unwrap();
     let response = resp.take_outbound().unwrap();
     init.receive_handshake(&response).unwrap();
-    let init_sig: Signature = initiator_key.sign(&init.signature_payload().unwrap());
-    init.complete_signature(&init_sig.to_bytes()).unwrap();
+    let init_sig = initiator_key
+        .sign(&init.signature_payload().unwrap())
+        .unwrap();
+    init.complete_signature(&init_sig).unwrap();
     let confirm = init.take_outbound().unwrap();
     resp.receive_handshake(&confirm).unwrap();
     (init, resp)
@@ -447,13 +453,13 @@ async fn uno_a_uno_offline_consegna_fifo_dopo_scadenza_30s_e_riavvio_con_queue_d
 
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -489,7 +495,7 @@ async fn uno_a_uno_offline_consegna_fifo_dopo_scadenza_30s_e_riavvio_con_queue_d
         json!(["reconnect_receipt", "groups", "offline_delivery"])
     );
     assert_eq!(init_frames[1]["type"], "queue.drained");
-    assert_eq!(init_frames[1]["v"], 4);
+    assert_eq!(init_frames[1]["v"], 5);
 
     // Alice sends 3 encrypted text messages while Bob is offline
     for (idx, plaintext) in ["primo offline", "secondo offline", "terzo offline"]
@@ -502,7 +508,7 @@ async fn uno_a_uno_offline_consegna_fifo_dopo_scadenza_30s_e_riavvio_con_queue_d
         send_json(
             &mut alice_ws2,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "message.send",
                 "request_id": format!("msg-{idx}"),
                 "to_id": bob_id,
@@ -533,7 +539,7 @@ async fn uno_a_uno_offline_consegna_fifo_dopo_scadenza_30s_e_riavvio_con_queue_d
     assert_eq!(drained_frames[0]["online"], false);
     assert_eq!(
         drained_frames[4],
-        json!({ "v": 4, "type": "queue.drained" })
+        json!({ "v": 5, "type": "queue.drained" })
     );
 
     let mut bob_ratchet_restored =
@@ -786,13 +792,13 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     // Alice & Bob match 1-to-1
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -822,7 +828,7 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     // Bob blocks Alice
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "contact.block", "request_id": "blk-1", "tacitus_id": alice_id }),
+        json!({ "v": 5, "type": "contact.block", "request_id": "blk-1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut bob_ws).await["type"], "contact.blocked");
@@ -862,7 +868,7 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     // 1. Alice cannot send offline 1-to-1 message to blocked Bob
     send_json(
         &mut alice_ws2,
-        json!({ "v": 4, "type": "message.send", "request_id": "m-blk", "to_id": bob_id, "body": "blocked" }),
+        json!({ "v": 5, "type": "message.send", "request_id": "m-blk", "to_id": bob_id, "body": "blocked" }),
     )
     .await;
     let err1 = read_frame(&mut alice_ws2).await;
@@ -873,7 +879,7 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.pairwise.send",
             "request_id": "pw-blk",
             "group_id": gid,
@@ -891,7 +897,7 @@ async fn blocco_persistito_su_sqlite_impedisce_accodamento_1a1_gruppo_e_push_dop
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.message.send",
             "request_id": "gm-ok",
             "group_id": gid,
@@ -1014,7 +1020,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
 
     send_json(
         &mut bob_ws2,
-        json!({ "v": 4, "type": "group.invite.respond", "request_id": "bob-acc", "group_id": gid, "accepted": true }),
+        json!({ "v": 5, "type": "group.invite.respond", "request_id": "bob-acc", "group_id": gid, "accepted": true }),
     )
     .await;
     let bob_state = read_frame(&mut bob_ws2).await;
@@ -1040,7 +1046,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     assert_eq!(carol_init[0]["type"], "group.invite.received");
     send_json(
         &mut carol_ws2,
-        json!({ "v": 4, "type": "group.invite.respond", "request_id": "carol-dec", "group_id": gid, "accepted": false }),
+        json!({ "v": 5, "type": "group.invite.respond", "request_id": "carol-dec", "group_id": gid, "accepted": false }),
     )
     .await;
     assert_eq!(
@@ -1055,7 +1061,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     assert_eq!(dave_init[0]["type"], "group.invite.received");
     send_json(
         &mut dave_ws2,
-        json!({ "v": 4, "type": "group.invite.respond", "request_id": "dave-acc", "group_id": gid, "accepted": true }),
+        json!({ "v": 5, "type": "group.invite.respond", "request_id": "dave-acc", "group_id": gid, "accepted": true }),
     )
     .await;
     assert_eq!(read_frame(&mut dave_ws2).await["type"], "group.state");
@@ -1105,7 +1111,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.pairwise.send",
             "request_id": "pw-h",
             "group_id": gid,
@@ -1133,7 +1139,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.pairwise.send",
             "request_id": "pw-sk",
             "group_id": gid,
@@ -1154,7 +1160,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.message.send",
             "request_id": "gm-off",
             "group_id": gid,
@@ -1187,7 +1193,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
 
     send_json(
         &mut dave_ws3,
-        json!({ "v": 4, "type": "group.leave", "request_id": "dl1", "group_id": gid }),
+        json!({ "v": 5, "type": "group.leave", "request_id": "dl1", "group_id": gid }),
     )
     .await;
     assert_eq!(read_frame(&mut dave_ws3).await["type"], "group.left");
@@ -1232,7 +1238,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.member.remove",
             "request_id": "rem-bob",
             "group_id": gid,
@@ -1305,7 +1311,7 @@ async fn gruppi_offline_accodano_messaggi_inviti_risposte_pairwise_left_removed_
     send_json(
         &mut alice_ws2,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.delete",
             "request_id": "del-g2",
             "group_id": gid2,
@@ -1372,13 +1378,13 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     // Match Alice & Bob 1-to-1
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -1424,7 +1430,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
         send_json(
             &mut alice_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "message.send",
                 "request_id": format!("m-{i}"),
                 "to_id": bob_id,
@@ -1442,7 +1448,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "m-overflow",
             "to_id": bob_id,
@@ -1460,7 +1466,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.message.send",
             "request_id": "gm-partial",
             "group_id": gid,
@@ -1478,7 +1484,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
         send_json(
             &mut alice_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "group.pairwise.send",
                 "request_id": format!("ctrl-{i}"),
                 "group_id": gid,
@@ -1497,7 +1503,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.pairwise.send",
             "request_id": "ctrl-overflow",
             "group_id": gid,
@@ -1634,7 +1640,7 @@ async fn limiti_coda_200_messaggi_riserva_64_controllo_isolamento_gruppo_ttl_7_g
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.message.send",
             "request_id": "gm-carol-2",
             "group_id": gid,
@@ -1781,7 +1787,7 @@ async fn gruppo_1_4_0_e_coda_piena_unico_destinatario_e_push_gauge_su_riavvio() 
         send_json(
             &mut alice_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "group.message.send",
                 "request_id": format!("gm-{i}"),
                 "group_id": gid1,
@@ -1797,7 +1803,7 @@ async fn gruppo_1_4_0_e_coda_piena_unico_destinatario_e_push_gauge_su_riavvio() 
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.message.send",
             "request_id": "gm-full",
             "group_id": gid1,
@@ -1813,7 +1819,7 @@ async fn gruppo_1_4_0_e_coda_piena_unico_destinatario_e_push_gauge_su_riavvio() 
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.pairwise.send",
             "request_id": "pw-leg",
             "group_id": gid2,
@@ -1830,7 +1836,7 @@ async fn gruppo_1_4_0_e_coda_piena_unico_destinatario_e_push_gauge_su_riavvio() 
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.message.send",
             "request_id": "gm-leg",
             "group_id": gid2,
@@ -1924,13 +1930,13 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
     // Alice & Bob match
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "m-a", "tacitus_id": bob_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "m-a", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "m-b", "tacitus_id": alice_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "m-b", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -1944,7 +1950,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
         send_json(
             &mut alice_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "message.send",
                 "request_id": format!("bulk-{idx}"),
                 "to_id": bob_id,
@@ -1997,7 +2003,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
         send_json(
             &mut alice_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "message.send",
                 "request_id": format!("mid-{idx}"),
                 "to_id": bob_id,
@@ -2020,22 +2026,24 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
     let nonce = URL_SAFE_NO_PAD
         .decode(ch["nonce"].as_str().unwrap())
         .unwrap();
-    let sig: Signature = bob_key.sign(&authentication_payload(&bob_doc, &nonce).unwrap());
+    let sig = bob_key
+        .sign(&authentication_payload(&bob_doc, &nonce).unwrap())
+        .unwrap();
     send_json(
         &mut raw_bob,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "auth.respond",
             "nickname": "bob",
             "public_key": URL_SAFE_NO_PAD.encode(bob_doc.public_key()),
-            "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&sig),
             "features": ["reconnect_receipt", "groups", "offline_delivery"],
         }),
     )
     .await;
     send_json(
         &mut raw_bob,
-        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     assert_eq!(read_frame(&mut raw_bob).await["type"], "auth.ready");
@@ -2138,7 +2146,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
     assert_eq!(read_frame(&mut b_ws).await["type"], "group.invite.received");
     send_json(
         &mut b_ws,
-        json!({ "v": 4, "type": "group.invite.respond", "request_id": "acc", "group_id": gid, "accepted": true }),
+        json!({ "v": 5, "type": "group.invite.respond", "request_id": "acc", "group_id": gid, "accepted": true }),
     )
     .await;
     assert_eq!(read_frame(&mut b_ws).await["type"], "group.state");
@@ -2157,7 +2165,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
     send_json(
         &mut a_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.message.send",
             "request_id": "gm-active-no-push",
             "group_id": gid,
@@ -2213,7 +2221,7 @@ async fn drenaggio_iniziale_oltre_512_frame_e_disconnessione_a_meta_drenaggio_no
                 QueueKind::Message,
                 &json!({
                     "type": "message.received",
-                    "v": 4,
+                    "v": 5,
                     "from_id": bob_id,
                     "body": format!("keep-{i}"),
                 })
@@ -2273,13 +2281,13 @@ async fn downgrade_da_2_0_a_1_4_0_con_peer_offline_rimuove_relazione_zombie() {
 
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -2298,7 +2306,7 @@ async fn downgrade_da_2_0_a_1_4_0_con_peer_offline_rimuove_relazione_zombie() {
     // Alice tries contact.add toward Bob -> must accept cleanly as contact.pending (no stale zombie rejection)
     send_json(
         &mut alice_legacy_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "a2", "tacitus_id": bob_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "a2", "tacitus_id": bob_id }),
     )
     .await;
     let pending = read_frame(&mut alice_legacy_ws).await;
@@ -2314,7 +2322,7 @@ async fn downgrade_da_2_0_a_1_4_0_con_peer_offline_rimuove_relazione_zombie() {
 
     send_json(
         &mut bob_ws2,
-        json!({ "v": 4, "type": "contact.add", "request_id": "b2", "tacitus_id": alice_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "b2", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(
@@ -2346,13 +2354,13 @@ async fn payload_48_kib_esatto_accodato_offline_via_websocket_e_consegnato() {
 
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "a1", "tacitus_id": bob_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.pending");
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "b1", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -2382,16 +2390,16 @@ async fn payload_48_kib_esatto_accodato_offline_via_websocket_e_consegnato() {
         "group.member.offline"
     );
 
-    // Exact 48 * 1024 byte ciphertext bodies (including JSON quote escaping overhead)
+    // Exact 64 * 1024 byte ciphertext bodies (including JSON quote escaping overhead)
     let mut quoted_48k = "\"".repeat(512);
-    quoted_48k.push_str(&"a".repeat(48 * 1024 - 512));
-    assert_eq!(quoted_48k.len(), 48 * 1024);
-    let solid_48k = "b".repeat(48 * 1024);
+    quoted_48k.push_str(&"a".repeat(64 * 1024 - 512));
+    assert_eq!(quoted_48k.len(), 64 * 1024);
+    let solid_48k = "b".repeat(64 * 1024);
 
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "m-48k",
             "to_id": bob_id,
@@ -2406,7 +2414,7 @@ async fn payload_48_kib_esatto_accodato_offline_via_websocket_e_consegnato() {
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.message.send",
             "request_id": "gm-48k",
             "group_id": gid,
@@ -2418,12 +2426,12 @@ async fn payload_48_kib_esatto_accodato_offline_via_websocket_e_consegnato() {
     assert_eq!(gm_sent["type"], "group.message.sent");
     assert_eq!(gm_sent["queued_count"], 1);
 
-    // 48 * 1024 + 1 fails cleanly with payload_too_large
-    let over_48k = "c".repeat(48 * 1024 + 1);
+    // 64 * 1024 + 1 fails cleanly with payload_too_large
+    let over_48k = "c".repeat(64 * 1024 + 1);
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "m-over",
             "to_id": bob_id,
@@ -2658,6 +2666,38 @@ impl ArchivioDispositivi for FailingArchivio {
         _ora: i64,
     ) -> Result<Option<String>, ErroreArchivio> {
         Ok(None)
+    }
+
+    fn salva_pairing_prekey(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _bundle_json: &str,
+        _commitment_hex: &str,
+        _ora: i64,
+        _expires_at: i64,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
+    fn leggi_pairing_prekey(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _ora: i64,
+    ) -> Result<
+        Option<tacitus_backend::application::ports::archivio_relay::PairingPrekeyRecord>,
+        ErroreArchivio,
+    > {
+        Ok(None)
+    }
+
+    fn elimina_pairing_prekey(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
     }
 }
 
@@ -3563,8 +3603,9 @@ fn offline_queue_rejects_revoked_target_device_and_isolates_per_device_quota_end
 
     // Revoke Bob's bob_dev_revoked and disconnect Bob's remaining devices
     let rev_bytes = parse_device_id(bob_dev_revoked.as_str()).unwrap();
-    let rev_sig: Signature =
-        bob_key.sign(&device_revocation_payload(bob_doc.id(), &rev_bytes, 2).unwrap());
+    let rev_sig = bob_key
+        .sign(&device_revocation_payload(bob_doc.id(), &rev_bytes, 2).unwrap())
+        .unwrap();
     relay
         .esegui(ComandoRelay::RevocaDispositivo {
             sessione: s_bob_b.clone(),
@@ -3572,7 +3613,7 @@ fn offline_queue_rejects_revoked_target_device_and_isolates_per_device_quota_end
             revoca: RevocaDispositivo {
                 target_device_id: bob_dev_revoked.clone(),
                 epoch: 2,
-                autorizzazione: FirmaAutorizzazione::diretta(rev_sig.to_bytes().to_vec()).unwrap(),
+                autorizzazione: FirmaAutorizzazione::diretta(rev_sig).unwrap(),
             },
         })
         .unwrap();

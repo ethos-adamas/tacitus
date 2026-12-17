@@ -6,7 +6,7 @@ use crate::domain::{
     identita::TacitusId,
     relay::{RichiestaId, TipoPayload},
     relazioni::{
-        MASSIMO_BLOCCHI_PER_IDENTITA, MASSIMO_INTENTI_RICONNESSIONE, RicevutaRiconnessione,
+        MASSIMO_BLOCCHI_PER_IDENTITA, MAX_RECONNECT_RECEIPTS_PER_FRAME, RicevutaRiconnessione,
         RispostaRichiestaContatto,
     },
 };
@@ -119,7 +119,7 @@ pub(super) fn parse_sincronizza_riconnessioni(
     wire: SincronizzaRiconnessioniWire,
 ) -> Result<FrameClient, ErroreFrame> {
     let richiesta = parse_richiesta(wire.request_id)?;
-    if wire.contacts.len() > MASSIMO_INTENTI_RICONNESSIONE {
+    if wire.contacts.len() > MAX_RECONNECT_RECEIPTS_PER_FRAME {
         return Err(ErroreFrame::NonValido);
     }
     let mut contatti = Vec::with_capacity(wire.contacts.len());

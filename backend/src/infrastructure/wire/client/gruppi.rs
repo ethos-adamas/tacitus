@@ -1,6 +1,8 @@
 use serde::Deserialize;
 
-use crate::domain::gruppi::{MASSIME_REVOCHE_PER_GRUPPO, RevocaGruppo, TipoPayloadPairwiseGruppo};
+use crate::domain::gruppi::{
+    MAX_GROUP_REVOCATIONS_PER_FRAME, RevocaGruppo, TipoPayloadPairwiseGruppo,
+};
 
 use super::{
     super::{
@@ -51,6 +53,18 @@ pub(super) struct UniscitiAlGruppoWire {
     creator_public_key: String,
     member_epoch: u64,
     member_signature: String,
+    #[serde(default)]
+    revocations: Vec<RevocaGruppoIngressoWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SincronizzaRevocheGruppoWire {
+    pub(super) v: u8,
+    request_id: String,
+    group_id: String,
+    #[serde(default)]
+    offset: usize,
     #[serde(default)]
     revocations: Vec<RevocaGruppoIngressoWire>,
 }
@@ -142,7 +156,7 @@ pub(super) struct InstradaMessaggioGruppoWire {
 pub(super) fn parse_unisciti_al_gruppo(
     wire: UniscitiAlGruppoWire,
 ) -> Result<FrameClient, ErroreFrame> {
-    if wire.member_epoch == 0 || wire.revocations.len() > MASSIME_REVOCHE_PER_GRUPPO {
+    if wire.member_epoch == 0 || wire.revocations.len() > MAX_GROUP_REVOCATIONS_PER_FRAME {
         return Err(ErroreFrame::NonValido);
     }
     let revoche = wire
@@ -160,6 +174,25 @@ pub(super) fn parse_unisciti_al_gruppo(
         creatore_chiave_pubblica: decodifica_chiave_pubblica(&wire.creator_public_key)?,
         epoca: wire.member_epoch,
         firma: decodifica_firma(&wire.member_signature)?,
+        revoche,
+    })
+}
+
+pub(super) fn parse_sincronizza_revoche_gruppo(
+    wire: SincronizzaRevocheGruppoWire,
+) -> Result<FrameClient, ErroreFrame> {
+    if wire.revocations.len() > MAX_GROUP_REVOCATIONS_PER_FRAME {
+        return Err(ErroreFrame::NonValido);
+    }
+    let revoche = wire
+        .revocations
+        .into_iter()
+        .map(parse_revoca_gruppo)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(FrameClient::SincronizzaRevocheGruppo {
+        richiesta: parse_richiesta(wire.request_id)?,
+        group_id: parse_group_id(wire.group_id)?,
+        offset: wire.offset,
         revoche,
     })
 }

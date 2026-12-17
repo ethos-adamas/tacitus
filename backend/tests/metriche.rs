@@ -2,7 +2,6 @@ use std::net::SocketAddr;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
-use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use serde_json::{Value, json};
 use tacitus_backend::{
     application::{
@@ -23,7 +22,7 @@ use tacitus_backend::{
     },
 };
 use tacitus_protocol::{
-    IdentityDocument, authentication_payload, format_group_id, format_tacitus_id,
+    HybridSigningKey, IdentityDocument, authentication_payload, format_group_id, format_tacitus_id,
     group_member_payload, reconnect_receipt_payload,
 };
 use tokio::{
@@ -77,9 +76,9 @@ fn metric_value(body: &str, line_prefix: &str) -> Option<f64> {
     })
 }
 
-fn identity_for(seed: u8, nickname: &str) -> (SigningKey, IdentityDocument) {
-    let key = SigningKey::from_bytes((&[seed; 32]).into()).unwrap();
-    let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
+fn identity_for(seed: u8, nickname: &str) -> (HybridSigningKey, IdentityDocument) {
+    let key = HybridSigningKey::from_parts([seed; 32], [seed.wrapping_add(100); 32]).unwrap();
+    let pk = key.public_key().unwrap();
     let doc = IdentityDocument::new(nickname, pk).unwrap();
     (key, doc)
 }
@@ -116,7 +115,7 @@ async fn connect_auth(
     address: SocketAddr,
     nickname: &str,
     seed: u8,
-) -> (WsStream, SigningKey, IdentityDocument) {
+) -> (WsStream, HybridSigningKey, IdentityDocument) {
     let mut socket = connect_ws(address, "http://localhost").await;
     let (key, doc) = identity_for(seed, nickname);
     let challenge = read_frame(&mut socket).await;
@@ -124,22 +123,24 @@ async fn connect_auth(
     let nonce = URL_SAFE_NO_PAD
         .decode(challenge["nonce"].as_str().unwrap())
         .unwrap();
-    let sig: Signature = key.sign(&authentication_payload(&doc, &nonce).unwrap());
+    let sig = key
+        .sign(&authentication_payload(&doc, &nonce).unwrap())
+        .unwrap();
     send_json(
         &mut socket,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "auth.respond",
             "nickname": nickname,
             "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
-            "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+            "signature": URL_SAFE_NO_PAD.encode(&sig),
             "features": ["reconnect_receipt", "groups"],
         }),
     )
     .await;
     send_json(
         &mut socket,
-        json!({ "v": 4, "type": "contact.blocks.sync", "tacitus_ids": [] }),
+        json!({ "v": 5, "type": "contact.blocks.sync", "tacitus_ids": [] }),
     )
     .await;
     let ready = read_frame(&mut socket).await;
@@ -238,7 +239,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut bad_auth_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "auth.respond",
             "nickname": "baduser",
             "public_key": "invalid",
@@ -260,7 +261,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     // 1-to-1 contact match + handshake + message
     send_json(
         &mut alice_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "r1", "tacitus_id": bob_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "r1", "tacitus_id": bob_id }),
     )
     .await;
     let pending = read_frame(&mut alice_ws).await;
@@ -268,7 +269,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
 
     send_json(
         &mut bob_ws,
-        json!({ "v": 4, "type": "contact.add", "request_id": "r2", "tacitus_id": alice_id }),
+        json!({ "v": 5, "type": "contact.add", "request_id": "r2", "tacitus_id": alice_id }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "contact.matched");
@@ -277,7 +278,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "handshake.send",
             "request_id": "h1",
             "to_id": bob_id,
@@ -291,7 +292,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "m1",
             "to_id": bob_id,
@@ -308,7 +309,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "message.send",
             "request_id": "m_err",
             "to_id": dave_id,
@@ -323,13 +324,16 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     // Group creation + invite + accept + pairwise + group message
     let gid_bytes = [77_u8; 16];
     let gid_str = format_group_id(&gid_bytes);
-    let creator_sig: Signature = alice_key.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "Team Alpha").unwrap(),
-    );
+    let creator_sig = alice_key
+        .sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), alice_doc.id(), 1, "Team Alpha")
+                .unwrap(),
+        )
+        .unwrap();
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.join",
             "request_id": "gj1",
             "group_id": gid_str,
@@ -338,19 +342,22 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
             "creator_nickname": alice_doc.nickname(),
             "creator_public_key": URL_SAFE_NO_PAD.encode(alice_doc.public_key()),
             "member_epoch": 1,
-            "member_signature": URL_SAFE_NO_PAD.encode(creator_sig.to_bytes()),
+            "member_signature": URL_SAFE_NO_PAD.encode(&creator_sig),
         }),
     )
     .await;
     assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
 
-    let invite_sig: Signature = alice_key.sign(
-        &group_member_payload(&gid_bytes, alice_doc.id(), bob_doc.id(), 1, "Team Alpha").unwrap(),
-    );
+    let invite_sig = alice_key
+        .sign(
+            &group_member_payload(&gid_bytes, alice_doc.id(), bob_doc.id(), 1, "Team Alpha")
+                .unwrap(),
+        )
+        .unwrap();
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.invite.send",
             "request_id": "gi1",
             "group_id": gid_str,
@@ -359,7 +366,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
             "creator_nickname": alice_doc.nickname(),
             "creator_public_key": URL_SAFE_NO_PAD.encode(alice_doc.public_key()),
             "member_epoch": 1,
-            "member_signature": URL_SAFE_NO_PAD.encode(invite_sig.to_bytes()),
+            "member_signature": URL_SAFE_NO_PAD.encode(&invite_sig),
         }),
     )
     .await;
@@ -384,7 +391,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut bob_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.invite.respond",
             "request_id": "gir1",
             "group_id": gid_str,
@@ -415,7 +422,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.pairwise.send",
             "request_id": "gp1",
             "group_id": gid_str,
@@ -437,7 +444,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.pairwise.send",
             "request_id": "gp2",
             "group_id": gid_str,
@@ -459,7 +466,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut alice_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "group.message.send",
             "request_id": "gm1",
             "group_id": gid_str,
@@ -480,13 +487,14 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     let (mut carol_ws, _carol_key, carol_doc) = connect_auth(ws_addr, "carol", 13).await;
     let carol_id = format_tacitus_id(carol_doc.id());
     let (dave_key, dave_doc) = identity_for(12, "dave");
-    let dave_sig_for_carol: Signature =
-        dave_key.sign(&reconnect_receipt_payload(carol_doc.id(), dave_doc.id()).unwrap());
+    let dave_sig_for_carol = dave_key
+        .sign(&reconnect_receipt_payload(carol_doc.id(), dave_doc.id()).unwrap())
+        .unwrap();
     // Forged receipt: signed by Dave but claimed as Alice
     send_json(
         &mut carol_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.reconnect.sync",
             "request_id": "rs1",
             "contacts": [
@@ -494,13 +502,13 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
                     "tacitus_id": dave_id,
                     "nickname": dave_doc.nickname(),
                     "public_key": URL_SAFE_NO_PAD.encode(dave_doc.public_key()),
-                    "signature": URL_SAFE_NO_PAD.encode(dave_sig_for_carol.to_bytes()),
+                    "signature": URL_SAFE_NO_PAD.encode(&dave_sig_for_carol),
                 },
                 {
                     "tacitus_id": alice_id,
                     "nickname": alice_doc.nickname(),
                     "public_key": URL_SAFE_NO_PAD.encode(alice_doc.public_key()),
-                    "signature": URL_SAFE_NO_PAD.encode(dave_sig_for_carol.to_bytes()),
+                    "signature": URL_SAFE_NO_PAD.encode(&dave_sig_for_carol),
                 },
                 {
                     "tacitus_id": "invalid-id",
@@ -522,7 +530,7 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
     send_json(
         &mut carol_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.reconnect.sync",
             "request_id": "rs_inc",
             "contacts": []
@@ -535,20 +543,21 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
 
     // Dave connects and matches Carol via reconnect sync
     let (mut dave_ws, _, _) = connect_auth(ws_addr, "dave", 12).await;
-    let carol_key = SigningKey::from_bytes((&[13_u8; 32]).into()).unwrap();
-    let carol_sig_for_dave: Signature =
-        carol_key.sign(&reconnect_receipt_payload(dave_doc.id(), carol_doc.id()).unwrap());
+    let (carol_key, _) = identity_for(13, "carol");
+    let carol_sig_for_dave = carol_key
+        .sign(&reconnect_receipt_payload(dave_doc.id(), carol_doc.id()).unwrap())
+        .unwrap();
     send_json(
         &mut dave_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.reconnect.sync",
             "request_id": "rs2",
             "contacts": [{
                 "tacitus_id": carol_id,
                 "nickname": carol_doc.nickname(),
                 "public_key": URL_SAFE_NO_PAD.encode(carol_doc.public_key()),
-                "signature": URL_SAFE_NO_PAD.encode(carol_sig_for_dave.to_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&carol_sig_for_dave),
             }]
         }),
     )
@@ -560,21 +569,21 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
         "contact.reconnect.synced"
     );
 
-    // Re-sending an already-synced contact ID across subsequent frames is 100% idempotent (zero invalid_request)
+    // Re-sending an already-synced contact ID across subsequent frames (up to 8 per frame) is 100% idempotent
     let dave_receipt = json!({
         "tacitus_id": dave_id,
         "nickname": dave_doc.nickname(),
         "public_key": URL_SAFE_NO_PAD.encode(dave_doc.public_key()),
-        "signature": URL_SAFE_NO_PAD.encode(dave_sig_for_carol.to_bytes()),
+        "signature": URL_SAFE_NO_PAD.encode(&dave_sig_for_carol),
     });
     for req_id in ["rs_idem_1", "rs_idem_2"] {
         send_json(
             &mut carol_ws,
             json!({
-                "v": 4,
+                "v": 5,
                 "type": "contact.reconnect.sync",
                 "request_id": req_id,
-                "contacts": vec![dave_receipt.clone(); 40]
+                "contacts": vec![dave_receipt.clone(); 8]
             }),
         )
         .await;
@@ -583,32 +592,14 @@ async fn endpoint_metriche_espone_prometheus_0_0_4_tutte_le_metriche_e_zero_pii(
         assert_eq!(idem_ok["request_id"], req_id);
     }
 
-    // Exceeding 64 distinct contact IDs across frames on the same session (2 + 63 = 65 > 64) -> invalid_request
-    let distinct_overflow: Vec<Value> = (0..63_u8)
-        .map(|idx| {
-            let mut seed = [0xB7_u8; 32];
-            seed[0] = idx + 1;
-            let key = SigningKey::from_bytes((&seed).into()).unwrap();
-            let pk = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
-            let nick = format!("extra_{idx:02}");
-            let doc = IdentityDocument::new(&nick, pk).unwrap();
-            let sig: Signature =
-                key.sign(&reconnect_receipt_payload(carol_doc.id(), doc.id()).unwrap());
-            json!({
-                "tacitus_id": format_tacitus_id(doc.id()),
-                "nickname": nick,
-                "public_key": URL_SAFE_NO_PAD.encode(doc.public_key()),
-                "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
-            })
-        })
-        .collect();
+    // Exceeding the per-frame cap (9 > 8) -> invalid_request
     send_json(
         &mut carol_ws,
         json!({
-            "v": 4,
+            "v": 5,
             "type": "contact.reconnect.sync",
             "request_id": "rs_overflow",
-            "contacts": distinct_overflow
+            "contacts": vec![dave_receipt; 9]
         }),
     )
     .await;
