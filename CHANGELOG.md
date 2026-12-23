@@ -2,6 +2,15 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.1.0
+
+Tacitus 5.1.0 rinnova l'invio delle foto in chat con un pannello compatto a fisarmonica che si richiude automaticamente mentre le immagini vengono inviate, lasciando sempre libera e leggibile la conversazione su computer e smartphone.
+
+- **Invio foto a fisarmonica che scende automaticamente**: appena premi *Invia album*, il pannello delle anteprime scende con un'animazione fluida e resta chiuso di default in una barra compatta sopra il campo di scrittura, mostrando l'avanzamento dell'invio senza coprire i messaggi né l'orario dell'ultima risposta.
+- **Espandibile in qualsiasi momento per controllare o interrompere**: mentre le foto sono in invio — o anche mentre le stai preparando — puoi toccare o cliccare la barra per rialzare la fisarmonica, vedere quali foto sono state inviate e quale è in corso, oppure usare *Interrompi album* mantenendo comunque le foto pronte per riprovare.
+- **Preparazione foto più compatta e immediata**: prima dell'invio il pannello occupa molto meno spazio sullo schermo, integra un pulsante `+` per aggiungere altre foto senza riaprire il menu allegati e usa pulsanti di rimozione discreti che non coprono le immagini.
+- **Nessun indicatore duplicato e piena coerenza su tutti i temi**: durante l'invio di un album l'avanzamento è mostrato in un unico punto pulito sopra la barra di scrittura, con dimensioni stabili e coerenti su *Chiaro*, *Scuro*, *Rétro* ed *Evangelion*.
+
 ## 5.0.1
 
 Tacitus 5.0.1 risolve i problemi emersi nelle chiamate e su smartphone dopo la 5.0.0: chiude automaticamente le chiamate 1:1 quando l'altra persona si disconnette, rende affidabile la riapertura della condivisione schermo con un segnale visivo chiaro sul pulsante, adatta automaticamente i video messi in primo piano senza ritagli, elimina le sovrapposizioni del banner di chiamata in arrivo e centra correttamente gli avvisi e le finestre su iPhone.
