@@ -10,6 +10,7 @@ import { Button } from '../kit/Button';
 
 const ERROR_AUTO_DISMISS_MS = 5_000;
 const ERROR_EXIT_TRANSITION_MS = 280;
+const NOTICE_AUTO_DISMISS_MS = 3_500;
 
 const Feedback = () => {
   const dispatch = useDispatch();
@@ -45,7 +46,10 @@ const Feedback = () => {
 
   useEffect(() => {
     if (!feedback.avviso) return;
-    const timer = window.setTimeout(() => dispatch(avvisoNascosto()), 2_000);
+    const timer = window.setTimeout(
+      () => dispatch(avvisoNascosto()),
+      NOTICE_AUTO_DISMISS_MS,
+    );
     return () => window.clearTimeout(timer);
   }, [dispatch, feedback.avviso]);
 

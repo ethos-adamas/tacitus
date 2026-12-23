@@ -1019,22 +1019,36 @@ describe('Conversation render isolation', () => {
     expect(timeSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('mostra i messaggi di stato vuoto in sentence-case e usa contatto minuscolo a metà frase', () => {
-    // Given: nessuna conversazione selezionata
+  it('mostra lo stato vuoto di benvenuto con 0 chat, Scegli una conversazione quando esistono chat e La conversazione è vuota a chat aperta', () => {
+    // Given: nessuna conversazione e 0 chat in rubrica
     const store = createTestStore();
     store.dispatch(
       identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
     );
-    const { rerender } = render(
+    const { container, rerender } = render(
       <Provider store={store}>
         <Conversation />
       </Provider>,
     );
 
-    // Then: stato vuoto senza maiuscole improprie
-    expect(screen.getByText('Scegli una conversazione.')).toBeDefined();
+    // Then: welcome conciso con azioni rapide e senza slogan ripetuto né "Scegli una conversazione."
+    expect(screen.getByText('Inizia una conversazione')).toBeDefined();
+    expect(
+      screen.getByText(
+        'Condividi il tuo link o aggiungi un contatto per iniziare.',
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText('Scegli una conversazione.')).toBeNull();
+    expect(screen.queryByText(/Nessun account/)).toBeNull();
+    expect(container.querySelector('.conversation-welcome')).not.toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Condividi il mio link' }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole('button', { name: 'Aggiungi contatto' }),
+    ).toBeDefined();
 
-    // When: apre una conversazione vuota con Bob
+    // When: esiste almeno un contatto ma nessuna conversazione è selezionata
     act(() => {
       store.dispatch(
         contattoAssociato({
@@ -1044,6 +1058,20 @@ describe('Conversation render isolation', () => {
           peerFeatures: ['reconnect_receipt'],
         }),
       );
+    });
+    rerender(
+      <Provider store={store}>
+        <Conversation />
+      </Provider>,
+    );
+
+    // Then: mostra solo "Scegli una conversazione." senza welcome card
+    expect(screen.getByText('Scegli una conversazione.')).toBeDefined();
+    expect(screen.queryByText('Inizia una conversazione')).toBeNull();
+    expect(container.querySelector('.conversation-welcome')).toBeNull();
+
+    // When: seleziona la conversazione vuota con Bob
+    act(() => {
       store.dispatch(conversazioneSelezionata(bobId));
     });
     rerender(

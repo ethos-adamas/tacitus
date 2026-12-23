@@ -21,6 +21,7 @@ vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
 }));
 
 const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const carolId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
 
 const Harness = ({
   allMessages,
@@ -204,5 +205,171 @@ describe('useAlbumLightbox full-chat photo browsing', () => {
     await waitFor(() => {
       expect(screen.getByTestId('cached-albums').textContent).toBe('0');
     });
+  });
+
+  it('non annulla il caricamento dell album target quando un album vicino precaricato si risolve prima', async () => {
+    // Given: due album non ancora in cache (album-1 vicino veloce, album-2 target lento)
+    const allMessages = [
+      { album: { id: 'album-1', count: 1 } },
+      { album: { id: 'album-2', count: 1 } },
+    ];
+    const resolvers = new Map<string, (images: string[]) => void>();
+    loadAlbum.mockImplementation(
+      (_identity: unknown, _scope: unknown, id: string) =>
+        new Promise<string[]>(resolve => {
+          resolvers.set(id, resolve);
+        }),
+    );
+
+    const TargetHarness = () => {
+      const {
+        albums,
+        closePhoto,
+        openPhoto,
+        photos,
+        selectedIndex,
+        showPhoto,
+      } = useAlbumLightbox(allMessages, [], bobId);
+      const openTarget = () => openPhoto('album-2', 0);
+      return (
+        <div>
+          <span data-testid="has-target">
+            {albums['album-2'] ? 'loaded' : 'pending'}
+          </span>
+          <span data-testid="has-neighbor">
+            {albums['album-1'] ? 'loaded' : 'pending'}
+          </span>
+          <button type="button" onClick={openTarget}>
+            Apri target
+          </button>
+          <PhotoViewer
+            photos={photos}
+            index={selectedIndex === -1 ? undefined : selectedIndex}
+            onIndexChange={showPhoto}
+            onClose={closePhoto}
+          />
+        </div>
+      );
+    };
+
+    render(<TargetHarness />);
+
+    // When: apre il lightbox su album-2 (avvia il caricamento di album-1 e album-2 in parallelo)
+    fireEvent.click(screen.getByRole('button', { name: 'Apri target' }));
+    await waitFor(() => {
+      expect(resolvers.has('album-1')).toBe(true);
+      expect(resolvers.has('album-2')).toBe(true);
+    });
+
+    // When: il vicino album-1 risolve per PRIMO (aggiorna albums e rilancia useEffect)
+    resolvers.get('album-1')?.(['data:image/webp;base64,NEIGHBOR']);
+    await waitFor(() => {
+      expect(screen.getByTestId('has-neighbor').textContent).toBe('loaded');
+    });
+
+    // When: il target album-2 risolve per SECONDO
+    resolvers.get('album-2')?.(['data:image/webp;base64,TARGET']);
+
+    // Then: album-2 committa correttamente senza essere stato cancellato dal rerender di albums e senza duplicare loadAlbum
+    await waitFor(() => {
+      expect(screen.getByTestId('has-target').textContent).toBe('loaded');
+    });
+    expect(loadAlbum).toHaveBeenCalledTimes(2);
+  });
+
+  it('scarta caricamenti risolti nello stesso tick di closePhoto e resetta selezione/stato al cambio scopeId', async () => {
+    // Given: un harness parametrizzato su scopeId con un loadAlbum pendente controllato manualmente
+    const resolvers = new Map<string, (images: string[]) => void>();
+    loadAlbum.mockImplementation(
+      (_identity: unknown, scope: unknown, id: string) =>
+        new Promise<string[]>(resolve => {
+          resolvers.set(`${String(scope)}:${id}`, resolve);
+        }),
+    );
+
+    const ScopeHarness = ({
+      scopeId,
+      allMessages,
+      visibleMessages,
+    }: {
+      scopeId: typeof bobId;
+      allMessages: readonly { album?: { id: string; count: number } }[];
+      visibleMessages: readonly { album?: { id: string; count: number } }[];
+    }) => {
+      const {
+        albums,
+        closePhoto,
+        openPhoto,
+        photos,
+        selectedIndex,
+        showPhoto,
+      } = useAlbumLightbox(allMessages, visibleMessages, scopeId);
+      const openOffWindow = () => openPhoto('album-old', 0);
+      return (
+        <div>
+          <span data-testid="loaded-keys">{Object.keys(albums).join(',')}</span>
+          <span data-testid="selected-index">{selectedIndex}</span>
+          <button type="button" onClick={openOffWindow}>
+            Apri fuori finestra
+          </button>
+          <PhotoViewer
+            photos={photos}
+            index={selectedIndex === -1 ? undefined : selectedIndex}
+            onIndexChange={showPhoto}
+            onClose={closePhoto}
+          />
+        </div>
+      );
+    };
+
+    const bobMessages = [{ album: { id: 'album-old', count: 1 } }];
+    const { rerender } = render(
+      <ScopeHarness
+        scopeId={bobId}
+        allMessages={bobMessages}
+        visibleMessages={[]}
+      />,
+    );
+
+    // When: apre il lightbox su album-old, poi chiama closePhoto e risolve subito loadAlbum prima che gli effect girino
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Apri fuori finestra' }),
+    );
+    await waitFor(() => {
+      expect(resolvers.has(`${bobId}:album-old`)).toBe(true);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
+    resolvers.get(`${bobId}:album-old`)?.(['data:image/webp;base64,STALE']);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Then: album-old NON viene salvato in cache perché lightboxOpenRef è diventato false sincronicamente
+    expect(screen.getByTestId('loaded-keys').textContent).toBe('');
+    expect(screen.getByTestId('selected-index').textContent).toBe('-1');
+
+    // When: riapre il lightbox su Bob e cambia scopeId verso Carol prima che loadAlbum risolva
+    resolvers.clear();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Apri fuori finestra' }),
+    );
+    await waitFor(() => {
+      expect(resolvers.has(`${bobId}:album-old`)).toBe(true);
+    });
+    expect(screen.getByTestId('selected-index').textContent).toBe('0');
+
+    rerender(
+      <ScopeHarness
+        scopeId={carolId}
+        allMessages={[{ album: { id: 'album-carol', count: 1 } }]}
+        visibleMessages={[]}
+      />,
+    );
+    resolvers.get(`${bobId}:album-old`)?.(['data:image/webp;base64,OLD_SCOPE']);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Then: la selezione viene resettata al cambio chat e l'album del vecchio scope non contamina la nuova chat
+    expect(screen.getByTestId('selected-index').textContent).toBe('-1');
+    expect(screen.getByTestId('loaded-keys').textContent).toBe('');
   });
 });

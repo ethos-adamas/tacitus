@@ -3,6 +3,43 @@ import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 export const PUBLIC_APP_ORIGIN = 'https://tacitus.ethos-adamas.it';
 export const PENDING_CONTACT_LINK_KEY = 'tacitus.pending-contact-link';
 const ADD_HASH_PREFIX = '#add=';
+const ADD_PARAM_PATTERN = /[#?&]add=([^\s&#?]+)/i;
+const TRAILING_PUNCTUATION_PATTERN = /[.,;:!?)\]}\x27\x22»]+$/;
+const FORMATTED_ID_PATTERN =
+  /(?<![0-9A-Za-z])[0-9A-Za-z]{5}(?:-[0-9A-Za-z]{5}){3}-[0-9A-Za-z]{6}(?![0-9A-Za-z])/g;
+const COMPACT_ID_PATTERN = /(?<![0-9A-Za-z])[0-9A-Za-z]{26}(?![0-9A-Za-z])/g;
+
+export type ContactLinkCaptureResult =
+  | { kind: 'valid'; tacitusId: TacitusId }
+  | { kind: 'invalid' }
+  | { kind: 'none' };
+
+const safeDecodeUriComponent = (value: string): string | undefined => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+};
+
+const tryParseTacitusId = (value: string): TacitusId | undefined => {
+  try {
+    return parseTacitusId(value);
+  } catch {
+    return undefined;
+  }
+};
+
+const clearWindowHash = (): void => {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  url.hash = '';
+  window.history.replaceState(
+    window.history.state,
+    '',
+    `${url.pathname}${url.search}`,
+  );
+};
 
 export const buildContactLink = (
   tacitusId: TacitusId,
@@ -16,27 +53,51 @@ export const buildContactLink = (
   return `${baseOrigin.replace(/\/+$/, '')}/${ADD_HASH_PREFIX}${tacitusId}`;
 };
 
+export const hasContactLinkHash = (hash: string): boolean =>
+  hash.trim().toLowerCase().startsWith(ADD_HASH_PREFIX);
+
 export const parseContactLinkHash = (hash: string): TacitusId | undefined => {
   const trimmed = hash.trim();
-  if (!trimmed.toLowerCase().startsWith(ADD_HASH_PREFIX)) return undefined;
-  const rawId = decodeURIComponent(
-    trimmed.slice(ADD_HASH_PREFIX.length),
-  ).trim();
-  if (!rawId) return undefined;
-  try {
-    return parseTacitusId(rawId);
-  } catch {
-    return undefined;
-  }
+  if (!hasContactLinkHash(trimmed)) return undefined;
+  const rawToken = trimmed
+    .slice(ADD_HASH_PREFIX.length)
+    .trimStart()
+    .split(/[&#?\s]/, 1)[0];
+  if (!rawToken) return undefined;
+  const decoded = safeDecodeUriComponent(rawToken);
+  if (!decoded) return undefined;
+  const candidate = (decoded.trim().split(/[&#?\s]/, 1)[0] ?? '')
+    .trim()
+    .replace(TRAILING_PUNCTUATION_PATTERN, '');
+  if (!candidate) return undefined;
+  return tryParseTacitusId(candidate);
 };
 
 export const extractTacitusIdInput = (raw: string): TacitusId => {
   const trimmed = raw.trim();
-  const hashIndex = trimmed.indexOf('#');
-  if (hashIndex >= 0) {
-    const fromHash = parseContactLinkHash(trimmed.slice(hashIndex));
-    if (fromHash) return fromHash;
+  const direct = tryParseTacitusId(trimmed);
+  if (direct) return direct;
+
+  const paramMatch = ADD_PARAM_PATTERN.exec(trimmed);
+  if (paramMatch?.[1]) {
+    const decoded = safeDecodeUriComponent(paramMatch[1]);
+    if (decoded) {
+      const cleaned = decoded.trim().replace(TRAILING_PUNCTUATION_PATTERN, '');
+      const fromParam = tryParseTacitusId(cleaned);
+      if (fromParam) return fromParam;
+    }
   }
+
+  for (const match of trimmed.matchAll(FORMATTED_ID_PATTERN)) {
+    const parsed = tryParseTacitusId(match[0]);
+    if (parsed) return parsed;
+  }
+
+  for (const match of trimmed.matchAll(COMPACT_ID_PATTERN)) {
+    const parsed = tryParseTacitusId(match[0]);
+    if (parsed) return parsed;
+  }
+
   return parseTacitusId(trimmed);
 };
 
@@ -66,25 +127,52 @@ const savePendingContactLink = (tacitusId: TacitusId): void => {
   }
 };
 
-export const capturePendingContactLink = (): TacitusId | undefined => {
-  if (typeof window === 'undefined') return undefined;
-  const parsed = parseContactLinkHash(window.location.hash);
-  if (parsed) {
-    savePendingContactLink(parsed);
-    const url = new URL(window.location.href);
-    url.hash = '';
-    window.history.replaceState(
-      window.history.state,
-      '',
-      `${url.pathname}${url.search}`,
-    );
-    return parsed;
+export const peekPendingContactLink = (): TacitusId | undefined => {
+  if (
+    typeof window !== 'undefined' &&
+    hasContactLinkHash(window.location.hash)
+  ) {
+    const parsed = parseContactLinkHash(window.location.hash);
+    if (parsed) {
+      savePendingContactLink(parsed);
+      return parsed;
+    }
+    return undefined;
   }
   return readPendingContactLink();
 };
 
+export const capturePendingContactLinkResult = (): ContactLinkCaptureResult => {
+  if (
+    typeof window !== 'undefined' &&
+    hasContactLinkHash(window.location.hash)
+  ) {
+    const parsed = parseContactLinkHash(window.location.hash);
+    clearWindowHash();
+    if (parsed) {
+      savePendingContactLink(parsed);
+      return { kind: 'valid', tacitusId: parsed };
+    }
+    clearPendingContactLink();
+    return { kind: 'invalid' };
+  }
+  const pending = readPendingContactLink();
+  return pending ? { kind: 'valid', tacitusId: pending } : { kind: 'none' };
+};
+
 export const canNativeShare = (): boolean =>
   typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+export const canReadClipboard = (): boolean =>
+  typeof navigator !== 'undefined' &&
+  typeof navigator.clipboard?.readText === 'function';
+
+export const readTextFromClipboard = async (): Promise<string> => {
+  if (navigator.clipboard?.readText) {
+    return navigator.clipboard.readText();
+  }
+  throw new Error('Appunti non disponibili.');
+};
 
 export const copyTextToClipboard = async (text: string): Promise<void> => {
   if (navigator.clipboard?.writeText) {

@@ -11,13 +11,27 @@ import {
   chatArchiviateReducer,
 } from '../../store/chatArchiviateSlice';
 import {
+  conversazioneSelezionata,
+  conversazioniReducer,
+} from '../../store/conversazioniSlice';
+import {
+  contattoAssociato,
+  gruppoSelezionato,
+  messaggiSalvatiSelezionati,
   notificaGruppoRichiesta,
   notificaMenzioneGruppoRichiesta,
   notificaMessaggioRichiesta,
+  notificaRichiestaContattoRichiesta,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
 import { gruppiReducer } from '../../store/gruppiSlice';
 import type { StartListening } from '../../store/listenerMiddleware';
+import { messaggiSalvatiReducer } from '../../store/messaggiSalvatiSlice';
+import {
+  navigazioneReducer,
+  pannelloContattiImpostato,
+  vistaArchivioImpostata,
+} from '../../store/navigazioneSlice';
 import {
   notificheConfigurate,
   notificheReducer,
@@ -26,10 +40,12 @@ import { registerNotificheListeners } from '../notificheListeners';
 
 const {
   playNotificationSoundMock,
+  showContactRequestNotificationMock,
   showGroupNotificationMock,
   showMessageNotificationMock,
 } = vi.hoisted(() => ({
   playNotificationSoundMock: vi.fn(),
+  showContactRequestNotificationMock: vi.fn(),
   showGroupNotificationMock: vi.fn(),
   showMessageNotificationMock: vi.fn(),
 }));
@@ -44,6 +60,7 @@ vi.mock('../../../infrastructure/notifications/notifications', async () => {
   >('../../../infrastructure/notifications/notifications');
   return {
     ...actual,
+    showContactRequestNotification: showContactRequestNotificationMock,
     showGroupNotification: showGroupNotificationMock,
     showMessageNotification: showMessageNotificationMock,
   };
@@ -58,8 +75,11 @@ const setupStore = () => {
   return configureStore({
     reducer: {
       chatArchiviate: chatArchiviateReducer,
+      conversazioni: conversazioniReducer,
       feedback: feedbackReducer,
       gruppi: gruppiReducer,
+      messaggiSalvati: messaggiSalvatiReducer,
+      navigazione: navigazioneReducer,
       notifiche: notificheReducer,
     },
     middleware: getDefaultMiddleware =>
@@ -70,6 +90,8 @@ const setupStore = () => {
 describe('listener delle notifiche', () => {
   beforeEach(() => {
     playNotificationSoundMock.mockReset();
+    showContactRequestNotificationMock.mockReset();
+    showContactRequestNotificationMock.mockResolvedValue(undefined);
     showGroupNotificationMock.mockReset();
     showGroupNotificationMock.mockResolvedValue(undefined);
     showMessageNotificationMock.mockReset();
@@ -193,5 +215,58 @@ describe('listener delle notifiche', () => {
     expect(showMessageNotificationMock).not.toHaveBeenCalled();
     expect(showGroupNotificationMock).not.toHaveBeenCalled();
     expect(playNotificationSoundMock).not.toHaveBeenCalled();
+  });
+
+  it('usa showContactRequestNotification dedicata per notificaRichiestaContattoRichiesta e al click rivela l’elenco contatti chiudendo chat attiva e archivio', async () => {
+    // Given
+    const store = setupStore();
+    store.dispatch(
+      notificheConfigurate({
+        abilitate: true,
+        permesso: 'granted',
+        suonoAbilitato: true,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+      }),
+    );
+    store.dispatch(conversazioneSelezionata(ALICE_ID));
+    store.dispatch(pannelloContattiImpostato(true));
+    store.dispatch(vistaArchivioImpostata(true));
+
+    // When
+    store.dispatch(notificaRichiestaContattoRichiesta(ALICE_ID));
+    await Promise.resolve();
+
+    // Then
+    expect(showContactRequestNotificationMock).toHaveBeenCalledTimes(1);
+    expect(showMessageNotificationMock).not.toHaveBeenCalled();
+    expect(playNotificationSoundMock).toHaveBeenCalledTimes(1);
+
+    // When: l’utente clicca la notifica di richiesta di contatto
+    const onClick = showContactRequestNotificationMock.mock
+      .calls[0]?.[0] as () => void;
+    onClick();
+
+    // Then: espande la sidebar, esce dall’archivio e chiude la chat attiva per mostrare la richiesta in arrivo
+    expect(store.getState().navigazione.contattiRidotti).toBe(false);
+    expect(store.getState().navigazione.archivioAperto).toBe(false);
+    expect(
+      store.getState().conversazioni.idConversazioneAttiva,
+    ).toBeUndefined();
+    expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
+    expect(store.getState().messaggiSalvati.aperta).toBe(false);
+
+    // When: anche Messaggi salvati o un gruppo erano aperti e viene cliccata la notifica
+    store.dispatch(messaggiSalvatiSelezionati(true));
+    store.dispatch(gruppoSelezionato(undefined));
+    onClick();
+
+    // Then
+    expect(store.getState().messaggiSalvati.aperta).toBe(false);
   });
 });

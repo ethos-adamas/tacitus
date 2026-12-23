@@ -68,7 +68,9 @@ describe('ApplicationPorts — isolamento multi-store senza singleton globali', 
   it('esegue due store indipendenti (Alice e Bob) in parallelo con porte iniettate e zero mutazioni globali', async () => {
     // Given: nessuna identità o relay globale registrato
     expect(() => leggiIdentitaLocale()).toThrow('Identità locale assente.');
-    expect(() => leggiRelay()).toThrow('Connessione Relay assente.');
+    expect(() => leggiRelay()).toThrow(
+      'Connessione non ancora pronta. Attendi un istante e riprova.',
+    );
 
     const alice = await createIdentity('alice');
     const bob = await createIdentity('bob');
@@ -263,7 +265,9 @@ describe('ApplicationPorts — isolamento multi-store senza singleton globali', 
 
     // Zero global singleton mutations
     expect(() => leggiIdentitaLocale()).toThrow('Identità locale assente.');
-    expect(() => leggiRelay()).toThrow('Connessione Relay assente.');
+    expect(() => leggiRelay()).toThrow(
+      'Connessione non ancora pronta. Attendi un istante e riprova.',
+    );
 
     aliceSecureSessions.eliminaTutte();
     bobSecureSessions.eliminaTutte();

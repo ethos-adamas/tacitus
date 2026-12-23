@@ -417,8 +417,10 @@ const GroupSettingsDialogBody = ({
 
   const handleAcceptRequest = (targetId: TacitusId) => {
     try {
-      accettaRichiesta(targetId);
-      dispatch(avvisoMostrato('Richiesta di contatto accettata.'));
+      const accepted = accettaRichiesta(targetId);
+      if (accepted !== false) {
+        dispatch(avvisoMostrato('Richiesta di contatto accettata.'));
+      }
     } catch (reason) {
       dispatch(
         erroreMostrato(

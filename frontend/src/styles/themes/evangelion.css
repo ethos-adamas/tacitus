@@ -285,6 +285,12 @@
   letter-spacing: 0.04em;
 }
 
+:root[data-theme='evangelion'] .back-requests-badge {
+  box-shadow:
+    0 0 0 2px var(--surface-2),
+    var(--eva-glow);
+}
+
 :root[data-theme='evangelion'] .unread.muted {
   border: 1px solid var(--line-strong);
   background: var(--surface);
@@ -453,10 +459,6 @@
   text-shadow: var(--eva-glow);
   transform: scaleX(0.76);
   transform-origin: center center;
-}
-
-:root[data-theme='evangelion'] .conversation-list .empty {
-  padding: 24px 16px;
 }
 
 /* Messages, Attachments, Replies, Reactions & Jump Controls */
@@ -1173,7 +1175,7 @@
 }
 
 :root[data-theme='evangelion'] .identity-link-hint {
-  border: 1.5px solid var(--line-strong);
+  border-color: var(--line-strong);
   background: var(--surface-2);
 }
 

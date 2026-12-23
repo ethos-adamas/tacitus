@@ -1,27 +1,35 @@
-# Client Tacitus (2.0.0)
+# Client Tacitus (v5.2.0)
 
-La SPA React funziona come **Progressive Web App (PWA) installabile** nel browser (con manifest, icone e Service Worker `/sw.js`), appoggiandosi al core Rust `tacitus-protocol` compilato in WebAssembly. La chiave persistente dell'Identità resta dietro un provider WebCrypto non esportabile in IndexedDB.
+SPA React/TypeScript/Vite distribuita come **Progressive Web App (PWA) pura** installabile su smartphone e desktop (con `manifest.webmanifest`, icone e Service Worker `/sw.js`), appoggiata al core Rust `tacitus-protocol` V5 Suite `0x05` compilato in WebAssembly.
 
-Gli stati crittografici delle `PeerSession` 1-a-1 (`offline_delivery`), delle `PeerSession` pairwise di Gruppo, delle `GroupSenderKey` e delle `GroupReceiverKey` vivono fuori da Redux nei moduli WASM e vengono salvati localmente dentro lo snapshot cifrato AES-256-GCM del dispositivo, così i messaggi ricevuti mentre il dispositivo era offline vengono decifrati subito al rientro.
+Per la panoramica utente vedi [`../README.md`](../README.md); per il linguaggio di dominio e i dettagli architetturali vedi [`CONTEXT.md`](CONTEXT.md) e [`../DESIGN.md`](../DESIGN.md).
 
-Il tema segue il sistema (`light`, `dark` o `retro`) finché non viene selezionato manualmente. Su desktop (`> 720px`) la sidebar è ridimensionabile con persistenza locale della larghezza. Le notifiche sono opt-in: su Web/PWA usano Notification API e **Web Push (RFC 8291 + VAPID)** tramite `/sw.js` (su iOS Safari 16.4+ dopo aggiunta alla schermata Home) con payload generico zero-PII, più un opzionale **Suono notifiche** Web Audio.
+## Funzionalità principali (v5.2.0)
 
-Il protocollo wire e crittografico completo è documentato nel [`README` principale](../README.md#protocollo-wire-v3).
+- **Identità post-quantistica Suite `0x05` e Blocco app con passcode**: chiave `ECDSA P-256` WebCrypto non esportabile + seme `ML-DSA-65` sigillato in IndexedDB; cambio nickname firmato con propagazione live; **Blocco app con passcode** opzionale (`PBKDF2-HMAC-SHA-256`, `600.000` iterazioni) e blocco automatico per inattività.
+- **Chat 1:1, Gruppi E2EE e Messaggi salvati**: cronologia a finestra scorrevole (zero mount dell'intera cronologia), risposte (incluso doppio clic su desktop), reazioni emoji, messaggi fissati a catena, menzioni `@nickname`/`@all` con completamento da tastiera, ricerca in chat e globale (`Ctrl+K`), chat fissate riordinabili, **chat archiviate** (con pull-down mobile) e **nomi locali** per i contatti.
+- **Foto, file e vocali**: preparazione e invio foto con pannello a fisarmonica compatto e pulizia automatica di tutti i metadati; file originali con consenso esplicito; messaggi vocali con onda acustica dal vivo, consegna offline fino a 7 giorni e riparazione EBML WebM (`voiceWebmRepair.ts`) per riproduzione e ricerca affidabili su tutti i browser.
+- **Chiamate audio/video e condivisione schermo (SFrame v5)**: chiamate 1:1 e di gruppo (fino a 8 partecipanti) con **webcam e condivisione schermo simultanee**, volume per partecipante (`0%`–`200%`), menu contestuale *Adatta/Riempi* sul riquadro video e gestione multi-dispositivo (*Trasferisci* o *Aggiungi questo dispositivo*).
+- **Multi-dispositivo paritario (1–5 dispositivi)**: abbinamento via QR v3 (`tacitus-pair://v3/`) con commitment SHA-256, Passkey WebAuthn opzionale e sincronizzazione cifrata end-to-end basata su HLC/CRDT di chat, media, preferenze, chat fissate/archiviate e nomi locali.
+- **4 temi con zero layout shift**: *Chiaro* e *Scuro* con finitura *Vetro satinato* (con fallback automatici per `prefers-reduced-transparency` e `forced-colors`), *Rétro* ed *Evangelion* (fogli di stile e font dedicati caricati su richiesta).
+- **IndexedDB v4 partizionato**: stato locale cifrato `AES-256-GCM` suddiviso nelle partizioni `meta`, `conv:<tacitusId>`, `group:<groupId>`, `saved` e object store `assets` con dirty tracking e scrittura coalescente.
+- **Notifiche discrete**: Notification API desktop + **Web Push (RFC 8291 + VAPID)** via `/sw.js` (anche su iOS Safari 16.4+ installata alla schermata Home) con testo generico zero-PII e **Suono notifiche** opzionale tramite Web Audio API.
 
 ## Struttura
 
-Il frontend è organizzato per layer e responsabilità della Messaggistica privata:
+- `src/domain/`: tipi, invarianti e regole pure di Identità, Relazioni, Conversazioni, Gruppi, Messaggi e Chiamate (zero dipendenze React/Redux/infrastruttura).
+- `src/application/store/`: stato Redux normalizzato serializzabile, `rootReducer.ts` aciclico e selector memoizzati.
+- `src/application/hooks/`: capability per i componenti e lifecycle React.
+- `src/application/listeners/`: orchestrazione di Sessioni sicure, Gruppi, Messaggi, Sync multi-dispositivo, Notifiche e Persistenza cifrata.
+- `src/infrastructure/`: adapter per Relay Wire V5, Provider di Identità, WASM (`protocol/`), IndexedDB v4, WebRTC/SFrame (`calls/`), media/vocali, Web Push e temi.
+- `src/ui/`: componenti React/HTML e primitive headless Radix isolate in `ui/kit/vendor/`.
+- `src/styles/`: CSS semantico modulare (`tokens.css`, `base.css`, `shell.css`, `conversation.css`, `overlays.css`, `voice.css`, `calls.css`, `glass.css` + `themes/evangelion.css` caricato lazy).
 
-- `src/domain/`: linguaggio e invarianti di Identità, Relazioni, Conversazioni, Gruppi e Messaggi;
-- `src/application/store/`: stato Redux normalizzato e selector derivati;
-- `src/application/hooks/`: capability usate dai componenti e lifecycle React;
-- `src/application/listeners/`: effetti di Sessioni sicure, Gruppi, Messaggi, notifiche e persistenza cifrata;
-- `src/infrastructure/`: adapter per Relay, Provider di Identità, WASM, IndexedDB, Web Push e piattaforma;
-- `src/ui/`: componenti che possiedono HTML e stato strettamente visuale.
+Redux contiene soltanto stato serializzabile. Chiavi, `WebSocket`, timer, `PeerSession`, `GroupSenderKey`, `GroupReceiverKey`, stream WebRTC e worker PoW/SFrame vivono fuori da Redux.
 
-Redux contiene soltanto stato serializzabile. Chiavi, `WebSocket`, timer, `PeerSession`, `GroupSenderKey` e `GroupReceiverKey` restano rigorosamente nei rispettivi moduli fuori da Redux. Le transizioni dello slice e i selector costituiscono il seam principale dei test del modello client.
+## Avvio in sviluppo
 
-## Web
+Servono Rust `1.96.0`, Node 24, target `wasm32-unknown-unknown` e `wasm-pack` `0.15.0`:
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -30,41 +38,20 @@ npm install
 npm run dev
 ```
 
-`npm run build` rigenera automaticamente `src/generated/` e produce `dist/`. Il Dockerfile contiene soltanto Nginx e il `dist/` già costruito dalla pipeline. `VITE_RELAY_URL` permette di puntare un relay di sviluppo diverso.
+`npm run build` rigenera `src/generated/` da `../protocol` e produce `dist/`. `VITE_RELAY_URL` consente di puntare un relay diverso in sviluppo.
 
-## Test
+## Test e qualità
 
 ```bash
-npm test
-npm run typecheck
-npm run lint
 npm run format:check
+npm run lint
+npm run typecheck
+npm test
 npm run build
+npx playwright install chromium # una tantum prima del primo test:e2e
 npm run test:e2e
 ```
 
-I vettori di interoperabilità handshake/ratchet, Sender Keys e snapshot crittografici sono testati nativamente in `protocol/tests/protocol.rs`. Vitest copre dominio, reducer, listener, adapter e UI; Playwright (`messaggistica.spec.ts` e `tacitus-2-0.spec.ts`) esercita gli use case completi contro il Relay locale su Chromium desktop e viewport mobile (inclusi PWA manifest/Service Worker, Gruppi E2EE e consegna offline P2).
-
-### Prestazioni
-
-`npm run test:perf` riempie una Conversazione e misura la latenza tasto→frame del compositore per ogni passo di cronologia (`TACITUS_PERF_HISTORY=0,200,500`). Su Chromium rallenta la CPU 4× e attribuisce il tempo CPU alle funzioni dell'app; `TACITUS_PERF_BROWSER=firefox` misura solo la latenza. Contro il dev server l'attribuzione è leggibile ma React dev gonfia i tempi: per numeri realistici avviare prima `npx vite preview --host 127.0.0.1 --port 5173` dopo `npm run build`, che Playwright riusa.
-
-Sul client in esecuzione, `localStorage.setItem('tacitus.perf', '1')` seguito da un reload registra in console i frame lunghi (solo Chromium) e gli eventi di input oltre 50 ms con attesa, handler e rendering.
-
-## Versione e interfaccia
-
-`package.json` è la fonte della versione mostrata nel brand. Il brand resta visibile su mobile. Tema, notifiche e cancellazione dati sono raccolti sotto l'ingranaggio Impostazioni.
-
-La chat segue la viewport visibile, comprese le variazioni della tastiera; scorre soltanto la cronologia. Il componente emoji richiede stili inline, autorizzati dalla policy CSS di Nginx; la policy degli script resta invariata.
-
-Tacitus non gestisce lo spazio del dispositivo: nessuna quota applicativa, monitoraggio dello spazio o cancellazione automatica. Gli errori di quota vengono segnalati esplicitamente; ogni salvataggio attende il commit IndexedDB prima di considerarsi riuscito.
-
-## Gruppi, Album online-only e consegna offline P2
-
-I **Gruppi E2EE** supportano chat multi-partecipante solo testuali basate su certificati firmati dal Creatore, canali pairwise SIGMA-I e `Sender Keys` persistite (con ruoli Creatore/Membro, revoca, scioglimento globale e sola lettura locale dopo rimozione o scioglimento).
-
-Per le coppie `2.0.0` (`offline_delivery`) e i Gruppi, i messaggi testuali vengono accodati cifrati sul relay quando i destinatari sono offline e decifrati automaticamente al rientro, mentre per i Contatti `1.4.0` resta attiva la modalità online-only (con auto-riattivazione tramite `Ricevuta di riconnessione` per `reconnect_receipt`, o pulsante `Riattiva` per peer precedenti).
-
-La scelta multipla delle foto mostra anteprime annullabili prima dell'invio. **Gli Album foto restano rigorosamente online-only** in chat 1-a-1 (pulsante foto, drag & drop e incolla immagini vengono disabilitati quando il Contatto è offline). Il consenso iniziale, la revoca per Contatto e l'interruttore globale sono descritti nel [protocollo Album](../README.md#foto-album-e-consenso-online-only). I test browser coprono anche un mittente che tenta di anticipare il consenso, WebP corrotti, mancanza di spazio, indici locali opachi, persistenza dopo reload e cancellazione.
-
-La riattivazione conserva Contatto e Conversazione. Una conferma ripetuta di una Relazione non riporta una Sessione pronta in negoziazione; frame, firme e callback di una vecchia connessione vengono scartati dopo la riconnessione. Il test di chiusura di entrambi i client attende oltre i 30 secondi di tolleranza del relay e verifica lo scambio senza rimuovere i Contatti. Non viene introdotta una scadenza di 30 secondi agli Intenti nuovi.
+- **Vitest (`npm test`)**: copre dominio, reducer, listener, adapter, UI, contratti Wire V5 / SFrame v5, invarianti di layout e zero-layout-shift su tutti e 4 i temi (`src/infrastructure/theme/__test__/themeLayoutStability.test.ts`) e le **9 Architecture Fitness Functions** (`src/__test__/architectureFitness.test.ts`).
+- **Playwright (`npm run test:e2e`)**: esercita gli scenari completi contro il backend locale su Chromium desktop e viewport mobile (`Pixel 7`), inclusi richieste di contatto, gruppi, chiamate distribuite, allegati, temi, multi-dispositivo e PWA.
+- **Prestazioni (`npm run test:perf`)**: misura la latenza tasto→frame del compositore con cronologia crescente (`TACITUS_PERF_HISTORY=0,200,500`); in esecuzione si può attivare `localStorage.setItem('tacitus.perf', '1')` per loggare frame lunghi e input lenti.

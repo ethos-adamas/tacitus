@@ -1,11 +1,17 @@
 import {
   lazy,
   Suspense,
+  useCallback,
+  useContext,
   useEffect,
+  useId,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from 'react';
 import { ArrowLeft, Search } from 'lucide-react';
+import { ReactReduxContext } from 'react-redux';
+import type { RootState } from '../../application/store/rootReducer';
 import type { MessaggioGruppo } from '../../domain/gruppi';
 import type { Messaggio, RiferimentoRisposta } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
@@ -18,6 +24,22 @@ import UnreadReactionButton from './UnreadReactionButton';
 import type { MessageContextTarget } from './useMessageContextTrigger';
 
 const PhotoViewer = lazy(() => import('../kit/PhotoViewer'));
+
+const usePendingContactRequestsCount = (): number => {
+  const context = useContext(ReactReduxContext);
+  const store = context?.store;
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      store ? store.subscribe(onStoreChange) : () => undefined,
+    [store],
+  );
+  const getSnapshot = useCallback(() => {
+    if (!store) return 0;
+    const state = store.getState() as Partial<RootState>;
+    return Object.keys(state.relazioni?.richiesteRicevute ?? {}).length;
+  }, [store]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+};
 
 export type ConversationShellTimeline = {
   messagesRef: RefObject<HTMLDivElement | null>;
@@ -82,6 +104,7 @@ type ConversationShellProps = {
   isEmpty: boolean;
   timeline: ConversationShellTimeline;
   history: ReactNode;
+  pendingRequestsCount?: number;
   unreadReactionCount?: number;
   onJumpUnreadReaction?: () => void;
   contextMenu: ConversationShellContextMenu;
@@ -102,6 +125,7 @@ export const ConversationShell = ({
   isEmpty,
   onBack,
   onJumpUnreadReaction,
+  pendingRequestsCount,
   pinnedBanner,
   settingsDialog,
   settingsTrigger,
@@ -111,6 +135,14 @@ export const ConversationShell = ({
   unreadReactionCount = 0,
 }: ConversationShellProps) => {
   const { registerReplyHandler } = timeline;
+  const pendingBadgeDescId = useId();
+  const storePendingRequestsCount = usePendingContactRequestsCount();
+  const effectivePendingRequestsCount =
+    pendingRequestsCount ?? storePendingRequestsCount;
+  const backTitle =
+    effectivePendingRequestsCount > 0
+      ? `Torna alle conversazioni (${effectivePendingRequestsCount} ${effectivePendingRequestsCount === 1 ? 'richiesta di contatto' : 'richieste di contatto'})`
+      : 'Torna alle conversazioni';
 
   useEffect(() => {
     registerReplyHandler?.(contextMenu.onReply);
@@ -126,9 +158,23 @@ export const ConversationShell = ({
           variant="ghost"
           className="back icon-button"
           onClick={onBack}
-          aria-label="Torna alle conversazioni">
+          aria-label="Torna alle conversazioni"
+          aria-describedby={
+            effectivePendingRequestsCount > 0 ? pendingBadgeDescId : undefined
+          }
+          title={backTitle}>
           <ArrowLeft size={22} aria-hidden="true" />
+          {effectivePendingRequestsCount > 0 && (
+            <span className="back-requests-badge" aria-hidden="true">
+              {effectivePendingRequestsCount}
+            </span>
+          )}
         </Button>
+        {effectivePendingRequestsCount > 0 && (
+          <span id={pendingBadgeDescId} className="sr-only">
+            {backTitle}
+          </span>
+        )}
         <span className="avatar" aria-hidden="true">
           {avatar}
         </span>

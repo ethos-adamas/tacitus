@@ -260,16 +260,16 @@ describe('Feedback', () => {
     expect(store.getState().feedback.errore).toBe('Altro errore.');
   });
 
-  it('annulla i timer allo smontaggio e mantiene intatto il toast di avviso da 2 secondi', () => {
+  it('annulla i timer allo smontaggio e mantiene visibile il toast di avviso per 3,5 secondi', () => {
     // Given
     const { store, unmount } = renderFeedback();
     act(() => {
       store.dispatch(avvisoMostrato('Link di contatto copiato.'));
     });
 
-    // When: trascorrono 1.999 ms e poi 1 ms per l’avviso
+    // When: trascorrono 3.499 ms e poi 1 ms per l’avviso
     act(() => {
-      vi.advanceTimersByTime(1_999);
+      vi.advanceTimersByTime(3_499);
     });
     expect(screen.getByRole('status').textContent).toBe(
       'Link di contatto copiato.',
@@ -278,7 +278,7 @@ describe('Feedback', () => {
       vi.advanceTimersByTime(1);
     });
 
-    // Then: l’avviso si chiude a 2.000 ms
+    // Then: l’avviso si chiude a 3.500 ms
     expect(screen.queryByRole('status')).toBeNull();
     expect(store.getState().feedback.avviso).toBeUndefined();
 
@@ -296,5 +296,36 @@ describe('Feedback', () => {
     expect(store.getState().feedback.errore).toBe(
       'Errore prima dello smontaggio.',
     );
+  });
+
+  it('mantiene mutualmente esclusivi errore e avviso nello store così da non sovrapporre mai due toast', () => {
+    // Given: un avviso è visibile
+    const { store } = renderFeedback();
+    act(() => {
+      store.dispatch(avvisoMostrato('Richiesta di contatto inviata.'));
+    });
+    expect(screen.getByRole('status')).toBeDefined();
+
+    // When: arriva un errore
+    act(() => {
+      store.dispatch(erroreMostrato('Connessione non riuscita.'));
+    });
+
+    // Then: l'avviso viene rimosso immediatamente e resta solo l'errore
+    expect(store.getState().feedback.avviso).toBeUndefined();
+    expect(store.getState().feedback.errore).toBe('Connessione non riuscita.');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('alert')).toBeDefined();
+
+    // When: arriva un nuovo avviso mentre l'errore è visibile
+    act(() => {
+      store.dispatch(avvisoMostrato('Link copiato.'));
+    });
+
+    // Then: l'errore viene rimosso immediatamente e resta solo l'avviso
+    expect(store.getState().feedback.errore).toBeUndefined();
+    expect(store.getState().feedback.avviso).toBe('Link copiato.');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Link copiato.');
   });
 });

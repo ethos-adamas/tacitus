@@ -6,6 +6,10 @@ import {
   screen,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  registerActiveVoicePlayer,
+  unregisterActiveVoicePlayer,
+} from '../../../infrastructure/media/voicePlaybackCoordinator';
 import type {
   RecordedVoiceClip,
   VoiceRecordingCallbacks,
@@ -439,5 +443,33 @@ describe('VoiceRecorderBar', () => {
     // Then
     expect(onSendVoice).toHaveBeenCalledWith(SAMPLE_CLIP);
     expect(screen.getByLabelText('Messaggio')).toBeDefined();
+  });
+
+  it('mette in pausa eventuali messaggi vocali in riproduzione quando inizia una registrazione vocale', async () => {
+    // Given: un player vocale registrato e attivo
+    const pauseSpy = vi.fn();
+    registerActiveVoicePlayer('playing-voice-1', pauseSpy);
+    const mock = createMockSessionFactory();
+    render(
+      <VoiceRecorderHarness
+        createSession={mock.createSession}
+        onSendVoice={vi.fn()}
+      />,
+    );
+
+    try {
+      // When: avvia la registrazione da tastiera
+      await act(async () => {
+        fireEvent.keyDown(
+          screen.getByRole('button', { name: 'Registra messaggio vocale' }),
+          { key: 'Enter' },
+        );
+      });
+
+      // Then: il player vocale attivo viene messo in pausa prima di acquisire il microfono
+      expect(pauseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unregisterActiveVoicePlayer('playing-voice-1');
+    }
   });
 });

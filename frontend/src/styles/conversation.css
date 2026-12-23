@@ -143,7 +143,25 @@
 }
 
 .back {
+  position: relative;
   display: none !important;
+}
+
+.back-requests-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: 0 0 0 2px var(--field-ink);
+  font: 600 calc(11px * var(--ui))/16px var(--font-ui);
+  pointer-events: none;
 }
 
 .messages-area {
@@ -201,6 +219,25 @@
   color: var(--muted);
   font: 400 15px/1.6 var(--font-reading);
   text-align: center;
+}
+
+.conversation-welcome {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  max-width: min(360px, 100%);
+}
+
+.conversation-welcome-title {
+  margin: 0;
+  color: var(--text);
+  font: 600 calc(16px * var(--ui))/22px var(--font-ui);
+}
+
+.conversation-welcome-note {
+  margin: 0;
+  color: var(--muted);
+  font: 400 14px/20px var(--font-reading);
 }
 
 .message {

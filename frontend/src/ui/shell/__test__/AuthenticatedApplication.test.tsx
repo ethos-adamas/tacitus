@@ -1161,4 +1161,91 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       }),
     ).toBeNull();
   });
+
+  it('sospende il timer di blocco automatico mentre una chiamata è attiva', () => {
+    // Given: App Lock con autoLockMinutes = 1 e una chiamata 1:1 attiva
+    vi.useFakeTimers();
+    try {
+      const bobId = parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC');
+      const store = createTestStore();
+      store.dispatch(
+        identitaLocaleDisponibile({
+          nickname: 'alice',
+          tacitusId: aliceId,
+          appLockAttivo: true,
+          autoLockMinutes: 1,
+        }),
+      );
+      store.dispatch(
+        chiamataAvviata({
+          callId: 'active-call-autolock',
+          scopeKind: 'contatto',
+          scopeId: bobId,
+          stato: 'attiva',
+          videoLocale: false,
+          audioMuto: false,
+          parlandoLocale: false,
+          modalitaE2ee: 'sframe-dtls',
+          epocaChiave: 0,
+          iniziataIl: 1_000,
+          connessaIl: 1_000,
+          partecipanti: {},
+          vistaEspansaMobile: false,
+        }),
+      );
+      render(
+        <Provider store={store}>
+          <AuthenticatedApplication />
+        </Provider>,
+      );
+
+      // When: trascorrono 5 minuti di inattività durante la chiamata attiva
+      act(() => {
+        vi.advanceTimersByTime(5 * 60_000);
+      });
+
+      // Then: l'app NON viene bloccata automaticamente durante la chiamata
+      expect(store.getState().identitaLocale.stato).toBe('pronta');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignora lo swipe mobile di navigazione quando il tocco parte da player vocale, controlli mic/registrazione o call spotlight', () => {
+    // Given: viewport mobile con Messaggi salvati aperti
+    const { container, store } = renderShell(390);
+    act(() => {
+      store.dispatch(messaggiSalvatiSelezionati(true));
+    });
+    const shell = container.querySelector('main.app-shell') as HTMLElement;
+    expect(shell.classList.contains('conversation-open')).toBe(true);
+
+    const ignoredClasses = [
+      'voice-player-waveform',
+      'voice-mic-control',
+      'voice-recorder-bar',
+      'call-spotlight-strip',
+    ];
+
+    for (const className of ignoredClasses) {
+      // When: un elemento con la classe ignorata riceve uno swipe orizzontale verso destra
+      const target = document.createElement('div');
+      target.className = className;
+      shell.appendChild(target);
+      fireEvent.touchStart(target, {
+        touches: [{ clientX: 20, clientY: 200 }],
+      });
+      fireEvent.touchMove(target, {
+        touches: [{ clientX: 140, clientY: 202 }],
+      });
+      fireEvent.touchEnd(target, {
+        changedTouches: [{ clientX: 140, clientY: 202 }],
+      });
+      shell.removeChild(target);
+
+      // Then: la chat resta aperta e nessuno swipe visuale viene attivato
+      expect(store.getState().messaggiSalvati.aperta).toBe(true);
+      expect(shell.dataset.swiping).toBeUndefined();
+    }
+  });
 });

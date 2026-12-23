@@ -432,7 +432,8 @@ const VALID_GROUP_CALL_SIGNAL_KINDS = new Set<GroupCallSignalKind>([
   'media_state',
 ]);
 
-const invalidFrame = () => new Error('Frame ricevuto non valido.');
+const invalidFrame = () =>
+  new Error('Risposta imprevista dal servizio. Riprova.');
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

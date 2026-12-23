@@ -127,6 +127,7 @@ import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessio
 import { extractPeerIdFromCompositeKey } from '../../infrastructure/secure-session/compositePeerKey';
 import type { GestoreSessioniSicure } from '../../infrastructure/secure-session/sessioniSicure';
 import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
+import { getActiveLockKey } from '../../infrastructure/security/appLock';
 import {
   resolveApplicationPorts,
   type ApplicationPorts,
@@ -405,6 +406,7 @@ export const registerPersistenzaListeners = (
     if (state.identitaLocale.stato !== 'pronta') return;
     const identity = resolvedPorts.getIdentity();
     if (!identity) return;
+    if (state.identitaLocale.appLockAttivo && !getActiveLockKey()) return;
     const persisted = buildPersistedState(
       state,
       activeSecureSessions,

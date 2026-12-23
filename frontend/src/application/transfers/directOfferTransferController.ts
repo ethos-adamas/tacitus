@@ -122,7 +122,7 @@ export type DirectOfferTransferController<TInput> = Readonly<{
   rejectAndBlock: (peer: TacitusId) => void;
   send: (peer: TacitusId, input: TInput) => Promise<boolean>;
   receive: (peer: TacitusId, content: string) => Promise<boolean>;
-  cancel: (peer?: TacitusId) => void;
+  cancel: (peer?: TacitusId, notifyPeer?: boolean) => void;
   registerListeners: (
     startListening: StartListening,
     appStore: DirectTransferStore,
@@ -383,7 +383,7 @@ export const createDirectOfferTransferController = <
         progress(peer);
       }
       if (!completed) {
-        await strategy.cleanupStorage(peer, prepared.id).catch(report);
+        await strategy.cleanupStorage(peer, prepared.id).catch(() => undefined);
       }
     }
     return completed;
@@ -504,20 +504,27 @@ export const createDirectOfferTransferController = <
     return true;
   };
 
-  const cancel = (peer?: TacitusId): void => {
+  const cancel = (peer?: TacitusId, notifyPeer = true): void => {
     let cancelledIncoming = false;
     for (const transfer of [...incoming.values()]) {
       if (!peer || transfer.peer === peer) {
         cancelledIncoming = true;
-        cancelIncomingWithFrame(transfer);
+        if (notifyPeer) {
+          cancelIncomingWithFrame(transfer);
+        } else {
+          removeIncoming(transfer);
+        }
       }
     }
-    if (cancelledIncoming) {
+    if (cancelledIncoming && notifyPeer) {
       store?.dispatch(statoCrittograficoAggiornato());
     }
     if (outgoing && (!peer || outgoing.peer === peer)) {
       const active = outgoing;
       outgoing = undefined;
+      if (!notifyPeer) {
+        active.cancelledByPeer = true;
+      }
       active.reject?.(new Error(strategy.messages.interrupted));
       progress(active.peer);
     }
@@ -547,7 +554,7 @@ export const createDirectOfferTransferController = <
       matcher: isAnyOf(contattoRimosso, contattoBloccato),
       effect: action => {
         if (contattoRimosso.match(action) || contattoBloccato.match(action)) {
-          cancel(action.payload);
+          cancel(action.payload, false);
           void strategy.cleanupStorage(action.payload).catch(report);
         }
       },
@@ -560,21 +567,21 @@ export const createDirectOfferTransferController = <
         statoApplicazioneBloccato,
       ),
       effect: () => {
-        cancel();
+        cancel(undefined, false);
       },
     });
 
     startListening({
       actionCreator: relazioneDisattivata,
       effect: ({ payload }) => {
-        cancel(payload);
+        cancel(payload, false);
       },
     });
 
     startListening({
       actionCreator: presenzaContattoCambiata,
       effect: ({ payload }) => {
-        if (!payload.online) cancel(payload.tacitusId);
+        if (!payload.online) cancel(payload.tacitusId, false);
       },
     });
 

@@ -83,6 +83,7 @@ import {
   statoDispositiviAggiornato,
 } from '../../store/dispositiviSlice';
 import { registerAlbumGruppoListeners } from '../../album/trasferimentiAlbumGruppo';
+import { registerFileListeners } from '../../files/trasferimentiFile';
 import { serializeContenutoMessaggio } from '../../../infrastructure/messaging/contenutiMessaggio';
 import {
   identitaLocaleAssente,
@@ -4293,6 +4294,569 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
       Object.keys(store.getState().gruppi.perGruppo[groupId].revoche).sort(),
     ).toEqual([rev1Target, rev2Target, rev3Target].sort());
     expect(relay.sincronizzaRevocheGruppo).toHaveBeenCalledTimes(2);
+    sessions.eliminaTutti();
+  });
+
+  it('inoltra fromDeviceId a riceviFrameAlbumGruppo e riceviFrameFileGruppo così gli allegati del proprio dispositivo gemello non vengono scartati', async () => {
+    // Given: Alice sul dispositivo locale dev_alpha con listener album e file di gruppo registrati e ricezione foto di terzi disabilitata
+    const groupId = parseGroupId(generateGroupId());
+    const aliceLocal: LocalIdentity = { ...alice, deviceId: 'dev_alpha' };
+    const selfSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          alice.tacitusId,
+          1n,
+          'MultiDevMedia',
+        ),
+      ),
+    );
+    const relay = createMockRelay();
+    const fakeSessioni = {
+      sincronizzaMembri: vi.fn(() => true),
+      pronto: vi.fn(() => true),
+      eliminaGruppo: vi.fn(),
+      eliminaTutti: vi.fn(),
+      riparaPairwise: vi.fn(() => false),
+      riceviPairwise: vi.fn(),
+      cifraMessaggio: vi.fn(),
+      cifraContenuto: vi.fn(),
+      esportaStati: vi.fn(() => ({})),
+      ripristinaStati: vi.fn(() => []),
+      decifraMessaggio: vi.fn(
+        (_gid: GroupId, _fromId: TacitusId, body: string) => ({
+          message_id: crypto.randomUUID(),
+          text: '',
+          content: body,
+          created_at: Date.now(),
+        }),
+      ),
+    } as unknown as GestoreSessioniGruppo;
+
+    const listenerMw = createListenerMiddleware();
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        connessioneRelay: connessioneRelayReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(listenerMw.middleware),
+    });
+    memorizzaIdentitaLocale(aliceLocal);
+    registerGruppiListeners(
+      listenerMw.startListening as StartListening,
+      fakeSessioni,
+      () => relay,
+    );
+    registerAlbumGruppoListeners(
+      listenerMw.startListening as StartListening,
+      store,
+      fakeSessioni,
+      () => relay,
+    );
+    registerFileListeners(
+      listenerMw.startListening as StartListening,
+      store as never,
+    );
+
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: aliceLocal.nickname,
+        tacitusId: aliceLocal.tacitusId,
+      }),
+    );
+    store.dispatch(dispositivoLocaleImpostato('dev_alpha'));
+    store.dispatch(ricezioneFotoCambiata(false));
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'MultiDevMedia',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: selfSig,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    // When: il proprio dispositivo gemello dev_beta invia group.album.start nel gruppo
+    const albumId = crypto.randomUUID();
+    store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        fromDeviceId: 'dev_beta',
+        body: serializeContenutoMessaggio({
+          type: 'group.album.start',
+          id: albumId,
+          sizes: [26],
+        }),
+      }),
+    );
+    await flushAsync();
+
+    // Then: il frame album dal dispositivo gemello viene accettato (progresso attivo)
+    expect(store.getState().album.progresso[groupId]).toBe(
+      'Ricezione foto 1/1',
+    );
+
+    // Cleanup album transfer via cancel
+    store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        fromDeviceId: 'dev_beta',
+        body: serializeContenutoMessaggio({
+          type: 'group.album.cancel',
+          id: albumId,
+        }),
+      }),
+    );
+    await flushAsync();
+    expect(store.getState().album.progresso[groupId]).toBeUndefined();
+
+    // When: il proprio dispositivo gemello dev_beta invia group.file.start nel gruppo
+    const fileId = crypto.randomUUID();
+    store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        fromDeviceId: 'dev_beta',
+        body: serializeContenutoMessaggio({
+          type: 'group.file.start',
+          id: fileId,
+          name: 'report.pdf',
+          mimeType: 'application/pdf',
+          size: 1024,
+        }),
+      }),
+    );
+    await flushAsync();
+
+    // Then: il frame file dal dispositivo gemello viene accettato (progresso attivo)
+    expect(store.getState().album.progresso[groupId]).toBe(
+      'Ricezione report.pdf…',
+    );
+
+    // Cleanup file transfer via cancel
+    store.dispatch(
+      messaggioGruppoCifratoRicevuto({
+        groupId,
+        fromId: alice.tacitusId,
+        fromDeviceId: 'dev_beta',
+        body: serializeContenutoMessaggio({
+          type: 'group.file.cancel',
+          id: fileId,
+        }),
+      }),
+    );
+    await flushAsync();
+    expect(store.getState().album.progresso[groupId]).toBeUndefined();
+  });
+
+  it('rimanda sincronizzaMembri (Sender Key) e flush outbox del gruppo finché tutte le pagine di revoche (haAltre === false) non sono state sincronizzate', async () => {
+    // Given: Bob è membro attivo con un messaggio in outbox; Mallory è revocata solo nella pagina 2 delle revoche
+    const groupId = parseGroupId(generateGroupId());
+    const mallory = await createIdentity('mallory_paged');
+    const bobCertSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          bob.tacitusId,
+          1n,
+          'GatedGroup',
+        ),
+      ),
+    );
+    const otherRevoked = (await createIdentity('other_rev')).tacitusId;
+    const rev1Sig = toBase64Url(
+      await sign(
+        alice,
+        groupRevokePayload(groupId, alice.tacitusId, otherRevoked, 2n),
+      ),
+    );
+    const malloryRevSig = toBase64Url(
+      await sign(
+        alice,
+        groupRevokePayload(groupId, alice.tacitusId, mallory.tacitusId, 3n),
+      ),
+    );
+
+    const relay = createMockRelay();
+    const sessions = createSessioniGruppo((gid, toId, kind, body) =>
+      relay.inviaPairwiseGruppo(gid, toId, kind, body),
+    );
+    const syncMembersSpy = vi.spyOn(sessions, 'sincronizzaMembri');
+    const listenerMw = createListenerMiddleware();
+    registerGruppiListeners(
+      listenerMw.startListening as StartListening,
+      sessions,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(listenerMw.middleware),
+    });
+    memorizzaIdentitaLocale(bob);
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: bob.nickname,
+        tacitusId: bob.tacitusId,
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'GatedGroup',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatoreIdentityNickname: alice.identityNickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: bobCertSig,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+          },
+          [mallory.tacitusId]: {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    store.dispatch(
+      outboxAccodata({
+        id: 'gated-outbox-1',
+        kind: 'gruppo.messaggio',
+        groupId,
+        testo: 'Segreto dopo revoche',
+        creatoIl: 5_000,
+      }),
+    );
+    store.dispatch(relayConnesso());
+
+    // When: arriva group.state con totalRevocations = 2 > revoche.length (1), dove Mallory non è ancora revocata
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'GatedGroup',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [{ targetId: otherRevoked, epoca: 2, firma: rev1Sig }],
+        totalRevocations: 2,
+      }),
+    );
+    // Anche un evento intermedio membroGruppoOnlineRicevuto non deve sbloccare Sender Key prima della fine paginazione
+    store.dispatch(
+      membroGruppoOnlineRicevuto({
+        groupId,
+        membro: {
+          tacitusId: mallory.tacitusId,
+          nickname: mallory.nickname,
+          epoca: 1,
+        },
+      }),
+    );
+    await flushAsync();
+
+    // Then: sincronizzaMembri NON è ancora stata invocata e nessun pairwise/messaggio outbox è partito
+    expect(syncMembersSpy).not.toHaveBeenCalled();
+    expect(relay.inviaPairwiseGruppo).not.toHaveBeenCalled();
+    expect(relay.inviaMessaggioGruppo).not.toHaveBeenCalled();
+    expect(store.getState().outbox.items).toHaveLength(1);
+
+    // When: arriva l'ultima pagina delle revoche (haAltre: false) che revoca Mallory
+    store.dispatch(
+      revocheGruppoSincronizzateRicevute({
+        groupId,
+        offset: 1,
+        totale: 2,
+        haAltre: false,
+        revoche: [
+          { targetId: mallory.tacitusId, epoca: 3, firma: malloryRevSig },
+        ],
+      }),
+    );
+    await flushAsync();
+
+    // Then: sincronizzaMembri parte ora con solo Alice negli eligiblePeers (Mallory esclusa, mai pairwise a Mallory)
+    expect(syncMembersSpy).toHaveBeenCalledTimes(1);
+    const eligiblePeers = syncMembersSpy.mock.calls[0][2];
+    expect(eligiblePeers).toEqual([alice.tacitusId]);
+    expect(eligiblePeers).not.toContain(mallory.tacitusId);
+    const pairwiseTargets = vi
+      .mocked(relay.inviaPairwiseGruppo)
+      .mock.calls.map(call => call[1]);
+    expect(pairwiseTargets).not.toContain(mallory.tacitusId);
+
+    sessions.eliminaTutti();
+  });
+
+  it('ignora pagine group.revocations.synced fuori offset e resta fail-closed se la richiesta della pagina successiva fallisce (I6)', async () => {
+    // Given: Bob è membro attivo con 3 revoche totali e Mallory revocata solo nell'ultima pagina
+    const groupId = parseGroupId(generateGroupId());
+    const mallory = await createIdentity('mallory_offset_i6');
+    const other1 = (await createIdentity('rev_i6_1')).tacitusId;
+    const other2 = (await createIdentity('rev_i6_2')).tacitusId;
+    const bobCertSig = toBase64Url(
+      await sign(
+        alice,
+        groupMemberPayload(
+          groupId,
+          alice.tacitusId,
+          bob.tacitusId,
+          1n,
+          'FailClosedGroup',
+        ),
+      ),
+    );
+    const rev1Sig = toBase64Url(
+      await sign(
+        alice,
+        groupRevokePayload(groupId, alice.tacitusId, other1, 2n),
+      ),
+    );
+    const rev2Sig = toBase64Url(
+      await sign(
+        alice,
+        groupRevokePayload(groupId, alice.tacitusId, other2, 3n),
+      ),
+    );
+    const malloryRevSig = toBase64Url(
+      await sign(
+        alice,
+        groupRevokePayload(groupId, alice.tacitusId, mallory.tacitusId, 4n),
+      ),
+    );
+
+    const relay = createMockRelay();
+    const sessions = createSessioniGruppo((gid, toId, kind, body) =>
+      relay.inviaPairwiseGruppo(gid, toId, kind, body),
+    );
+    const syncMembersSpy = vi.spyOn(sessions, 'sincronizzaMembri');
+    const listenerMw = createListenerMiddleware();
+    registerGruppiListeners(
+      listenerMw.startListening as StartListening,
+      sessions,
+      () => relay,
+    );
+    const store = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(listenerMw.middleware),
+    });
+    memorizzaIdentitaLocale(bob);
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: bob.nickname,
+        tacitusId: bob.tacitusId,
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: 'FailClosedGroup',
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatoreIdentityNickname: alice.identityNickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: bobCertSig,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+          },
+          [mallory.tacitusId]: {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+
+    // When: arriva group.state con 1 revoca su 3 (attende offset 1)
+    store.dispatch(
+      statoGruppoRicevuto({
+        groupId,
+        nome: 'FailClosedGroup',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+          },
+          {
+            tacitusId: mallory.tacitusId,
+            nickname: mallory.nickname,
+            epoca: 1,
+            online: true,
+          },
+        ],
+        revoche: [{ targetId: other1, epoca: 2, firma: rev1Sig }],
+        totalRevocations: 3,
+      }),
+    );
+
+    // And: arriva un frame fuori offset (offset: 0, haAltre: false) che tenta di chiudere prematuramente la paginazione
+    store.dispatch(
+      revocheGruppoSincronizzateRicevute({
+        groupId,
+        offset: 0,
+        totale: 3,
+        haAltre: false,
+        revoche: [],
+      }),
+    );
+    await flushAsync();
+
+    // Then: il frame fuori offset viene ignorato e sincronizzaMembri NON viene avviata
+    expect(syncMembersSpy).not.toHaveBeenCalled();
+    expect(Boolean(store.getState().gruppi.prontiPerGruppo[groupId])).toBe(
+      false,
+    );
+
+    // When: arriva la pagina attesa (offset: 1, haAltre: true), ma la richiesta della pagina 3 (offset: 2) lancia errore
+    vi.mocked(relay.sincronizzaRevocheGruppo!).mockImplementationOnce(() => {
+      throw new Error('Relay disconnesso durante paginazione');
+    });
+    store.dispatch(
+      revocheGruppoSincronizzateRicevute({
+        groupId,
+        offset: 1,
+        totale: 3,
+        haAltre: true,
+        revoche: [{ targetId: other2, epoca: 3, firma: rev2Sig }],
+      }),
+    );
+    await flushAsync();
+
+    // Then: fail-closed -> NON cade in finalizeGroupStateSync e NON distribuisce Sender Key a Mallory
+    expect(syncMembersSpy).not.toHaveBeenCalled();
+    expect(relay.inviaPairwiseGruppo).not.toHaveBeenCalled();
+    expect(Boolean(store.getState().gruppi.prontiPerGruppo[groupId])).toBe(
+      false,
+    );
+
+    // When: finalmente arriva la pagina 3 attesa (offset: 2, haAltre: false) che revoca Mallory
+    store.dispatch(
+      revocheGruppoSincronizzateRicevute({
+        groupId,
+        offset: 2,
+        totale: 3,
+        haAltre: false,
+        revoche: [
+          { targetId: mallory.tacitusId, epoca: 4, firma: malloryRevSig },
+        ],
+      }),
+    );
+    await flushAsync();
+
+    // Then: solo ora finalizza escludendo Mallory
+    expect(syncMembersSpy).toHaveBeenCalledTimes(1);
+    expect(syncMembersSpy.mock.calls[0][2]).toEqual([alice.tacitusId]);
+
     sessions.eliminaTutti();
   });
 });

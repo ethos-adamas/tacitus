@@ -2366,4 +2366,255 @@ describe('Theme and media layout stability invariants (index.css)', () => {
       /\.album-preview\s+figure\[data-sending-state='active'\]\s+img[^{}]*\{[^}]*outline-offset:\s*-2px\s*;/,
     );
   });
+
+  it('protegge .back-requests-badge e gli stati vuoti 5.2.0 (.conversation-list-empty, .conversation-welcome) da slittamenti tra i temi, duplicazione CTA e perdita di contrasto', async () => {
+    // Given: i fogli di stile shell.css, conversation.css, overlays.css ed evangelion.css
+    const shellCss = await readStylesheetFile('src/styles/shell.css');
+    const conversationCss = await readStylesheetFile(
+      'src/styles/conversation.css',
+    );
+    const overlaysCss = await readStylesheetFile('src/styles/overlays.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    const extractBalancedBlock = (
+      css: string,
+      headerPattern: RegExp,
+    ): string => {
+      const match = headerPattern.exec(css);
+      expect(
+        match,
+        `Expected CSS block matching ${headerPattern}`,
+      ).not.toBeNull();
+      const openIndex = (match?.index ?? 0) + (match?.[0].length ?? 0) - 1;
+      let depth = 0;
+      for (let index = openIndex; index < css.length; index += 1) {
+        const ch = css[index];
+        if (ch === '{') {
+          depth += 1;
+        } else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            return css.slice(openIndex + 1, index);
+          }
+        }
+      }
+      throw new Error(`Unclosed CSS block for ${headerPattern}`);
+    };
+
+    // When: si estraggono le regole di .back-requests-badge, .conversation-list-empty, desktop media query, .conversation-welcome, Evangelion e forced-colors
+    const backBadgeBlock = extractRuleBody(
+      conversationCss,
+      /\n\.back-requests-badge\s*\{([^}]+)\}/,
+    );
+    const evaBackBadgeBlock = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.back-requests-badge\s*\{([^}]+)\}/,
+    );
+    const overlaysForcedColorsBlock = extractBalancedBlock(
+      overlaysCss,
+      /@media\s*\(forced-colors:\s*active\)\s*\{/,
+    );
+    const listEmptyMatch =
+      /\n\.conversation-list\s+\.conversation-list-empty\s*\{([^}]+)\}/.exec(
+        shellCss,
+      );
+    expect(listEmptyMatch).not.toBeNull();
+    const listEmptyBlock = listEmptyMatch?.[1] ?? '';
+    const desktopShellBlock = extractBalancedBlock(
+      shellCss,
+      /@media\s*\(min-width:\s*721px\)\s*\{/,
+    );
+    const collapsedEmptyMatch =
+      /\.sidebar-collapsed\s+\.conversation-list\s+\.conversation-list-empty\s*\{([^}]+)\}/.exec(
+        shellCss,
+      );
+    expect(collapsedEmptyMatch).not.toBeNull();
+    const welcomeBlock = extractRuleBody(
+      conversationCss,
+      /\n\.conversation-welcome\s*\{([^}]+)\}/,
+    );
+    const welcomeTitleBlock = extractRuleBody(
+      conversationCss,
+      /\n\.conversation-welcome-title\s*\{([^}]+)\}/,
+    );
+
+    // Then: .back-requests-badge ha metriche fisse, anello di separazione var(--field-ink), glow Evangelion senza override metrici e fallback forced-colors
+    expect(backBadgeBlock).toMatch(/top:\s*1px\s*;/);
+    expect(backBadgeBlock).toMatch(/right:\s*1px\s*;/);
+    expect(backBadgeBlock).toMatch(/height:\s*18px\s*;/);
+    expect(backBadgeBlock).toContain('calc(11px * var(--ui))/16px');
+    expect(backBadgeBlock).toMatch(
+      /box-shadow:\s*0 0 0 2px var\(--field-ink\)\s*;/,
+    );
+
+    expect(evaBackBadgeBlock).toMatch(
+      /box-shadow:\s*0 0 0 2px var\(--surface-2\),\s*var\(--eva-glow\)\s*;/,
+    );
+    expect(evaBackBadgeBlock).not.toMatch(/(?:^|[;\s])(?:min-)?height\s*:/);
+    expect(evaBackBadgeBlock).not.toMatch(/(?:^|[;\s])padding/);
+    expect(evaBackBadgeBlock).not.toMatch(
+      /(?:^|[;\s])border(?:-(?:top|right|bottom|left))?(?:-width)?\s*:/,
+    );
+    expect(evaBackBadgeBlock).not.toMatch(/border-radius\s*:/);
+    expect(evaBackBadgeBlock).not.toMatch(/backdrop-filter\s*:/);
+
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.back-requests-badge\s*\{[^}]*border:\s*1px solid ButtonText\s*;[^}]*background:\s*Highlight\s*;[^}]*color:\s*HighlightText\s*;[^}]*box-shadow:\s*none\s*;/,
+    );
+
+    // Then: .conversation-list .conversation-list-empty batte .empty, nessun padding override in Evangelion, CTA sidebar nascoste su desktop e collassata sempre nascosta
+    expect(shellCss).not.toMatch(/\n\.conversation-list-empty\s*\{/);
+    expect(listEmptyBlock).toMatch(/padding:\s*24px 12px\s*;/);
+    expect(listEmptyBlock).toMatch(/max-width:\s*min\(360px,\s*100%\)\s*;/);
+    expect(evaCss).not.toMatch(/\.conversation-list\s+\.empty\b/);
+
+    expect(desktopShellBlock).toMatch(
+      /\.conversation-list\s+\.conversation-list-empty\s+\.empty-quick-actions\s*\{\s*display:\s*none\s*;\s*\}/,
+    );
+    expect(collapsedEmptyMatch?.[1] ?? '').toMatch(/display:\s*none\s*;/);
+    expect(collapsedEmptyMatch?.index ?? -1).toBeGreaterThan(
+      listEmptyMatch?.index ?? -1,
+    );
+
+    // Then: .conversation-welcome usa larghezza in px indipendente dal font e titolo scalato con line-height fisso in px
+    expect(welcomeBlock).toMatch(/max-width:\s*min\(360px,\s*100%\)\s*;/);
+    expect(welcomeBlock).not.toContain('42ch');
+    expect(welcomeTitleBlock).toContain('calc(16px * var(--ui))/22px');
+  });
+
+  it('mantiene le regole onboarding e AddContactDialog in overlays.css senza sovrascrivere .identity-link-hint/.error e con layout full-width dell input', async () => {
+    // Given: i fogli di stile shell.css, overlays.css ed evangelion.css
+    const shellCss = await readStylesheetFile('src/styles/shell.css');
+    const overlaysCss = await readStylesheetFile('src/styles/overlays.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    const extractBalancedBlock = (
+      css: string,
+      headerPattern: RegExp,
+    ): string => {
+      const match = headerPattern.exec(css);
+      expect(
+        match,
+        `Expected CSS block matching ${headerPattern}`,
+      ).not.toBeNull();
+      const openIndex = (match?.index ?? 0) + (match?.[0].length ?? 0) - 1;
+      let depth = 0;
+      for (let index = openIndex; index < css.length; index += 1) {
+        const ch = css[index];
+        if (ch === '{') {
+          depth += 1;
+        } else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            return css.slice(openIndex + 1, index);
+          }
+        }
+      }
+      throw new Error(`Unclosed CSS block for ${headerPattern}`);
+    };
+
+    // When: si estraggono le regole di .identity-card, .identity-link-hint, .add-contact-*, Evangelion e forced-colors
+    const identityCardParagraphMatch =
+      /\.identity-card\s*>\s*p:where\(:not\(\.identity-link-hint\):not\(\.error\)\)\s*\{([^}]+)\}/.exec(
+        overlaysCss,
+      );
+    expect(identityCardParagraphMatch).not.toBeNull();
+    const subtitleMatch =
+      /\.identity-card\s*>\s*p\.identity-subtitle\s*\{([^}]+)\}/.exec(
+        overlaysCss,
+      );
+    const privacyNoteMatch =
+      /\.identity-card\s*>\s*p\.identity-privacy-note\s*\{([^}]+)\}/.exec(
+        overlaysCss,
+      );
+    expect(subtitleMatch).not.toBeNull();
+    expect(privacyNoteMatch).not.toBeNull();
+
+    const linkHintBlock = extractRuleBody(
+      overlaysCss,
+      /\n\.identity-link-hint\s*\{([^}]+)\}/,
+    );
+    const appLockLinkHintBlock = extractRuleBody(
+      overlaysCss,
+      /\.app-lock-card\s*>\s*\.identity-link-hint\s*\{([^}]+)\}/,
+    );
+    const evaLinkHintBlock = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.identity-link-hint\s*\{([^}]+)\}/,
+    );
+    const overlaysForcedColorsBlock = extractBalancedBlock(
+      overlaysCss,
+      /@media\s*\(forced-colors:\s*active\)\s*\{/,
+    );
+    const addContactFieldBlock = extractRuleBody(
+      overlaysCss,
+      /\n\.add-contact-field\s*\{([^}]+)\}/,
+    );
+    const addContactLabelRowBlock = extractRuleBody(
+      overlaysCss,
+      /\n\.add-contact-label-row\s*\{([^}]+)\}/,
+    );
+    const addContactInputBlock = extractRuleBody(
+      overlaysCss,
+      /\n\.add-contact-field\s*>\s*input\s*\{([^}]+)\}/,
+    );
+    const addContactPasteBlock = extractRuleBody(
+      overlaysCss,
+      /\n\.add-contact-paste\s*\{([^}]+)\}/,
+    );
+
+    // Then: shell.css non contiene più regole onboarding/dialog e .identity-card > p non sovrascrive .identity-link-hint né .error
+    expect(shellCss).not.toContain('.identity-card');
+    expect(shellCss).not.toContain('.app-lock-card');
+    expect(shellCss).not.toContain('.add-contact-');
+    expect(overlaysCss).not.toMatch(/\.identity-card\s*>\s*p\s*\{/);
+    expect(subtitleMatch?.index ?? -1).toBeGreaterThan(
+      identityCardParagraphMatch?.index ?? -1,
+    );
+    expect(privacyNoteMatch?.index ?? -1).toBeGreaterThan(
+      identityCardParagraphMatch?.index ?? -1,
+    );
+    expect(subtitleMatch?.[1] ?? '').toMatch(/margin-bottom:\s*8px\s*;/);
+    expect(privacyNoteMatch?.[1] ?? '').toMatch(/margin-bottom:\s*20px\s*;/);
+    expect(privacyNoteMatch?.[1] ?? '').toContain('13px/20px');
+
+    // Then: .identity-link-hint mantiene testo leggibile, line-height esplicito in px, forced-colors e solo border-color in Evangelion
+    expect(linkHintBlock).toMatch(/color:\s*var\(--text\)\s*;/);
+    expect(linkHintBlock).toMatch(
+      /font:\s*400 14px\/22px var\(--font-reading\)\s*;/,
+    );
+    expect(appLockLinkHintBlock).toMatch(/margin:\s*0\s*;/);
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.identity-link-hint[^{]*\{[^}]*border:\s*1px solid ButtonText\s*;/,
+    );
+    expect(evaCss).not.toContain('.add-contact-invite-hint');
+    expect(evaLinkHintBlock).toMatch(
+      /border-color:\s*var\(--line-strong\)\s*;/,
+    );
+    expect(evaLinkHintBlock).not.toMatch(
+      /(?:^|[;\s])border(?:-(?:top|right|bottom|left))?(?:-width)?\s*:/,
+    );
+    expect(evaLinkHintBlock).not.toMatch(/(?:^|[;\s])(?:min-)?height\s*:/);
+    expect(evaLinkHintBlock).not.toMatch(/(?:^|[;\s])padding/);
+    expect(evaLinkHintBlock).not.toMatch(/border-radius\s*:/);
+    expect(evaLinkHintBlock).not.toMatch(/backdrop-filter\s*:/);
+
+    // Then: AddContactDialog usa layout full-width (.add-contact-field, .add-contact-label-row, input 100%, .add-contact-paste 44px) senza selettori obsoleti
+    expect(overlaysCss).not.toContain('.add-contact-input-row');
+    expect(overlaysCss).not.toContain('.add-contact-invite-hint');
+    expect(addContactFieldBlock).toMatch(/display:\s*grid\s*;/);
+    expect(addContactFieldBlock).toMatch(/gap:\s*6px\s*;/);
+    expect(addContactLabelRowBlock).toMatch(/display:\s*flex\s*;/);
+    expect(addContactLabelRowBlock).toMatch(/align-items:\s*center\s*;/);
+    expect(addContactLabelRowBlock).toMatch(
+      /justify-content:\s*space-between\s*;/,
+    );
+    expect(addContactLabelRowBlock).toMatch(/gap:\s*8px\s*;/);
+    expect(addContactInputBlock).toMatch(/width:\s*100%\s*;/);
+    expect(addContactInputBlock).toMatch(/min-width:\s*0\s*;/);
+    expect(addContactPasteBlock).toMatch(/flex:\s*none\s*;/);
+    expect(addContactPasteBlock).toMatch(/white-space:\s*nowrap\s*;/);
+    expect(addContactPasteBlock).toMatch(/min-height:\s*44px\s*;/);
+    expect(addContactPasteBlock).toMatch(/padding:\s*0 12px\s*;/);
+  });
 });

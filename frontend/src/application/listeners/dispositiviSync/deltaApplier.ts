@@ -616,7 +616,15 @@ export const handleLocalSyncableEvent = async (
 
   dispatch(operazioneSyncLocaleAccodata({ op, nowMs: ctx.ports.clock() }));
   const nextState = getState() as RootState;
-  const latest = nextState.dispositivi.logSync.at(-1);
+  const localDeviceId = nextState.dispositivi.deviceIdLocale;
+  const localSeq = nextState.dispositivi.vettoreSync[localDeviceId];
+  const latest =
+    localSeq !== undefined
+      ? nextState.dispositivi.logSync.find(
+          entry =>
+            entry.originDeviceId === localDeviceId && entry.seq === localSeq,
+        )
+      : undefined;
   if (!latest) return;
   for (const peer of getAllSiblingDevices(nextState)) {
     await ctx.enqueuePeerTask(peer.deviceId, async () => {
@@ -1229,11 +1237,13 @@ export const handleDecryptedEnvelope = async (
       return;
     }
     case 'sync.delta': {
+      const nowMs = ctx.ports.clock();
       const merged = applicaDeltaIdempotente(
         state.dispositivi.logSync,
         state.dispositivi.vettoreSync,
         envelope.entries,
         state.dispositivi.minSeqPerOrigine,
+        nowMs,
       );
       const { nuoviEventi } = merged;
       if (nuoviEventi.length === 0) return;
@@ -1241,7 +1251,7 @@ export const handleDecryptedEnvelope = async (
       dispatch(
         deltaSyncRemotoApplicato({
           delta: nuoviEventi,
-          nowMs: ctx.ports.clock(),
+          nowMs,
           precomputed: merged,
         }),
       );

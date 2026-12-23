@@ -217,10 +217,118 @@ export const registerGroupMembershipListeners = (
   startListening: StartListening,
   ctx: GruppiListenerContext,
 ): void => {
+  const pendingRevocationSync = new Map<
+    GroupId,
+    { wasPendingReconnect: boolean; expectedOffset: number }
+  >();
+
+  const finalizeGroupStateSync = (
+    groupId: GroupId,
+    wasPendingReconnect: boolean,
+    dispatch: (action: UnknownAction) => unknown,
+    getState: () => unknown,
+  ): void => {
+    const nextState = getState() as RootState;
+    const gruppo = nextState.gruppi.perGruppo[groupId];
+    if (!gruppo || gruppo.stato !== 'attivo') return;
+
+    ctx.pendingReconnectSync.delete(groupId);
+    const buffered = ctx.pendingReconnectFrames.get(groupId) ?? [];
+    ctx.pendingReconnectFrames.delete(groupId);
+
+    const ownId = ctx.ownIdFromState(nextState);
+    if (wasPendingReconnect && gruppo.creatoreId === ownId) {
+      const blocchi = nextState.relazioni?.blocchi ?? {};
+      for (const invito of Object.values(gruppo.invitatiInAttesa)) {
+        if (blocchi[invito.tacitusId]) continue;
+        try {
+          ctx.relayAttivo().inviaInvitoGruppo({
+            groupId: gruppo.groupId,
+            groupName: gruppo.nome,
+            targetId: invito.tacitusId,
+            creatorNickname: gruppo.certificatoMembro.creatoreNickname,
+            ...(gruppo.certificatoMembro.creatoreIdentityNickname
+              ? {
+                  creatorIdentityNickname:
+                    gruppo.certificatoMembro.creatoreIdentityNickname,
+                }
+              : {}),
+            creatorPublicKey: gruppo.certificatoMembro.creatorePublicKey,
+            memberEpoch: invito.epoca,
+            memberSignature: invito.firma,
+          });
+        } catch {
+          break;
+        }
+      }
+    }
+
+    syncGroupSessions(ctx, groupId, nextState, dispatch, getState);
+    const token = ctx.captureToken(groupId);
+    for (const frame of buffered) {
+      dispatchBufferedFrame(ctx, frame, dispatch, getState, token, true);
+    }
+    const dispositiviMembro =
+      nextState.gruppi.dispositiviOnlinePerMembro?.[groupId];
+    if (dispositiviMembro) {
+      Object.entries(dispositiviMembro).forEach(([rawPeerId, devs]) => {
+        const peerId = rawPeerId as TacitusId;
+        for (const deviceId of devs) {
+          if (
+            peerId === ownId &&
+            !ctx.isOwnSiblingSender(nextState, peerId, deviceId)
+          ) {
+            continue;
+          }
+          if (
+            !ctx.isActiveVerifiedPeer(nextState, groupId, peerId, deviceId).ok
+          ) {
+            continue;
+          }
+          schedulePairwiseRepair(
+            ctx,
+            groupId,
+            peerId,
+            deviceId,
+            dispatch,
+            getState,
+            token,
+          );
+        }
+      });
+    } else {
+      Object.entries(nextState.gruppi.presenzePerGruppo[groupId] ?? {}).forEach(
+        ([rawPeerId, online]) => {
+          const peerId = rawPeerId as TacitusId;
+          if (
+            online &&
+            peerId !== ownId &&
+            ctx.isActiveVerifiedPeer(nextState, groupId, peerId).ok
+          ) {
+            schedulePairwiseRepair(
+              ctx,
+              groupId,
+              peerId,
+              undefined,
+              dispatch,
+              getState,
+              token,
+            );
+          }
+        },
+      );
+    }
+    if (ctx.sessioniGruppo.pronto(groupId)) {
+      flushGroupOutbox(ctx, groupId, getState, dispatch);
+    }
+    dispatch(statoCrittograficoAggiornato());
+  };
+
   startListening({
     actionCreator: relayConnesso,
     effect: (_action, { getState }) => {
       ctx.setDrainingOfflineQueue(true);
+      pendingRevocationSync.clear();
       ctx.clearAllGroupSyncState();
       const state = getState() as RootState;
       const activeGroups = Object.values(state.gruppi.perGruppo).filter(
@@ -249,6 +357,7 @@ export const registerGroupMembershipListeners = (
     matcher: isAnyOf(relayDisconnesso, identitaLocaleAssente, gruppiCaricati),
     effect: () => {
       ctx.setDrainingOfflineQueue(false);
+      pendingRevocationSync.clear();
       ctx.clearAllGroupSyncState();
     },
   });
@@ -368,6 +477,7 @@ export const registerGroupMembershipListeners = (
         verifiedRevocations.find(r => r.targetId === ownId) ??
         existing?.revoche[ownId];
       if (ownRevoked && ownRevoked.epoca >= cert.epoca) {
+        pendingRevocationSync.delete(payload.groupId);
         ctx.clearGroupSyncState(payload.groupId);
         ctx.sessioniGruppo.eliminaGruppo(payload.groupId);
         if (existing) {
@@ -388,107 +498,47 @@ export const registerGroupMembershipListeners = (
         }),
       );
 
-      if (
-        payload.totalRevocations !== undefined &&
-        payload.totalRevocations > payload.revoche.length
-      ) {
-        try {
-          ctx.relayAttivo().sincronizzaRevocheGruppo?.({
-            groupId: payload.groupId,
-            offset: payload.revoche.length,
-            revocations: [],
-          });
-        } catch {
-          // Best-effort revocation pagination; state already synced for current page.
-        }
-      }
-
       const nextState = getState() as RootState;
       const gruppo = nextState.gruppi.perGruppo[payload.groupId];
       if (!gruppo || gruppo.stato !== 'attivo') return;
 
-      const wasPendingReconnect = ctx.pendingReconnectSync.delete(
-        payload.groupId,
-      );
-      const buffered = ctx.pendingReconnectFrames.get(payload.groupId) ?? [];
-      ctx.pendingReconnectFrames.delete(payload.groupId);
+      const wasPendingReconnect =
+        pendingRevocationSync.get(payload.groupId)?.wasPendingReconnect ??
+        ctx.pendingReconnectSync.has(payload.groupId);
 
-      if (wasPendingReconnect && gruppo.creatoreId === ownId) {
-        const blocchi = nextState.relazioni?.blocchi ?? {};
-        for (const invito of Object.values(gruppo.invitatiInAttesa)) {
-          if (blocchi[invito.tacitusId]) continue;
+      if (
+        payload.totalRevocations !== undefined &&
+        payload.totalRevocations > payload.revoche.length
+      ) {
+        const expectedOffset = payload.revoche.length;
+        ctx.pendingReconnectSync.add(payload.groupId);
+        pendingRevocationSync.set(payload.groupId, {
+          wasPendingReconnect,
+          expectedOffset,
+        });
+        ctx.syncProntezza(payload.groupId, nextState, false, dispatch);
+        const syncRevocations = ctx.relayAttivo().sincronizzaRevocheGruppo;
+        if (syncRevocations) {
           try {
-            ctx.relayAttivo().inviaInvitoGruppo({
-              groupId: gruppo.groupId,
-              groupName: gruppo.nome,
-              targetId: invito.tacitusId,
-              creatorNickname: gruppo.certificatoMembro.creatoreNickname,
-              ...(gruppo.certificatoMembro.creatoreIdentityNickname
-                ? {
-                    creatorIdentityNickname:
-                      gruppo.certificatoMembro.creatoreIdentityNickname,
-                  }
-                : {}),
-              creatorPublicKey: gruppo.certificatoMembro.creatorePublicKey,
-              memberEpoch: invito.epoca,
-              memberSignature: invito.firma,
+            syncRevocations({
+              groupId: payload.groupId,
+              offset: expectedOffset,
+              revocations: [],
             });
           } catch {
-            break;
+            // Fail closed: keep revocation sync pending until all pages are fetched.
           }
         }
+        return;
       }
 
-      syncGroupSessions(ctx, payload.groupId, nextState, dispatch, getState);
-      const token = ctx.captureToken(payload.groupId);
-      for (const frame of buffered) {
-        dispatchBufferedFrame(ctx, frame, dispatch, getState, token, true);
-      }
-      const dispositiviMembro =
-        nextState.gruppi.dispositiviOnlinePerMembro?.[payload.groupId];
-      if (dispositiviMembro) {
-        Object.entries(dispositiviMembro).forEach(([rawPeerId, devs]) => {
-          const peerId = rawPeerId as TacitusId;
-          for (const deviceId of devs) {
-            if (
-              peerId === ownId &&
-              !ctx.isOwnSiblingSender(nextState, peerId, deviceId)
-            ) {
-              continue;
-            }
-            schedulePairwiseRepair(
-              ctx,
-              payload.groupId,
-              peerId,
-              deviceId,
-              dispatch,
-              getState,
-              token,
-            );
-          }
-        });
-      } else {
-        Object.entries(
-          nextState.gruppi.presenzePerGruppo[payload.groupId] ?? {},
-        ).forEach(([rawPeerId, online]) => {
-          const peerId = rawPeerId as TacitusId;
-          if (online && peerId !== ownId) {
-            schedulePairwiseRepair(
-              ctx,
-              payload.groupId,
-              peerId,
-              undefined,
-              dispatch,
-              getState,
-              token,
-            );
-          }
-        });
-      }
-      if (ctx.sessioniGruppo.pronto(payload.groupId)) {
-        flushGroupOutbox(ctx, payload.groupId, getState, dispatch);
-      }
-      dispatch(statoCrittograficoAggiornato());
+      pendingRevocationSync.delete(payload.groupId);
+      finalizeGroupStateSync(
+        payload.groupId,
+        wasPendingReconnect,
+        dispatch,
+        getState,
+      );
     },
   });
 
@@ -535,6 +585,7 @@ export const registerGroupMembershipListeners = (
       const ownId = ctx.ownIdFromState(state);
       const ownRevoked = verifiedRevocations.find(r => r.targetId === ownId);
       if (ownRevoked && ownRevoked.epoca >= gruppo.certificatoMembro.epoca) {
+        pendingRevocationSync.delete(payload.groupId);
         ctx.clearGroupSyncState(payload.groupId);
         ctx.sessioniGruppo.eliminaGruppo(payload.groupId);
         dispatch(
@@ -553,6 +604,64 @@ export const registerGroupMembershipListeners = (
             revoche: verifiedRevocations,
           }),
         );
+      }
+
+      const deferred = pendingRevocationSync.get(payload.groupId);
+      const nextOffset = payload.offset + payload.revoche.length;
+      const needsMorePages =
+        payload.haAltre &&
+        payload.revoche.length > 0 &&
+        nextOffset < payload.totale;
+
+      if (deferred) {
+        if (payload.offset !== deferred.expectedOffset) {
+          return;
+        }
+        if (needsMorePages) {
+          pendingRevocationSync.set(payload.groupId, {
+            wasPendingReconnect: deferred.wasPendingReconnect,
+            expectedOffset: nextOffset,
+          });
+          const syncRevocations = ctx.relayAttivo().sincronizzaRevocheGruppo;
+          if (syncRevocations) {
+            try {
+              syncRevocations({
+                groupId: payload.groupId,
+                offset: nextOffset,
+                revocations: [],
+              });
+            } catch {
+              // Fail closed: never finalize group sync while revocation pages remain unfetched.
+            }
+          }
+          return;
+        }
+        pendingRevocationSync.delete(payload.groupId);
+        finalizeGroupStateSync(
+          payload.groupId,
+          deferred.wasPendingReconnect,
+          dispatch,
+          getState,
+        );
+        return;
+      }
+
+      if (needsMorePages) {
+        const syncRevocations = ctx.relayAttivo().sincronizzaRevocheGruppo;
+        if (syncRevocations) {
+          try {
+            syncRevocations({
+              groupId: payload.groupId,
+              offset: nextOffset,
+              revocations: [],
+            });
+          } catch {
+            // Best-effort unsolicited revocation pagination.
+          }
+        }
+      }
+
+      if (verifiedRevocations.length > 0) {
         syncGroupSessions(
           ctx,
           payload.groupId,
@@ -562,23 +671,6 @@ export const registerGroupMembershipListeners = (
         );
         dispatch(statoCrittograficoAggiornato());
       }
-
-      const nextOffset = payload.offset + payload.revoche.length;
-      if (
-        payload.haAltre &&
-        payload.revoche.length > 0 &&
-        nextOffset < payload.totale
-      ) {
-        try {
-          ctx.relayAttivo().sincronizzaRevocheGruppo?.({
-            groupId: payload.groupId,
-            offset: nextOffset,
-            revocations: [],
-          });
-        } catch {
-          // Best-effort revocation pagination.
-        }
-      }
     },
   });
 
@@ -586,6 +678,7 @@ export const registerGroupMembershipListeners = (
     matcher: isMembershipChangeEvent,
     effect: (action, { dispatch, getState }) => {
       if (!isMembershipChangeEvent(action)) return;
+      if (pendingRevocationSync.has(action.payload.groupId)) return;
       const state = getState() as RootState;
       syncGroupSessions(ctx, action.payload.groupId, state, dispatch, getState);
       if (membroGruppoOnlineRicevuto.match(action)) {
@@ -630,6 +723,7 @@ export const registerGroupMembershipListeners = (
   startListening({
     actionCreator: membroGruppoRimossoLocalmente,
     effect: ({ payload }, { dispatch, getState }) => {
+      if (pendingRevocationSync.has(payload.groupId)) return;
       syncGroupSessions(
         ctx,
         payload.groupId,
@@ -677,8 +771,10 @@ export const registerGroupMembershipListeners = (
       );
       const nextState = getState() as RootState;
       if (nextState.gruppi.perGruppo[payload.groupId]?.stato !== 'attivo') {
+        pendingRevocationSync.delete(payload.groupId);
         ctx.clearGroupSyncState(payload.groupId);
       }
+      if (pendingRevocationSync.has(payload.groupId)) return;
       syncGroupSessions(ctx, payload.groupId, nextState, dispatch, getState);
       dispatch(statoCrittograficoAggiornato());
     },
@@ -689,6 +785,7 @@ export const registerGroupMembershipListeners = (
     effect: ({ payload }, { dispatch, getState }) => {
       const state = getState() as RootState;
       if (state.gruppi.perGruppo[payload.groupId]?.stato !== 'attivo') {
+        pendingRevocationSync.delete(payload.groupId);
         ctx.clearGroupSyncState(payload.groupId);
         ctx.sessioniGruppo.eliminaGruppo(payload.groupId);
         if (state.outbox !== undefined) {
@@ -723,6 +820,7 @@ export const registerGroupMembershipListeners = (
       }
       if (!valid) return;
 
+      pendingRevocationSync.delete(payload.groupId);
       ctx.clearGroupSyncState(payload.groupId);
       ctx.sessioniGruppo.eliminaGruppo(payload.groupId);
       dispatch(gruppoSciolto(payload.groupId));
@@ -732,6 +830,7 @@ export const registerGroupMembershipListeners = (
   startListening({
     actionCreator: gruppoSciolto,
     effect: ({ payload: groupId }, { dispatch, getState }) => {
+      pendingRevocationSync.delete(groupId);
       ctx.clearGroupSyncState(groupId);
       ctx.sessioniGruppo.eliminaGruppo(groupId);
       if ((getState() as RootState).outbox !== undefined) {
@@ -743,6 +842,7 @@ export const registerGroupMembershipListeners = (
   startListening({
     actionCreator: gruppoEliminatoLocalmente,
     effect: ({ payload: groupId }, { dispatch, getState }) => {
+      pendingRevocationSync.delete(groupId);
       ctx.clearGroupSyncState(groupId);
       ctx.sessioniGruppo.eliminaGruppo(groupId);
       if ((getState() as RootState).outbox !== undefined) {
@@ -755,6 +855,7 @@ export const registerGroupMembershipListeners = (
     actionCreator: gruppoStatoCambiato,
     effect: ({ payload }, { dispatch, getState }) => {
       if (payload.stato !== 'attivo') {
+        pendingRevocationSync.delete(payload.groupId);
         ctx.clearGroupSyncState(payload.groupId);
         ctx.sessioniGruppo.eliminaGruppo(payload.groupId);
         if ((getState() as RootState).outbox !== undefined) {
@@ -767,6 +868,7 @@ export const registerGroupMembershipListeners = (
   startListening({
     actionCreator: erroreGruppoRelayRicevuto,
     effect: ({ payload }, { dispatch, getState }) => {
+      pendingRevocationSync.delete(payload.groupId);
       ctx.pendingReconnectSync.delete(payload.groupId);
       ctx.pendingReconnectFrames.delete(payload.groupId);
       const state = getState() as RootState;
@@ -795,7 +897,10 @@ export const registerGroupMembershipListeners = (
       const state = getState() as RootState;
       let syncedActiveGroup = false;
       Object.values(state.gruppi.perGruppo).forEach(gruppo => {
-        if (gruppo.stato === 'attivo') {
+        if (
+          gruppo.stato === 'attivo' &&
+          !pendingRevocationSync.has(gruppo.groupId)
+        ) {
           syncGroupSessions(ctx, gruppo.groupId, state, dispatch, getState);
           syncedActiveGroup = true;
         }
@@ -814,7 +919,10 @@ export const registerGroupMembershipListeners = (
       if (!ctx.ports.getIdentity()) return;
       let synced = false;
       Object.values(state.gruppi.perGruppo).forEach(gruppo => {
-        if (gruppo.stato === 'attivo') {
+        if (
+          gruppo.stato === 'attivo' &&
+          !pendingRevocationSync.has(gruppo.groupId)
+        ) {
           syncGroupSessions(ctx, gruppo.groupId, state, dispatch, getState);
           synced = true;
         }

@@ -1,5 +1,5 @@
-import { lazy, memo, Suspense, useCallback, useMemo } from 'react';
-import { Ellipsis, PenLine, Phone, Video } from 'lucide-react';
+import { lazy, memo, Suspense, useCallback, useMemo, useState } from 'react';
+import { Ellipsis, PenLine, Phone, Plus, QrCode, Video } from 'lucide-react';
 import { useConversazioneAttiva } from '../../application/hooks/useConversazioneAttiva';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useScambioMessaggi } from '../../application/hooks/useScambioMessaggi';
@@ -46,6 +46,10 @@ const EMPTY_PINNED_MESSAGES: readonly MessaggioFissato[] = [];
 
 const ContactSettingsDialog = lazy(
   () => import('../contacts/ContactSettingsDialog'),
+);
+const AddContactDialog = lazy(() => import('../contacts/AddContactDialog'));
+const ShareIdentityDialog = lazy(
+  () => import('../contacts/ShareIdentityDialog'),
 );
 
 const resolveReplyQuoteAuthor = (
@@ -260,9 +264,9 @@ const ConversationContent = ({
   const callDisabledReason = (() => {
     if (chiamataAttiva) return 'Hai già una chiamata attiva';
     if (siblingCall) return 'Chiamata già attiva su un altro dispositivo';
-    if (connection !== 'online') return 'Connessione al server assente';
+    if (connection !== 'online') return 'Sei offline';
     if (!contactOnline) return 'Il contatto deve essere online per chiamare';
-    if (secureSession !== 'pronta') return 'Sessione sicura non ancora pronta';
+    if (secureSession !== 'pronta') return 'Connessione protetta in corso…';
     return undefined;
   })();
   const callDisabled = callDisabledReason !== undefined;
@@ -501,7 +505,7 @@ const ConversationContent = ({
             chiamata={chiamataAttiva}
             titolo={displayName}
             localTacitusId={ownId ?? contact.tacitusId}
-            localNome={ownNickname ?? 'Io'}
+            localNome={ownNickname ?? 'Tu'}
             localStream={localStream}
             localScreenStream={localScreenStream}
             streamsVersion={streamsVersion}
@@ -617,6 +621,66 @@ const ConversationContent = ({
   );
 };
 
+const EmptyConversationPlaceholder = () => {
+  const hasAnyChat = useSelector(
+    state =>
+      Object.keys(state.relazioni.contatti).length > 0 ||
+      Object.keys(state.gruppi.perGruppo).length > 0,
+  );
+  const localIdentity = useSelector(state =>
+    state.identitaLocale.stato === 'pronta'
+      ? state.identitaLocale.identita
+      : undefined,
+  );
+  const [shareOpen, setShareOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+
+  const openShare = useCallback(() => setShareOpen(true), []);
+  const closeShare = useCallback(() => setShareOpen(false), []);
+  const openAdd = useCallback(() => setAddOpen(true), []);
+  const closeAdd = useCallback(() => setAddOpen(false), []);
+
+  if (hasAnyChat) {
+    return <p className="empty">Scegli una conversazione.</p>;
+  }
+
+  return (
+    <div className="empty conversation-welcome">
+      <p className="conversation-welcome-title">Inizia una conversazione</p>
+      <p className="conversation-welcome-note">
+        Condividi il tuo link o aggiungi un contatto per iniziare.
+      </p>
+      <div className="empty-quick-actions">
+        {localIdentity && (
+          <Button type="button" variant="primary" onClick={openShare}>
+            <QrCode size={16} aria-hidden="true" />
+            Condividi il mio link
+          </Button>
+        )}
+        <Button type="button" onClick={openAdd}>
+          <Plus size={16} aria-hidden="true" />
+          Aggiungi contatto
+        </Button>
+      </div>
+      {shareOpen && localIdentity && (
+        <Suspense fallback={null}>
+          <ShareIdentityDialog
+            open={shareOpen}
+            onClose={closeShare}
+            nickname={localIdentity.nickname}
+            tacitusId={localIdentity.tacitusId}
+          />
+        </Suspense>
+      )}
+      {addOpen && (
+        <Suspense fallback={null}>
+          <AddContactDialog open={addOpen} onClose={closeAdd} />
+        </Suspense>
+      )}
+    </div>
+  );
+};
+
 const Conversation = () => {
   const { chiudi, conversazioneAttiva } = useConversazioneAttiva();
 
@@ -633,7 +697,7 @@ const Conversation = () => {
           onBack={chiudi}
         />
       ) : (
-        <p className="empty">Scegli una conversazione.</p>
+        <EmptyConversationPlaceholder />
       )}
     </section>
   );

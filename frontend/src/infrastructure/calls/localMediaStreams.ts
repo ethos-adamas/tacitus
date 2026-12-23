@@ -605,47 +605,81 @@ export const createLocalMediaStreams = (
 
   const cambiaDispositivoAudio = async (deviceId: string): Promise<void> => {
     ctx.selectedAudioDeviceId = deviceId;
-    const active = ctx.stateSink.getState().chiamataAttiva;
-    if (!active || !ctx.localStream) return;
-
-    let replacementStream: MediaStream;
-    try {
-      replacementStream = await ctx.webrtc.getUserMedia({
-        audio: { deviceId: { exact: deviceId } },
-        video: false,
-      });
-    } catch (reason) {
-      ctx.stateSink.setError(mapMediaErrorMessage(reason, false));
-      return;
-    }
-
-    const nextTrack = replacementStream.getAudioTracks()[0];
-    if (!nextTrack) {
-      stopStreamTracks(replacementStream);
-      return;
-    }
-    nextTrack.enabled = !active.audioMuto;
-
-    const previousTracks = ctx.localStream.getAudioTracks();
-    for (const peer of ctx.peers.values()) {
-      try {
-        const audioSender = peer.pc
-          .getSenders()
-          .find(sender => sender.track?.kind === 'audio');
-        if (audioSender) {
-          await audioSender.replaceTrack(nextTrack);
-        }
-      } catch {
-        // Isolate per-peer audio track replacement failures.
+    await enqueueMediaToggleOp(ctx, async generation => {
+      const active = ctx.stateSink.getState().chiamataAttiva;
+      if (!active || !ctx.localStream || generation !== ctx.callGeneration) {
+        return;
       }
-    }
-    for (const oldTrack of previousTracks) {
-      ctx.localStream.removeTrack(oldTrack);
-      oldTrack.stop();
-    }
-    ctx.localStream.addTrack(nextTrack);
-    startLocalSpeakingDetector(ctx, ctx.localStream);
-    notifyStreamsChanged(ctx);
+
+      let replacementStream: MediaStream;
+      try {
+        replacementStream = await ctx.webrtc.getUserMedia({
+          audio: { deviceId: { exact: deviceId } },
+          video: false,
+        });
+      } catch (reason) {
+        if (generation === ctx.callGeneration) {
+          ctx.stateSink.setError(mapMediaErrorMessage(reason, false));
+        }
+        return;
+      }
+
+      if (generation !== ctx.callGeneration || !ctx.localStream) {
+        stopStreamTracks(replacementStream);
+        return;
+      }
+
+      const nextTrack = replacementStream.getAudioTracks()[0];
+      if (!nextTrack) {
+        stopStreamTracks(replacementStream);
+        return;
+      }
+      const latestActive = ctx.stateSink.getState().chiamataAttiva;
+      if (!latestActive) {
+        stopStreamTracks(replacementStream);
+        return;
+      }
+      nextTrack.enabled = !latestActive.audioMuto;
+
+      const previousTracks = ctx.localStream.getAudioTracks();
+      for (const peer of Array.from(ctx.peers.values())) {
+        if (generation !== ctx.callGeneration || !ctx.localStream) {
+          stopStreamTracks(replacementStream);
+          return;
+        }
+        try {
+          const audioSender = peer.pc
+            .getSenders()
+            .find(sender => sender.track?.kind === 'audio');
+          if (audioSender) {
+            await audioSender.replaceTrack(nextTrack);
+          }
+        } catch {
+          // Isolate per-peer audio track replacement failures.
+        }
+      }
+      if (generation !== ctx.callGeneration || !ctx.localStream) {
+        stopStreamTracks(replacementStream);
+        return;
+      }
+      const currentActive = ctx.stateSink.getState().chiamataAttiva;
+      if (!currentActive) {
+        stopStreamTracks(replacementStream);
+        return;
+      }
+      nextTrack.enabled = !currentActive.audioMuto;
+      for (const oldTrack of previousTracks) {
+        ctx.localStream.removeTrack(oldTrack);
+        try {
+          oldTrack.stop();
+        } catch {
+          // Ignore already-stopped audio tracks.
+        }
+      }
+      ctx.localStream.addTrack(nextTrack);
+      startLocalSpeakingDetector(ctx, ctx.localStream);
+      notifyStreamsChanged(ctx);
+    });
   };
 
   const cambiaDispositivoVideo = async (deviceId: string): Promise<void> => {

@@ -18,10 +18,22 @@ import {
   sealWithLockKey,
   type AppLockRecord,
 } from '../security/appLock';
+import {
+  APP_LOCKED_ERROR_MESSAGE,
+  assertNoAppLockRecordInDb,
+  awaitActiveRewrap,
+  getActiveRewrapPromise,
+  getRewrapGeneration,
+  incrementRewrapGeneration,
+  isAppLockKnownEnabled,
+  setActiveRewrapPromise,
+  setAppLockKnownEnabled,
+} from './appLockBarrier';
 import { clearAllBrowserPreferences } from './browserPreferences';
 import {
   awaitPendingAssetOps,
   deleteContactAlbums,
+  getPendingAssetOps,
   loadAlbum,
   loadFile,
   saveAlbum,
@@ -77,7 +89,12 @@ import {
   reassemblePartitionedState,
   type SavedPartitionSnapshot,
 } from './statePartitions';
-import { clearCachedVoiceBlobs } from './voiceCache';
+import {
+  awaitPendingVoiceCacheOps,
+  clearCachedVoiceBlobs,
+  getPendingVoiceCacheOps,
+  rewrapCachedVoiceBlobs,
+} from './voiceCache';
 
 const STORAGE_VERSION_KEY = 'tacitus.storage.version';
 const LEGACY_SNAPSHOT_KEY = 'current';
@@ -95,9 +112,18 @@ export {
   saveFile,
 };
 
+export type SaveStateOptions = Readonly<{
+  lockKey?: CryptoKey;
+  expectedLockEnabled?: boolean;
+}>;
+
 type QueuedSnapshot = {
   identity: LocalIdentity;
   state: PersistedState;
+  lockKey: CryptoKey | undefined;
+  expectedLockEnabled: boolean;
+  rewrapGeneration: number;
+  rewrapBarrier: Promise<void> | undefined;
   waiters: Array<{
     resolve: () => void;
     reject: (reason: unknown) => void;
@@ -105,7 +131,6 @@ type QueuedSnapshot = {
 };
 
 let activeSavePromise: Promise<void> | undefined;
-let activeRewrapPromise: Promise<void> | undefined;
 let nextSnapshot: QueuedSnapshot | undefined;
 let pendingIdentityOps: Promise<unknown> = Promise.resolve();
 let lastSavedPartitionRefs: SavedPartitionSnapshot | undefined;
@@ -211,8 +236,13 @@ export const loadAppLockRecord = async (): Promise<
 > => {
   const database = await openDatabase();
   const value = await idbRead(database, IDENTITY_STORE, 'app-lock');
-  if (!value) return undefined;
-  return parseAppLockRecord(value);
+  if (!value) {
+    setAppLockKnownEnabled(false);
+    return undefined;
+  }
+  const parsed = parseAppLockRecord(value);
+  setAppLockKnownEnabled(true);
+  return parsed;
 };
 
 export const saveAppLockRecord = async (
@@ -220,6 +250,7 @@ export const saveAppLockRecord = async (
 ): Promise<void> => {
   const database = await openDatabase();
   await idbWrite(database, IDENTITY_STORE, appLockRecord, 'app-lock');
+  setAppLockKnownEnabled(true);
 };
 
 export const deleteAppLockRecord = async (): Promise<void> => {
@@ -230,6 +261,7 @@ export const deleteAppLockRecord = async (): Promise<void> => {
     'app-lock',
     'Rimozione configurazione blocco non riuscita.',
   );
+  setAppLockKnownEnabled(false);
 };
 
 export const isStoredStateLocked = async (): Promise<boolean> => {
@@ -294,9 +326,15 @@ export const rewrapEncryptedState = async (
   if (isClearingLocalData()) {
     throw new Error('Cancellazione dati in corso.');
   }
+  const prevRewrap = getActiveRewrapPromise();
+  const prevSave = activeSavePromise;
+  const prevAssets = getPendingAssetOps();
+  const prevVoice = getPendingVoiceCacheOps();
+
   const run = async (): Promise<void> => {
-    await activeSavePromise?.catch(() => undefined);
-    await awaitPendingAssetOps();
+    await prevSave?.catch(() => undefined);
+    await prevAssets.catch(() => undefined);
+    await prevVoice.catch(() => undefined);
     if (isClearingLocalData()) {
       throw new Error('Cancellazione dati in corso.');
     }
@@ -341,18 +379,19 @@ export const rewrapEncryptedState = async (
       batches,
       'Aggiornamento cifratura locale interrotto.',
     );
+    await rewrapCachedVoiceBlobs(previousLockKey, nextLockKey);
+    setAppLockKnownEnabled(nextLockKey !== undefined);
+    incrementRewrapGeneration();
     lastSavedPartitionRefs = undefined;
   };
 
-  const op = (activeRewrapPromise ?? Promise.resolve())
-    .catch(() => undefined)
-    .then(run);
-  activeRewrapPromise = op;
+  const op = (prevRewrap ?? Promise.resolve()).catch(() => undefined).then(run);
+  setActiveRewrapPromise(op);
   try {
     await op;
   } finally {
-    if (activeRewrapPromise === op) {
-      activeRewrapPromise = undefined;
+    if (getActiveRewrapPromise() === op) {
+      setActiveRewrapPromise(undefined);
     }
   }
 };
@@ -367,6 +406,9 @@ export const loadState = async (
     META_PARTITION_KEY,
   );
   if (encryptedMeta !== undefined) {
+    if (isLockWrappedSnapshot(encryptedMeta)) {
+      setAppLockKnownEnabled(true);
+    }
     const rawMeta = await openValue(identity, encryptedMeta);
     const parsedMeta = parsePartitionedMeta(rawMeta);
     const keysToRead: string[] = [
@@ -421,12 +463,25 @@ export const loadState = async (
 export const saveState = async (
   identity: LocalIdentity,
   state: PersistedState,
+  options?: SaveStateOptions,
 ): Promise<void> => {
   if (isClearingLocalData()) {
     throw new Error('Cancellazione dati in corso.');
   }
+  const hasExplicitLockKey = options !== undefined && 'lockKey' in options;
+  const activeLockKey = hasExplicitLockKey
+    ? options.lockKey
+    : getActiveLockKey();
+  const expectedLockEnabled =
+    options?.expectedLockEnabled ??
+    (activeLockKey !== undefined ? true : isAppLockKnownEnabled());
+  if (expectedLockEnabled && !activeLockKey) {
+    throw new Error(APP_LOCKED_ERROR_MESSAGE);
+  }
   const database = await openDatabase();
-  const activeLockKey = getActiveLockKey();
+  if (!activeLockKey) {
+    await assertNoAppLockRecordInDb(database);
+  }
   const nextView = extractPartitionedView(state);
   const previous = matchesSavedContext(
     lastSavedPartitionRefs,
@@ -459,10 +514,14 @@ export const saveState = async (
     return;
   }
 
+  const sealOptions = {
+    lockKey: activeLockKey,
+    expectedLockEnabled,
+  };
   const encryptTasks: Array<Promise<readonly [string, StoredSnapshot]>> = [];
   if (diff.dirtyMeta) {
     encryptTasks.push(
-      sealValue(identity, nextView.meta).then(
+      sealValue(identity, nextView.meta, sealOptions).then(
         sealed => [META_PARTITION_KEY, sealed] as const,
       ),
     );
@@ -471,30 +530,42 @@ export const saveState = async (
     const messaggi = nextView.convMessages.get(tacitusId);
     if (!messaggi) continue;
     encryptTasks.push(
-      sealValue(identity, {
-        version: PARTITION_SCHEMA_VERSION,
-        tacitusId,
-        messaggi,
-      }).then(sealed => [conversationPartitionKey(tacitusId), sealed] as const),
+      sealValue(
+        identity,
+        {
+          version: PARTITION_SCHEMA_VERSION,
+          tacitusId,
+          messaggi,
+        },
+        sealOptions,
+      ).then(sealed => [conversationPartitionKey(tacitusId), sealed] as const),
     );
   }
   for (const groupId of diff.dirtyGroupIds) {
     const messaggi = nextView.groupMessages.get(groupId);
     if (!messaggi) continue;
     encryptTasks.push(
-      sealValue(identity, {
-        version: PARTITION_SCHEMA_VERSION,
-        groupId,
-        messaggi,
-      }).then(sealed => [groupPartitionKey(groupId), sealed] as const),
+      sealValue(
+        identity,
+        {
+          version: PARTITION_SCHEMA_VERSION,
+          groupId,
+          messaggi,
+        },
+        sealOptions,
+      ).then(sealed => [groupPartitionKey(groupId), sealed] as const),
     );
   }
   if (diff.dirtySaved && nextView.savedMessages !== undefined) {
     encryptTasks.push(
-      sealValue(identity, {
-        version: PARTITION_SCHEMA_VERSION,
-        messaggi: nextView.savedMessages,
-      }).then(sealed => [SAVED_PARTITION_KEY, sealed] as const),
+      sealValue(
+        identity,
+        {
+          version: PARTITION_SCHEMA_VERSION,
+          messaggi: nextView.savedMessages,
+        },
+        sealOptions,
+      ).then(sealed => [SAVED_PARTITION_KEY, sealed] as const),
     );
   }
 
@@ -522,6 +593,8 @@ export const saveState = async (
       activeLockKey,
       nextView,
     );
+  } else {
+    lastSavedPartitionRefs = undefined;
   }
 };
 
@@ -529,8 +602,33 @@ export const savePendingMigration = async (
   identity: LocalIdentity,
   bundle: BundleMigrazione,
 ): Promise<void> => {
-  const encrypted = await sealValue(identity, bundle);
+  if (isClearingLocalData()) {
+    throw new Error('Cancellazione dati in corso.');
+  }
+  const lockKey = getActiveLockKey();
+  const expectedLockEnabled = lockKey !== undefined || isAppLockKnownEnabled();
+  const capturedGeneration = getRewrapGeneration();
+  const rewrapBarrier = getActiveRewrapPromise();
+  if (expectedLockEnabled && !lockKey) {
+    throw new Error(APP_LOCKED_ERROR_MESSAGE);
+  }
+  if (rewrapBarrier) {
+    await rewrapBarrier.catch(() => undefined);
+  }
+  if (isClearingLocalData()) {
+    throw new Error('Cancellazione dati in corso.');
+  }
+  if (capturedGeneration !== getRewrapGeneration()) {
+    throw new Error('Aggiornamento cifratura locale in corso.');
+  }
   const database = await openDatabase();
+  if (!lockKey) {
+    await assertNoAppLockRecordInDb(database);
+  }
+  const encrypted = await sealValue(identity, bundle, {
+    lockKey,
+    expectedLockEnabled,
+  });
   await idbWrite(database, SNAPSHOT_STORE, encrypted, 'pending-migration');
 };
 
@@ -560,19 +658,28 @@ export const deletePendingMigration = async (): Promise<void> => {
 const pumpStateSave = async (): Promise<void> => {
   try {
     while (nextSnapshot) {
-      if (activeRewrapPromise) {
-        await activeRewrapPromise.catch(() => undefined);
+      if (
+        nextSnapshot.rewrapBarrier &&
+        nextSnapshot.rewrapBarrier === getActiveRewrapPromise()
+      ) {
+        break;
       }
       const batch = nextSnapshot;
       nextSnapshot = undefined;
-      if (!batch) break;
       if (isClearingLocalData()) {
         const err = new Error('Cancellazione dati in corso.');
         batch.waiters.forEach(waiter => waiter.reject(err));
         return;
       }
+      if (batch.rewrapGeneration !== getRewrapGeneration()) {
+        batch.waiters.forEach(waiter => waiter.resolve());
+        continue;
+      }
       try {
-        await saveState(batch.identity, batch.state);
+        await saveState(batch.identity, batch.state, {
+          lockKey: batch.lockKey,
+          expectedLockEnabled: batch.expectedLockEnabled,
+        });
         batch.waiters.forEach(waiter => waiter.resolve());
       } catch (reason) {
         batch.waiters.forEach(waiter => waiter.reject(reason));
@@ -581,7 +688,11 @@ const pumpStateSave = async (): Promise<void> => {
   } finally {
     activeSavePromise = undefined;
     if (nextSnapshot && !isClearingLocalData()) {
-      activeSavePromise = Promise.resolve().then(pumpStateSave);
+      const barrier = nextSnapshot.rewrapBarrier;
+      nextSnapshot.rewrapBarrier = undefined;
+      activeSavePromise = (
+        barrier ? barrier.catch(() => undefined) : Promise.resolve()
+      ).then(pumpStateSave);
     }
   }
 };
@@ -589,24 +700,47 @@ const pumpStateSave = async (): Promise<void> => {
 export const enqueueStateSave = (
   identity: LocalIdentity,
   state: PersistedState,
+  options?: SaveStateOptions,
 ): Promise<void> => {
   if (isClearingLocalData()) {
     return Promise.reject(new Error('Cancellazione dati in corso.'));
   }
+  const hasExplicitLockKey = options !== undefined && 'lockKey' in options;
+  const lockKey = hasExplicitLockKey ? options.lockKey : getActiveLockKey();
+  const expectedLockEnabled =
+    options?.expectedLockEnabled ??
+    (lockKey !== undefined ? true : isAppLockKnownEnabled());
+  if (expectedLockEnabled && !lockKey) {
+    return Promise.reject(new Error(APP_LOCKED_ERROR_MESSAGE));
+  }
+  const rewrapGeneration = getRewrapGeneration();
+  const rewrapBarrier = getActiveRewrapPromise();
   return new Promise<void>((resolve, reject) => {
     if (nextSnapshot) {
       nextSnapshot.identity = identity;
       nextSnapshot.state = state;
+      nextSnapshot.lockKey = lockKey;
+      nextSnapshot.expectedLockEnabled = expectedLockEnabled;
+      nextSnapshot.rewrapGeneration = rewrapGeneration;
+      nextSnapshot.rewrapBarrier = rewrapBarrier;
       nextSnapshot.waiters.push({ resolve, reject });
     } else {
       nextSnapshot = {
         identity,
         state,
+        lockKey,
+        expectedLockEnabled,
+        rewrapGeneration,
+        rewrapBarrier,
         waiters: [{ resolve, reject }],
       };
     }
     if (!activeSavePromise) {
-      activeSavePromise = Promise.resolve().then(pumpStateSave);
+      const barrier = nextSnapshot.rewrapBarrier;
+      nextSnapshot.rewrapBarrier = undefined;
+      activeSavePromise = (
+        barrier ? barrier.catch(() => undefined) : Promise.resolve()
+      ).then(pumpStateSave);
     }
   });
 };
@@ -614,6 +748,7 @@ export const enqueueStateSave = (
 export const clearLocalData = async (): Promise<void> => {
   setClearingLocalData(true);
   clearActiveLockKey();
+  setAppLockKnownEnabled(false);
   lastSavedPartitionRefs = undefined;
   if (nextSnapshot) {
     const queued = nextSnapshot;
@@ -622,10 +757,11 @@ export const clearLocalData = async (): Promise<void> => {
     queued.waiters.forEach(waiter => waiter.reject(err));
   }
   try {
-    await activeRewrapPromise?.catch(() => undefined);
+    await awaitActiveRewrap();
     await activeSavePromise?.catch(() => undefined);
     await pendingIdentityOps.catch(() => undefined);
     await awaitPendingAssetOps();
+    await awaitPendingVoiceCacheOps();
     resetDatabaseConnection();
     await deleteDatabase(DATABASE);
     await clearCachedVoiceBlobs();

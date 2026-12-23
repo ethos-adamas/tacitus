@@ -13,7 +13,7 @@ import {
   dispositiviReducer,
   dispositivoLocaleImpostato,
 } from '../../store/dispositiviSlice';
-import { notificaGruppoRichiesta } from '../../store/eventi';
+import { notificaGruppoRichiesta, relayConnesso } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
 import { gruppiReducer, gruppoCreato } from '../../store/gruppiSlice';
 import {
@@ -191,7 +191,7 @@ const setupController = () => {
     () => relay,
   );
 
-  return { controller, store, savedCalls, notifications };
+  return { controller, store, relay, sessioni, savedCalls, notifications };
 };
 
 afterEach(() => {
@@ -278,5 +278,34 @@ describe('groupBroadcastTransferController — own-sibling media frames', () => 
     expect(store.getState().gruppi.perGruppo[GROUP_ID].messaggi).toHaveLength(
       0,
     );
+  });
+
+  it('trasmette il frame di annullamento al gruppo quando cancel(groupId) interrompe un invio attivo dopo il primo frame', async () => {
+    // Given: un invio di gruppo attivo che ha già trasmesso il frame start in attesa di conferma dal relay
+    const { controller, store, relay, sessioni } = setupController();
+    store.dispatch(relayConnesso());
+    const sentFrames: TestFrame[] = [];
+    vi.mocked(sessioni.cifraContenuto).mockImplementation((_gid, content) => {
+      sentFrames.push(JSON.parse(content) as TestFrame);
+      return content;
+    });
+
+    const transferId = crypto.randomUUID();
+    const sendPromise = controller.send(GROUP_ID, { id: transferId });
+    await vi.waitFor(() =>
+      expect(sentFrames.some(f => f.type === 'group.file.start')).toBe(true),
+    );
+
+    // When: cancel(GROUP_ID) interrompe il trasferimento in uscita
+    controller.cancel(GROUP_ID);
+    const completed = await sendPromise;
+
+    // Then: invia effettivamente group.file.cancel al gruppo (invece di saltarlo silenziosamente)
+    expect(completed).toBe(false);
+    expect(sentFrames).toContainEqual({
+      type: 'group.file.cancel',
+      id: transferId,
+    });
+    expect(relay.inviaMessaggioGruppo).toHaveBeenCalledTimes(2);
   });
 });

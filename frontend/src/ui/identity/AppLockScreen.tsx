@@ -1,7 +1,14 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import { Lock } from 'lucide-react';
 import type { IdentitaLocale } from '../../domain/identitaLocale';
 import { useGestioneIdentitaLocale } from '../../application/hooks/useIdentitaLocale';
+import { peekPendingContactLink } from '../../infrastructure/contacts/contactLink';
 import Brand from '../shell/Brand';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
@@ -16,6 +23,26 @@ const AppLockScreen = ({ identita }: AppLockScreenProps) => {
   const [passcode, setPasscode] = useState('');
   const [error, setError] = useState<string>();
   const [unlocking, setUnlocking] = useState(false);
+  const unlockingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const [pendingLinkId, setPendingLinkId] = useState(() =>
+    peekPendingContactLink(),
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      setPendingLinkId(peekPendingContactLink());
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
 
   const handlePasscodeChange = (event: ChangeEvent<HTMLInputElement>) => {
     setPasscode(event.target.value);
@@ -24,23 +51,32 @@ const AppLockScreen = ({ identita }: AppLockScreenProps) => {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (unlocking || unlockingRef.current) return;
     if (!passcode) {
       setError('Inserisci il passcode per sbloccare.');
       return;
     }
+    unlockingRef.current = true;
     setUnlocking(true);
     setError(undefined);
     try {
       await sblocca(passcode);
-      setPasscode('');
+      if (mountedRef.current) {
+        setPasscode('');
+      }
     } catch (reason) {
-      setError(
-        reason instanceof Error && reason.message
-          ? reason.message
-          : 'Passcode non valido.',
-      );
+      if (mountedRef.current) {
+        setError(
+          reason instanceof Error && reason.message
+            ? reason.message
+            : 'Passcode non valido.',
+        );
+      }
     } finally {
-      setUnlocking(false);
+      unlockingRef.current = false;
+      if (mountedRef.current) {
+        setUnlocking(false);
+      }
     }
   };
 
@@ -48,9 +84,10 @@ const AppLockScreen = ({ identita }: AppLockScreenProps) => {
     <main className="landing">
       <div className="identity-card app-lock-card">
         <Brand />
+        <h1>Sblocca Tacitus</h1>
         <div className="app-lock-identity">
           <span className="avatar" aria-hidden="true">
-            {identita.nickname[0].toUpperCase()}
+            {Array.from(identita.nickname)[0]?.toUpperCase() ?? '?'}
           </span>
           <div>
             <strong>{identita.nickname}</strong>
@@ -59,6 +96,11 @@ const AppLockScreen = ({ identita }: AppLockScreenProps) => {
             </p>
           </div>
         </div>
+        {pendingLinkId && (
+          <p className="identity-link-hint" role="status">
+            Sblocca per aggiungere il contatto dal link aperto.
+          </p>
+        )}
         <form className="app-lock-form" onSubmit={handleSubmit}>
           <label htmlFor="app-lock-passcode">Passcode</label>
           <TextInput

@@ -149,6 +149,20 @@ export const clearActiveScreenTrack = (ctx: CallRuntimeContext): void => {
   stopStreamTracks(screenStream);
 };
 
+const POLITE_ICE_FAILED_FALLBACK_MS = 12_000;
+const politeIceFailedTimers = new WeakMap<
+  PeerSession,
+  ReturnType<typeof setTimeout>
+>();
+
+const clearPoliteIceFailedWatchdog = (peer: PeerSession): void => {
+  const timer = politeIceFailedTimers.get(peer);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    politeIceFailedTimers.delete(peer);
+  }
+};
+
 export const clearPeerHandshakeWatchdog = (peer: PeerSession): void => {
   if (peer.handshakeWatchdogTimer !== undefined) {
     clearTimeout(peer.handshakeWatchdogTimer);
@@ -160,6 +174,7 @@ export const closePeerSession = (peer: PeerSession): void => {
   peer.locallyClosed = true;
   clearPeerHandshakeWatchdog(peer);
   clearPeerRenegotiationWatchdog(peer);
+  clearPoliteIceFailedWatchdog(peer);
   if (peer.keyFrameTimer !== undefined) {
     clearTimeout(peer.keyFrameTimer);
     peer.keyFrameTimer = undefined;
@@ -692,6 +707,7 @@ export const createPeerSession = (
         clearTimeout(session.iceDisconnectTimer);
         session.iceDisconnectTimer = undefined;
       }
+      clearPoliteIceFailedWatchdog(session);
       session.iceRestartCount = 0;
       ctx.stateSink.upsertParticipant({
         chiave: session.key,
@@ -721,6 +737,37 @@ export const createPeerSession = (
       if (
         params.scopeKind === 'contatto' &&
         !session.isOwnSibling &&
+        isPolitePeer(ctx, session.key)
+      ) {
+        if (!politeIceFailedTimers.has(session)) {
+          const generation = ctx.callGeneration;
+          const timer = setTimeout(() => {
+            politeIceFailedTimers.delete(session);
+            if (
+              generation !== ctx.callGeneration ||
+              session.locallyClosed ||
+              ctx.peers.get(session.key) !== session
+            ) {
+              return;
+            }
+            const latestActive = ctx.stateSink.getState().chiamataAttiva;
+            if (!latestActive || latestActive.callId !== params.callId) {
+              return;
+            }
+            if (
+              session.pc.getConnectionState() !== 'connected' &&
+              !hasOtherConnectedRemotePeer(ctx, session.key)
+            ) {
+              callbacks.on1to1PeerDisconnected?.(params.callId);
+            }
+          }, POLITE_ICE_FAILED_FALLBACK_MS);
+          politeIceFailedTimers.set(session, timer);
+        }
+        return;
+      }
+      if (
+        params.scopeKind === 'contatto' &&
+        !session.isOwnSibling &&
         session.iceRestartCount >= MAX_ICE_RESTARTS_PER_PEER &&
         !hasOtherConnectedRemotePeer(ctx, session.key)
       ) {
@@ -739,6 +786,7 @@ export const createPeerSession = (
         clearTimeout(session.iceDisconnectTimer);
         session.iceDisconnectTimer = undefined;
       }
+      clearPoliteIceFailedWatchdog(session);
       if (
         params.scopeKind === 'contatto' &&
         !session.isOwnSibling &&

@@ -16,6 +16,7 @@ import type { Contatto, Relazione } from './relazioni';
 import { parseTacitusId, type TacitusId } from './tacitusId';
 
 export const MAX_SYNC_LOG_ENTRIES = 500;
+export const MAX_HLC_DRIFT_MS = 300_000;
 export const MAX_PAIRING_PREKEY_BYTES = 8_192;
 export const PAIRING_PREKEY_TTL_SECS = 600;
 
@@ -198,11 +199,14 @@ export const fondiHlc = (
   deviceId: string,
 ): HlcTimestamp => {
   const localWall = corrente?.wallMs ?? 0;
-  const maxWall = Math.max(nowMs, localWall, remoto.wallMs);
-  if (maxWall === localWall && maxWall === remoto.wallMs) {
+  const clampedRemoteWall = Math.min(remoto.wallMs, nowMs + MAX_HLC_DRIFT_MS);
+  const maxWall = Math.max(nowMs, localWall, clampedRemoteWall);
+  const remoteCounter =
+    clampedRemoteWall === remoto.wallMs ? remoto.counter : 0;
+  if (maxWall === localWall && maxWall === clampedRemoteWall) {
     return {
       wallMs: maxWall,
-      counter: Math.max(corrente?.counter ?? 0, remoto.counter) + 1,
+      counter: Math.max(corrente?.counter ?? 0, remoteCounter) + 1,
       deviceId,
     };
   }
@@ -213,10 +217,10 @@ export const fondiHlc = (
       deviceId,
     };
   }
-  if (maxWall === remoto.wallMs) {
+  if (maxWall === clampedRemoteWall) {
     return {
       wallMs: maxWall,
-      counter: remoto.counter + 1,
+      counter: remoteCounter + 1,
       deviceId,
     };
   }
@@ -279,11 +283,29 @@ export const calcolaDeltaMancante = (
     entry => entry.seq > (vettoreRemoto[entry.originDeviceId] ?? 0),
   );
 
+const clampEntryHlc = (
+  entry: EventoLogSync,
+  nowMs: number | undefined,
+): EventoLogSync => {
+  if (nowMs === undefined) return entry;
+  const maxAllowedWallMs = nowMs + MAX_HLC_DRIFT_MS;
+  if (entry.hlc.wallMs <= maxAllowedWallMs) return entry;
+  return {
+    ...entry,
+    hlc: {
+      wallMs: maxAllowedWallMs,
+      counter: 0,
+      deviceId: entry.hlc.deviceId,
+    },
+  };
+};
+
 export const applicaDeltaIdempotente = (
   logLocale: readonly EventoLogSync[],
   vettoreLocale: Readonly<VettoreStatoSync>,
   deltaRemoto: readonly EventoLogSync[],
   minSeqPrecedente?: Readonly<VettoreStatoSync>,
+  nowMs?: number,
 ): {
   log: EventoLogSync[];
   vettore: VettoreStatoSync;
@@ -305,7 +327,7 @@ export const applicaDeltaIdempotente = (
 
   // O(1) tail-append fast-path for a single strictly newer event.
   if (deltaRemoto.length === 1) {
-    const entry = deltaRemoto[0];
+    const entry = clampEntryHlc(deltaRemoto[0], nowMs);
     const prevSeq = vettoreLocale[entry.originDeviceId] ?? 0;
     const last =
       logLocale.length > 0 ? logLocale[logLocale.length - 1] : undefined;
@@ -350,20 +372,54 @@ export const applicaDeltaIdempotente = (
   const seen = new Set(
     logLocale.map(entry => `${entry.originDeviceId}:${entry.seq}`),
   );
+  const logAtCapacity = logLocale.length >= MAX_SYNC_LOG_ENTRIES;
+  const minRetained: Record<string, number> = {};
+  if (logAtCapacity) {
+    for (const existing of logLocale) {
+      const prevMin = minRetained[existing.originDeviceId];
+      if (prevMin === undefined || existing.seq < prevMin) {
+        minRetained[existing.originDeviceId] = existing.seq;
+      }
+    }
+  }
   const nextVettore: VettoreStatoSync = { ...vettoreLocale };
   const nuoviEventi: EventoLogSync[] = [];
   const combined = [...logLocale];
 
-  for (const entry of deltaRemoto) {
-    const key = `${entry.originDeviceId}:${entry.seq}`;
+  for (const rawEntry of deltaRemoto) {
+    const entry = clampEntryHlc(rawEntry, nowMs);
+    const origin = entry.originDeviceId;
+    const key = `${origin}:${entry.seq}`;
     if (seen.has(key)) continue;
+    if (logAtCapacity) {
+      const originFloor = minRetained[origin];
+      if (originFloor !== undefined) {
+        if (entry.seq < originFloor) continue;
+      } else {
+        const localMax = vettoreLocale[origin] ?? 0;
+        if (localMax > 0 && entry.seq <= localMax) continue;
+      }
+    }
     seen.add(key);
     combined.push(entry);
     nuoviEventi.push(entry);
-    const prevSeq = nextVettore[entry.originDeviceId] ?? 0;
+    const prevSeq = nextVettore[origin] ?? 0;
     if (entry.seq > prevSeq) {
-      nextVettore[entry.originDeviceId] = entry.seq;
+      nextVettore[origin] = entry.seq;
     }
+  }
+
+  if (nuoviEventi.length === 0) {
+    return {
+      log: [...logLocale],
+      vettore: { ...vettoreLocale },
+      nuoviEventi: [],
+      minSeqPerOrigine: calcolaMinSeqPerOrigine(
+        logLocale,
+        vettoreLocale,
+        minSeqPrecedente,
+      ),
+    };
   }
 
   combined.sort((a, b) => confrontaHlc(a.hlc, b.hlc));

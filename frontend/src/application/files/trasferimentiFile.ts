@@ -316,6 +316,8 @@ const groupFileController = createGroupBroadcastTransferController<
     quotaExceeded: 'Spazio locale esaurito. File non salvato.',
     genericFallback: 'Trasferimento file non riuscito.',
   },
+  validateReady: (state, groupId, sessioni) =>
+    state.gruppi.prontiPerGruppo[groupId] === true && sessioni.pronto(groupId),
   prepareOutgoing: rawFile =>
     prepareFileForTransfer(rawFile, MAX_GROUP_FILE_BYTES),
   preparingProgressText: prepared => `Preparazione ${prepared.meta.name}…`,

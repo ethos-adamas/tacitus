@@ -358,7 +358,10 @@ export const useGestioneIdentitaLocale = () => {
     sessioniGruppoAttive.eliminaTutti();
     memorizzaIdentitaLocale(identity);
     await saveIdentity(identity);
-    await enqueueStateSave(identity, preservedState);
+    await enqueueStateSave(identity, preservedState, {
+      lockKey: getActiveLockKey(),
+      expectedLockEnabled: currentState.identitaLocale.appLockAttivo,
+    });
     await savePendingMigration(identity, bundle);
     dispatch(relazioniCaricate(preservedState.relazioni));
     dispatch(gruppiCaricati({ perGruppo: nextPerGruppo }));
@@ -439,10 +442,14 @@ export const useGestioneIdentitaLocale = () => {
     const identity = leggiIdentitaLocale();
     flushPendingPersistence();
     const { record, lockKey } = await createAppLock(passcode, autoLockMinutes);
+    flushPendingPersistence();
     await rewrapEncryptedState(identity, getActiveLockKey(), lockKey);
     setActiveLockKey(lockKey);
     await saveAppLockRecord(record);
-    await enqueueStateSave(identity, buildPersistedState(store.getState()));
+    await enqueueStateSave(identity, buildPersistedState(store.getState()), {
+      lockKey,
+      expectedLockEnabled: true,
+    });
     dispatch(
       appLockStatoAggiornato({
         appLockAttivo: true,
@@ -461,7 +468,10 @@ export const useGestioneIdentitaLocale = () => {
     await rewrapEncryptedState(identity, currentLockKey, undefined);
     clearActiveLockKey();
     await deleteAppLockRecord();
-    await enqueueStateSave(identity, buildPersistedState(store.getState()));
+    await enqueueStateSave(identity, buildPersistedState(store.getState()), {
+      lockKey: undefined,
+      expectedLockEnabled: false,
+    });
     dispatch(
       appLockStatoAggiornato({
         appLockAttivo: false,

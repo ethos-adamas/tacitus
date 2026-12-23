@@ -5,6 +5,7 @@ import {
 } from '../../domain/chiamate';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
+import { pauseAllVoicePlayers } from '../media/voicePlaybackCoordinator';
 import { resumeSharedAudioContext } from './callAudioMixer';
 import {
   DEVICE_TRANSFER_ANSWER_WAIT_MS,
@@ -382,6 +383,8 @@ export const createSiblingCallHandoff = (
       return false;
     }
 
+    pauseAllVoicePlayers();
+
     const initialAudioMuted = mode === 'companion';
     let stream: MediaStream;
     try {
@@ -489,7 +492,7 @@ export const createSiblingCallHandoff = (
           hintPeerVideoCodecFromSdp(peer, offerSdp);
           const fp = canonicalSdpDtlsFingerprint(offerSdp);
           if (!fp) {
-            throw new Error('Impronta DTLS locale assente nell’offerta SDP.');
+            throw new Error('Impossibile avviare la chiamata sicura. Riprova.');
           }
           dtlsFingerprint = fp;
         } finally {

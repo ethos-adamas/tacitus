@@ -26,9 +26,7 @@ const isAbortError = (error: unknown): boolean =>
 const resolveMediaToken = (override?: string): string => {
   const token = (override ?? leggiMediaToken())?.trim();
   if (!token) {
-    throw new Error(
-      'Sessione media non attiva. Attendi la riconnessione e riprova.',
-    );
+    throw new Error('Connessione non attiva. Riprova tra qualche istante.');
   }
   return token;
 };
@@ -49,9 +47,7 @@ const mapUploadHttpError = (status: number): Error => {
       return new Error('Messaggio vocale non valido.');
     case 401:
     case 403:
-      return new Error(
-        'Sessione media scaduta o non autorizzata. Riprova tra qualche istante.',
-      );
+      return new Error('Connessione scaduta. Ricarica la chat e riprova.');
     case 413:
       return new Error('Il messaggio vocale è troppo grande (massimo 2 MB).');
     case 429:
@@ -82,9 +78,7 @@ const mapDownloadHttpError = (status: number): Error => {
       return new Error('Messaggio vocale scaduto o non più disponibile.');
     case 401:
     case 403:
-      return new Error(
-        'Sessione media scaduta o non autorizzata. Riprova tra qualche istante.',
-      );
+      return new Error('Connessione scaduta. Ricarica la chat e riprova.');
     case 429:
       return new Error('Troppe richieste. Attendi un momento e riprova.');
     case 503:

@@ -178,6 +178,7 @@ export const createGroupBroadcastTransferController = <
   type OutgoingRecord = {
     groupId: GroupId;
     id: string;
+    suppressCancelFrame?: boolean;
     abort?: (reason: Error) => void;
   };
 
@@ -368,7 +369,11 @@ export const createGroupBroadcastTransferController = <
       }
     });
 
-  const cancel = (groupId?: GroupId, fromId?: TacitusId): void => {
+  const cancelInternal = (
+    groupId?: GroupId,
+    fromId?: TacitusId,
+    notifyGroup = true,
+  ): void => {
     for (const transfer of [...incoming.values()]) {
       const matchesGroup = !groupId || transfer.groupId === groupId;
       const matchesSender = !fromId || transfer.fromId === fromId;
@@ -379,9 +384,16 @@ export const createGroupBroadcastTransferController = <
     if (!fromId && outgoing && (!groupId || outgoing.groupId === groupId)) {
       const active = outgoing;
       outgoing = undefined;
+      if (!notifyGroup) {
+        active.suppressCancelFrame = true;
+      }
       active.abort?.(new Error(strategy.messages.interrupted));
       clearProgressIfIdle(active.groupId);
     }
+  };
+
+  const cancel = (groupId?: GroupId, fromId?: TacitusId): void => {
+    cancelInternal(groupId, fromId, true);
   };
 
   const send = async (groupId: GroupId, input: TInput): Promise<boolean> => {
@@ -455,7 +467,7 @@ export const createGroupBroadcastTransferController = <
       const latestState = store.getState();
       const stillActive =
         sentAnyFrame &&
-        outgoing === transfer &&
+        !transfer.suppressCancelFrame &&
         latestState.gruppi.perGruppo[groupId]?.stato === 'attivo' &&
         (latestState.connessioneRelay === undefined ||
           latestState.connessioneRelay === 'online') &&
@@ -597,7 +609,7 @@ export const createGroupBroadcastTransferController = <
     customSessioni: GroupSessionSender = sessioniGruppoAttive,
     customRelay: () => RelayCommands = leggiRelay,
   ): void => {
-    cancel();
+    cancelInternal(undefined, undefined, false);
     pendingRelayAcks.clear();
     store = appStore;
     sessioni = customSessioni;
@@ -631,7 +643,7 @@ export const createGroupBroadcastTransferController = <
         gruppiCaricati,
       ),
       effect: () => {
-        cancel();
+        cancelInternal(undefined, undefined, false);
         pendingRelayAcks.clear();
       },
     });

@@ -136,7 +136,7 @@ export const createGroupPeerConnector = (
       hintPeerVideoCodecFromSdp(peer, sdp);
       const dtlsFingerprint = canonicalSdpDtlsFingerprint(sdp);
       if (!dtlsFingerprint) {
-        throw new Error('Impronta DTLS locale assente nell’offerta SDP.');
+        throw new Error('Impossibile avviare la chiamata sicura. Riprova.');
       }
       const latestActive = ctx.stateSink.getState().chiamataAttiva;
       if (

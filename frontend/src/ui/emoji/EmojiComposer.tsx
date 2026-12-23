@@ -310,7 +310,7 @@ const EmojiComposer = ({
     const itemFiles = fileItems.map(item => item.getAsFile());
     event.preventDefault();
     if (itemFiles.some(file => file === null)) {
-      onFilesError?.(new Error('Immagine clipboard non leggibile.'));
+      onFilesError?.(new Error('Immagine negli appunti non leggibile.'));
       return;
     }
     onFiles(itemFiles.filter((file): file is File => file !== null));

@@ -15,12 +15,17 @@ import {
   intentoDiContattoAnnullato,
   richiestaContattoRimossa,
 } from '../store/eventi';
-import { avvisoMostrato } from '../store/feedbackSlice';
+import { avvisoMostrato, erroreMostrato } from '../store/feedbackSlice';
 import { useDispatch, useStore } from '../store/hooks';
 import {
   contattoNicknameLocaleImpostato,
   intentoCreato,
 } from '../store/relazioniSlice';
+
+const formatRelazioniError = (reason: unknown, fallback: string): string =>
+  reason instanceof Error && reason.message.trim().length > 0
+    ? reason.message
+    : fallback;
 
 export const useRelazioni = () => {
   const dispatch = useDispatch();
@@ -72,20 +77,58 @@ export const useRelazioni = () => {
 
   const annullaIntento = useCallback(
     (tacitusId: TacitusId) => {
-      leggiRelay().annullaRichiestaContatto(tacitusId);
-      dispatch(intentoDiContattoAnnullato(tacitusId));
+      try {
+        leggiRelay().annullaRichiestaContatto(tacitusId);
+        dispatch(intentoDiContattoAnnullato(tacitusId));
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            formatRelazioniError(
+              reason,
+              'Impossibile annullare la richiesta di contatto.',
+            ),
+          ),
+        );
+      }
     },
     [dispatch],
   );
 
-  const accettaRichiesta = useCallback((tacitusId: TacitusId) => {
-    leggiRelay().rispondiRichiestaContatto(tacitusId, 'accept');
-  }, []);
+  const accettaRichiesta = useCallback(
+    (tacitusId: TacitusId): boolean => {
+      try {
+        leggiRelay().rispondiRichiestaContatto(tacitusId, 'accept');
+        return true;
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            formatRelazioniError(
+              reason,
+              'Impossibile accettare la richiesta di contatto.',
+            ),
+          ),
+        );
+        return false;
+      }
+    },
+    [dispatch],
+  );
 
   const rifiutaRichiesta = useCallback(
     (tacitusId: TacitusId) => {
-      leggiRelay().rispondiRichiestaContatto(tacitusId, 'decline');
-      dispatch(richiestaContattoRimossa(tacitusId));
+      try {
+        leggiRelay().rispondiRichiestaContatto(tacitusId, 'decline');
+        dispatch(richiestaContattoRimossa(tacitusId));
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            formatRelazioniError(
+              reason,
+              'Impossibile rifiutare la richiesta di contatto.',
+            ),
+          ),
+        );
+      }
     },
     [dispatch],
   );
@@ -104,8 +147,16 @@ export const useRelazioni = () => {
 
   const rimuoviContatto = useCallback(
     (tacitusId: TacitusId) => {
-      leggiRelay().rimuoviContatto(tacitusId);
-      dispatch(contattoRimosso(tacitusId));
+      try {
+        leggiRelay().rimuoviContatto(tacitusId);
+        dispatch(contattoRimosso(tacitusId));
+      } catch (reason) {
+        dispatch(
+          erroreMostrato(
+            formatRelazioniError(reason, 'Impossibile rimuovere il contatto.'),
+          ),
+        );
+      }
     },
     [dispatch],
   );

@@ -352,6 +352,7 @@ export const processGroupMessage = async (
           peer.nickname,
           contenuto,
           !shouldNotify,
+          payload.fromDeviceId,
         );
         return;
       }
@@ -367,6 +368,7 @@ export const processGroupMessage = async (
           peer.nickname,
           contenuto,
           !shouldNotify,
+          payload.fromDeviceId,
         );
         return;
       }

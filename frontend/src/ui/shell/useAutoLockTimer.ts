@@ -1,10 +1,15 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 
 export const useAutoLockTimer = (
   autoLockMinutes: number,
   onLock: () => void,
 ): void => {
   const lastActivityRef = useRef(0);
+  const onLockRef = useRef(onLock);
+
+  useLayoutEffect(() => {
+    onLockRef.current = onLock;
+  }, [onLock]);
 
   useEffect(() => {
     if (autoLockMinutes <= 0) return undefined;
@@ -15,7 +20,7 @@ export const useAutoLockTimer = (
     const scheduleLock = () => {
       if (timer !== undefined) clearTimeout(timer);
       timer = setTimeout(() => {
-        onLock();
+        onLockRef.current();
       }, timeoutMs);
     };
 
@@ -29,7 +34,7 @@ export const useAutoLockTimer = (
         document.visibilityState === 'visible' &&
         Date.now() - lastActivityRef.current >= timeoutMs
       ) {
-        onLock();
+        onLockRef.current();
       }
     };
 
@@ -45,5 +50,5 @@ export const useAutoLockTimer = (
       window.removeEventListener('touchstart', handleActivity);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [autoLockMinutes, onLock]);
+  }, [autoLockMinutes]);
 };

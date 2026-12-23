@@ -1,5 +1,23 @@
 import { MAX_VOICE_BLOB_BYTES } from '../../domain/messaggi';
 import type { LocalIdentity } from '../identity/localIdentityTypes';
+import {
+  getActiveLockKey,
+  isLockWrappedSnapshot,
+  openWithLockKey,
+  sealWithLockKey,
+  type LockWrappedSnapshot,
+} from '../security/appLock';
+import {
+  APP_LOCKED_ERROR_MESSAGE,
+  getActiveRewrapPromise,
+  getRewrapGeneration,
+  isAppLockKnownEnabled,
+  isAppLockRecordPresentInMainDb,
+} from './appLockBarrier';
+import {
+  isClearingLocalData,
+  onDatabaseConnectionReset,
+} from './idbConnection';
 
 export const VOICE_CACHE_DB = 'tacitus-voice-cache-v1';
 export const VOICE_CACHE_STORE = 'blobs';
@@ -20,10 +38,22 @@ export type CachedVoiceRecord = {
   ct: Uint8Array;
 };
 
+export type LockWrappedCachedVoiceRecord = {
+  cacheKey: string;
+  blobId: string;
+  updatedAt: number;
+  sizeBytes: number;
+  locked: LockWrappedSnapshot;
+};
+
+export type StoredVoiceRecord =
+  CachedVoiceRecord | LockWrappedCachedVoiceRecord;
+
 export type VoiceCacheSaveOptions = {
   now?: number;
   maxEntries?: number;
   maxBytes?: number;
+  strict?: boolean;
 };
 
 let cachedVoiceDb: IDBDatabase | undefined;
@@ -48,22 +78,35 @@ const buildVoiceCacheAad = (
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const hasValidCommonVoiceMeta = (
+  value: Record<string, unknown>,
+): value is {
+  cacheKey: string;
+  blobId: string;
+  updatedAt: number;
+  sizeBytes: number;
+} & Record<string, unknown> => {
+  const { cacheKey, blobId, updatedAt, sizeBytes } = value;
+  return (
+    typeof cacheKey === 'string' &&
+    Boolean(cacheKey) &&
+    typeof blobId === 'string' &&
+    VOICE_BLOB_ID_PATTERN.test(blobId) &&
+    typeof updatedAt === 'number' &&
+    Number.isFinite(updatedAt) &&
+    updatedAt >= 0 &&
+    typeof sizeBytes === 'number' &&
+    Number.isSafeInteger(sizeBytes) &&
+    sizeBytes >= 1
+  );
+};
+
 const parseCachedVoiceRecord = (
   value: unknown,
 ): CachedVoiceRecord | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value) || !hasValidCommonVoiceMeta(value)) return undefined;
   const { cacheKey, blobId, updatedAt, sizeBytes, iv, ct } = value;
   if (
-    typeof cacheKey !== 'string' ||
-    !cacheKey ||
-    typeof blobId !== 'string' ||
-    !VOICE_BLOB_ID_PATTERN.test(blobId) ||
-    typeof updatedAt !== 'number' ||
-    !Number.isFinite(updatedAt) ||
-    updatedAt < 0 ||
-    typeof sizeBytes !== 'number' ||
-    !Number.isSafeInteger(sizeBytes) ||
-    sizeBytes < 1 ||
     !(iv instanceof Uint8Array) ||
     iv.byteLength !== VOICE_CACHE_IV_BYTES ||
     !(ct instanceof Uint8Array) ||
@@ -81,6 +124,31 @@ const parseCachedVoiceRecord = (
   };
 };
 
+const parseLockWrappedVoiceRecord = (
+  value: unknown,
+): LockWrappedCachedVoiceRecord | undefined => {
+  if (!isRecord(value) || !hasValidCommonVoiceMeta(value)) return undefined;
+  const { cacheKey, blobId, updatedAt, sizeBytes, locked } = value;
+  if (!isLockWrappedSnapshot(locked)) return undefined;
+  return {
+    cacheKey,
+    blobId,
+    updatedAt,
+    sizeBytes,
+    locked: locked instanceof Uint8Array ? new Uint8Array(locked) : locked,
+  };
+};
+
+export const isLockWrappedVoiceRecord = (
+  value: unknown,
+): value is LockWrappedCachedVoiceRecord =>
+  parseLockWrappedVoiceRecord(value) !== undefined;
+
+const parseStoredVoiceRecord = (
+  value: unknown,
+): StoredVoiceRecord | undefined =>
+  parseLockWrappedVoiceRecord(value) ?? parseCachedVoiceRecord(value);
+
 export const resetVoiceCacheConnection = (): void => {
   const db = cachedVoiceDb;
   cachedVoiceDb = undefined;
@@ -95,7 +163,19 @@ export const resetVoiceCacheConnection = (): void => {
   }
 };
 
+onDatabaseConnectionReset(resetVoiceCacheConnection);
+
+export const getPendingVoiceCacheOps = (): Promise<void> =>
+  pendingVoiceCacheOps;
+
+export const awaitPendingVoiceCacheOps = async (): Promise<void> => {
+  await pendingVoiceCacheOps.catch(() => undefined);
+};
+
 const openVoiceCacheDb = (): Promise<IDBDatabase | undefined> => {
+  if (isClearingLocalData()) {
+    return Promise.resolve(undefined);
+  }
   const factory = globalThis.indexedDB;
   if (!factory || typeof factory.open !== 'function') {
     return Promise.resolve(undefined);
@@ -128,11 +208,14 @@ const openVoiceCacheDb = (): Promise<IDBDatabase | undefined> => {
     };
     openReq.onsuccess = () => {
       const db = openReq.result;
-      if (cachedVoiceIndexedDbFactory !== factory) {
+      if (isClearingLocalData() || cachedVoiceIndexedDbFactory !== factory) {
         try {
           db.close();
         } catch {
           // Ignore close errors.
+        }
+        if (cachedVoiceDbPromise === promise) {
+          cachedVoiceDbPromise = undefined;
         }
         resolve(undefined);
         return;
@@ -205,7 +288,7 @@ const readAllCacheEntries = async (
     sizeBytes: number;
   }> = [];
   for (let i = 0; i < keys.length; i += 1) {
-    const parsed = parseCachedVoiceRecord(values[i]);
+    const parsed = parseStoredVoiceRecord(values[i]);
     entries.push({
       key: keys[i],
       updatedAt: parsed ? parsed.updatedAt : 0,
@@ -217,7 +300,7 @@ const readAllCacheEntries = async (
 
 const commitVoiceCacheWrite = (
   db: IDBDatabase,
-  record: CachedVoiceRecord,
+  record: StoredVoiceRecord,
   evictKeys: readonly IDBValidKey[],
 ): Promise<void> =>
   new Promise<void>((resolve, reject) => {
@@ -231,6 +314,26 @@ const commitVoiceCacheWrite = (
     }
     store.put(record, record.cacheKey);
   });
+
+const commitVoiceCacheBatch = (
+  db: IDBDatabase,
+  puts: ReadonlyArray<readonly [IDBValidKey, StoredVoiceRecord]>,
+): Promise<void> => {
+  if (puts.length === 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(VOICE_CACHE_STORE, 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onabort = () =>
+      reject(
+        tx.error ??
+          new Error('Aggiornamento cifratura cache vocale interrotto.'),
+      );
+    const store = tx.objectStore(VOICE_CACHE_STORE);
+    for (const [key, value] of puts) {
+      store.put(value, key);
+    }
+  });
+};
 
 const deleteSingleCacheKey = (
   db: IDBDatabase,
@@ -247,13 +350,108 @@ const deleteSingleCacheKey = (
     }
   });
 
+export const rewrapCachedVoiceBlobs = async (
+  previousLockKey: CryptoKey | undefined,
+  nextLockKey: CryptoKey | undefined,
+): Promise<void> => {
+  if (isClearingLocalData()) {
+    throw new Error('Cancellazione dati in corso.');
+  }
+  const db = await openVoiceCacheDb();
+  if (!db) return;
+  if (isClearingLocalData()) {
+    throw new Error('Cancellazione dati in corso.');
+  }
+  const tx = db.transaction(VOICE_CACHE_STORE);
+  const store = tx.objectStore(VOICE_CACHE_STORE);
+  const keys = await idbRequest(store.getAllKeys());
+  if (keys.length === 0) return;
+  const values = await Promise.all(keys.map(key => idbRequest(store.get(key))));
+
+  const updates: Array<readonly [IDBValidKey, StoredVoiceRecord]> = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    const raw = values[i];
+    const wrapped = parseLockWrappedVoiceRecord(raw);
+    if (wrapped) {
+      if (!previousLockKey) {
+        throw new Error(APP_LOCKED_ERROR_MESSAGE);
+      }
+      const inner = await openWithLockKey(previousLockKey, wrapped.locked);
+      if (nextLockKey) {
+        const nextLocked = await sealWithLockKey(nextLockKey, inner);
+        updates.push([
+          key,
+          {
+            cacheKey: wrapped.cacheKey,
+            blobId: wrapped.blobId,
+            updatedAt: wrapped.updatedAt,
+            sizeBytes: nextLocked.byteLength,
+            locked: nextLocked,
+          },
+        ]);
+      } else {
+        updates.push([
+          key,
+          {
+            cacheKey: wrapped.cacheKey,
+            blobId: wrapped.blobId,
+            updatedAt: wrapped.updatedAt,
+            sizeBytes: inner.ciphertext.byteLength,
+            iv: inner.nonce,
+            ct: inner.ciphertext,
+          },
+        ]);
+      }
+      continue;
+    }
+
+    const plain = parseCachedVoiceRecord(raw);
+    if (plain && nextLockKey) {
+      const nextLocked = await sealWithLockKey(nextLockKey, {
+        nonce: plain.iv,
+        ciphertext: plain.ct,
+      });
+      updates.push([
+        key,
+        {
+          cacheKey: plain.cacheKey,
+          blobId: plain.blobId,
+          updatedAt: plain.updatedAt,
+          sizeBytes: nextLocked.byteLength,
+          locked: nextLocked,
+        },
+      ]);
+    }
+  }
+
+  if (isClearingLocalData()) {
+    throw new Error('Cancellazione dati in corso.');
+  }
+  await commitVoiceCacheBatch(db, updates);
+};
+
 export const loadCachedVoiceBlob = async (
   identity: LocalIdentity,
   blobId: string,
 ): Promise<Uint8Array | undefined> => {
+  if (isClearingLocalData()) return undefined;
   if (!VOICE_BLOB_ID_PATTERN.test(blobId)) return undefined;
+  const lockKey = getActiveLockKey();
+  if (!lockKey && isAppLockKnownEnabled()) {
+    throw new Error(APP_LOCKED_ERROR_MESSAGE);
+  }
   const db = await openVoiceCacheDb();
-  if (!db) return undefined;
+  if (!db || isClearingLocalData()) return undefined;
+
+  if (!lockKey) {
+    const appLockPresent = await isAppLockRecordPresentInMainDb().catch(
+      () => false,
+    );
+    if (appLockPresent) {
+      throw new Error(APP_LOCKED_ERROR_MESSAGE);
+    }
+  }
 
   const cacheKey = buildCacheKey(identity, blobId);
   let raw: unknown;
@@ -262,23 +460,51 @@ export const loadCachedVoiceBlob = async (
   } catch {
     return undefined;
   }
-  if (raw === undefined) return undefined;
+  if (raw === undefined || isClearingLocalData()) return undefined;
 
-  const parsed = parseCachedVoiceRecord(raw);
-  if (!parsed || parsed.cacheKey !== cacheKey || parsed.blobId !== blobId) {
-    await deleteSingleCacheKey(db, cacheKey);
-    return undefined;
+  let iv: Uint8Array;
+  let ct: Uint8Array;
+  const wrapped = parseLockWrappedVoiceRecord(raw);
+  if (wrapped) {
+    if (wrapped.cacheKey !== cacheKey || wrapped.blobId !== blobId) {
+      await deleteSingleCacheKey(db, cacheKey);
+      return undefined;
+    }
+    if (!lockKey) {
+      throw new Error(APP_LOCKED_ERROR_MESSAGE);
+    }
+    try {
+      const opened = await openWithLockKey(lockKey, wrapped.locked);
+      if (
+        opened.nonce.byteLength !== VOICE_CACHE_IV_BYTES ||
+        opened.ciphertext.byteLength <= AES_GCM_TAG_BYTES
+      ) {
+        return undefined;
+      }
+      iv = opened.nonce;
+      ct = opened.ciphertext;
+    } catch {
+      return undefined;
+    }
+  } else {
+    const parsed = parseCachedVoiceRecord(raw);
+    if (!parsed || parsed.cacheKey !== cacheKey || parsed.blobId !== blobId) {
+      await deleteSingleCacheKey(db, cacheKey);
+      return undefined;
+    }
+    iv = parsed.iv;
+    ct = parsed.ct;
   }
 
   try {
     const plainBuffer = await crypto.subtle.decrypt(
       {
         name: 'AES-GCM',
-        iv: toBuffer(parsed.iv),
+        iv: toBuffer(iv),
         additionalData: buildVoiceCacheAad(identity, blobId),
       },
       identity.storageKey,
-      toBuffer(parsed.ct),
+      toBuffer(ct),
     );
     const plaintext = new Uint8Array(plainBuffer);
     if (
@@ -301,18 +527,81 @@ export const saveCachedVoiceBlob = (
   plaintext: Uint8Array,
   options?: VoiceCacheSaveOptions,
 ): Promise<void> => {
+  const strict = options?.strict === true;
+  if (isClearingLocalData()) {
+    return strict
+      ? Promise.reject(new Error('Cancellazione dati in corso.'))
+      : Promise.resolve();
+  }
+  const lockKey = getActiveLockKey();
+  const expectedLockEnabled = lockKey !== undefined || isAppLockKnownEnabled();
+  const capturedGeneration = getRewrapGeneration();
+  const rewrapBarrier = getActiveRewrapPromise();
+  if (expectedLockEnabled && !lockKey) {
+    return Promise.reject(new Error(APP_LOCKED_ERROR_MESSAGE));
+  }
+
   const op = pendingVoiceCacheOps
     .catch(() => undefined)
     .then(async () => {
+      if (rewrapBarrier) {
+        await rewrapBarrier.catch(() => undefined);
+      }
+      if (isClearingLocalData()) {
+        if (strict) {
+          throw new Error('Cancellazione dati in corso.');
+        }
+        return;
+      }
+      if (capturedGeneration !== getRewrapGeneration()) {
+        if (strict) {
+          throw new Error('Aggiornamento cifratura locale in corso.');
+        }
+        return;
+      }
+      if (!VOICE_BLOB_ID_PATTERN.test(blobId)) {
+        if (strict) {
+          throw new Error('Identificativo del messaggio vocale non valido.');
+        }
+        return;
+      }
       if (
-        !VOICE_BLOB_ID_PATTERN.test(blobId) ||
         plaintext.byteLength === 0 ||
         plaintext.byteLength > MAX_VOICE_BLOB_BYTES
       ) {
+        if (strict) {
+          throw new Error('Dimensione del messaggio vocale non valida.');
+        }
         return;
       }
       const db = await openVoiceCacheDb();
-      if (!db) return;
+      if (isClearingLocalData()) {
+        if (strict) {
+          throw new Error('Cancellazione dati in corso.');
+        }
+        return;
+      }
+      if (!db) {
+        if (strict) {
+          throw new Error(
+            'Archiviazione locale non disponibile per il messaggio vocale.',
+          );
+        }
+        return;
+      }
+
+      if (!lockKey) {
+        let appLockPresent: boolean;
+        try {
+          appLockPresent = await isAppLockRecordPresentInMainDb();
+        } catch (reason) {
+          if (strict) throw reason;
+          return;
+        }
+        if (appLockPresent) {
+          throw new Error(APP_LOCKED_ERROR_MESSAGE);
+        }
+      }
 
       const maxEntries = Math.max(
         1,
@@ -334,15 +623,48 @@ export const saveCachedVoiceBlob = (
           toBuffer(plaintext),
         );
         const ct = new Uint8Array(encryptedBuffer);
-        const record: CachedVoiceRecord = {
-          cacheKey,
-          blobId,
-          updatedAt,
-          sizeBytes: ct.byteLength,
-          iv,
-          ct,
-        };
+        let record: StoredVoiceRecord;
+        if (lockKey) {
+          const locked = await sealWithLockKey(lockKey, {
+            nonce: iv,
+            ciphertext: ct,
+          });
+          record = {
+            cacheKey,
+            blobId,
+            updatedAt,
+            sizeBytes: locked.byteLength,
+            locked,
+          };
+        } else {
+          record = {
+            cacheKey,
+            blobId,
+            updatedAt,
+            sizeBytes: ct.byteLength,
+            iv,
+            ct,
+          };
+        }
         if (record.sizeBytes > maxBytes) {
+          if (strict) {
+            throw new Error(
+              'Il messaggio vocale supera il limite della cache locale.',
+            );
+          }
+          return;
+        }
+
+        if (isClearingLocalData()) {
+          if (strict) {
+            throw new Error('Cancellazione dati in corso.');
+          }
+          return;
+        }
+        if (capturedGeneration !== getRewrapGeneration()) {
+          if (strict) {
+            throw new Error('Aggiornamento cifratura locale in corso.');
+          }
           return;
         }
 
@@ -368,8 +690,17 @@ export const saveCachedVoiceBlob = (
           totalBytes -= entry.sizeBytes;
         }
 
+        if (isClearingLocalData()) {
+          if (strict) {
+            throw new Error('Cancellazione dati in corso.');
+          }
+          return;
+        }
         await commitVoiceCacheWrite(db, record, evictKeys);
-      } catch {
+      } catch (reason) {
+        if (strict) {
+          throw reason;
+        }
         // Cache persistence is best-effort in restricted storage contexts.
       }
     });

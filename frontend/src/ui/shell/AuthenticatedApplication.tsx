@@ -103,7 +103,6 @@ const AuthenticatedApplication = () => {
   );
   const shellRef = useRef<HTMLElement | null>(null);
 
-  useAutoLockTimer(autoLockMinutes, blocca);
   const viewportWidth = useVisualViewportLayout();
   const resizer = useSidebarResizer({ shellRef, viewportWidth });
 
@@ -188,6 +187,7 @@ const AuthenticatedApplication = () => {
     terminaChiamata,
     trasferisciChiamataSuQuestoDispositivo,
   } = useChiamate();
+  useAutoLockTimer(chiamataAttiva ? 0 : autoLockMinutes, blocca);
   const chiamateAltriDispositivi = useSelector(selectChiamateAltriDispositivi);
   const dispositivi = useSelector(state => state.dispositivi.dispositivi);
   const localDeviceId = useSelector(state => state.dispositivi.deviceIdLocale);

@@ -7,7 +7,11 @@ export const registraRelay = (value: RelayCommands): void => {
 };
 
 export const leggiRelay = (): RelayCommands => {
-  if (!relay) throw new Error('Connessione Relay assente.');
+  if (!relay) {
+    throw new Error(
+      'Connessione non ancora pronta. Attendi un istante e riprova.',
+    );
+  }
   return relay;
 };
 

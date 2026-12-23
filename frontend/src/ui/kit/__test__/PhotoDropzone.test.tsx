@@ -126,6 +126,9 @@ it('cancella il drop ma segnala che il compositore è disabilitato', () => {
   // Then
   expect(event.defaultPrevented).toBe(true);
   expect(onFilesError).toHaveBeenCalledOnce();
+  expect(onFilesError).toHaveBeenCalledWith(
+    new Error('Non è possibile inviare allegati in questo momento.'),
+  );
 });
 
 it('rifiuta una cartella senza consegnare la foto accodata', async () => {

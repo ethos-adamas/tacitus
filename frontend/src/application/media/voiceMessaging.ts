@@ -314,13 +314,15 @@ export const prepareSavedVoiceMessage = async (
     waveform: clip.waveform,
   });
 
-  await bestEffortSaveCache(saveCacheFn, identity, vocale.blobId, clip.bytes);
   if (!uploadedRemotely) {
+    await saveCacheFn(identity, vocale.blobId, clip.bytes, { strict: true });
     enqueuePendingSavedVoiceUpload(
       identity,
       vocale.blobId,
       deps?.scopeId ?? identity.tacitusId,
     );
+  } else {
+    await bestEffortSaveCache(saveCacheFn, identity, vocale.blobId, clip.bytes);
   }
   return vocale;
 };

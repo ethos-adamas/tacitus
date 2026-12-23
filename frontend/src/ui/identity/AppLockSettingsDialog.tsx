@@ -88,12 +88,27 @@ const AppLockSettingsDialogBody = ({
     if (error) setError(undefined);
   };
 
-  const handleAutoLockChange = (event: ChangeEvent<HTMLSelectElement>) => {
+  const handleAutoLockChange = async (
+    event: ChangeEvent<HTMLSelectElement>,
+  ) => {
+    if (busy) return;
     const minutes = parseAutoLockMinutes(event.target.value);
     if (minutes === undefined) return;
     setAutoLockMinutes(minutes);
     if (isEnabled) {
-      void impostaAutoLock(minutes);
+      setBusy(true);
+      setError(undefined);
+      try {
+        await impostaAutoLock(minutes);
+      } catch (reason) {
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : 'Impossibile aggiornare il blocco automatico.',
+        );
+      } finally {
+        setBusy(false);
+      }
     }
   };
 

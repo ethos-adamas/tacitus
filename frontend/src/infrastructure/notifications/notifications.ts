@@ -6,6 +6,9 @@ export const SW_NOTIFICATION_CLICK_MESSAGE = 'tacitus.notification-click';
 const GENERIC_NOTIFICATION_TITLE = 'Tacitus';
 const GENERIC_NOTIFICATION_BODY = 'Hai ricevuto un nuovo messaggio';
 const GENERIC_NOTIFICATION_TAG = 'tacitus-new-message';
+const CONTACT_REQUEST_NOTIFICATION_BODY =
+  'Nuova richiesta di contatto su Tacitus';
+const CONTACT_REQUEST_NOTIFICATION_TAG = 'tacitus-contact-request';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -54,10 +57,11 @@ const dispatchDesktopNotification = async (
   title: string,
   body: string,
   onClick: () => void,
+  tag: string = GENERIC_NOTIFICATION_TAG,
 ): Promise<void> => {
   const notification = new Notification(title, {
     body,
-    tag: GENERIC_NOTIFICATION_TAG,
+    tag,
   });
   const timer = window.setTimeout(() => {
     notification.close();
@@ -89,6 +93,16 @@ export const showGroupNotification = async (
     GENERIC_NOTIFICATION_TITLE,
     GENERIC_NOTIFICATION_BODY,
     onClick,
+  );
+
+export const showContactRequestNotification = async (
+  onClick: () => void,
+): Promise<void> =>
+  dispatchDesktopNotification(
+    GENERIC_NOTIFICATION_TITLE,
+    CONTACT_REQUEST_NOTIFICATION_BODY,
+    onClick,
+    CONTACT_REQUEST_NOTIFICATION_TAG,
   );
 
 export const listenForServiceWorkerNotificationClicks = (

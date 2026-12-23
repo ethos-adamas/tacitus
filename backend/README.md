@@ -1,20 +1,26 @@
-# Relay Tacitus (2.0.0)
+# Relay Tacitus (v5.2.0)
 
-Backend Axum/Tokio zero-plaintext con persistenza minima su [`SqliteStore`](src/infrastructure/storage/sqlite/mod.rs). Autentica un'Identità ECDSA P-256, coordina Intenti, Relazioni, Blocchi, Gruppi e sottoscrizioni Web Push, inoltra body opachi di handshake/messaggi e accoda temporaneamente i payload cifrati destinati a peer `2.0.0` offline (`offline_delivery`). Non cifra, non decifra, non conserva testo in chiaro e non scrive metadati applicativi nei log.
+Backend Rust Axum/Tokio zero-plaintext con persistenza minima su [`SqliteStore`](src/infrastructure/storage/sqlite/mod.rs). Verifica identità e firme composite post-quantistiche **Suite `0x05`** (`ECDSA P-256 + ML-DSA-65`), coordina richieste di contatto, relazioni, blocchi, gruppi, dispositivi collegati, sottoscrizioni Web Push e segnalazione chiamate WebRTC, instrada body opachi e custodisce temporaneamente payload cifrati offline con TTL di 7 giorni. Non cifra, non decifra, non conserva testo in chiaro né metadati applicativi nei log, ed esclude `ml-kem` / `client-crypto` a tempo di compilazione (`default-features = false`).
 
-## Persistenza P2, Gruppi e retrocompatibilità `1.4.0`
+Per il linguaggio di dominio e le note architetturali complete vedi [`CONTEXT.md`](CONTEXT.md) e [`../protocol/README.md`](../protocol/README.md).
 
-- **Coppie `2.0.0` (`offline_delivery`)**: quando entrambi i peer annunciano `"offline_delivery"` in `auth.respond`, la Relazione verificata (`verified_relationships`), i metadati minimi (`identities_meta`) e i Blocchi (`blocks`) persistono in `SqliteStore`. Alla disconnessione i 30 secondi di tolleranza emettono soltanto `presence.changed { online: false }` senza chiudere la Relazione; i messaggi testuali (`message.send`) e gli eventi/messaggi di Gruppo (`group.*`, `group.pairwise.send`, `group.message.send`) per destinatari offline vengono cifrati dai client e accodati in `offline_queue` con **TTL di 7 giorni (`604.800` s)**, limite di **200 messaggi testuali** + **64 frame di controllo** per destinatario (`offline_queue_full` al superamento) e cancellazione *write-before-delete* seguita da `queue.drained` al rientro.
-- **Retrocompatibilità `1.4.0`**: i client `1.4.0` (senza `"offline_delivery"`) mantengono integralmente la semantica online-only: tolleranza di 30 secondi prima di trasformare la Relazione in Intento unilaterale del peer online (`contact.state { active: false }`), nessun accodamento offline e nessuna persistenza dei Gruppi tra riavvii. Se entrambi i peer `1.4.0` vanno offline, gli Intenti volatili vengono persi.
-- **Gruppi persistenti (`2.0.0`)**: Gruppi (`group_rooms`), membri verificati (`group_members`), inviti pendenti (`group_invites`, TTL 7 giorni, senza duplicare righe in `offline_queue` sul replay alla riconnessione del Creatore), revoche (`group_revocations`) e tombstone di scioglimento (`group_dissolutions`) sopravvivono ai riavvii del relay.
+## Protocollo Wire V5 e capacità principali
 
-Il protocollo completo, inclusi autenticazione, handshake, Double Ratchet, Gruppi e frame JSON V3, è documentato nel [`README` principale](../README.md#protocollo-wire-v3).
+- **Wire V5 (`"v": 5`)**: contratto spec-driven verificato contro `../protocol/contracts/wire_v5_golden.json` (`41` frame client, `61` frame server, `25` limiti, `15` codici errore), con limiti dimensionati per il traffico PQ (`64 KiB` body relay, `96 KiB` coda offline, `128 KiB` frame WebSocket). La verifica crittografica PQ in ingresso viene scaricata su `tokio::task::spawn_blocking` prima di entrare nel `RelayActor`.
+- **Richieste di contatto asincrone (`contact.request`)**: funzionano anche con destinatario offline (persistite in `contact_requests`, TTL 7 giorni), protette da Proof-of-Work SHA-256 a `16` bit, rate limit scorrevole (`10` richieste / `10` minuti → `rate_limited`), limite di `5` richieste uscenti e `10` entranti pendenti; due richieste reciproche si associano automaticamente.
+- **Multi-dispositivo paritario (`1..=5` dispositivi)**: tutte le sessioni `(tacitus_id, device_id)` operano alla pari con routing mirato per `device_id`, presenza aggregata, pairing QR v3 commitment-gated (`device.pairing.publish` / `device.pairing.fetch` su `pairing_prekeys` e `pairing_key_bundles` con TTL `600 s`), autorizzazione/revoca dispositivi (Suite `0x05` o Passkey WebAuthn `ES256` opzionale) e sync cifrato `device.sync.send`.
+- **Coda offline e Gruppi persistenti**: `offline_queue` per destinatario/dispositivo con TTL `7 giorni` (`604.800 s`), massimo `200` messaggi (`kind = 'message'`), riserva di `64` frame di controllo (`kind = 'control'`), massimo `200` eventi di sincronizzazione per dispositivo (`kind = 'sync'`) e cancellazione *write-before-delete* prima di `queue.drained`. Gruppi (`group_rooms`, `group_members`, `group_invites`, `group_revocations`, `group_dissolutions`) con verifica firme Suite `0x05` del Creatore e paginazione revoche (`group.revocations.sync`).
+- **Media cifrati E2EE e chiamate WebRTC**:
+  - `/api/v5/media/voice` (e `/ws/media/voice`): upload/download blob vocali cifrati (`max 2 MiB`, TTL `7 giorni`, rate limit `20` upload/min e `120` download/min per `TacitusId`);
+  - `/api/v5/media/sync` (e `/ws/media/sync`): blob cifrati per sync media multi-dispositivo (`max 5 MiB`, TTL `7 giorni`, rate limit `60` upload/min e `180` download/min per `TacitusId`);
+  - entrambi protetti da Bearer `media_token` HMAC;
+  - segnalazione online-only per chiamate 1:1 (`call.*`, con `answered_elsewhere`) e di gruppo (`group.call.*`, fino a `8` partecipanti) + fornitura di `ice_servers` STUN e credenziali TURN temporanee RFC 5389 in `auth.ready`.
+- **Web Push asincrono**: worker separato dal `RelayActor` con RFC 8291 (`aes128gcm`), VAPID ES256 (RFC 8292), payload generico zero-PII, coalescing `5 s`, protezione anti-SSRF con DNS IP pinning e pulizia automatica su HTTP `404`/`410`.
 
-## Architettura
+## Architettura e `SqliteStore` WAL dual-pool
 
-Il dominio contiene Identità, Sessioni, Intenti, Relazioni, Blocchi e Gruppi senza dipendenze da Axum, Tokio o Serde. Un `RelayActor` centrale possiede lo stato applicativo e riceve comandi attraverso una mailbox limitata; ogni WebSocket autenticato ha un `ActorSessione` con una propria mailbox limitata. Gli adapter traducono protocollo V3, autenticazione crittografica, timer, storage SQLite, Web Push e trasporto nelle porte applicative. Il worker Web Push asincrono gira in un task Tokio separato fuori dal loop di `RelayActor`, così eventuali ritardi o errori HTTP verso gli endpoint push non bloccano il routing dei frame.
-
-Una sessione lenta viene chiusa senza bloccare il relay. Se la mailbox centrale è satura, il client riceve `server_busy`. Un arresto inatteso del `RelayActor` termina il processo affinché K3s lo riavvii.
+- Layer `domain/` puro senza dipendenze Axum/Tokio/Serde; `RelayActor` centrale con 6 porte di persistenza segregate e port `Orologio` iniettabile.
+- **`SqliteStore` dual-pool WAL**: quando `DATABASE_PATH` è impostato su file, separa una connessione `writer` (`journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`) da una connessione `reader` read-only dedicata (`SQLITE_OPEN_READ_ONLY`, `query_only = ON`) con cache prepared statements, indici secondari verificati con `EXPLAIN QUERY PLAN`, Unit-of-Work atomiche, offload I/O (`block_in_place` / `spawn_blocking`) e purge periodico ogni 15 minuti.
 
 ## Avvio, configurazione e test
 
@@ -23,23 +29,32 @@ cargo run -p tacitus-backend
 cargo test -p tacitus-backend
 ```
 
-Variabili d'ambiente:
+Test contrattuali e di architettura dedicati:
 
-- `BIND_ADDRESS`: indirizzo listener WebSocket/HTTP pubblico, default `0.0.0.0:3000`;
-- `PUBLIC_ORIGINS`: lista separata da virgole degli origin esatti accettati in produzione (nel deploy: `https://tacitus.ethos-adamas.it`);
-- `DATABASE_PATH`: percorso del database SQLite (`PRAGMA journal_mode = WAL; PRAGMA temp_store = MEMORY;`). Se omesso o vuoto usa `:memory:` (sviluppo locale e test); in K3s monta il PVC `tacitus-backend-data` (`1Gi`) su `/var/lib/tacitus/tacitus.db`;
-- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`: configurazione opzionale per le notifiche Web Push **RFC 8291 (`aes128gcm`) + VAPID ES256** (fino a **5** subscription per `tacitus_id`, coalescing **5 s** per destinatario, protezione anti-SSRF con solo `https://`, blocco IP non globali e hostname single-label, DNS pinning, zero redirect, timeout `5 s`, rimozione automatica su HTTP `404`/`410`). Se tutte assenti o vuote, il Web Push resta disabilitato; una configurazione parziale o incoerente blocca l'avvio;
-- `METRICS_LISTEN_ADDR`: indirizzo del listener interno delle metriche Prometheus zero-PII (`GET /metrics`), default `0.0.0.0:9090` (valore vuoto o whitespace per disabilitarlo). Il listener pubblico `:3000` risponde `404` su `/metrics`, mentre `:9090` risponde `404` su `/health` e `/ws`;
-- `TRUSTED_PROXY_IPS`: lista separata da virgole degli IP esatti dei proxy autorizzati da cui interpretare `X-Forwarded-For` da destra verso sinistra fino al primo hop non fidato.
+```bash
+cargo test -p tacitus-backend --test wire_contract
+cargo test -p tacitus-backend --test architecture_fitness
+cargo test -p tacitus-backend --test lean_contract_drift
+```
 
-`GET /health` sul listener pubblico restituisce anche la versione del protocollo. Il Dockerfile copia il binario già costruito dalla pipeline da `backend/artifacts/tacitus-backend`; non contiene uno stage di build.
+`lean_contract_drift` verifica l'allineamento 1:1 tra le costanti Rust del protocollo/backend e le specifiche formali Lean 4 in [`../formal/README.md`](../formal/README.md).
+
+### Variabili d'ambiente
+
+- `BIND_ADDRESS`: listener pubblico WebSocket/HTTP (default `0.0.0.0:3000`);
+- `PUBLIC_ORIGINS`: origin consentiti separati da virgole (es. `https://tacitus.ethos-adamas.it`);
+- `DATABASE_PATH`: percorso file SQLite WAL; se omesso o vuoto usa `:memory:`;
+- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`: configurazione opzionale Web Push RFC 8291 + VAPID ES256 (una configurazione parziale blocca l'avvio);
+- `ICE_STUN_URLS`: lista CSV di URL `stun:`/`stuns:` (se omessa usa STUN pubblici predefiniti; se esplicitamente vuota disabilita STUN);
+- `TURN_URLS`, `TURN_SECRET`: URL `turn:`/`turns:` e segreto condiviso per generare credenziali TURN temporanee RFC 5389 (impostare insieme; configurazione parziale rifiutata);
+- `MEDIA_TOKEN_SECRET`: segreto HMAC opzionale per firmare i Bearer `media_token` degli endpoint `/api/v5/media/{voice,sync}`;
+- `METRICS_LISTEN_ADDR`: listener interno Prometheus zero-PII `GET /metrics` (default `0.0.0.0:9090`; vuoto per disabilitarlo; mai esposto su `:3000`);
+- `TRUSTED_PROXY_IPS`: IP esatti dei reverse proxy autorizzati per leggere `X-Forwarded-For` da destra verso sinistra.
+
+`GET /health` sul listener pubblico restituisce lo stato e la versione del protocollo.
 
 ## Limiti di ammissione
 
-Il relay ammette al massimo 1.024 Identità in RAM, comprese quelle nei 30 secondi di tolleranza: una Sessione già nota può riconnettersi anche a registro pieno. Ogni Identità può avere 5 Intenti manuali in attesa, 64 ricevute di riconnessione sincronizzabili (`contact.reconnect.sync`), 16 Gruppi attivi (massimo 32 Membri, 32 inviti in attesa e 256 revoche per Gruppo) e 1.024 Blocchi, inclusi quelli aggiunti dopo l'autenticazione. Le Relazioni `1.4.0` che scadono conservano un Intento soltanto se rimane posto nel limite di 5.
-
-All'upgrade WebSocket sono ammessi al massimo 1.088 socket complessivi, 64 autenticazioni pendenti, 64 socket e 8 autenticazioni per IP. I tentativi sono limitati a 128 al secondo globali e 120 al minuto per IP. I rifiuti producono HTTP 429/503, `Retry-After` ed eventi aggregabili senza registrare IP o Identità. `/health` non consuma questi posti. I contatori IP restano soltanto in RAM: un controllo ogni 30 secondi rimuove quelli senza connessioni e senza tentativi da almeno 60 secondi; la tabella contiene al massimo 4.096 IP.
-
-Dietro un reverse proxy configurare `TRUSTED_PROXY_IPS` con gli IP esatti dei proxy autorizzati, separati da virgole. Solo da questi peer viene interpretato `X-Forwarded-For`, da destra verso sinistra fino al primo hop non fidato. In assenza di configurazione conta l'IP del peer TCP: le connessioni provenienti dallo stesso proxy condividono quindi i limiti. Non autorizzare IP controllabili dai client.
-
-Il traffico autenticato ha un limite di 600 frame e 16 MiB di body opachi ogni 10 secondi per connessione. Ogni body resta limitato a 48 KiB, ogni riga in `offline_queue` a 64 KiB e ogni frame WebSocket a 64 KiB; gli Album vengono suddivisi e confermati dai client online senza introdurre storage di immagini sul relay.
+- **Registro in RAM**: max `1.024` Identità (comprese quelle nei `30 s` di tolleranza), `5` richieste/intenti manuali uscenti, `64` ricevute di riconnessione (`contact.reconnect.sync`, ≤ `8`/frame), `16` Gruppi attivi (`32` membri, `32` inviti, `256` revoche per gruppo), `1.024` blocchi e fino a `5` dispositivi collegati per Identità.
+- **Upgrade WebSocket**: max `1.088` socket globali, `64` autenticazioni pendenti, `64` socket e `8` autenticazioni per IP, `128` tentativi/s globali e `120`/min per IP (`429`/`503` con `Retry-After`, senza loggare IP né Identità).
+- **Traffico autenticato**: max `600` frame e `16 MiB` di body opachi ogni `10 s` per connessione (`64 KiB` body, `96 KiB` coda offline, `128 KiB` frame WS).

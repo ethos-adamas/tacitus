@@ -36,6 +36,7 @@ import {
   messaggioGruppoRicevuto,
   notificaGruppoRichiesta,
   notificaMessaggioRichiesta,
+  presenzaContattoCambiata,
   relayConnesso,
   statoCrittograficoAggiornato,
 } from '../../store/eventi';
@@ -44,6 +45,7 @@ import {
   gruppiReducer,
   gruppoCreato,
   gruppoEliminatoLocalmente,
+  prontezzaGruppoCambiata,
 } from '../../store/gruppiSlice';
 import {
   identitaLocaleDisponibile,
@@ -193,6 +195,9 @@ describe('trasferimentiFile', () => {
         bozza: '',
         nonLetti: 0,
       }),
+    );
+    store.dispatch(
+      prontezzaGruppoCambiata({ groupId: GROUP_ID, pronto: true }),
     );
 
     vi.spyOn(sessioniSicureAttive, 'pronta').mockReturnValue(true);
@@ -899,5 +904,48 @@ describe('trasferimentiFile', () => {
     expect(msgs[0].direzione).toBe('inviato');
     expect(msgs[0].file?.id).toBe(siblingFileId);
     expect(groupNotifications).toEqual([]);
+  });
+
+  it('verifica la prontezza Redux prontiPerGruppo in inviaFileGruppo oltre a sessioniGruppo.pronto', async () => {
+    // Given: sessioniGruppoAttive.pronto restituisce true ma Redux prontiPerGruppo[GROUP_ID] è false
+    const { store, relay } = setup();
+    store.dispatch(
+      prontezzaGruppoCambiata({ groupId: GROUP_ID, pronto: false }),
+    );
+    const rawFile = new File([new Uint8Array([1, 2, 3])], 'bloccato.txt', {
+      type: 'text/plain',
+    });
+
+    // When / Then: inviaFileGruppo rifiuta il trasferimento prima di inviare alcun frame
+    await expect(inviaFileGruppo(GROUP_ID, rawFile)).rejects.toThrow(
+      'Connessione protetta del gruppo non pronta.',
+    );
+    expect(relay.inviaMessaggioGruppo).not.toHaveBeenCalled();
+  });
+
+  it('non invia file.cancel quando il contatto va offline durante un trasferimento file 1:1', async () => {
+    // Given: file in uscita pendente verso Bob
+    const { store, relay } = setup();
+    const sentTypes: string[] = [];
+    vi.mocked(relay.inviaMessaggio).mockImplementation((_peer, body) => {
+      sentTypes.push((JSON.parse(body) as { type: string }).type);
+    });
+    const sendPromise = inviaFileContatto(
+      BOB_ID,
+      new File([new Uint8Array([1, 2, 3])], 'offline.txt', {
+        type: 'text/plain',
+      }),
+    );
+    await vi.waitFor(() => expect(sentTypes).toContain('file.offer'));
+    sentTypes.length = 0;
+
+    // When: Bob va offline
+    store.dispatch(
+      presenzaContattoCambiata({ tacitusId: BOB_ID, online: false }),
+    );
+    await expect(sendPromise).resolves.toBe(false);
+
+    // Then: nessun frame file.cancel viene accodato offline
+    expect(sentTypes).not.toContain('file.cancel');
   });
 });

@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
@@ -104,8 +111,36 @@ export const useAlbumLightbox = (
     Readonly<Record<string, true>>
   >({});
   const [selectedPhoto, setSelectedPhoto] = useState<PhotoSelection>();
+  const [trackedScopeId, setTrackedScopeId] = useState(scopeId);
+  if (trackedScopeId !== scopeId) {
+    setTrackedScopeId(scopeId);
+    if (selectedPhoto !== undefined) {
+      setSelectedPhoto(undefined);
+    }
+    if (Object.keys(unavailableAlbums).length > 0) {
+      setUnavailableAlbums({});
+    }
+    if (Object.keys(albums).length > 0) {
+      setAlbums({});
+    }
+  }
   const inFlightRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const activeScopeIdRef = useRef<TacitusId | GroupId | undefined>(scopeId);
   const isLightboxOpen = selectedPhoto !== undefined;
+  const lightboxOpenRef = useRef(isLightboxOpen);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    activeScopeIdRef.current = scopeId;
+    lightboxOpenRef.current = isLightboxOpen;
+  }, [isLightboxOpen, scopeId]);
 
   // Release decoded album images only when cached entries actually leave the active window (zero double-render otherwise).
   const activeAlbums = isLightboxOpen
@@ -150,10 +185,11 @@ export const useAlbumLightbox = (
 
   // Lazy-load the selected album and its immediate neighbors across the full chat while PhotoViewer is open.
   useEffect(() => {
-    if (!selectedPhoto || !scopeId) return undefined;
+    if (!selectedPhoto || !scopeId) return;
     const currentAlbumPos = albumIds.indexOf(selectedPhoto.albumId);
-    if (currentAlbumPos < 0) return undefined;
+    if (currentAlbumPos < 0) return;
 
+    const loadScopeId = scopeId;
     const start = Math.max(0, currentAlbumPos - PREFETCH_NEIGHBOR_ALBUMS);
     const end = Math.min(
       albumIds.length - 1,
@@ -162,15 +198,16 @@ export const useAlbumLightbox = (
     const toLoad: string[] = [];
     for (let i = start; i <= end; i += 1) {
       const id = albumIds[i];
+      const flightKey = `${loadScopeId}:${id}`;
       if (
         albums[id] === undefined &&
         unavailableAlbums[id] !== true &&
-        !inFlightRef.current.has(id)
+        !inFlightRef.current.has(flightKey)
       ) {
         toLoad.push(id);
       }
     }
-    if (toLoad.length === 0) return undefined;
+    if (toLoad.length === 0) return;
 
     const identity = (() => {
       try {
@@ -179,16 +216,21 @@ export const useAlbumLightbox = (
         return undefined;
       }
     })();
-    if (!identity) return undefined;
+    if (!identity) return;
 
-    let active = true;
-    toLoad.forEach(id => inFlightRef.current.add(id));
+    toLoad.forEach(id => inFlightRef.current.add(`${loadScopeId}:${id}`));
+
+    const canCommit = (): boolean =>
+      mountedRef.current &&
+      activeScopeIdRef.current === loadScopeId &&
+      lightboxOpenRef.current;
 
     void Promise.all(
       toLoad.map(async id => {
+        const flightKey = `${loadScopeId}:${id}`;
         try {
-          const images = await loadAlbum(identity, scopeId, id);
-          if (!active) return;
+          const images = await loadAlbum(identity, loadScopeId, id);
+          if (!canCommit()) return;
           if (images.length > 0) {
             setAlbums(current =>
               sameImages(current[id], images)
@@ -199,18 +241,14 @@ export const useAlbumLightbox = (
             setUnavailableAlbums(current => ({ ...current, [id]: true }));
           }
         } catch {
-          if (active) {
+          if (canCommit()) {
             setUnavailableAlbums(current => ({ ...current, [id]: true }));
           }
         } finally {
-          inFlightRef.current.delete(id);
+          inFlightRef.current.delete(flightKey);
         }
       }),
     );
-
-    return () => {
-      active = false;
-    };
   }, [albumIds, albums, scopeId, selectedPhoto, unavailableAlbums]);
 
   const rememberAlbum = useCallback(
@@ -239,6 +277,7 @@ export const useAlbumLightbox = (
   );
 
   const closePhoto = useCallback(() => {
+    lightboxOpenRef.current = false;
     setSelectedPhoto(undefined);
     setUnavailableAlbums({});
     setAlbums(current => pruneOffWindowAlbums(current, visibleMessages));

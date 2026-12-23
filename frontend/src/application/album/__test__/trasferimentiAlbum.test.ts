@@ -29,7 +29,10 @@ import {
   contattoBloccato,
   contattoRimosso,
   notificaMessaggioRichiesta,
+  presenzaContattoCambiata,
+  relazioneDisattivata,
   relayConnesso,
+  relayDisconnesso,
   statoCrittograficoAggiornato,
 } from '../../store/eventi';
 import { feedbackReducer } from '../../store/feedbackSlice';
@@ -494,5 +497,73 @@ describe('trasferimentiAlbum (1:1)', () => {
       'Album ricevuto non valido.',
     );
     expect(saveAlbum).not.toHaveBeenCalled();
+  });
+
+  it('non invia frame album.cancel spuri su peer offline, relayDisconnesso, relazioneDisattivata, contattoRimosso o contattoBloccato', async () => {
+    // Given
+    const { store, relay } = setup();
+    const sentFrames: Array<{ type: string; id: string }> = [];
+    vi.mocked(relay.inviaMessaggio).mockImplementation((_peer, body) => {
+      sentFrames.push(JSON.parse(body) as { type: string; id: string });
+    });
+
+    const triggerEvents: Array<{ name: string; fire: () => void }> = [
+      {
+        name: 'presenzaContattoCambiata offline',
+        fire: () =>
+          store.dispatch(
+            presenzaContattoCambiata({ tacitusId: BOB_ID, online: false }),
+          ),
+      },
+      {
+        name: 'relayDisconnesso',
+        fire: () => store.dispatch(relayDisconnesso()),
+      },
+      {
+        name: 'relazioneDisattivata',
+        fire: () => store.dispatch(relazioneDisattivata(BOB_ID)),
+      },
+      {
+        name: 'contattoRimosso',
+        fire: () => store.dispatch(contattoRimosso(BOB_ID)),
+      },
+      {
+        name: 'contattoBloccato',
+        fire: () => store.dispatch(contattoBloccato(BOB_ID)),
+      },
+    ];
+
+    for (const scenario of triggerEvents) {
+      // Given: un trasferimento in uscita pendente e uno in entrata pendente
+      store.dispatch(relayConnesso());
+      store.dispatch(
+        contattoAssociato({ tacitusId: BOB_ID, nickname: 'bob', online: true }),
+      );
+      sentFrames.length = 0;
+
+      const outgoingPromise = inviaAlbum(BOB_ID, [makeValidWebP(26)]);
+      await vi.waitFor(() =>
+        expect(sentFrames.some(f => f.type === 'album.offer')).toBe(true),
+      );
+      await riceviAlbum(
+        BOB_ID,
+        JSON.stringify({
+          type: 'album.offer',
+          id: crypto.randomUUID(),
+          sizes: [26],
+        }),
+      );
+      sentFrames.length = 0;
+
+      // When: si verifica l'evento di disconnessione / rimozione / blocco
+      scenario.fire();
+      await expect(outgoingPromise).resolves.toBe(false);
+
+      // Then: nessun frame album.cancel viene accodato/inviato
+      expect(
+        sentFrames.filter(f => f.type === 'album.cancel'),
+        `unexpected album.cancel on ${scenario.name}`,
+      ).toEqual([]);
+    }
   });
 });

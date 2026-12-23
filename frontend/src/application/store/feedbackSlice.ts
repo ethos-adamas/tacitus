@@ -20,12 +20,14 @@ const feedbackSlice = createSlice({
     erroreMostrato: (state, { payload }: PayloadAction<string>) => {
       state.errore = payload;
       state.erroreSequenza += 1;
+      state.avviso = undefined;
     },
     erroreNascosto: state => {
       state.errore = undefined;
     },
     avvisoMostrato: (state, { payload }: PayloadAction<string>) => {
       state.avviso = payload;
+      state.errore = undefined;
     },
     avvisoNascosto: state => {
       state.avviso = undefined;

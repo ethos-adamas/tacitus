@@ -1,12 +1,21 @@
 import {
+  useEffect,
+  useId,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
   type ReactElement,
 } from 'react';
+import { ClipboardPaste } from 'lucide-react';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
-import { erroreMostrato } from '../../application/store/feedbackSlice';
-import { useDispatch } from '../../application/store/hooks';
+import { avvisoMostrato } from '../../application/store/feedbackSlice';
+import { useDispatch, useSelector } from '../../application/store/hooks';
+import {
+  canReadClipboard,
+  extractTacitusIdInput,
+  readTextFromClipboard,
+} from '../../infrastructure/contacts/contactLink';
 import { Button } from '../kit/Button';
 import { TextInput } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
@@ -25,41 +34,117 @@ const AddContactDialogBody = ({
   trigger,
 }: AddContactDialogProps) => {
   const dispatch = useDispatch();
+  const connection = useSelector(state => state.connessioneRelay);
   const { creaIntento } = useRelazioni();
+  const inputId = useId();
+  const statusId = useId();
+  const errorId = useId();
+  const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
   const [tacitusIdInserito, setTacitusIdInserito] = useState(
     initialTacitusId ?? '',
   );
   const [submitError, setSubmitError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const canPaste = canReadClipboard();
+  const isOnline = connection === 'online';
+  const connectionStatus =
+    connection === 'connecting'
+      ? 'Connessione in corso…'
+      : connection === 'offline'
+        ? 'Connessione assente.'
+        : undefined;
+  const modalDescription = initialTacitusId
+    ? 'Hai aperto un link di contatto: conferma per inviare la richiesta.'
+    : 'Inserisci un Tacitus ID o incolla un link di contatto.';
+  const describedByIds = [
+    connectionStatus ? statusId : undefined,
+    submitError ? errorId : undefined,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   const changeTacitusId = (event: ChangeEvent<HTMLInputElement>) => {
     setTacitusIdInserito(event.target.value);
+    if (submitError) setSubmitError(undefined);
   };
 
-  const close = () => {
+  const resetAndClose = () => {
     setTacitusIdInserito('');
     setSubmitError(undefined);
     onClose();
   };
 
+  const handleCancel = () => {
+    if (submitting || submittingRef.current) return;
+    resetAndClose();
+  };
+
   const changeOpen = (nextOpen: boolean) => {
-    if (!nextOpen) close();
+    if (!nextOpen && !submitting && !submittingRef.current) {
+      resetAndClose();
+    }
+  };
+
+  const pasteClipboard = async () => {
+    if (submitting || submittingRef.current) return;
+    try {
+      const raw = (await readTextFromClipboard()).trim();
+      if (!mountedRef.current) return;
+      if (!raw) {
+        setSubmitError('Gli appunti sono vuoti.');
+        return;
+      }
+      try {
+        setTacitusIdInserito(extractTacitusIdInput(raw));
+      } catch {
+        setTacitusIdInserito(raw);
+      }
+      setSubmitError(undefined);
+    } catch {
+      if (!mountedRef.current) return;
+      setSubmitError(
+        'Impossibile leggere gli appunti. Incolla manualmente nel campo.',
+      );
+    }
+  };
+
+  const handlePaste = () => {
+    void pasteClipboard();
   };
 
   const submitContact = async () => {
-    if (submitting) return;
+    if (submitting || submittingRef.current || !isOnline) return;
+    if (!tacitusIdInserito.trim()) {
+      setSubmitError('Inserisci un Tacitus ID o un link di contatto.');
+      return;
+    }
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError(undefined);
     try {
       await creaIntento(tacitusIdInserito);
-      close();
+      if (!mountedRef.current) return;
+      dispatch(avvisoMostrato('Richiesta di contatto inviata.'));
+      resetAndClose();
     } catch (reason) {
+      if (!mountedRef.current) return;
       const message =
         reason instanceof Error ? reason.message : 'Tacitus ID non valido.';
       setSubmitError(message);
-      dispatch(erroreMostrato(message));
     } finally {
-      setSubmitting(false);
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -74,33 +159,61 @@ const AddContactDialogBody = ({
       onOpenChange={changeOpen}
       trigger={trigger}
       title="Aggiungi contatto"
-      description="Inserisci un Tacitus ID o incolla un link di contatto."
+      description={modalDescription}
+      closeDisabled={submitting}
       footer={
         <div className="dialog-actions">
-          <Button type="button" onClick={close}>
+          <Button type="button" onClick={handleCancel} disabled={submitting}>
             Annulla
           </Button>
           <Button
             type="submit"
             form="add-contact-form"
             variant="primary"
-            disabled={submitting}>
-            Aggiungi
+            disabled={submitting || !isOnline}>
+            {submitting ? 'Invio…' : 'Aggiungi'}
           </Button>
         </div>
       }>
-      <form id="add-contact-form" onSubmit={submit}>
-        <label className="field-label">
-          Tacitus ID
+      <form id="add-contact-form" onSubmit={submit} noValidate>
+        <div className="add-contact-field">
+          <div className="add-contact-label-row">
+            <label htmlFor={inputId}>Tacitus ID</label>
+            {canPaste && (
+              <Button
+                type="button"
+                variant="secondary"
+                className="add-contact-paste"
+                onClick={handlePaste}
+                disabled={submitting}
+                aria-label="Incolla dagli appunti">
+                <ClipboardPaste size={15} aria-hidden="true" />
+                Incolla
+              </Button>
+            )}
+          </div>
           <TextInput
+            id={inputId}
             value={tacitusIdInserito}
             onChange={changeTacitusId}
             placeholder="00000-00000-00000-00000-000000 o link"
             required
+            disabled={submitting}
+            aria-invalid={Boolean(submitError)}
+            aria-describedby={describedByIds || undefined}
             autoFocus
           />
-        </label>
-        {submitError && <p role="alert">{submitError}</p>}
+        </div>
+        {connectionStatus && (
+          <p id={statusId} className="settings-help" role="status">
+            {connectionStatus}
+          </p>
+        )}
+        {submitError && (
+          <p id={errorId} className="error" role="alert">
+            {submitError}
+          </p>
+        )}
       </form>
     </Modal>
   );

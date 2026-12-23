@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import {
   act,
   cleanup,
@@ -8,12 +9,17 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
 import { createTestStore } from '../../../application/store/store';
-import { offertaAlbumRicevuta } from '../../../application/store/albumSlice';
+import {
+  offertaAlbumRicevuta,
+  offertaFileRicevuta,
+} from '../../../application/store/albumSlice';
+import { chatArchiviataAlternata } from '../../../application/store/chatArchiviateSlice';
 import { chatFissataAlternata } from '../../../application/store/chatFissateSlice';
 import {
   partecipanteChiamataGruppoUscito,
   statoChiamataGruppoImpostato,
 } from '../../../application/store/chiamateSlice';
+import { conversazioneSelezionata } from '../../../application/store/conversazioniSlice';
 import { dispositivoLocaleImpostato } from '../../../application/store/dispositiviSlice';
 import {
   contattoAssociato,
@@ -25,11 +31,16 @@ import {
   messaggioGruppoRicevuto,
   messaggioInviato,
   messaggioRicevuto,
+  relayConnesso,
   richiestaContattoRicevuta,
   sessioneSicuraStabilita,
 } from '../../../application/store/eventi';
 import { gruppoCreato } from '../../../application/store/gruppiSlice';
-import { pannelloContattiAlternato } from '../../../application/store/navigazioneSlice';
+import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import {
+  pannelloContattiAlternato,
+  vistaArchivioImpostata,
+} from '../../../application/store/navigazioneSlice';
 import {
   contattoNicknameLocaleImpostato,
   intentoCreato,
@@ -115,6 +126,7 @@ describe('elenco delle Conversazioni', () => {
     const relay = createMockRelay();
     registraRelay(relay);
     const store = createTestStore();
+    store.dispatch(relayConnesso());
     store.dispatch(
       intentoCreato({
         tacitusId: groupTargetId,
@@ -399,12 +411,13 @@ describe('elenco delle Conversazioni', () => {
     expect(expandButton.querySelector('svg')).toBe(iconSvg);
   });
 
-  it('mostra una richiesta di contatto ricevuta e consente Accetta, Rifiuta e Blocca', () => {
+  it('mostra una richiesta di contatto ricevuta e consente Accetta (con apertura chat), Rifiuta e Blocca con conferma', () => {
     // Given
     const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
     const relay = createMockRelay();
     registraRelay(relay);
     const store = createTestStore();
+    store.dispatch(relayConnesso());
     store.dispatch(
       richiestaContattoRicevuta({
         tacitusId: bobId,
@@ -425,43 +438,75 @@ describe('elenco delle Conversazioni', () => {
       expect(screen.getByText('bob')).toBeDefined();
       expect(screen.getByText('Richiesta di contatto')).toBeDefined();
 
-      // When: clicca Accetta
-      fireEvent.click(screen.getByRole('button', { name: 'Accetta' }));
+      // When: clicca Accetta due volte rapidamente prima della risposta del server -> invia una sola volta e poi apre la chat
+      const acceptButton = screen.getByRole('button', {
+        name: 'Accetta',
+      }) as HTMLButtonElement;
+      fireEvent.click(acceptButton);
+      fireEvent.click(acceptButton);
+      expect(acceptButton.disabled).toBe(true);
+      expect(relay.rispondiRichiestaContatto).toHaveBeenCalledTimes(1);
       expect(relay.rispondiRichiestaContatto).toHaveBeenCalledWith(
         bobId,
         'accept',
       );
+      act(() => {
+        store.dispatch(
+          contattoAssociato({
+            tacitusId: bobId,
+            nickname: 'bob',
+            online: true,
+          }),
+        );
+      });
+      expect(store.getState().conversazioni.idConversazioneAttiva).toBe(bobId);
+
+      // Given: nuova richiesta da rifiutare da un altro utente
+      const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+      act(() => {
+        store.dispatch(
+          richiestaContattoRicevuta({
+            tacitusId: carolId,
+            nickname: 'carol',
+            creatoIl: 1_700_000_001,
+          }),
+        );
+      });
 
       // When: clicca Rifiuta
       fireEvent.click(screen.getByRole('button', { name: 'Rifiuta' }));
       expect(relay.rispondiRichiestaContatto).toHaveBeenCalledWith(
-        bobId,
+        carolId,
         'decline',
       );
       expect(
-        store.getState().relazioni.richiesteRicevute[bobId],
+        store.getState().relazioni.richiesteRicevute[carolId],
       ).toBeUndefined();
 
       // Given: nuova richiesta da bloccare
       act(() => {
         store.dispatch(
           richiestaContattoRicevuta({
-            tacitusId: bobId,
-            nickname: 'bob',
-            creatoIl: 1_700_000_001,
+            tacitusId: carolId,
+            nickname: 'carol',
+            creatoIl: 1_700_000_002,
           }),
         );
       });
 
-      // When: clicca Blocca
+      // When: clicca Blocca -> apre conferma e blocca solo dopo conferma esplicita
       fireEvent.click(screen.getByRole('button', { name: 'Blocca' }));
+      expect(store.getState().relazioni.blocchi[carolId]).toBeUndefined();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Blocca definitivamente' }),
+      );
 
       // Then
       expect(relay.rispondiRichiestaContatto).toHaveBeenCalledWith(
-        bobId,
+        carolId,
         'block',
       );
-      expect(store.getState().relazioni.blocchi[bobId]).toBeDefined();
+      expect(store.getState().relazioni.blocchi[carolId]).toBeDefined();
     } finally {
       rimuoviRelay(relay);
     }
@@ -470,7 +515,8 @@ describe('elenco delle Conversazioni', () => {
   it('mostra badge ! per richiesta di contatto con sidebar ridotta e apre il dialog da #add=', async () => {
     // Given
     const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
-    window.history.replaceState(null, '', `/#add=${bobId}`);
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    window.history.replaceState(null, '', `/#add=${carolId}`);
     const store = createTestStore();
     store.dispatch(
       richiestaContattoRicevuta({
@@ -493,7 +539,7 @@ describe('elenco delle Conversazioni', () => {
       const input = (await screen.findByLabelText(
         'Tacitus ID',
       )) as HTMLInputElement;
-      expect(input.value).toBe(bobId);
+      expect(input.value).toBe(carolId);
       fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
 
       // Then: la sidebar ridotta mostra il badge ! sulla richiesta
@@ -514,6 +560,300 @@ describe('elenco delle Conversazioni', () => {
       clearPendingContactLink();
       window.history.replaceState(null, '', '/');
     }
+  });
+
+  it('disabilita Accetta, Rifiuta e Annulla richiesta quando la connessione non è online', () => {
+    // Given: connessione offline con richiesta in entrata e intento in uscita
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const carolId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const store = createTestStore();
+    store.dispatch(
+      richiestaContattoRicevuta({
+        tacitusId: bobId,
+        nickname: 'bob',
+        creatoIl: 1_700_000_000,
+      }),
+    );
+    store.dispatch(intentoDiContattoCreato(carolId));
+
+    // When
+    render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    // Then
+    expect(
+      (screen.getByRole('button', { name: 'Accetta' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Rifiuta' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Annulla richiesta',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
+  it('pre-verifica i deep link #add= per contatti bloccati, richieste già inviate, richieste già ricevute e link non validi', () => {
+    // Given
+    const blockedId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const intentId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+    const incomingId = parseTacitusId('4J4FZ-8R397-2RM8G-S59W2-S160ME');
+    const store = createTestStore();
+    store.dispatch(contattoBloccato(blockedId));
+    store.dispatch(intentoDiContattoCreato(intentId));
+    store.dispatch(
+      richiestaContattoRicevuta({
+        tacitusId: incomingId,
+        nickname: 'dina',
+        creatoIl: 1_700_000_000,
+      }),
+    );
+    store.dispatch(pannelloContattiAlternato());
+
+    try {
+      render(
+        <Provider store={store}>
+          <ConversationList />
+        </Provider>,
+      );
+
+      // When: apre #add= di un contatto bloccato
+      act(() => {
+        window.history.replaceState(null, '', `/#add=${blockedId}`);
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      });
+
+      // Then
+      expect(store.getState().feedback.errore).toBe(
+        'Hai bloccato questo contatto. Sbloccalo dall’elenco per aggiungerlo.',
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      // When: apre #add= di un intento già inviato
+      act(() => {
+        window.history.replaceState(null, '', `/#add=${intentId}`);
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      });
+
+      // Then
+      expect(store.getState().feedback.avviso).toBe(
+        'Richiesta già inviata a questo contatto.',
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      // When: apre #add= di una richiesta già ricevuta (mentre la sidebar è ridotta)
+      act(() => {
+        window.history.replaceState(null, '', `/#add=${incomingId}`);
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      });
+
+      // Then: espande la sidebar, mostra l'avviso e non apre AddContactDialog
+      expect(store.getState().navigazione.contattiRidotti).toBe(false);
+      expect(store.getState().feedback.avviso).toBe(
+        'Hai già una richiesta da questo contatto.',
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      // When: apre #add= malformato/non valido
+      act(() => {
+        window.history.replaceState(null, '', '/#add=non-valido-%');
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      });
+
+      // Then: mostra errore e ripulisce l'hash
+      expect(store.getState().feedback.errore).toBe(
+        'Link di contatto non valido.',
+      );
+      expect(window.location.hash).toBe('');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+      clearPendingContactLink();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('gestisce in StrictMode il deep link #add= verso una richiesta in ingresso uscendo dall’archivio, chiudendo la chat mobile e focalizzando la riga via rAF', () => {
+    // Given: viewport mobile con chat attiva, vista archivio aperta, sidebar ridotta e richiesta in arrivo da Dina
+    const origInnerWidth = Object.getOwnPropertyDescriptor(
+      window,
+      'innerWidth',
+    );
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation(cb => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+    const cancelRafSpy = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation(() => undefined);
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 390,
+    });
+
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const dinaId = parseTacitusId('4J4FZ-8R397-2RM8G-S59W2-S160ME');
+    const store = createTestStore();
+    store.dispatch(relayConnesso());
+    store.dispatch(
+      contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+    );
+    store.dispatch(
+      chatArchiviataAlternata({
+        chiave: chiaveChatContatto(bobId),
+        aggiornatoIl: 1_000,
+      }),
+    );
+    store.dispatch(vistaArchivioImpostata(true));
+    store.dispatch(pannelloContattiAlternato());
+    store.dispatch(conversazioneSelezionata(bobId));
+    store.dispatch(
+      richiestaContattoRicevuta({
+        tacitusId: dinaId,
+        nickname: 'dina',
+        creatoIl: 1_700_000_000,
+      }),
+    );
+    window.history.replaceState(null, '', `/#add=${dinaId}`);
+
+    try {
+      // When: monta sotto StrictMode
+      render(
+        <StrictMode>
+          <Provider store={store}>
+            <ConversationList />
+          </Provider>
+        </StrictMode>,
+      );
+
+      // Then: esce dall'archivio, espande la sidebar, chiude la chat mobile e mostra l'avviso breve
+      expect(store.getState().navigazione.archivioAperto).toBe(false);
+      expect(store.getState().navigazione.contattiRidotti).toBe(false);
+      expect(
+        store.getState().conversazioni.idConversazioneAttiva,
+      ).toBeUndefined();
+      expect(store.getState().feedback.avviso).toBe(
+        'Hai già una richiesta da questo contatto.',
+      );
+      expect(rafCallbacks.length).toBeGreaterThan(0);
+
+      // When: esegue il frame differito
+      act(() => {
+        const next = rafCallbacks.pop();
+        next?.(16);
+      });
+
+      // Then: il focus è sul pulsante Accetta della riga di Dina
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: 'Accetta' }),
+      );
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+      if (origInnerWidth) {
+        Object.defineProperty(window, 'innerWidth', origInnerWidth);
+      }
+      clearPendingContactLink();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('non perde l’errore di link non valido montando ConversationList in StrictMode', () => {
+    // Given
+    const store = createTestStore();
+    window.history.replaceState(null, '', '/#add=non-valido-%');
+
+    try {
+      // When
+      render(
+        <StrictMode>
+          <Provider store={store}>
+            <ConversationList />
+          </Provider>
+        </StrictMode>,
+      );
+
+      // Then
+      expect(store.getState().feedback.errore).toBe(
+        'Link di contatto non valido.',
+      );
+      expect(window.location.hash).toBe('');
+    } finally {
+      clearPendingContactLink();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('mostra pulsanti rapidi nello stato vuoto della sidebar e segnala File da accettare / Allegati da accettare sulle conversazioni', async () => {
+    // Given: identità pronta con 0 chat
+    const aliceId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'alice', tacitusId: aliceId }),
+    );
+
+    render(
+      <Provider store={store}>
+        <ConversationList />
+      </Provider>,
+    );
+
+    // Then: nello stato vuoto sono presenti entrambi i pulsanti rapidi
+    const shareButton = screen.getByRole('button', {
+      name: 'Condividi il mio link',
+    });
+    expect(shareButton).toBeDefined();
+    expect(
+      screen.getAllByRole('button', { name: 'Aggiungi contatto' }).length,
+    ).toBeGreaterThanOrEqual(2);
+
+    // When: clicca Condividi il mio link
+    fireEvent.click(shareButton);
+
+    // Then: apre ShareIdentityDialog
+    expect(
+      await screen.findByRole('dialog', { name: 'Il tuo contatto Tacitus' }),
+    ).toBeDefined();
+
+    // When: arriva un contatto con offerta file pendente
+    act(() => {
+      store.dispatch(
+        contattoAssociato({ tacitusId: bobId, nickname: 'Bob', online: true }),
+      );
+      store.dispatch(sessioneSicuraStabilita(bobId));
+      store.dispatch(
+        offertaFileRicevuta({
+          tacitusId: bobId,
+          id: 'file-1',
+          name: 'report.pdf',
+          size: 1024,
+        }),
+      );
+    });
+
+    // Then: mostra "File da accettare"
+    expect(screen.getByText('File da accettare')).toBeDefined();
+
+    // When: arriva anche un'offerta album contemporanea
+    act(() => {
+      store.dispatch(
+        offertaAlbumRicevuta({ tacitusId: bobId, id: 'alb-2', count: 1 }),
+      );
+    });
+
+    // Then: mostra "Allegati da accettare"
+    expect(screen.getByText('Allegati da accettare')).toBeDefined();
   });
 
   it('avvolge il nome del gruppo in .group-row-title con icona silenziato, usa Online e non espone Principale offline', () => {

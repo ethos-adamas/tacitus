@@ -16,6 +16,7 @@ import {
   Send,
   Trash2,
 } from 'lucide-react';
+import { pauseAllVoicePlayers } from '../../infrastructure/media/voicePlaybackCoordinator';
 import {
   createVoiceRecordingSession,
   formatVoiceDuration,
@@ -214,6 +215,7 @@ export const useVoiceRecorderState = ({
       ) {
         return;
       }
+      pauseAllVoicePlayers();
       clearHintTimer();
       setHintMessage(undefined);
       const attemptId = ++attemptIdRef.current;

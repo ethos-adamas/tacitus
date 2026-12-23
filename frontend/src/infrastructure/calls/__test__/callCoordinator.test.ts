@@ -12,6 +12,10 @@ import { chiavePartecipanteChiamata } from '../../../domain/chiamate';
 import { parseGroupId } from '../../../domain/gruppi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import { fromBase64Url, toBase64Url } from '../../encoding/base64Url';
+import {
+  registerActiveVoicePlayer,
+  unregisterActiveVoicePlayer,
+} from '../../media/voicePlaybackCoordinator';
 import type { RelayCommands } from '../../relay/relayConnection';
 import type { CallRingtoneController } from '../callRingtone';
 import { createCallCoordinator, type CallCryptoPort } from '../callCoordinator';
@@ -3356,5 +3360,231 @@ describe('callCoordinator & webrtcAdapter', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('avvia il watchdog 12s sul peer 1:1 polite su ICE failed terminando la chiamata se non recupera, e lo annulla se ICE torna connected', async () => {
+    // Given: chiamata 1:1 stabilita dove Bob è il peer polite (BOB_ID > ALICE_ID)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const alice = createTestHarness({
+        tacitusId: ALICE_ID,
+        deviceId: 'dev-a',
+        fingerprint: ALICE_FP,
+        registerSiblingReceiver: () => {},
+      });
+      const bob = createTestHarness({
+        tacitusId: BOB_ID,
+        deviceId: 'dev-b',
+        fingerprint: BOB_FP,
+        registerSiblingReceiver: () => {},
+      });
+
+      await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+      const invite = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+      bob.manager.gestisciChiamataRicevuta({
+        fromId: ALICE_ID,
+        fromDeviceId: 'dev-a',
+        callId: invite.callId,
+        video: false,
+        body: invite.body,
+      });
+      await bob.manager.accettaChiamataInArrivo({ video: false });
+      const bobPc = bob.webrtc.peerConnections[0];
+      bobPc.emitConnectionState('connected');
+
+      // When: ICE fallisce su Bob (polite), poi recupera a connected prima dei 12s
+      bobPc.emitConnectionState('failed');
+      await vi.advanceTimersByTimeAsync(6_000);
+      bobPc.emitConnectionState('connected');
+      await vi.advanceTimersByTimeAsync(12_000);
+
+      // Then: il watchdog è stato annullato e la chiamata resta attiva
+      expect(bob.store.getState().chiamate.chiamataAttiva).toBeDefined();
+
+      // When: ICE fallisce di nuovo su Bob senza alcun recupero per 12s
+      bobPc.emitConnectionState('failed');
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(bob.store.getState().chiamate.chiamataAttiva).toBeDefined();
+
+      await vi.advanceTimersByTimeAsync(1);
+
+      // Then: il watchdog termina la chiamata 1:1 pulitamente
+      expect(bob.store.getState().chiamate.chiamataAttiva).toBeUndefined();
+
+      alice.manager.dispose();
+      bob.manager.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serializza cambiaDispositivoAudio e ferma le tracce del nuovo microfono se la chiamata termina durante getUserMedia', async () => {
+    // Given: chiamata 1:1 attiva e cambiaDispositivoAudio con getUserMedia pendente
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      registerSiblingReceiver: () => {},
+    });
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+
+    let resolveReplacement: ((stream: MediaStream) => void) | undefined;
+    const replacementTrack = createFakeTrack('audio', 'late-mic');
+    const replacementStream = createFakeStream([replacementTrack]);
+    vi.spyOn(alice.webrtc.adapter, 'getUserMedia').mockImplementationOnce(
+      () =>
+        new Promise<MediaStream>(resolve => {
+          resolveReplacement = resolve;
+        }),
+    );
+
+    // When: avvia cambio microfono e chiude la chiamata prima che getUserMedia risolva
+    const switchPromise = alice.manager.cambiaDispositivoAudio('mic-2');
+    await vi.waitFor(() => expect(resolveReplacement).toBeDefined());
+    alice.manager.terminaChiamata('hangup');
+    resolveReplacement?.(replacementStream);
+    await expect(switchPromise).resolves.toBeUndefined();
+
+    // Then: nessun TypeError, la traccia del microfono arrivata tardi viene fermata subito
+    expect(replacementTrack.stopped).toBe(true);
+    expect(alice.manager.getLocalStream()).toBeUndefined();
+
+    alice.manager.dispose();
+  });
+
+  it('mette in pausa tutti i player vocali all avvio/accettazione di chiamate 1:1 e ingresso in chiamata di gruppo', async () => {
+    // Given: un player vocale registrato nel coordinatore
+    const pauseSpy = vi.fn();
+    registerActiveVoicePlayer('voice-msg-test', pauseSpy);
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      registerSiblingReceiver: () => {},
+    });
+    const bob = createTestHarness({
+      tacitusId: BOB_ID,
+      deviceId: 'dev-b',
+      fingerprint: BOB_FP,
+      registerSiblingReceiver: () => {},
+    });
+
+    try {
+      // When: Alice avvia una chiamata 1:1
+      await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+
+      // Then
+      expect(pauseSpy).toHaveBeenCalledTimes(1);
+
+      // When: Bob accetta la chiamata 1:1
+      const invite = alice.relay.inviaInvitoChiamata.mock.calls[0][0];
+      bob.manager.gestisciChiamataRicevuta({
+        fromId: ALICE_ID,
+        fromDeviceId: 'dev-a',
+        callId: invite.callId,
+        video: false,
+        body: invite.body,
+      });
+      await bob.manager.accettaChiamataInArrivo({ video: false });
+
+      // Then
+      expect(pauseSpy).toHaveBeenCalledTimes(2);
+
+      // When: Alice termina e partecipa a una chiamata di gruppo
+      alice.manager.terminaChiamata('hangup');
+      await alice.manager.entraChiamataGruppo(GROUP_ID, { video: false });
+
+      // Then
+      expect(pauseSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      unregisterActiveVoicePlayer('voice-msg-test');
+      alice.manager.dispose();
+      bob.manager.dispose();
+    }
+  });
+
+  it('mostra un messaggio italiano semplice (senza gergo DTLS/SDP) se l offerta SDP locale manca di impronta', async () => {
+    // Given: adapter WebRTC che produce un SDP privo di a=fingerprint
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      registerSiblingReceiver: () => {},
+    });
+    vi.spyOn(
+      alice.webrtc.adapter,
+      'createPeerConnection',
+    ).mockImplementationOnce(() => {
+      const pc = createFakePeerConnection('', false);
+      pc.port.createOffer = vi.fn(async () => ({
+        type: 'offer' as const,
+        sdp: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=no-fp\r\n',
+      }));
+      return pc.port;
+    });
+
+    // When
+    const started = await alice.manager.avviaChiamataContatto(BOB_ID, {
+      video: false,
+    });
+
+    // Then
+    expect(started).toBe(false);
+    expect(alice.store.getState().chiamate.erroreChiamata).toBe(
+      'Impossibile avviare la chiamata sicura. Riprova.',
+    );
+    alice.manager.dispose();
+  });
+
+  it('riapplica lo stato audioMuto aggiornato in cambiaDispositivoAudio se l utente silenzia il microfono durante replaceTrack (I5)', async () => {
+    // Given: chiamata 1:1 attiva con sender audio la cui replaceTrack resta pendente
+    const alice = createTestHarness({
+      tacitusId: ALICE_ID,
+      deviceId: 'dev-a',
+      fingerprint: ALICE_FP,
+      registerSiblingReceiver: () => {},
+    });
+    await alice.manager.avviaChiamataContatto(BOB_ID, { video: false });
+
+    const alicePc = alice.webrtc.peerConnections[0];
+    const audioSender = alicePc.port
+      .getSenders()
+      .find(sender => sender.track?.kind === 'audio');
+    expect(audioSender).toBeDefined();
+
+    let resolveReplaceTrack: (() => void) | undefined;
+    const origReplaceTrack = audioSender!.replaceTrack.bind(audioSender!);
+    audioSender!.replaceTrack = vi.fn(
+      (nextTrack: MediaStreamTrack | null) =>
+        new Promise<void>(resolve => {
+          resolveReplaceTrack = () => {
+            void origReplaceTrack(nextTrack).then(resolve);
+          };
+        }),
+    );
+
+    const replacementTrack = createFakeTrack('audio', 'switched-mic');
+    const replacementStream = createFakeStream([replacementTrack]);
+    vi.spyOn(alice.webrtc.adapter, 'getUserMedia').mockResolvedValueOnce(
+      replacementStream,
+    );
+
+    // When: cambia microfono mentre l'audio non è muto, poi attiva il muto prima che replaceTrack termini
+    const switchPromise = alice.manager.cambiaDispositivoAudio('mic-2');
+    await vi.waitFor(() => expect(resolveReplaceTrack).toBeDefined());
+    await alice.manager.alternaMicrofono();
+    expect(alice.store.getState().chiamate.chiamataAttiva?.audioMuto).toBe(
+      true,
+    );
+    resolveReplaceTrack?.();
+    await switchPromise;
+
+    // Then: la nuova traccia aggiunta a localStream rispetta lo stato muto aggiornato (enabled === false)
+    const activeAudioTracks = alice.manager.getLocalStream()?.getAudioTracks();
+    expect(activeAudioTracks).toHaveLength(1);
+    expect(activeAudioTracks?.[0]).toBe(replacementTrack);
+    expect(replacementTrack.enabled).toBe(false);
+
+    alice.manager.dispose();
   });
 });

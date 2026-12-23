@@ -1015,10 +1015,9 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
     await laptop.page
       .getByRole('button', { name: 'Invia', exact: true })
       .click();
-    await toblavoro.page
-      .locator('#conversation-list')
-      .getByRole('button', { name: /daniele_ph, Online/ })
-      .click();
+    await expect(
+      toblavoro.page.locator('.conversation-title h2'),
+    ).toContainText('daniele_ph', { timeout: 15_000 });
     await expect(
       toblavoro.page.getByText('funziona dopo unione', { exact: true }),
     ).toBeVisible({ timeout: 15_000 });

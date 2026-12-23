@@ -26,7 +26,10 @@ import {
 } from '../../../domain/gruppi';
 import type { BundleMigrazione } from '../../../domain/mergeIdentita';
 import { MAX_RECONNECT_RECEIPTS } from '../../../domain/relazioni';
-import { type EventoLogSync } from '../../../domain/sincronizzazioneDispositivi';
+import {
+  MAX_HLC_DRIFT_MS,
+  type EventoLogSync,
+} from '../../../domain/sincronizzazioneDispositivi';
 import { parseTacitusId, type TacitusId } from '../../../domain/tacitusId';
 import {
   getSiblingCallTransport,
@@ -3405,5 +3408,93 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
       scopeId: bobId,
       assetId: missingAlbumId,
     });
+  });
+
+  it('clampa un delta remoto con timestamp 2099 e trasmette sempre l operazione locale appena accodata per (originDeviceId, seq) senza dirottamenti (B2)', async () => {
+    // Given: due dispositivi sincronizzati con syncKey stabilita
+    const store = createTestStore();
+    const syncKey = await setupOnlineTwoSymmetricDevices(store);
+    const nowBefore = Date.now();
+    const skewedRemoteEntry: EventoLogSync = {
+      originDeviceId: BETA_DEVICE_ID,
+      seq: 1,
+      hlc: {
+        wallMs: Date.UTC(2099, 0, 1),
+        counter: 99,
+        deviceId: BETA_DEVICE_ID,
+      },
+      op: {
+        kind: 'messaggio.salvato',
+        messaggio: {
+          id: 'remote-2099-msg',
+          direzione: 'inviato',
+          testo: 'Dal futuro 2099',
+          creatoIl: nowBefore,
+        },
+      },
+    };
+
+    // When: riceve il delta remoto nel 2099 e poi l'utente salva un messaggio locale
+    const remoteDeltaBody = await encryptSyncPayload(syncKey, {
+      kind: 'sync.delta',
+      entries: [skewedRemoteEntry],
+    });
+    store.dispatch(
+      syncDispositivoRicevuto({
+        fromDeviceId: BETA_DEVICE_ID,
+        syncKind: 'delta',
+        body: remoteDeltaBody,
+      }),
+    );
+    await flushMicrotasks(8);
+    sentSyncFrames = [];
+
+    store.dispatch(
+      messaggioSalvatoAggiunto({
+        id: 'local-after-2099',
+        direzione: 'inviato',
+        testo: 'Nota locale autentica',
+        creatoIl: Date.now(),
+      }),
+    );
+    await flushMicrotasks(8);
+
+    // Then: il timestamp remoto in logSync è stato clamped e il delta inviato al peer è esattamente l'op locale (non quella remota)
+    const storedRemote = store
+      .getState()
+      .dispositivi.logSync.find(
+        entry => entry.originDeviceId === BETA_DEVICE_ID && entry.seq === 1,
+      );
+    expect(storedRemote).toBeDefined();
+    expect(storedRemote!.hlc.wallMs).toBeLessThanOrEqual(
+      Date.now() + MAX_HLC_DRIFT_MS,
+    );
+    const sentEnvelopes = (
+      await Promise.all(
+        sentSyncFrames
+          .filter(f => f.syncKind === 'delta')
+          .map(async f =>
+            parseDecryptedEnvelope(await decryptSyncPayload(syncKey, f.body)),
+          ),
+      )
+    ).filter(env => env !== undefined);
+    const localDelta = sentEnvelopes.find(
+      env =>
+        env.kind === 'sync.delta' &&
+        env.entries.some(
+          entry =>
+            entry.originDeviceId === ALPHA_DEVICE_ID &&
+            entry.op.kind === 'messaggio.salvato' &&
+            entry.op.messaggio.id === 'local-after-2099',
+        ),
+    );
+    expect(localDelta).toBeDefined();
+    expect(
+      sentEnvelopes.some(
+        env =>
+          env.kind === 'sync.delta' &&
+          env.entries.some(entry => entry.originDeviceId === BETA_DEVICE_ID),
+      ),
+    ).toBe(false);
   });
 });

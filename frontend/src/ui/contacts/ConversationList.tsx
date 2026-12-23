@@ -20,6 +20,7 @@ import {
   PenLine,
   Pin,
   Plus,
+  QrCode,
   Search,
   ShieldBan,
   ShieldCheck,
@@ -35,8 +36,15 @@ import { useAzioniGruppi } from '../../application/hooks/useGruppi';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import type { ConnessioneRelay } from '../../application/store/connessioneRelaySlice';
-import { messaggiSalvatiSelezionati } from '../../application/store/eventi';
-import { erroreMostrato } from '../../application/store/feedbackSlice';
+import { conversazioneSelezionata } from '../../application/store/conversazioniSlice';
+import {
+  gruppoSelezionato,
+  messaggiSalvatiSelezionati,
+} from '../../application/store/eventi';
+import {
+  avvisoMostrato,
+  erroreMostrato,
+} from '../../application/store/feedbackSlice';
 import {
   navigazioneMessaggioRichiesta,
   pannelloContattiAlternato,
@@ -61,9 +69,8 @@ import {
 } from '../../domain/relazioni';
 import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import {
-  capturePendingContactLink,
+  capturePendingContactLinkResult,
   clearPendingContactLink,
-  readPendingContactLink,
 } from '../../infrastructure/contacts/contactLink';
 import {
   readArchiveRowCollapsed,
@@ -72,6 +79,7 @@ import {
 import type { SearchChatKind } from '../../infrastructure/search/messageSearchIndex';
 import GlobalSearchPanel from '../conversation/GlobalSearchPanel';
 import { Button } from '../kit/Button';
+import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { CheckboxField } from '../kit/Fields';
 import ArchivedChatsRow from './ArchivedChatsRow';
 import ChatContextMenu from './ChatContextMenu';
@@ -88,6 +96,7 @@ const readIsMobileViewport = (): boolean =>
 
 const CreateGroupDialog = lazy(() => import('../groups/CreateGroupDialog'));
 const AddContactDialog = lazy(() => import('./AddContactDialog'));
+const ShareIdentityDialog = lazy(() => import('./ShareIdentityDialog'));
 
 type RowContextHandlers = {
   onContextMenu: (
@@ -104,10 +113,11 @@ type RowContextHandlers = {
 };
 
 type IntentRowProps = {
+  isOnline: boolean;
   tacitusId: TacitusId;
 };
 
-const IntentRow = memo(({ tacitusId }: IntentRowProps) => {
+const IntentRow = memo(({ isOnline, tacitusId }: IntentRowProps) => {
   const { annullaIntento } = useRelazioni();
   const nicknameContestoGruppo = useSelector(
     state => state.relazioni.intenti[tacitusId]?.nicknameContestoGruppo,
@@ -151,6 +161,7 @@ const IntentRow = memo(({ tacitusId }: IntentRowProps) => {
         type="button"
         variant="ghost"
         className="icon-button"
+        disabled={!isOnline}
         onClick={cancel}
         aria-label={cancelLabel}
         title={cancelLabel}>
@@ -184,6 +195,17 @@ const ConversationRow = memo(
     tacitusId,
   }: ConversationRowProps) => {
     const fotoInAttesa = useSelector(state => !!state.album.offerte[tacitusId]);
+    const fileInAttesa = useSelector(
+      state => !!state.album.offerteFile[tacitusId],
+    );
+    const offertaInAttesaLabel =
+      fotoInAttesa && fileInAttesa
+        ? 'Allegati da accettare'
+        : fotoInAttesa
+          ? 'Foto da accettare'
+          : fileInAttesa
+            ? 'File da accettare'
+            : undefined;
     const select = () => onSelect(tacitusId);
     const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) =>
       onContextMenu(chiave, event);
@@ -200,7 +222,7 @@ const ConversationRow = memo(
         className={`contact ${stato} ${attiva ? 'selected' : ''}`}
         data-chat-row={chiave}
         aria-current={attiva ? 'true' : undefined}
-        aria-label={`${accessibleName}, ${label}${fissata ? ', fissata' : ''}${fotoInAttesa ? ', foto da accettare' : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
+        aria-label={`${accessibleName}, ${label}${fissata ? ', fissata' : ''}${offertaInAttesaLabel ? `, ${offertaInAttesaLabel.toLowerCase()}` : ''}${nonLetti > 0 ? `, ${nonLetti} non letti` : ''}`}
         title={`${accessibleName} · ${label}${fissata ? ' · fissata' : ''}`}
         onClick={select}
         onContextMenu={handleContextMenu}
@@ -229,7 +251,7 @@ const ConversationRow = memo(
             )}
           </span>
           <small className={`contact-state ${stato}`}>{label}</small>
-          {fotoInAttesa && <small>Foto da accettare</small>}
+          {offertaInAttesaLabel && <small>{offertaInAttesaLabel}</small>}
         </span>
         {nonLetti > 0 && <b className="unread">{nonLetti}</b>}
       </Button>
@@ -533,8 +555,9 @@ const BlockedRow = memo(({ tacitusId }: BlockedRowProps) => {
 
 type ContactRequestRowProps = {
   collapsed: boolean;
+  isOnline: boolean;
   richiesta: RichiestaContattoRicevuta;
-  onAccept: (tacitusId: TacitusId) => void;
+  onAccept: (tacitusId: TacitusId) => boolean;
   onDecline: (tacitusId: TacitusId) => void;
   onBlock: (tacitusId: TacitusId) => void;
   onExpand: () => void;
@@ -543,13 +566,32 @@ type ContactRequestRowProps = {
 const ContactRequestRow = memo(
   ({
     collapsed,
+    isOnline,
     onAccept,
     onBlock,
     onDecline,
     onExpand,
     richiesta,
   }: ContactRequestRowProps) => {
-    const accept = () => onAccept(richiesta.tacitusId);
+    const [accepting, setAccepting] = useState(false);
+    const acceptingRef = useRef(false);
+
+    useEffect(() => {
+      if (!isOnline && acceptingRef.current) {
+        acceptingRef.current = false;
+        setAccepting(false);
+      }
+    }, [isOnline]);
+
+    const accept = () => {
+      if (acceptingRef.current || !isOnline) return;
+      acceptingRef.current = true;
+      setAccepting(true);
+      if (!onAccept(richiesta.tacitusId)) {
+        acceptingRef.current = false;
+        setAccepting(false);
+      }
+    };
     const decline = () => onDecline(richiesta.tacitusId);
     const block = () => onBlock(richiesta.tacitusId);
     const initial = richiesta.nickname[0]?.toUpperCase() ?? '?';
@@ -577,6 +619,7 @@ const ContactRequestRow = memo(
           type="button"
           variant="ghost"
           className="contact contact-request"
+          data-request-id={richiesta.tacitusId}
           aria-label={expandLabel}
           title={expandLabel}
           onClick={onExpand}>
@@ -590,18 +633,31 @@ const ContactRequestRow = memo(
     return (
       <div
         className="contact contact-request"
+        data-request-id={richiesta.tacitusId}
         title={`Richiesta di contatto da ${richiesta.nickname}`}>
         {content}
         <div className="contact-request-actions">
-          <Button type="button" variant="primary" onClick={accept}>
+          <Button
+            type="button"
+            variant="primary"
+            disabled={!isOnline || accepting}
+            onClick={accept}>
             Accetta
           </Button>
-          <Button type="button" onClick={decline}>
+          <Button type="button" disabled={!isOnline} onClick={decline}>
             Rifiuta
           </Button>
-          <Button type="button" variant="danger" onClick={block}>
-            Blocca
-          </Button>
+          <ConfirmDialog
+            trigger={
+              <Button type="button" variant="danger">
+                Blocca
+              </Button>
+            }
+            title="Bloccare questa identità?"
+            description={`Bloccare ${richiesta.nickname}? Non potrà più inviarti richieste di contatto.`}
+            confirmLabel="Blocca definitivamente"
+            onConfirm={block}
+          />
         </div>
       </div>
     );
@@ -612,16 +668,25 @@ const ConversationList = () => {
   const dispatch = useDispatch();
   const collapsed = useSelector(state => state.navigazione.contattiRidotti);
   const connection = useSelector(state => state.connessioneRelay);
-  const mioTacitusId = useSelector(state =>
+  const isOnline = connection === 'online';
+  const localIdentity = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
-      ? state.identitaLocale.identita.tacitusId
+      ? state.identitaLocale.identita
       : undefined,
+  );
+  const mioTacitusId = localIdentity?.tacitusId;
+  const contattiMap = useSelector(state => state.relazioni.contatti);
+  const blocchiMap = useSelector(state => state.relazioni.blocchi);
+  const intentiMap = useSelector(state => state.relazioni.intenti);
+  const richiesteRicevuteMap = useSelector(
+    state => state.relazioni.richiesteRicevute,
   );
   const { seleziona, voci } = useElencoConversazioni();
   const invitiRicevuti = useSelector(selectInvitiGruppoRicevuti);
   const { accettaInvito, rifiutaInvito, selezionaGruppo } = useAzioniGruppi();
   const { accettaRichiesta, bloccaRichiesta, rifiutaRichiesta } =
     useRelazioni();
+  const pendingAutoOpenIdRef = useRef<TacitusId | undefined>(undefined);
   const { alternaFissaChat, fissate, recenti, riordinaChatFissate } =
     useChatFissate();
   const {
@@ -716,27 +781,59 @@ const ConversationList = () => {
     isDraggingRef.current = isDragging;
   }, [isDragging]);
 
-  const [initialLinkId] = useState<TacitusId | undefined>(
-    () => capturePendingContactLink() ?? readPendingContactLink(),
-  );
-  const [initialLinkIsContact] = useState(
-    () =>
-      !!initialLinkId &&
-      allChats.some(
-        voce =>
-          voce.tipo === 'conversazione' && voce.tacitusId === initialLinkId,
-      ),
-  );
-  const shouldOpenInitialDialog =
-    !!initialLinkId && initialLinkId !== mioTacitusId && !initialLinkIsContact;
-
-  const [dialogOpen, setDialogOpen] = useState(() => shouldOpenInitialDialog);
+  const [dialogOpen, setDialogOpen] = useState(false);
   const [prefilledTacitusId, setPrefilledTacitusId] = useState<
     TacitusId | undefined
-  >(() => (shouldOpenInitialDialog ? initialLinkId : undefined));
+  >(undefined);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearchFocusTrigger, setGlobalSearchFocusTrigger] = useState(0);
+  const focusFrameRef = useRef<number | undefined>(undefined);
+
+  const handleAcceptRequest = useCallback(
+    (tacitusId: TacitusId): boolean => {
+      if (accettaRichiesta(tacitusId)) {
+        pendingAutoOpenIdRef.current = tacitusId;
+        return true;
+      }
+      return false;
+    },
+    [accettaRichiesta],
+  );
+
+  useEffect(() => {
+    const targetId = pendingAutoOpenIdRef.current;
+    if (!targetId) return;
+    if (contattiMap[targetId]) {
+      pendingAutoOpenIdRef.current = undefined;
+      seleziona(targetId);
+      return;
+    }
+    if (!richiesteRicevuteMap[targetId]) {
+      pendingAutoOpenIdRef.current = undefined;
+    }
+  }, [contattiMap, richiesteRicevuteMap, seleziona]);
+
+  const focusIncomingRequestRow = useCallback((targetId: TacitusId) => {
+    if (focusFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(focusFrameRef.current);
+    }
+    focusFrameRef.current = window.requestAnimationFrame(() => {
+      focusFrameRef.current = undefined;
+      const list = listRef.current;
+      if (!list || !list.isConnected) return;
+      const row = list.querySelector<HTMLElement>(
+        `[data-request-id="${targetId}"]`,
+      );
+      if (!row) return;
+      row.scrollIntoView?.({ block: 'nearest' });
+      const target =
+        row.querySelector<HTMLButtonElement>('button:not(:disabled)') ??
+        (row.matches('button:not(:disabled)') ? row : null);
+      target?.focus();
+    });
+  }, []);
 
   const openGlobalSearch = useCallback(() => {
     if (collapsed) {
@@ -801,46 +898,97 @@ const ConversationList = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [openGlobalSearch]);
 
-  useEffect(() => {
-    if (!initialLinkId) return;
+  const linkContextRef = useRef({
+    allChats,
+    blocchiMap,
+    collapsed,
+    contattiMap,
+    intentiMap,
+    isMobile,
+    mioTacitusId,
+    richiesteRicevuteMap,
+  });
+  useLayoutEffect(() => {
+    linkContextRef.current = {
+      allChats,
+      blocchiMap,
+      collapsed,
+      contattiMap,
+      intentiMap,
+      isMobile,
+      mioTacitusId,
+      richiesteRicevuteMap,
+    };
+  }, [
+    allChats,
+    blocchiMap,
+    collapsed,
+    contattiMap,
+    intentiMap,
+    isMobile,
+    mioTacitusId,
+    richiesteRicevuteMap,
+  ]);
+
+  const processPendingContactLink = useCallback(() => {
+    const result = capturePendingContactLinkResult();
+    if (result.kind === 'none') return;
+    if (result.kind === 'invalid') {
+      dispatch(erroreMostrato('Link di contatto non valido.'));
+      return;
+    }
+    const targetId = result.tacitusId;
     clearPendingContactLink();
-    if (initialLinkId === mioTacitusId) {
+    const current = linkContextRef.current;
+    if (targetId === current.mioTacitusId) {
       dispatch(erroreMostrato('Questo è il tuo link di contatto.'));
       return;
     }
-    if (initialLinkIsContact) {
-      seleziona(initialLinkId);
+    if (
+      current.contattiMap[targetId] ||
+      current.allChats.some(
+        voce => voce.tipo === 'conversazione' && voce.tacitusId === targetId,
+      )
+    ) {
+      seleziona(targetId);
+      return;
     }
-  }, [dispatch, initialLinkId, initialLinkIsContact, mioTacitusId, seleziona]);
-
-  const allChatsRef = useRef(allChats);
-  useEffect(() => {
-    allChatsRef.current = allChats;
-  }, [allChats]);
-
-  useEffect(() => {
-    const handleHashChange = () => {
-      const targetId = capturePendingContactLink();
-      if (!targetId) return;
-      clearPendingContactLink();
-      if (targetId === mioTacitusId) {
-        dispatch(erroreMostrato('Questo è il tuo link di contatto.'));
-        return;
+    if (current.blocchiMap[targetId]) {
+      dispatch(
+        erroreMostrato(
+          'Hai bloccato questo contatto. Sbloccalo dall’elenco per aggiungerlo.',
+        ),
+      );
+      return;
+    }
+    if (current.intentiMap[targetId]) {
+      dispatch(avvisoMostrato('Richiesta già inviata a questo contatto.'));
+      return;
+    }
+    if (current.richiesteRicevuteMap[targetId]) {
+      impostaVistaArchivio(false);
+      if (current.collapsed) {
+        dispatch(pannelloContattiImpostato(false));
       }
-      if (
-        allChatsRef.current.some(
-          voce => voce.tipo === 'conversazione' && voce.tacitusId === targetId,
-        )
-      ) {
-        seleziona(targetId);
-        return;
+      if (current.isMobile) {
+        dispatch(conversazioneSelezionata(undefined));
+        dispatch(gruppoSelezionato(undefined));
+        dispatch(messaggiSalvatiSelezionati(false));
       }
-      setPrefilledTacitusId(targetId);
-      setDialogOpen(true);
-    };
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
-  }, [dispatch, mioTacitusId, seleziona]);
+      dispatch(avvisoMostrato('Hai già una richiesta da questo contatto.'));
+      focusIncomingRequestRow(targetId);
+      return;
+    }
+    setPrefilledTacitusId(targetId);
+    setDialogOpen(true);
+  }, [dispatch, focusIncomingRequestRow, impostaVistaArchivio, seleziona]);
+
+  useEffect(() => {
+    processPendingContactLink();
+    window.addEventListener('hashchange', processPendingContactLink);
+    return () =>
+      window.removeEventListener('hashchange', processPendingContactLink);
+  }, [processPendingContactLink]);
 
   const openDialog = useCallback(() => {
     setPrefilledTacitusId(undefined);
@@ -850,6 +998,8 @@ const ConversationList = () => {
     setDialogOpen(false);
     setPrefilledTacitusId(undefined);
   }, []);
+  const openShareDialog = useCallback(() => setShareDialogOpen(true), []);
+  const closeShareDialog = useCallback(() => setShareDialogOpen(false), []);
   const openGroupDialog = useCallback(() => setGroupDialogOpen(true), []);
   const closeGroupDialog = useCallback(() => setGroupDialogOpen(false), []);
   const toggleContacts = useCallback(
@@ -997,6 +1147,16 @@ const ConversationList = () => {
               />
             </Suspense>
           )}
+          {shareDialogOpen && localIdentity && (
+            <Suspense fallback={null}>
+              <ShareIdentityDialog
+                open={shareDialogOpen}
+                onClose={closeShareDialog}
+                nickname={localIdentity.nickname}
+                tacitusId={localIdentity.tacitusId}
+              />
+            </Suspense>
+          )}
           {!collapsed && globalSearchOpen && (
             <GlobalSearchPanel
               open={globalSearchOpen}
@@ -1019,17 +1179,35 @@ const ConversationList = () => {
             />
           )}
           {isEmpty ? (
-            <p className="empty">
-              Condividi il tuo QR o aggiungi il Tacitus ID di una persona.
-            </p>
+            <div className="empty conversation-list-empty">
+              <p>
+                Condividi il tuo QR o aggiungi il Tacitus ID di una persona.
+              </p>
+              <div className="empty-quick-actions">
+                {localIdentity && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={openShareDialog}>
+                    <QrCode size={16} aria-hidden="true" />
+                    Condividi il mio link
+                  </Button>
+                )}
+                <Button type="button" onClick={openDialog}>
+                  <Plus size={16} aria-hidden="true" />
+                  Aggiungi contatto
+                </Button>
+              </div>
+            </div>
           ) : (
             <>
               {richiesteRicevute.map(richiesta => (
                 <ContactRequestRow
                   key={richiesta.tacitusId}
                   collapsed={collapsed}
+                  isOnline={isOnline}
                   richiesta={richiesta}
-                  onAccept={accettaRichiesta}
+                  onAccept={handleAcceptRequest}
                   onDecline={rifiutaRichiesta}
                   onBlock={bloccaRichiesta}
                   onExpand={toggleContacts}
@@ -1046,7 +1224,11 @@ const ConversationList = () => {
                 />
               ))}
               {intenti.map(voce => (
-                <IntentRow key={voce.tacitusId} tacitusId={voce.tacitusId} />
+                <IntentRow
+                  key={voce.tacitusId}
+                  isOnline={isOnline}
+                  tacitusId={voce.tacitusId}
+                />
               ))}
               {fissate.length > 0 && (
                 <div

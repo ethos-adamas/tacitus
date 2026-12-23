@@ -484,14 +484,30 @@
   width: 100%;
 }
 
-.identity-link-hint {
-  margin: 0 0 20px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--rail);
-  color: var(--text);
-  font: 400 14px/22px var(--font-reading);
+.add-contact-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.add-contact-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.add-contact-paste {
+  flex: none;
+  white-space: nowrap;
+  min-height: 44px;
+  padding: 0 12px;
+}
+
+.add-contact-field > input {
+  width: 100%;
+  min-width: 0;
 }
 
 .contact-identity {
@@ -929,10 +945,30 @@
   overflow-wrap: anywhere;
 }
 
-.identity-card > p {
+.identity-card > p:where(:not(.identity-link-hint):not(.error)) {
   margin-bottom: 24px;
   color: var(--muted);
   font: 15px/24px var(--font-reading);
+}
+
+.identity-card > p.identity-subtitle {
+  margin-bottom: 8px;
+}
+
+.identity-card > p.identity-privacy-note {
+  margin-bottom: 20px;
+  color: var(--muted);
+  font: 400 13px/20px var(--font-reading);
+}
+
+.identity-link-hint {
+  margin: 0 0 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--rail);
+  color: var(--text);
+  font: 400 14px/22px var(--font-reading);
 }
 
 .identity-setup-tabs {
@@ -943,6 +979,10 @@
   display: grid;
   gap: 18px;
   width: min(100%, 420px);
+}
+
+.app-lock-card > .identity-link-hint {
+  margin: 0;
 }
 
 .app-lock-identity {
@@ -1545,9 +1585,17 @@
     box-shadow: none;
   }
 
+  .back-requests-badge {
+    border: 1px solid ButtonText;
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+
   .changelog-dialog-status,
   .changelog-status-badge,
   .changelog-release-new,
+  .identity-link-hint,
   .project-github-link,
   .photo-viewer-feedback {
     border: 1px solid ButtonText;

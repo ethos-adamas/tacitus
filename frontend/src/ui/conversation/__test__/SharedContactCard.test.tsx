@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   contattoAssociato,
   invioContattoCondivisoRichiesto,
+  richiestaContattoRicevuta,
 } from '../../../application/store/eventi';
 import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
 import { contattoNicknameLocaleImpostato } from '../../../application/store/relazioniSlice';
@@ -21,10 +23,14 @@ import {
 } from '../../../infrastructure/messaging/contenutiMessaggio';
 import { SharedContactCard, ShareContactPicker } from '../SharedContactCard';
 
-const creaIntentoMock = vi.fn();
+const { accettaRichiestaMock, creaIntentoMock } = vi.hoisted(() => ({
+  accettaRichiestaMock: vi.fn(() => true),
+  creaIntentoMock: vi.fn(),
+}));
 
 vi.mock('../../../application/hooks/useRelazioni', () => ({
   useRelazioni: () => ({
+    accettaRichiesta: accettaRichiestaMock,
     creaIntento: creaIntentoMock,
   }),
 }));
@@ -76,8 +82,10 @@ describe('SharedContactCard & chat.contact E2EE payload', () => {
     // When: Daniele clicca Aggiungi contatto
     fireEvent.click(screen.getByRole('button', { name: 'Aggiungi contatto' }));
 
-    // Then: parte la richiesta PoW verso Piero
-    expect(creaIntentoMock).toHaveBeenCalledWith(PIERO_ID);
+    // Then: parte la richiesta PoW verso Piero includendo il nickname per l'IntentRow
+    expect(creaIntentoMock).toHaveBeenCalledWith(PIERO_ID, {
+      nicknameContestoGruppo: 'piero',
+    });
 
     // When: la scheda rappresenta la propria identità
     rerender(
@@ -388,5 +396,86 @@ describe('SharedContactCard & chat.contact E2EE payload', () => {
     // Then: la modale si chiude e invoca onCloseAutoFocus
     expect(screen.queryByRole('dialog')).toBeNull();
     await waitFor(() => expect(onCloseAutoFocus).toHaveBeenCalledTimes(1));
+  });
+
+  it('mostra Accetta richiesta con guardia anti doppio-clic e mostra Invio… mentre invia una nuova richiesta', async () => {
+    // Given: richiesta in ingresso da Piero
+    const store = createTestStore();
+    store.dispatch(
+      identitaLocaleDisponibile({ nickname: 'daniele', tacitusId: DANIELE_ID }),
+    );
+    store.dispatch({ type: 'relay/connesso' });
+    store.dispatch(
+      richiestaContattoRicevuta({
+        tacitusId: PIERO_ID,
+        nickname: 'piero',
+        creatoIl: 1_700_000_000,
+      }),
+    );
+
+    render(
+      <Provider store={store}>
+        <SharedContactCard
+          contatto={{ tacitusId: PIERO_ID, nickname: 'piero' }}
+        />
+      </Provider>,
+    );
+
+    // When: clicca Accetta richiesta due volte rapidamente
+    const acceptButton = screen.getByRole('button', {
+      name: 'Accetta richiesta',
+    }) as HTMLButtonElement;
+    fireEvent.click(acceptButton);
+    fireEvent.click(acceptButton);
+
+    // Then: invoca accettaRichiesta una sola volta e disabilita il pulsante
+    expect(acceptButton.disabled).toBe(true);
+    expect(accettaRichiestaMock).toHaveBeenCalledTimes(1);
+    expect(accettaRichiestaMock).toHaveBeenCalledWith(PIERO_ID);
+    expect(creaIntentoMock).not.toHaveBeenCalled();
+    expect(store.getState().feedback.avviso).toBe(
+      'Richiesta di piero accettata.',
+    );
+
+    // Given: contatto senza richiesta pendente e invio PoW pendente
+    cleanup();
+    let resolveAdd!: () => void;
+    creaIntentoMock.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveAdd = resolve;
+        }),
+    );
+    const freshStore = createTestStore();
+    freshStore.dispatch(
+      identitaLocaleDisponibile({ nickname: 'daniele', tacitusId: DANIELE_ID }),
+    );
+    freshStore.dispatch({ type: 'relay/connesso' });
+
+    render(
+      <Provider store={freshStore}>
+        <SharedContactCard
+          contatto={{ tacitusId: PIERO_ID, nickname: 'piero' }}
+        />
+      </Provider>,
+    );
+
+    // When: clicca Aggiungi contatto
+    fireEvent.click(screen.getByRole('button', { name: 'Aggiungi contatto' }));
+
+    // Then: il pulsante mostra Invio… ed è disabilitato fino al completamento
+    const busyButton = (await screen.findByRole('button', {
+      name: 'Invio…',
+    })) as HTMLButtonElement;
+    expect(busyButton.disabled).toBe(true);
+    expect(creaIntentoMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveAdd();
+      await Promise.resolve();
+    });
+    expect(freshStore.getState().feedback.avviso).toBe(
+      'Richiesta di contatto inviata a piero.',
+    );
   });
 });

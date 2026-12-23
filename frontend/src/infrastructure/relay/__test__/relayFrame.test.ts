@@ -84,7 +84,7 @@ describe('frame del Relay', () => {
       devices: [],
     });
     expect(syncedEvent).toEqual({ tipo: 'conferma', richiesta: 'req-1' });
-    expect(parseInvalid).toThrow('Frame ricevuto non valido.');
+    expect(parseInvalid).toThrow('Risposta imprevista dal servizio. Riprova.');
   });
 
   it('rifiuta il frame al trust boundary quando manca un campo richiesto', () => {
@@ -99,7 +99,7 @@ describe('frame del Relay', () => {
     const parse = () => parseRelayFrame(frame);
 
     // Then
-    expect(parse).toThrow('Frame ricevuto non valido.');
+    expect(parse).toThrow('Risposta imprevista dal servizio. Riprova.');
   });
 
   it('valida anche i campi dei frame gestiti internamente dal Relay', () => {
@@ -110,7 +110,7 @@ describe('frame del Relay', () => {
     const parse = () => parseRelayFrame(frame);
 
     // Then
-    expect(parse).toThrow('Frame ricevuto non valido.');
+    expect(parse).toThrow('Risposta imprevista dal servizio. Riprova.');
   });
 
   it('parsa tutti i frame group.* dal relay e rifiuta quelli con campi non validi', () => {
@@ -174,7 +174,7 @@ describe('frame del Relay', () => {
       richiesta: 'req-msg',
     });
     expect(() => parseRelayFrame(badEpoch)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
   });
 
@@ -246,7 +246,7 @@ describe('frame del Relay', () => {
     });
     expect('vapidPublicKey' in parsedAuthReadyNullVapid).toBe(false);
     expect(() => parseRelayFrame(invalidAuthReady)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
     expect(parsedSubscribed).toEqual({
       tipo: 'push-iscritto',
@@ -257,10 +257,10 @@ describe('frame del Relay', () => {
       richiesta: 'req-push-2',
     });
     expect(() => parseRelayFrame(blankSubscribed)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
     expect(() => parseRelayFrame(emptyUnsubscribed)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
   });
 
@@ -364,10 +364,10 @@ describe('frame del Relay', () => {
       queuedCount: 2,
     });
     expect(() => parseRelayFrame(invalidOnline)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
     expect(() => parseRelayFrame(badQueuedCount)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
   });
 
@@ -415,7 +415,7 @@ describe('frame del Relay', () => {
       tacitusId: '2G2DX-6P175-0PJ6E-Q37T0-Q94YJC',
     });
     expect(() => parseRelayFrame(invalidReceived)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
   });
 
@@ -482,7 +482,7 @@ describe('frame del Relay', () => {
       aggiornatoIl: 33_000,
     });
     expect(() => parseRelayFrame(zeroTimestamp)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
   });
 
@@ -539,10 +539,10 @@ describe('frame del Relay', () => {
       tacitusId: '3G3DX-6P175-0PJ6E-Q37T0-Q94YJC',
     });
     expect(() => parseRelayFrame(authReadyOverflowTs)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
     expect(() => parseRelayFrame(authReadyBadBlocked)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
   });
 
@@ -588,7 +588,7 @@ describe('frame del Relay', () => {
       richiesta: 'req-sync-3',
     });
     expect(() => parseRelayFrame(sentBadDelivered)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
   });
 
@@ -600,13 +600,13 @@ describe('frame del Relay', () => {
 
     // When / Then
     expect(() => parseRelayFrame(v4Frame)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
     expect(() => parseRelayFrame(v6Frame)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
     expect(() => parseRelayFrame(missingVersion)).toThrow(
-      'Frame ricevuto non valido.',
+      'Risposta imprevista dal servizio. Riprova.',
     );
   });
 
@@ -681,7 +681,7 @@ describe('frame del Relay', () => {
             ...extra,
           }),
         ),
-      ).toThrow('Frame ricevuto non valido.');
+      ).toThrow('Risposta imprevista dal servizio. Riprova.');
     }
   });
 
@@ -863,7 +863,7 @@ describe('frame del Relay', () => {
     ];
     for (const bad of invalidFrames) {
       expect(() => parseRelayFrame(JSON.stringify(bad))).toThrow(
-        'Frame ricevuto non valido.',
+        'Risposta imprevista dal servizio. Riprova.',
       );
     }
   });
@@ -1018,7 +1018,7 @@ describe('frame del Relay', () => {
     ];
     for (const bad of invalidFrames) {
       expect(() => parseRelayFrame(JSON.stringify(bad))).toThrow(
-        'Frame ricevuto non valido.',
+        'Risposta imprevista dal servizio. Riprova.',
       );
     }
   });
@@ -1137,7 +1137,7 @@ describe('frame del Relay', () => {
           expires_at: 1_740_000_600,
         }),
       ),
-    ).toThrow('Frame ricevuto non valido.');
+    ).toThrow('Risposta imprevista dal servizio. Riprova.');
     expect(() =>
       parseRelayFrame(
         JSON.stringify({
@@ -1147,6 +1147,6 @@ describe('frame del Relay', () => {
           dissolution_signature: toBase64Url(new Uint8Array(64).fill(1)),
         }),
       ),
-    ).toThrow('Frame ricevuto non valido.');
+    ).toThrow('Risposta imprevista dal servizio. Riprova.');
   });
 });

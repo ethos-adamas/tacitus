@@ -65,6 +65,10 @@ import {
   relazioniReducer,
 } from '../../store/relazioniSlice';
 import {
+  clearActiveLockKey,
+  setActiveLockKey,
+} from '../../../infrastructure/security/appLock';
+import {
   flushPendingPersistence,
   registerPersistenzaListeners,
 } from '../persistenzaListeners';
@@ -1062,8 +1066,61 @@ describe('persistenza della Messaggistica', () => {
       },
     );
   });
+
+  it('non invoca enqueueStateSave se appLockAttivo è true ma la lockKey in memoria è assente', async () => {
+    // Given
+    vi.useFakeTimers();
+    clearActiveLockKey();
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(middleware.startListening as StartListening);
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefaultMiddleware =>
+        getDefaultMiddleware().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        appLockAttivo: true,
+        autoLockMinutes: 5,
+      }),
+    );
+    vi.mocked(enqueueStateSave).mockClear();
+
+    // When: azione persistibile mentre activeLockKey è undefined
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: ALICE_ID,
+        nickname: 'alice',
+        online: true,
+      }),
+    );
+    flushPendingPersistence();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    // Then: nessuna scrittura non cifrata avviata
+    expect(enqueueStateSave).not.toHaveBeenCalled();
+
+    // When: chiave attiva ripristinata
+    const fakeKey = {} as CryptoKey;
+    setActiveLockKey(fakeKey);
+    store.dispatch(bozzaAggiornata({ tacitusId: ALICE_ID, bozza: 'ok' }));
+    flushPendingPersistence();
+
+    // Then: il salvataggio procede normalmente
+    expect(enqueueStateSave).toHaveBeenCalledTimes(1);
+    clearActiveLockKey();
+  });
 });
 
 afterEach(() => {
+  clearActiveLockKey();
   vi.useRealTimers();
 });

@@ -9,6 +9,10 @@ import type { LocalIdentity } from '../../../infrastructure/identity/localIdenti
 import { encryptVoiceBlob } from '../../../infrastructure/media/voiceCrypto';
 import type { RecordedVoiceClip } from '../../../infrastructure/media/voiceRecorder';
 import {
+  resetVoiceCacheConnection,
+  saveCachedVoiceBlob as realSaveCachedVoiceBlob,
+} from '../../../infrastructure/persistence/voiceCache';
+import {
   clearPendingSavedVoiceUploads,
   flushPendingSavedVoiceUploads,
   getPendingSavedVoiceUploadIds,
@@ -48,7 +52,9 @@ const createSampleClip = (): RecordedVoiceClip => ({
 describe('voiceMessaging', () => {
   afterEach(() => {
     clearPendingSavedVoiceUploads();
+    resetVoiceCacheConnection();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
   it('cifra il clip audio, carica il ciphertext, salva in cache locale e restituisce un MessaggioVocale valido', async () => {
     // Given
@@ -182,6 +188,7 @@ describe('voiceMessaging', () => {
       identity,
       vocale.blobId,
       clip.bytes,
+      { strict: true },
     );
   });
 
@@ -209,6 +216,7 @@ describe('voiceMessaging', () => {
       identity,
       vocale.blobId,
       clip.bytes,
+      { strict: true },
     );
   });
 
@@ -397,5 +405,94 @@ describe('voiceMessaging', () => {
       vocale.blobId,
     );
     expect(Array.from(bytes)).toEqual(Array.from(clip.bytes));
+  });
+
+  it('prepareSavedVoiceMessage propaga gli errori di salvataggio in cache locale quando offline (!uploadedRemotely) evitando note vocali fantasma non riproducibili', async () => {
+    // Given: dispositivo offline e cache IndexedDB che fallisce con QuotaExceededError
+    const identity = await createTestIdentity();
+    const clip = createSampleClip();
+    const saveCachedVoiceBlob = vi
+      .fn()
+      .mockRejectedValue(
+        new DOMException('Quota exceeded', 'QuotaExceededError'),
+      );
+
+    // When / Then: l'errore viene propagato e nessun upload pendente fantasma viene accodato
+    await expect(
+      prepareSavedVoiceMessage(identity, clip, {
+        isOnline: () => false,
+        leggiMediaToken: () => undefined,
+        saveCachedVoiceBlob,
+      }),
+    ).rejects.toThrow('Quota exceeded');
+    expect(getPendingSavedVoiceUploadIds()).toEqual([]);
+  });
+
+  it('prepareSavedVoiceMessage con la vera saveCachedVoiceBlob propaga l errore di una scrittura IndexedDB fallita in modalità strict (B4)', async () => {
+    // Given: un IndexedDB simulato in cui ogni transazione readwrite su blobs abortisce con QuotaExceededError
+    const identity = await createTestIdentity();
+    const clip = createSampleClip();
+    const makeRequest = <T>(value: T): IDBRequest<T> => {
+      const req: { result?: T; onsuccess?: () => void } = {};
+      queueMicrotask(() => {
+        req.result = value;
+        req.onsuccess?.();
+      });
+      return req as unknown as IDBRequest<T>;
+    };
+    const failingIndexedDb = {
+      open: () => {
+        const openReq: {
+          result?: unknown;
+          onupgradeneeded?: () => void;
+          onsuccess?: () => void;
+        } = {};
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => undefined,
+          close: () => undefined,
+          transaction: (_name: string, mode?: IDBTransactionMode) => {
+            const tx: {
+              error?: DOMException | null;
+              oncomplete?: () => void;
+              onabort?: () => void;
+              objectStore: () => unknown;
+            } = {
+              objectStore: () => ({
+                get: () => makeRequest(undefined),
+                getAllKeys: () => makeRequest([]),
+                put: () => {
+                  tx.error = new DOMException(
+                    'Quota exceeded',
+                    'QuotaExceededError',
+                  );
+                  queueMicrotask(() => tx.onabort?.());
+                },
+                delete: () => undefined,
+              }),
+            };
+            void mode;
+            return tx;
+          },
+        };
+        openReq.result = db;
+        queueMicrotask(() => {
+          openReq.onupgradeneeded?.();
+          openReq.onsuccess?.();
+        });
+        return openReq;
+      },
+    };
+    vi.stubGlobal('indexedDB', failingIndexedDb);
+
+    // When / Then: usando la vera saveCachedVoiceBlob senza mock, il fallimento IDB si propaga e nulla viene accodato
+    await expect(
+      prepareSavedVoiceMessage(identity, clip, {
+        isOnline: () => false,
+        leggiMediaToken: () => undefined,
+        saveCachedVoiceBlob: realSaveCachedVoiceBlob,
+      }),
+    ).rejects.toThrow('Quota exceeded');
+    expect(getPendingSavedVoiceUploadIds()).toEqual([]);
   });
 });

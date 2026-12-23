@@ -4,6 +4,7 @@ import {
   SW_NOTIFICATION_CLICK_MESSAGE,
   listenForServiceWorkerNotificationClicks,
   shouldNotify,
+  showContactRequestNotification,
   showGroupNotification,
   showMessageNotification,
 } from '../notifications';
@@ -92,6 +93,16 @@ describe('notifiche', () => {
       expect(closeMock).toHaveBeenCalledTimes(1);
       vi.advanceTimersByTime(DESKTOP_NOTIFICATION_AUTO_CLOSE_MS);
       expect(closeMock).toHaveBeenCalledTimes(1);
+
+      // When: notifica di richiesta di contatto usa copy dedicato zero-PII
+      await showContactRequestNotification(() => undefined);
+
+      // Then
+      expect(created[2].title).toBe('Tacitus');
+      expect(created[2].options).toEqual({
+        body: 'Nuova richiesta di contatto su Tacitus',
+        tag: 'tacitus-contact-request',
+      });
     } finally {
       focusMock.mockRestore();
       vi.unstubAllGlobals();

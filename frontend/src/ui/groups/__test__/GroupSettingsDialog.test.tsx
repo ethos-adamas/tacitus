@@ -1064,6 +1064,37 @@ describe('GroupSettingsDialog', () => {
     await waitFor(() => expect(addErinButton.disabled).toBe(false));
   });
 
+  it('non mostra il toast di successo quando accettaRichiesta restituisce false', () => {
+    // Given: accettaRichiesta segnala fallimento restituendo false
+    accettaRichiesta.mockReturnValueOnce(false);
+    const group = baseGroup({
+      membri: {
+        [aliceId]: { tacitusId: aliceId, nickname: 'alice', epoca: 1 },
+        [bobId]: { tacitusId: bobId, nickname: 'bob', epoca: 1 },
+        [carolId]: { tacitusId: carolId, nickname: 'carol', epoca: 1 },
+      },
+    });
+    const { store } = renderDialog({
+      group,
+      presences: { [aliceId]: true, [bobId]: true, [carolId]: true },
+      isCreator: false,
+      ownId: bobId,
+      ownNickname: 'bob',
+      online: true,
+      contacts: [{ tacitusId: aliceId, nickname: 'alice' }],
+      incomingRequests: [{ tacitusId: carolId, nickname: 'carol' }],
+    });
+
+    // When: clicca Accetta richiesta su carol
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Accetta richiesta di carol' }),
+    );
+
+    // Then: nessun avviso di successo viene emesso nello store
+    expect(accettaRichiesta).toHaveBeenCalledWith(carolId);
+    expect(store.getState().feedback.avviso).toBeUndefined();
+  });
+
   it('riporta il focus dentro GroupSettingsDialog quando Aggiungi membri si chiude dopo aver invitato l’ultimo contatto disponibile', async () => {
     // Given: un solo contatto invitabile (dave) che diventa invitato in attesa al submit
     const store = createTestStore();

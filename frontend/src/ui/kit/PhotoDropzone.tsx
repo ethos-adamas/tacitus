@@ -101,7 +101,7 @@ export const PhotoDropzone = ({
 
     if (disabled) {
       onFilesError(
-        new Error('Il contatto non è pronto per ricevere allegati.'),
+        new Error('Non è possibile inviare allegati in questo momento.'),
       );
       return;
     }

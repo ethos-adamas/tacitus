@@ -22,7 +22,7 @@ const FAST_SWIPE_VELOCITY_PX_PER_MS = 0.35;
 const MAX_VISUAL_OFFSET_PX = 120;
 
 const IGNORED_SELECTOR =
-  '.photo-viewer, .settings-panel, [role="dialog"], [role="alertdialog"], .message-context-backdrop, .emoji-picker-panel, .album-preview-list, input, textarea, select';
+  '.photo-viewer, .settings-panel, [role="dialog"], [role="alertdialog"], .message-context-backdrop, .emoji-picker-panel, .album-preview-list, .voice-player-waveform, .voice-mic-control, .voice-recorder-bar, .call-spotlight-strip, input, textarea, select';
 
 type TouchTrack = {
   startX: number;

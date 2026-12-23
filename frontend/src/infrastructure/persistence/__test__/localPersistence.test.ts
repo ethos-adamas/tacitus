@@ -1,4 +1,25 @@
+import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  flushPendingPersistence,
+  registerPersistenzaListeners,
+} from '../../../application/listeners/persistenzaListeners';
+import { albumReducer } from '../../../application/store/albumSlice';
+import {
+  bozzaAggiornata,
+  conversazioniReducer,
+} from '../../../application/store/conversazioniSlice';
+import {
+  contattoAssociato,
+  messaggioRicevuto,
+} from '../../../application/store/eventi';
+import { feedbackReducer } from '../../../application/store/feedbackSlice';
+import {
+  identitaLocaleDisponibile,
+  identitaLocaleReducer,
+} from '../../../application/store/identitaLocaleSlice';
+import type { StartListening } from '../../../application/store/listenerMiddleware';
+import { relazioniReducer } from '../../../application/store/relazioniSlice';
 import {
   chiaveChatContatto,
   chiaveChatGruppo,
@@ -15,6 +36,7 @@ import {
 import {
   clearActiveLockKey,
   createAppLock,
+  isLockWrappedSnapshot,
   setActiveLockKey,
   unlockAppLock,
 } from '../../security/appLock';
@@ -27,6 +49,7 @@ import {
   enqueueStateSave,
   isStoredStateLocked,
   loadAlbum,
+  loadFile,
   loadIdentity,
   loadState,
   parsePersistedState,
@@ -36,15 +59,18 @@ import {
   saveAppLockRecord,
   saveFile,
   saveIdentity,
+  savePendingMigration,
   saveState,
   updateStoredIdentityNickname,
   type PersistedState,
 } from '../localPersistence';
 import {
+  isLockWrappedVoiceRecord,
   loadCachedVoiceBlob,
   resetVoiceCacheConnection,
   saveCachedVoiceBlob,
   VOICE_CACHE_DB,
+  VOICE_CACHE_STORE,
 } from '../voiceCache';
 
 const makeValidHybridPublicKey = (): Uint8Array => {
@@ -2775,5 +2801,420 @@ describe('snapshot locale cifrato', () => {
     const reloaded = await loadIdentity();
     expect(reloaded?.nickname).toBe('v5_alice');
     expect(reloaded?.publicKey.length).toBe(HYBRID_PUBLIC_KEY_BYTES);
+  });
+
+  it('mantiene tutte le partizioni cifrate con la lockKey catturata quando flushPendingPersistence è seguito subito da clearActiveLockKey (race blocca())', async () => {
+    // Given: App Lock attivo con partizioni cifrate e un salvataggio pendente nel listener di persistenza
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    await saveIdentity(identity);
+    const { record, lockKey } = await createAppLock('passcode-blocca-race', 5);
+    setActiveLockKey(lockKey);
+    await saveAppLockRecord(record);
+
+    const savePromises: Promise<void>[] = [];
+    const middleware = createListenerMiddleware();
+    registerPersistenzaListeners(
+      middleware.startListening as StartListening,
+      undefined,
+      undefined,
+      {
+        getIdentity: () => identity,
+        persistence: {
+          enqueueStateSave: (id, state) => {
+            const op = enqueueStateSave(id, state);
+            savePromises.push(op);
+            return op;
+          },
+          loadPendingMigration: async () => undefined,
+          deletePendingMigration: async () => undefined,
+          updateStoredIdentityNickname: async () => undefined,
+        },
+      },
+    );
+
+    const store = configureStore({
+      reducer: {
+        album: albumReducer,
+        conversazioni: conversazioniReducer,
+        feedback: feedbackReducer,
+        identitaLocale: identitaLocaleReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(middleware.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({
+        tacitusId: identity.tacitusId,
+        nickname: identity.nickname,
+        appLockAttivo: true,
+        autoLockMinutes: 5,
+      }),
+    );
+    store.dispatch(
+      contattoAssociato({
+        tacitusId: CONTACT_A,
+        nickname: 'bob',
+        online: true,
+      }),
+    );
+    await Promise.all(savePromises.splice(0));
+
+    store.dispatch(
+      messaggioRicevuto({
+        tacitusId: CONTACT_A,
+        messaggio: {
+          id: 'msg-before-lock',
+          direzione: 'ricevuto',
+          testo: 'segreto prima del blocco',
+          creatoIl: 1_700_000_000_000,
+        },
+      }),
+    );
+    store.dispatch(
+      bozzaAggiornata({ tacitusId: CONTACT_A, bozza: 'bozza segreta' }),
+    );
+
+    // When: replica esatta della sequenza blocca(): flushPendingPersistence() seguito sincronicamente da clearActiveLockKey()
+    flushPendingPersistence();
+    clearActiveLockKey();
+    await Promise.all(savePromises);
+
+    // Then: ogni partizione scritta su IndexedDB è ancora lock-wrapped (mai in chiaro senza App Lock)
+    const partitions = mem.stores.get('partitions');
+    expect(partitions).toBeDefined();
+    expect(partitions!.size).toBeGreaterThanOrEqual(2);
+    for (const value of partitions!.values()) {
+      expect(isLockWrappedSnapshot(value)).toBe(true);
+    }
+    expect(await isStoredStateLocked()).toBe(true);
+    await expect(loadState(identity)).rejects.toThrow(
+      'App bloccata: inserisci il codice di sblocco.',
+    );
+
+    // And: sbloccando con la lockKey il messaggio e la bozza salvati al momento del blocco sono integri
+    setActiveLockKey(lockKey);
+    const unlocked = await loadState(identity);
+    expect(unlocked?.conversazioni.perContatto[CONTACT_A].bozza).toBe(
+      'bozza segreta',
+    );
+    expect(
+      unlocked?.conversazioni.perContatto[CONTACT_A].messaggi.map(m => m.id),
+    ).toContain('msg-before-lock');
+  });
+
+  it('rifiuta scritture senza lockKey quando App Lock è attivo in IndexedDB senza mai sovrascrivere partizioni non cifrate', async () => {
+    // Given: App Lock attivo su IndexedDB e chiave attiva già azzerata
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const initialState = createMultiPartitionState();
+    await saveIdentity(identity);
+    const { record, lockKey } = await createAppLock('passcode-defense', 5);
+    setActiveLockKey(lockKey);
+    await saveAppLockRecord(record);
+    await saveState(identity, initialState);
+    clearActiveLockKey();
+    resetDatabaseConnection();
+
+    // When / Then: sia saveState sia enqueueStateSave senza lockKey vengono rifiutati
+    await expect(saveState(identity, initialState)).rejects.toThrow(
+      'App bloccata: inserisci il codice di sblocco.',
+    );
+    await expect(enqueueStateSave(identity, initialState)).rejects.toThrow(
+      'App bloccata: inserisci il codice di sblocco.',
+    );
+
+    // And: tutte le partizioni restano lock-wrapped su disco
+    expect(await isStoredStateLocked()).toBe(true);
+    const partitions = mem.stores.get('partitions');
+    for (const value of partitions!.values()) {
+      expect(isLockWrappedSnapshot(value)).toBe(true);
+    }
+  });
+
+  it('mantiene cifratura App Lock e integrità di asset-scope-index quando blocca() azzera lockKey durante saveAlbum/saveFile (B1)', async () => {
+    // Given: App Lock attivo con un album già salvato e indicizzato per CONTACT_A
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    await saveIdentity(identity);
+    const { record, lockKey } = await createAppLock('passcode-assets-b1', 5);
+    setActiveLockKey(lockKey);
+    await saveAppLockRecord(record);
+
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 18, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+      0x38, 0x4c, 5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0,
+    ]);
+    const existingAlbumId = crypto.randomUUID();
+    await saveAlbum(identity, CONTACT_A, existingAlbumId, [webp]);
+
+    // When: avvia saveAlbum e saveFile per CONTACT_B e azzera immediatamente la lockKey (simulando blocca() mid-flight)
+    const inflightAlbumId = crypto.randomUUID();
+    const inflightFileId = crypto.randomUUID();
+    const fileBytes = new Uint8Array([10, 20, 30, 40, 50]);
+    const albumOp = saveAlbum(identity, CONTACT_B, inflightAlbumId, [webp]);
+    const fileOp = saveFile(
+      identity,
+      CONTACT_B,
+      {
+        id: inflightFileId,
+        name: 'segreto.bin',
+        mimeType: 'application/octet-stream',
+        size: fileBytes.length,
+      },
+      fileBytes,
+    );
+    clearActiveLockKey();
+    await Promise.all([albumOp, fileOp]);
+
+    // Then: tutti gli asset e asset-scope-index sono rimasti lock-wrapped su IndexedDB
+    const assetsStore = mem.stores.get('assets')!;
+    expect(assetsStore.size).toBe(3);
+    for (const value of assetsStore.values()) {
+      expect(isLockWrappedSnapshot(value)).toBe(true);
+    }
+    const storedIndex = mem.stores.get('snapshot')?.get('asset-scope-index');
+    expect(isLockWrappedSnapshot(storedIndex)).toBe(true);
+
+    // And: ulteriori scritture o cancellazioni da sessione bloccata (anche dopo resetDatabaseConnection) vengono rifiutate senza corrompere asset-scope-index
+    resetDatabaseConnection();
+    await expect(
+      saveAlbum(identity, CONTACT_B, crypto.randomUUID(), [webp]),
+    ).rejects.toThrow('App bloccata: inserisci il codice di sblocco.');
+    await expect(
+      saveFile(
+        identity,
+        CONTACT_B,
+        {
+          id: crypto.randomUUID(),
+          name: 'blocked.bin',
+          mimeType: 'application/octet-stream',
+          size: 3,
+        },
+        new Uint8Array([1, 2, 3]),
+      ),
+    ).rejects.toThrow('App bloccata: inserisci il codice di sblocco.');
+    await expect(deleteContactAlbums(CONTACT_A)).rejects.toThrow(
+      'App bloccata: inserisci il codice di sblocco.',
+    );
+    expect(
+      isLockWrappedSnapshot(
+        mem.stores.get('snapshot')?.get('asset-scope-index'),
+      ),
+    ).toBe(true);
+
+    // When: sblocca la sessione e cancella gli asset di CONTACT_A tramite indice
+    setActiveLockKey(lockKey);
+    await deleteContactAlbums(CONTACT_A);
+
+    // Then: CONTACT_A è stato rimosso dall'indice intatto, mentre album e file di CONTACT_B sono ancora leggibili
+    await expect(
+      loadAlbum(identity, CONTACT_A, existingAlbumId),
+    ).rejects.toThrow('Foto non disponibili su questo dispositivo.');
+    await expect(
+      loadAlbum(identity, CONTACT_B, inflightAlbumId),
+    ).resolves.toHaveLength(1);
+    const loadedFile = await loadFile(identity, CONTACT_B, inflightFileId);
+    expect(Array.from(loadedFile.bytes)).toEqual(Array.from(fileBytes));
+  });
+
+  it('salta snapshot accodati prima di rewrapEncryptedState (disattivaPasscode / attivaPasscode) evitando partizioni cifrate stantie o errori spuri (I2)', async () => {
+    // Given: stato cifrato con App Lock attivo
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    const initialState = createMultiPartitionState();
+    await saveIdentity(identity);
+    const { record, lockKey } = await createAppLock('passcode-i2-race', 5);
+    setActiveLockKey(lockKey);
+    await saveAppLockRecord(record);
+    await saveState(identity, initialState);
+
+    // When: avvia disattivaPasscode (rewrapEncryptedState -> undefined) e durante il rewrap arriva un enqueueStateSave con vecchia lockKey
+    const stateDuringDisable: PersistedState = {
+      ...initialState,
+      conversazioni: {
+        perContatto: {
+          ...initialState.conversazioni.perContatto,
+          [CONTACT_A]: {
+            ...initialState.conversazioni.perContatto[CONTACT_A],
+            bozza: 'bozza-pre-disable',
+          },
+        },
+      },
+    };
+    const rewrapDisablePromise = rewrapEncryptedState(
+      identity,
+      lockKey,
+      undefined,
+    );
+    const staleDuringDisable = enqueueStateSave(identity, stateDuringDisable);
+    await rewrapDisablePromise;
+    clearActiveLockKey();
+    await deleteAppLockRecord();
+    await expect(staleDuringDisable).resolves.toBeUndefined();
+
+    // Then: nessuna partizione è stata riscritta con la vecchia lockKey dopo lo sblocco
+    expect(await isStoredStateLocked()).toBe(false);
+    resetDatabaseConnection();
+    await expect(loadState(identity)).resolves.toBeDefined();
+
+    // When: ora avvia attivaPasscode (rewrapEncryptedState -> nextLockKey) e durante il rewrap arriva un enqueueStateSave senza lockKey
+    const { record: nextRecord, lockKey: nextLockKey } = await createAppLock(
+      'passcode-i2-enable',
+      5,
+    );
+    const stateDuringEnable: PersistedState = {
+      ...initialState,
+      conversazioni: {
+        perContatto: {
+          ...initialState.conversazioni.perContatto,
+          [CONTACT_A]: {
+            ...initialState.conversazioni.perContatto[CONTACT_A],
+            bozza: 'bozza-pre-enable',
+          },
+        },
+      },
+    };
+    const rewrapEnablePromise = rewrapEncryptedState(
+      identity,
+      undefined,
+      nextLockKey,
+    );
+    const staleDuringEnable = enqueueStateSave(identity, stateDuringEnable);
+    await rewrapEnablePromise;
+    setActiveLockKey(nextLockKey);
+    await saveAppLockRecord(nextRecord);
+
+    // Then: lo snapshot pre-rewrap viene saltato pulitamente (nessun reject / toast errore) e tutte le partizioni restano lock-wrapped
+    await expect(staleDuringEnable).resolves.toBeUndefined();
+    expect(await isStoredStateLocked()).toBe(true);
+    for (const value of mem.stores.get('partitions')!.values()) {
+      expect(isLockWrappedSnapshot(value)).toBe(true);
+    }
+  });
+
+  it('rifiuta savePendingMigration senza lockKey quando il record app-lock è presente in IndexedDB (I2)', async () => {
+    // Given: App Lock salvato in IndexedDB ma sessione bloccata dopo reset connessione
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    await saveIdentity(identity);
+    const { record, lockKey } = await createAppLock('passcode-mig-i2', 5);
+    setActiveLockKey(lockKey);
+    await saveAppLockRecord(record);
+    clearActiveLockKey();
+    resetDatabaseConnection();
+
+    // When / Then: savePendingMigration verifica IDB app-lock e rifiuta senza scrivere in snapshot
+    await expect(
+      savePendingMigration(identity, {
+        version: 1,
+        creatoIl: 1_700_000_000_000,
+        sorgenteTacitusId: ALICE_ID,
+        contatti: [],
+        conversazioni: {},
+        gruppi: {},
+        messaggiSalvati: [],
+      }),
+    ).rejects.toThrow('App bloccata: inserisci il codice di sblocco.');
+    expect(mem.stores.get('snapshot')?.has('pending-migration')).toBeFalsy();
+  });
+
+  it('protegge voiceCache con App Lock e ricifra i vocali in rewrapEncryptedState (I1)', async () => {
+    // Given: un vocale salvato in cache prima dell'attivazione del passcode
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    resetVoiceCacheConnection();
+    const identity = await createTestIdentity();
+    const initialState = createMultiPartitionState();
+    await saveIdentity(identity);
+    await saveState(identity, initialState);
+    const blobId = 'voiceBlobRewrapTest1234';
+    const audioBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 7, 8, 9, 10]);
+    await saveCachedVoiceBlob(identity, blobId, audioBytes);
+
+    // When: attiva App Lock e ricifra tutto lo storage locale incluso voiceCache
+    const { record, lockKey } = await createAppLock('passcode-voice-i1', 5);
+    await rewrapEncryptedState(identity, undefined, lockKey);
+    setActiveLockKey(lockKey);
+    await saveAppLockRecord(record);
+
+    // Then: il record vocale su IndexedDB è lock-wrapped e leggibile quando sbloccato
+    const voiceStore = mem.stores.get(VOICE_CACHE_STORE)!;
+    const wrappedRecord = voiceStore.get(`${identity.tacitusId}:${blobId}`);
+    expect(isLockWrappedVoiceRecord(wrappedRecord)).toBe(true);
+    expect(await loadCachedVoiceBlob(identity, blobId)).toEqual(audioBytes);
+
+    // When: la sessione viene bloccata
+    clearActiveLockKey();
+    resetDatabaseConnection();
+
+    // Then: né lettura né scrittura su voiceCache riescono da sessione bloccata, e il blob resta intatto
+    await expect(loadCachedVoiceBlob(identity, blobId)).rejects.toThrow(
+      'App bloccata: inserisci il codice di sblocco.',
+    );
+    await expect(
+      saveCachedVoiceBlob(identity, 'voiceBlobBlockedWrite123', audioBytes),
+    ).rejects.toThrow('App bloccata: inserisci il codice di sblocco.');
+    expect(voiceStore.has(`${identity.tacitusId}:${blobId}`)).toBe(true);
+
+    // When: disattiva App Lock con rewrapEncryptedState
+    await rewrapEncryptedState(identity, lockKey, undefined);
+    await deleteAppLockRecord();
+    resetDatabaseConnection();
+
+    // Then: il blob vocale è nuovamente decifrato (non lock-wrapped) e leggibile senza lockKey
+    const unwrappedRecord = voiceStore.get(`${identity.tacitusId}:${blobId}`);
+    expect(isLockWrappedVoiceRecord(unwrappedRecord)).toBe(false);
+    expect(await loadCachedVoiceBlob(identity, blobId)).toEqual(audioBytes);
+  });
+
+  it('non sovrascrive mai asset-scope-index se la decifratura fallisce e rifiuta saveAlbum pre-rewrap con lockKey stantia (B1)', async () => {
+    // Given: un album e un asset-scope-index esistenti
+    const mem = createMemoryIndexedDb();
+    vi.stubGlobal('indexedDB', mem.indexedDB);
+    const identity = await createTestIdentity();
+    await saveIdentity(identity);
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 18, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+      0x38, 0x4c, 5, 0, 0, 0, 0x2f, 0, 0, 0, 0, 0,
+    ]);
+    const albumA = crypto.randomUUID();
+    await saveAlbum(identity, CONTACT_A, albumA, [webp]);
+
+    // When: avvia rewrapEncryptedState verso App Lock e nel frattempo accoda un saveAlbum senza lockKey
+    const { lockKey } = await createAppLock('passcode-asset-rewrap', 5);
+    const rewrapPromise = rewrapEncryptedState(identity, undefined, lockKey);
+    const staleAlbumId = crypto.randomUUID();
+    const staleAssetOp = saveAlbum(identity, CONTACT_B, staleAlbumId, [webp]);
+    await rewrapPromise;
+
+    // Then: il saveAlbum accodato pre-rewrap viene rifiutato senza scrivere un asset non protetto da App Lock
+    await expect(staleAssetOp).rejects.toThrow(
+      'Aggiornamento cifratura locale in corso.',
+    );
+    expect(mem.stores.get('assets')?.has(staleAlbumId)).toBe(false);
+
+    // When: con App Lock attivo, corrompe un byte di asset-scope-index (decifratura fallisce) e tenta saveAlbum
+    setActiveLockKey(lockKey);
+    const originalIndex = mem.stores
+      .get('snapshot')
+      ?.get('asset-scope-index') as Uint8Array;
+    const tamperedIndex = new Uint8Array(originalIndex);
+    tamperedIndex[tamperedIndex.length - 1] ^= 0xff;
+    mem.stores.get('snapshot')?.set('asset-scope-index', tamperedIndex);
+
+    await expect(
+      saveAlbum(identity, CONTACT_B, crypto.randomUUID(), [webp]),
+    ).rejects.toThrow();
+
+    // Then: asset-scope-index non è stato sovrascritto da un rebuild silenzioso
+    expect(mem.stores.get('snapshot')?.get('asset-scope-index')).toBe(
+      tamperedIndex,
+    );
   });
 });

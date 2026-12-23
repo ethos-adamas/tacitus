@@ -427,7 +427,7 @@ const GroupConversationContent = ({
       return 'Chiamata già attiva su un altro dispositivo';
     }
     if (connection !== 'online') return 'Connessione al server assente';
-    if (!ready) return 'Sessione sicura del gruppo non ancora pronta';
+    if (!ready) return 'Connessione protetta in corso…';
     return undefined;
   })();
   const callDisabled = callDisabledReason !== undefined;

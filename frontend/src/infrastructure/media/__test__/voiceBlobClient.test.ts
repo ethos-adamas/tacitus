@@ -78,7 +78,7 @@ describe('mediaSessionToken e voiceBlobClient', () => {
     // Given
     const payload = new Uint8Array([9, 8, 7]);
     const cases: Array<[number, RegExp]> = [
-      [401, /sessione media/i],
+      [401, /connessione scaduta/i],
       [413, /troppo grande/i],
       [429, /troppi messaggi vocali/i],
       [503, /temporaneamente non disponibile/i],
@@ -132,7 +132,7 @@ describe('mediaSessionToken e voiceBlobClient', () => {
       uploadEncryptedVoiceBlob(new Uint8Array([1, 2]), {
         fetchImpl: fetchMock,
       }),
-    ).rejects.toThrow(/sessione media non attiva/i);
+    ).rejects.toThrow(/connessione non attiva/i);
     expect(fetchMock).not.toHaveBeenCalled();
 
     fetchMock.mockResolvedValueOnce(

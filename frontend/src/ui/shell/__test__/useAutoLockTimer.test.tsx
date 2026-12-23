@@ -116,4 +116,39 @@ describe('useAutoLockTimer', () => {
     // Then: blocca immediatamente
     expect(onLock).toHaveBeenCalledTimes(1);
   });
+
+  it('non azzera il timer di inattività quando re-render in background ricreano la callback onLock e invoca l ultima callback', () => {
+    // Given: timer configurato a 1 minuto
+    const firstOnLock = vi.fn();
+    const secondOnLock = vi.fn();
+    const thirdOnLock = vi.fn();
+    const { rerender } = render(
+      <AutoLockHarness minutes={1} onLock={firstOnLock} />,
+    );
+
+    // When: trascorrono 30s e il componente fa rerender con una nuova funzione onLock (senza attività utente)
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    rerender(<AutoLockHarness minutes={1} onLock={secondOnLock} />);
+
+    // And: trascorrono altri 20s e un nuovo rerender ricrea ancora onLock
+    act(() => {
+      vi.advanceTimersByTime(20_000);
+    });
+    rerender(<AutoLockHarness minutes={1} onLock={thirdOnLock} />);
+    expect(firstOnLock).not.toHaveBeenCalled();
+    expect(secondOnLock).not.toHaveBeenCalled();
+    expect(thirdOnLock).not.toHaveBeenCalled();
+
+    // When: trascorrono gli ultimi 10s (60s totali dall'inizio)
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+
+    // Then: blocca esattamente al minuto 1 senza mai aver resettato il timer, invocando l'ultima callback
+    expect(firstOnLock).not.toHaveBeenCalled();
+    expect(secondOnLock).not.toHaveBeenCalled();
+    expect(thirdOnLock).toHaveBeenCalledTimes(1);
+  });
 });

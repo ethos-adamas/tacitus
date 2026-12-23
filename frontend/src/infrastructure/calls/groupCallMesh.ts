@@ -7,6 +7,7 @@ import {
   type PartecipanteGruppoOnlineChiamata,
 } from '../../domain/chiamate';
 import type { GroupId } from '../../domain/gruppi';
+import { pauseAllVoicePlayers } from '../media/voicePlaybackCoordinator';
 import { resumeSharedAudioContext } from './callAudioMixer';
 import {
   clearAllPendingGroupState,
@@ -119,6 +120,8 @@ export const createGroupCallMesh = (
       ctx.stateSink.setError('Chiamate di gruppo non disponibili.');
       return false;
     }
+
+    pauseAllVoicePlayers();
 
     const mode: ModalitaAccessoChiamata = options.mode ?? 'standard';
     const initialAudioMuted = options.initialAudioMuted ?? mode === 'companion';

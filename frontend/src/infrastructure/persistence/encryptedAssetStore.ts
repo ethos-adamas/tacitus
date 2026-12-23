@@ -9,6 +9,14 @@ import type { TacitusId } from '../../domain/tacitusId';
 import { validAlbumId, validateWebP } from '../album/album';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 import type { LocalIdentity } from '../identity/localIdentityTypes';
+import { getActiveLockKey } from '../security/appLock';
+import {
+  APP_LOCKED_ERROR_MESSAGE,
+  assertNoAppLockRecordInDb,
+  getActiveRewrapPromise,
+  getRewrapGeneration,
+  isAppLockKnownEnabled,
+} from './appLockBarrier';
 import {
   ASSET_STORE,
   IDENTITY_STORE,
@@ -32,13 +40,50 @@ import {
 } from './snapshotCodec';
 
 const ASSET_SCOPE_INDEX_KEY = 'asset-scope-index';
+const REWRAP_SUPERSEDED_ERROR_MESSAGE =
+  'Aggiornamento cifratura locale in corso.';
 
 type AssetScopeIndex = Record<string, string[]>;
 
+type CapturedAssetLockContext = Readonly<{
+  lockKey: CryptoKey | undefined;
+  expectedLockEnabled: boolean;
+  rewrapGeneration: number;
+  rewrapBarrier: Promise<void> | undefined;
+}>;
+
 let pendingAssetOps: Promise<void> = Promise.resolve();
+
+export const getPendingAssetOps = (): Promise<void> => pendingAssetOps;
 
 export const awaitPendingAssetOps = async (): Promise<void> => {
   await pendingAssetOps.catch(() => undefined);
+};
+
+const captureAssetLockContext = (): CapturedAssetLockContext => {
+  const lockKey = getActiveLockKey();
+  const expectedLockEnabled = lockKey !== undefined || isAppLockKnownEnabled();
+  return {
+    lockKey,
+    expectedLockEnabled,
+    rewrapGeneration: getRewrapGeneration(),
+    rewrapBarrier: getActiveRewrapPromise(),
+  };
+};
+
+const ensureAssetWriteAuthorized = async (
+  database: IDBDatabase,
+  lockCtx: CapturedAssetLockContext,
+): Promise<void> => {
+  if (lockCtx.rewrapGeneration !== getRewrapGeneration()) {
+    throw new Error(REWRAP_SUPERSEDED_ERROR_MESSAGE);
+  }
+  if (lockCtx.expectedLockEnabled && !lockCtx.lockKey) {
+    throw new Error(APP_LOCKED_ERROR_MESSAGE);
+  }
+  if (!lockCtx.lockKey) {
+    await assertNoAppLockRecordInDb(database);
+  }
 };
 
 const parseAssetScopeIndex = (value: unknown): AssetScopeIndex | undefined => {
@@ -61,32 +106,39 @@ const parseAssetScopeIndex = (value: unknown): AssetScopeIndex | undefined => {
 const readAssetScopeIndex = async (
   database: IDBDatabase,
   identity: LocalIdentity,
+  lockKey: CryptoKey | undefined,
 ): Promise<AssetScopeIndex | undefined> => {
   const encrypted = await idbRead(
     database,
     SNAPSHOT_STORE,
     ASSET_SCOPE_INDEX_KEY,
   );
-  if (!encrypted) return undefined;
-  try {
-    return parseAssetScopeIndex(await openValue(identity, encrypted));
-  } catch {
-    return undefined;
+  if (encrypted === undefined) return undefined;
+  const opened = await openValue(identity, encrypted, { lockKey });
+  const parsed = parseAssetScopeIndex(opened);
+  if (!parsed) {
+    return invalidData();
   }
+  return parsed;
 };
 
 const writeAssetScopeIndex = async (
   database: IDBDatabase,
   identity: LocalIdentity,
   index: AssetScopeIndex,
+  lockCtx: CapturedAssetLockContext,
 ): Promise<void> => {
-  const encrypted = await sealValue(identity, index);
+  const encrypted = await sealValue(identity, index, {
+    lockKey: lockCtx.lockKey,
+    expectedLockEnabled: lockCtx.expectedLockEnabled,
+  });
   await idbWrite(database, SNAPSHOT_STORE, encrypted, ASSET_SCOPE_INDEX_KEY);
 };
 
 const rebuildAssetScopeIndexFromStore = async (
   database: IDBDatabase,
   identity: LocalIdentity,
+  lockKey: CryptoKey | undefined,
   excludeKey?: string,
 ): Promise<AssetScopeIndex> => {
   const allKeys = await idbReadAllKeys(database, ASSET_STORE);
@@ -96,12 +148,18 @@ const rebuildAssetScopeIndexFromStore = async (
     const encrypted = await idbRead(database, ASSET_STORE, key);
     if (!encrypted) continue;
     try {
-      const stored = record(await openValue(identity, encrypted));
+      const stored = record(await openValue(identity, encrypted, { lockKey }));
       const storedScope = stored.scopeId ?? stored.tacitusId;
       if (typeof storedScope === 'string') {
         (index[storedScope] ??= []).push(key);
       }
-    } catch {
+    } catch (reason) {
+      if (
+        reason instanceof Error &&
+        reason.message === APP_LOCKED_ERROR_MESSAGE
+      ) {
+        throw reason;
+      }
       // Skip unreadable legacy entry
     }
   }
@@ -113,20 +171,26 @@ const recordAssetInScopeIndex = async (
   identity: LocalIdentity,
   scopeId: string,
   assetId: string,
+  lockCtx: CapturedAssetLockContext,
 ): Promise<void> => {
-  let index = await readAssetScopeIndex(database, identity);
+  let index = await readAssetScopeIndex(database, identity, lockCtx.lockKey);
   if (!index) {
     const allKeys = await idbReadAllKeys(database, ASSET_STORE);
     const hasPreExisting = allKeys.some(key => key !== assetId);
     index = hasPreExisting
-      ? await rebuildAssetScopeIndexFromStore(database, identity, assetId)
+      ? await rebuildAssetScopeIndexFromStore(
+          database,
+          identity,
+          lockCtx.lockKey,
+          assetId,
+        )
       : {};
   }
   const existing = index[scopeId] ?? [];
   if (!existing.includes(assetId)) {
     index[scopeId] = [...existing, assetId];
   }
-  await writeAssetScopeIndex(database, identity, index);
+  await writeAssetScopeIndex(database, identity, index, lockCtx);
 };
 
 const deleteAssetKey = (
@@ -144,22 +208,46 @@ export const saveAlbum = (
   if (isClearingLocalData()) {
     return Promise.reject(new Error('Cancellazione dati in corso.'));
   }
+  const lockCtx = captureAssetLockContext();
+  if (lockCtx.expectedLockEnabled && !lockCtx.lockKey) {
+    return Promise.reject(new Error(APP_LOCKED_ERROR_MESSAGE));
+  }
   const op = pendingAssetOps
     .catch(() => undefined)
     .then(async () => {
+      if (lockCtx.rewrapBarrier) {
+        await lockCtx.rewrapBarrier.catch(() => undefined);
+      }
+      if (isClearingLocalData()) {
+        throw new Error('Cancellazione dati in corso.');
+      }
       const normalizedScopeId = parseScopeIdStrict(scopeId);
       if (!validAlbumId(id) || !images.length || images.length > 10) {
         return invalidData();
       }
       images.forEach(image => validateWebP(image));
-      const encrypted = await sealValue(identity, {
-        scopeId: normalizedScopeId,
-        id,
-        images: images.map(toBase64Url),
-      });
       const database = await openDatabase();
+      await ensureAssetWriteAuthorized(database, lockCtx);
+      const encrypted = await sealValue(
+        identity,
+        {
+          scopeId: normalizedScopeId,
+          id,
+          images: images.map(toBase64Url),
+        },
+        {
+          lockKey: lockCtx.lockKey,
+          expectedLockEnabled: lockCtx.expectedLockEnabled,
+        },
+      );
       await idbWrite(database, ASSET_STORE, encrypted, id);
-      await recordAssetInScopeIndex(database, identity, normalizedScopeId, id);
+      await recordAssetInScopeIndex(
+        database,
+        identity,
+        normalizedScopeId,
+        id,
+        lockCtx,
+      );
     });
   pendingAssetOps = op;
   return op;
@@ -205,9 +293,19 @@ export const saveFile = (
   if (isClearingLocalData()) {
     return Promise.reject(new Error('Cancellazione dati in corso.'));
   }
+  const lockCtx = captureAssetLockContext();
+  if (lockCtx.expectedLockEnabled && !lockCtx.lockKey) {
+    return Promise.reject(new Error(APP_LOCKED_ERROR_MESSAGE));
+  }
   const op = pendingAssetOps
     .catch(() => undefined)
     .then(async () => {
+      if (lockCtx.rewrapBarrier) {
+        await lockCtx.rewrapBarrier.catch(() => undefined);
+      }
+      if (isClearingLocalData()) {
+        throw new Error('Cancellazione dati in corso.');
+      }
       const normalizedScopeId = parseScopeIdStrict(scopeId);
       if (
         !validAlbumId(file.id) ||
@@ -219,22 +317,31 @@ export const saveFile = (
       ) {
         return invalidData();
       }
-      const encrypted = await sealValue(identity, {
-        kind: 'file',
-        scopeId: normalizedScopeId,
-        id: file.id,
-        name: file.name,
-        mimeType: file.mimeType,
-        size: file.size,
-        data: toBase64Url(fileBytes),
-      });
       const database = await openDatabase();
+      await ensureAssetWriteAuthorized(database, lockCtx);
+      const encrypted = await sealValue(
+        identity,
+        {
+          kind: 'file',
+          scopeId: normalizedScopeId,
+          id: file.id,
+          name: file.name,
+          mimeType: file.mimeType,
+          size: file.size,
+          data: toBase64Url(fileBytes),
+        },
+        {
+          lockKey: lockCtx.lockKey,
+          expectedLockEnabled: lockCtx.expectedLockEnabled,
+        },
+      );
       await idbWrite(database, ASSET_STORE, encrypted, file.id);
       await recordAssetInScopeIndex(
         database,
         identity,
         normalizedScopeId,
         file.id,
+        lockCtx,
       );
     });
   pendingAssetOps = op;
@@ -278,24 +385,39 @@ export const deleteContactAlbums = (
   id?: string,
 ): Promise<void> => {
   if (isClearingLocalData()) return Promise.resolve();
+  const lockCtx = captureAssetLockContext();
+  if (lockCtx.expectedLockEnabled && !lockCtx.lockKey) {
+    return Promise.reject(new Error(APP_LOCKED_ERROR_MESSAGE));
+  }
   const op = pendingAssetOps
     .catch(() => undefined)
     .then(async () => {
+      if (lockCtx.rewrapBarrier) {
+        await lockCtx.rewrapBarrier.catch(() => undefined);
+      }
+      if (isClearingLocalData()) return;
       const normalizedScopeId = parseScopeIdStrict(scopeId);
       const database = await openDatabase();
+      await ensureAssetWriteAuthorized(database, lockCtx);
       const rawIdentity = await idbRead(database, IDENTITY_STORE, 'current');
       if (!rawIdentity) return;
       const identity = parseLocalIdentity(rawIdentity);
       if (id) {
         const encrypted = await idbRead(database, ASSET_STORE, id);
         if (encrypted) {
-          const stored = record(await openValue(identity, encrypted));
+          const stored = record(
+            await openValue(identity, encrypted, { lockKey: lockCtx.lockKey }),
+          );
           const storedScope = stored.scopeId ?? stored.tacitusId;
           if (storedScope === normalizedScopeId) {
             await deleteAssetKey(database, id);
           }
         }
-        const index = await readAssetScopeIndex(database, identity);
+        const index = await readAssetScopeIndex(
+          database,
+          identity,
+          lockCtx.lockKey,
+        );
         if (index && index[normalizedScopeId]) {
           const remaining = index[normalizedScopeId].filter(
             assetId => assetId !== id,
@@ -306,13 +428,17 @@ export const deleteContactAlbums = (
             } else {
               index[normalizedScopeId] = remaining;
             }
-            await writeAssetScopeIndex(database, identity, index);
+            await writeAssetScopeIndex(database, identity, index, lockCtx);
           }
         }
         return;
       }
 
-      const index = await readAssetScopeIndex(database, identity);
+      const index = await readAssetScopeIndex(
+        database,
+        identity,
+        lockCtx.lockKey,
+      );
       if (index) {
         const assetIds = index[normalizedScopeId];
         if (!assetIds?.length) return;
@@ -320,7 +446,7 @@ export const deleteContactAlbums = (
           await deleteAssetKey(database, assetId);
         }
         delete index[normalizedScopeId];
-        await writeAssetScopeIndex(database, identity, index);
+        await writeAssetScopeIndex(database, identity, index, lockCtx);
         return;
       }
 
@@ -330,7 +456,9 @@ export const deleteContactAlbums = (
       for (const key of keys) {
         const encrypted = await idbRead(database, ASSET_STORE, key);
         if (!encrypted) continue;
-        const stored = record(await openValue(identity, encrypted));
+        const stored = record(
+          await openValue(identity, encrypted, { lockKey: lockCtx.lockKey }),
+        );
         const storedScope = stored.scopeId ?? stored.tacitusId;
         if (storedScope === normalizedScopeId) {
           await deleteAssetKey(database, key);
@@ -338,7 +466,7 @@ export const deleteContactAlbums = (
           (rebuiltIndex[storedScope] ??= []).push(key);
         }
       }
-      await writeAssetScopeIndex(database, identity, rebuiltIndex);
+      await writeAssetScopeIndex(database, identity, rebuiltIndex, lockCtx);
     });
   pendingAssetOps = op;
   return op;

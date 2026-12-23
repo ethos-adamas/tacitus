@@ -8,6 +8,7 @@ import {
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { toBase64Url } from '../encoding/base64Url';
+import { pauseAllVoicePlayers } from '../media/voicePlaybackCoordinator';
 import { resumeSharedAudioContext } from './callAudioMixer';
 import {
   clearIncomingTimeout,
@@ -113,6 +114,8 @@ export const createDirectCallFlow = (
       return false;
     }
 
+    pauseAllVoicePlayers();
+
     let stream: MediaStream;
     try {
       stream = await acquireUserMediaWithFallback(
@@ -153,7 +156,7 @@ export const createDirectCallFlow = (
         hintPeerVideoCodecFromSdp(peer, sdp);
         const computedFp = canonicalSdpDtlsFingerprint(sdp);
         if (!computedFp) {
-          throw new Error('Impronta DTLS locale assente nell’offerta SDP.');
+          throw new Error('Impossibile avviare la chiamata sicura. Riprova.');
         }
         dtlsFingerprint = computedFp;
         encodedSecret = toBase64Url(secret);
@@ -319,6 +322,8 @@ export const createDirectCallFlow = (
     const incoming = ctx.stateSink.getState().chiamataInArrivo;
     if (!incoming) return false;
 
+    pauseAllVoicePlayers();
+
     // Acquire microphone/camera BEFORE decrypting incoming.body so permission/device failures
     // never consume the Double Ratchet state and the user can cleanly retry Accept.
     let stream: MediaStream;
@@ -441,7 +446,7 @@ export const createDirectCallFlow = (
         hintPeerVideoCodecFromSdp(peer, answerSdp);
         const computedFp = canonicalSdpDtlsFingerprint(answerSdp);
         if (!computedFp) {
-          throw new Error('Impronta DTLS locale assente nella risposta SDP.');
+          throw new Error('Impossibile avviare la chiamata sicura. Riprova.');
         }
         answerFingerprint = computedFp;
         encodedSecret = toBase64Url(secret);

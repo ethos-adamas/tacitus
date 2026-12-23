@@ -1,6 +1,16 @@
 import { createRef } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
+import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { richiestaContattoRicevuta } from '../../../application/store/eventi';
+import { createTestStore } from '../../../application/store/store';
+import { parseTacitusId } from '../../../domain/tacitusId';
 import {
   ConversationShell,
   type ConversationShellTimeline,
@@ -242,6 +252,71 @@ describe('ConversationShell', () => {
     const children = Array.from(messagesArea.children);
     expect(children[0]?.getAttribute('data-testid')).toBe('call-stage-slot');
     expect(children[1]?.getAttribute('data-testid')).toBe('pinned-slot');
+  });
+
+  it('mostra il contatore delle richieste di contatto pendenti sul pulsante Indietro mobile mantenendo aria-label stabile', () => {
+    // Given
+    const store = createTestStore();
+    const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+    const timeline = makeTimeline();
+    const { container } = render(
+      <Provider store={store}>
+        <ConversationShell
+          headerField={2}
+          onBack={vi.fn()}
+          avatar="A"
+          titleTrigger={<button type="button">Alice</button>}
+          subtitle={<small>Online</small>}
+          settingsTrigger={<button type="button">Opzioni</button>}
+          emptyText="Vuoto"
+          isEmpty={false}
+          timeline={timeline}
+          history={<article data-message-id="m-1">Messaggio</article>}
+          contextMenu={{
+            theme: 'light',
+            onReact: vi.fn(),
+            onReply: vi.fn(),
+          }}
+          composer={<div>Compositore</div>}
+        />
+      </Provider>,
+    );
+
+    // Then: nessun badge né descrizione screen-reader quando ci sono 0 richieste
+    const backButton = screen.getByRole('button', {
+      name: 'Torna alle conversazioni',
+    });
+    expect(container.querySelector('.back-requests-badge')).toBeNull();
+    expect(backButton.getAttribute('aria-describedby')).toBeNull();
+
+    // When: arriva una richiesta di contatto mentre la chat è aperta
+    act(() => {
+      store.dispatch(
+        richiestaContattoRicevuta({
+          tacitusId: bobId,
+          nickname: 'bob',
+          creatoIl: 1_700_000_000,
+        }),
+      );
+    });
+
+    // Then: mostra il contatore 1 sul pulsante Indietro, conserva aria-label esatta e collega la descrizione sr-only via aria-describedby
+    expect(container.querySelector('.back-requests-badge')?.textContent).toBe(
+      '1',
+    );
+    expect(backButton.getAttribute('aria-label')).toBe(
+      'Torna alle conversazioni',
+    );
+    expect(backButton.getAttribute('title')).toContain(
+      '1 richiesta di contatto',
+    );
+    const descId = backButton.getAttribute('aria-describedby');
+    expect(descId).toBeTruthy();
+    const srDesc = descId ? document.getElementById(descId) : null;
+    expect(srDesc?.className).toContain('sr-only');
+    expect(srDesc?.textContent).toBe(
+      'Torna alle conversazioni (1 richiesta di contatto)',
+    );
   });
 });
 

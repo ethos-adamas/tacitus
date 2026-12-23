@@ -131,6 +131,9 @@ it('rifiuta il gruppo se un item non è leggibile', () => {
   expect(event.defaultPrevented).toBe(true);
   expect(onFiles).not.toHaveBeenCalled();
   expect(onFilesError).toHaveBeenCalledOnce();
+  expect(onFilesError).toHaveBeenCalledWith(
+    new Error('Immagine negli appunti non leggibile.'),
+  );
 });
 
 it('non intercetta il paste quando il campo è disabilitato', () => {

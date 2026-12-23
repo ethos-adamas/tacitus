@@ -7,6 +7,7 @@ import { isGruppoSilenziato } from '../../domain/gruppi';
 import { conversazioneSelezionata } from '../store/conversazioniSlice';
 import {
   gruppoSelezionato,
+  messaggiSalvatiSelezionati,
   notificaGruppoRichiesta,
   notificaMenzioneGruppoRichiesta,
   notificaMessaggioRichiesta,
@@ -14,9 +15,14 @@ import {
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
 import type { StartListening } from '../store/listenerMiddleware';
+import {
+  pannelloContattiImpostato,
+  vistaArchivioImpostata,
+} from '../store/navigazioneSlice';
 import type { RootState } from '../store/rootReducer';
 import {
   shouldNotify,
+  showContactRequestNotification,
   showGroupNotification,
   showMessageNotification,
 } from '../../infrastructure/notifications/notifications';
@@ -120,7 +126,14 @@ export const registerNotificheListeners = (
       const state = getState() as Partial<RootState>;
       await inviaNotifica(
         state,
-        () => showMessageNotification(() => undefined),
+        () =>
+          showContactRequestNotification(() => {
+            dispatch(vistaArchivioImpostata(false));
+            dispatch(pannelloContattiImpostato(false));
+            dispatch(conversazioneSelezionata(undefined));
+            dispatch(gruppoSelezionato(undefined));
+            dispatch(messaggiSalvatiSelezionati(false));
+          }),
         dispatch,
       );
     },

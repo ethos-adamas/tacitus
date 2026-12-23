@@ -161,12 +161,12 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
     // When: Bob accetta la richiesta
     await bobPage.getByRole('button', { name: 'Accetta', exact: true }).click();
 
-    // Then: entrambi raggiungono Online e si scambiano un messaggio cifrato
-    await expect(
-      bobPage
-        .locator('#conversation-list')
-        .getByRole('button', { name: /alice_link, Online/ }),
-    ).toBeVisible({
+    // Then: la chat con alice_link si apre automaticamente su Bob e raggiunge Online su entrambi
+    await expect(bobPage.locator('.conversation-title h2')).toContainText(
+      'alice_link',
+      { timeout: 15_000 },
+    );
+    await expect(bobPage.getByLabel('Messaggio', { exact: true })).toBeEnabled({
       timeout: 15_000,
     });
     await expect(
@@ -177,7 +177,6 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
       timeout: 15_000,
     });
 
-    await bobPage.getByRole('button', { name: /alice_link/ }).click();
     await bobPage
       .getByLabel('Messaggio', { exact: true })
       .fill('Benvenuta su Tacitus 2.3!');
@@ -228,6 +227,9 @@ test.describe('Link fisso, QR code e richieste di contatto asincrone (2.3.0)', (
     );
     await dave.page
       .getByRole('button', { name: 'Blocca', exact: true })
+      .click();
+    await dave.page
+      .getByRole('button', { name: 'Blocca definitivamente', exact: true })
       .click();
 
     // Then: Carol finisce nelle Identità bloccate di Dave e future richieste non vengono recapitate

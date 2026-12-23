@@ -205,13 +205,21 @@ export const parseEncryptedSnapshot = (value: unknown): EncryptedSnapshot => {
   };
 };
 
+export type OpenValueOptions = Readonly<{
+  lockKey?: CryptoKey;
+}>;
+
 export const openValue = async (
   identity: LocalIdentity,
   encrypted: unknown,
+  options?: OpenValueOptions,
 ): Promise<unknown> => {
   let inner: unknown = encrypted;
   if (isLockWrappedSnapshot(encrypted)) {
-    const lockKey = getActiveLockKey();
+    const lockKey =
+      options !== undefined && 'lockKey' in options
+        ? options.lockKey
+        : getActiveLockKey();
     if (!lockKey) {
       throw new Error('App bloccata: inserisci il codice di sblocco.');
     }
@@ -220,12 +228,24 @@ export const openValue = async (
   return decryptSnapshot(identity.storageKey, parseEncryptedSnapshot(inner));
 };
 
+export type SealValueOptions = Readonly<{
+  lockKey?: CryptoKey;
+  expectedLockEnabled?: boolean;
+}>;
+
 export const sealValue = async (
   identity: LocalIdentity,
   state: unknown,
+  options?: SealValueOptions,
 ): Promise<StoredSnapshot> => {
+  const lockKey =
+    options !== undefined && 'lockKey' in options
+      ? options.lockKey
+      : getActiveLockKey();
+  if (options?.expectedLockEnabled && !lockKey) {
+    throw new Error('App bloccata: inserisci il codice di sblocco.');
+  }
   const encrypted = await encryptSnapshot(identity.storageKey, state);
-  const lockKey = getActiveLockKey();
   if (lockKey) {
     return sealWithLockKey(lockKey, encrypted);
   }

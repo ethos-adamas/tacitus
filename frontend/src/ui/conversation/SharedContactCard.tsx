@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Check, MessageSquare, PenLine, UserPlus } from 'lucide-react';
 import { useRelazioni } from '../../application/hooks/useRelazioni';
 import { conversazioneSelezionata } from '../../application/store/conversazioniSlice';
@@ -30,8 +30,12 @@ type SharedContactCardProps = {
 
 export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
   const dispatch = useDispatch();
-  const { creaIntento } = useRelazioni();
+  const { accettaRichiesta, creaIntento } = useRelazioni();
   const [adding, setAdding] = useState(false);
+  const [accepting, setAccepting] = useState(false);
+  const addingRef = useRef(false);
+  const acceptingRef = useRef(false);
+  const mountedRef = useRef(true);
   const ownId = useSelector(state =>
     state.identitaLocale.stato === 'pronta'
       ? state.identitaLocale.identita.tacitusId
@@ -40,6 +44,9 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
   const existingContact = useSelector(
     state => state.relazioni.contatti[contatto.tacitusId],
   );
+  const incomingRequest = useSelector(
+    state => state.relazioni.richiesteRicevute[contatto.tacitusId],
+  );
   const pendingIntent = useSelector(
     state => state.relazioni.intenti[contatto.tacitusId],
   );
@@ -47,6 +54,20 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
     state => state.relazioni.blocchi[contatto.tacitusId] !== undefined,
   );
   const isOnline = useSelector(state => state.connessioneRelay === 'online');
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if ((!isOnline || !incomingRequest) && acceptingRef.current) {
+      acceptingRef.current = false;
+      setAccepting(false);
+    }
+  }, [incomingRequest, isOnline]);
 
   const isSelf = ownId === contatto.tacitusId;
   const isRenamed =
@@ -59,15 +80,33 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
     dispatch(conversazioneSelezionata(contatto.tacitusId));
   };
 
+  const handleAcceptRequest = () => {
+    if (acceptingRef.current || !isOnline) return;
+    acceptingRef.current = true;
+    setAccepting(true);
+    const accepted = accettaRichiesta(contatto.tacitusId);
+    if (accepted !== false) {
+      dispatch(avvisoMostrato(`Richiesta di ${contatto.nickname} accettata.`));
+    } else {
+      acceptingRef.current = false;
+      setAccepting(false);
+    }
+  };
+
   const addContact = async () => {
-    if (adding) return;
+    if (adding || addingRef.current) return;
+    addingRef.current = true;
     setAdding(true);
     try {
-      await creaIntento(contatto.tacitusId);
+      await creaIntento(contatto.tacitusId, {
+        nicknameContestoGruppo: contatto.nickname,
+      });
+      if (!mountedRef.current) return;
       dispatch(
         avvisoMostrato(`Richiesta di contatto inviata a ${contatto.nickname}.`),
       );
     } catch (reason) {
+      if (!mountedRef.current) return;
       dispatch(
         erroreMostrato(
           reason instanceof Error
@@ -76,7 +115,10 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
         ),
       );
     } finally {
-      setAdding(false);
+      addingRef.current = false;
+      if (mountedRef.current) {
+        setAdding(false);
+      }
     }
   };
 
@@ -124,6 +166,15 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
           </Button>
         ) : isBlocked ? (
           <span className="shared-contact-status">Contatto bloccato</span>
+        ) : incomingRequest ? (
+          <Button
+            type="button"
+            variant="primary"
+            disabled={!isOnline || accepting}
+            onClick={handleAcceptRequest}>
+            <Check size={15} aria-hidden="true" />
+            Accetta richiesta
+          </Button>
         ) : pendingIntent ? (
           <span className="shared-contact-status">
             <Check size={14} aria-hidden="true" /> Richiesta inviata
@@ -135,7 +186,7 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
             disabled={!isOnline || adding}
             onClick={handleAddContact}>
             <UserPlus size={15} aria-hidden="true" />
-            Aggiungi contatto
+            {adding ? 'Invio…' : 'Aggiungi contatto'}
           </Button>
         )}
       </div>

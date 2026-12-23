@@ -152,4 +152,36 @@ describe('useRelazioni hook', () => {
       rimuoviRelay(relay);
     }
   });
+
+  it('gestisce in sicurezza accettaRichiesta, rifiutaRichiesta, annullaIntento e rimuoviContatto quando il relay è assente senza lanciare eccezioni', () => {
+    // Given: nessun relay registrato (offline)
+    const store = createTestStore();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Provider store={store}>{children}</Provider>
+    );
+    const { result } = renderHook(() => useRelazioni(), { wrapper });
+
+    // When / Then: nessuna eccezione non catturata e feedback.errore valorizzato in italiano semplice
+    let accepted = true;
+    expect(() => {
+      act(() => {
+        accepted = result.current.accettaRichiesta(BOB_ID);
+      });
+    }).not.toThrow();
+    expect(accepted).toBe(false);
+    expect(store.getState().feedback.errore).toBe(
+      'Connessione non ancora pronta. Attendi un istante e riprova.',
+    );
+
+    expect(() => {
+      act(() => {
+        result.current.rifiutaRichiesta(BOB_ID);
+        result.current.annullaIntento(BOB_ID);
+        result.current.rimuoviContatto(BOB_ID);
+      });
+    }).not.toThrow();
+    expect(store.getState().feedback.errore).toBe(
+      'Connessione non ancora pronta. Attendi un istante e riprova.',
+    );
+  });
 });

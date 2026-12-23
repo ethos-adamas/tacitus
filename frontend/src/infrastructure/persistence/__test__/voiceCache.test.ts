@@ -2,7 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import type { LocalIdentity } from '../../identity/localIdentityTypes';
 import {
+  clearActiveLockKey,
+  createAppLock,
+  setActiveLockKey,
+} from '../../security/appLock';
+import {
+  resetDatabaseConnection,
+  setClearingLocalData,
+} from '../idbConnection';
+import {
   clearCachedVoiceBlobs,
+  isLockWrappedVoiceRecord,
   loadCachedVoiceBlob,
   MAX_CACHED_VOICE_BLOBS,
   MAX_CACHED_VOICE_BYTES,
@@ -142,6 +152,9 @@ const makeBlobId = (suffix: string): string =>
 
 describe('voiceCache', () => {
   afterEach(() => {
+    setClearingLocalData(false);
+    clearActiveLockKey();
+    resetDatabaseConnection();
     resetVoiceCacheConnection();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -278,5 +291,137 @@ describe('voiceCache', () => {
     // Given / When / Then
     expect(MAX_CACHED_VOICE_BLOBS).toBe(500);
     expect(MAX_CACHED_VOICE_BYTES).toBe(256 * 1024 * 1024);
+  });
+
+  it('propaga errori espliciti in modalità strict su DB assente, dimensione invalida, superamento maxBytes e abort transazione IDB (B4)', async () => {
+    // Given: indexedDB assente
+    const identity = await createTestIdentity();
+    const blobId = makeBlobId('strict');
+    vi.stubGlobal('indexedDB', undefined);
+
+    // When / Then: DB non disponibile rigetta in strict mode
+    await expect(
+      saveCachedVoiceBlob(identity, blobId, new Uint8Array([1, 2, 3]), {
+        strict: true,
+      }),
+    ).rejects.toThrow(
+      'Archiviazione locale non disponibile per il messaggio vocale.',
+    );
+
+    // Given: indexedDB valido ma input non validi o eccedenti maxBytes
+    const { indexedDB } = createMemoryVoiceIndexedDb();
+    vi.stubGlobal('indexedDB', indexedDB);
+    await expect(
+      saveCachedVoiceBlob(identity, blobId, new Uint8Array(0), {
+        strict: true,
+      }),
+    ).rejects.toThrow('Dimensione del messaggio vocale non valida.');
+    await expect(
+      saveCachedVoiceBlob(identity, blobId, new Uint8Array(100), {
+        strict: true,
+        maxBytes: 10,
+      }),
+    ).rejects.toThrow(
+      'Il messaggio vocale supera il limite della cache locale.',
+    );
+
+    // Given: transazione IDB che fallisce con QuotaExceededError
+    resetVoiceCacheConnection();
+    const failingMem = createMemoryVoiceIndexedDb();
+    const origOpen = failingMem.indexedDB.open.bind(failingMem.indexedDB);
+    failingMem.indexedDB.open = () => {
+      const req = origOpen();
+      const db = req.result as {
+        transaction: (
+          name?: string,
+          mode?: IDBTransactionMode,
+        ) => {
+          error?: DOMException | null;
+          onabort?: () => void;
+          objectStore: (storeName: string) => Record<string, unknown>;
+        };
+      };
+      const origTx = db.transaction.bind(db);
+      db.transaction = (name?: string, mode?: IDBTransactionMode) => {
+        const tx = origTx(name, mode);
+        if (mode === 'readwrite') {
+          const origStore = tx.objectStore.bind(tx);
+          tx.objectStore = (storeName: string) => {
+            const store = origStore(storeName);
+            store.put = () => {
+              tx.error = new DOMException(
+                'Quota exceeded',
+                'QuotaExceededError',
+              );
+              queueMicrotask(() => tx.onabort?.());
+            };
+            return store;
+          };
+        }
+        return tx;
+      };
+      return req;
+    };
+    vi.stubGlobal('indexedDB', failingMem.indexedDB);
+
+    // When / Then: strict propaga QuotaExceededError invece di inghiottirlo
+    await expect(
+      saveCachedVoiceBlob(identity, blobId, new Uint8Array([1, 2, 3, 4]), {
+        strict: true,
+      }),
+    ).rejects.toThrow('Quota exceeded');
+  });
+
+  it('impedisce letture e scritture su voiceCache quando è attiva la cancellazione dati locali (I1)', async () => {
+    // Given: clearLocalData attivo (latch clearing/wiped) e spy su indexedDB.open
+    const { indexedDB } = createMemoryVoiceIndexedDb();
+    const openSpy = vi.spyOn(indexedDB, 'open');
+    vi.stubGlobal('indexedDB', indexedDB);
+    const identity = await createTestIdentity();
+    const blobId = makeBlobId('wipe');
+    setClearingLocalData(true);
+
+    // When / Then: né saveCachedVoiceBlob né loadCachedVoiceBlob aprono o ricreano tacitus-voice-cache-v1
+    await expect(
+      saveCachedVoiceBlob(identity, blobId, new Uint8Array([1, 2, 3])),
+    ).resolves.toBeUndefined();
+    await expect(
+      saveCachedVoiceBlob(identity, blobId, new Uint8Array([1, 2, 3]), {
+        strict: true,
+      }),
+    ).rejects.toThrow('Cancellazione dati in corso.');
+    await expect(
+      loadCachedVoiceBlob(identity, blobId),
+    ).resolves.toBeUndefined();
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+
+  it('avvolge i blob vocali con la lockKey catturata sincronicamente e blocca la lettura senza chiave senza cancellarli (I1)', async () => {
+    // Given: App Lock attivo con chiave in memoria
+    const { indexedDB, stores } = createMemoryVoiceIndexedDb();
+    vi.stubGlobal('indexedDB', indexedDB);
+    const identity = await createTestIdentity();
+    const { lockKey } = await createAppLock('voice-lock-pin', 5);
+    setActiveLockKey(lockKey);
+    const blobId = makeBlobId('locked');
+    const payload = new Uint8Array([9, 8, 7, 6, 5, 4]);
+
+    // When: avvia il salvataggio e azzera subito la lockKey (race blocca())
+    const saveOp = saveCachedVoiceBlob(identity, blobId, payload);
+    clearActiveLockKey();
+    await saveOp;
+
+    // Then: il record salvato è lock-wrapped e la lettura da bloccato fallisce senza rimuoverlo
+    const rawStore = stores.get(VOICE_CACHE_STORE)!;
+    const raw = rawStore.get(`${identity.tacitusId}:${blobId}`);
+    expect(isLockWrappedVoiceRecord(raw)).toBe(true);
+    await expect(loadCachedVoiceBlob(identity, blobId)).rejects.toThrow(
+      'App bloccata: inserisci il codice di sblocco.',
+    );
+    expect(rawStore.has(`${identity.tacitusId}:${blobId}`)).toBe(true);
+
+    // When: ripristina la lockKey -> lettura ripristinata
+    setActiveLockKey(lockKey);
+    expect(await loadCachedVoiceBlob(identity, blobId)).toEqual(payload);
   });
 });

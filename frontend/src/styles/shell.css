@@ -819,7 +819,36 @@
   font: 400 13px/18px var(--font-reading);
 }
 
+.conversation-list .conversation-list-empty {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  width: 100%;
+  max-width: min(360px, 100%);
+  padding: 24px 12px;
+}
+
+.conversation-list-empty > p {
+  margin: 0;
+}
+
+.empty-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.conversation-list-empty .empty-quick-actions > button {
+  width: 100%;
+}
+
 @media (min-width: 721px) {
+  .conversation-list .conversation-list-empty .empty-quick-actions {
+    display: none;
+  }
+
   .app-header-actions > .icon-button,
   .app-header-actions > .project-github-link {
     width: 36px;
@@ -850,6 +879,10 @@
 
   .sidebar-collapsed .conversation-list {
     padding-inline: 6px;
+  }
+
+  .sidebar-collapsed .conversation-list .conversation-list-empty {
+    display: none;
   }
 
   .sidebar-collapsed .panel-title {
