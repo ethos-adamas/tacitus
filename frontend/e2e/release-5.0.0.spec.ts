@@ -812,25 +812,6 @@ const expectNoAlertsOrConsoleErrors = async (
   }
 };
 
-const createPngBase64 = async (
-  page: Page,
-  color: string,
-  width = 160,
-  height = 120,
-): Promise<string> =>
-  page.evaluate(
-    ({ fill, w, h }) => {
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d')!;
-      ctx.fillStyle = fill;
-      ctx.fillRect(0, 0, w, h);
-      return canvas.toDataURL('image/png').split(',')[1];
-    },
-    { fill: color, w: width, h: height },
-  );
-
 const isConnectedIceState = (state: RTCIceConnectionState): boolean =>
   state === 'connected' || state === 'completed';
 
@@ -1419,7 +1400,7 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
     }
   });
 
-  test('Scenario 3 (#32) — Compact Photo Transfer Indicator Inside Composer (Hover/Focus Desktop, Tap Mobile, Abort Cleanly)', async ({
+  test('Scenario 3 (#32) — Compact Transfer Indicator Inside Composer (Hover/Focus Desktop, Tap Mobile, Abort Cleanly)', async ({
     browser,
   }) => {
     test.setTimeout(90_000);
@@ -1441,20 +1422,16 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
         }),
       ).toBeVisible({ timeout: 15_000 });
 
-      // When: Alice initiates an album transfer (remains active awaiting Bob's consent)
-      const png = await createPngBase64(alice.page, '#2f8f67', 160, 120);
-      await alice.page.getByLabel('Scegli foto').setInputFiles({
-        name: 'album-5.0.png',
-        mimeType: 'image/png',
-        buffer: Buffer.from(png, 'base64'),
+      // When: Alice initiates a file transfer (remains active awaiting Bob's consent)
+      await alice.page.getByLabel('Scegli file').setInputFiles({
+        name: 'report-5.0.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('tacitus-5-0-transfer-test'),
       });
-      await alice.page
-        .getByRole('button', { name: 'Invia album', exact: true })
-        .click();
 
-      // Wait until Bob receives the offer so the transfer is genuinely active end-to-end
+      // Wait until Bob receives the file offer so the transfer is genuinely active end-to-end
       await expect(
-        bob.page.getByRole('button', { name: 'Accetta foto', exact: true }),
+        bob.page.getByRole('button', { name: 'Accetta file', exact: true }),
       ).toBeVisible({ timeout: 15_000 });
 
       // Then: NO tall .album-transfer-status progress card covers Alice's messages
@@ -1485,9 +1462,7 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
           'In attesa del consenso',
         );
         await expect(cancelButton).toBeVisible();
-        await expect(cancelButton).toHaveText(
-          /^Interrompi (?:album|trasferimento)$/,
-        );
+        await expect(cancelButton).toHaveText('Interrompi trasferimento');
 
         // Move away so hover popover closes, then verify keyboard focus also opens it
         await alice.page.mouse.move(10, 10);
@@ -1502,24 +1477,26 @@ test.describe('Tacitus 5.0.0 — Full Stack E2E Verification (#30, #31, #32, #33
           'In attesa del consenso',
         );
         await expect(cancelButton).toBeVisible();
-        await expect(cancelButton).toHaveText(
-          /^Interrompi (?:album|trasferimento)$/,
-        );
+        await expect(cancelButton).toHaveText('Interrompi trasferimento');
       }
 
-      // When: clicking cancel inside popover aborts the active album transfer cleanly
+      // When: clicking cancel inside popover aborts the active file transfer cleanly
       await cancelButton.click();
 
       // Then: popover & compact trigger vanish and Bob's pending consent offer is cancelled
       await expect(popover).toHaveCount(0, { timeout: 10_000 });
       await expect(trigger).toHaveCount(0, { timeout: 10_000 });
       await expect(
-        bob.page.getByRole('button', { name: 'Accetta foto', exact: true }),
+        bob.page.getByRole('button', { name: 'Accetta file', exact: true }),
       ).toHaveCount(0, { timeout: 15_000 });
 
       const aliceAlerts = await readRecordedAlerts(alice.page);
       expect(
-        aliceAlerts.filter(text => text !== 'Trasferimento album interrotto.'),
+        aliceAlerts.filter(
+          text =>
+            text !== 'Trasferimento file interrotto.' &&
+            text !== 'Trasferimento album interrotto.',
+        ),
         'S3-Compact-Transfer-Indicator: unexpected alerts on Alice',
       ).toEqual([]);
       expect(alice.consoleErrors).toEqual([]);

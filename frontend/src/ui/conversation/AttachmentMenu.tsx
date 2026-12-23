@@ -8,6 +8,7 @@ import {
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from 'react';
 import { FileText, ImagePlus, Paperclip, UserPlus } from 'lucide-react';
 import type { GroupId } from '../../domain/gruppi';
@@ -28,6 +29,7 @@ export type ShareContactAttachmentConfig = (
 type AttachmentMenuProps = {
   photosDisabled: boolean;
   photoTitle?: string;
+  photoInputRef?: RefObject<HTMLInputElement | null>;
   onFiles: (files: File[]) => void;
   filesDisabled: boolean;
   fileTitle?: string;
@@ -51,6 +53,7 @@ const AttachmentMenu = ({
   filesDisabled,
   onFile,
   onFiles,
+  photoInputRef,
   photoTitle,
   photosDisabled,
   shareContact,
@@ -61,7 +64,8 @@ const AttachmentMenu = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const photoInputRef = useRef<HTMLInputElement>(null);
+  const internalPhotoInputRef = useRef<HTMLInputElement>(null);
+  const activePhotoInputRef = photoInputRef ?? internalPhotoInputRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const closeTimerRef = useRef<number | undefined>(undefined);
   const openedByHoverRef = useRef(false);
@@ -317,7 +321,7 @@ const AttachmentMenu = ({
   const handleChoosePhoto = () => {
     if (photosDisabled) return;
     closeMenu();
-    photoInputRef.current?.click();
+    activePhotoInputRef.current?.click();
   };
 
   const handleChooseFile = () => {
@@ -424,7 +428,7 @@ const AttachmentMenu = ({
       )}
 
       <input
-        ref={photoInputRef}
+        ref={activePhotoInputRef}
         className="photo-picker-input"
         aria-label="Scegli foto"
         type="file"

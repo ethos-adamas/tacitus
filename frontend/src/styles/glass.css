@@ -87,6 +87,29 @@
   padding-bottom: 156px;
 }
 
+:root[data-surface='glass']
+  .conversation:has(.album-preview[data-collapsed='true'])
+  > .messages-area
+  > .messages {
+  padding-bottom: 144px;
+}
+
+:root[data-surface='glass']
+  .conversation:has(.album-preview[data-collapsed='false'])
+  > .messages-area
+  > .messages {
+  padding-bottom: 228px;
+}
+
+@media (min-width: 721px) and (max-width: 1120px) {
+  :root[data-surface='glass']
+    .conversation:has(.album-preview[data-collapsed='false'])
+    > .messages-area
+    > .messages {
+    padding-bottom: 264px;
+  }
+}
+
 :root[data-surface='glass'] .conversation-composer {
   grid-column: 1;
   grid-row: 3;
@@ -149,16 +172,16 @@
     0 8px 22px var(--glass-shadow-subtle);
 }
 
-:root[data-surface='glass'] .album-preview {
-  padding: 12px 14px;
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-panel);
-  background: var(--glass-surface);
-  -webkit-backdrop-filter: blur(20px) saturate(185%);
-  backdrop-filter: blur(20px) saturate(185%);
-  box-shadow:
-    inset 0 1px 0 var(--glass-specular),
-    0 8px 22px var(--glass-shadow-subtle);
+:root[data-surface='glass'] .album-dock {
+  background: var(--glass-popover);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  backdrop-filter: blur(22px) saturate(190%);
+  border-color: var(--glass-border);
+  box-shadow: var(--glass-shadow-overlay);
+}
+
+:root[data-surface='glass'] .album-dock-content {
+  border-top-color: var(--glass-border);
 }
 
 /* Sidebar surfaces (Light & Dark only; #conversation-list stays in grid-row: 2, nothing scrolls behind header/footer) */
@@ -395,6 +418,34 @@
     > .messages {
     padding-bottom: 138px;
   }
+
+  :root[data-surface='glass']
+    .conversation:has(.album-preview[data-collapsed='true'])
+    > .messages-area
+    > .messages {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 124px);
+  }
+
+  :root[data-surface='glass'][data-keyboard-open='true']
+    .conversation:has(.album-preview[data-collapsed='true'])
+    > .messages-area
+    > .messages {
+    padding-bottom: 118px;
+  }
+
+  :root[data-surface='glass']
+    .conversation:has(.album-preview[data-collapsed='false'])
+    > .messages-area
+    > .messages {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 244px);
+  }
+
+  :root[data-surface='glass'][data-keyboard-open='true']
+    .conversation:has(.album-preview[data-collapsed='false'])
+    > .messages-area
+    > .messages {
+    padding-bottom: 236px;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -402,7 +453,7 @@
   :root[data-surface='glass'] .composer::before,
   :root[data-surface='glass'] .send,
   :root[data-surface='glass'] .reply-banner,
-  :root[data-surface='glass'] .album-preview,
+  :root[data-surface='glass'] .album-dock,
   :root[data-surface='glass'] .album-transfer-status,
   :root[data-surface='glass'] .group-readonly-banner,
   :root[data-surface='glass'] .app-header,
@@ -504,10 +555,18 @@
   :root[data-surface='glass'] .unread-reaction-jump,
   :root[data-surface='glass'] .new-messages-jump,
   :root[data-surface='glass'] .chat-media-jump,
-  :root[data-surface='glass'] .album-preview,
+  :root[data-surface='glass'] .album-dock,
   :root[data-surface='glass'] .album-transfer-status,
   :root[data-surface='glass'] .pinned-chat-item[data-dragging='true'] {
     background: var(--surface);
+  }
+
+  :root[data-surface='glass'] .album-dock {
+    border-color: var(--line);
+  }
+
+  :root[data-surface='glass'] .album-dock-content {
+    border-top-color: var(--line);
   }
 
   :root[data-surface='glass'] .toast {
@@ -524,7 +583,7 @@
   :root[data-surface='glass'] .composer::before,
   :root[data-surface='glass'] .send,
   :root[data-surface='glass'] .reply-banner,
-  :root[data-surface='glass'] .album-preview,
+  :root[data-surface='glass'] .album-dock,
   :root[data-surface='glass'] .album-transfer-status,
   :root[data-surface='glass'] .group-readonly-banner,
   :root[data-surface='glass'] .app-header,
@@ -574,9 +633,13 @@
   :root[data-surface='glass'] .call-tile-context-menu,
   :root[data-surface='glass'] .call-device-popover,
   :root[data-surface='glass'] .call-volume-popover,
-  :root[data-surface='glass'] .album-preview,
+  :root[data-surface='glass'] .album-dock,
   :root[data-surface='glass'] .album-transfer-status,
   :root[data-surface='glass'] .toast {
     border: 1px solid ButtonText;
+  }
+
+  :root[data-surface='glass'] .album-dock-content {
+    border-top-color: ButtonText;
   }
 }

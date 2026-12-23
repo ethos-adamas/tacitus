@@ -1968,4 +1968,402 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     expect(evaIncomingBannerBlock).not.toMatch(/padding-top:/);
     expect(evaIncomingBannerBlock).not.toMatch(/repeating-linear-gradient/);
   });
+
+  it('ancora la dock foto flottante (.album-preview / .album-dock) con z-index sotto i popover del compositore, metriche fisse px, fisarmonica CSS Grid, Vetro Satinato, Evangelion e accessibilità', async () => {
+    // Given: i fogli di stile conversation.css, glass.css, overlays.css ed evangelion.css
+    const conversationCss = await readStylesheetFile(
+      'src/styles/conversation.css',
+    );
+    const glassCss = await readStylesheetFile('src/styles/glass.css');
+    const overlaysCss = await readStylesheetFile('src/styles/overlays.css');
+    const evaCss = await readStylesheetFile(EVANGELION_STYLESHEET);
+
+    const extractBalancedBlock = (
+      css: string,
+      headerPattern: RegExp,
+    ): string => {
+      const match = headerPattern.exec(css);
+      expect(
+        match,
+        `Expected CSS block matching ${headerPattern}`,
+      ).not.toBeNull();
+      const openIndex = (match?.index ?? 0) + (match?.[0].length ?? 0) - 1;
+      let depth = 0;
+      for (let index = openIndex; index < css.length; index += 1) {
+        const ch = css[index];
+        if (ch === '{') {
+          depth += 1;
+        } else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            return css.slice(openIndex + 1, index);
+          }
+        }
+      }
+      throw new Error(`Unclosed CSS block for ${headerPattern}`);
+    };
+
+    // When: si estraggono le regole della dock foto flottante, dello z-index del compositore e delle varianti di tema/accessibilità
+    const conversationComposerBlock = extractRuleBody(
+      conversationCss,
+      /\n\.conversation-composer\s*\{([^}]+)\}/,
+    );
+    const albumPreviewBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-preview\s*\{([^}]+)\}/,
+    );
+    const photoDropzoneBlock = extractRuleBody(
+      conversationCss,
+      /\n\.photo-dropzone\s*\{([^}]+)\}/,
+    );
+    const albumDockBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-dock\s*\{([^}]+)\}/,
+    );
+    const albumDockCollapsedBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-preview\[data-collapsed='true'\]\s+\.album-dock\s*\{([^}]+)\}/,
+    );
+    const albumDockHeaderBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-dock-header\s*\{([^}]+)\}/,
+    );
+    const albumDockHeaderCollapsedBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-preview\[data-collapsed='true'\]\s+\.album-dock-header\s*\{([^}]+)\}/,
+    );
+    const albumDockCountBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-dock-count\s*\{([^}]+)\}/,
+    );
+    const albumDockStatusBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-dock-status-text\s*\{([^}]+)\}/,
+    );
+    const albumDockActionBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-dock-action\s*\{([^}]+)\}/,
+    );
+    const collapsedProgressTrackBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-preview\[data-collapsed='true'\]\s+\.album-dock-progress-track\s*\{([^}]+)\}/,
+    );
+    const progressSweepBlock = extractBalancedBlock(
+      conversationCss,
+      /@keyframes\s+album-dock-progress-sweep\s*\{/,
+    );
+    const bodyWrapBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-dock-body-wrap\s*\{([^}]+)\}/,
+    );
+    const bodyWrapCollapsedBlock = extractRuleBody(
+      conversationCss,
+      /\n\.album-preview\[data-collapsed='true'\]\s+\.album-dock-body-wrap\s*\{([^}]+)\}/,
+    );
+    const albumContainerCompactBlock = extractBalancedBlock(
+      conversationCss,
+      /@container\s*\(max-width:\s*520px\)\s*\{/,
+    );
+    const conversationIntermediateBlock = extractBalancedBlock(
+      conversationCss,
+      /@media\s*\(min-width:\s*721px\)\s+and\s*\(max-width:\s*1120px\)\s*\{/,
+    );
+    const conversationMobileBlock = extractBalancedBlock(
+      conversationCss,
+      /@media\s*\(max-width:\s*720px\)\s*\{/,
+    );
+    const conversationCoarseBlock = extractBalancedBlock(
+      conversationCss,
+      /@media\s*\(pointer:\s*coarse\)\s*\{/,
+    );
+    const noPreferenceMotionBlock = extractBalancedBlock(
+      conversationCss,
+      /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{/,
+    );
+
+    const glassAlbumDockBlock = extractRuleBody(
+      glassCss,
+      /:root\[data-surface='glass'\]\s+\.album-dock\s*\{([^}]+)\}/,
+    );
+    const glassIntermediateBlock = extractBalancedBlock(
+      glassCss,
+      /@media\s*\(min-width:\s*721px\)\s+and\s*\(max-width:\s*1120px\)\s*\{/,
+    );
+    const glassMobileBlock = extractBalancedBlock(
+      glassCss,
+      /@media\s*\(max-width:\s*720px\)\s*\{/,
+    );
+    const glassReducedTransparencyBlock = extractBalancedBlock(
+      glassCss,
+      /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{/,
+    );
+    const glassForcedColorsBlock = extractBalancedBlock(
+      glassCss,
+      /@media\s*\(forced-colors:\s*active\)\s*\{/,
+    );
+
+    const evaAlbumDockBlock = extractRuleBody(
+      evaCss,
+      /:root\[data-theme='evangelion'\]\s+\.album-dock\s*\{([^}]+)\}/,
+    );
+    const evaAlbumRules = [...evaCss.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+      .map(match => ({
+        selector: match[1].trim(),
+        body: match[2],
+      }))
+      .filter(rule =>
+        /\.album-(?:dock|preview|thumb|add-more)\b/.test(rule.selector),
+      );
+
+    const overlaysReducedMotionBlock = extractBalancedBlock(
+      overlaysCss,
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{/,
+    );
+    const overlaysForcedColorsBlock = extractBalancedBlock(
+      overlaysCss,
+      /@media\s*\(forced-colors:\s*active\)\s*\{/,
+    );
+
+    // Then: .conversation-composer ha z-index: 6, .album-preview fluttua sopra il compositore senza rubare eventi e .photo-dropzone resta sopra (z-index: 2)
+    expect(conversationComposerBlock).toMatch(/z-index:\s*6\s*;/);
+    expect(albumPreviewBlock).toMatch(/position:\s*absolute\s*;/);
+    expect(albumPreviewBlock).toMatch(/bottom:\s*calc\(100%\s*\+\s*8px\)\s*;/);
+    expect(albumPreviewBlock).toMatch(/z-index:\s*1\s*;/);
+    expect(albumPreviewBlock).toMatch(/pointer-events:\s*none\s*;/);
+    expect(albumPreviewBlock).toMatch(/container-type:\s*inline-size\s*;/);
+
+    expect(photoDropzoneBlock).toMatch(/position:\s*relative\s*;/);
+    expect(photoDropzoneBlock).toMatch(/z-index:\s*2\s*;/);
+
+    // Then: .album-dock e .album-dock-header usano metriche fisse in px, border-radius interno, :has() hover/focus-visible e voce UI calc(14px * var(--ui))/18px
+    expect(albumDockBlock).toMatch(/pointer-events:\s*auto\s*;/);
+    expect(albumDockBlock).toMatch(
+      /border-radius:\s*var\(--radius-panel\)\s*;/,
+    );
+    expect(albumDockCollapsedBlock).toMatch(
+      /max-width:\s*min\(280px,\s*calc\(100%\s*-\s*60px\)\)\s*;/,
+    );
+    expect(albumDockHeaderBlock).toMatch(/height:\s*36px\s*;/);
+    expect(albumDockHeaderBlock).toMatch(/min-height:\s*36px\s*;/);
+    expect(albumDockHeaderBlock).toMatch(
+      /border-radius:\s*max\(0px,\s*calc\(var\(--radius-panel\)\s*-\s*1px\)\)/,
+    );
+    expect(albumDockHeaderCollapsedBlock).toMatch(
+      /border-radius:\s*max\(0px,\s*calc\(min\(19px,\s*var\(--radius-panel\)\)\s*-\s*1px\)\)\s*;/,
+    );
+    expect(conversationCss).toMatch(
+      /\.album-dock-header:has\(\.album-dock-toggle:hover\)[^{}]*\{[^}]*background:\s*var\(--hover\)\s*;/,
+    );
+    expect(conversationCss).toMatch(
+      /\.album-dock-header:has\(\.album-dock-toggle:focus-visible\)[^{}]*\{[^}]*outline:\s*2px solid var\(--focus\)\s*;/,
+    );
+    expect(albumDockCountBlock).toContain('calc(14px * var(--ui))/18px');
+    expect(albumDockStatusBlock).toContain('calc(14px * var(--ui))/18px');
+    expect(albumDockActionBlock).toMatch(/height:\s*36px\s*;/);
+    expect(albumDockActionBlock).toMatch(/min-height:\s*36px\s*;/);
+    expect(albumDockActionBlock).toContain('calc(14px * var(--ui))/18px');
+
+    // Then: la barra di progresso collassata rispetta gli inset arrotondati e lo sweep resta entro [-35%, 100%]
+    expect(collapsedProgressTrackBlock).toMatch(
+      /left:\s*max\(10px,\s*min\(18px,\s*var\(--radius-panel\)\)\)\s*;/,
+    );
+    expect(collapsedProgressTrackBlock).toMatch(
+      /right:\s*max\(10px,\s*min\(18px,\s*var\(--radius-panel\)\)\)\s*;/,
+    );
+    const sweepTranslateValues = [
+      ...progressSweepBlock.matchAll(/translateX\((-?\d+(?:\.\d+)?)%\)/g),
+    ].map(match => Number(match[1]));
+    expect(sweepTranslateValues).toEqual([-35, 35, 100]);
+    for (const value of sweepTranslateValues) {
+      expect(value).toBeGreaterThanOrEqual(-35);
+      expect(value).toBeLessThanOrEqual(100);
+    }
+
+    // Then: fisarmonica CSS Grid con overflow: hidden, raggi inferiori interni e transizioni protette da no-preference
+    expect(bodyWrapBlock).toMatch(/display:\s*grid\s*;/);
+    expect(bodyWrapBlock).toMatch(/grid-template-rows:\s*1fr\s*;/);
+    expect(bodyWrapBlock).toMatch(/overflow:\s*hidden\s*;/);
+    expect(bodyWrapBlock).toMatch(
+      /border-radius:\s*0 0 max\(0px,\s*calc\(var\(--radius-panel\)\s*-\s*1px\)\)/,
+    );
+    expect(conversationCss).toMatch(
+      /\.album-dock-action-label[^{}]*\{[^}]*display:\s*block\s*;[^}]*min-width:\s*0\s*;[^}]*overflow:\s*hidden\s*;[^}]*text-overflow:\s*ellipsis\s*;/,
+    );
+    expect(conversationCss).toMatch(
+      /\.album-add-more:focus-visible[^{}]*\{[^}]*outline-offset:\s*-2px\s*;/,
+    );
+    expect(conversationCss).toMatch(
+      /\.album-preview-list:focus-visible[^{}]*\{[^}]*outline-offset:\s*-2px\s*;/,
+    );
+    expect(conversationCss).toMatch(
+      /\.album-thumb-remove:focus-visible\s+\.album-thumb-remove-badge[^{}]*\{[^}]*outline:\s*2px solid var\(--focus\)\s*;/,
+    );
+    expect(bodyWrapCollapsedBlock).toMatch(/grid-template-rows:\s*0fr\s*;/);
+    expect(noPreferenceMotionBlock).toMatch(
+      /\.album-dock-body-wrap[^{}]*\{[^}]*transition:\s*grid-template-rows\b/,
+    );
+    expect(noPreferenceMotionBlock).toMatch(
+      /\.album-dock(?![-\w])[^{}]*\{[^}]*transition:[^}]*max-width\b/,
+    );
+    expect(noPreferenceMotionBlock).toMatch(
+      /\.album-dock-header(?![-\w])[^{}]*\{[^}]*transition:[^}]*border-radius\b/,
+    );
+    expect(noPreferenceMotionBlock).toMatch(
+      /(?:^|[\s,}])\.messages(?![-\w])[^{}]*\{[^}]*transition:[^}]*padding-bottom\b/,
+    );
+
+    // Then: clearance dinamico su .messages in conversation.css e glass.css (desktop e mobile) per entrambi gli stati collassato/espanso
+    expect(conversationCss).toMatch(
+      /\.conversation:has\(\.album-preview\[data-collapsed='true'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*52px\s*;/,
+    );
+    expect(conversationCss).toMatch(
+      /\.conversation:has\(\.album-preview\[data-collapsed='false'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*140px\s*;/,
+    );
+    expect(conversationIntermediateBlock).toMatch(
+      /\.conversation:has\(\.album-preview\[data-collapsed='false'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*176px\s*;/,
+    );
+    expect(conversationMobileBlock).toMatch(
+      /\.conversation:has\(\.album-preview\[data-collapsed='true'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*52px\s*;/,
+    );
+    expect(conversationMobileBlock).toMatch(
+      /\.conversation:has\(\.album-preview\[data-collapsed='false'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*180px\s*;/,
+    );
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.conversation:has\(\.album-preview\[data-collapsed='true'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*144px\s*;/,
+    );
+    expect(glassCss).toMatch(
+      /:root\[data-surface='glass'\]\s+\.conversation:has\(\.album-preview\[data-collapsed='false'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*228px\s*;/,
+    );
+    expect(glassIntermediateBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.conversation:has\(\.album-preview\[data-collapsed='false'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*264px\s*;/,
+    );
+    expect(glassMobileBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.conversation:has\(\.album-preview\[data-collapsed='true'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*calc\(env\(safe-area-inset-bottom,\s*0px\)\s*\+\s*124px\)\s*;/,
+    );
+    expect(glassMobileBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.conversation:has\(\.album-preview\[data-collapsed='false'\]\)\s*>\s*\.messages-area\s*>\s*\.messages[^{}]*\{[^}]*padding-bottom:\s*calc\(env\(safe-area-inset-bottom,\s*0px\)\s*\+\s*244px\)\s*;/,
+    );
+
+    // Then: layout compatto @container (max-width: 520px) e target touch 44px in @media (pointer: coarse)
+    expect(albumContainerCompactBlock).toMatch(
+      /\.album-dock-content[^{}]*\{[^}]*flex-direction:\s*column\s*;/,
+    );
+    expect(albumContainerCompactBlock).toMatch(
+      /\.album-preview\s+figure[^{}]*\{[^}]*width:\s*56px\s*;[^}]*height:\s*56px\s*;/,
+    );
+    expect(albumContainerCompactBlock).toMatch(
+      /\.album-add-more[^{}]*\{[^}]*width:\s*56px\s*;[^}]*height:\s*56px\s*;/,
+    );
+    expect(albumContainerCompactBlock).toMatch(
+      /\.album-dock-action[^{}]*\{[^}]*flex:\s*1 1 0\s*;/,
+    );
+    expect(conversationMobileBlock).toMatch(
+      /\.album-thumb-remove(?![-\w])[^{}]*\{[^}]*width:\s*44px\s*;[^}]*min-width:\s*44px\s*;[^}]*height:\s*44px\s*;[^}]*min-height:\s*44px\s*;/,
+    );
+    expect(conversationMobileBlock).toMatch(
+      /\.album-dock-action(?![-\w])[^{}]*\{[^}]*height:\s*44px\s*;[^}]*min-height:\s*44px\s*;/,
+    );
+    expect(conversationCoarseBlock).toMatch(
+      /\.album-thumb-remove(?![-\w])[^{}]*\{[^}]*width:\s*44px\s*;[^}]*min-width:\s*44px\s*;[^}]*height:\s*44px\s*;[^}]*min-height:\s*44px\s*;/,
+    );
+    expect(conversationCoarseBlock).toMatch(
+      /\.album-dock-action(?![-\w])[^{}]*\{[^}]*height:\s*44px\s*;[^}]*min-height:\s*44px\s*;/,
+    );
+
+    // Then: glass.css stila .album-dock (non .album-preview) con -webkit-backdrop-filter prima di backdrop-filter e fallback reduced-transparency + forced-colors
+    expect(glassCss).not.toMatch(
+      /:root\[data-surface='glass'\]\s+\.album-preview\b/,
+    );
+    const webkitBlurIdx = glassAlbumDockBlock.indexOf(
+      '-webkit-backdrop-filter:',
+    );
+    const standardBlurIdx = glassAlbumDockBlock.search(
+      /(?:^|[\s;])backdrop-filter:/,
+    );
+    expect(webkitBlurIdx).toBeGreaterThan(-1);
+    expect(standardBlurIdx).toBeGreaterThan(webkitBlurIdx);
+
+    expect(glassReducedTransparencyBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.album-dock(?![-\w])[^{}]*\{[^}]*backdrop-filter:\s*none\s*;/,
+    );
+    expect(glassReducedTransparencyBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.album-dock(?![-\w])[^{}]*\{[^}]*background:\s*var\(--surface\)\s*;/,
+    );
+    expect(glassReducedTransparencyBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.album-dock(?![-\w])[^{}]*\{[^}]*border-color:\s*var\(--line\)\s*;/,
+    );
+    expect(glassReducedTransparencyBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.album-dock-content(?![-\w])[^{}]*\{[^}]*border-top-color:\s*var\(--line\)\s*;/,
+    );
+    expect(glassForcedColorsBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.album-dock(?![-\w])[^{}]*\{[^}]*backdrop-filter:\s*none\s*;/,
+    );
+    expect(glassForcedColorsBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.album-dock(?![-\w])[^{}]*\{[^}]*border:\s*1px solid ButtonText\s*;/,
+    );
+    expect(glassForcedColorsBlock).toMatch(
+      /:root\[data-surface='glass'\]\s+\.album-dock-content(?![-\w])[^{}]*\{[^}]*border-top-color:\s*ButtonText\s*;/,
+    );
+
+    // Then: Evangelion stila .album-dock con --line-strong e --surface-2 e NESSUNA regola .album-* altera height, min-height, padding, border-width, border-radius o backdrop-filter
+    expect(evaAlbumDockBlock).toMatch(
+      /border-color:\s*var\(--line-strong\)\s*;/,
+    );
+    expect(evaAlbumDockBlock).toMatch(/background:\s*var\(--surface-2\)\s*;/);
+    expect(evaAlbumRules.length).toBeGreaterThan(0);
+    for (const { body, selector } of evaAlbumRules) {
+      expect(body, `Unexpected height override in ${selector}`).not.toMatch(
+        /(?:^|[;\s])(?:min-)?height\s*:/,
+      );
+      expect(body, `Unexpected padding override in ${selector}`).not.toMatch(
+        /(?:^|[;\s])padding(?:-[a-z]+)?\s*:/,
+      );
+      expect(
+        body,
+        `Unexpected border-width/shorthand override in ${selector}`,
+      ).not.toMatch(
+        /(?:^|[;\s])border(?:-(?:top|right|bottom|left))?(?:-width)?\s*:/,
+      );
+      expect(
+        body,
+        `Unexpected border-radius override in ${selector}`,
+      ).not.toMatch(/border-radius\s*:/);
+      expect(
+        body,
+        `Unexpected backdrop-filter override in ${selector}`,
+      ).not.toMatch(/backdrop-filter\s*:/);
+    }
+
+    // Then: overlays.css disattiva transizioni/animazioni (inclusi .album-dock-header e .messages) con reduced-motion e preserva bordo, barra, focus/border-0 e active outline-offset in forced-colors
+    expect(overlaysReducedMotionBlock).toMatch(
+      /\.album-dock(?![-\w])[^{}]*\{[^}]*animation:\s*none\s*;[^}]*transition:\s*none\s*;/,
+    );
+    expect(overlaysReducedMotionBlock).toMatch(
+      /\.album-dock-header(?![-\w])[^{}]*\{[^}]*transition:\s*none\s*;/,
+    );
+    expect(overlaysReducedMotionBlock).toMatch(
+      /\.album-dock-body-wrap(?![-\w])[^{}]*\{[^}]*transition:\s*none\s*;/,
+    );
+    expect(overlaysReducedMotionBlock).toMatch(
+      /(?:^|[\s,}])\.messages(?![-\w])[^{}]*\{[^}]*transition:\s*none\s*;/,
+    );
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.album-dock(?![-\w])[^{}]*\{[^}]*border:\s*1px solid ButtonText\s*;/,
+    );
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.album-dock-progress-fill(?![-\w])[^{}]*\{[^}]*background:\s*Highlight\s*;/,
+    );
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.album-thumb-remove(?![-\w])[^{}]*\{[^}]*border:\s*0\s*;/,
+    );
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.album-dock-toggle(?![-\w])[^{}]*\{[^}]*border:\s*0\s*;/,
+    );
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.album-preview\s+figure\[data-sending-state='active'\]\s+img[^{}]*\{[^}]*outline:\s*2px solid Highlight\s*;/,
+    );
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.album-preview\s+figure\[data-sending-state='active'\]\s+img[^{}]*\{[^}]*outline-offset:\s*-2px\s*;/,
+    );
+  });
 });

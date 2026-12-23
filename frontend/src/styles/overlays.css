@@ -1462,6 +1462,17 @@
   .transfer-status-popover {
     animation: none;
   }
+
+  .album-dock,
+  .album-dock-header,
+  .album-dock-body-wrap,
+  .album-dock-body,
+  .album-dock-chevron,
+  .album-dock-progress-fill,
+  .messages {
+    animation: none;
+    transition: none;
+  }
 }
 
 @media (forced-colors: active) {
@@ -1490,6 +1501,7 @@
   .chat-context-menu,
   .attachment-menu-popover,
   .transfer-status-popover,
+  .album-dock,
   .reaction-bar,
   .unread-reaction-jump,
   .new-messages-jump,
@@ -1547,5 +1559,29 @@
 
   .transfer-status-ring-arc {
     stroke: Highlight;
+  }
+
+  .album-dock-content {
+    border-top: 1px solid ButtonText;
+  }
+
+  .album-dock-progress-fill {
+    background: Highlight;
+  }
+
+  .album-thumb-remove,
+  .album-dock-toggle {
+    border: 0;
+  }
+
+  .album-thumb-remove-badge {
+    border-color: ButtonText;
+    background: Canvas;
+    color: ButtonText;
+  }
+
+  .album-preview figure[data-sending-state='active'] img {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

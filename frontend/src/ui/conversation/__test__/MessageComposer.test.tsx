@@ -70,6 +70,9 @@ vi.mock(
 afterEach(() => {
   cleanup();
   album.photosDisabled = false;
+  album.preparing = false;
+  album.sending = false;
+  album.sendDisabled = false;
   album.foto = [{ id: 'foto-1', src: 'data:image/webp;base64,AAAA' }];
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -1402,4 +1405,803 @@ it('espande TransferStatusIndicator da tastiera su focus, chiude con Escape ripr
   expect(
     screen.getByRole('button', { name: 'Interrompi trasferimento' }),
   ).toBeDefined();
+});
+
+it('espande la dock foto in staging con Aggiungi altre foto, supporta collasso manuale/Escape senza perdere la bozza e si riespande aggiungendo altre foto', () => {
+  // Given: compositore con una foto pronta e un banner di risposta attivo
+  const store = createTestStore();
+  const onCancelReply = vi.fn();
+  const onSendText = vi.fn();
+  const renderComposer = () => (
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        replyTo={{ messageId: 'm-1', senderId: tacitusId, excerpt: 'Ciao' }}
+        replyAuthor="Bob"
+        onCancelReply={onCancelReply}
+        onChange={vi.fn()}
+        onSend={onSendText}
+      />
+    </Provider>
+  );
+
+  const { container, rerender } = render(renderComposer());
+  const preview = container.querySelector('.album-preview') as HTMLElement;
+  const toggle = screen.getByRole('button', {
+    name: /Riduci anteprima album, 1 di 10 foto/i,
+  }) as HTMLButtonElement;
+  const bodyWrap = container.querySelector(
+    '.album-dock-body-wrap',
+  ) as HTMLElement;
+
+  // Then: parte espansa in staging, espone Aggiungi altre foto, non ha role="status" dentro il button toggle e non mostra la mini-thumb
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+  expect(preview.getAttribute('data-sending')).toBe('false');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(toggle.getAttribute('aria-controls')).toBe(bodyWrap.id);
+  expect(toggle.querySelector('[role="status"]')).toBeNull();
+  expect(bodyWrap.getAttribute('aria-hidden')).toBe('false');
+  expect(bodyWrap.hasAttribute('inert')).toBe(false);
+  expect(container.querySelector('.album-dock-mini-thumb')).toBeNull();
+  const addMoreButton = screen.getByRole('button', {
+    name: 'Aggiungi altre foto',
+  });
+  expect(addMoreButton).toBeDefined();
+
+  // When: clicca Aggiungi altre foto -> delega all'input file Scegli foto
+  const fileInput = screen.getByLabelText('Scegli foto') as HTMLInputElement;
+  const fileInputClickSpy = vi
+    .spyOn(fileInput, 'click')
+    .mockImplementation(() => {});
+  fireEvent.click(addMoreButton);
+  expect(fileInputClickSpy).toHaveBeenCalledTimes(1);
+
+  // When: clicca il toggle per collassare la dock
+  fireEvent.click(toggle);
+
+  // Then: si riduce con mini-thumb accessibile, body inert + tabIndex=-1 ma resta inviabile via Invio / pulsante Invia
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  expect(
+    screen.getByRole('button', {
+      name: /Espandi anteprima album, 1 di 10 foto/i,
+    }),
+  ).toBe(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(bodyWrap.getAttribute('aria-hidden')).toBe('true');
+  expect(bodyWrap.hasAttribute('inert')).toBe(true);
+  const collapsedButtons = Array.from(bodyWrap.querySelectorAll('button'));
+  expect(collapsedButtons.length).toBeGreaterThan(0);
+  for (const button of collapsedButtons) {
+    expect(button.tabIndex).toBe(-1);
+  }
+  const miniThumb = container.querySelector(
+    '.album-dock-mini-thumb',
+  ) as HTMLImageElement | null;
+  expect(miniThumb).not.toBeNull();
+  expect(miniThumb?.getAttribute('alt')).toBe('');
+  expect(miniThumb?.getAttribute('aria-hidden')).toBe('true');
+
+  fireEvent.keyDown(screen.getByLabelText('Messaggio'), { key: 'Enter' });
+  expect(album.onSend).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Invia' }));
+  expect(album.onSend).toHaveBeenCalledTimes(2);
+  expect(onSendText).not.toHaveBeenCalled();
+
+  // When: clicca il toggle per riespandere, mette il focus dentro il corpo e preme Escape
+  fireEvent.click(toggle);
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+  expect(bodyWrap.hasAttribute('inert')).toBe(false);
+  const cancelAlbumButton = screen.getByRole('button', {
+    name: 'Annulla album',
+  });
+  cancelAlbumButton.focus();
+  fireEvent.keyDown(cancelAlbumButton, { key: 'Escape' });
+
+  // Then: Escape richiude la dock e riporta il focus sul toggle senza annullare risposta o foto
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(toggle);
+  expect(onCancelReply).not.toHaveBeenCalled();
+  expect(album.onCancel).not.toHaveBeenCalled();
+
+  // When: si aggiunge un'altra foto mentre la dock è collassata
+  album.foto = [
+    { id: 'foto-1', src: 'data:image/webp;base64,AAAA' },
+    { id: 'foto-2', src: 'data:image/webp;base64,BBBB' },
+  ];
+  rerender(renderComposer());
+
+  // Then: la dock si riespande automaticamente mostrando 2/10 foto e aggiornando il nome accessibile del toggle
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(
+    screen.getByRole('button', {
+      name: /Riduci anteprima album, 2 di 10 foto/i,
+    }),
+  ).toBe(toggle);
+  expect(container.querySelector('.album-dock-count')?.textContent).toBe(
+    '2/10 foto',
+  );
+
+  // When: si raggiunge il limite di 10 foto
+  album.foto = Array.from({ length: 10 }, (_, idx) => ({
+    id: `foto-${idx + 1}`,
+    src: `data:image/webp;base64,IMG${idx}`,
+  }));
+  rerender(renderComposer());
+
+  // Then: Aggiungi altre foto viene nascosto al raggiungimento di 10 foto
+  expect(
+    screen.queryByRole('button', { name: 'Aggiungi altre foto' }),
+  ).toBeNull();
+});
+
+it('collassa automaticamente la dock al passaggio sending: false -> true, sposta il focus sul toggle e mostra progresso live e fallback conforme WAI-ARIA', () => {
+  // Given: due foto pronte in staging con focus sul pulsante Invia album
+  album.foto = [
+    { id: 'foto-1', src: 'data:image/webp;base64,AAAA' },
+    { id: 'foto-2', src: 'data:image/webp;base64,BBBB' },
+  ];
+  const store = createTestStore();
+  const renderComposer = () => (
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>
+  );
+
+  const { container, rerender } = render(renderComposer());
+  const sendAlbumButton = screen.getByRole('button', { name: 'Invia album' });
+  sendAlbumButton.focus();
+  expect(document.activeElement).toBe(sendAlbumButton);
+
+  // When: parte l'invio dell'album prima ancora dell'arrivo di un testo di progresso Redux
+  album.sending = true;
+  album.sendDisabled = true;
+  album.photosDisabled = true;
+  rerender(renderComposer());
+
+  const preview = container.querySelector('.album-preview') as HTMLElement;
+  const toggle = screen.getByRole('button', {
+    name: /Espandi stato invio album, Invio 2 foto…/i,
+  }) as HTMLButtonElement;
+  const bodyWrap = container.querySelector(
+    '.album-dock-body-wrap',
+  ) as HTMLElement;
+  const statusText = container.querySelector(
+    '.album-dock-status-text',
+  ) as HTMLElement;
+  const progressTrack = container.querySelector(
+    '.album-dock-progress-track',
+  ) as HTMLElement;
+
+  // Then: collassa automaticamente, sposta il focus sul toggle, tiene role="status" fuori dal <button>, rende inert il body e mostra fallback "Invio 2 foto…"
+  expect(preview.getAttribute('data-sending')).toBe('true');
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(toggle.querySelector('[role="status"]')).toBeNull();
+  expect(bodyWrap.getAttribute('aria-hidden')).toBe('true');
+  expect(bodyWrap.hasAttribute('inert')).toBe(true);
+  const collapsedSendingButtons = Array.from(
+    bodyWrap.querySelectorAll('button'),
+  );
+  expect(collapsedSendingButtons.length).toBeGreaterThan(0);
+  for (const button of collapsedSendingButtons) {
+    expect(button.tabIndex).toBe(-1);
+  }
+  expect(document.activeElement).toBe(toggle);
+  expect(container.querySelector('.album-dock-mini-thumb')).not.toBeNull();
+  expect(statusText.textContent).toBe('Invio 2 foto…');
+  expect(progressTrack.classList.contains('is-indeterminate')).toBe(true);
+
+  // When: lo store Redux aggiorna il progresso live in attesa di consenso
+  act(() => {
+    store.dispatch(
+      progressoAlbumCambiato({
+        tacitusId,
+        testo: 'In attesa del consenso…',
+      }),
+    );
+  });
+
+  // Then: la testata riflette il testo live Redux restando collassata e nessuna foto viene marcata come "active" prima del trasferimento reale
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  expect(
+    screen.getByRole('button', {
+      name: /Espandi stato invio album, In attesa del consenso…/i,
+    }),
+  ).toBe(toggle);
+  expect(container.querySelector('.album-dock-status-text')?.textContent).toBe(
+    'In attesa del consenso…',
+  );
+  const consentFigures = Array.from(
+    container.querySelectorAll('.album-preview-list figure'),
+  );
+  expect(consentFigures).toHaveLength(2);
+  for (const figure of consentFigures) {
+    expect(figure.getAttribute('data-sending-state')).toBeNull();
+  }
+  const consentImages = Array.from(
+    container.querySelectorAll('.album-preview-list figure img'),
+  );
+  expect(consentImages.map(img => img.getAttribute('alt'))).toEqual([
+    'Anteprima 1',
+    'Anteprima 2',
+  ]);
+});
+
+it('permette di espandere la dock durante l invio per ispezionare lo stato per foto, resta aperta ai tick di progresso e interrompe 1:1 o gruppo', () => {
+  // Given: 3 foto in invio su chat 1:1 con progresso "Invio foto 2/3 · 50%"
+  album.foto = [
+    { id: 'foto-1', src: 'data:image/webp;base64,AAA1' },
+    { id: 'foto-2', src: 'data:image/webp;base64,AAA2' },
+    { id: 'foto-3', src: 'data:image/webp;base64,AAA3' },
+  ];
+  album.sending = true;
+  album.sendDisabled = true;
+  album.photosDisabled = true;
+  const store = createTestStore();
+  store.dispatch(
+    progressoAlbumCambiato({
+      tacitusId,
+      testo: 'Invio foto 2/3 · 50%',
+    }),
+  );
+
+  const { container } = render(
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  const preview = container.querySelector('.album-preview') as HTMLElement;
+  const toggle = screen.getByRole('button', {
+    name: /Espandi stato invio album, Invio foto 2\/3 · 50%/i,
+  }) as HTMLButtonElement;
+
+  // Then: parte collassata, con barra determinata e zero role="status" dentro il toggle
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  expect(toggle.querySelector('[role="status"]')).toBeNull();
+  expect(
+    container
+      .querySelector('.album-dock-progress-track')
+      ?.classList.contains('is-indeterminate'),
+  ).toBe(false);
+
+  // When: l'utente espande la dock per ispezionare le foto durante l'invio
+  fireEvent.click(toggle);
+
+  // Then: espande senza pulsanti di rimozione, mostra stato sent/active/queued + alt descrittivi e pulsante Interrompi album
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(
+    screen.getByRole('button', {
+      name: /Riduci stato invio album, Invio foto 2\/3 · 50%/i,
+    }),
+  ).toBe(toggle);
+  expect(toggle.getAttribute('title')).toBe('Riduci stato invio album');
+  const sendingList = screen.getByRole('group', { name: 'Foto in invio' });
+  expect(sendingList.getAttribute('tabindex')).toBe('0');
+  expect(container.querySelectorAll('.album-thumb-remove')).toHaveLength(0);
+  expect(
+    screen.queryByRole('button', { name: 'Aggiungi altre foto' }),
+  ).toBeNull();
+  const figures = Array.from(
+    container.querySelectorAll('.album-preview-list figure'),
+  );
+  expect(figures.map(fig => fig.getAttribute('data-sending-state'))).toEqual([
+    'sent',
+    'active',
+    'queued',
+  ]);
+  const images = Array.from(
+    container.querySelectorAll('.album-preview-list figure img'),
+  );
+  expect(images.map(img => img.getAttribute('alt'))).toEqual([
+    'Anteprima 1 (inviata)',
+    'Anteprima 2 (in invio)',
+    'Anteprima 3 (in coda)',
+  ]);
+  expect(
+    screen.getByRole('button', { name: 'Interrompi album' }),
+  ).toBeDefined();
+
+  // When: arriva un tick di progresso successivo ("Invio foto 2/3 · 80%")
+  act(() => {
+    store.dispatch(
+      progressoAlbumCambiato({
+        tacitusId,
+        testo: 'Invio foto 2/3 · 80%',
+      }),
+    );
+  });
+
+  // Then: la dock resta espansa e aggiorna il testo live
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(container.querySelector('.album-dock-status-text')?.textContent).toBe(
+    'Invio foto 2/3 · 80%',
+  );
+
+  // When: l'utente preme Escape dentro la dock durante l'invio
+  const abortButton = screen.getByRole('button', { name: 'Interrompi album' });
+  abortButton.focus();
+  fireEvent.keyDown(abortButton, { key: 'Escape' });
+
+  // Then: si richiude e riporta il focus sul toggle
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  expect(document.activeElement).toBe(toggle);
+
+  // When: l'utente riapre e clicca Interrompi album (1:1)
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: 'Interrompi album' }));
+
+  // Then: invoca annullaAlbum con tacitusId
+  expect(transfers.annullaAlbum).toHaveBeenCalledWith(tacitusId);
+
+  // Given: scenario gruppo in invio
+  cleanup();
+  const groupStore = createTestStore();
+  groupStore.dispatch(
+    progressoAlbumCambiato({
+      tacitusId: groupId,
+      testo: 'Invio foto 1/3 · 25%',
+    }),
+  );
+  render(
+    <Provider store={groupStore}>
+      <MessageComposer
+        scope="gruppo"
+        tacitusId={groupId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  // When: espande e clicca Interrompi album nella chat di gruppo
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: /Espandi stato invio album, Invio foto 1\/3 · 25%/i,
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Interrompi album' }));
+
+  // Then: invoca annullaAlbumGruppo con groupId
+  expect(groupTransfers.annullaAlbumGruppo).toHaveBeenCalledWith(groupId);
+});
+
+it('monta collassata se già in invio, si riespande automaticamente su abort/errore con foto conservate e azzera lo stato al cambio chat', () => {
+  // Given: compositore montato direttamente con sending: true e 2 foto
+  const otherTacitusId = parseTacitusId('3H3EY-7Q286-1QK7F-R48V1-R05ZKD');
+  album.foto = [
+    { id: 'foto-1', src: 'data:image/webp;base64,AAA1' },
+    { id: 'foto-2', src: 'data:image/webp;base64,AAA2' },
+  ];
+  album.sending = true;
+  album.sendDisabled = true;
+  album.photosDisabled = true;
+  const store = createTestStore();
+
+  const renderFor = (targetId: typeof tacitusId) => (
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={targetId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>
+  );
+
+  const { container, rerender } = render(renderFor(tacitusId));
+  const preview = container.querySelector('.album-preview') as HTMLElement;
+  const toggle = screen.getByRole('button', {
+    name: /Espandi stato invio album/i,
+  }) as HTMLButtonElement;
+
+  // Then: al mount diretto in invio parte collassata
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+  // When: l'invio si interrompe o fallisce conservando le 2 foto in staging (sending: true -> false)
+  album.sending = false;
+  album.sendDisabled = false;
+  album.photosDisabled = false;
+  rerender(renderFor(tacitusId));
+
+  // Then: si riespande automaticamente pronta per il retry
+  expect(preview.getAttribute('data-sending')).toBe('false');
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('button', { name: 'Invia album' })).toBeDefined();
+
+  // When: l'utente collassa manualmente in chat A e cambia conversazione verso chat B (staging)
+  fireEvent.click(toggle);
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  rerender(renderFor(otherTacitusId));
+
+  // Then: il cambio di tacitusId ripristina la dock espansa per la chat in staging
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+  // When: cambia di nuovo conversazione verso una chat che è già in invio
+  album.sending = true;
+  album.sendDisabled = true;
+  album.photosDisabled = true;
+  rerender(renderFor(tacitusId));
+
+  // Then: il cambio scope verso una chat in invio parte collassato
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+});
+
+it('nasconde Aggiungi altre foto nella dock mentre la registrazione vocale è attiva', async () => {
+  // Given: compositore con una foto in staging, sendDisabled true per mostrare il microfono e sessione vocale mockata
+  album.foto = [{ id: 'foto-1', src: 'data:image/webp;base64,AAAA' }];
+  album.sendDisabled = true;
+  album.photosDisabled = false;
+  const stop = vi.fn().mockResolvedValue({
+    bytes: new Uint8Array([1, 2, 3]),
+    mimeType: 'audio/webm;codecs=opus',
+    durationMs: 1_500,
+    waveform: [30, 60],
+  });
+  const cancel = vi.fn();
+  vi.spyOn(
+    voiceRecorderModule,
+    'createVoiceRecordingSession',
+  ).mockResolvedValue({ stop, cancel });
+
+  render(
+    <Provider store={createTestStore()}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        onSendVoice={vi.fn()}
+      />
+    </Provider>,
+  );
+
+  // Then: prima della registrazione Aggiungi altre foto è visibile
+  expect(
+    screen.getByRole('button', { name: 'Aggiungi altre foto' }),
+  ).toBeDefined();
+
+  // When: l'utente avvia la registrazione vocale bloccata da tastiera
+  await act(async () => {
+    fireEvent.keyDown(
+      screen.getByRole('button', { name: 'Registra messaggio vocale' }),
+      { key: 'Enter' },
+    );
+  });
+
+  // Then: durante la registrazione vocale Aggiungi altre foto è nascosto
+  expect(
+    screen.queryByRole('button', { name: 'Aggiungi altre foto' }),
+  ).toBeNull();
+
+  // When: l'utente annulla la registrazione vocale
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Elimina registrazione' }),
+  );
+
+  // Then: Aggiungi altre foto torna disponibile
+  expect(
+    screen.getByRole('button', { name: 'Aggiungi altre foto' }),
+  ).toBeDefined();
+});
+
+it('sopprime TransferStatusIndicator mentre l album è in invio nella dock e lo mantiene per ricezione album o trasferimenti file', () => {
+  // Given: album in uscita attivo (sending: true) con progresso nello store Redux
+  album.foto = [
+    { id: 'foto-1', src: 'data:image/webp;base64,AAA1' },
+    { id: 'foto-2', src: 'data:image/webp;base64,AAA2' },
+  ];
+  album.sending = true;
+  album.sendDisabled = true;
+  album.photosDisabled = true;
+  const store = createTestStore();
+  store.dispatch(
+    progressoAlbumCambiato({
+      tacitusId,
+      testo: 'Invio foto 1/2 · 40%',
+    }),
+  );
+
+  const renderComposer = () => (
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>
+  );
+
+  const { container, rerender } = render(renderComposer());
+
+  // Then: TransferStatusIndicator è soppresso per evitare telemetria duplicata mentre la dock mostra lo stato
+  expect(container.querySelector('.transfer-status-indicator')).toBeNull();
+  expect(container.querySelector('.transfer-status-trigger')).toBeNull();
+  expect(container.querySelector('.album-dock-status-text')?.textContent).toBe(
+    'Invio foto 1/2 · 40%',
+  );
+
+  // When: l'invio album termina (sending: false) e parte un trasferimento in ricezione
+  album.sending = false;
+  album.sendDisabled = false;
+  album.photosDisabled = false;
+  album.foto = [];
+  act(() => {
+    store.dispatch(
+      progressoAlbumCambiato({
+        tacitusId,
+        testo: 'Ricezione foto 1/3 · 30%',
+      }),
+    );
+  });
+  rerender(renderComposer());
+
+  // Then: TransferStatusIndicator torna a essere montato per la ricezione album
+  expect(container.querySelector('.transfer-status-indicator')).not.toBeNull();
+  expect(
+    screen.getByRole('button', { name: 'Ricezione foto 1/3 · 30%' }),
+  ).toBeDefined();
+
+  // When: parte un trasferimento file con sending: false
+  act(() => {
+    store.dispatch(
+      progressoAlbumCambiato({
+        tacitusId,
+        testo: 'Invio documento.pdf · 60%',
+      }),
+    );
+  });
+
+  // Then: TransferStatusIndicator gestisce anche il trasferimento file
+  expect(container.querySelector('.transfer-status-indicator')).not.toBeNull();
+  expect(
+    screen.getByRole('button', { name: 'Invio documento.pdf · 60%' }),
+  ).toBeDefined();
+});
+
+it('preserva e recupera il focus senza mai farlo cadere su document.body su rimozione foto, interruzione invio e annullamento album', () => {
+  // Given: due foto in staging con focus su Rimuovi foto 1
+  album.foto = [
+    { id: 'foto-1', src: 'data:image/webp;base64,AAA1' },
+    { id: 'foto-2', src: 'data:image/webp;base64,AAA2' },
+  ];
+  const store = createTestStore();
+  const renderComposer = () => (
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>
+  );
+
+  const { rerender } = render(renderComposer());
+  const firstRemove = screen.getByRole('button', { name: 'Rimuovi foto 1' });
+  firstRemove.focus();
+  expect(document.activeElement).toBe(firstRemove);
+
+  // When: l'utente clicca Rimuovi foto 1 e la foto viene rimossa dalla lista
+  fireEvent.click(firstRemove);
+  album.foto = [{ id: 'foto-2', src: 'data:image/webp;base64,AAA2' }];
+  rerender(renderComposer());
+
+  // Then: il focus passa al pulsante di rimozione successivo e non cade mai su document.body
+  const remainingRemove = screen.getByRole('button', {
+    name: 'Rimuovi foto 1',
+  });
+  expect(document.activeElement).not.toBe(document.body);
+  expect(document.activeElement).toBe(remainingRemove);
+
+  // When: parte l'invio, l'utente espande la dock, mette a fuoco Interrompi album e l'invio si interrompe (sending: true -> false)
+  album.sending = true;
+  album.sendDisabled = true;
+  album.photosDisabled = true;
+  rerender(renderComposer());
+
+  const sendingToggle = screen.getByRole('button', {
+    name: /Espandi stato invio album/i,
+  });
+  fireEvent.click(sendingToggle);
+  const abortButton = screen.getByRole('button', { name: 'Interrompi album' });
+  abortButton.focus();
+  expect(document.activeElement).toBe(abortButton);
+
+  fireEvent.click(abortButton);
+  album.sending = false;
+  album.sendDisabled = false;
+  album.photosDisabled = false;
+  rerender(renderComposer());
+
+  // Then: il focus viene recuperato sul toggle della dock (mai su document.body)
+  expect(document.activeElement).not.toBe(document.body);
+  expect(document.activeElement).toBe(sendingToggle);
+
+  // When: l'utente mette a fuoco Annulla album e chiude l'anteprima (visible: true -> false)
+  const cancelButton = screen.getByRole('button', { name: 'Annulla album' });
+  cancelButton.focus();
+  expect(document.activeElement).toBe(cancelButton);
+  fireEvent.click(cancelButton);
+  album.foto = [];
+  rerender(renderComposer());
+
+  // Then: il focus viene ripristinato sulla textarea Messaggio del compositore
+  expect(document.activeElement).toBe(screen.getByLabelText('Messaggio'));
+});
+
+it('gestisce preparing=true con foto vuote senza lista miniature né mini-thumb da collassata e si riespande su preparing: false -> true', () => {
+  // Given: compositore nello stato iniziale di preparazione foto (foto = [], preparing = true)
+  album.foto = [];
+  album.preparing = true;
+  album.sending = false;
+  album.sendDisabled = true;
+  album.photosDisabled = false;
+  const store = createTestStore();
+  const renderComposer = () => (
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>
+  );
+
+  const { container, rerender } = render(renderComposer());
+  const preview = container.querySelector('.album-preview') as HTMLElement;
+  const toggle = screen.getByRole('button', {
+    name: /Riduci anteprima album, 0 di 10 foto/i,
+  }) as HTMLButtonElement;
+
+  // Then: mostra 0/10 foto e Preparazione foto…, disabilita Invia album, abilita Annulla album e omette lista e Aggiungi altre foto
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+  expect(toggle.querySelector('[role="status"]')).toBeNull();
+  expect(container.querySelector('.album-dock-count')?.textContent).toBe(
+    '0/10 foto',
+  );
+  expect(screen.getByText('Preparazione foto…')).toBeDefined();
+  expect(
+    (screen.getByRole('button', { name: 'Invia album' }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(
+    (screen.getByRole('button', { name: 'Annulla album' }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
+  expect(container.querySelector('.album-preview-list')).toBeNull();
+  expect(
+    screen.queryByRole('button', { name: 'Aggiungi altre foto' }),
+  ).toBeNull();
+
+  // When: l'utente collassa la dock mentre foto è ancora vuota
+  fireEvent.click(toggle);
+
+  // Then: nessuna mini-thumb viene renderizzata
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+  expect(container.querySelector('.album-dock-mini-thumb')).toBeNull();
+
+  // When: la preparazione termina con una foto, l'utente collassa e poi avvia una nuova preparazione (preparing: false -> true)
+  album.preparing = false;
+  album.sendDisabled = false;
+  album.foto = [{ id: 'foto-1', src: 'data:image/webp;base64,AAAA' }];
+  rerender(renderComposer());
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+
+  fireEvent.click(toggle);
+  expect(preview.getAttribute('data-collapsed')).toBe('true');
+
+  album.preparing = true;
+  album.sendDisabled = true;
+  rerender(renderComposer());
+
+  // Then: la transizione preparing: false -> true riespande automaticamente la dock collassata
+  expect(preview.getAttribute('data-collapsed')).toBe('false');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+});
+
+it('ripristina la dock espansa all apertura di una nuova sessione di staging dopo visible: true -> false -> true', () => {
+  // Given: compositore con una foto in staging
+  album.foto = [{ id: 'foto-1', src: 'data:image/webp;base64,AAA1' }];
+  const store = createTestStore();
+  const renderComposer = () => (
+    <Provider store={store}>
+      <MessageComposer
+        tacitusId={tacitusId}
+        value=""
+        theme="light"
+        disabled={false}
+        placeholder="Scrivi"
+        maxLength={100}
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+      />
+    </Provider>
+  );
+
+  const { container, rerender } = render(renderComposer());
+  const initialToggle = screen.getByRole('button', {
+    name: /Riduci anteprima album, 1 di 10 foto/i,
+  });
+
+  // When: l'utente collassa la dock, annulla l'album (visible: false) e poi prepara una nuova foto (visible: true)
+  fireEvent.click(initialToggle);
+  expect(
+    container.querySelector('.album-preview')?.getAttribute('data-collapsed'),
+  ).toBe('true');
+
+  album.foto = [];
+  rerender(renderComposer());
+  expect(container.querySelector('.album-preview')).toBeNull();
+
+  album.foto = [{ id: 'foto-2', src: 'data:image/webp;base64,AAA2' }];
+  rerender(renderComposer());
+
+  // Then: la nuova sessione di staging si apre espansa
+  const reopenedPreview = container.querySelector(
+    '.album-preview',
+  ) as HTMLElement;
+  const reopenedToggle = screen.getByRole('button', {
+    name: /Riduci anteprima album, 1 di 10 foto/i,
+  });
+  expect(reopenedPreview.getAttribute('data-collapsed')).toBe('false');
+  expect(reopenedToggle.getAttribute('aria-expanded')).toBe('true');
 });

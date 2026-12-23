@@ -8,17 +8,20 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { annullaAlbum } from '../../application/album/trasferimentiAlbum';
+import { annullaAlbumGruppo } from '../../application/album/trasferimentiAlbumGruppo';
 import {
   inviaFileContatto,
   inviaFileGruppo,
 } from '../../application/files/trasferimentiFile';
 import { useAnteprimaAlbum } from '../../application/hooks/useAnteprimaAlbum';
 import { erroreMostrato } from '../../application/store/feedbackSlice';
-import { useDispatch } from '../../application/store/hooks';
+import { useDispatch, useSelector } from '../../application/store/hooks';
 import type { GroupId } from '../../domain/gruppi';
 import type { RiferimentoRisposta } from '../../domain/messaggi';
 import type { Tema } from '../../domain/preferenze';
 import type { TacitusId } from '../../domain/tacitusId';
+import { MAX_IMAGES } from '../../infrastructure/album/album';
 import type { RecordedVoiceClip } from '../../infrastructure/media/voiceRecorder';
 import EmojiComposer from '../emoji/EmojiComposer';
 import PhotoDropzone from '../kit/PhotoDropzone';
@@ -226,6 +229,10 @@ const PhotoMessageComposer = ({
     disabled || Boolean(forcePhotosDisabled),
     target.scope,
   );
+  const albumProgress = useSelector(
+    state => state.album.progresso[target.tacitusId],
+  );
+  const photoInputRef = useRef<HTMLInputElement>(null);
   const hasReadyAlbum = foto.length > 0 && !sendDisabled;
   const valueRef = useRef(value);
   useEffect(() => {
@@ -275,6 +282,32 @@ const PhotoMessageComposer = ({
     return () => window.removeEventListener('keydown', handleWindowEnter);
   }, [hasReadyAlbum, onSend, sendAlbum]);
 
+  const canAddMorePhotos =
+    !photosDisabled &&
+    !preparing &&
+    !sending &&
+    !isVoiceActive &&
+    foto.length < MAX_IMAGES;
+
+  const handleAddMorePhotos = () => {
+    if (!canAddMorePhotos) {
+      return;
+    }
+    photoInputRef.current?.click();
+  };
+
+  const handleAbortAlbumSend = () => {
+    if (target.scope === 'gruppo') {
+      annullaAlbumGruppo(target.tacitusId);
+    } else {
+      annullaAlbum(target.tacitusId);
+    }
+  };
+
+  const handleRestoreInputFocus = () => {
+    inputRef.current?.focus({ preventScroll: true });
+  };
+
   const handleSendFile = (file: File) => {
     if (target.scope === 'gruppo') {
       void inviaFileGruppo(target.tacitusId, file);
@@ -292,20 +325,25 @@ const PhotoMessageComposer = ({
       <AttachmentMenu
         photosDisabled={photosDisabled}
         photoTitle={photosDisabledTitle}
+        photoInputRef={photoInputRef}
         onFiles={onFiles}
         filesDisabled={photosDisabled}
         fileTitle={photosDisabledTitle ?? 'Allega file'}
         onFile={handleSendFile}
         shareContact={shareContact}
       />
-      {target.scope === 'gruppo' ? (
-        <TransferStatusIndicator scope="gruppo" tacitusId={target.tacitusId} />
-      ) : (
-        <TransferStatusIndicator
-          scope="contatto"
-          tacitusId={target.tacitusId}
-        />
-      )}
+      {!sending &&
+        (target.scope === 'gruppo' ? (
+          <TransferStatusIndicator
+            scope="gruppo"
+            tacitusId={target.tacitusId}
+          />
+        ) : (
+          <TransferStatusIndicator
+            scope="contatto"
+            tacitusId={target.tacitusId}
+          />
+        ))}
     </>
   );
 
@@ -327,10 +365,16 @@ const PhotoMessageComposer = ({
         <AlbumTransferStatus scope="contatto" tacitusId={target.tacitusId} />
       )}
       <AlbumPreview
+        scopeKey={target.tacitusId}
         foto={foto}
         preparing={preparing}
         sending={sending}
         sendDisabled={sendDisabled}
+        progress={albumProgress}
+        canAddMore={canAddMorePhotos}
+        onAddMore={handleAddMorePhotos}
+        onAbortSend={handleAbortAlbumSend}
+        onDismissFocus={handleRestoreInputFocus}
         onRemove={onRemove}
         onCancel={onCancel}
         onSend={sendAlbum}
