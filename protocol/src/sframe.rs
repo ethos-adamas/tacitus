@@ -322,6 +322,17 @@ impl EpochKeySlot {
             replay: ReplayWindow::new(),
         }
     }
+
+    fn has_same_material(&self, other: &Self) -> bool {
+        let mut diff = 0_u8;
+        for (&a, &b) in self.key.iter().zip(other.key.iter()) {
+            diff |= a ^ b;
+        }
+        for (&a, &b) in self.base_iv.iter().zip(other.base_iv.iter()) {
+            diff |= a ^ b;
+        }
+        std::hint::black_box(diff) == 0
+    }
 }
 
 impl Drop for EpochKeySlot {
@@ -356,9 +367,21 @@ impl SFrameReceiver {
 
     /// Installs a new epoch key, retaining the immediately preceding `key_id` slot
     /// so in-flight packets can still be decrypted during key rotation.
+    /// Re-installing the exact same `(key_id, epoch_secret)` as either the active
+    /// or previous grace slot is idempotent and preserves its anti-replay window.
     pub fn set_epoch_key(&mut self, epoch_secret: &[u8; 32], key_id: u8) {
         let masked_id = key_id & KEY_ID_MASK;
         let next = EpochKeySlot::new(epoch_secret, masked_id);
+        if self.current.key_id == masked_id && self.current.has_same_material(&next) {
+            return;
+        }
+        if self
+            .previous
+            .as_ref()
+            .is_some_and(|p| p.key_id == masked_id && p.has_same_material(&next))
+        {
+            return;
+        }
         if self.current.key_id == masked_id {
             self.current = next;
         } else {
@@ -819,5 +842,97 @@ mod tests {
             derive_per_peer_epoch_secret(&epoch_secret, ""),
             Err(SFrameError::InvalidParameter)
         );
+    }
+
+    #[test]
+    fn set_epoch_key_is_idempotent_for_identical_key_and_preserves_replay_window() {
+        // Given: a receiver that has decrypted frames 0 and 2 on key_id 3
+        let secret = [0x77_u8; 32];
+        let mut sender = SFrameSender::new(&secret, 3);
+        let mut receiver = SFrameReceiver::new(&secret, 3);
+        let f0 = sender.encrypt_frame(b"frame-0").unwrap();
+        let f1 = sender.encrypt_frame(b"frame-1").unwrap();
+        let f2 = sender.encrypt_frame(b"frame-2").unwrap();
+
+        assert_eq!(receiver.decrypt_frame(&f0).unwrap(), b"frame-0");
+        assert_eq!(receiver.decrypt_frame(&f2).unwrap(), b"frame-2");
+
+        // When: set_epoch_key is called repeatedly with the identical (key_id, secret) (including masked key_id 3 + 8)
+        receiver.set_epoch_key(&secret, 3);
+        receiver.set_epoch_key(&secret, 11);
+
+        // Then: already-seen counters remain rejected by the preserved ReplayWindow, while unseen f1 decrypts
+        assert_eq!(
+            receiver.decrypt_frame(&f0),
+            Err(SFrameError::ReplayDetected)
+        );
+        assert_eq!(
+            receiver.decrypt_frame(&f2),
+            Err(SFrameError::ReplayDetected)
+        );
+        assert_eq!(receiver.decrypt_frame(&f1).unwrap(), b"frame-1");
+        assert_eq!(
+            receiver.decrypt_frame(&f1),
+            Err(SFrameError::ReplayDetected)
+        );
+
+        // When: installing a genuinely different secret on the same key_id
+        let rotated_secret = [0x88_u8; 32];
+        let mut rotated_sender = SFrameSender::new(&rotated_secret, 3);
+        let rotated_f0 = rotated_sender.encrypt_frame(b"rotated-0").unwrap();
+        receiver.set_epoch_key(&rotated_secret, 3);
+
+        // Then: the replay window resets for the new key material and counter 0 decrypts cleanly
+        assert_eq!(receiver.decrypt_frame(&rotated_f0).unwrap(), b"rotated-0");
+        assert_eq!(
+            receiver.decrypt_frame(&rotated_f0),
+            Err(SFrameError::ReplayDetected)
+        );
+    }
+
+    #[test]
+    fn set_epoch_key_redelivering_previous_slot_is_noop_and_preserves_replay_window() {
+        // Given: receiver on epoch 0 (key_id=3) decrypts frames 0 and 2, then ratchets to epoch 1 (key_id=4)
+        let secret_0 = [0x91_u8; 32];
+        let mut sender = SFrameSender::new(&secret_0, 3);
+        let mut receiver = SFrameReceiver::new(&secret_0, 3);
+        let e0_f0 = sender.encrypt_frame(b"e0-frame-0").unwrap();
+        let e0_f1 = sender.encrypt_frame(b"e0-frame-1").unwrap();
+        let e0_f2 = sender.encrypt_frame(b"e0-frame-2").unwrap();
+        assert_eq!(receiver.decrypt_frame(&e0_f0).unwrap(), b"e0-frame-0");
+        assert_eq!(receiver.decrypt_frame(&e0_f2).unwrap(), b"e0-frame-2");
+
+        let secret_1 = sender.ratchet();
+        assert_eq!(sender.key_id(), 4);
+        receiver.set_epoch_key(&secret_1, 4);
+        let e1_f0 = sender.encrypt_frame(b"e1-frame-0").unwrap();
+        let e1_f1 = sender.encrypt_frame(b"e1-frame-1").unwrap();
+        assert_eq!(receiver.decrypt_frame(&e1_f0).unwrap(), b"e1-frame-0");
+
+        // When: the previous epoch key (key_id=3, and masked key_id=11) is re-delivered out of order
+        receiver.set_epoch_key(&secret_0, 3);
+        receiver.set_epoch_key(&secret_0, 11);
+
+        // Then: current key_id remains 4, previous epoch replay window is NOT reset,
+        //       unseen in-flight e0_f1 still decrypts, and current epoch replay window stays intact
+        assert_eq!(receiver.current_key_id(), 4);
+        assert_eq!(
+            receiver.decrypt_frame(&e0_f0),
+            Err(SFrameError::ReplayDetected)
+        );
+        assert_eq!(
+            receiver.decrypt_frame(&e0_f2),
+            Err(SFrameError::ReplayDetected)
+        );
+        assert_eq!(receiver.decrypt_frame(&e0_f1).unwrap(), b"e0-frame-1");
+        assert_eq!(
+            receiver.decrypt_frame(&e0_f1),
+            Err(SFrameError::ReplayDetected)
+        );
+        assert_eq!(
+            receiver.decrypt_frame(&e1_f0),
+            Err(SFrameError::ReplayDetected)
+        );
+        assert_eq!(receiver.decrypt_frame(&e1_f1).unwrap(), b"e1-frame-1");
     }
 }

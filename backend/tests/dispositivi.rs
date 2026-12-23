@@ -63,13 +63,18 @@ fn passkey_keypair(seed: u8) -> (SigningKey, Vec<u8>) {
     (sk, pk)
 }
 
-fn sign_webauthn(sk: &SigningKey, payload: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+fn sign_webauthn_with_rp(
+    sk: &SigningKey,
+    payload: &[u8],
+    rp_id: &str,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let challenge = URL_SAFE_NO_PAD.encode(webauthn_challenge_for_payload(payload));
     let client_data_json = format!(
-        r#"{{"type":"webauthn.get","challenge":"{challenge}","origin":"https://tacitus.local"}}"#
+        r#"{{"type":"webauthn.get","challenge":"{challenge}","origin":"https://{rp_id}"}}"#
     )
     .into_bytes();
     let mut auth_data = vec![0u8; 37];
+    auth_data[..32].copy_from_slice(&Sha256::digest(rp_id.as_bytes()));
     auth_data[32] = 0x05;
     let hash = Sha256::digest(&client_data_json);
     let mut signed = Vec::new();
@@ -81,6 +86,10 @@ fn sign_webauthn(sk: &SigningKey, payload: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>)
         auth_data,
         client_data_json,
     )
+}
+
+fn sign_webauthn(sk: &SigningKey, payload: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    sign_webauthn_with_rp(sk, payload, "tacitus.local")
 }
 
 #[test]
@@ -2680,4 +2689,592 @@ async fn pq_pairing_prekey_publish_preauth_fetch_commitment_e_consumo_su_authori
     ws_poll.close(None).await.unwrap();
     ws_alice.close(None).await.unwrap();
     srv.shutdown().await;
+}
+
+#[test]
+fn webauthn_mismatched_rp_id_hash_rejected_on_device_authorize_and_revoke() {
+    // Given: Alice with a Passkey bound to rp_id "tacitus.local"
+    let store = Arc::new(SqliteStore::open(None).unwrap());
+    let (mut relay, _) = Relay::con_archivio(store).unwrap();
+    let (_root_sk, root_pk) = keypair(91);
+    let doc = IdentityDocument::new("alice", root_pk.clone()).unwrap();
+    let tid = TacitusId::from_bytes(*doc.id());
+    let identita = IdentitaAutenticata::new(tid.clone(), "alice".to_owned(), root_pk).unwrap();
+    let dev1 = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let s1 = SessionId::new("sess-rp-dev1".to_owned()).unwrap();
+    relay
+        .registra_con_dettagli_dispositivo(
+            identita,
+            s1.clone(),
+            dev1,
+            Some("Desktop".to_owned()),
+            Vec::new(),
+            vec!["offline_delivery".to_owned()],
+        )
+        .0
+        .unwrap();
+
+    let (passkey_sk, passkey_pk) = passkey_keypair(92);
+    let passkey = PasskeyIdentita::new(
+        "cred-rp-test".to_owned(),
+        passkey_pk,
+        "tacitus.local".to_owned(),
+    )
+    .unwrap();
+    relay
+        .esegui(ComandoRelay::RegistraPasskey {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-rp-pk").unwrap(),
+            passkey,
+        })
+        .unwrap();
+
+    // When 1: authorizing dev2 with a valid P-256 WebAuthn signature bound to a DIFFERENT rp_id ("evil.local")
+    let (_dev2_sk, dev2_pk) = keypair(93);
+    let dev2_str = generate_device_id().unwrap();
+    let dev2 = DeviceId::parse(&dev2_str).unwrap();
+    let dev2_bytes = parse_device_id(&dev2_str).unwrap();
+    let cert_payload =
+        device_certificate_payload(&tid.to_bytes(), &dev2_bytes, &dev2_pk, "Phone", 1).unwrap();
+    let (bad_sig, bad_auth, bad_client) =
+        sign_webauthn_with_rp(&passkey_sk, &cert_payload, "evil.local");
+    let bad_auth_res = relay.esegui(ComandoRelay::AutorizzaDispositivo {
+        sessione: s1.clone(),
+        richiesta: RichiestaId::new("req-bad-rp-auth").unwrap(),
+        certificato: CertificatoDispositivo {
+            device_id: dev2.clone(),
+            label: "Phone".to_owned(),
+            device_public_key: dev2_pk.clone(),
+            epoch: 1,
+            autorizzazione: FirmaAutorizzazione::webauthn(bad_sig, bad_auth, bad_client).unwrap(),
+        },
+        key_bundle: None,
+    });
+
+    // Then 1: rejected with AutenticazioneFallita
+    assert_eq!(
+        bad_auth_res,
+        Err(tacitus_backend::application::relay::ErroreRelay::AutenticazioneFallita)
+    );
+
+    // When 2: authorizing with the matching rp_id succeeds, then revoking with mismatched rp_id is rejected
+    let (good_sig, good_auth, good_client) =
+        sign_webauthn_with_rp(&passkey_sk, &cert_payload, "tacitus.local");
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-good-rp-auth").unwrap(),
+            certificato: CertificatoDispositivo {
+                device_id: dev2.clone(),
+                label: "Phone".to_owned(),
+                device_public_key: dev2_pk,
+                epoch: 1,
+                autorizzazione: FirmaAutorizzazione::webauthn(good_sig, good_auth, good_client)
+                    .unwrap(),
+            },
+            key_bundle: None,
+        })
+        .unwrap();
+
+    let rev_payload = device_revocation_payload(&tid.to_bytes(), &dev2_bytes, 2).unwrap();
+    let (bad_rev_sig, bad_rev_auth, bad_rev_client) =
+        sign_webauthn_with_rp(&passkey_sk, &rev_payload, "evil.local");
+    let bad_rev_res = relay.esegui(ComandoRelay::RevocaDispositivo {
+        sessione: s1,
+        richiesta: RichiestaId::new("req-bad-rp-rev").unwrap(),
+        revoca: RevocaDispositivo {
+            target_device_id: dev2,
+            epoch: 2,
+            autorizzazione: FirmaAutorizzazione::webauthn(
+                bad_rev_sig,
+                bad_rev_auth,
+                bad_rev_client,
+            )
+            .unwrap(),
+        },
+    });
+
+    // Then 2: mismatched rpIdHash revocation is also rejected
+    assert_eq!(
+        bad_rev_res,
+        Err(tacitus_backend::application::relay::ErroreRelay::AutenticazioneFallita)
+    );
+}
+
+#[test]
+fn stale_device_revocation_replay_rejected_after_reauthorization_at_higher_epoch() {
+    use tacitus_backend::application::relay::ErroreRelay;
+
+    // Given: Alice authorizes dev2 at epoch 1, revokes dev2 at epoch 1, and re-authorizes dev2 at epoch 2
+    let store = Arc::new(SqliteStore::open(None).unwrap());
+    let (mut relay, _) = Relay::con_archivio(store.clone()).unwrap();
+    let (root_sk, root_pk) = keypair(94);
+    let doc = IdentityDocument::new("alice", root_pk.clone()).unwrap();
+    let tid = TacitusId::from_bytes(*doc.id());
+    let identita = IdentitaAutenticata::new(tid.clone(), "alice".to_owned(), root_pk).unwrap();
+    let dev1 = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let s1 = SessionId::new("sess-monotone-dev1".to_owned()).unwrap();
+    relay
+        .registra_con_dettagli_dispositivo(
+            identita,
+            s1.clone(),
+            dev1,
+            Some("Desktop".to_owned()),
+            Vec::new(),
+            vec!["offline_delivery".to_owned()],
+        )
+        .0
+        .unwrap();
+
+    let (_dev2_sk, dev2_pk) = keypair(95);
+    let dev2_str = generate_device_id().unwrap();
+    let dev2 = DeviceId::parse(&dev2_str).unwrap();
+    let dev2_bytes = parse_device_id(&dev2_str).unwrap();
+
+    let cert_e1_sig = root_sk
+        .sign(
+            &device_certificate_payload(&tid.to_bytes(), &dev2_bytes, &dev2_pk, "Phone", 1)
+                .unwrap(),
+        )
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-auth-e1").unwrap(),
+            certificato: CertificatoDispositivo {
+                device_id: dev2.clone(),
+                label: "Phone".to_owned(),
+                device_public_key: dev2_pk.clone(),
+                epoch: 1,
+                autorizzazione: FirmaAutorizzazione::diretta(cert_e1_sig).unwrap(),
+            },
+            key_bundle: None,
+        })
+        .unwrap();
+
+    let rev_e1_sig = root_sk
+        .sign(&device_revocation_payload(&tid.to_bytes(), &dev2_bytes, 1).unwrap())
+        .unwrap();
+    let rev_e1 = RevocaDispositivo {
+        target_device_id: dev2.clone(),
+        epoch: 1,
+        autorizzazione: FirmaAutorizzazione::diretta(rev_e1_sig).unwrap(),
+    };
+    relay
+        .esegui(ComandoRelay::RevocaDispositivo {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-rev-e1").unwrap(),
+            revoca: rev_e1.clone(),
+        })
+        .unwrap();
+
+    // Re-authorize dev2 at epoch 2 and connect it online
+    let cert_e2_sig = root_sk
+        .sign(
+            &device_certificate_payload(&tid.to_bytes(), &dev2_bytes, &dev2_pk, "Phone", 2)
+                .unwrap(),
+        )
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-auth-e2").unwrap(),
+            certificato: CertificatoDispositivo {
+                device_id: dev2.clone(),
+                label: "Phone".to_owned(),
+                device_public_key: dev2_pk.clone(),
+                epoch: 2,
+                autorizzazione: FirmaAutorizzazione::diretta(cert_e2_sig).unwrap(),
+            },
+            key_bundle: None,
+        })
+        .unwrap();
+    let s2 = SessionId::new("sess-monotone-dev2".to_owned()).unwrap();
+    relay
+        .registra_dispositivo_collegato(tid.clone(), dev2.clone(), dev2_pk.clone(), s2)
+        .unwrap();
+
+    // When 1: replaying the signed epoch-1 revocation after dev2 was re-authorized at epoch 2
+    let replay_res = relay.esegui(ComandoRelay::RevocaDispositivo {
+        sessione: s1.clone(),
+        richiesta: RichiestaId::new("req-rev-e1-replay").unwrap(),
+        revoca: rev_e1,
+    });
+
+    // Then 1: rejected as RichiestaNonValida and dev2 remains active & online (and can reconnect)
+    assert_eq!(replay_res, Err(ErroreRelay::RichiestaNonValida));
+    let list_events = relay
+        .esegui(ComandoRelay::ElencaDispositivi {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-list-after-replay").unwrap(),
+        })
+        .unwrap();
+    let dev2_active = list_events.iter().any(|ev| match ev {
+        EventoRelay::Consegna {
+            evento: EventoSessione::StatoDispositivi { dispositivi, .. },
+            ..
+        } => dispositivi
+            .iter()
+            .any(|d| d.device_id == dev2 && d.epoch == 2 && d.online),
+        _ => false,
+    });
+    assert!(dev2_active, "epoch-2 device must stay active and online");
+
+    // When 2: a fresh device authorized directly at epoch 3 (with no prior revocation) receives an epoch-2 revocation
+    let (_dev3_sk, dev3_pk) = keypair(96);
+    let dev3_str = generate_device_id().unwrap();
+    let dev3 = DeviceId::parse(&dev3_str).unwrap();
+    let dev3_bytes = parse_device_id(&dev3_str).unwrap();
+    let cert3_e3_sig = root_sk
+        .sign(
+            &device_certificate_payload(&tid.to_bytes(), &dev3_bytes, &dev3_pk, "Tablet", 3)
+                .unwrap(),
+        )
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-auth-dev3-e3").unwrap(),
+            certificato: CertificatoDispositivo {
+                device_id: dev3.clone(),
+                label: "Tablet".to_owned(),
+                device_public_key: dev3_pk,
+                epoch: 3,
+                autorizzazione: FirmaAutorizzazione::diretta(cert3_e3_sig).unwrap(),
+            },
+            key_bundle: None,
+        })
+        .unwrap();
+    let rev3_e2_sig = root_sk
+        .sign(&device_revocation_payload(&tid.to_bytes(), &dev3_bytes, 2).unwrap())
+        .unwrap();
+    let lower_epoch_rev = relay.esegui(ComandoRelay::RevocaDispositivo {
+        sessione: s1.clone(),
+        richiesta: RichiestaId::new("req-rev-dev3-e2").unwrap(),
+        revoca: RevocaDispositivo {
+            target_device_id: dev3,
+            epoch: 2,
+            autorizzazione: FirmaAutorizzazione::diretta(rev3_e2_sig).unwrap(),
+        },
+    });
+    assert_eq!(lower_epoch_rev, Err(ErroreRelay::RichiestaNonValida));
+
+    // When 3: a genuine epoch-2 revocation of dev2 succeeds
+    let rev_e2_sig = root_sk
+        .sign(&device_revocation_payload(&tid.to_bytes(), &dev2_bytes, 2).unwrap())
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::RevocaDispositivo {
+            sessione: s1,
+            richiesta: RichiestaId::new("req-rev-e2").unwrap(),
+            revoca: RevocaDispositivo {
+                target_device_id: dev2.clone(),
+                epoch: 2,
+                autorizzazione: FirmaAutorizzazione::diretta(rev_e2_sig).unwrap(),
+            },
+        })
+        .unwrap();
+    let s3 = SessionId::new("sess-monotone-dev2-after-e2-rev".to_owned()).unwrap();
+    assert_eq!(
+        relay.registra_dispositivo_collegato(tid, dev2, dev2_pk, s3),
+        Err(ErroreRelay::DispositivoRevocato)
+    );
+}
+
+#[test]
+fn pairing_key_bundle_survives_unconfirmed_auth_ready_and_is_deleted_only_after_confirmation() {
+    // Given: Alice authorizes dev2 with a one-time pairing key_bundle persisted in SQLite
+    let store = Arc::new(SqliteStore::open(None).unwrap());
+    let (mut relay, _) = Relay::con_archivio(store.clone()).unwrap();
+    let (root_sk, root_pk) = keypair(97);
+    let doc = IdentityDocument::new("alice", root_pk.clone()).unwrap();
+    let tid = TacitusId::from_bytes(*doc.id());
+    let identita = IdentitaAutenticata::new(tid.clone(), "alice".to_owned(), root_pk).unwrap();
+    let dev1 = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let s1 = SessionId::new("sess-pkb-dev1".to_owned()).unwrap();
+    relay
+        .registra_con_dettagli_dispositivo(
+            identita,
+            s1.clone(),
+            dev1,
+            Some("Desktop".to_owned()),
+            Vec::new(),
+            vec!["offline_delivery".to_owned()],
+        )
+        .0
+        .unwrap();
+
+    let (_dev2_sk, dev2_pk) = keypair(98);
+    let dev2_str = generate_device_id().unwrap();
+    let dev2 = DeviceId::parse(&dev2_str).unwrap();
+    let dev2_bytes = parse_device_id(&dev2_str).unwrap();
+    let cert_sig = root_sk
+        .sign(
+            &device_certificate_payload(&tid.to_bytes(), &dev2_bytes, &dev2_pk, "Phone", 1)
+                .unwrap(),
+        )
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-pkb-auth").unwrap(),
+            certificato: CertificatoDispositivo {
+                device_id: dev2.clone(),
+                label: "Phone".to_owned(),
+                device_public_key: dev2_pk.clone(),
+                epoch: 1,
+                autorizzazione: FirmaAutorizzazione::diretta(cert_sig).unwrap(),
+            },
+            key_bundle: Some("bundle-v1".to_owned()),
+        })
+        .unwrap();
+
+    // When 1: dev2 registers (simulating socket drop BEFORE auth.ready is flushed -> no confirmation)
+    let first_events = relay
+        .registra_dispositivo_collegato(
+            tid.clone(),
+            dev2.clone(),
+            dev2_pk.clone(),
+            SessionId::new("sess-pkb-attempt-1".to_owned()).unwrap(),
+        )
+        .unwrap();
+    let first_bundle = first_events.iter().find_map(|ev| match ev {
+        EventoRelay::Consegna {
+            evento: EventoSessione::AutenticazioneCompletata { key_bundle, .. },
+            ..
+        } => key_bundle.clone(),
+        _ => None,
+    });
+    assert_eq!(first_bundle.as_deref(), Some("bundle-v1"));
+
+    // Then 1: reconnecting before confirmation STILL receives the intact key_bundle
+    let retry_events = relay
+        .registra_dispositivo_collegato(
+            tid.clone(),
+            dev2.clone(),
+            dev2_pk.clone(),
+            SessionId::new("sess-pkb-attempt-2".to_owned()).unwrap(),
+        )
+        .unwrap();
+    let retry_bundle = retry_events.iter().find_map(|ev| match ev {
+        EventoRelay::Consegna {
+            evento: EventoSessione::AutenticazioneCompletata { key_bundle, .. },
+            ..
+        } => key_bundle.clone(),
+        _ => None,
+    });
+    assert_eq!(retry_bundle.as_deref(), Some("bundle-v1"));
+
+    // When 2: confirming a non-matching stale bundle does NOT delete "bundle-v1",
+    //         then confirming "bundle-v1" deletes it from BOTH RAM and SQLite
+    relay.conferma_consegna_pairing_key_bundle(&tid, &dev2, "wrong-bundle");
+    let still_there = relay
+        .registra_dispositivo_collegato(
+            tid.clone(),
+            dev2.clone(),
+            dev2_pk.clone(),
+            SessionId::new("sess-pkb-attempt-3".to_owned()).unwrap(),
+        )
+        .unwrap()
+        .iter()
+        .find_map(|ev| match ev {
+            EventoRelay::Consegna {
+                evento: EventoSessione::AutenticazioneCompletata { key_bundle, .. },
+                ..
+            } => key_bundle.clone(),
+            _ => None,
+        });
+    assert_eq!(still_there.as_deref(), Some("bundle-v1"));
+
+    relay.conferma_consegna_pairing_key_bundle(&tid, &dev2, "bundle-v1");
+
+    // Then 2: subsequent poll receives key_bundle: None and SQLite has no remaining row
+    let after_confirm = relay
+        .registra_dispositivo_collegato(
+            tid.clone(),
+            dev2.clone(),
+            dev2_pk,
+            SessionId::new("sess-pkb-attempt-4".to_owned()).unwrap(),
+        )
+        .unwrap()
+        .iter()
+        .find_map(|ev| match ev {
+            EventoRelay::Consegna {
+                evento: EventoSessione::AutenticazioneCompletata { key_bundle, .. },
+                ..
+            } => key_bundle.clone(),
+            _ => None,
+        });
+    assert_eq!(after_confirm, None);
+    let (reloaded, _) =
+        tacitus_backend::application::ports::archivio_relay::ArchivioRelay::carica_stato(
+            store.as_ref(),
+            SqliteStore::now_unix_secs(),
+        )
+        .unwrap();
+    assert!(
+        reloaded
+            .pairing_key_bundles
+            .iter()
+            .all(|b| !(b.tacitus_id == tid && b.device_id == dev2))
+    );
+}
+
+#[test]
+fn stale_device_certificate_replay_with_lower_epoch_is_rejected_and_cannot_enable_stale_revocation()
+{
+    use tacitus_backend::application::relay::ErroreRelay;
+
+    // Given: Alice registers dev1 and authorizes dev2 at epoch 1 (pk1), then rotates dev2 to epoch 3 (pk3)
+    let store = Arc::new(SqliteStore::open(None).unwrap());
+    let (mut relay, _) = Relay::con_archivio(store.clone()).unwrap();
+    let (root_sk, root_pk) = keypair(99);
+    let doc = IdentityDocument::new("alice", root_pk.clone()).unwrap();
+    let tid = TacitusId::from_bytes(*doc.id());
+    let identita = IdentitaAutenticata::new(tid.clone(), "alice".to_owned(), root_pk).unwrap();
+    let dev1 = DeviceId::parse(&generate_device_id().unwrap()).unwrap();
+    let s1 = SessionId::new("sess-no-rollback-dev1".to_owned()).unwrap();
+    relay
+        .registra_con_dettagli_dispositivo(
+            identita,
+            s1.clone(),
+            dev1,
+            Some("Desktop".to_owned()),
+            Vec::new(),
+            vec!["offline_delivery".to_owned()],
+        )
+        .0
+        .unwrap();
+
+    let (_dev2_sk1, dev2_pk1) = keypair(101);
+    let (_dev2_sk3, dev2_pk3) = keypair(103);
+    let dev2_str = generate_device_id().unwrap();
+    let dev2 = DeviceId::parse(&dev2_str).unwrap();
+    let dev2_bytes = parse_device_id(&dev2_str).unwrap();
+
+    let cert_e1_sig = root_sk
+        .sign(
+            &device_certificate_payload(&tid.to_bytes(), &dev2_bytes, &dev2_pk1, "Phone v1", 1)
+                .unwrap(),
+        )
+        .unwrap();
+    let cert_e1 = CertificatoDispositivo {
+        device_id: dev2.clone(),
+        label: "Phone v1".to_owned(),
+        device_public_key: dev2_pk1.clone(),
+        epoch: 1,
+        autorizzazione: FirmaAutorizzazione::diretta(cert_e1_sig).unwrap(),
+    };
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-auth-e1").unwrap(),
+            certificato: cert_e1.clone(),
+            key_bundle: None,
+        })
+        .unwrap();
+
+    let cert_e3_sig = root_sk
+        .sign(
+            &device_certificate_payload(&tid.to_bytes(), &dev2_bytes, &dev2_pk3, "Phone v3", 3)
+                .unwrap(),
+        )
+        .unwrap();
+    relay
+        .esegui(ComandoRelay::AutorizzaDispositivo {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-auth-e3").unwrap(),
+            certificato: CertificatoDispositivo {
+                device_id: dev2.clone(),
+                label: "Phone v3".to_owned(),
+                device_public_key: dev2_pk3.clone(),
+                epoch: 3,
+                autorizzazione: FirmaAutorizzazione::diretta(cert_e3_sig).unwrap(),
+            },
+            key_bundle: None,
+        })
+        .unwrap();
+
+    let s2 = SessionId::new("sess-no-rollback-dev2".to_owned()).unwrap();
+    relay
+        .registra_dispositivo_collegato(tid.clone(), dev2.clone(), dev2_pk3.clone(), s2)
+        .unwrap();
+
+    // When 1: attacker replays the valid signed epoch-1 certificate to downgrade dev2's epoch & key
+    let replay_cert = relay.esegui(ComandoRelay::AutorizzaDispositivo {
+        sessione: s1.clone(),
+        richiesta: RichiestaId::new("req-replay-e1").unwrap(),
+        certificato: cert_e1,
+        key_bundle: Some("stale-bundle".to_owned()),
+    });
+
+    // Then 1: strictly rejected with RichiestaNonValida; epoch 3 & pk3 remain intact in RAM and SQLite
+    assert_eq!(replay_cert, Err(ErroreRelay::RichiestaNonValida));
+    let list_events = relay
+        .esegui(ComandoRelay::ElencaDispositivi {
+            sessione: s1.clone(),
+            richiesta: RichiestaId::new("req-list-after-cert-replay").unwrap(),
+        })
+        .unwrap();
+    let kept_e3 = list_events.iter().any(|ev| match ev {
+        EventoRelay::Consegna {
+            evento: EventoSessione::StatoDispositivi { dispositivi, .. },
+            ..
+        } => dispositivi.iter().any(|d| {
+            d.device_id == dev2 && d.epoch == 3 && d.device_public_key == dev2_pk3 && d.online
+        }),
+        _ => false,
+    });
+    assert!(kept_e3, "dev2 must remain at epoch 3 with pk3 and online");
+
+    let (reloaded, _) =
+        tacitus_backend::application::ports::archivio_relay::ArchivioRelay::carica_stato(
+            store.as_ref(),
+            SqliteStore::now_unix_secs(),
+        )
+        .unwrap();
+    let persisted = reloaded
+        .dispositivi_collegati
+        .iter()
+        .find(|(t, c)| t == &tid && c.device_id == dev2)
+        .expect("dev2 must remain persisted");
+    assert_eq!(persisted.1.epoch, 3);
+    assert_eq!(persisted.1.device_public_key, dev2_pk3);
+
+    // When 2: attacker attempts a stale epoch-2 revocation (which would have worked if rollback succeeded)
+    let stale_rev_sig = root_sk
+        .sign(&device_revocation_payload(&tid.to_bytes(), &dev2_bytes, 2).unwrap())
+        .unwrap();
+    let stale_rev_res = relay.esegui(ComandoRelay::RevocaDispositivo {
+        sessione: s1,
+        richiesta: RichiestaId::new("req-stale-rev-e2").unwrap(),
+        revoca: RevocaDispositivo {
+            target_device_id: dev2.clone(),
+            epoch: 2,
+            autorizzazione: FirmaAutorizzazione::diretta(stale_rev_sig).unwrap(),
+        },
+    });
+
+    // Then 2: stale epoch-2 revocation is ALSO rejected and dev2 stays authorized with pk3 (not pk1)
+    assert_eq!(stale_rev_res, Err(ErroreRelay::RichiestaNonValida));
+    assert!(
+        relay
+            .registra_dispositivo_collegato(
+                tid.clone(),
+                dev2.clone(),
+                dev2_pk1,
+                SessionId::new("sess-pk1-rejected".to_owned()).unwrap(),
+            )
+            .is_err()
+    );
+    assert!(
+        relay
+            .registra_dispositivo_collegato(
+                tid,
+                dev2,
+                dev2_pk3,
+                SessionId::new("sess-pk3-still-ok".to_owned()).unwrap(),
+            )
+            .is_ok()
+    );
 }

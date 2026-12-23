@@ -256,7 +256,7 @@ impl PeerSession {
                     peer_ratchet_id,
                     send_kem_ct: None,
                     sending_chain: *sending_chain,
-                    receiving_chain: [0; 32],
+                    receiving_chain: None,
                     sent: 0,
                     received: 0,
                     previous_sent: 0,
@@ -272,11 +272,71 @@ impl PeerSession {
     }
 
     pub fn receive_handshake(&mut self, frame: &str) -> Result<(), ProtocolError> {
+        if !matches!(
+            self.state,
+            SessionState::InitiatorWaiting(_) | SessionState::ResponderWaiting(_)
+        ) {
+            return Err(error("handshake frame is not expected"));
+        }
+        let parsed = decode_handshake(frame)?;
+        match (&self.state, &parsed) {
+            (
+                SessionState::InitiatorWaiting(state),
+                HandshakeFrame::Response { session_id, .. },
+            ) => {
+                if decode_fixed::<16>(session_id, "invalid session")? != state.session_id {
+                    return Err(error("wrong handshake session"));
+                }
+            }
+            (SessionState::InitiatorWaiting(_), _) => {
+                return Err(error("expected handshake response"));
+            }
+            (SessionState::ResponderWaiting(state), HandshakeFrame::Confirm { session_id, .. }) => {
+                if decode_fixed::<16>(session_id, "invalid session")? != state.session_id {
+                    return Err(error("wrong handshake session"));
+                }
+            }
+            (SessionState::ResponderWaiting(_), _) => {
+                return Err(error("expected handshake confirmation"));
+            }
+            _ => return Err(error("handshake frame is not expected")),
+        }
+
         let current = mem::replace(&mut self.state, SessionState::Poisoned);
-        let result = match current {
-            SessionState::InitiatorWaiting(state) => self.receive_response(state, frame),
-            SessionState::ResponderWaiting(state) => self.receive_confirm(state, frame),
-            other => {
+        let result = match (current, parsed) {
+            (
+                SessionState::InitiatorWaiting(state),
+                HandshakeFrame::Response {
+                    hybrid_kem_ct,
+                    responder_ratchet_ek,
+                    nonce,
+                    ciphertext,
+                    ..
+                },
+            ) => self.receive_response(
+                state,
+                &hybrid_kem_ct,
+                &responder_ratchet_ek,
+                &nonce,
+                &ciphertext,
+            ),
+            (
+                SessionState::ResponderWaiting(state),
+                HandshakeFrame::Confirm {
+                    initiator_ratchet_ct,
+                    initiator_next_ek,
+                    nonce,
+                    ciphertext,
+                    ..
+                },
+            ) => self.receive_confirm(
+                state,
+                &initiator_ratchet_ct,
+                &initiator_next_ek,
+                &nonce,
+                &ciphertext,
+            ),
+            (other, _) => {
                 self.state = other;
                 Err(error("handshake frame is not expected"))
             }
@@ -290,23 +350,13 @@ impl PeerSession {
     fn receive_response(
         &mut self,
         state: InitiatorWaiting,
-        frame: &str,
+        hybrid_kem_ct: &str,
+        responder_ratchet_ek: &str,
+        nonce: &str,
+        ciphertext: &str,
     ) -> Result<(), ProtocolError> {
-        let HandshakeFrame::Response {
-            session_id,
-            hybrid_kem_ct,
-            responder_ratchet_ek,
-            nonce,
-            ciphertext,
-        } = decode_handshake(frame)?
-        else {
-            return Err(error("expected handshake response"));
-        };
-        if decode_fixed::<16>(&session_id, "invalid session")? != state.session_id {
-            return Err(error("wrong handshake session"));
-        }
-        let hybrid_kem_ct = decode(&hybrid_kem_ct, "invalid ephemeral ciphertext")?;
-        let responder_ratchet_ek = decode(&responder_ratchet_ek, "invalid ratchet key")?;
+        let hybrid_kem_ct = decode(hybrid_kem_ct, "invalid ephemeral ciphertext")?;
+        let responder_ratchet_ek = decode(responder_ratchet_ek, "invalid ratchet key")?;
         if hybrid_kem_ct.len() != HYBRID_KEM_CT_LEN
             || responder_ratchet_ek.len() != HYBRID_KEM_EK_LEN
         {
@@ -330,8 +380,8 @@ impl PeerSession {
         let plaintext = open(
             &response_key,
             &transcript,
-            &decode_fixed::<12>(&nonce, "invalid nonce")?,
-            &decode(&ciphertext, "invalid ciphertext")?,
+            &decode_fixed::<12>(nonce, "invalid nonce")?,
+            &decode(ciphertext, "invalid ciphertext")?,
         )?;
         let (peer, signature) = decode_signed_identity(&plaintext)?;
         if *peer.id() != state.expected_peer {
@@ -368,23 +418,13 @@ impl PeerSession {
     fn receive_confirm(
         &mut self,
         state: ResponderWaiting,
-        frame: &str,
+        initiator_ratchet_ct: &str,
+        initiator_next_ek: &str,
+        nonce: &str,
+        ciphertext: &str,
     ) -> Result<(), ProtocolError> {
-        let HandshakeFrame::Confirm {
-            session_id,
-            initiator_ratchet_ct,
-            initiator_next_ek,
-            nonce,
-            ciphertext,
-        } = decode_handshake(frame)?
-        else {
-            return Err(error("expected handshake confirmation"));
-        };
-        if decode_fixed::<16>(&session_id, "invalid session")? != state.session_id {
-            return Err(error("wrong handshake session"));
-        }
-        let initiator_ratchet_ct = decode(&initiator_ratchet_ct, "invalid ratchet ciphertext")?;
-        let initiator_next_ek = decode(&initiator_next_ek, "invalid ratchet key")?;
+        let initiator_ratchet_ct = decode(initiator_ratchet_ct, "invalid ratchet ciphertext")?;
+        let initiator_next_ek = decode(initiator_next_ek, "invalid ratchet key")?;
         if initiator_ratchet_ct.len() != HYBRID_KEM_CT_LEN
             || initiator_next_ek.len() != HYBRID_KEM_EK_LEN
         {
@@ -397,8 +437,8 @@ impl PeerSession {
         let plaintext = open(
             &state.confirm_key,
             &associated_data,
-            &decode_fixed::<12>(&nonce, "invalid nonce")?,
-            &decode(&ciphertext, "invalid ciphertext")?,
+            &decode_fixed::<12>(nonce, "invalid nonce")?,
+            &decode(ciphertext, "invalid ciphertext")?,
         )?;
         let (peer, signature) = decode_signed_identity(&plaintext)?;
         if *peer.id() != state.expected_peer {
@@ -440,7 +480,7 @@ impl PeerSession {
             peer_ratchet_id,
             send_kem_ct: Some(send_kem_ct),
             sending_chain: *sending_chain,
-            receiving_chain: *receiving_chain,
+            receiving_chain: Some(*receiving_chain),
             sent: 0,
             received: 0,
             previous_sent: 0,

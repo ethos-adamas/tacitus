@@ -2127,3 +2127,194 @@ fn pairing_prekeys_rispetta_ttl_limite_8kib_lru_e_consumo_su_autorizzazione() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+#[test]
+fn salva_revoca_dispositivo_sqlite_non_esegue_rollback_epoca_e_preserva_dispositivo_piu_recente() {
+    use crate::domain::dispositivi::RevocaDispositivo;
+
+    // Given: a SQLite store with a linked device at epoch 2 and an existing revocation at epoch 2
+    let store = SqliteStore::in_memory().unwrap();
+    let alice = TacitusId::from_bytes([71_u8; 16]);
+    let dev = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+    let now = 30_000_000_i64;
+    let cert_e2 = CertificatoDispositivo {
+        device_id: dev.clone(),
+        label: "Laptop".to_owned(),
+        device_public_key: fake_hybrid_pk(11),
+        epoch: 2,
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(12)).unwrap(),
+    };
+    store
+        .salva_dispositivo_con_pairing_bundle(&alice, &cert_e2, Some(("bundle-e2", now + 600)), now)
+        .unwrap();
+
+    // When 1: a stale epoch-1 revocation hits SQLite directly
+    let stale_rev = RevocaDispositivo {
+        target_device_id: dev.clone(),
+        epoch: 1,
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(13)).unwrap(),
+    };
+    store
+        .salva_revoca_dispositivo(&alice, &stale_rev, now + 5)
+        .unwrap();
+
+    // Then 1: the epoch-2 linked device and its pairing bundle are preserved (not wiped by epoch 1)
+    let (stato, _) = store.carica_stato(now + 10).unwrap();
+    assert!(
+        stato
+            .dispositivi_collegati
+            .iter()
+            .any(|(tid, c)| tid == &alice && c.device_id == dev && c.epoch == 2)
+    );
+    assert_eq!(
+        store
+            .leggi_pairing_key_bundle(&alice, &dev, now + 10)
+            .unwrap()
+            .as_deref(),
+        Some("bundle-e2")
+    );
+
+    // When 2: a higher epoch-3 revocation is persisted, then an epoch-2 revocation is replayed
+    let rev_e3 = RevocaDispositivo {
+        target_device_id: dev.clone(),
+        epoch: 3,
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(14)).unwrap(),
+    };
+    store
+        .salva_revoca_dispositivo(&alice, &rev_e3, now + 20)
+        .unwrap();
+
+    let rev_e2_replay = RevocaDispositivo {
+        target_device_id: dev.clone(),
+        epoch: 2,
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(15)).unwrap(),
+    };
+    store
+        .salva_revoca_dispositivo(&alice, &rev_e2_replay, now + 30)
+        .unwrap();
+
+    // Then 2: device_revocations keeps epoch 3 monotonically and linked_devices was removed
+    let (stato_after, _) = store.carica_stato(now + 35).unwrap();
+    assert!(
+        stato_after
+            .dispositivi_collegati
+            .iter()
+            .all(|(tid, c)| !(tid == &alice && c.device_id == dev))
+    );
+    let stored_rev = stato_after
+        .revoche_dispositivi
+        .iter()
+        .find(|(tid, r)| tid == &alice && r.target_device_id == dev)
+        .expect("revocation row must exist");
+    assert_eq!(stored_rev.1.epoch, 3);
+}
+
+#[test]
+fn salva_voice_blob_con_cap_committa_pulizia_scaduti_anche_se_restituisce_voice_store_full() {
+    // Given: one expired blob (60 B, expires at t=100) and one live blob (60 B, expires at t=500)
+    let store = SqliteStore::in_memory().unwrap();
+    store
+        .salva_voice_blob_con_cap("expired-blob", &[0x11_u8; 60], 10, 100, 200)
+        .unwrap();
+    store
+        .salva_voice_blob_con_cap("live-blob", &[0x22_u8; 60], 10, 500, 200)
+        .unwrap();
+
+    // When: at t=200, inserting an 80 B blob under a 100 B cap fails with VoiceStoreFull (60 live + 80 > 100)
+    let res = store.salva_voice_blob_con_cap("too-big-blob", &[0x33_u8; 80], 200, 600, 100);
+
+    // Then: VoiceStoreFull is returned AND the deletion of expired-blob was COMMITTED (not rolled back)
+    assert_eq!(res, Err(ErroreStorage::VoiceStoreFull));
+    assert_eq!(
+        store.leggi_voice_blob("expired-blob", 50).unwrap(),
+        None,
+        "expired-blob deletion must have been committed even on VoiceStoreFull"
+    );
+    assert_eq!(
+        store.leggi_voice_blob("live-blob", 200).unwrap(),
+        Some(vec![0x22_u8; 60])
+    );
+    let row_count: i64 = store
+        .lock_reader()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM voice_blobs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(row_count, 1);
+}
+
+#[test]
+fn salva_dispositivo_collegato_sqlite_impedisce_rollback_epoca_e_chiave_pubblica() {
+    // Given: a linked device stored in SQLite at epoch 3 with pk3 and bundle-e3
+    let store = SqliteStore::in_memory().unwrap();
+    let alice = TacitusId::from_bytes([72_u8; 16]);
+    let dev = DeviceId::parse(&tacitus_protocol::generate_device_id().unwrap()).unwrap();
+    let now = 31_000_000_i64;
+    let pk3 = fake_hybrid_pk(33);
+    let pk1 = fake_hybrid_pk(11);
+    let cert_e3 = CertificatoDispositivo {
+        device_id: dev.clone(),
+        label: "Laptop v3".to_owned(),
+        device_public_key: pk3.clone(),
+        epoch: 3,
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(34)).unwrap(),
+    };
+    store
+        .salva_dispositivo_con_pairing_bundle(&alice, &cert_e3, Some(("bundle-e3", now + 600)), now)
+        .unwrap();
+
+    // When: replaying a lower-epoch (epoch 1) certificate via both salva_dispositivo_collegato
+    //       and salva_dispositivo_con_pairing_bundle
+    let cert_e1 = CertificatoDispositivo {
+        device_id: dev.clone(),
+        label: "Laptop v1".to_owned(),
+        device_public_key: pk1,
+        epoch: 1,
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(12)).unwrap(),
+    };
+    store
+        .salva_dispositivo_collegato(&alice, &cert_e1, now + 10)
+        .unwrap();
+    store
+        .salva_dispositivo_con_pairing_bundle(
+            &alice,
+            &cert_e1,
+            Some(("stale-bundle-e1", now + 600)),
+            now + 20,
+        )
+        .unwrap();
+
+    // Then: SQLite keeps epoch 3, pk3, label "Laptop v3", and "bundle-e3" untouched
+    let (stato, _) = store.carica_stato(now + 25).unwrap();
+    let stored = stato
+        .dispositivi_collegati
+        .iter()
+        .find(|(tid, c)| tid == &alice && c.device_id == dev)
+        .expect("linked device row must exist");
+    assert_eq!(stored.1.epoch, 3);
+    assert_eq!(stored.1.label, "Laptop v3");
+    assert_eq!(stored.1.device_public_key, pk3);
+    assert_eq!(
+        store
+            .leggi_pairing_key_bundle(&alice, &dev, now + 25)
+            .unwrap()
+            .as_deref(),
+        Some("bundle-e3")
+    );
+
+    // And a stale epoch-2 revocation STILL cannot evict the epoch-3 row in SQLite
+    let stale_rev = crate::domain::dispositivi::RevocaDispositivo {
+        target_device_id: dev.clone(),
+        epoch: 2,
+        autorizzazione: FirmaAutorizzazione::diretta(fake_hybrid_sig(22)).unwrap(),
+    };
+    store
+        .salva_revoca_dispositivo(&alice, &stale_rev, now + 30)
+        .unwrap();
+    let (stato_after_rev, _) = store.carica_stato(now + 35).unwrap();
+    assert!(
+        stato_after_rev
+            .dispositivi_collegati
+            .iter()
+            .any(|(tid, c)| tid == &alice && c.device_id == dev && c.epoch == 3)
+    );
+}

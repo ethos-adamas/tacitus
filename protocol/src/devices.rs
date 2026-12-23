@@ -38,6 +38,7 @@ pub enum DeviceAuthProof<'a> {
         signature: &'a [u8],
         authenticator_data: &'a [u8],
         client_data_json: &'a [u8],
+        expected_rp_id: &'a str,
     },
 }
 
@@ -48,6 +49,7 @@ impl<'a> DeviceAuthProof<'a> {
         signature: &'a [u8],
         authenticator_data: Option<&'a [u8]>,
         client_data_json: Option<&'a [u8]>,
+        expected_rp_id: Option<&'a str>,
     ) -> Result<Self, ProtocolError> {
         match auth_kind {
             "direct" => Ok(Self::Direct { signature }),
@@ -56,10 +58,14 @@ impl<'a> DeviceAuthProof<'a> {
                     .ok_or_else(|| error("missing WebAuthn authenticatorData"))?;
                 let client_data_json =
                     client_data_json.ok_or_else(|| error("missing WebAuthn clientDataJSON"))?;
+                let expected_rp_id = expected_rp_id
+                    .filter(|rp_id| !rp_id.is_empty())
+                    .ok_or_else(|| error("missing WebAuthn rpId"))?;
                 Ok(Self::WebAuthn {
                     signature,
                     authenticator_data,
                     client_data_json,
+                    expected_rp_id,
                 })
             }
             _ => Err(error("unsupported device auth kind")),
@@ -233,16 +239,25 @@ pub fn webauthn_challenge_for_payload(payload: &[u8]) -> [u8; 32] {
     Sha256::digest(payload).into()
 }
 
-/// Verifies a WebAuthn Passkey ECDSA P-256 assertion (`authenticatorData || SHA256(clientDataJSON)`).
+/// Verifies a WebAuthn Passkey ECDSA P-256 assertion (`authenticatorData || SHA256(clientDataJSON)`),
+/// binding `authenticatorData[0..32]` (`rpIdHash`) to `SHA-256(expected_rp_id)`.
 pub fn verify_webauthn_p256_signature(
     public_key: &[u8],
     authenticator_data: &[u8],
     client_data_json: &[u8],
     signature: &[u8],
     expected_payload: &[u8],
+    expected_rp_id: &str,
 ) -> Result<(), ProtocolError> {
+    if expected_rp_id.is_empty() || expected_rp_id.len() > 128 {
+        return Err(error("invalid WebAuthn rpId"));
+    }
     if authenticator_data.len() < 37 {
         return Err(error("invalid WebAuthn authenticatorData"));
+    }
+    let expected_rp_id_hash = Sha256::digest(expected_rp_id.as_bytes());
+    if authenticator_data[..32] != expected_rp_id_hash[..] {
+        return Err(error("WebAuthn rpIdHash mismatch"));
     }
     // User Present (UP) flag bit 0 must be set.
     if authenticator_data[32] & 0x01 == 0 {
@@ -282,12 +297,14 @@ fn verify_authority_signature(
             signature,
             authenticator_data,
             client_data_json,
+            expected_rp_id,
         } => verify_webauthn_p256_signature(
             authority_public_key,
             authenticator_data,
             client_data_json,
             signature,
             payload,
+            expected_rp_id,
         ),
     }
 }
@@ -317,6 +334,7 @@ pub struct WasmDeviceAuthProof {
     signature: Vec<u8>,
     authenticator_data: Option<Vec<u8>>,
     client_data_json: Option<Vec<u8>>,
+    expected_rp_id: Option<String>,
 }
 
 #[cfg(feature = "wasm")]
@@ -329,6 +347,7 @@ impl WasmDeviceAuthProof {
             signature,
             authenticator_data: None,
             client_data_json: None,
+            expected_rp_id: None,
         }
     }
 
@@ -337,12 +356,14 @@ impl WasmDeviceAuthProof {
         signature: Vec<u8>,
         authenticator_data: Vec<u8>,
         client_data_json: Vec<u8>,
+        expected_rp_id: String,
     ) -> Self {
         Self {
             auth_kind: "webauthn".to_owned(),
             signature,
             authenticator_data: Some(authenticator_data),
             client_data_json: Some(client_data_json),
+            expected_rp_id: Some(expected_rp_id),
         }
     }
 
@@ -352,12 +373,14 @@ impl WasmDeviceAuthProof {
         signature: Vec<u8>,
         authenticator_data: Option<Vec<u8>>,
         client_data_json: Option<Vec<u8>>,
+        expected_rp_id: Option<String>,
     ) -> Self {
         Self {
             auth_kind,
             signature,
             authenticator_data,
             client_data_json,
+            expected_rp_id,
         }
     }
 
@@ -367,6 +390,7 @@ impl WasmDeviceAuthProof {
             &self.signature,
             self.authenticator_data.as_deref(),
             self.client_data_json.as_deref(),
+            self.expected_rp_id.as_deref(),
         )
     }
 }
@@ -573,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn webauthn_passkey_signature_verifies_der_and_rejects_wrong_challenge() {
+    fn webauthn_passkey_signature_verifies_der_and_rejects_wrong_challenge_and_rp_id_hash() {
         let (passkey_sk, passkey_pk) = signing_key_from_byte(33);
         let (_dev_p256, _dev_mldsa, dev_pk) = hybrid_key_from_byte(44);
         let tid = [0x05u8; 16];
@@ -586,6 +610,7 @@ mod tests {
         )
         .into_bytes();
         let mut auth_data = vec![0u8; 37];
+        auth_data[..32].copy_from_slice(&Sha256::digest(b"tacitus.example"));
         auth_data[32] = 0x05; // UP + UV flags
 
         let client_hash = Sha256::digest(&client_data_json);
@@ -600,6 +625,7 @@ mod tests {
             der_sig.as_bytes(),
             Some(&auth_data),
             Some(&client_data_json),
+            Some("tacitus.example"),
         )
         .unwrap();
         verify_device_certificate(&DeviceCertificateCheck {
@@ -625,6 +651,71 @@ mod tests {
                 proof,
             })
             .is_err()
+        );
+
+        // Mismatched expected rp_id -> rpIdHash mismatch
+        let wrong_rp_proof = DeviceAuthProof::from_parts(
+            "webauthn",
+            der_sig.as_bytes(),
+            Some(&auth_data),
+            Some(&client_data_json),
+            Some("other.example"),
+        )
+        .unwrap();
+        assert_eq!(
+            verify_device_certificate(&DeviceCertificateCheck {
+                tacitus_id: &tid,
+                authority_public_key: &passkey_pk,
+                device_id: &did,
+                device_public_key: &dev_pk,
+                label: "iPhone 16",
+                epoch: 1,
+                proof: wrong_rp_proof,
+            }),
+            Err(error("WebAuthn rpIdHash mismatch"))
+        );
+
+        // Signed assertion carrying a forged/zero rpIdHash is also rejected
+        let mut forged_auth_data = vec![0u8; 37];
+        forged_auth_data[32] = 0x05;
+        let mut forged_signed = Vec::new();
+        forged_signed.extend_from_slice(&forged_auth_data);
+        forged_signed.extend_from_slice(&client_hash);
+        let forged_sig: Signature = passkey_sk.sign(&forged_signed);
+        assert_eq!(
+            verify_webauthn_p256_signature(
+                &passkey_pk,
+                &forged_auth_data,
+                &client_data_json,
+                forged_sig.to_der().as_bytes(),
+                &payload,
+                "tacitus.example",
+            ),
+            Err(error("WebAuthn rpIdHash mismatch"))
+        );
+
+        // Missing or empty rpId is rejected
+        assert_eq!(
+            DeviceAuthProof::from_parts(
+                "webauthn",
+                der_sig.as_bytes(),
+                Some(&auth_data),
+                Some(&client_data_json),
+                None,
+            )
+            .unwrap_err(),
+            error("missing WebAuthn rpId")
+        );
+        assert_eq!(
+            verify_webauthn_p256_signature(
+                &passkey_pk,
+                &auth_data,
+                &client_data_json,
+                der_sig.as_bytes(),
+                &payload,
+                "",
+            ),
+            Err(error("invalid WebAuthn rpId"))
         );
     }
 }

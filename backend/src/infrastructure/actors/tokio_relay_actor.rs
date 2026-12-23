@@ -1,6 +1,5 @@
 use std::{
     collections::{HashMap, VecDeque},
-    future::Future,
     sync::Arc,
     time::Duration,
 };
@@ -14,8 +13,7 @@ use tokio::{
 use crate::{
     application::{
         ports::coordinatore_relay::{
-            ConsegnaFallita, CoordinatoreRelay, DestinatarioSessione, ErroreCoordinatore,
-            RegistrazioneSessione,
+            ConsegnaFallita, DestinatarioSessione, ErroreCoordinatore, RegistrazioneSessione,
         },
         relay::{
             ComandoRelay, ErroreRelay, EsitoCodaRelay, EventoRelay, EventoSessione,
@@ -27,7 +25,6 @@ use crate::{
         gruppi::{GroupId, TipoPayloadPairwiseGruppo},
         identita::TacitusId,
         relay::TipoPayload,
-        relazioni::Blocco,
         sessioni::SessionId,
     },
     infrastructure::{
@@ -36,352 +33,9 @@ use crate::{
     },
 };
 
+use super::relay_handle::{MessaggioActor, RegistrazioneDispositivo, RelayHandle};
+
 const INTERVALLO_PULIZIA_SCADENZE: Duration = Duration::from_secs(15 * 60);
-
-pub struct RegistrazioneDispositivo {
-    pub tacitus_id: TacitusId,
-    pub device_id: DeviceId,
-    pub device_public_key: Vec<u8>,
-    pub blocchi: Vec<Blocco>,
-    pub features: Vec<String>,
-    pub sessione: SessionId,
-    pub destinatario: Arc<dyn DestinatarioSessione>,
-}
-
-enum MessaggioActor {
-    Esegui {
-        comando: ComandoRelay,
-        risposta: oneshot::Sender<Result<(), ErroreCoordinatore>>,
-    },
-    Registra {
-        registrazione: RegistrazioneSessione,
-        device_id: Option<DeviceId>,
-        label: Option<String>,
-        separa_iniziali: bool,
-        risposta: oneshot::Sender<Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>>,
-    },
-    RegistraDispositivo {
-        registrazione: RegistrazioneDispositivo,
-        risposta: oneshot::Sender<Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>>,
-    },
-    Scadenza(ComandoRelay),
-    PulisciScadenze {
-        ora: i64,
-        risposta: oneshot::Sender<usize>,
-    },
-    ApplicaScadenze {
-        ora: i64,
-        scaduti_coda: usize,
-        inviti_scaduti: Vec<(GroupId, TacitusId)>,
-        risposta: Option<oneshot::Sender<usize>>,
-    },
-    RegistraConsegnaCoda {
-        deleted: usize,
-    },
-    Arresta(oneshot::Sender<()>),
-}
-
-#[derive(Clone)]
-pub struct RelayHandle {
-    mailbox: mpsc::Sender<MessaggioActor>,
-    metriche: Metriche,
-    store: SqliteStore,
-}
-
-impl RelayHandle {
-    pub fn operativo(&self) -> bool {
-        !self.mailbox.is_closed()
-    }
-
-    pub fn store(&self) -> &SqliteStore {
-        &self.store
-    }
-
-    /// Registers a WebSocket session and returns all initial startup/offline-drain frames for sequential socket transmission.
-    pub fn registra_con_drenaggio(
-        &self,
-        registrazione: RegistrazioneSessione,
-    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
-    {
-        self.registra_con_drenaggio_opzionale(registrazione, None, None)
-    }
-
-    /// Registers a WebSocket session for an explicit device ID and optional human-readable label.
-    pub fn registra_con_drenaggio_dispositivo(
-        &self,
-        registrazione: RegistrazioneSessione,
-        device_id: DeviceId,
-        label: Option<String>,
-    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
-    {
-        self.registra_con_drenaggio_opzionale(registrazione, Some(device_id), label)
-    }
-
-    fn invia_richiesta_actor<T: Send + 'static>(
-        &self,
-        costruisci: impl FnOnce(oneshot::Sender<Result<T, ErroreCoordinatore>>) -> MessaggioActor,
-        registra_capacita_auth: bool,
-        ignora_errori: bool,
-    ) -> impl Future<Output = Result<T, ErroreCoordinatore>> + Send {
-        let (risposta, ricevitore) = oneshot::channel();
-        let invio = self.mailbox.try_send(costruisci(risposta));
-        let metriche = self.metriche.clone();
-        async move {
-            if let Err(errore) = invio {
-                if registra_capacita_auth {
-                    metriche.registra_auth(EsitoAuth::Capacity);
-                }
-                return Err(match errore {
-                    mpsc::error::TrySendError::Full(_) => {
-                        metriche.incrementa_mailbox_droppate();
-                        if !ignora_errori {
-                            metriche.registra_errore(CodiceErrore::ServerBusy);
-                        }
-                        ErroreCoordinatore::ServerOccupato
-                    }
-                    mpsc::error::TrySendError::Closed(_) => {
-                        if !ignora_errori {
-                            metriche.registra_errore(CodiceErrore::ServerUnavailable);
-                        }
-                        ErroreCoordinatore::ActorTerminato
-                    }
-                });
-            }
-            match ricevitore.await {
-                Ok(risultato) => risultato,
-                Err(_) => {
-                    if registra_capacita_auth {
-                        metriche.registra_auth(EsitoAuth::Capacity);
-                    }
-                    if !ignora_errori {
-                        metriche.registra_errore(CodiceErrore::ServerUnavailable);
-                    }
-                    Err(ErroreCoordinatore::ActorTerminato)
-                }
-            }
-        }
-    }
-
-    fn registra_con_drenaggio_opzionale(
-        &self,
-        registrazione: RegistrazioneSessione,
-        device_id: Option<DeviceId>,
-        label: Option<String>,
-    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
-    {
-        self.invia_richiesta_actor(
-            |risposta| MessaggioActor::Registra {
-                registrazione,
-                device_id,
-                label,
-                separa_iniziali: true,
-                risposta,
-            },
-            true,
-            false,
-        )
-    }
-
-    pub fn registra_dispositivo_collegato(
-        &self,
-        registrazione: RegistrazioneDispositivo,
-    ) -> impl Future<Output = Result<Vec<EventoSessioneAccodabile>, ErroreCoordinatore>> + Send
-    {
-        self.invia_richiesta_actor(
-            |risposta| MessaggioActor::RegistraDispositivo {
-                registrazione,
-                risposta,
-            },
-            true,
-            false,
-        )
-    }
-
-    /// Deletes a batch of delivered `offline_queue` row IDs off the actor thread and updates delivery metrics.
-    pub async fn conferma_consegne_coda(&self, ids: Vec<i64>) -> usize {
-        if ids.is_empty() {
-            return 0;
-        }
-        let store = self.store.clone();
-        let risultato =
-            tokio::task::spawn_blocking(move || store.delete_offline_items_batch(&ids)).await;
-        let (deleted, depth) = match risultato {
-            Ok(Ok(val)) => val,
-            Ok(Err(_)) | Err(_) => {
-                tracing::warn!(evento = "errore_conferma_consegne_coda");
-                return 0;
-            }
-        };
-        if self
-            .mailbox
-            .send(MessaggioActor::RegistraConsegnaCoda { deleted })
-            .await
-            .is_err()
-        {
-            if deleted > 0 {
-                self.metriche
-                    .registra_coda_offline(EsitoCodaOffline::Delivered, deleted as u64);
-            }
-            self.metriche.aggiorna_offline_queue_depth(depth);
-        }
-        deleted
-    }
-
-    /// Triggers an immediate TTL expiry sweep at `ora` Unix seconds and returns expired queue count.
-    pub fn pulisci_scadenze_a(
-        &self,
-        ora: i64,
-    ) -> impl Future<Output = Result<usize, ErroreCoordinatore>> + Send {
-        let mailbox = self.mailbox.clone();
-        async move {
-            let (risposta, ricevitore) = oneshot::channel();
-            mailbox
-                .send(MessaggioActor::PulisciScadenze { ora, risposta })
-                .await
-                .map_err(|_| ErroreCoordinatore::ActorTerminato)?;
-            ricevitore
-                .await
-                .map_err(|_| ErroreCoordinatore::ActorTerminato)
-        }
-    }
-
-    /// Validates and persists a Web Push subscription off the actor thread without blocking `RelayActor`.
-    pub async fn iscrivi_push(
-        &self,
-        tacitus_id: TacitusId,
-        endpoint: String,
-        p256dh: String,
-        auth: String,
-        vapid_abilitato: bool,
-    ) -> Result<(), ErroreCoordinatore> {
-        if self.mailbox.is_closed() {
-            self.metriche
-                .registra_errore(CodiceErrore::ServerUnavailable);
-            return Err(ErroreCoordinatore::ActorTerminato);
-        }
-        if crate::infrastructure::push::valida_sottoscrizione_push(&endpoint, &p256dh, &auth)
-            .is_err()
-        {
-            self.metriche.registra_errore(CodiceErrore::InvalidRequest);
-            return Err(ErroreCoordinatore::Relay(ErroreRelay::RichiestaNonValida));
-        }
-        if !vapid_abilitato {
-            self.metriche
-                .registra_errore(CodiceErrore::ServerUnavailable);
-            return Err(ErroreCoordinatore::Relay(
-                ErroreRelay::ServizioNonDisponibile,
-            ));
-        }
-        let store = self.store.clone();
-        let risultato = tokio::task::spawn_blocking(move || {
-            store.upsert_push_subscription(&tacitus_id, &endpoint, &p256dh, &auth)
-        })
-        .await;
-        match risultato {
-            Ok(Ok(total)) => {
-                self.metriche.aggiorna_web_push_subscriptions(total);
-                Ok(())
-            }
-            Ok(Err(_)) | Err(_) => {
-                tracing::warn!(evento = "errore_salvataggio_push_subscription");
-                self.metriche
-                    .registra_errore(CodiceErrore::ServerUnavailable);
-                Err(ErroreCoordinatore::Relay(
-                    ErroreRelay::ServizioNonDisponibile,
-                ))
-            }
-        }
-    }
-
-    /// Removes a Web Push subscription scoped to `(tacitus_id, endpoint)` off the actor thread.
-    pub async fn disiscrivi_push(
-        &self,
-        tacitus_id: TacitusId,
-        endpoint: String,
-    ) -> Result<(), ErroreCoordinatore> {
-        if self.mailbox.is_closed() {
-            self.metriche
-                .registra_errore(CodiceErrore::ServerUnavailable);
-            return Err(ErroreCoordinatore::ActorTerminato);
-        }
-        if crate::infrastructure::push::valida_endpoint_push(&endpoint).is_err() {
-            self.metriche.registra_errore(CodiceErrore::InvalidRequest);
-            return Err(ErroreCoordinatore::Relay(ErroreRelay::RichiestaNonValida));
-        }
-        let store = self.store.clone();
-        let risultato = tokio::task::spawn_blocking(move || {
-            store.delete_push_subscription(&tacitus_id, &endpoint)
-        })
-        .await;
-        match risultato {
-            Ok(Ok((_, total))) => {
-                self.metriche.aggiorna_web_push_subscriptions(total);
-                Ok(())
-            }
-            Ok(Err(_)) | Err(_) => {
-                tracing::warn!(evento = "errore_rimozione_push_subscription");
-                self.metriche
-                    .registra_errore(CodiceErrore::ServerUnavailable);
-                Err(ErroreCoordinatore::Relay(
-                    ErroreRelay::ServizioNonDisponibile,
-                ))
-            }
-        }
-    }
-
-    fn invia(
-        &self,
-        comando: ComandoRelay,
-    ) -> impl Future<Output = Result<(), ErroreCoordinatore>> + Send {
-        let ignora_errori = matches!(comando, ComandoRelay::Disconnetti { .. });
-        self.invia_richiesta_actor(
-            |risposta| MessaggioActor::Esegui { comando, risposta },
-            false,
-            ignora_errori,
-        )
-    }
-}
-
-impl CoordinatoreRelay for RelayHandle {
-    fn esegui(
-        &self,
-        comando: ComandoRelay,
-    ) -> impl Future<Output = Result<(), ErroreCoordinatore>> + Send {
-        self.invia(comando)
-    }
-
-    fn registra(
-        &self,
-        registrazione: RegistrazioneSessione,
-    ) -> impl Future<Output = Result<(), ErroreCoordinatore>> + Send {
-        let richiesta = self.invia_richiesta_actor(
-            |risposta| MessaggioActor::Registra {
-                registrazione,
-                device_id: None,
-                label: None,
-                separa_iniziali: false,
-                risposta,
-            },
-            true,
-            false,
-        );
-        async move { richiesta.await.map(|_| ()) }
-    }
-
-    fn arresta(&self) -> impl Future<Output = Result<(), ErroreCoordinatore>> + Send {
-        let mailbox = self.mailbox.clone();
-        async move {
-            let (risposta, ricevitore) = oneshot::channel();
-            mailbox
-                .send(MessaggioActor::Arresta(risposta))
-                .await
-                .map_err(|_| ErroreCoordinatore::ActorTerminato)?;
-            ricevitore
-                .await
-                .map_err(|_| ErroreCoordinatore::ActorTerminato)
-        }
-    }
-}
 
 pub fn avvia_relay_actor(capacita: usize) -> (RelayHandle, JoinHandle<()>) {
     avvia_relay_actor_con_metriche(capacita, Metriche::new())
@@ -501,6 +155,21 @@ impl RelayActor {
                                     .registra_coda_offline(EsitoCodaOffline::Delivered, deleted as u64);
                                 self.aggiorna_metriche_coda_offline();
                             }
+                        }
+                        MessaggioActor::ConfermaPairingKeyBundle {
+                            tacitus_id,
+                            device_id,
+                            key_bundle,
+                            risposta,
+                        } => {
+                            esegui_con_offload_io(|| {
+                                self.relay.conferma_consegna_pairing_key_bundle(
+                                    &tacitus_id,
+                                    &device_id,
+                                    &key_bundle,
+                                );
+                            });
+                            let _ = risposta.send(());
                         }
                         MessaggioActor::Arresta(risposta) => {
                             self.chiudi_tutte(MotivoChiusura::RiavvioServizio);

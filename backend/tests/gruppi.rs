@@ -2252,3 +2252,328 @@ async fn gruppo_paginazione_revoche_oltre_16_con_group_revocations_sync() {
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn group_stale_epoch_revocation_sync_and_join_do_not_evict_higher_epoch_online_member() {
+    // Given: Alice creates a group, Bob joins at epoch 2 (after an earlier epoch-1 revocation),
+    //        and Carol + Dave carry the stale epoch-1 revocation of Bob
+    let server = TestServer::start().await;
+    let (mut alice_ws, alice_key, alice_doc) =
+        connect_auth(server.address, "alice", 241, vec![]).await;
+    let (mut bob_ws, _bob_key, bob_doc) = connect_auth(server.address, "bob", 242, vec![]).await;
+    let (mut carol_ws, _carol_key, carol_doc) =
+        connect_auth(server.address, "carol", 243, vec![]).await;
+    let (mut dave_ws, _dave_key, dave_doc) =
+        connect_auth(server.address, "dave", 244, vec![]).await;
+
+    let gid_bytes = [0xE7_u8; 16];
+    let gid = format_group_id(&gid_bytes);
+    let gname = "Reinvite Epoch";
+    let alice_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &alice_doc, 1, gname);
+    let bob_e2_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 2, gname);
+    let carol_sig = sign_member(&alice_key, &gid_bytes, &alice_doc, &carol_doc, 1, gname);
+    let stale_rev_bob_e1 = sign_revoke(&alice_key, &gid_bytes, &alice_doc, &bob_doc, 1);
+
+    send_json(
+        &mut alice_ws,
+        group_join_frame("ja-e2", &gid, gname, &alice_doc, 1, &alice_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+
+    send_json(
+        &mut bob_ws,
+        group_join_frame("jb-e2", &gid, gname, &alice_doc, 2, &bob_e2_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+
+    send_json(
+        &mut carol_ws,
+        group_join_frame("jc-e1", &gid, gname, &alice_doc, 1, &carol_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut carol_ws).await["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.member.online");
+
+    // When 1: Carol syncs the stale epoch-1 revocation of Bob via group.revocations.sync
+    send_json(
+        &mut carol_ws,
+        json!({
+            "v": 5,
+            "type": "group.revocations.sync",
+            "request_id": "sync-stale-bob-e1",
+            "group_id": gid,
+            "offset": 0,
+            "revocations": [{
+                "target_id": format_tacitus_id(bob_doc.id()),
+                "epoch": 1,
+                "revocation_signature": stale_rev_bob_e1,
+            }],
+        }),
+    )
+    .await;
+    let synced = read_frame(&mut carol_ws).await;
+    assert_eq!(synced["type"], "group.revocations.synced");
+
+    // Then 1: Bob (epoch 2) is NOT stripped from sessioni_online and still receives live group messages!
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "group.message.send",
+            "request_id": "msg-after-sync",
+            "group_id": gid,
+            "body": "cipher-after-stale-sync",
+        }),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.message.sent"
+    );
+    let bob_msg_1 = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_msg_1["type"], "group.message.received");
+    assert_eq!(bob_msg_1["body"], "cipher-after-stale-sync");
+    assert_eq!(
+        read_frame(&mut carol_ws).await["type"],
+        "group.message.received"
+    );
+
+    // When 2: Dave joins a fresh group where Bob is at epoch 3, carrying a stale epoch-2 revocation of Bob in group.join
+    let gid2_bytes = [0xE8_u8; 16];
+    let gid2 = format_group_id(&gid2_bytes);
+    let bob_e3_sig = sign_member(&alice_key, &gid2_bytes, &alice_doc, &bob_doc, 3, gname);
+    let dave_g2_sig = sign_member(&alice_key, &gid2_bytes, &alice_doc, &dave_doc, 1, gname);
+    let alice_g2_sig = sign_member(&alice_key, &gid2_bytes, &alice_doc, &alice_doc, 1, gname);
+    let stale_rev_bob_e2 = sign_revoke(&alice_key, &gid2_bytes, &alice_doc, &bob_doc, 2);
+
+    send_json(
+        &mut alice_ws,
+        group_join_frame("ja-g2", &gid2, gname, &alice_doc, 1, &alice_g2_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+    send_json(
+        &mut bob_ws,
+        group_join_frame("jb-g2-e3", &gid2, gname, &alice_doc, 3, &bob_e3_sig, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut bob_ws).await["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+
+    send_json(
+        &mut dave_ws,
+        group_join_frame(
+            "jd-g2-stale",
+            &gid2,
+            gname,
+            &alice_doc,
+            1,
+            &dave_g2_sig,
+            vec![json!({
+                "target_id": format_tacitus_id(bob_doc.id()),
+                "epoch": 2,
+                "revocation_signature": stale_rev_bob_e2,
+            })],
+        ),
+    )
+    .await;
+    let dave_state = read_frame(&mut dave_ws).await;
+    assert_eq!(dave_state["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+    // Bob receives group.member.online for Dave ONLY if Bob remained in sessioni_online!
+    let bob_sees_dave = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_sees_dave["type"], "group.member.online");
+
+    // Then 2: Alice's group message on gid2 is STILL delivered live to Bob
+    send_json(
+        &mut alice_ws,
+        json!({
+            "v": 5,
+            "type": "group.message.send",
+            "request_id": "msg-after-join-stale",
+            "group_id": gid2,
+            "body": "cipher-after-stale-join",
+        }),
+    )
+    .await;
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.message.sent"
+    );
+    let bob_msg_2 = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_msg_2["type"], "group.message.received");
+    assert_eq!(bob_msg_2["body"], "cipher-after-stale-join");
+    assert_eq!(
+        read_frame(&mut dave_ws).await["type"],
+        "group.message.received"
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn group_duplicate_revocations_in_same_frame_keep_highest_epoch_and_reject_lower_rejoin() {
+    // Given: Alice (creator), Bob (target), and Carol (member) with signed revocations of Bob at epoch 4 and epoch 2
+    let server = TestServer::start().await;
+    let (mut alice_ws, alice_key, alice_doc) =
+        connect_auth(server.address, "alice", 245, vec![]).await;
+    let (mut bob_ws, _bob_key, bob_doc) = connect_auth(server.address, "bob", 246, vec![]).await;
+    let (mut carol_ws, _carol_key, carol_doc) =
+        connect_auth(server.address, "carol", 247, vec![]).await;
+
+    let bob_tid = format_tacitus_id(bob_doc.id());
+
+    // When 1: Alice sends [Revoca(Bob, epoch=4), Revoca(Bob, epoch=2)] in the SAME group.join frame
+    let gid1_bytes = [0xE9_u8; 16];
+    let gid1 = format_group_id(&gid1_bytes);
+    let gname1 = "Dedup Join";
+    let alice_sig1 = sign_member(&alice_key, &gid1_bytes, &alice_doc, &alice_doc, 1, gname1);
+    let bob_e3_sig1 = sign_member(&alice_key, &gid1_bytes, &alice_doc, &bob_doc, 3, gname1);
+    let rev1_e4 = sign_revoke(&alice_key, &gid1_bytes, &alice_doc, &bob_doc, 4);
+    let rev1_e2 = sign_revoke(&alice_key, &gid1_bytes, &alice_doc, &bob_doc, 2);
+
+    send_json(
+        &mut alice_ws,
+        group_join_frame(
+            "join-dedup",
+            &gid1,
+            gname1,
+            &alice_doc,
+            1,
+            &alice_sig1,
+            vec![
+                json!({
+                    "target_id": bob_tid,
+                    "epoch": 4,
+                    "revocation_signature": rev1_e4,
+                }),
+                json!({
+                    "target_id": bob_tid,
+                    "epoch": 2,
+                    "revocation_signature": rev1_e2,
+                }),
+            ],
+        ),
+    )
+    .await;
+    let state1 = read_frame(&mut alice_ws).await;
+    assert_eq!(state1["type"], "group.state");
+
+    // Then 1: RAM retains Bob's revocation at epoch 4 (never overwritten by trailing epoch 2)
+    let revs1 = state1["revocations"].as_array().unwrap();
+    assert_eq!(revs1.len(), 1);
+    assert_eq!(revs1[0]["target_id"], bob_tid);
+    assert_eq!(revs1[0]["epoch"], 4);
+
+    // And Bob's epoch-3 rejoin certificate is rejected
+    send_json(
+        &mut bob_ws,
+        group_join_frame(
+            "bob-rejoin-e3-g1",
+            &gid1,
+            gname1,
+            &alice_doc,
+            3,
+            &bob_e3_sig1,
+            vec![],
+        ),
+    )
+    .await;
+    let bob_err1 = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_err1["type"], "error");
+    assert_eq!(bob_err1["code"], "group_member_revoked");
+
+    // When 2: Carol sends [Revoca(Bob, epoch=4), Revoca(Bob, epoch=2)] in the SAME group.revocations.sync frame
+    let gid2_bytes = [0xEA_u8; 16];
+    let gid2 = format_group_id(&gid2_bytes);
+    let gname2 = "Dedup Sync";
+    let alice_sig2 = sign_member(&alice_key, &gid2_bytes, &alice_doc, &alice_doc, 1, gname2);
+    let carol_sig2 = sign_member(&alice_key, &gid2_bytes, &alice_doc, &carol_doc, 1, gname2);
+    let bob_e3_sig2 = sign_member(&alice_key, &gid2_bytes, &alice_doc, &bob_doc, 3, gname2);
+    let rev2_e4 = sign_revoke(&alice_key, &gid2_bytes, &alice_doc, &bob_doc, 4);
+    let rev2_e2 = sign_revoke(&alice_key, &gid2_bytes, &alice_doc, &bob_doc, 2);
+
+    send_json(
+        &mut alice_ws,
+        group_join_frame("ja-g2", &gid2, gname2, &alice_doc, 1, &alice_sig2, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut alice_ws).await["type"], "group.state");
+    send_json(
+        &mut carol_ws,
+        group_join_frame("jc-g2", &gid2, gname2, &alice_doc, 1, &carol_sig2, vec![]),
+    )
+    .await;
+    assert_eq!(read_frame(&mut carol_ws).await["type"], "group.state");
+    assert_eq!(
+        read_frame(&mut alice_ws).await["type"],
+        "group.member.online"
+    );
+
+    send_json(
+        &mut carol_ws,
+        json!({
+            "v": 5,
+            "type": "group.revocations.sync",
+            "request_id": "sync-dedup",
+            "group_id": gid2,
+            "offset": 0,
+            "revocations": [
+                {
+                    "target_id": bob_tid,
+                    "epoch": 4,
+                    "revocation_signature": rev2_e4,
+                },
+                {
+                    "target_id": bob_tid,
+                    "epoch": 2,
+                    "revocation_signature": rev2_e2,
+                },
+            ],
+        }),
+    )
+    .await;
+    let synced2 = read_frame(&mut carol_ws).await;
+    assert_eq!(synced2["type"], "group.revocations.synced");
+
+    // Then 2: RAM retains Bob's revocation at epoch 4 and rejects Bob's epoch-3 rejoin certificate
+    let revs2 = synced2["revocations"].as_array().unwrap();
+    assert_eq!(revs2.len(), 1);
+    assert_eq!(revs2[0]["target_id"], bob_tid);
+    assert_eq!(revs2[0]["epoch"], 4);
+
+    send_json(
+        &mut bob_ws,
+        group_join_frame(
+            "bob-rejoin-e3-g2",
+            &gid2,
+            gname2,
+            &alice_doc,
+            3,
+            &bob_e3_sig2,
+            vec![],
+        ),
+    )
+    .await;
+    let bob_err2 = read_frame(&mut bob_ws).await;
+    assert_eq!(bob_err2["type"], "error");
+    assert_eq!(bob_err2["code"], "group_member_revoked");
+
+    server.stop().await;
+}

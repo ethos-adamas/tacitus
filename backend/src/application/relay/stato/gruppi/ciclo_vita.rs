@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tacitus_protocol::HYBRID_SIGNATURE_LEN;
 
@@ -25,6 +25,20 @@ use super::{
     super::{EsitoCodaRelay, GruppoAttivo, GruppoScioltoTombstone, Relay, SessioneMembroGruppo},
     ComandoUnioneGruppo,
 };
+
+fn deduplica_revoche_per_destinatario(revoche: Vec<RevocaGruppo>) -> Vec<RevocaGruppo> {
+    let mut migliori: BTreeMap<TacitusId, RevocaGruppo> = BTreeMap::new();
+    for revoca in revoche {
+        let target = revoca.destinatario().clone();
+        match migliori.get(&target) {
+            Some(esistente) if esistente.epoca() >= revoca.epoca() => {}
+            _ => {
+                migliori.insert(target, revoca);
+            }
+        }
+    }
+    migliori.into_values().collect()
+}
 
 impl Relay {
     pub(in crate::application::relay::stato) fn unisciti_al_gruppo(
@@ -139,12 +153,13 @@ impl Relay {
             .and_then(|gruppo| gruppo.membri_verificati.get(&mittente))
             .map_or(epoca, |esistente| esistente.epoca.max(epoca));
 
+        let revoche_uniche = deduplica_revoche_per_destinatario(revoche);
         let mut revoche_da_applicare = Vec::new();
         {
             let existing_revocations = self.gruppi.get(&group_id).map(|g| &g.revoche);
             let existing_count = existing_revocations.map_or(0, HashMap::len);
             let mut inserted_new = 0_usize;
-            for revoca in &revoche {
+            for revoca in revoche_uniche {
                 let aggiorna = match existing_revocations.and_then(|r| r.get(revoca.destinatario()))
                 {
                     Some(esistente) => revoca.epoca() > esistente.epoca(),
@@ -158,7 +173,7 @@ impl Relay {
                     }
                 };
                 if aggiorna {
-                    revoche_da_applicare.push(revoca.clone());
+                    revoche_da_applicare.push(revoca);
                 }
             }
         }
@@ -255,7 +270,13 @@ impl Relay {
             for revoca in revoche_da_applicare {
                 let target_id = revoca.destinatario().clone();
                 let target_epoca = revoca.epoca();
-                gruppo.revoche.insert(target_id.clone(), revoca.clone());
+                if gruppo
+                    .revoche
+                    .get(&target_id)
+                    .is_none_or(|cur| target_epoca > cur.epoca())
+                {
+                    gruppo.revoche.insert(target_id.clone(), revoca.clone());
+                }
                 if gruppo
                     .inviti_pendenti
                     .get(&target_id)
@@ -275,8 +296,8 @@ impl Relay {
                     .membri_verificati
                     .get(&target_id)
                     .is_some_and(|m| m.epoca <= target_epoca);
-                gruppo.sessioni_online.remove(&target_id);
                 if era_membro {
+                    gruppo.sessioni_online.remove(&target_id);
                     gruppo.membri_verificati.remove(&target_id);
                     if let Some(archivio) = self.archivio.as_ref()
                         && archivio
@@ -517,10 +538,11 @@ impl Relay {
                     return Err(ErroreRelay::RichiestaNonValida);
                 }
             }
+            let revoche_uniche = deduplica_revoche_per_destinatario(revoche);
             let gruppo = self.gruppo_attivo(&group_id)?;
             let existing_count = gruppo.revoche.len();
             let mut inserted_new = 0_usize;
-            for revoca in revoche {
+            for revoca in revoche_uniche {
                 let aggiorna = match gruppo.revoche.get(revoca.destinatario()) {
                     Some(esistente) => revoca.epoca() > esistente.epoca(),
                     None => {
@@ -564,7 +586,13 @@ impl Relay {
             for revoca in revoche_da_applicare {
                 let target_id = revoca.destinatario().clone();
                 let target_epoca = revoca.epoca();
-                gruppo.revoche.insert(target_id.clone(), revoca.clone());
+                if gruppo
+                    .revoche
+                    .get(&target_id)
+                    .is_none_or(|cur| target_epoca > cur.epoca())
+                {
+                    gruppo.revoche.insert(target_id.clone(), revoca.clone());
+                }
                 if gruppo
                     .inviti_pendenti
                     .get(&target_id)
@@ -577,8 +605,8 @@ impl Relay {
                     .membri_verificati
                     .get(&target_id)
                     .is_some_and(|m| m.epoca <= target_epoca);
-                gruppo.sessioni_online.remove(&target_id);
                 if era_membro {
+                    gruppo.sessioni_online.remove(&target_id);
                     gruppo.membri_verificati.remove(&target_id);
                     membri_db_da_rimuovere.push(target_id.clone());
                     revoche_espulse.push(revoca);

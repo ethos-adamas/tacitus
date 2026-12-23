@@ -420,8 +420,6 @@ impl Relay {
             return (Err(ErroreRelay::ServizioNonDisponibile), esito_coda);
         }
 
-        let key_bundle = self.consuma_pairing_key_bundle(&tacitus_id, &device_id, ora);
-
         if !self.identita.contains_key(&tacitus_id) {
             let meta = self.leggi_meta_identita_cached(&tacitus_id);
             let (display_nick, id_nick, nick_ts, id_pk, stored_features) = match meta {
@@ -514,6 +512,7 @@ impl Relay {
 
         eventi.extend(self.sincronizza_blocchi(&tacitus_id, blocchi_effettivi, &mut esito_coda));
 
+        let key_bundle = self.leggi_pairing_key_bundle(&tacitus_id, &device_id, ora);
         let notify_peers = key_bundle.is_none();
         let blocked_ids = self.blocchi_attivi_identita(&tacitus_id);
         eventi.push(EventoRelay::Consegna {

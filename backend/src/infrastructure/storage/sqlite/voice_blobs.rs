@@ -58,6 +58,7 @@ impl SqliteStore {
         )?;
         let current_total = current_total.max(0) as usize;
         if current_total.saturating_add(ciphertext.len()) > max_store_bytes {
+            tx.commit()?;
             return Err(ErroreStorage::VoiceStoreFull);
         }
         tx.execute(

@@ -2668,6 +2668,24 @@ impl ArchivioDispositivi for FailingArchivio {
         Ok(None)
     }
 
+    fn leggi_pairing_key_bundle(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _ora: i64,
+    ) -> Result<Option<String>, ErroreArchivio> {
+        Ok(None)
+    }
+
+    fn elimina_pairing_key_bundle_se_corrisponde(
+        &self,
+        _tacitus_id: &TacitusId,
+        _device_id: &DeviceId,
+        _key_bundle: &str,
+    ) -> Result<(), ErroreArchivio> {
+        Ok(())
+    }
+
     fn salva_pairing_prekey(
         &self,
         _tacitus_id: &TacitusId,

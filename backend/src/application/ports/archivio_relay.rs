@@ -364,6 +364,20 @@ pub trait ArchivioDispositivi: Send + Sync {
         ora: i64,
     ) -> Result<Option<String>, ErroreArchivio>;
 
+    fn leggi_pairing_key_bundle(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        ora: i64,
+    ) -> Result<Option<String>, ErroreArchivio>;
+
+    fn elimina_pairing_key_bundle_se_corrisponde(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        key_bundle: &str,
+    ) -> Result<(), ErroreArchivio>;
+
     fn salva_pairing_prekey(
         &self,
         tacitus_id: &TacitusId,

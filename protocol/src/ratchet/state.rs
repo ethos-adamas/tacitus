@@ -44,7 +44,7 @@ pub(super) struct Ratchet {
     pub(super) peer_ratchet_id: [u8; 32],
     pub(super) send_kem_ct: Option<Vec<u8>>,
     pub(super) sending_chain: [u8; 32],
-    pub(super) receiving_chain: [u8; 32],
+    pub(super) receiving_chain: Option<[u8; 32]>,
     pub(super) sent: u32,
     pub(super) received: u32,
     pub(super) previous_sent: u32,
@@ -55,7 +55,9 @@ impl Drop for Ratchet {
     fn drop(&mut self) {
         self.root.zeroize();
         self.sending_chain.zeroize();
-        self.receiving_chain.zeroize();
+        if let Some(chain) = &mut self.receiving_chain {
+            chain.zeroize();
+        }
     }
 }
 
@@ -67,10 +69,17 @@ impl Ratchet {
         if skip as usize > MAX_SKIP {
             return Err(error("excessive skipped messages"));
         }
+        if self.receiving_chain.is_none() {
+            return Err(error("receiving chain not initialized"));
+        }
         while self.received < until {
-            let (mut next_chain, mut message_key) = chain_keys(&self.receiving_chain);
-            self.receiving_chain.zeroize();
-            self.receiving_chain = next_chain;
+            let current_chain = self
+                .receiving_chain
+                .as_mut()
+                .ok_or_else(|| error("receiving chain not initialized"))?;
+            let (mut next_chain, mut message_key) = chain_keys(current_chain);
+            current_chain.zeroize();
+            *current_chain = next_chain;
             next_chain.zeroize();
             self.store_skipped_key(self.peer_ratchet_id, self.received, message_key);
             message_key.zeroize();
@@ -131,8 +140,10 @@ impl Ratchet {
         self.peer_ratchet_id = peer_ratchet_id;
         self.root.zeroize();
         self.root = *final_root;
-        self.receiving_chain.zeroize();
-        self.receiving_chain = *receiving_chain;
+        if let Some(chain) = &mut self.receiving_chain {
+            chain.zeroize();
+        }
+        self.receiving_chain = Some(*receiving_chain);
         self.own_kem = next_own_kem;
         self.own_kem_ek = next_own_ek;
         self.send_kem_ct = Some(next_send_ct);
@@ -172,7 +183,8 @@ struct PeerSessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     send_kem_ct: Option<String>,
     sending_chain: String,
-    receiving_chain: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receiving_chain: Option<String>,
     sent: u32,
     received: u32,
     previous_sent: u32,
@@ -185,7 +197,9 @@ impl Drop for PeerSessionSnapshot {
         self.own_x25519_secret.zeroize();
         self.own_mlkem_seed.zeroize();
         self.sending_chain.zeroize();
-        self.receiving_chain.zeroize();
+        if let Some(chain) = &mut self.receiving_chain {
+            chain.zeroize();
+        }
         for entry in &mut self.skipped_keys {
             entry.message_key.zeroize();
         }
@@ -215,7 +229,7 @@ impl PeerSession {
             peer_kem_ek: encode(&ratchet.peer_kem_ek),
             send_kem_ct: ratchet.send_kem_ct.as_deref().map(encode),
             sending_chain: encode(&ratchet.sending_chain),
-            receiving_chain: encode(&ratchet.receiving_chain),
+            receiving_chain: ratchet.receiving_chain.as_ref().map(|chain| encode(chain)),
             sent: ratchet.sent,
             received: ratchet.received,
             previous_sent: ratchet.previous_sent,
@@ -310,7 +324,7 @@ impl PeerSession {
             peer_ratchet_id,
             send_kem_ct,
             sending_chain: [0; 32],
-            receiving_chain: [0; 32],
+            receiving_chain: None,
             sent: snapshot.sent,
             received: snapshot.received,
             previous_sent: snapshot.previous_sent,
@@ -319,8 +333,25 @@ impl PeerSession {
         ratchet.root = decode_secret_fixed::<32>(&snapshot.root, "invalid root key")?;
         ratchet.sending_chain =
             decode_secret_fixed::<32>(&snapshot.sending_chain, "invalid chain key")?;
-        ratchet.receiving_chain =
-            decode_secret_fixed::<32>(&snapshot.receiving_chain, "invalid chain key")?;
+        ratchet.receiving_chain = match snapshot.receiving_chain.as_deref() {
+            Some(raw) => {
+                let chain = decode_secret_fixed::<32>(raw, "invalid chain key")?;
+                if chain == [0; 32] && snapshot.received == 0 {
+                    None
+                } else {
+                    Some(chain)
+                }
+            }
+            None => {
+                if snapshot.received != 0 {
+                    return Err(error("invalid chain key"));
+                }
+                None
+            }
+        };
+        if ratchet.receiving_chain.is_none() && !snapshot.skipped_keys.is_empty() {
+            return Err(error("invalid skipped key in session state"));
+        }
         for entry in &snapshot.skipped_keys {
             let ratchet_id = decode_fixed::<32>(&entry.ratchet_id, "invalid ratchet key")?;
             if ratchet_id == [0; 32]

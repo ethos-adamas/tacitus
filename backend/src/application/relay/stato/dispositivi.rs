@@ -63,21 +63,21 @@ impl Relay {
         !reauthorized
     }
 
-    pub(super) fn chiave_autorita_dispositivi(
+    pub(super) fn autorita_dispositivi(
         &self,
         identita: &TacitusId,
         autorizzazione: &FirmaAutorizzazione,
-    ) -> Result<Vec<u8>, ErroreRelay> {
+    ) -> Result<(&[u8], Option<&str>), ErroreRelay> {
         match autorizzazione {
             FirmaAutorizzazione::WebAuthn { .. } => self
                 .passkey_per_identita
                 .get(identita)
-                .map(|passkey| passkey.public_key().to_vec())
+                .map(|passkey| (passkey.public_key(), Some(passkey.rp_id())))
                 .ok_or(ErroreRelay::AutenticazioneFallita),
             FirmaAutorizzazione::Diretta { .. } => self
                 .identita
                 .get(identita)
-                .map(|runtime| runtime.identita.documento_pubblico().to_vec())
+                .map(|runtime| (runtime.identita.documento_pubblico(), None))
                 .ok_or(ErroreRelay::AutenticazioneFallita),
         }
     }
@@ -141,9 +141,17 @@ impl Relay {
         {
             return Err(ErroreRelay::RichiestaNonValida);
         }
+        if let Some(existing) = self
+            .dispositivi_per_identita
+            .get(&identita)
+            .and_then(|map| map.get(&certificato.device_id))
+            && existing.epoch > certificato.epoch
+        {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
 
-        let authority_key =
-            self.chiave_autorita_dispositivi(&identita, &certificato.autorizzazione)?;
+        let (authority_key, expected_rp_id) =
+            self.autorita_dispositivi(&identita, &certificato.autorizzazione)?;
         let did_bytes = parse_device_id(certificato.device_id.as_str())
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
         let proof = DeviceAuthProof::from_parts(
@@ -151,11 +159,12 @@ impl Relay {
             certificato.autorizzazione.firma(),
             certificato.autorizzazione.authenticator_data(),
             certificato.autorizzazione.client_data_json(),
+            expected_rp_id,
         )
         .map_err(|_| ErroreRelay::AutenticazioneFallita)?;
         verify_device_certificate(&DeviceCertificateCheck {
             tacitus_id: &identita.to_bytes(),
-            authority_public_key: &authority_key,
+            authority_public_key: authority_key,
             device_id: &did_bytes,
             device_public_key: &certificato.device_public_key,
             label: &certificato.label,
@@ -255,7 +264,24 @@ impl Relay {
         if revoca.target_device_id == mittente_device_id {
             return Err(ErroreRelay::RichiestaNonValida);
         }
-        let authority_key = self.chiave_autorita_dispositivi(&identita, &revoca.autorizzazione)?;
+        if let Some(existing_revoca) = self
+            .revoche_dispositivi
+            .get(&identita)
+            .and_then(|map| map.get(&revoca.target_device_id))
+            && existing_revoca.epoch >= revoca.epoch
+        {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+        if let Some(active_device) = self
+            .dispositivi_per_identita
+            .get(&identita)
+            .and_then(|map| map.get(&revoca.target_device_id))
+            && active_device.epoch > revoca.epoch
+        {
+            return Err(ErroreRelay::RichiestaNonValida);
+        }
+        let (authority_key, expected_rp_id) =
+            self.autorita_dispositivi(&identita, &revoca.autorizzazione)?;
         let did_bytes = parse_device_id(revoca.target_device_id.as_str())
             .map_err(|_| ErroreRelay::RichiestaNonValida)?;
         let proof = DeviceAuthProof::from_parts(
@@ -263,11 +289,12 @@ impl Relay {
             revoca.autorizzazione.firma(),
             revoca.autorizzazione.authenticator_data(),
             revoca.autorizzazione.client_data_json(),
+            expected_rp_id,
         )
         .map_err(|_| ErroreRelay::AutenticazioneFallita)?;
         verify_device_revocation(&DeviceRevocationCheck {
             tacitus_id: &identita.to_bytes(),
-            authority_public_key: &authority_key,
+            authority_public_key: authority_key,
             target_device_id: &did_bytes,
             epoch: revoca.epoch,
             proof,
@@ -558,23 +585,49 @@ impl Relay {
         Ok(eventi)
     }
 
-    pub(super) fn consuma_pairing_key_bundle(
-        &mut self,
+    pub(super) fn leggi_pairing_key_bundle(
+        &self,
         identita: &TacitusId,
         device_id: &DeviceId,
         ora: i64,
     ) -> Option<String> {
         let mem_bundle = self
             .pairing_key_bundles
-            .remove(&(identita.clone(), device_id.clone()))
+            .get(&(identita.clone(), device_id.clone()))
             .filter(|entry| entry.expires_at > ora)
-            .map(|entry| entry.key_bundle);
+            .map(|entry| entry.key_bundle.clone());
+        if mem_bundle.is_some() {
+            return mem_bundle;
+        }
         if let Some(archivio) = self.archivio.as_ref() {
-            match archivio.consuma_pairing_key_bundle(identita, device_id, ora) {
-                Ok(db_bundle) => return mem_bundle.or(db_bundle),
-                Err(_) => tracing::warn!(evento = "errore_archivio_consuma_key_bundle"),
+            match archivio.leggi_pairing_key_bundle(identita, device_id, ora) {
+                Ok(db_bundle) => return db_bundle,
+                Err(_) => tracing::warn!(evento = "errore_archivio_leggi_key_bundle"),
             }
         }
-        mem_bundle
+        None
+    }
+
+    pub fn conferma_consegna_pairing_key_bundle(
+        &mut self,
+        identita: &TacitusId,
+        device_id: &DeviceId,
+        key_bundle: &str,
+    ) {
+        let key = (identita.clone(), device_id.clone());
+        if self
+            .pairing_key_bundles
+            .get(&key)
+            .is_some_and(|entry| entry.key_bundle == key_bundle)
+        {
+            self.pairing_key_bundles.remove(&key);
+        }
+        if let Some(archivio) = self.archivio.as_ref()
+            && archivio
+                .elimina_pairing_key_bundle_se_corrisponde(identita, device_id, key_bundle)
+                .is_err()
+        {
+            tracing::warn!(evento = "errore_archivio_conferma_key_bundle");
+        }
     }
 }

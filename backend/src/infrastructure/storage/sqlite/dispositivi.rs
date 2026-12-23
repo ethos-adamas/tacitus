@@ -150,7 +150,7 @@ pub(super) fn salva_dispositivo_collegato_conn(
     tacitus_id: &TacitusId,
     certificato: &CertificatoDispositivo,
     ora: i64,
-) -> Result<(), ErroreOp> {
+) -> Result<usize, ErroreOp> {
     let epoch = i64::try_from(certificato.epoch)?;
     let mut stmt = conn.prepare_cached(
         "INSERT INTO linked_devices (
@@ -165,9 +165,10 @@ pub(super) fn salva_dispositivo_collegato_conn(
              signature = excluded.signature,
              authenticator_data = excluded.authenticator_data,
              client_data_json = excluded.client_data_json,
-             updated_at = excluded.updated_at",
+             updated_at = excluded.updated_at
+         WHERE excluded.epoch >= linked_devices.epoch",
     )?;
-    stmt.execute(params![
+    let changed = stmt.execute(params![
         tacitus_id.as_str(),
         certificato.device_id.as_str(),
         &certificato.label,
@@ -179,7 +180,7 @@ pub(super) fn salva_dispositivo_collegato_conn(
         certificato.autorizzazione.client_data_json(),
         ora
     ])?;
-    Ok(())
+    Ok(changed)
 }
 
 pub(super) fn aggiorna_chiave_pubblica_dispositivo_conn(
@@ -266,7 +267,7 @@ impl ArchivioDispositivi for SqliteStore {
     ) -> Result<(), ErroreArchivio> {
         esegui_archivio("salva_dispositivo_collegato", || {
             let conn = self.lock_writer()?;
-            salva_dispositivo_collegato_conn(&conn, tacitus_id, certificato, ora)
+            salva_dispositivo_collegato_conn(&conn, tacitus_id, certificato, ora).map(|_| ())
         })
     }
 
@@ -280,21 +281,23 @@ impl ArchivioDispositivi for SqliteStore {
         esegui_archivio("salva_dispositivo_con_pairing_bundle", || {
             let conn = self.lock_writer()?;
             let tx = conn.unchecked_transaction()?;
-            salva_dispositivo_collegato_conn(&tx, tacitus_id, certificato, ora)?;
-            if let Some((key_bundle, expires_at)) = pairing_key_bundle {
-                salva_pairing_key_bundle_conn(
-                    &tx,
-                    tacitus_id,
-                    &certificato.device_id,
-                    key_bundle,
-                    ora,
-                    expires_at,
+            let updated = salva_dispositivo_collegato_conn(&tx, tacitus_id, certificato, ora)?;
+            if updated > 0 {
+                if let Some((key_bundle, expires_at)) = pairing_key_bundle {
+                    salva_pairing_key_bundle_conn(
+                        &tx,
+                        tacitus_id,
+                        &certificato.device_id,
+                        key_bundle,
+                        ora,
+                        expires_at,
+                    )?;
+                }
+                tx.execute(
+                    "DELETE FROM pairing_prekeys WHERE tacitus_id = ?1 AND device_id = ?2",
+                    params![tacitus_id.as_str(), certificato.device_id.as_str()],
                 )?;
             }
-            tx.execute(
-                "DELETE FROM pairing_prekeys WHERE tacitus_id = ?1 AND device_id = ?2",
-                params![tacitus_id.as_str(), certificato.device_id.as_str()],
-            )?;
             tx.commit()?;
             Ok(())
         })
@@ -330,16 +333,26 @@ impl ArchivioDispositivi for SqliteStore {
             let mut conn = self.lock_writer()?;
             let tx = conn.transaction()?;
             tx.execute(
-                "DELETE FROM linked_devices WHERE tacitus_id = ?1 AND device_id = ?2",
-                params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
+                "DELETE FROM linked_devices WHERE tacitus_id = ?1 AND device_id = ?2 AND epoch <= ?3",
+                params![tacitus_id.as_str(), revoca.target_device_id.as_str(), epoch],
             )?;
             tx.execute(
-                "DELETE FROM pairing_key_bundles WHERE tacitus_id = ?1 AND device_id = ?2",
-                params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
+                "DELETE FROM pairing_key_bundles
+                 WHERE tacitus_id = ?1 AND device_id = ?2
+                   AND NOT EXISTS (
+                       SELECT 1 FROM linked_devices
+                       WHERE tacitus_id = ?1 AND device_id = ?2 AND epoch > ?3
+                   )",
+                params![tacitus_id.as_str(), revoca.target_device_id.as_str(), epoch],
             )?;
             tx.execute(
-                "DELETE FROM pairing_prekeys WHERE tacitus_id = ?1 AND device_id = ?2",
-                params![tacitus_id.as_str(), revoca.target_device_id.as_str()],
+                "DELETE FROM pairing_prekeys
+                 WHERE tacitus_id = ?1 AND device_id = ?2
+                   AND NOT EXISTS (
+                       SELECT 1 FROM linked_devices
+                       WHERE tacitus_id = ?1 AND device_id = ?2 AND epoch > ?3
+                   )",
+                params![tacitus_id.as_str(), revoca.target_device_id.as_str(), epoch],
             )?;
             tx.execute(
                 "INSERT INTO device_revocations (
@@ -352,7 +365,8 @@ impl ArchivioDispositivi for SqliteStore {
                      signature = excluded.signature,
                      authenticator_data = excluded.authenticator_data,
                      client_data_json = excluded.client_data_json,
-                     updated_at = excluded.updated_at",
+                     updated_at = excluded.updated_at
+                 WHERE excluded.epoch > device_revocations.epoch",
                 params![
                     tacitus_id.as_str(),
                     revoca.target_device_id.as_str(),
@@ -405,6 +419,45 @@ impl ArchivioDispositivi for SqliteStore {
             )?;
             tx.commit()?;
             Ok(row.and_then(|(bundle, expires_at)| (expires_at > ora).then_some(bundle)))
+        })
+    }
+
+    fn leggi_pairing_key_bundle(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        ora: i64,
+    ) -> Result<Option<String>, ErroreArchivio> {
+        esegui_archivio("leggi_pairing_key_bundle", || {
+            let conn = self.lock_reader()?;
+            let mut stmt = conn.prepare_cached(
+                "SELECT key_bundle FROM pairing_key_bundles
+                 WHERE tacitus_id = ?1 AND device_id = ?2 AND expires_at > ?3",
+            )?;
+            let bundle = stmt
+                .query_row(
+                    params![tacitus_id.as_str(), device_id.as_str(), ora],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            Ok(bundle)
+        })
+    }
+
+    fn elimina_pairing_key_bundle_se_corrisponde(
+        &self,
+        tacitus_id: &TacitusId,
+        device_id: &DeviceId,
+        key_bundle: &str,
+    ) -> Result<(), ErroreArchivio> {
+        esegui_archivio("elimina_pairing_key_bundle_se_corrisponde", || {
+            let conn = self.lock_writer()?;
+            conn.execute(
+                "DELETE FROM pairing_key_bundles
+                 WHERE tacitus_id = ?1 AND device_id = ?2 AND key_bundle = ?3",
+                params![tacitus_id.as_str(), device_id.as_str(), key_bundle],
+            )?;
+            Ok(())
         })
     }
 

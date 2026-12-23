@@ -225,6 +225,15 @@ async fn invia_iniziali(
                 .conferma_consegne_coda(std::mem::take(&mut consegnati))
                 .await;
         }
+        let pairing_bundle_da_confermare = match &item.evento {
+            EventoSessione::AutenticazioneCompletata {
+                tacitus_id,
+                device_id,
+                key_bundle: Some(bundle),
+                ..
+            } => Some((tacitus_id.clone(), device_id.clone(), bundle.clone())),
+            _ => None,
+        };
         let frame = if matches!(item.evento, EventoSessione::AutenticazioneCompletata { .. }) {
             FrameServer::da_evento_con_contesto_auth(
                 item.evento,
@@ -240,6 +249,11 @@ async fn invia_iniziali(
                 relay.conferma_consegne_coda(consegnati).await;
             }
             return false;
+        }
+        if let Some((bundle_tid, bundle_did, bundle_payload)) = pairing_bundle_da_confermare {
+            relay
+                .conferma_consegna_pairing_key_bundle(bundle_tid, bundle_did, bundle_payload)
+                .await;
         }
         if let Some(queue_id) = item.queue_id {
             consegnati.push(queue_id);

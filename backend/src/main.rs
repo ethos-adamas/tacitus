@@ -9,6 +9,7 @@ use tacitus_backend::{
         push::{PUSH_CHANNEL_CAPACITY, avvia_web_push_worker},
         storage::SqliteStore,
         websocket::crea_router_con_metriche,
+        wire::VERSIONE_PROTOCOLLO,
     },
 };
 use tokio::{
@@ -82,7 +83,11 @@ async fn esegui() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         })
     };
-    info!(evento = "backend_avviato", %indirizzo, protocollo = 4);
+    info!(
+        evento = "backend_avviato",
+        %indirizzo,
+        protocollo = VERSIONE_PROTOCOLLO
+    );
 
     tokio::select! {
         segnale = segnale_arresto() => {
