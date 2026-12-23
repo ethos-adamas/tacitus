@@ -1,0 +1,7 @@
+name = "tacitus-formal"
+version = "0.1.0"
+defaultTargets = ["Tacitus"]
+
+[[lean_lib]]
+name = "Tacitus"
+moreLeanArgs = ["-DwarningAsError=true"]

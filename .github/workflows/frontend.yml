@@ -27,7 +27,7 @@ permissions:
 
 concurrency:
   group: frontend-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   rust-checks:
@@ -52,7 +52,7 @@ jobs:
         with:
           key: protocol-wasm
           cache-on-failure: true
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/wasm-pack
           key: wasm-pack-0.15.0-${{ runner.os }}
@@ -60,7 +60,7 @@ jobs:
           if ! command -v wasm-pack >/dev/null; then
             cargo install wasm-pack --version 0.15.0 --locked
           fi
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
@@ -110,7 +110,7 @@ jobs:
         with:
           key: e2e-backend-wasm
           cache-on-failure: true
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/.cargo/bin/wasm-pack
           key: wasm-pack-0.15.0-${{ runner.os }}
@@ -118,12 +118,12 @@ jobs:
           if ! command -v wasm-pack >/dev/null; then
             cargo install wasm-pack --version 0.15.0 --locked
           fi
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
           restore-keys: npm-${{ runner.os }}-
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}

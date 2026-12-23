@@ -1,0 +1,161 @@
+name: Protocol Formal Verification
+
+on:
+  pull_request:
+    paths:
+      - formal/**
+      - protocol/**
+      - backend/src/**
+      - backend/tests/lean_contract_drift.rs
+      - frontend/src/domain/sincronizzazioneDispositivi.ts
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/protocol-formal.yml
+  push:
+    branches: [main]
+    paths:
+      - formal/**
+      - protocol/**
+      - backend/src/**
+      - backend/tests/lean_contract_drift.rs
+      - frontend/src/domain/sincronizzazioneDispositivi.ts
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/protocol-formal.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: protocol-formal-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  lean4-verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/cache@v5
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}
+
+      - uses: actions/cache@v5
+        with:
+          path: formal/.lake
+          key: lake-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}-${{ hashFiles('formal/lakefile.toml', 'formal/**/*.lean') }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}-
+
+      - name: Install pinned Lean 4 toolchain
+        run: |
+          TOOLCHAIN="$(tr -d '[:space:]' < formal/lean-toolchain)"
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none --no-modify-path
+          fi
+          export PATH="$HOME/.elan/bin:$PATH"
+          if ! elan toolchain list | grep -Eq "^${TOOLCHAIN}([[:space:]]|$)"; then
+            elan toolchain install "$TOOLCHAIN"
+          fi
+          elan default "$TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          (cd formal && lean --version && lake --version)
+
+      - name: Build Lean 4 formal proofs (warnings as errors)
+        working-directory: formal
+        run: lake build
+
+      - name: Verify zero sorry / sorryAx / admit / axiom / native_decide / implemented_by in Lean sources
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          def is_ident_part(ch: str) -> bool:
+              return ch.isalnum() or ch in ("_", "'")
+
+          def match_char_literal(src: str, i: int) -> int:
+              n = len(src)
+              if i + 2 >= n or src[i] != "'":
+                  return 0
+              if i > 0 and is_ident_part(src[i - 1]):
+                  return 0
+              nxt = src[i + 1]
+              if nxt == "\\":
+                  if i + 3 >= n:
+                      return 0
+                  esc = src[i + 2]
+                  if esc == "x" and i + 5 < n and all(c in "0123456789abcdefABCDEF" for c in src[i+3:i+5]) and src[i+5] == "'":
+                      return 6
+                  if esc == "u" and i + 7 < n and all(c in "0123456789abcdefABCDEF" for c in src[i+3:i+7]) and src[i+7] == "'":
+                      return 8
+                  if esc not in ("\n", "\r") and src[i + 3] == "'":
+                      return 4
+                  return 0
+              if nxt not in ("'", "\\", "\n", "\r") and src[i + 2] == "'":
+                  return 3
+              return 0
+
+          def strip_lean(src: str) -> str:
+              out = []
+              i, n, depth = 0, len(src), 0
+              while i < n:
+                  if depth > 0:
+                      if src[i:i+2] == "/-":
+                          depth += 1; i += 2
+                      elif src[i:i+2] == "-/":
+                          depth -= 1; i += 2
+                      else:
+                          if src[i] == "\n":
+                              out.append("\n")
+                          i += 1
+                      continue
+                  if src[i:i+2] == "/-":
+                      depth = 1; i += 2; continue
+                  if src[i:i+2] == "--":
+                      i += 2
+                      while i < n and src[i] != "\n":
+                          i += 1
+                      continue
+                  char_lit_len = match_char_literal(src, i)
+                  if char_lit_len > 0:
+                      out.append(" "); i += char_lit_len; continue
+                  if src[i] == '"':
+                      out.append(" "); i += 1
+                      while i < n:
+                          if src[i] == "\\" and i + 1 < n:
+                              i += 2
+                          elif src[i] == '"':
+                              i += 1; break
+                          else:
+                              i += 1
+                      continue
+                  out.append(src[i]); i += 1
+              assert depth == 0, "unterminated block comment"
+              return "".join(out)
+
+          pattern = re.compile(r"\b(sorry|sorryAx|admit|axiom|native_decide|implemented_by)\b")
+          bad = []
+          for p in sorted(pathlib.Path("formal").rglob("*.lean")):
+              if ".lake" in p.parts:
+                  continue
+              cleaned = strip_lean(p.read_text(encoding="utf-8"))
+              for m in pattern.finditer(cleaned):
+                  bad.append(f"{p}: forbidden token `{m.group(1)}`")
+          if bad:
+              print("\n".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print("Lean proof hygiene check passed (zero sorry/sorryAx/admit/axiom/native_decide/implemented_by).")
+          PY
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: protocol-formal
+          cache-on-failure: true
+
+      - name: Verify Rust <-> Lean contract drift
+        run: cargo test -p tacitus-backend --test lean_contract_drift --locked
