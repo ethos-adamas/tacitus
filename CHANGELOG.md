@@ -2,6 +2,17 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.2.0
+
+Tacitus 5.2.0 rende molto più semplice iniziare a scrivere a qualcuno fin dal primo accesso e consolida la stabilità e la sicurezza quotidiana dell'app tra contatti, gruppi, chiamate, blocco con passcode e sincronizzazione multi-dispositivo.
+
+- **Scambio contatti senza attriti**: dalla schermata vuota puoi subito condividere il tuo link o aggiungere un contatto con un tocco; nella finestra *Aggiungi contatto* puoi premere *Incolla* e incollare direttamente anche un messaggio completo che contiene un link o un codice (senza doverlo ritagliare a mano), con un'unica conferma chiara quando apri un link di contatto.
+- **Chat pronta appena accetti una richiesta**: quando accetti una richiesta di contatto la conversazione si apre subito per farti scrivere immediatamente; se ti arriva una nuova richiesta mentre stai già chattando su smartphone, compare un piccolo contatore sul pulsante per tornare all'elenco.
+- **Richieste, blocchi e link sempre chiari e sicuri**: bloccare una richiesta in ingresso chiede ora una conferma esplicita per evitare tocchi accidentali; i link incompleti o copiati male non bloccano mai l'avvio dell'app; la creazione del nickname tollera gli spazi finali aggiunti dalla tastiera dello smartphone e ricorda subito che non serve alcun account, email o numero di telefono.
+- **Blocco con passcode e sincronizzazione più affidabili**: proteggere o bloccare l'app mentre stai ricevendo foto, file o messaggi vocali non lascia mai dati non protetti; i messaggi vocali salvati offline avvisano subito se non possono essere conservati sul dispositivo; la sincronizzazione tra computer e smartphone gestisce senza intoppi gli orologi disallineati e i messaggi arrivati fuori ordine.
+- **Chiamate, gruppi e avvisi più solidi**: i messaggi vocali in ascolto si mettono automaticamente in pausa quando avvii o rispondi a una chiamata o inizi una registrazione; durante le chiamate il cambio microfono rispetta sempre lo stato silenziato e il blocco automatico resta in pausa finché sei in chiamata; gli avvisi di conferma e di errore non si sovrappongono più sullo schermo e restano visibili il tempo giusto per leggerli.
+- **Maggiore solidità dietro le quinte**: rafforzati i controlli di sicurezza su sessioni cifrate, revoche nei gruppi e dispositivi collegati, con guide introduttive riscritte in modo semplice e immediato.
+
 ## 5.1.0
 
 Tacitus 5.1.0 rinnova l'invio delle foto in chat con un pannello compatto a fisarmonica che si richiude automaticamente mentre le immagini vengono inviate, lasciando sempre libera e leggibile la conversazione su computer e smartphone.
