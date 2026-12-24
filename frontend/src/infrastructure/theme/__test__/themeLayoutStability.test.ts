@@ -2617,4 +2617,114 @@ describe('Theme and media layout stability invariants (index.css)', () => {
     expect(addContactPasteBlock).toMatch(/min-height:\s*44px\s*;/);
     expect(addContactPasteBlock).toMatch(/padding:\s*0 12px\s*;/);
   });
+
+  it('definisce gli stili di focus, backdrop anti tap-through, trigger elevato e forced-colors su .settings-panel senza introdurre slittamenti di layout o metriche tra i temi', async () => {
+    // Given: le regole CSS del pannello impostazioni in overlays.css e nell'insieme dei fogli di stile
+    const overlaysCss = await readStylesheetFile('src/styles/overlays.css');
+    const css = await loadIndexCss();
+
+    const extractBalancedBlock = (
+      source: string,
+      headerPattern: RegExp,
+    ): string => {
+      const match = headerPattern.exec(source);
+      expect(
+        match,
+        `Expected CSS block matching ${headerPattern}`,
+      ).not.toBeNull();
+      const openIndex = (match?.index ?? 0) + (match?.[0].length ?? 0) - 1;
+      let depth = 0;
+      for (let index = openIndex; index < source.length; index += 1) {
+        const ch = source[index];
+        if (ch === '{') {
+          depth += 1;
+        } else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            return source.slice(openIndex + 1, index);
+          }
+        }
+      }
+      throw new Error(`Unclosed CSS block for ${headerPattern}`);
+    };
+
+    // When: si estraggono backdrop, z-index AlertDialog, focus e forced-colors
+    const backdropBlock = extractRuleBody(
+      overlaysCss,
+      /\.settings-popover-backdrop\s*\{([^}]+)\}/,
+    );
+    const alertOverlayBlock = extractRuleBody(
+      overlaysCss,
+      /\.app-alert-overlay\s*\{([^}]+)\}/,
+    );
+    const alertDialogBlock = extractRuleBody(
+      overlaysCss,
+      /\.app-alert-dialog\s*\{([^}]+)\}/,
+    );
+    const settingsFocusBlock = extractRuleBody(
+      overlaysCss,
+      /\.settings-panel:focus\s*\{([^}]+)\}/,
+    );
+    const settingsFocusVisibleBlock = extractRuleBody(
+      overlaysCss,
+      /\.settings-panel:focus-visible\s*\{([^}]+)\}/,
+    );
+    const overlaysForcedColorsBlock = extractBalancedBlock(
+      overlaysCss,
+      /@media\s*\(forced-colors:\s*active\)\s*\{/,
+    );
+    const allSettingsFocusRules = [
+      ...css.matchAll(
+        /([^{}]*\.settings-panel:focus(?:-visible)?[^{}]*)\{([^{}]+)\}/g,
+      ),
+    ].map(match => ({
+      selector: match[1].trim(),
+      body: match[2].trim(),
+    }));
+
+    // Then: il backdrop trasparente copre il viewport a z-index: 49 senza tap highlight su iOS, sotto AlertDialog (z-index: 60)
+    expect(backdropBlock).toMatch(/position:\s*fixed\s*;/);
+    expect(backdropBlock).toMatch(/inset:\s*0\s*;/);
+    expect(backdropBlock).toMatch(/z-index:\s*49\s*;/);
+    expect(backdropBlock).toMatch(/background:\s*transparent\s*;/);
+    expect(backdropBlock).toMatch(
+      /-webkit-tap-highlight-color:\s*transparent\s*;/,
+    );
+    expect(alertOverlayBlock).toMatch(/z-index:\s*60\s*;/);
+    expect(alertDialogBlock).toMatch(/z-index:\s*60\s*;/);
+
+    // Then: :focus rimuove il riquadro al tap/click mentre :focus-visible usa il token --focus da tastiera
+    expect(settingsFocusBlock).toMatch(/outline:\s*none\s*;/);
+    expect(settingsFocusVisibleBlock).toMatch(
+      /outline:\s*2px solid var\(--focus\)\s*;/,
+    );
+    expect(settingsFocusVisibleBlock).toMatch(/outline-offset:\s*2px\s*;/);
+
+    // Then: @media (forced-colors: active) garantisce bordo ButtonText e focus ring Highlight su .settings-panel (incluso tema rétro)
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.settings-panel(?![-\w:])[^{}]*\{[^}]*border:\s*1px solid ButtonText\s*;/,
+    );
+    expect(overlaysForcedColorsBlock).toMatch(
+      /\.settings-panel:focus-visible\s*\{[^}]*outline:\s*2px solid Highlight\s*;/,
+    );
+
+    // Then: nessuna regola .settings-panel:focus* altera dimensioni, padding, margini o bordi in alcun tema
+    expect(allSettingsFocusRules.length).toBeGreaterThanOrEqual(3);
+    for (const rule of allSettingsFocusRules) {
+      expect(
+        rule.body,
+        `${rule.selector} non deve alterare width/height`,
+      ).not.toMatch(/(?:^|[;\s])(?:min-|max-)?(?:height|width)\s*:/);
+      expect(
+        rule.body,
+        `${rule.selector} non deve alterare padding o margin`,
+      ).not.toMatch(/(?:^|[;\s])(?:padding|margin)\b/);
+      expect(
+        rule.body,
+        `${rule.selector} non deve alterare border o metriche tipografiche`,
+      ).not.toMatch(
+        /(?:^|[;\s])(?:border(?:-(?:top|right|bottom|left))?(?:-width)?|font-size|line-height)\s*:/,
+      );
+    }
+  });
 });

@@ -67,17 +67,19 @@ const schedulePairwiseRepair = (
   getState: () => unknown,
   token: SyncToken,
 ): void => {
-  const peerKey = `${groupId}:${peerId}:${deviceId ?? LEGACY_DEVICE_ID}`;
+  const devKey = deviceId || LEGACY_DEVICE_ID;
+  const peerKey = `${groupId}:${peerId}:${devKey}`;
   if (ctx.pairwiseQueue.hasPending(peerKey)) {
     void ctx.enqueuePeerTask(groupId, peerId, deviceId, async () => {
       if (!ctx.isTokenCurrent(groupId, token)) return;
       const latestState = getState() as RootState;
-      const devKey = deviceId ?? LEGACY_DEVICE_ID;
+      const memberDevices =
+        latestState.gruppi.dispositiviOnlinePerMembro?.[groupId]?.[peerId];
       const deviceOnline =
-        latestState.gruppi.dispositiviOnlinePerMembro?.[groupId]?.[
-          peerId
-        ]?.includes(devKey) ??
-        latestState.gruppi.presenzePerGruppo[groupId]?.[peerId] === true;
+        memberDevices !== undefined
+          ? memberDevices.includes(devKey)
+          : peerId !== ctx.ownIdFromState(latestState) &&
+            latestState.gruppi.presenzePerGruppo[groupId]?.[peerId] === true;
       if (
         ctx.isActiveVerifiedPeer(latestState, groupId, peerId, deviceId).ok &&
         deviceOnline &&

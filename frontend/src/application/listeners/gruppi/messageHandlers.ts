@@ -2,6 +2,7 @@ import type { UnknownAction } from '@reduxjs/toolkit';
 import {
   estraiMenzioniGruppo,
   isUtenteMenzionato,
+  type GroupId,
 } from '../../../domain/gruppi';
 import {
   isValidPinTargetMessageId,
@@ -17,7 +18,10 @@ import {
   parseContenutoMessaggio,
   serializeContenutoMessaggio,
 } from '../../../infrastructure/messaging/contenutiMessaggio';
-import { ChiaveRicezioneGruppoAssenteError } from '../../../infrastructure/secure-session/sessioniGruppo';
+import {
+  ChiaveRicezioneGruppoAssenteError,
+  StalePairwiseFrameError,
+} from '../../../infrastructure/secure-session/sessioniGruppo';
 import {
   LEGACY_DEVICE_ID,
   generaMessaggioId,
@@ -60,27 +64,79 @@ import {
   type SyncToken,
 } from './shared';
 
+const isPeerDeviceOnlineInGroup = (
+  state: RootState,
+  groupId: GroupId,
+  peerId: TacitusId,
+  deviceId: string,
+  isOwnSibling: boolean,
+): boolean => {
+  const memberDevices =
+    state.gruppi.dispositiviOnlinePerMembro?.[groupId]?.[peerId];
+  if (memberDevices !== undefined) {
+    return memberDevices.includes(deviceId);
+  }
+  return (
+    !isOwnSibling && state.gruppi.presenzePerGruppo[groupId]?.[peerId] === true
+  );
+};
+
+const tryCooldownPairwiseRepair = (
+  ctx: GruppiListenerContext,
+  groupId: GroupId,
+  fromId: TacitusId,
+  fromDeviceId: string | undefined,
+  repairKey: string,
+  dispatch: (action: UnknownAction) => unknown,
+): void => {
+  const now = ctx.ports.clock();
+  const lastRepair = ctx.lastPairwiseRepairAt.get(repairKey);
+  if (
+    lastRepair !== undefined &&
+    now - lastRepair < MISSING_KEY_REPAIR_COOLDOWN_MS
+  ) {
+    return;
+  }
+  try {
+    if (
+      ctx.sessioniGruppo.riparaPairwise(
+        requireIdentity(ctx.ports),
+        groupId,
+        fromId,
+        fromDeviceId,
+        true,
+      )
+    ) {
+      ctx.lastPairwiseRepairAt.set(repairKey, now);
+      dispatch(statoCrittograficoAggiornato());
+    }
+  } catch {
+    // Skip silently if identity or relay is unavailable.
+  }
+};
+
 export const processPairwise = async (
   ctx: GruppiListenerContext,
   payload: ReturnType<typeof pairwiseGruppoRicevuto>['payload'],
   dispatch: (action: UnknownAction) => unknown,
   getState: () => unknown,
   token: SyncToken,
+  isOfflineOrReconnect = false,
 ): Promise<void> => {
   if (!ctx.isTokenCurrent(payload.groupId, token)) return;
   const state = getState() as RootState;
-  if (
-    !ctx.isActiveVerifiedPeer(
-      state,
-      payload.groupId,
-      payload.fromId,
-      payload.fromDeviceId,
-    ).ok
-  ) {
+  const peerCheck = ctx.isActiveVerifiedPeer(
+    state,
+    payload.groupId,
+    payload.fromId,
+    payload.fromDeviceId,
+  );
+  if (!peerCheck.ok) {
     return;
   }
 
-  const repairKey = `${payload.groupId}:${payload.fromId}:${payload.fromDeviceId || LEGACY_DEVICE_ID}`;
+  const deviceId = payload.fromDeviceId || LEGACY_DEVICE_ID;
+  const repairKey = `${payload.groupId}:${payload.fromId}:${deviceId}`;
   try {
     const result = await ctx.sessioniGruppo.riceviPairwise(
       requireIdentity(ctx.ports),
@@ -92,9 +148,9 @@ export const processPairwise = async (
     );
     if (!ctx.isTokenCurrent(payload.groupId, token)) return;
     if (payload.kind === 'sender_key') {
-      ctx.lastMissingKeyRepairAt.delete(repairKey);
+      ctx.lastHandshakeGraceAt.delete(repairKey);
     } else {
-      ctx.lastMissingKeyRepairAt.set(repairKey, ctx.ports.clock());
+      ctx.lastHandshakeGraceAt.set(repairKey, ctx.ports.clock());
     }
     ctx.syncProntezza(
       payload.groupId,
@@ -106,14 +162,66 @@ export const processPairwise = async (
       flushGroupOutbox(ctx, payload.groupId, getState, dispatch);
     }
     dispatch(statoCrittograficoAggiornato());
-  } catch {
+  } catch (reason) {
     if (!ctx.isTokenCurrent(payload.groupId, token)) return;
+    const latestState = getState() as RootState;
     ctx.syncProntezza(
       payload.groupId,
-      getState() as RootState,
+      latestState,
       ctx.sessioniGruppo.pronto(payload.groupId),
       dispatch,
     );
+    const prontaPairwise = ctx.sessioniGruppo.prontaPairwise(
+      payload.groupId,
+      payload.fromId,
+      deviceId,
+    );
+    const peerOnline = isPeerDeviceOnlineInGroup(
+      latestState,
+      payload.groupId,
+      payload.fromId,
+      deviceId,
+      peerCheck.isOwnSibling,
+    );
+    const noMoreQueuedPairwise =
+      (ctx.pendingPairwiseTasks.get(repairKey) ?? 0) <= 1;
+
+    if (payload.kind === 'sender_key') {
+      if (
+        peerOnline &&
+        noMoreQueuedPairwise &&
+        (!prontaPairwise || !isOfflineOrReconnect)
+      ) {
+        tryCooldownPairwiseRepair(
+          ctx,
+          payload.groupId,
+          payload.fromId,
+          payload.fromDeviceId,
+          repairKey,
+          dispatch,
+        );
+      }
+      return;
+    }
+
+    if (reason instanceof StalePairwiseFrameError) {
+      if (!prontaPairwise && peerOnline && noMoreQueuedPairwise) {
+        tryCooldownPairwiseRepair(
+          ctx,
+          payload.groupId,
+          payload.fromId,
+          payload.fromDeviceId,
+          repairKey,
+          dispatch,
+        );
+      }
+      return;
+    }
+
+    if (isOfflineOrReconnect && prontaPairwise) {
+      return;
+    }
+
     dispatch(
       erroreMostrato('Impossibile completare la protezione del gruppo.'),
     );
@@ -419,13 +527,13 @@ export const processGroupMessage = async (
         payload.fromDeviceId,
       );
       if (!verifiedPeer.ok) return;
-      const isOnlineMemberDevice =
-        (state.gruppi.dispositiviOnlinePerMembro?.[payload.groupId]?.[
-          payload.fromId
-        ]?.includes(deviceId) ??
-          false) ||
-        state.gruppi.presenzePerGruppo[payload.groupId]?.[payload.fromId] ===
-          true;
+      const isOnlineMemberDevice = isPeerDeviceOnlineInGroup(
+        state,
+        payload.groupId,
+        payload.fromId,
+        deviceId,
+        verifiedPeer.isOwnSibling,
+      );
       const isKnownSiblingDevice =
         verifiedPeer.isOwnSibling &&
         (state.dispositivi?.dispositivi ?? []).some(
@@ -435,27 +543,19 @@ export const processGroupMessage = async (
           r => r.targetDeviceId === deviceId,
         );
       const now = ctx.ports.clock();
-      const lastRepair = ctx.lastMissingKeyRepairAt.get(key) ?? 0;
-      if (
-        (isOnlineMemberDevice || isKnownSiblingDevice) &&
-        now - lastRepair >= MISSING_KEY_REPAIR_COOLDOWN_MS
-      ) {
-        ctx.lastMissingKeyRepairAt.set(key, now);
-        try {
-          if (
-            ctx.sessioniGruppo.riparaPairwise(
-              requireIdentity(ctx.ports),
-              payload.groupId,
-              payload.fromId,
-              payload.fromDeviceId,
-              true,
-            )
-          ) {
-            dispatch(statoCrittograficoAggiornato());
-          }
-        } catch {
-          // Skip silently if identity or relay is unavailable.
-        }
+      const lastHandshakeGrace = ctx.lastHandshakeGraceAt.get(key);
+      const inHandshakeGrace =
+        lastHandshakeGrace !== undefined &&
+        now - lastHandshakeGrace < MISSING_KEY_REPAIR_COOLDOWN_MS;
+      if ((isOnlineMemberDevice || isKnownSiblingDevice) && !inHandshakeGrace) {
+        tryCooldownPairwiseRepair(
+          ctx,
+          payload.groupId,
+          payload.fromId,
+          payload.fromDeviceId,
+          key,
+          dispatch,
+        );
       }
       return;
     }
@@ -473,14 +573,21 @@ export const dispatchBufferedFrame = (
 ): void => {
   const { groupId, fromId, fromDeviceId } = frame.payload;
   if (frame.tipo === 'pairwise') {
-    const key = `${groupId}:${fromId}:${fromDeviceId ?? LEGACY_DEVICE_ID}`;
+    const key = `${groupId}:${fromId}:${fromDeviceId || LEGACY_DEVICE_ID}`;
     ctx.pendingPairwiseTasks.set(
       key,
       (ctx.pendingPairwiseTasks.get(key) ?? 0) + 1,
     );
     void ctx.enqueuePeerTask(groupId, fromId, fromDeviceId, async () => {
       try {
-        await processPairwise(ctx, frame.payload, dispatch, getState, token);
+        await processPairwise(
+          ctx,
+          frame.payload,
+          dispatch,
+          getState,
+          token,
+          suppressNotification,
+        );
       } finally {
         const remaining = (ctx.pendingPairwiseTasks.get(key) ?? 1) - 1;
         if (remaining > 0) {

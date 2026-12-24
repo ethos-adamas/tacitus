@@ -14,7 +14,14 @@ import {
   groupDissolvePayload,
   groupMemberPayload,
   groupRevokePayload,
+  PeerSession,
 } from '../../../infrastructure/protocol/protocolAdapter';
+import {
+  createIdentity,
+  identityDocument,
+  sign,
+  type LocalIdentity,
+} from '../../../infrastructure/identity/identityProvider';
 import {
   parseGroupId,
   type GroupId,
@@ -26,11 +33,6 @@ import {
   memorizzaIdentitaLocale,
   rimuoviIdentitaLocale,
 } from '../../../infrastructure/identity/identitaLocaleCorrente';
-import {
-  createIdentity,
-  sign,
-  type LocalIdentity,
-} from '../../../infrastructure/identity/identityProvider';
 import type { RelayCommands } from '../../../infrastructure/relay/relayConnection';
 import {
   ChiaveRicezioneGruppoAssenteError,
@@ -70,8 +72,10 @@ import {
   gruppiReducer,
   gruppoCreato,
   gruppoEliminatoLocalmente,
+  gruppoSincronizzatoUnito,
   gruppoStatoCambiato,
   invitoGruppoAccettazioneInviata,
+  presenzeGruppiAzzerate,
   prontezzaGruppoCambiata,
   rispostaGruppoImpostata,
 } from '../../store/gruppiSlice';
@@ -4858,5 +4862,1765 @@ describe('risposte e reazioni E2EE nei Gruppi', () => {
     expect(syncMembersSpy.mock.calls[0][2]).toEqual([alice.tacitusId]);
 
     sessions.eliminaTutti();
+  });
+});
+
+describe('resilienza pairwise multi-dispositivo e reconnect nei Gruppi', () => {
+  let alice: LocalIdentity;
+  let bob: LocalIdentity;
+
+  beforeAll(async () => {
+    initProtocolForTest();
+    const identities = await Promise.all([
+      createIdentity('alicemultidev'),
+      createIdentity('bobmultidev'),
+    ]);
+    identities.sort((a, b) => (a.tacitusId < b.tacitusId ? -1 : 1));
+    [alice, bob] = identities;
+  });
+
+  afterEach(() => {
+    rimuoviIdentitaLocale();
+    vi.restoreAllMocks();
+  });
+
+  type WirePacket = {
+    fromId: TacitusId;
+    fromDeviceId: string;
+    toId: TacitusId;
+    toDeviceId?: string;
+    kind: 'handshake' | 'sender_key';
+    body: string;
+  };
+
+  const trackRiceviPairwise = (sessions: GestoreSessioniGruppo) => {
+    const original = sessions.riceviPairwise.bind(sessions);
+    let settledCount = 0;
+    const spy = vi
+      .spyOn(sessions, 'riceviPairwise')
+      .mockImplementation((...args) =>
+        original(...args).finally(() => {
+          settledCount += 1;
+        }),
+      );
+    return {
+      spy,
+      settledCount: () => settledCount,
+    };
+  };
+
+  const createDeviceNode = (params: {
+    identity: LocalIdentity;
+    groupId: GroupId;
+    groupName: string;
+    certSig: string;
+    ownDevices: string[];
+    sessionsToClean: GestoreSessioniGruppo[];
+    clock?: () => number;
+    onPairwise?: (pkt: WirePacket) => void;
+  }) => {
+    const {
+      identity,
+      groupId,
+      groupName,
+      certSig,
+      ownDevices,
+      sessionsToClean,
+      clock,
+      onPairwise,
+    } = params;
+    const relay = createMockRelay();
+    const sent: WirePacket[] = [];
+    vi.mocked(relay.inviaPairwiseGruppo).mockImplementation(
+      (_g, toId, kind, body, toDeviceId) => {
+        const pkt: WirePacket = {
+          fromId: identity.tacitusId,
+          fromDeviceId: identity.deviceId!,
+          toId,
+          toDeviceId,
+          kind,
+          body,
+        };
+        sent.push(pkt);
+        onPairwise?.(pkt);
+      },
+    );
+    const sessions = createSessioniGruppo((g, toId, kind, body, toDev) =>
+      relay.inviaPairwiseGruppo(g, toId, kind, body, toDev),
+    );
+    sessionsToClean.push(sessions);
+    const listenerMw = createListenerMiddleware();
+    registerGruppiListeners(
+      listenerMw.startListening as StartListening,
+      sessions,
+      () => relay,
+      {
+        getIdentity: () => identity,
+        ...(clock ? { clock } : {}),
+      },
+    );
+    const store = configureStore({
+      reducer: {
+        connessioneRelay: connessioneRelayReducer,
+        dispositivi: dispositiviReducer,
+        feedback: feedbackReducer,
+        gruppi: gruppiReducer,
+        identitaLocale: identitaLocaleReducer,
+        outbox: outboxReducer,
+        relazioni: relazioniReducer,
+      },
+      middleware: getDefault => getDefault().prepend(listenerMw.middleware),
+    });
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: identity.nickname,
+        tacitusId: identity.tacitusId,
+      }),
+    );
+    store.dispatch(dispositivoLocaleImpostato(identity.deviceId!));
+    store.dispatch(
+      statoDispositiviAggiornato({
+        dispositivi: ownDevices.map(deviceId => ({
+          deviceId,
+          label: deviceId,
+          devicePublicKey: '',
+          epoch: 1,
+          online: true,
+        })),
+        revoche: [],
+      }),
+    );
+    store.dispatch(
+      gruppoCreato({
+        groupId,
+        nome: groupName,
+        creatoreId: alice.tacitusId,
+        stato: 'attivo',
+        epocaCorrente: 1,
+        certificatoMembro: {
+          creatoreNickname: alice.nickname,
+          creatoreIdentityNickname: alice.identityNickname,
+          creatorePublicKey: toBase64Url(alice.publicKey),
+          epoca: 1,
+          firma: certSig,
+        },
+        membri: {
+          [alice.tacitusId]: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          [bob.tacitusId]: {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+          },
+        },
+        invitatiInAttesa: {},
+        revoche: {},
+        messaggi: [],
+        bozza: '',
+        nonLetti: 0,
+      }),
+    );
+    return { identity, relay, sent, sessions, store };
+  };
+
+  it('Scenario A: apertura browser dopo sessione mobile nello stesso gruppo con offerte incrociate e codaDrenata completa il canale sibling senza errori', async () => {
+    // Given: due dispositivi della stessa identità (mobile dev_a1 e browser dev_a2) nel gruppo con Bob
+    let currentNow = 1_000_000;
+    const dateNowSpy = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => currentNow);
+    const sessionsToClean: GestoreSessioniGruppo[] = [];
+    try {
+      const mobileId: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+      const browserId: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+      const groupId = parseGroupId(generateGroupId());
+      const certSig = toBase64Url(
+        await sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            alice.tacitusId,
+            1n,
+            'GruppoMultiDev',
+          ),
+        ),
+      );
+      const wire: WirePacket[] = [];
+      const pushSibling = (pkt: WirePacket) => {
+        if (pkt.toId === alice.tacitusId && pkt.toDeviceId) {
+          wire.push(pkt);
+        }
+      };
+
+      const mobile = createDeviceNode({
+        identity: mobileId,
+        groupId,
+        groupName: 'GruppoMultiDev',
+        certSig,
+        ownDevices: ['dev_a1', 'dev_a2'],
+        sessionsToClean,
+        clock: () => currentNow,
+        onPairwise: pushSibling,
+      });
+      const browser = createDeviceNode({
+        identity: browserId,
+        groupId,
+        groupName: 'GruppoMultiDev',
+        certSig,
+        ownDevices: ['dev_a1', 'dev_a2'],
+        sessionsToClean,
+        clock: () => currentNow,
+        onPairwise: pushSibling,
+      });
+      const mobileTracker = trackRiceviPairwise(mobile.sessions);
+      const browserTracker = trackRiceviPairwise(browser.sessions);
+
+      mobile.store.dispatch(relayConnesso());
+      browser.store.dispatch(relayConnesso());
+
+      // Mobile è online mentre browser è chiuso -> mobile invia sibling.offer accodata offline per browser
+      mobile.store.dispatch(
+        statoGruppoRicevuto({
+          groupId,
+          nome: 'GruppoMultiDev',
+          creatoreId: alice.tacitusId,
+          membri: [
+            {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_a1'],
+            },
+            {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+              online: false,
+              deviceIds: [],
+            },
+          ],
+          revoche: [],
+        }),
+      );
+      mobile.store.dispatch(codaDrenata());
+      await vi.waitFor(() => {
+        expect(wire.some(pkt => pkt.toDeviceId === 'dev_a2')).toBe(true);
+      });
+      const offlineQueuedOfferForBrowser = wire.splice(0);
+
+      // When: browser si apre dopo >150ms, riceve group.state (dev_a1 online), completa codaDrenata (percorso live) e scambia offerte incrociate con mobile
+      currentNow += 200;
+      browser.store.dispatch(
+        statoGruppoRicevuto({
+          groupId,
+          nome: 'GruppoMultiDev',
+          creatoreId: alice.tacitusId,
+          membri: [
+            {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_a1', 'dev_a2'],
+            },
+            {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+              online: false,
+              deviceIds: [],
+            },
+          ],
+          revoche: [],
+        }),
+      );
+      browser.store.dispatch(codaDrenata());
+      await vi.waitFor(() => {
+        expect(wire.some(pkt => pkt.toDeviceId === 'dev_a1')).toBe(true);
+      });
+      const browserRepairPackets = wire.splice(0);
+
+      // Consegna al browser la sibling.offer di mobile accodata offline
+      let expectedBrowserCalls = 0;
+      let expectedMobileCalls = 0;
+      for (const pkt of offlineQueuedOfferForBrowser) {
+        expectedBrowserCalls += 1;
+        browser.store.dispatch(
+          pairwiseGruppoRicevuto({
+            groupId,
+            fromId: alice.tacitusId,
+            fromDeviceId: pkt.fromDeviceId,
+            kind: pkt.kind,
+            body: pkt.body,
+          }),
+        );
+      }
+      await vi.waitFor(() => {
+        expect(browserTracker.settledCount()).toBe(expectedBrowserCalls);
+        expect(wire.some(pkt => pkt.toDeviceId === 'dev_a1')).toBe(true);
+      });
+      const browserAnswerAndSk = wire.splice(0);
+
+      // Consegna a mobile l'offerta di repair del browser PRIMA che mobile riceva la answer del browser
+      for (const pkt of browserRepairPackets) {
+        expectedMobileCalls += 1;
+        mobile.store.dispatch(
+          pairwiseGruppoRicevuto({
+            groupId,
+            fromId: alice.tacitusId,
+            fromDeviceId: pkt.fromDeviceId,
+            kind: pkt.kind,
+            body: pkt.body,
+          }),
+        );
+      }
+      await vi.waitFor(() => {
+        expect(mobileTracker.settledCount()).toBe(expectedMobileCalls);
+        expect(wire.some(pkt => pkt.toDeviceId === 'dev_a2')).toBe(true);
+      });
+
+      // Drena in modo deterministico tutti i pacchetti rimanenti (answer/sk del browser + nuova offerta di mobile)
+      const remaining = [...browserAnswerAndSk, ...wire.splice(0)];
+      await vi.waitFor(async () => {
+        const batch = [...remaining.splice(0), ...wire.splice(0)];
+        for (const pkt of batch) {
+          if (pkt.toDeviceId === 'dev_a2') {
+            expectedBrowserCalls += 1;
+            browser.store.dispatch(
+              pairwiseGruppoRicevuto({
+                groupId,
+                fromId: alice.tacitusId,
+                fromDeviceId: pkt.fromDeviceId,
+                kind: pkt.kind,
+                body: pkt.body,
+              }),
+            );
+          } else {
+            expectedMobileCalls += 1;
+            mobile.store.dispatch(
+              pairwiseGruppoRicevuto({
+                groupId,
+                fromId: alice.tacitusId,
+                fromDeviceId: pkt.fromDeviceId,
+                kind: pkt.kind,
+                body: pkt.body,
+              }),
+            );
+          }
+        }
+        await flushAsync();
+        expect(remaining).toHaveLength(0);
+        expect(wire).toHaveLength(0);
+        expect(browserTracker.settledCount()).toBe(expectedBrowserCalls);
+        expect(mobileTracker.settledCount()).toBe(expectedMobileCalls);
+        expect(
+          browser.sessions.prontaPairwise(groupId, alice.tacitusId, 'dev_a1'),
+        ).toBe(true);
+        expect(
+          mobile.sessions.prontaPairwise(groupId, alice.tacitusId, 'dev_a2'),
+        ).toBe(true);
+      });
+      await flushAsync();
+
+      // Then: nessun errore "Impossibile completare la protezione del gruppo." e canale sibling pronto su entrambi
+      expect(browser.store.getState().feedback.errore).toBeUndefined();
+      expect(mobile.store.getState().feedback.errore).toBeUndefined();
+      expect(
+        browser.sessions.prontaPairwise(groupId, alice.tacitusId, 'dev_a1'),
+      ).toBe(true);
+      expect(
+        mobile.sessions.prontaPairwise(groupId, alice.tacitusId, 'dev_a2'),
+      ).toBe(true);
+    } finally {
+      dateNowSpy.mockRestore();
+      sessionsToClean.forEach(s => s.eliminaTutti());
+    }
+  });
+
+  it('Scenario B: browser riavviato drena sibling.sk accodata offline su relayConnesso senza toast di errore', async () => {
+    // Given: browser riavviato (senza siblingPairwise in RAM) si riconnette al relay mentre ha una sibling.sk accodata offline
+    const sessionsToClean: GestoreSessioniGruppo[] = [];
+    try {
+      const browserId: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+      const groupId = parseGroupId(generateGroupId());
+      const certSig = toBase64Url(
+        await sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            alice.tacitusId,
+            1n,
+            'GruppoMultiDev',
+          ),
+        ),
+      );
+      const freshBrowser = createDeviceNode({
+        identity: browserId,
+        groupId,
+        groupName: 'GruppoMultiDev',
+        certSig,
+        ownDevices: ['dev_a1', 'dev_a2'],
+        sessionsToClean,
+      });
+      const tracker = trackRiceviPairwise(freshBrowser.sessions);
+      const riparaSpy = vi.spyOn(freshBrowser.sessions, 'riparaPairwise');
+      const staleSiblingSk = JSON.stringify({
+        v: 1,
+        type: 'sibling.sk',
+        iv: toBase64Url(new Uint8Array(12).fill(7)),
+        ct: toBase64Url(new Uint8Array(32).fill(9)),
+      });
+
+      // When: relayConnesso attiva pendingReconnectSync/drainingOfflineQueue, arriva sibling.sk stale offline e poi group.state con dev_a1 offline
+      freshBrowser.store.dispatch(relayConnesso());
+      freshBrowser.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: alice.tacitusId,
+          fromDeviceId: 'dev_a1',
+          kind: 'sender_key',
+          body: staleSiblingSk,
+        }),
+      );
+      freshBrowser.store.dispatch(
+        statoGruppoRicevuto({
+          groupId,
+          nome: 'GruppoMultiDev',
+          creatoreId: alice.tacitusId,
+          membri: [
+            {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_a2'],
+            },
+            {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+              online: false,
+              deviceIds: [],
+            },
+          ],
+          revoche: [],
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(tracker.settledCount()).toBe(1);
+      });
+      await flushAsync();
+
+      // Then: riceviPairwise si è conclusa, nessun errore utente mostrato e nessuna riparazione verso sibling offline
+      expect(tracker.spy).toHaveBeenCalledTimes(1);
+      expect(freshBrowser.store.getState().feedback.errore).toBeUndefined();
+      expect(riparaSpy).not.toHaveBeenCalled();
+    } finally {
+      sessionsToClean.forEach(s => s.eliminaTutti());
+    }
+  });
+
+  it('Scenario C: browser riavviato drena sibling.answer e PeerSession response stale offline senza toast e auto-ripara i peer online anche su StalePairwiseFrameError diretto', async () => {
+    // Given: gruppo con Alice (mobile dev_a1, browser dev_a2) e Bob (dev_b1), dove alice < bob
+    let currentNow = 1_000_000;
+    const dateNowSpy = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => currentNow);
+    const sessionsToClean: GestoreSessioniGruppo[] = [];
+    try {
+      const aliceMobileId: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+      const aliceBrowserId: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+      const bobDevId: LocalIdentity = { ...bob, deviceId: 'dev_b1' };
+      const groupId = parseGroupId(generateGroupId());
+      const [aliceCert, bobCert] = await Promise.all([
+        sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            alice.tacitusId,
+            1n,
+            'StaleOffline',
+          ),
+        ).then(toBase64Url),
+        sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            bob.tacitusId,
+            1n,
+            'StaleOffline',
+          ),
+        ).then(toBase64Url),
+      ]);
+
+      // Costruisce una sibling.answer reale per una vecchia offer pre-riavvio di dev_a1 (iniziatore canonico)
+      const oldBrowserSent: Array<{
+        kind: 'handshake' | 'sender_key';
+        body: string;
+      }> = [];
+      const oldMobileSent: Array<{
+        kind: 'handshake' | 'sender_key';
+        body: string;
+      }> = [];
+      const oldBrowserMgr = createSessioniGruppo((_g, toId, kind, body) => {
+        if (toId === alice.tacitusId) oldBrowserSent.push({ kind, body });
+      });
+      const oldMobileMgr = createSessioniGruppo((_g, toId, kind, body) => {
+        if (toId === alice.tacitusId) oldMobileSent.push({ kind, body });
+      });
+      sessionsToClean.push(oldBrowserMgr, oldMobileMgr);
+
+      oldMobileMgr.sincronizzaMembri(
+        aliceMobileId,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        { [alice.tacitusId]: ['dev_a1', 'dev_a2'] },
+        ['dev_a2'],
+      );
+      oldBrowserMgr.sincronizzaMembri(
+        aliceBrowserId,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        { [alice.tacitusId]: ['dev_a2'] },
+        [],
+      );
+      await vi.waitFor(() => {
+        expect(oldMobileSent.some(p => p.kind === 'handshake')).toBe(true);
+      });
+      const oldMobileOffer = oldMobileSent.find(p => p.kind === 'handshake')!;
+      await oldBrowserMgr.riceviPairwise(
+        aliceBrowserId,
+        groupId,
+        alice.tacitusId,
+        oldMobileOffer.kind,
+        oldMobileOffer.body,
+        'dev_a1',
+      );
+      const staleSiblingAnswer = oldBrowserSent.find(
+        p => p.kind === 'handshake',
+      )!;
+      expect(staleSiblingAnswer).toBeDefined();
+      expect(
+        (JSON.parse(staleSiblingAnswer.body) as { type: string }).type,
+      ).toBe('sibling.answer');
+
+      // Costruisce una PeerSession response valida per un vecchio offer pre-riavvio tra Bob (dev_b1) e Alice (dev_a1)
+      let stalePeerResponseFromAlice: string;
+      const oldPeerInitiator = PeerSession.start(
+        identityDocument(bobDevId),
+        alice.tacitusId,
+      );
+      try {
+        const oldPeerOffer = oldPeerInitiator.takeOutbound()!;
+        const oldPeerResponder = PeerSession.answer(
+          identityDocument(aliceMobileId),
+          bob.tacitusId,
+          oldPeerOffer,
+        );
+        try {
+          const oldPeerSig = await sign(
+            aliceMobileId,
+            oldPeerResponder.signaturePayload()!,
+          );
+          oldPeerResponder.completeSignature(oldPeerSig);
+          stalePeerResponseFromAlice = oldPeerResponder.takeOutbound()!;
+        } finally {
+          oldPeerResponder.free();
+        }
+      } finally {
+        oldPeerInitiator.free();
+      }
+
+      const freshAliceMobile = createDeviceNode({
+        identity: aliceMobileId,
+        groupId,
+        groupName: 'StaleOffline',
+        certSig: aliceCert,
+        ownDevices: ['dev_a1', 'dev_a2'],
+        sessionsToClean,
+        clock: () => currentNow,
+      });
+      const freshBobBrowser = createDeviceNode({
+        identity: bobDevId,
+        groupId,
+        groupName: 'StaleOffline',
+        certSig: bobCert,
+        ownDevices: ['dev_b1'],
+        sessionsToClean,
+        clock: () => currentNow,
+      });
+      const freshAliceTracker = trackRiceviPairwise(freshAliceMobile.sessions);
+      const freshBobTracker = trackRiceviPairwise(freshBobBrowser.sessions);
+
+      freshAliceMobile.store.dispatch(relayConnesso());
+      freshBobBrowser.store.dispatch(relayConnesso());
+
+      // When: entrambi ricevono frame stale accodati offline prima di group.state (peer online)
+      freshAliceMobile.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: alice.tacitusId,
+          fromDeviceId: 'dev_a2',
+          kind: 'handshake',
+          body: staleSiblingAnswer.body,
+        }),
+      );
+      freshAliceMobile.store.dispatch(
+        statoGruppoRicevuto({
+          groupId,
+          nome: 'StaleOffline',
+          creatoreId: alice.tacitusId,
+          membri: [
+            {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_a1', 'dev_a2'],
+            },
+            {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+              online: false,
+              deviceIds: [],
+            },
+          ],
+          revoche: [],
+        }),
+      );
+
+      freshBobBrowser.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: alice.tacitusId,
+          fromDeviceId: 'dev_a1',
+          kind: 'handshake',
+          body: stalePeerResponseFromAlice,
+        }),
+      );
+      freshBobBrowser.store.dispatch(
+        statoGruppoRicevuto({
+          groupId,
+          nome: 'StaleOffline',
+          creatoreId: alice.tacitusId,
+          membri: [
+            {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_a1'],
+            },
+            {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_b1'],
+            },
+          ],
+          revoche: [],
+        }),
+      );
+
+      // Then: entrambi completano riceviPairwise senza toast ed emettono un'offerta di auto-riparazione verso il peer online
+      await vi.waitFor(() => {
+        expect(freshAliceTracker.settledCount()).toBe(1);
+        expect(freshBobTracker.settledCount()).toBe(1);
+        expect(
+          freshAliceMobile.sent.some(
+            p =>
+              p.toId === alice.tacitusId &&
+              p.toDeviceId === 'dev_a2' &&
+              p.kind === 'handshake',
+          ),
+        ).toBe(true);
+        expect(
+          freshBobBrowser.sent.some(
+            p =>
+              p.toId === alice.tacitusId &&
+              p.toDeviceId === 'dev_a1' &&
+              p.kind === 'handshake',
+          ),
+        ).toBe(true);
+      });
+      await flushAsync();
+      expect(freshAliceMobile.store.getState().feedback.errore).toBeUndefined();
+      expect(freshBobBrowser.store.getState().feedback.errore).toBeUndefined();
+
+      // When: Bob completa il self-heal con un nodo Alice online (drain deterministico via vi.waitFor)
+      const liveAliceNode = createDeviceNode({
+        identity: aliceMobileId,
+        groupId,
+        groupName: 'StaleOffline',
+        certSig: aliceCert,
+        ownDevices: ['dev_a1', 'dev_a2'],
+        sessionsToClean,
+        clock: () => currentNow,
+      });
+      const liveAliceTracker = trackRiceviPairwise(liveAliceNode.sessions);
+      liveAliceNode.store.dispatch(
+        statoGruppoRicevuto({
+          groupId,
+          nome: 'StaleOffline',
+          creatoreId: alice.tacitusId,
+          membri: [
+            {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_a1'],
+            },
+            {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+              online: false,
+              deviceIds: [],
+            },
+          ],
+          revoche: [],
+        }),
+      );
+      liveAliceNode.sent.length = 0;
+
+      let expectedAliceCalls = 0;
+      let expectedBobCalls = 1;
+      await vi.waitFor(async () => {
+        for (const pkt of freshBobBrowser.sent.splice(0)) {
+          if (pkt.toId === alice.tacitusId) {
+            expectedAliceCalls += 1;
+            liveAliceNode.store.dispatch(
+              pairwiseGruppoRicevuto({
+                groupId,
+                fromId: bob.tacitusId,
+                fromDeviceId: 'dev_b1',
+                kind: pkt.kind,
+                body: pkt.body,
+              }),
+            );
+          }
+        }
+        await flushAsync();
+        for (const pkt of liveAliceNode.sent.splice(0)) {
+          if (pkt.toId === bob.tacitusId) {
+            expectedBobCalls += 1;
+            freshBobBrowser.store.dispatch(
+              pairwiseGruppoRicevuto({
+                groupId,
+                fromId: alice.tacitusId,
+                fromDeviceId: 'dev_a1',
+                kind: pkt.kind,
+                body: pkt.body,
+              }),
+            );
+          }
+        }
+        await flushAsync();
+        expect(liveAliceTracker.settledCount()).toBe(expectedAliceCalls);
+        expect(freshBobTracker.settledCount()).toBe(expectedBobCalls);
+        expect(freshBobBrowser.sent).toHaveLength(0);
+        expect(liveAliceNode.sent).toHaveLength(0);
+        expect(
+          freshBobBrowser.sessions.prontaPairwise(
+            groupId,
+            alice.tacitusId,
+            'dev_a1',
+          ),
+        ).toBe(true);
+      });
+
+      // Then: canale self-healed pronto senza errori
+      expect(
+        freshBobBrowser.sessions.prontaPairwise(
+          groupId,
+          alice.tacitusId,
+          'dev_a1',
+        ),
+      ).toBe(true);
+      expect(freshBobBrowser.store.getState().feedback.errore).toBeUndefined();
+      expect(liveAliceNode.store.getState().feedback.errore).toBeUndefined();
+
+      // When: StalePairwiseFrameError diretto su sessione in stallo (>5s) senza nuovo statoGruppoRicevuto
+      const directBobNode = createDeviceNode({
+        identity: bobDevId,
+        groupId,
+        groupName: 'StaleOffline',
+        certSig: bobCert,
+        ownDevices: ['dev_b1'],
+        sessionsToClean,
+        clock: () => currentNow,
+      });
+      directBobNode.store.dispatch(
+        statoGruppoRicevuto({
+          groupId,
+          nome: 'StaleOffline',
+          creatoreId: alice.tacitusId,
+          membri: [
+            {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_a1'],
+            },
+            {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_b1'],
+            },
+          ],
+          revoche: [],
+        }),
+      );
+      directBobNode.store.dispatch(codaDrenata());
+      directBobNode.sent.length = 0;
+
+      const directRiparaSpy = vi.spyOn(
+        directBobNode.sessions,
+        'riparaPairwise',
+      );
+      const directTracker = trackRiceviPairwise(directBobNode.sessions);
+      currentNow += 6_000;
+      directBobNode.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: alice.tacitusId,
+          fromDeviceId: 'dev_a1',
+          kind: 'handshake',
+          body: stalePeerResponseFromAlice,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(directTracker.settledCount()).toBe(1);
+        expect(directRiparaSpy).toHaveBeenCalledTimes(1);
+      });
+      await flushAsync();
+
+      // Then: StalePairwiseFrameError attiva direttamente riparaPairwise(..., force=true) senza toast
+      expect(directRiparaSpy).toHaveBeenCalledWith(
+        bobDevId,
+        groupId,
+        alice.tacitusId,
+        'dev_a1',
+        true,
+      );
+      expect(
+        directBobNode.sent.some(
+          p =>
+            p.toId === alice.tacitusId &&
+            p.toDeviceId === 'dev_a1' &&
+            p.kind === 'handshake',
+        ),
+      ).toBe(true);
+      expect(directBobNode.store.getState().feedback.errore).toBeUndefined();
+    } finally {
+      dateNowSpy.mockRestore();
+      sessionsToClean.forEach(s => s.eliminaTutti());
+    }
+  });
+
+  it('Scenario D: errore decifratura sender_key dal vivo attiva auto-riparazione con cooldown senza toast, mentre handshake malformato dal vivo mostra errore', async () => {
+    // Given: Alice (dev_a1) e Bob (dev_b1) con canale pairwise e SenderKey già attivi in sessione dal vivo (codaDrenata)
+    const sessionsToClean: GestoreSessioniGruppo[] = [];
+    try {
+      const aliceDev: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+      const bobDev: LocalIdentity = { ...bob, deviceId: 'dev_b1' };
+      const groupId = parseGroupId(generateGroupId());
+      const [aliceCert, bobCert] = await Promise.all([
+        sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            alice.tacitusId,
+            1n,
+            'LiveRepair',
+          ),
+        ).then(toBase64Url),
+        sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            bob.tacitusId,
+            1n,
+            'LiveRepair',
+          ),
+        ).then(toBase64Url),
+      ]);
+
+      let now = 100_000;
+      const wire: WirePacket[] = [];
+      const aliceNode = createDeviceNode({
+        identity: aliceDev,
+        groupId,
+        groupName: 'LiveRepair',
+        certSig: aliceCert,
+        ownDevices: ['dev_a1'],
+        sessionsToClean,
+        clock: () => now,
+        onPairwise: pkt => wire.push(pkt),
+      });
+      const bobNode = createDeviceNode({
+        identity: bobDev,
+        groupId,
+        groupName: 'LiveRepair',
+        certSig: bobCert,
+        ownDevices: ['dev_b1'],
+        sessionsToClean,
+        clock: () => now,
+        onPairwise: pkt => wire.push(pkt),
+      });
+      const aliceTracker = trackRiceviPairwise(aliceNode.sessions);
+      const bobTracker = trackRiceviPairwise(bobNode.sessions);
+
+      const statePayload = {
+        groupId,
+        nome: 'LiveRepair',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+            deviceIds: ['dev_a1'],
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+            deviceIds: ['dev_b1'],
+          },
+        ],
+        revoche: [],
+      };
+      aliceNode.store.dispatch(statoGruppoRicevuto(statePayload));
+      bobNode.store.dispatch(statoGruppoRicevuto(statePayload));
+
+      let expectedAliceCalls = 0;
+      let expectedBobCalls = 0;
+      await vi.waitFor(async () => {
+        for (const pkt of wire.splice(0)) {
+          if (pkt.toId === alice.tacitusId) {
+            expectedAliceCalls += 1;
+            aliceNode.store.dispatch(
+              pairwiseGruppoRicevuto({
+                groupId,
+                fromId: pkt.fromId,
+                fromDeviceId: pkt.fromDeviceId,
+                kind: pkt.kind,
+                body: pkt.body,
+              }),
+            );
+          } else {
+            expectedBobCalls += 1;
+            bobNode.store.dispatch(
+              pairwiseGruppoRicevuto({
+                groupId,
+                fromId: pkt.fromId,
+                fromDeviceId: pkt.fromDeviceId,
+                kind: pkt.kind,
+                body: pkt.body,
+              }),
+            );
+          }
+        }
+        await flushAsync();
+        expect(wire).toHaveLength(0);
+        expect(aliceTracker.settledCount()).toBe(expectedAliceCalls);
+        expect(bobTracker.settledCount()).toBe(expectedBobCalls);
+        expect(
+          aliceNode.sessions.prontaPairwise(groupId, bob.tacitusId, 'dev_b1'),
+        ).toBe(true);
+        expect(
+          bobNode.sessions.prontaPairwise(groupId, alice.tacitusId, 'dev_a1'),
+        ).toBe(true);
+      });
+      aliceNode.store.dispatch(codaDrenata());
+      bobNode.store.dispatch(codaDrenata());
+      const riparaSpy = vi.spyOn(aliceNode.sessions, 'riparaPairwise');
+      vi.mocked(aliceNode.relay.inviaPairwiseGruppo).mockClear();
+
+      // When: arriva un sender_key dal vivo non decifrabile da Bob
+      expectedAliceCalls += 1;
+      aliceNode.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: bob.tacitusId,
+          fromDeviceId: 'dev_b1',
+          kind: 'sender_key',
+          body: '{"corrupted_ratchet":true}',
+        }),
+      );
+
+      // Then: nessun toast di errore e auto-riparazione forzata avviata
+      await vi.waitFor(() => {
+        expect(aliceTracker.settledCount()).toBe(expectedAliceCalls);
+        expect(riparaSpy).toHaveBeenCalledTimes(1);
+      });
+      await flushAsync();
+      expect(riparaSpy).toHaveBeenCalledWith(
+        aliceDev,
+        groupId,
+        bob.tacitusId,
+        'dev_b1',
+        true,
+      );
+      expect(aliceNode.relay.inviaPairwiseGruppo).toHaveBeenCalledWith(
+        groupId,
+        bob.tacitusId,
+        'handshake',
+        expect.any(String),
+        'dev_b1',
+      );
+      expect(aliceNode.store.getState().feedback.errore).toBeUndefined();
+
+      // When: entro il cooldown (< 10s) arriva un secondo sender_key non decifrabile
+      now += 1_000;
+      expectedAliceCalls += 1;
+      aliceNode.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: bob.tacitusId,
+          fromDeviceId: 'dev_b1',
+          kind: 'sender_key',
+          body: '{"corrupted_ratchet":true}',
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(aliceTracker.settledCount()).toBe(expectedAliceCalls);
+      });
+      await flushAsync();
+
+      // Then: ancora nessun toast e nessuna seconda chiamata a riparaPairwise (cooldown rispettato)
+      expect(riparaSpy).toHaveBeenCalledTimes(1);
+      expect(aliceNode.store.getState().feedback.errore).toBeUndefined();
+
+      // When: su una sessione non pronta dal vivo arriva un frame handshake genuinamente malformato
+      const unreadyNode = createDeviceNode({
+        identity: aliceDev,
+        groupId,
+        groupName: 'LiveRepair',
+        certSig: aliceCert,
+        ownDevices: ['dev_a1'],
+        sessionsToClean,
+        clock: () => now,
+      });
+      const unreadyTracker = trackRiceviPairwise(unreadyNode.sessions);
+      unreadyNode.store.dispatch(
+        statoGruppoRicevuto({
+          ...statePayload,
+          membri: [
+            statePayload.membri[0],
+            { ...statePayload.membri[1], online: false, deviceIds: [] },
+          ],
+        }),
+      );
+      unreadyNode.store.dispatch(codaDrenata());
+      unreadyNode.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: bob.tacitusId,
+          fromDeviceId: 'dev_b1',
+          kind: 'handshake',
+          body: '{}',
+        }),
+      );
+
+      // Then: l'errore autentico dal vivo su canale non pronto mostra comunque il toast previsto
+      await vi.waitFor(() => {
+        expect(unreadyTracker.settledCount()).toBe(1);
+        expect(unreadyNode.store.getState().feedback.errore).toBe(
+          'Impossibile completare la protezione del gruppo.',
+        );
+      });
+    } finally {
+      sessionsToClean.forEach(s => s.eliminaTutti());
+    }
+  });
+
+  it('regressione B1: sender_key dal vivo fallita entro 10s subito dopo handshake riuscito (senza sender_key precedente) attiva subito riparaPairwise', async () => {
+    // Given: handshake completato con successo tra Alice e Bob ma nessuna sender_key ancora consegnata ad Alice
+    const sessionsToClean: GestoreSessioniGruppo[] = [];
+    try {
+      const aliceDev: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+      const bobDev: LocalIdentity = { ...bob, deviceId: 'dev_b1' };
+      const groupId = parseGroupId(generateGroupId());
+      const [aliceCert, bobCert] = await Promise.all([
+        sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            alice.tacitusId,
+            1n,
+            'PostHandshakeRepair',
+          ),
+        ).then(toBase64Url),
+        sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            bob.tacitusId,
+            1n,
+            'PostHandshakeRepair',
+          ),
+        ).then(toBase64Url),
+      ]);
+
+      let now = 100_000;
+      const wire: WirePacket[] = [];
+      const aliceNode = createDeviceNode({
+        identity: aliceDev,
+        groupId,
+        groupName: 'PostHandshakeRepair',
+        certSig: aliceCert,
+        ownDevices: ['dev_a1'],
+        sessionsToClean,
+        clock: () => now,
+        onPairwise: pkt => wire.push(pkt),
+      });
+      const bobNode = createDeviceNode({
+        identity: bobDev,
+        groupId,
+        groupName: 'PostHandshakeRepair',
+        certSig: bobCert,
+        ownDevices: ['dev_b1'],
+        sessionsToClean,
+        clock: () => now,
+        onPairwise: pkt => wire.push(pkt),
+      });
+      const aliceTracker = trackRiceviPairwise(aliceNode.sessions);
+      const bobTracker = trackRiceviPairwise(bobNode.sessions);
+
+      const statePayload = {
+        groupId,
+        nome: 'PostHandshakeRepair',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+            deviceIds: ['dev_a1'],
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+            deviceIds: ['dev_b1'],
+          },
+        ],
+        revoche: [],
+      };
+      aliceNode.store.dispatch(statoGruppoRicevuto(statePayload));
+      bobNode.store.dispatch(statoGruppoRicevuto(statePayload));
+
+      // Consegna SOLO i frame handshake, trattenendo tutte le sender_key
+      let expectedAliceCalls = 0;
+      let expectedBobCalls = 0;
+      await vi.waitFor(async () => {
+        for (const pkt of wire.splice(0)) {
+          if (pkt.kind !== 'handshake') continue;
+          if (pkt.toId === alice.tacitusId) {
+            expectedAliceCalls += 1;
+            aliceNode.store.dispatch(
+              pairwiseGruppoRicevuto({
+                groupId,
+                fromId: pkt.fromId,
+                fromDeviceId: pkt.fromDeviceId,
+                kind: pkt.kind,
+                body: pkt.body,
+              }),
+            );
+          } else {
+            expectedBobCalls += 1;
+            bobNode.store.dispatch(
+              pairwiseGruppoRicevuto({
+                groupId,
+                fromId: pkt.fromId,
+                fromDeviceId: pkt.fromDeviceId,
+                kind: pkt.kind,
+                body: pkt.body,
+              }),
+            );
+          }
+        }
+        await flushAsync();
+        expect(wire.filter(p => p.kind === 'handshake')).toHaveLength(0);
+        expect(aliceTracker.settledCount()).toBe(expectedAliceCalls);
+        expect(bobTracker.settledCount()).toBe(expectedBobCalls);
+        expect(
+          aliceNode.sessions.prontaPairwise(groupId, bob.tacitusId, 'dev_b1'),
+        ).toBe(true);
+      });
+      aliceNode.store.dispatch(codaDrenata());
+
+      const riparaSpy = vi.spyOn(aliceNode.sessions, 'riparaPairwise');
+      const decifraSpy = vi.spyOn(aliceNode.sessions, 'decifraMessaggio');
+      vi.mocked(aliceNode.relay.inviaPairwiseGruppo).mockClear();
+
+      // When: a 200ms dall'handshake un messaggio cifrato in volo genera ChiaveRicezioneGruppoAssenteError
+      now += 200;
+      aliceNode.store.dispatch(
+        messaggioGruppoCifratoRicevuto({
+          groupId,
+          fromId: bob.tacitusId,
+          fromDeviceId: 'dev_b1',
+          body: JSON.stringify({ header: { key_id: 'in-flight-key' } }),
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(decifraSpy).toHaveBeenCalledTimes(1);
+      });
+      await flushAsync();
+
+      // Then: lastHandshakeGraceAt protegge l'handshake appena concluso finché la sender_key è in transito
+      expect(riparaSpy).not.toHaveBeenCalled();
+
+      // When: a 500ms dall'handshake (< 10s, ancora senza alcuna sender_key precedente) arriva una sender_key dal vivo fallita
+      now += 300;
+      expectedAliceCalls += 1;
+      aliceNode.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: bob.tacitusId,
+          fromDeviceId: 'dev_b1',
+          kind: 'sender_key',
+          body: '{"corrupted_after_handshake":true}',
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(aliceTracker.settledCount()).toBe(expectedAliceCalls);
+        expect(riparaSpy).toHaveBeenCalledTimes(1);
+      });
+      await flushAsync();
+
+      // Then: riparaPairwise scatta subito senza blackout di 10s e senza toast di errore
+      expect(riparaSpy).toHaveBeenCalledWith(
+        aliceDev,
+        groupId,
+        bob.tacitusId,
+        'dev_b1',
+        true,
+      );
+      expect(aliceNode.relay.inviaPairwiseGruppo).toHaveBeenCalledWith(
+        groupId,
+        bob.tacitusId,
+        'handshake',
+        expect.any(String),
+        'dev_b1',
+      );
+      expect(aliceNode.store.getState().feedback.errore).toBeUndefined();
+    } finally {
+      sessionsToClean.forEach(s => s.eliminaTutti());
+    }
+  });
+
+  it('regressione B1: alternanza rogue di sender_key valida seguita da sender_key corrotta entro 10s rispetta comunque il cooldown su lastPairwiseRepairAt', async () => {
+    // Given: sessione live pronta tra Alice e Bob con prima riparazione attivata a t=100_000
+    const sessionsToClean: GestoreSessioniGruppo[] = [];
+    try {
+      const aliceDev: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+      const bobDev: LocalIdentity = { ...bob, deviceId: 'dev_b1' };
+      const groupId = parseGroupId(generateGroupId());
+      const [aliceCert, bobCert] = await Promise.all([
+        sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            alice.tacitusId,
+            1n,
+            'RogueCooldown',
+          ),
+        ).then(toBase64Url),
+        sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            bob.tacitusId,
+            1n,
+            'RogueCooldown',
+          ),
+        ).then(toBase64Url),
+      ]);
+
+      let now = 100_000;
+      const wire: WirePacket[] = [];
+      const aliceNode = createDeviceNode({
+        identity: aliceDev,
+        groupId,
+        groupName: 'RogueCooldown',
+        certSig: aliceCert,
+        ownDevices: ['dev_a1'],
+        sessionsToClean,
+        clock: () => now,
+        onPairwise: pkt => wire.push(pkt),
+      });
+      const bobNode = createDeviceNode({
+        identity: bobDev,
+        groupId,
+        groupName: 'RogueCooldown',
+        certSig: bobCert,
+        ownDevices: ['dev_b1'],
+        sessionsToClean,
+        clock: () => now,
+        onPairwise: pkt => wire.push(pkt),
+      });
+      const aliceTracker = trackRiceviPairwise(aliceNode.sessions);
+      const bobTracker = trackRiceviPairwise(bobNode.sessions);
+
+      const statePayload = {
+        groupId,
+        nome: 'RogueCooldown',
+        creatoreId: alice.tacitusId,
+        membri: [
+          {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+            online: true,
+            deviceIds: ['dev_a1'],
+          },
+          {
+            tacitusId: bob.tacitusId,
+            nickname: bob.nickname,
+            epoca: 1,
+            online: true,
+            deviceIds: ['dev_b1'],
+          },
+        ],
+        revoche: [],
+      };
+      aliceNode.store.dispatch(statoGruppoRicevuto(statePayload));
+      bobNode.store.dispatch(statoGruppoRicevuto(statePayload));
+
+      let expectedAliceCalls = 0;
+      let expectedBobCalls = 0;
+      const drainWire = async () => {
+        await vi.waitFor(async () => {
+          for (const pkt of wire.splice(0)) {
+            if (pkt.toId === alice.tacitusId) {
+              expectedAliceCalls += 1;
+              aliceNode.store.dispatch(
+                pairwiseGruppoRicevuto({
+                  groupId,
+                  fromId: pkt.fromId,
+                  fromDeviceId: pkt.fromDeviceId,
+                  kind: pkt.kind,
+                  body: pkt.body,
+                }),
+              );
+            } else {
+              expectedBobCalls += 1;
+              bobNode.store.dispatch(
+                pairwiseGruppoRicevuto({
+                  groupId,
+                  fromId: pkt.fromId,
+                  fromDeviceId: pkt.fromDeviceId,
+                  kind: pkt.kind,
+                  body: pkt.body,
+                }),
+              );
+            }
+          }
+          await flushAsync();
+          expect(wire).toHaveLength(0);
+          expect(aliceTracker.settledCount()).toBe(expectedAliceCalls);
+          expect(bobTracker.settledCount()).toBe(expectedBobCalls);
+          expect(
+            aliceNode.sessions.prontaPairwise(groupId, bob.tacitusId, 'dev_b1'),
+          ).toBe(true);
+          expect(
+            bobNode.sessions.prontaPairwise(groupId, alice.tacitusId, 'dev_a1'),
+          ).toBe(true);
+        });
+      };
+
+      await drainWire();
+      aliceNode.store.dispatch(codaDrenata());
+      bobNode.store.dispatch(codaDrenata());
+
+      const riparaSpy = vi.spyOn(aliceNode.sessions, 'riparaPairwise');
+
+      // Primo sender_key corrotto a t=100_000 -> attiva riparazione #1 e imposta lastPairwiseRepairAt
+      expectedAliceCalls += 1;
+      aliceNode.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: bob.tacitusId,
+          fromDeviceId: 'dev_b1',
+          kind: 'sender_key',
+          body: '{"rogue_corrupted":1}',
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(aliceTracker.settledCount()).toBe(expectedAliceCalls);
+        expect(riparaSpy).toHaveBeenCalledTimes(1);
+      });
+
+      // When: a t=101_000 il peer completa il re-handshake e consegna una sender_key VALIDA, poi a t=102_000 invia subito un'altra sender_key corrotta
+      now = 101_000;
+      const callsBeforeValidSk = aliceTracker.spy.mock.calls.length;
+      await drainWire();
+      const receivedValidSk = aliceTracker.spy.mock.calls
+        .slice(callsBeforeValidSk)
+        .some(call => call[3] === 'sender_key');
+      expect(receivedValidSk).toBe(true);
+
+      now = 102_000;
+      expectedAliceCalls += 1;
+      aliceNode.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: bob.tacitusId,
+          fromDeviceId: 'dev_b1',
+          kind: 'sender_key',
+          body: '{"rogue_corrupted":2}',
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(aliceTracker.settledCount()).toBe(expectedAliceCalls);
+      });
+      await flushAsync();
+
+      // Then: la sender_key valida NON ha azzerato lastPairwiseRepairAt, quindi il cooldown di 10s blocca la riparazione #2
+      expect(riparaSpy).toHaveBeenCalledTimes(1);
+      expect(aliceNode.store.getState().feedback.errore).toBeUndefined();
+
+      // When: scaduti i 10s (t=110_001), arriva un nuovo sender_key corrotto
+      now = 110_001;
+      expectedAliceCalls += 1;
+      aliceNode.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: bob.tacitusId,
+          fromDeviceId: 'dev_b1',
+          kind: 'sender_key',
+          body: '{"rogue_corrupted":3}',
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(aliceTracker.settledCount()).toBe(expectedAliceCalls);
+        expect(riparaSpy).toHaveBeenCalledTimes(2);
+      });
+      await flushAsync();
+
+      // Then: dopo il cooldown la riparazione riprende normalmente
+      expect(riparaSpy).toHaveBeenCalledTimes(2);
+      expect(aliceNode.store.getState().feedback.errore).toBeUndefined();
+    } finally {
+      sessionsToClean.forEach(s => s.eliminaTutti());
+    }
+  });
+
+  it('regressione I2: gemello proprio offline con dispositiviOnlinePerMembro[groupId][ownId] undefined non attiva riparaPairwise', async () => {
+    // Given: dispositivo browser dev_a2 con presenzePerGruppo[groupId][ownId] === true ma dispositiviOnlinePerMembro[groupId][ownId] === undefined
+    const sessionsToClean: GestoreSessioniGruppo[] = [];
+    try {
+      const browserId: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+      const groupId = parseGroupId(generateGroupId());
+      const certSig = toBase64Url(
+        await sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            alice.tacitusId,
+            1n,
+            'OfflineSibling',
+          ),
+        ),
+      );
+      const browser = createDeviceNode({
+        identity: browserId,
+        groupId,
+        groupName: 'OfflineSibling',
+        certSig,
+        ownDevices: ['dev_a1', 'dev_a2'],
+        sessionsToClean,
+      });
+      browser.sessions.sincronizzaMembri(
+        browserId,
+        groupId,
+        [bob.tacitusId],
+        undefined,
+        ['dev_a1'],
+      );
+      browser.store.dispatch(presenzeGruppiAzzerate());
+      browser.store.dispatch(
+        gruppoSincronizzatoUnito({
+          groupId,
+          nome: 'OfflineSibling',
+          creatoreId: alice.tacitusId,
+          autorevole: true,
+          presenze: {
+            [alice.tacitusId]: true,
+            [bob.tacitusId]: false,
+          },
+          messaggi: [],
+        }),
+      );
+      expect(
+        browser.store.getState().gruppi.dispositiviOnlinePerMembro[groupId]?.[
+          alice.tacitusId
+        ],
+      ).toBeUndefined();
+      expect(
+        browser.store.getState().gruppi.presenzePerGruppo[groupId]?.[
+          alice.tacitusId
+        ],
+      ).toBe(true);
+
+      const tracker = trackRiceviPairwise(browser.sessions);
+      const riparaSpy = vi.spyOn(browser.sessions, 'riparaPairwise');
+      const staleSiblingSk = JSON.stringify({
+        v: 1,
+        type: 'sibling.sk',
+        iv: toBase64Url(new Uint8Array(12).fill(3)),
+        ct: toBase64Url(new Uint8Array(32).fill(6)),
+      });
+
+      // When: arriva una sibling.sk fallita dal gemello offline dev_a1 (messageHandlers)
+      browser.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: alice.tacitusId,
+          fromDeviceId: 'dev_a1',
+          kind: 'sender_key',
+          body: staleSiblingSk,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(tracker.settledCount()).toBe(1);
+      });
+      await flushAsync();
+
+      // Then: il fallback su presenzePerGruppo[groupId][ownId] è bloccato e riparaPairwise non viene chiamato
+      expect(riparaSpy).not.toHaveBeenCalled();
+      expect(browser.store.getState().feedback.errore).toBeUndefined();
+
+      // When: schedulePairwiseRepair (membershipHandlers) accoda una verifica dietro un task pairwise e allo scattare dispositiviOnlinePerMembro[groupId][ownId] è undefined con presenzePerGruppo[groupId][ownId] === true
+      browser.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: alice.tacitusId,
+          fromDeviceId: 'dev_a1',
+          kind: 'sender_key',
+          body: staleSiblingSk,
+        }),
+      );
+      browser.store.dispatch(
+        membroGruppoOnlineRicevuto({
+          groupId,
+          membro: {
+            tacitusId: alice.tacitusId,
+            nickname: alice.nickname,
+            epoca: 1,
+          },
+          deviceId: 'dev_a1',
+        }),
+      );
+      browser.store.dispatch(presenzeGruppiAzzerate());
+      browser.store.dispatch(
+        gruppoSincronizzatoUnito({
+          groupId,
+          nome: 'OfflineSibling',
+          creatoreId: alice.tacitusId,
+          autorevole: true,
+          presenze: {
+            [alice.tacitusId]: true,
+            [bob.tacitusId]: false,
+          },
+          messaggi: [],
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(tracker.settledCount()).toBe(2);
+      });
+      await flushAsync();
+
+      // Then: nemmeno il task accodato di schedulePairwiseRepair considera online il gemello offline
+      expect(riparaSpy).not.toHaveBeenCalled();
+      expect(browser.store.getState().feedback.errore).toBeUndefined();
+    } finally {
+      sessionsToClean.forEach(s => s.eliminaTutti());
+    }
+  });
+
+  it('regressione I4: frame pairwise bufferizzati [stale sibling.sk, valid sibling.offer] (pendingPairwiseTasks === 2) non attivano riparaPairwise prematuro sul primo frame', async () => {
+    // Given: mobile dev_a1 emette una sibling.offer valida per browser dev_a2; browser si riconnette e bufferizza [stale sibling.sk, valid sibling.offer]
+    const sessionsToClean: GestoreSessioniGruppo[] = [];
+    try {
+      const mobileId: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+      const browserId: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+      const groupId = parseGroupId(generateGroupId());
+      const certSig = toBase64Url(
+        await sign(
+          alice,
+          groupMemberPayload(
+            groupId,
+            alice.tacitusId,
+            alice.tacitusId,
+            1n,
+            'BufferedOrder',
+          ),
+        ),
+      );
+      const mobile = createDeviceNode({
+        identity: mobileId,
+        groupId,
+        groupName: 'BufferedOrder',
+        certSig,
+        ownDevices: ['dev_a1', 'dev_a2'],
+        sessionsToClean,
+      });
+      mobile.store.dispatch(
+        statoGruppoRicevuto({
+          groupId,
+          nome: 'BufferedOrder',
+          creatoreId: alice.tacitusId,
+          membri: [
+            {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_a1'],
+            },
+            {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+              online: false,
+              deviceIds: [],
+            },
+          ],
+          revoche: [],
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          mobile.sent.some(
+            p =>
+              p.toId === alice.tacitusId &&
+              p.toDeviceId === 'dev_a2' &&
+              p.kind === 'handshake',
+          ),
+        ).toBe(true);
+      });
+      const validSiblingOffer = mobile.sent.find(
+        p =>
+          p.toId === alice.tacitusId &&
+          p.toDeviceId === 'dev_a2' &&
+          p.kind === 'handshake',
+      )!;
+
+      const freshBrowser = createDeviceNode({
+        identity: browserId,
+        groupId,
+        groupName: 'BufferedOrder',
+        certSig,
+        ownDevices: ['dev_a1', 'dev_a2'],
+        sessionsToClean,
+      });
+      const browserTracker = trackRiceviPairwise(freshBrowser.sessions);
+      const riparaSpy = vi.spyOn(freshBrowser.sessions, 'riparaPairwise');
+      const staleSiblingSk = JSON.stringify({
+        v: 1,
+        type: 'sibling.sk',
+        iv: toBase64Url(new Uint8Array(12).fill(5)),
+        ct: toBase64Url(new Uint8Array(32).fill(8)),
+      });
+
+      // When: browser bufferizza [stale sibling.sk, valid sibling.offer] durante pendingReconnectSync e poi riceve group.state con dev_a1 online
+      freshBrowser.store.dispatch(relayConnesso());
+      freshBrowser.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: alice.tacitusId,
+          fromDeviceId: 'dev_a1',
+          kind: 'sender_key',
+          body: staleSiblingSk,
+        }),
+      );
+      freshBrowser.store.dispatch(
+        pairwiseGruppoRicevuto({
+          groupId,
+          fromId: alice.tacitusId,
+          fromDeviceId: 'dev_a1',
+          kind: 'handshake',
+          body: validSiblingOffer.body,
+        }),
+      );
+      freshBrowser.store.dispatch(
+        statoGruppoRicevuto({
+          groupId,
+          nome: 'BufferedOrder',
+          creatoreId: alice.tacitusId,
+          membri: [
+            {
+              tacitusId: alice.tacitusId,
+              nickname: alice.nickname,
+              epoca: 1,
+              online: true,
+              deviceIds: ['dev_a1', 'dev_a2'],
+            },
+            {
+              tacitusId: bob.tacitusId,
+              nickname: bob.nickname,
+              epoca: 1,
+              online: false,
+              deviceIds: [],
+            },
+          ],
+          revoche: [],
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(browserTracker.settledCount()).toBe(2);
+        expect(
+          freshBrowser.sessions.prontaPairwise(
+            groupId,
+            alice.tacitusId,
+            'dev_a1',
+          ),
+        ).toBe(true);
+      });
+      await flushAsync();
+
+      // Then: il primo frame (stale sibling.sk) non ha invocato riparaPairwise(..., force=true) né emesso una sibling.offer incrociata
+      const forcedRepairs = riparaSpy.mock.calls.filter(
+        call => call[4] === true,
+      );
+      expect(forcedRepairs).toHaveLength(0);
+      const sentHandshakeTypes = freshBrowser.sent
+        .filter(p => p.kind === 'handshake')
+        .map(p => (JSON.parse(p.body) as { type: string }).type);
+      expect(sentHandshakeTypes).toEqual(['sibling.answer']);
+      expect(freshBrowser.store.getState().feedback.errore).toBeUndefined();
+    } finally {
+      sessionsToClean.forEach(s => s.eliminaTutti());
+    }
   });
 });

@@ -1,14 +1,18 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { initProtocolForTest } from '../../protocol/initProtocolForTest';
-import { generateGroupId } from '../../protocol/protocolAdapter';
+import { generateGroupId, PeerSession } from '../../protocol/protocolAdapter';
 import { parseGroupId, type GroupId } from '../../../domain/gruppi';
 import type { TacitusId } from '../../../domain/tacitusId';
 import {
   createIdentity,
+  identityDocument,
+  sign,
   type LocalIdentity,
 } from '../../identity/identityProvider';
 import {
   createSessioniGruppo,
+  PairwiseChannelNotReadyError,
+  StalePairwiseFrameError,
   type GestoreSessioniGruppo,
 } from '../sessioniGruppo';
 import { generaMessaggioId } from '../sessioniSicure';
@@ -1646,10 +1650,11 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
         online,
         ['dev_a2'],
       );
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await vi.waitFor(() => {
+        expect(sentDev1.some(p => p.kind === 'handshake')).toBe(true);
+      });
 
       // Simula perdita della prima sibling.offer (dev_a2 non aveva ancora il gruppo)
-      expect(sentDev1.some(p => p.kind === 'handshake')).toBe(true);
       sentDev1.length = 0;
 
       // When: 300ms dopo dev_a2 sincronizza il gruppo e invia una sibling.offer forzata verso dev_a1
@@ -1668,7 +1673,9 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
         'dev_a1',
         true,
       );
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await vi.waitFor(() => {
+        expect(sentDev2.some(p => p.kind === 'handshake')).toBe(true);
+      });
       const dev2Offer = sentDev2.shift();
       expect(dev2Offer?.kind).toBe('handshake');
 
@@ -1694,7 +1701,9 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
         resentOffer!.body,
         'dev_a1',
       );
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await vi.waitFor(() => {
+        expect(sentDev2.some(p => p.kind === 'handshake')).toBe(true);
+      });
       for (const pkt of sentDev2.splice(0)) {
         await dev1Mgr.riceviPairwise(
           aliceDev1,
@@ -1711,6 +1720,1672 @@ describe('Sessioni Gruppo (Sender Keys + Pairwise SIGMA-I)', () => {
       expect(dev2Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(
         true,
       );
+    } finally {
+      dateNowSpy.mockRestore();
+      dev1Mgr.eliminaTutti();
+      dev2Mgr.eliminaTutti();
+    }
+  });
+
+  it('emette una nuova sibling.offer con handshakeNonce e sessionTimestamp freschi su recovery dell’iniziatore senza rigiocare il vecchio nonce', async () => {
+    // Given: dev_a1 (< dev_a2, iniziatore) invia sibling.offer N_1 mentre dev_a2 è chiuso; dev_a2 poi riceve N_1 e invia una propria offer di recovery
+    const aliceDev1: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const aliceDev2: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+    const bobDev1: LocalIdentity = { ...bob, deviceId: 'dev_b1' };
+    const groupId = parseGroupId(generateGroupId());
+    let now = 6_000_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const sentDev1: Array<{
+      toId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+      toDeviceId?: string;
+    }> = [];
+    const sentDev2: typeof sentDev1 = [];
+    const sentBob: typeof sentDev1 = [];
+
+    const dev1Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentDev1.push({ toId, kind, body, toDeviceId });
+    });
+    const dev2Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentDev2.push({ toId, kind, body, toDeviceId });
+    });
+    const bobMgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentBob.push({ toId, kind, body, toDeviceId });
+    });
+
+    try {
+      const online = {
+        [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+        [bob.tacitusId]: ['dev_b1'],
+      };
+      dev1Mgr.sincronizzaMembri(
+        aliceDev1,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a2'],
+      );
+      dev2Mgr.sincronizzaMembri(
+        aliceDev2,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a1'],
+      );
+      bobMgr.sincronizzaMembri(
+        bobDev1,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+      );
+      await vi.waitFor(() => {
+        expect(
+          sentDev1.some(
+            p => p.toId === alice.tacitusId && p.kind === 'handshake',
+          ),
+        ).toBe(true);
+      });
+
+      // Completa pairwise con Bob così entrambi i device di Alice possono cifrare
+      for (let round = 0; round < 6; round += 1) {
+        for (const pkt of sentDev1.splice(0)) {
+          if (pkt.toId === bob.tacitusId) {
+            await bobMgr.riceviPairwise(
+              bobDev1,
+              groupId,
+              alice.tacitusId,
+              pkt.kind,
+              pkt.body,
+              'dev_a1',
+            );
+          } else {
+            // Conserva l'offerta sibling N_1 di dev_a1 per consegnarla separatamente
+            sentDev1.push(pkt);
+            continue;
+          }
+        }
+        for (const pkt of sentDev2.splice(0)) {
+          if (pkt.toId === bob.tacitusId) {
+            await bobMgr.riceviPairwise(
+              bobDev1,
+              groupId,
+              alice.tacitusId,
+              pkt.kind,
+              pkt.body,
+              'dev_a2',
+            );
+          }
+        }
+        for (const pkt of sentBob.splice(0)) {
+          if (pkt.toDeviceId === 'dev_a1') {
+            await dev1Mgr.riceviPairwise(
+              aliceDev1,
+              groupId,
+              bob.tacitusId,
+              pkt.kind,
+              pkt.body,
+              'dev_b1',
+            );
+          } else if (pkt.toDeviceId === 'dev_a2') {
+            await dev2Mgr.riceviPairwise(
+              aliceDev2,
+              groupId,
+              bob.tacitusId,
+              pkt.kind,
+              pkt.body,
+              'dev_b1',
+            );
+          }
+        }
+      }
+
+      const initialOfferPkt = sentDev1.find(
+        p => p.toId === alice.tacitusId && p.kind === 'handshake',
+      )!;
+      expect(initialOfferPkt).toBeDefined();
+      const initialOffer = JSON.parse(initialOfferPkt.body) as {
+        handshakeNonce: string;
+        sessionTimestamp: number;
+        ephKemEk: string;
+      };
+      sentDev1.length = 0;
+
+      // dev_a2 invia una offer di recovery verso dev_a1 e nel frattempo accetta N_1 (dalla coda offline)
+      now += 300;
+      dev2Mgr.riparaPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        'dev_a1',
+        true,
+      );
+      await vi.waitFor(() => {
+        expect(
+          sentDev2.some(
+            p => p.toId === alice.tacitusId && p.kind === 'handshake',
+          ),
+        ).toBe(true);
+      });
+      const dev2RecoveryOffer = sentDev2.find(
+        p => p.toId === alice.tacitusId && p.kind === 'handshake',
+      )!;
+      expect(dev2RecoveryOffer).toBeDefined();
+      sentDev2.length = 0;
+
+      await dev2Mgr.riceviPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        initialOfferPkt.kind,
+        initialOfferPkt.body,
+        'dev_a1',
+      );
+      const dev2AnswerForN1 = sentDev2.splice(0);
+      expect(dev2AnswerForN1.some(p => p.kind === 'handshake')).toBe(true);
+
+      // When: dev_a1 riceve l'offer di recovery di dev_a2 PRIMA di ricevere answer(N_1)
+      await dev1Mgr.riceviPairwise(
+        aliceDev1,
+        groupId,
+        alice.tacitusId,
+        dev2RecoveryOffer.kind,
+        dev2RecoveryOffer.body,
+        'dev_a2',
+      );
+
+      // Then: dev_a1 emette una NUOVA sibling.offer con nonce, chiave KEM e timestamp strettamente nuovi (mai replay di N_1!)
+      const freshOfferPkt = sentDev1.find(
+        p => p.toId === alice.tacitusId && p.kind === 'handshake',
+      )!;
+      expect(freshOfferPkt).toBeDefined();
+      const freshOffer = JSON.parse(freshOfferPkt.body) as {
+        handshakeNonce: string;
+        sessionTimestamp: number;
+        ephKemEk: string;
+      };
+      expect(freshOffer.handshakeNonce).not.toBe(initialOffer.handshakeNonce);
+      expect(freshOffer.ephKemEk).not.toBe(initialOffer.ephKemEk);
+      expect(freshOffer.sessionTimestamp).toBeGreaterThan(
+        initialOffer.sessionTimestamp,
+      );
+      sentDev1.length = 0;
+
+      // When: dev_a2 accetta freshOffer senza errore di replay e dev_a1 riceve prima answer(N_1) e poi answer(N_1_fresh)
+      await dev2Mgr.riceviPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        freshOfferPkt.kind,
+        freshOfferPkt.body,
+        'dev_a1',
+      );
+      const dev2AnswerForFresh = sentDev2.splice(0);
+
+      for (const pkt of dev2AnswerForN1) {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a2',
+        );
+      }
+      // Scarta la vecchia sender_key cifrata con N_1 e consegna answer(N_1_fresh) + sender_key fresca
+      sentDev1.length = 0;
+      for (const pkt of dev2AnswerForFresh) {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a2',
+        );
+      }
+      for (const pkt of sentDev1.splice(0)) {
+        if (pkt.toId === alice.tacitusId) {
+          await dev2Mgr.riceviPairwise(
+            aliceDev2,
+            groupId,
+            alice.tacitusId,
+            pkt.kind,
+            pkt.body,
+            'dev_a1',
+          );
+        }
+      }
+
+      // Then: entrambi i dispositivi convergono puliti con decifratura bidirezionale funzionante
+      expect(dev1Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a2')).toBe(
+        true,
+      );
+      expect(dev2Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(
+        true,
+      );
+      const fromDev1 = dev1Mgr.cifraMessaggio(groupId, 'da mobile', 1_000);
+      const fromDev2 = dev2Mgr.cifraMessaggio(groupId, 'da browser', 1_001);
+      expect(
+        dev2Mgr.decifraMessaggio(groupId, alice.tacitusId, fromDev1, 'dev_a1')
+          .text,
+      ).toBe('da mobile');
+      expect(
+        dev1Mgr.decifraMessaggio(groupId, alice.tacitusId, fromDev2, 'dev_a2')
+          .text,
+      ).toBe('da browser');
+
+      // And: il replay di una sibling.answer già consumata continua a essere rifiutato (e non come StalePairwiseFrameError)
+      const replayedAnswer = dev2AnswerForFresh.find(
+        p => p.kind === 'handshake',
+      )!;
+      let replayErr: unknown;
+      try {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          replayedAnswer.kind,
+          replayedAnswer.body,
+          'dev_a2',
+        );
+      } catch (err) {
+        replayErr = err;
+      }
+      expect(replayErr).toBeInstanceOf(Error);
+      expect(replayErr).not.toBeInstanceOf(StalePairwiseFrameError);
+      expect((replayErr as Error).message).toBe(
+        'Risposta di verifica dispositivo già utilizzata.',
+      );
+    } finally {
+      dateNowSpy.mockRestore();
+      dev1Mgr.eliminaTutti();
+      dev2Mgr.eliminaTutti();
+      bobMgr.eliminaTutti();
+    }
+  });
+
+  it('converge senza errori e con decifratura bidirezionale su sibling.offer e sibling.answer incrociate su dev_a1 < dev_a2 e dev_a2 > dev_a1', async () => {
+    // Given: dev_a1 (< dev_a2) e dev_a2 (> dev_a1) emettono entrambi una sibling.offer in volo nello stesso gruppo con Bob
+    const aliceDev1: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const aliceDev2: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+    const bobDev1: LocalIdentity = { ...bob, deviceId: 'dev_b1' };
+    const groupId = parseGroupId(generateGroupId());
+    let now = 7_000_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const sentDev1: Array<{
+      toId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+      toDeviceId?: string;
+    }> = [];
+    const sentDev2: typeof sentDev1 = [];
+    const sentBob: typeof sentDev1 = [];
+
+    const dev1Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentDev1.push({ toId, kind, body, toDeviceId });
+    });
+    const dev2Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentDev2.push({ toId, kind, body, toDeviceId });
+    });
+    const bobMgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentBob.push({ toId, kind, body, toDeviceId });
+    });
+
+    try {
+      const online = {
+        [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+        [bob.tacitusId]: ['dev_b1'],
+      };
+      dev1Mgr.sincronizzaMembri(
+        aliceDev1,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a2'],
+      );
+      dev2Mgr.sincronizzaMembri(
+        aliceDev2,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a1'],
+      );
+      bobMgr.sincronizzaMembri(
+        bobDev1,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+      );
+      // dev_a2 forza anche la propria sibling.offer (offerte incrociate)
+      dev2Mgr.riparaPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        'dev_a1',
+        true,
+      );
+      await vi.waitFor(() => {
+        expect(
+          sentDev1.some(
+            p => p.toId === alice.tacitusId && p.kind === 'handshake',
+          ),
+        ).toBe(true);
+        expect(
+          sentDev2.some(
+            p => p.toId === alice.tacitusId && p.kind === 'handshake',
+          ),
+        ).toBe(true);
+      });
+
+      const siblingOfferFrom1 = sentDev1.splice(
+        sentDev1.findIndex(
+          p => p.toId === alice.tacitusId && p.kind === 'handshake',
+        ),
+        1,
+      )[0];
+      const siblingOfferFrom2 = sentDev2.splice(
+        sentDev2.findIndex(
+          p => p.toId === alice.tacitusId && p.kind === 'handshake',
+        ),
+        1,
+      )[0];
+      expect(siblingOfferFrom1).toBeDefined();
+      expect(siblingOfferFrom2).toBeDefined();
+
+      // Completa i canali pairwise con Bob per abilitare cifraMessaggio su entrambi i device
+      for (let round = 0; round < 6; round += 1) {
+        for (const pkt of sentDev1.splice(0)) {
+          if (pkt.toId === bob.tacitusId) {
+            await bobMgr.riceviPairwise(
+              bobDev1,
+              groupId,
+              alice.tacitusId,
+              pkt.kind,
+              pkt.body,
+              'dev_a1',
+            );
+          }
+        }
+        for (const pkt of sentDev2.splice(0)) {
+          if (pkt.toId === bob.tacitusId) {
+            await bobMgr.riceviPairwise(
+              bobDev1,
+              groupId,
+              alice.tacitusId,
+              pkt.kind,
+              pkt.body,
+              'dev_a2',
+            );
+          }
+        }
+        for (const pkt of sentBob.splice(0)) {
+          const dest =
+            pkt.toDeviceId === 'dev_a2'
+              ? { id: aliceDev2, mgr: dev2Mgr }
+              : { id: aliceDev1, mgr: dev1Mgr };
+          await dest.mgr.riceviPairwise(
+            dest.id,
+            groupId,
+            bob.tacitusId,
+            pkt.kind,
+            pkt.body,
+            'dev_b1',
+          );
+        }
+      }
+
+      // When: dev_a2 accetta prima offer(N_1) di dev_a1 e dev_a1 completa answer(N_1)
+      await dev2Mgr.riceviPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        siblingOfferFrom1.kind,
+        siblingOfferFrom1.body,
+        'dev_a1',
+      );
+      for (const pkt of sentDev2.splice(0)) {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a2',
+        );
+      }
+      for (const pkt of sentDev1.splice(0)) {
+        await dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a1',
+        );
+      }
+
+      // And: 200ms dopo arriva su dev_a1 (iniziatore canonico già pronto) l'offerta incrociata N_2 di dev_a2
+      // -> dev_a1 NON risponde con sibling.answer, mantiene la sessione attiva e invia una sibling.offer fresca
+      now += 200;
+      await dev1Mgr.riceviPairwise(
+        aliceDev1,
+        groupId,
+        alice.tacitusId,
+        siblingOfferFrom2.kind,
+        siblingOfferFrom2.body,
+        'dev_a2',
+      );
+      const recoveryFrom1 = sentDev1.splice(0);
+      const recoveryOfferFrom1 = recoveryFrom1.find(
+        p => p.kind === 'handshake',
+      );
+      expect(recoveryOfferFrom1).toBeDefined();
+      expect(
+        (JSON.parse(recoveryOfferFrom1!.body) as { type: string }).type,
+      ).toBe('sibling.offer');
+
+      // And: dev_a2 accetta la nuova sibling.offer e completa il round-trip verso dev_a1 senza errori
+      for (const pkt of recoveryFrom1) {
+        await dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a1',
+        );
+      }
+      for (const pkt of sentDev2.splice(0)) {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a2',
+        );
+      }
+      for (const pkt of sentDev1.splice(0)) {
+        await dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a1',
+        );
+      }
+
+      // Then: entrambi i dispositivi sono pronti e condividono la stessa chiave (SenderKey + segnali pairwise bidirezionali)
+      expect(dev1Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a2')).toBe(
+        true,
+      );
+      expect(dev2Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(
+        true,
+      );
+      const msg1 = dev1Mgr.cifraMessaggio(groupId, 'incrocio 1->2', 2_000);
+      const msg2 = dev2Mgr.cifraMessaggio(groupId, 'incrocio 2->1', 2_001);
+      expect(
+        dev2Mgr.decifraMessaggio(groupId, alice.tacitusId, msg1, 'dev_a1').text,
+      ).toBe('incrocio 1->2');
+      expect(
+        dev1Mgr.decifraMessaggio(groupId, alice.tacitusId, msg2, 'dev_a2').text,
+      ).toBe('incrocio 2->1');
+      const sig12 = await dev1Mgr.cifraSegnalePairwise(
+        groupId,
+        alice.tacitusId,
+        'sig-1-to-2',
+        'dev_a2',
+      );
+      const sig21 = await dev2Mgr.cifraSegnalePairwise(
+        groupId,
+        alice.tacitusId,
+        'sig-2-to-1',
+        'dev_a1',
+      );
+      expect(
+        await dev2Mgr.decifraSegnalePairwise(
+          groupId,
+          alice.tacitusId,
+          sig12,
+          'dev_a1',
+        ),
+      ).toBe('sig-1-to-2');
+      expect(
+        await dev1Mgr.decifraSegnalePairwise(
+          groupId,
+          alice.tacitusId,
+          sig21,
+          'dev_a2',
+        ),
+      ).toBe('sig-2-to-1');
+    } finally {
+      dateNowSpy.mockRestore();
+      dev1Mgr.eliminaTutti();
+      dev2Mgr.eliminaTutti();
+      bobMgr.eliminaTutti();
+    }
+  });
+
+  it('classifica PairwiseChannelNotReadyError e StalePairwiseFrameError mantenendo il rifiuto stretto su firme invalide e frame malformati', async () => {
+    // Given: alice (dev_a1, dev_a2) e bob (dev_b1) nello stesso gruppo
+    const aliceDev1: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const aliceDev2: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+    const bobDev1: LocalIdentity = { ...bob, deviceId: 'dev_b1' };
+    const groupId = parseGroupId(generateGroupId());
+
+    const sentDev1: Array<{
+      toId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+      toDeviceId?: string;
+    }> = [];
+    const sentDev2: typeof sentDev1 = [];
+    const sentBob: typeof sentDev1 = [];
+
+    const dev1Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentDev1.push({ toId, kind, body, toDeviceId });
+    });
+    const dev2Mgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentDev2.push({ toId, kind, body, toDeviceId });
+    });
+    const bobMgr = createSessioniGruppo((_g, toId, kind, body, toDeviceId) => {
+      sentBob.push({ toId, kind, body, toDeviceId });
+    });
+
+    try {
+      const online = {
+        [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+        [bob.tacitusId]: ['dev_b1'],
+      };
+      dev2Mgr.sincronizzaMembri(
+        aliceDev2,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a1'],
+      );
+      bobMgr.sincronizzaMembri(
+        bobDev1,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+      );
+
+      // When/Then: sender_key su canale sibling o peer non pronto -> PairwiseChannelNotReadyError
+      await expect(
+        dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          'sender_key',
+          '{}',
+          'dev_a1',
+        ),
+      ).rejects.toBeInstanceOf(PairwiseChannelNotReadyError);
+      await expect(
+        bobMgr.riceviPairwise(
+          bobDev1,
+          groupId,
+          alice.tacitusId,
+          'sender_key',
+          '{}',
+          'dev_a2',
+        ),
+      ).rejects.toBeInstanceOf(PairwiseChannelNotReadyError);
+
+      // Given: costruisce una PeerSession response valida per un offer vecchio (S1) mentre dev2Mgr ne ha già aperto uno nuovo (S2)
+      const oldInitiator = PeerSession.start(
+        identityDocument(aliceDev2),
+        bob.tacitusId,
+      );
+      const oldOfferBody = oldInitiator.takeOutbound()!;
+      oldInitiator.free();
+      const oldResponder = PeerSession.answer(
+        identityDocument(bobDev1),
+        alice.tacitusId,
+        oldOfferBody,
+      );
+      const oldRespSig = await sign(bobDev1, oldResponder.signaturePayload()!);
+      oldResponder.completeSignature(oldRespSig);
+      const stalePeerResponse = oldResponder.takeOutbound()!;
+      oldResponder.free();
+
+      // When/Then: response strutturalmente valida con session_id vecchio su handshake in corso -> StalePairwiseFrameError SENZA distruggere S2!
+      const liveOfferIdx = sentDev2.findIndex(
+        p => p.toId === bob.tacitusId && p.kind === 'handshake',
+      );
+      expect(liveOfferIdx).toBeGreaterThanOrEqual(0);
+      const liveOfferToBob = sentDev2.splice(liveOfferIdx, 1)[0];
+      await expect(
+        dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          bob.tacitusId,
+          'handshake',
+          stalePeerResponse,
+          'dev_b1',
+        ),
+      ).rejects.toBeInstanceOf(StalePairwiseFrameError);
+
+      // And: la sessione live S2 è rimasta intatta e completa pulita con la response corrispondente di Bob
+      await bobMgr.riceviPairwise(
+        bobDev1,
+        groupId,
+        alice.tacitusId,
+        liveOfferToBob.kind,
+        liveOfferToBob.body,
+        'dev_a2',
+      );
+      for (const pkt of sentBob.splice(0)) {
+        await dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          bob.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_b1',
+        );
+      }
+      for (const pkt of sentDev2.splice(0)) {
+        if (pkt.toId === bob.tacitusId) {
+          await bobMgr.riceviPairwise(
+            bobDev1,
+            groupId,
+            alice.tacitusId,
+            pkt.kind,
+            pkt.body,
+            'dev_a2',
+          );
+        }
+      }
+      expect(dev2Mgr.prontaPairwise(groupId, bob.tacitusId, 'dev_b1')).toBe(
+        true,
+      );
+
+      // When/Then: response strutturalmente valida su sessione già pronta -> StalePairwiseFrameError
+      await expect(
+        dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          bob.tacitusId,
+          'handshake',
+          stalePeerResponse,
+          'dev_b1',
+        ),
+      ).rejects.toBeInstanceOf(StalePairwiseFrameError);
+
+      // When/Then: frame peer malformato ('{}') NON è StalePairwiseFrameError
+      let malformedErr: unknown;
+      try {
+        await dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          bob.tacitusId,
+          'handshake',
+          '{}',
+          'dev_b1',
+        );
+      } catch (err) {
+        malformedErr = err;
+      }
+      expect(malformedErr).toBeInstanceOf(Error);
+      expect(malformedErr).not.toBeInstanceOf(StalePairwiseFrameError);
+
+      // When/Then: sibling.offer con firma contraffatta NON è StalePairwiseFrameError
+      dev1Mgr.sincronizzaMembri(
+        aliceDev1,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a2'],
+      );
+      await vi.waitFor(() => {
+        expect(
+          sentDev1.some(
+            p => p.toId === alice.tacitusId && p.kind === 'handshake',
+          ),
+        ).toBe(true);
+      });
+      const realOffer = sentDev1.find(
+        p => p.toId === alice.tacitusId && p.kind === 'handshake',
+      )!;
+      const forgedOfferObj = JSON.parse(realOffer.body) as {
+        signature: string;
+        sessionTimestamp: number;
+      };
+      forgedOfferObj.sessionTimestamp += 1;
+      let forgedErr: unknown;
+      try {
+        await dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          'handshake',
+          JSON.stringify(forgedOfferObj),
+          'dev_a1',
+        );
+      } catch (err) {
+        forgedErr = err;
+      }
+      expect(forgedErr).toBeInstanceOf(Error);
+      expect(forgedErr).not.toBeInstanceOf(StalePairwiseFrameError);
+
+      // When/Then: sibling.answer con campo sconosciuto extra viene rifiutata come Error semplice (non StalePairwiseFrameError)
+      sentDev2.length = 0;
+      await dev2Mgr.riceviPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        'handshake',
+        realOffer.body,
+        'dev_a1',
+      );
+      const realAnswer = sentDev2.find(
+        p => p.toId === alice.tacitusId && p.kind === 'handshake',
+      )!;
+      expect(realAnswer).toBeDefined();
+      const extraFieldAnswer = JSON.stringify({
+        ...(JSON.parse(realAnswer.body) as Record<string, unknown>),
+        unknownExtraField: 'injected',
+      });
+      let extraKeyErr: unknown;
+      try {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          'handshake',
+          extraFieldAnswer,
+          'dev_a2',
+        );
+      } catch (err) {
+        extraKeyErr = err;
+      }
+      expect(extraKeyErr).toBeInstanceOf(Error);
+      expect(extraKeyErr).not.toBeInstanceOf(StalePairwiseFrameError);
+    } finally {
+      dev1Mgr.eliminaTutti();
+      dev2Mgr.eliminaTutti();
+      bobMgr.eliminaTutti();
+    }
+  });
+
+  it('converge senza errori con round-trip bidirezionale cifraSegnalePairwise sotto clock skew incrociato (+5s dev_a1, +5s dev_a2, e dev_a2 prima di dev_a1)', async () => {
+    // Given: helper per simulare uno scambio gemelli tra dev_a1 (< dev_a2, iniziatore canonico) e dev_a2 con clock indipendenti
+    const aliceDev1: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const aliceDev2: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+
+    const assertBidirectionalSignalRoundTrip = async (
+      groupId: GroupId,
+      dev1Mgr: GestoreSessioniGruppo,
+      dev2Mgr: GestoreSessioniGruppo,
+      tag: string,
+    ) => {
+      expect(dev1Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a2')).toBe(
+        true,
+      );
+      expect(dev2Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(
+        true,
+      );
+      const ct12 = await dev1Mgr.cifraSegnalePairwise(
+        groupId,
+        alice.tacitusId,
+        `${tag}:1->2`,
+        'dev_a2',
+      );
+      const ct21 = await dev2Mgr.cifraSegnalePairwise(
+        groupId,
+        alice.tacitusId,
+        `${tag}:2->1`,
+        'dev_a1',
+      );
+      expect(
+        await dev2Mgr.decifraSegnalePairwise(
+          groupId,
+          alice.tacitusId,
+          ct12,
+          'dev_a1',
+        ),
+      ).toBe(`${tag}:1->2`);
+      expect(
+        await dev1Mgr.decifraSegnalePairwise(
+          groupId,
+          alice.tacitusId,
+          ct21,
+          'dev_a2',
+        ),
+      ).toBe(`${tag}:2->1`);
+    };
+
+    const runSkewedCrossedOfferScenario = async (params: {
+      dev1BaseClock: number;
+      dev2BaseClock: number;
+      tag: string;
+    }) => {
+      const groupId = parseGroupId(generateGroupId());
+      let currentClock = params.dev1BaseClock;
+      const dateNowSpy = vi
+        .spyOn(Date, 'now')
+        .mockImplementation(() => currentClock);
+      const sentDev1: Array<{
+        kind: 'handshake' | 'sender_key';
+        body: string;
+      }> = [];
+      const sentDev2: typeof sentDev1 = [];
+      const dev1Mgr = createSessioniGruppo((_g, toId, kind, body) => {
+        if (toId === alice.tacitusId) sentDev1.push({ kind, body });
+      });
+      const dev2Mgr = createSessioniGruppo((_g, toId, kind, body) => {
+        if (toId === alice.tacitusId) sentDev2.push({ kind, body });
+      });
+
+      try {
+        const online = {
+          [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+          [bob.tacitusId]: ['dev_b1'],
+        };
+
+        // dev_a1 emette offer1 con il proprio clock
+        currentClock = params.dev1BaseClock;
+        dev1Mgr.sincronizzaMembri(
+          aliceDev1,
+          groupId,
+          [alice.tacitusId, bob.tacitusId],
+          online,
+          ['dev_a2'],
+        );
+        await vi.waitFor(() => {
+          expect(sentDev1.some(p => p.kind === 'handshake')).toBe(true);
+        });
+        const offer1 = sentDev1.shift()!;
+
+        // dev_a2 emette offer2 incrociata con il proprio clock sfasato di ±5s
+        currentClock = params.dev2BaseClock;
+        dev2Mgr.sincronizzaMembri(
+          aliceDev2,
+          groupId,
+          [alice.tacitusId, bob.tacitusId],
+          online,
+          ['dev_a1'],
+        );
+        dev2Mgr.riparaPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          'dev_a1',
+          true,
+        );
+        await vi.waitFor(() => {
+          expect(sentDev2.some(p => p.kind === 'handshake')).toBe(true);
+        });
+        const offer2 = sentDev2.shift()!;
+
+        // Prima handshake su offer1 completa
+        currentClock = params.dev2BaseClock + 50;
+        await dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          offer1.kind,
+          offer1.body,
+          'dev_a1',
+        );
+        currentClock = params.dev1BaseClock + 50;
+        for (const pkt of sentDev2.splice(0)) {
+          await dev1Mgr.riceviPairwise(
+            aliceDev1,
+            groupId,
+            alice.tacitusId,
+            pkt.kind,
+            pkt.body,
+            'dev_a2',
+          );
+        }
+        currentClock = params.dev2BaseClock + 100;
+        for (const pkt of sentDev1.splice(0)) {
+          await dev2Mgr.riceviPairwise(
+            aliceDev2,
+            groupId,
+            alice.tacitusId,
+            pkt.kind,
+            pkt.body,
+            'dev_a1',
+          );
+        }
+
+        // Arriva offer2 incrociata su dev_a1 (con clock skew di ±5s) dopo >150ms
+        currentClock = params.dev1BaseClock + 250;
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          offer2.kind,
+          offer2.body,
+          'dev_a2',
+        );
+        const freshFrom1 = sentDev1.splice(0);
+        expect(
+          freshFrom1.some(
+            p =>
+              p.kind === 'handshake' &&
+              (JSON.parse(p.body) as { type: string }).type === 'sibling.offer',
+          ),
+        ).toBe(true);
+
+        // Consegna il giro di recovery (dev_a1 -> dev_a2 -> dev_a1 -> dev_a2)
+        currentClock = params.dev2BaseClock + 300;
+        for (const pkt of freshFrom1) {
+          await dev2Mgr.riceviPairwise(
+            aliceDev2,
+            groupId,
+            alice.tacitusId,
+            pkt.kind,
+            pkt.body,
+            'dev_a1',
+          );
+        }
+        currentClock = params.dev1BaseClock + 350;
+        for (const pkt of sentDev2.splice(0)) {
+          await dev1Mgr.riceviPairwise(
+            aliceDev1,
+            groupId,
+            alice.tacitusId,
+            pkt.kind,
+            pkt.body,
+            'dev_a2',
+          );
+        }
+        currentClock = params.dev2BaseClock + 400;
+        for (const pkt of sentDev1.splice(0)) {
+          await dev2Mgr.riceviPairwise(
+            aliceDev2,
+            groupId,
+            alice.tacitusId,
+            pkt.kind,
+            pkt.body,
+            'dev_a1',
+          );
+        }
+
+        await assertBidirectionalSignalRoundTrip(
+          groupId,
+          dev1Mgr,
+          dev2Mgr,
+          params.tag,
+        );
+      } finally {
+        dateNowSpy.mockRestore();
+        dev1Mgr.eliminaTutti();
+        dev2Mgr.eliminaTutti();
+      }
+    };
+
+    // When / Then 1: dev_a1 avanti di +5s rispetto a dev_a2
+    await runSkewedCrossedOfferScenario({
+      dev1BaseClock: 10_005_000,
+      dev2BaseClock: 10_000_000,
+      tag: 'dev1-ahead-5s',
+    });
+
+    // When / Then 2: dev_a2 avanti di +5s rispetto a dev_a1
+    await runSkewedCrossedOfferScenario({
+      dev1BaseClock: 11_000_000,
+      dev2BaseClock: 11_005_000,
+      tag: 'dev2-ahead-5s',
+    });
+
+    // When / Then 3: dev_a2 (avanti di +5s) emette per primo prima che dev_a1 abbia alcuna sessione sibling (!existing)
+    const groupId3 = parseGroupId(generateGroupId());
+    let now3 = 12_005_000;
+    const dateNowSpy3 = vi.spyOn(Date, 'now').mockImplementation(() => now3);
+    const sent1Early: Array<{
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    const sent2Early: typeof sent1Early = [];
+    const dev1EarlyMgr = createSessioniGruppo((_g, toId, kind, body) => {
+      if (toId === alice.tacitusId) sent1Early.push({ kind, body });
+    });
+    const dev2EarlyMgr = createSessioniGruppo((_g, toId, kind, body) => {
+      if (toId === alice.tacitusId) sent2Early.push({ kind, body });
+    });
+
+    try {
+      // dev_a2 parte per primo (+5s) e forza una sibling.offer verso dev_a1
+      dev2EarlyMgr.sincronizzaMembri(
+        aliceDev2,
+        groupId3,
+        [alice.tacitusId, bob.tacitusId],
+        {
+          [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+          [bob.tacitusId]: ['dev_b1'],
+        },
+        ['dev_a1'],
+      );
+      dev2EarlyMgr.riparaPairwise(
+        aliceDev2,
+        groupId3,
+        alice.tacitusId,
+        'dev_a1',
+        true,
+      );
+      await vi.waitFor(() => {
+        expect(sent2Early.some(p => p.kind === 'handshake')).toBe(true);
+      });
+      const dev2FirstOffer = sent2Early.shift()!;
+
+      // dev_a1 (indietro di 5s) ha il gruppo ma nessuna sessione sibling verso dev_a2
+      now3 = 12_000_000;
+      dev1EarlyMgr.sincronizzaMembri(
+        aliceDev1,
+        groupId3,
+        [alice.tacitusId, bob.tacitusId],
+        {
+          [alice.tacitusId]: ['dev_a1'],
+          [bob.tacitusId]: ['dev_b1'],
+        },
+        [],
+      );
+      expect(sent1Early).toHaveLength(0);
+
+      // dev_a1 riceve l'offerta precoce di dev_a2 -> crea la sessione da iniziatore canonico ed emette sibling.offer (NON answer)
+      await dev1EarlyMgr.riceviPairwise(
+        aliceDev1,
+        groupId3,
+        alice.tacitusId,
+        dev2FirstOffer.kind,
+        dev2FirstOffer.body,
+        'dev_a2',
+      );
+      const dev1InitiatedOffer = sent1Early.shift();
+      expect(dev1InitiatedOffer?.kind).toBe('handshake');
+      expect(
+        (JSON.parse(dev1InitiatedOffer!.body) as { type: string }).type,
+      ).toBe('sibling.offer');
+
+      // Completamento pulito del round-trip
+      now3 = 12_005_100;
+      await dev2EarlyMgr.riceviPairwise(
+        aliceDev2,
+        groupId3,
+        alice.tacitusId,
+        dev1InitiatedOffer!.kind,
+        dev1InitiatedOffer!.body,
+        'dev_a1',
+      );
+      now3 = 12_000_100;
+      for (const pkt of sent2Early.splice(0)) {
+        await dev1EarlyMgr.riceviPairwise(
+          aliceDev1,
+          groupId3,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a2',
+        );
+      }
+      now3 = 12_005_200;
+      for (const pkt of sent1Early.splice(0)) {
+        await dev2EarlyMgr.riceviPairwise(
+          aliceDev2,
+          groupId3,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a1',
+        );
+      }
+
+      await assertBidirectionalSignalRoundTrip(
+        groupId3,
+        dev1EarlyMgr,
+        dev2EarlyMgr,
+        'dev2-first',
+      );
+    } finally {
+      dateNowSpy3.mockRestore();
+      dev1EarlyMgr.eliminaTutti();
+      dev2EarlyMgr.eliminaTutti();
+    }
+  });
+
+  it('rifiuta il replay di una sibling.offer di recovery verso dev_a1 iniziatore senza riemettere offerte né sfrattare pendingOffers', async () => {
+    // Given: dev_a1 (< dev_a2, iniziatore) ha emesso N_0 (in pendingOffers) e dev_a2 ha emesso una recovery offer autentica
+    const aliceDev1: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const aliceDev2: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+    const groupId = parseGroupId(generateGroupId());
+    let now = 20_000_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const sentDev1: Array<{
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    const sentDev2: typeof sentDev1 = [];
+    const dev1Mgr = createSessioniGruppo((_g, toId, kind, body) => {
+      if (toId === alice.tacitusId) sentDev1.push({ kind, body });
+    });
+    const dev2Mgr = createSessioniGruppo((_g, toId, kind, body) => {
+      if (toId === alice.tacitusId) sentDev2.push({ kind, body });
+    });
+
+    try {
+      const online = {
+        [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+        [bob.tacitusId]: ['dev_b1'],
+      };
+      dev1Mgr.sincronizzaMembri(
+        aliceDev1,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a2'],
+      );
+      await vi.waitFor(() => {
+        expect(sentDev1.some(p => p.kind === 'handshake')).toBe(true);
+      });
+      const originalOfferN0 = sentDev1.shift()!;
+
+      dev2Mgr.sincronizzaMembri(
+        aliceDev2,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a1'],
+      );
+      dev2Mgr.riparaPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        'dev_a1',
+        true,
+      );
+      await vi.waitFor(() => {
+        expect(sentDev2.some(p => p.kind === 'handshake')).toBe(true);
+      });
+      const recoveryOfferFromDev2 = sentDev2.shift()!;
+
+      // When: il 1° invio della recovery offer viene accettato ed emette una nuova sibling.offer
+      now += 300;
+      await dev1Mgr.riceviPairwise(
+        aliceDev1,
+        groupId,
+        alice.tacitusId,
+        recoveryOfferFromDev2.kind,
+        recoveryOfferFromDev2.body,
+        'dev_a2',
+      );
+      expect(sentDev1.filter(p => p.kind === 'handshake')).toHaveLength(1);
+      sentDev1.length = 0;
+
+      // And: un attaccante rigioca la stessa recovery offer 5 volte (> MAX_PENDING_SIBLING_OFFERS) oltre il rate-limit di 150ms
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        now += 300;
+        await expect(
+          dev1Mgr.riceviPairwise(
+            aliceDev1,
+            groupId,
+            alice.tacitusId,
+            recoveryOfferFromDev2.kind,
+            recoveryOfferFromDev2.body,
+            'dev_a2',
+          ),
+        ).rejects.toBeInstanceOf(StalePairwiseFrameError);
+      }
+
+      // Then: nessuna seconda sendFreshSiblingOffer viene emessa
+      expect(sentDev1).toHaveLength(0);
+
+      // And: N_0 è rimasta intatta in pendingOffers e completa pulita il canale bidirezionale
+      await dev2Mgr.riceviPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        originalOfferN0.kind,
+        originalOfferN0.body,
+        'dev_a1',
+      );
+      for (const pkt of sentDev2.splice(0)) {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a2',
+        );
+      }
+      for (const pkt of sentDev1.splice(0)) {
+        await dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a1',
+        );
+      }
+      expect(dev1Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a2')).toBe(
+        true,
+      );
+      expect(dev2Mgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(
+        true,
+      );
+      const sig = await dev1Mgr.cifraSegnalePairwise(
+        groupId,
+        alice.tacitusId,
+        'n0-still-pending',
+        'dev_a2',
+      );
+      expect(
+        await dev2Mgr.decifraSegnalePairwise(
+          groupId,
+          alice.tacitusId,
+          sig,
+          'dev_a1',
+        ),
+      ).toBe('n0-still-pending');
+    } finally {
+      dateNowSpy.mockRestore();
+      dev1Mgr.eliminaTutti();
+      dev2Mgr.eliminaTutti();
+    }
+  });
+
+  it('rifiuta JSON malformato {}, ciphertext troncato e variante confirm errata su InitiatorWaiting senza distruggere la PeerSession live', async () => {
+    // Given: Alice (dev_a1, iniziatore SIGMA-I in InitiatorWaiting) e Bob (dev_b1, responder)
+    const aliceDev: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const bobDev: LocalIdentity = { ...bob, deviceId: 'dev_b1' };
+    const groupId = parseGroupId(generateGroupId());
+
+    const sentAlice: Array<{
+      toId: TacitusId;
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    const sentBob: typeof sentAlice = [];
+    const aliceMgr = createSessioniGruppo((_g, toId, kind, body) => {
+      sentAlice.push({ toId, kind, body });
+    });
+    const bobMgr = createSessioniGruppo((_g, toId, kind, body) => {
+      sentBob.push({ toId, kind, body });
+    });
+
+    try {
+      const online = {
+        [alice.tacitusId]: ['dev_a1'],
+        [bob.tacitusId]: ['dev_b1'],
+      };
+      aliceMgr.sincronizzaMembri(
+        aliceDev,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+      );
+      bobMgr.sincronizzaMembri(
+        bobDev,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+      );
+      const liveOffer = sentAlice.shift()!;
+      expect(liveOffer.kind).toBe('handshake');
+      const liveSessionId = (
+        JSON.parse(liveOffer.body) as { session_id: string }
+      ).session_id;
+
+      // Costruisce una coppia reale response + confirm da una sessione parallela per testare varianti e campi
+      const tmpInit = PeerSession.start(
+        identityDocument(aliceDev),
+        bob.tacitusId,
+      );
+      const tmpOffer = tmpInit.takeOutbound()!;
+      const tmpResp = PeerSession.answer(
+        identityDocument(bobDev),
+        alice.tacitusId,
+        tmpOffer,
+      );
+      const tmpRespSig = await sign(bobDev, tmpResp.signaturePayload()!);
+      tmpResp.completeSignature(tmpRespSig);
+      const validSampleResponse = tmpResp.takeOutbound()!;
+      tmpInit.receiveHandshake(validSampleResponse);
+      const tmpConfSig = await sign(aliceDev, tmpInit.signaturePayload()!);
+      tmpInit.completeSignature(tmpConfSig);
+      const validSampleConfirm = tmpInit.takeOutbound()!;
+      tmpInit.free();
+      tmpResp.free();
+
+      const wrongVariantConfirmSameSession = JSON.stringify({
+        ...(JSON.parse(validSampleConfirm) as Record<string, unknown>),
+        session_id: liveSessionId,
+      });
+      const truncatedCiphertextResponse = JSON.stringify({
+        ...(JSON.parse(validSampleResponse) as Record<string, unknown>),
+        session_id: liveSessionId,
+        ciphertext: 'AAAAAAAAAAAAAAAAAAAAAA',
+      });
+      const paddedNonceResponse = JSON.stringify({
+        ...(JSON.parse(validSampleResponse) as Record<string, unknown>),
+        session_id: liveSessionId,
+        nonce: 'AAAAAAAAAAAAAAAA=',
+      });
+
+      const expectPlainError = async (promise: Promise<unknown>) => {
+        let caught: unknown;
+        try {
+          await promise;
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught).not.toBeInstanceOf(StalePairwiseFrameError);
+      };
+
+      // When: Alice in InitiatorWaiting riceve '{}', confirm errata (stesso session_id), ciphertext troncato e nonce con padding '='
+      await expectPlainError(
+        aliceMgr.riceviPairwise(
+          aliceDev,
+          groupId,
+          bob.tacitusId,
+          'handshake',
+          '{}',
+          'dev_b1',
+        ),
+      );
+      await expectPlainError(
+        aliceMgr.riceviPairwise(
+          aliceDev,
+          groupId,
+          bob.tacitusId,
+          'handshake',
+          wrongVariantConfirmSameSession,
+          'dev_b1',
+        ),
+      );
+      await expectPlainError(
+        aliceMgr.riceviPairwise(
+          aliceDev,
+          groupId,
+          bob.tacitusId,
+          'handshake',
+          truncatedCiphertextResponse,
+          'dev_b1',
+        ),
+      );
+      await expectPlainError(
+        aliceMgr.riceviPairwise(
+          aliceDev,
+          groupId,
+          bob.tacitusId,
+          'handshake',
+          paddedNonceResponse,
+          'dev_b1',
+        ),
+      );
+      // Confirm strutturalmente valida con session_id diverso -> StalePairwiseFrameError senza distruggere la sessione live
+      await expect(
+        aliceMgr.riceviPairwise(
+          aliceDev,
+          groupId,
+          bob.tacitusId,
+          'handshake',
+          validSampleConfirm,
+          'dev_b1',
+        ),
+      ).rejects.toBeInstanceOf(StalePairwiseFrameError);
+
+      // When: Bob riceve la liveOffer (entra in ResponderWaiting) e subisce '{}' e una response errata con lo stesso session_id
+      await bobMgr.riceviPairwise(
+        bobDev,
+        groupId,
+        alice.tacitusId,
+        liveOffer.kind,
+        liveOffer.body,
+        'dev_a1',
+      );
+      const realResponseFromBob = sentBob.shift()!;
+      expect(realResponseFromBob.kind).toBe('handshake');
+      await expectPlainError(
+        bobMgr.riceviPairwise(
+          bobDev,
+          groupId,
+          alice.tacitusId,
+          'handshake',
+          '{}',
+          'dev_a1',
+        ),
+      );
+      await expectPlainError(
+        bobMgr.riceviPairwise(
+          bobDev,
+          groupId,
+          alice.tacitusId,
+          'handshake',
+          realResponseFromBob.body,
+          'dev_a1',
+        ),
+      );
+
+      // Then: la vera response + confirm completano pulite su entrambe le PeerSession rimaste intatte
+      await aliceMgr.riceviPairwise(
+        aliceDev,
+        groupId,
+        bob.tacitusId,
+        realResponseFromBob.kind,
+        realResponseFromBob.body,
+        'dev_b1',
+      );
+      for (const pkt of sentAlice.splice(0)) {
+        await bobMgr.riceviPairwise(
+          bobDev,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a1',
+        );
+      }
+      for (const pkt of sentBob.splice(0)) {
+        await aliceMgr.riceviPairwise(
+          aliceDev,
+          groupId,
+          bob.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_b1',
+        );
+      }
+
+      expect(aliceMgr.prontaPairwise(groupId, bob.tacitusId, 'dev_b1')).toBe(
+        true,
+      );
+      expect(bobMgr.prontaPairwise(groupId, alice.tacitusId, 'dev_a1')).toBe(
+        true,
+      );
+      expect(aliceMgr.pronto(groupId)).toBe(true);
+      expect(bobMgr.pronto(groupId)).toBe(true);
+
+      const sealed = aliceMgr.cifraMessaggio(
+        groupId,
+        'peer session intatta',
+        9_000,
+      );
+      expect(
+        bobMgr.decifraMessaggio(groupId, alice.tacitusId, sealed, 'dev_a1')
+          .text,
+      ).toBe('peer session intatta');
+    } finally {
+      aliceMgr.eliminaTutti();
+      bobMgr.eliminaTutti();
+    }
+  });
+
+  it('accetta una sibling sender_key in volo cifrata con K_1 subito dopo re-key K_1->K_2 e azzera previousAesKey alla prima sender_key sotto K_2', async () => {
+    // Given: dev_a1 (< dev_a2) e dev_a2 stabiliscono K_1 e poi avviano un re-key sovrapposto K_2 mentre sk(K_1) di dev_a1 è in volo
+    const aliceDev1: LocalIdentity = { ...alice, deviceId: 'dev_a1' };
+    const aliceDev2: LocalIdentity = { ...alice, deviceId: 'dev_a2' };
+    const groupId = parseGroupId(generateGroupId());
+    let now = 30_000_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const sentDev1: Array<{
+      kind: 'handshake' | 'sender_key';
+      body: string;
+    }> = [];
+    const sentDev2: typeof sentDev1 = [];
+    const dev1Mgr = createSessioniGruppo((_g, toId, kind, body) => {
+      if (toId === alice.tacitusId) sentDev1.push({ kind, body });
+    });
+    const dev2Mgr = createSessioniGruppo((_g, toId, kind, body) => {
+      if (toId === alice.tacitusId) sentDev2.push({ kind, body });
+    });
+
+    try {
+      const online = {
+        [alice.tacitusId]: ['dev_a1', 'dev_a2'],
+        [bob.tacitusId]: ['dev_b1'],
+      };
+      dev1Mgr.sincronizzaMembri(
+        aliceDev1,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a2'],
+      );
+      dev2Mgr.sincronizzaMembri(
+        aliceDev2,
+        groupId,
+        [alice.tacitusId, bob.tacitusId],
+        online,
+        ['dev_a1'],
+      );
+      await vi.waitFor(() => {
+        expect(sentDev1.some(p => p.kind === 'handshake')).toBe(true);
+      });
+      const offer1 = sentDev1.shift()!;
+
+      await dev2Mgr.riceviPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        offer1.kind,
+        offer1.body,
+        'dev_a1',
+      );
+      for (const pkt of sentDev2.splice(0)) {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a2',
+        );
+      }
+      // Trattieni sk(K_1) di dev_a1 in volo prima di consegnarla a dev_a2
+      const inFlightSkK1 = sentDev1.find(p => p.kind === 'sender_key')!;
+      expect(inFlightSkK1).toBeDefined();
+      sentDev1.length = 0;
+
+      // Trigger re-key K_1 -> K_2 tramite recovery offer di dev_a2
+      now += 250;
+      const tmpDev2Sent: typeof sentDev2 = [];
+      const tmpDev2Mgr = createSessioniGruppo((_g, toId, kind, body) => {
+        if (toId === alice.tacitusId) tmpDev2Sent.push({ kind, body });
+      });
+      try {
+        tmpDev2Mgr.sincronizzaMembri(
+          aliceDev2,
+          groupId,
+          [alice.tacitusId, bob.tacitusId],
+          online,
+          ['dev_a1'],
+        );
+        tmpDev2Mgr.riparaPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          'dev_a1',
+          true,
+        );
+        await vi.waitFor(() => {
+          expect(tmpDev2Sent.some(p => p.kind === 'handshake')).toBe(true);
+        });
+        const recoveryOffer = tmpDev2Sent.shift()!;
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          recoveryOffer.kind,
+          recoveryOffer.body,
+          'dev_a2',
+        );
+      } finally {
+        tmpDev2Mgr.eliminaTutti();
+      }
+      const offer2 = sentDev1.find(p => p.kind === 'handshake')!;
+      expect(offer2).toBeDefined();
+      sentDev1.length = 0;
+
+      // dev_a2 installa K_2 prima di ricevere la sk(K_1) rimasta in volo
+      await dev2Mgr.riceviPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        offer2.kind,
+        offer2.body,
+        'dev_a1',
+      );
+
+      // When: arriva la sk(K_1) rimasta in volo su dev_a2 già passato a K_2
+      await expect(
+        dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          inFlightSkK1.kind,
+          inFlightSkK1.body,
+          'dev_a1',
+        ),
+      ).resolves.toEqual({ prontaPairwise: true, pronto: false });
+
+      // And: completato K_2 su dev_a1, arriva sk(K_2) su dev_a2 -> previousAesKey viene subito azzerata
+      for (const pkt of sentDev2.splice(0)) {
+        await dev1Mgr.riceviPairwise(
+          aliceDev1,
+          groupId,
+          alice.tacitusId,
+          pkt.kind,
+          pkt.body,
+          'dev_a2',
+        );
+      }
+      const skK2 = sentDev1.find(p => p.kind === 'sender_key')!;
+      expect(skK2).toBeDefined();
+      await dev2Mgr.riceviPairwise(
+        aliceDev2,
+        groupId,
+        alice.tacitusId,
+        skK2.kind,
+        skK2.body,
+        'dev_a1',
+      );
+
+      // Then: un replay successivo di sk(K_1) viene rifiutato perché previousAesKey è stata cancellata
+      await expect(
+        dev2Mgr.riceviPairwise(
+          aliceDev2,
+          groupId,
+          alice.tacitusId,
+          inFlightSkK1.kind,
+          inFlightSkK1.body,
+          'dev_a1',
+        ),
+      ).rejects.toThrow();
     } finally {
       dateNowSpy.mockRestore();
       dev1Mgr.eliminaTutti();

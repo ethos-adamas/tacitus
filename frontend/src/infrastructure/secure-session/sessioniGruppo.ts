@@ -6,7 +6,11 @@ import {
 import type { PersistedGroupSession } from '../../domain/persistenza';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
-import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
+import {
+  base64UrlDecodedByteLength,
+  fromBase64Url,
+  toBase64Url,
+} from '../encoding/base64Url';
 import {
   identityDocument,
   sign,
@@ -22,7 +26,6 @@ import {
   isValidHybridKemCtB64,
   isValidHybridKemEkB64,
   isValidHybridSignatureB64,
-  isValidNonceB64,
   openAesGcmBytes,
   sealAesGcmBytes,
   verifyHybridIdentitySignature,
@@ -41,28 +44,57 @@ import {
 } from './sessioniSicure';
 
 const MAX_RECEIVER_KEYS_PER_SENDER = 2;
+const MAX_PENDING_SIBLING_OFFERS = 4;
 const PAIRWISE_STALL_TIMEOUT_MS = 5_000;
+const MIN_SIGMA_HANDSHAKE_CIPHERTEXT_BYTES = 5_400;
 
 export class ChiaveRicezioneGruppoAssenteError extends Error {
   constructor() {
     super('Chiave di ricezione del mittente assente.');
+    this.name = 'ChiaveRicezioneGruppoAssenteError';
+  }
+}
+
+export class PairwiseChannelNotReadyError extends Error {
+  constructor(message = 'Connessione sicura del gruppo non pronta.') {
+    super(message);
+    this.name = 'PairwiseChannelNotReadyError';
+  }
+}
+
+export class StalePairwiseFrameError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StalePairwiseFrameError';
   }
 }
 
 export type { PersistedGroupSession };
+
+type PendingSiblingOffer = {
+  skB64: string;
+  ekB64: string;
+  timestamp: number;
+  createdAt: number;
+};
 
 type SiblingPairwiseSession = {
   ready: boolean;
   initiating: boolean;
   startedAt?: number;
   lastOfferSentAt?: number;
-  offerEnvelope?: string;
-  ephKemSkB64?: string;
-  ephKemEkB64?: string;
-  offerNonce?: string;
-  offerTimestamp?: number;
+  pendingOffers: Map<string, PendingSiblingOffer>;
+  activeOfferTimestamp?: number;
+  peerOfferTimestamp?: number;
   peerEphKemEkB64?: string;
   aesKey?: CryptoKey;
+  previousAesKey?: CryptoKey;
+  previousAesKeyExpiresAt?: number;
+};
+
+type ExpectedPeerHandshake = {
+  sessionId: string;
+  expectedType: 'response' | 'confirm';
 };
 
 type GroupSessionState = {
@@ -70,6 +102,7 @@ type GroupSessionState = {
   ownDeviceId?: string;
   pairwise: Map<string, PeerSession>;
   pairwiseStartedAt: Map<string, number>;
+  pairwiseExpectedHandshake: Map<string, ExpectedPeerHandshake>;
   siblingPairwise: Map<string, SiblingPairwiseSession>;
   siblingReplayGuard: ReplayGuard;
   senderKey?: GroupSenderKey;
@@ -81,8 +114,6 @@ type GroupSessionState = {
 const SIBLING_KEY_SALT = new TextEncoder().encode(
   'tacitus/group-sibling-key/v5',
 );
-
-const siblingOfferTimestamps = createMonotonicTimestampGenerator();
 
 const encodeUtf8 = (value: string): Uint8Array =>
   new TextEncoder().encode(value);
@@ -254,6 +285,104 @@ const extractEnvelopeKeyId = (body: string): string | undefined => {
   return undefined;
 };
 
+const isValidBase64UrlLength = (
+  value: unknown,
+  length: number,
+  exact = true,
+): value is string => {
+  if (typeof value !== 'string') return false;
+  const decodedLength = base64UrlDecodedByteLength(value);
+  if (decodedLength === undefined) return false;
+  return exact ? decodedLength === length : decodedLength >= length;
+};
+
+const extractPeerHandshakeSessionId = (body: string): string | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'session_id' in parsed &&
+      isValidBase64UrlLength(parsed.session_id, 16, true)
+    ) {
+      return parsed.session_id;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+};
+
+const isStructurallyValidPeerHandshakeReply = (
+  parsed: unknown,
+): parsed is { type: 'response' | 'confirm'; session_id: string } => {
+  if (typeof parsed !== 'object' || parsed === null) return false;
+  const record = parsed as Record<string, unknown>;
+  if (Object.keys(record).length !== 6) return false;
+  if (
+    !isValidBase64UrlLength(record.session_id, 16, true) ||
+    !isValidBase64UrlLength(record.nonce, 12, true) ||
+    !isValidBase64UrlLength(
+      record.ciphertext,
+      MIN_SIGMA_HANDSHAKE_CIPHERTEXT_BYTES,
+      false,
+    )
+  ) {
+    return false;
+  }
+  if (record.type === 'response') {
+    return (
+      typeof record.hybrid_kem_ct === 'string' &&
+      base64UrlDecodedByteLength(record.hybrid_kem_ct) !== undefined &&
+      isValidHybridKemCtB64(record.hybrid_kem_ct) &&
+      typeof record.responder_ratchet_ek === 'string' &&
+      base64UrlDecodedByteLength(record.responder_ratchet_ek) !== undefined &&
+      isValidHybridKemEkB64(record.responder_ratchet_ek)
+    );
+  }
+  if (record.type === 'confirm') {
+    return (
+      typeof record.initiator_ratchet_ct === 'string' &&
+      base64UrlDecodedByteLength(record.initiator_ratchet_ct) !== undefined &&
+      isValidHybridKemCtB64(record.initiator_ratchet_ct) &&
+      typeof record.initiator_next_ek === 'string' &&
+      base64UrlDecodedByteLength(record.initiator_next_ek) !== undefined &&
+      isValidHybridKemEkB64(record.initiator_next_ek)
+    );
+  }
+  return false;
+};
+
+const pruneExpiredPendingSiblingOffers = (
+  session: SiblingPairwiseSession,
+  now = Date.now(),
+): void => {
+  for (const [nonce, offer] of Array.from(session.pendingOffers.entries())) {
+    if (
+      now - offer.createdAt > PAIRWISE_STALL_TIMEOUT_MS ||
+      (session.ready &&
+        session.activeOfferTimestamp !== undefined &&
+        offer.timestamp <= session.activeOfferTimestamp)
+    ) {
+      session.pendingOffers.delete(nonce);
+    }
+  }
+};
+
+const recordPendingSiblingOffer = (
+  session: SiblingPairwiseSession,
+  offerNonce: string,
+  entry: PendingSiblingOffer,
+): void => {
+  pruneExpiredPendingSiblingOffers(session, entry.createdAt);
+  session.pendingOffers.set(offerNonce, entry);
+  while (session.pendingOffers.size > MAX_PENDING_SIBLING_OFFERS) {
+    const oldestNonce = session.pendingOffers.keys().next().value;
+    if (oldestNonce === undefined) break;
+    session.pendingOffers.delete(oldestNonce);
+  }
+};
+
 export const createSessioniGruppo = (
   inviaPairwise: (
     groupId: GroupId,
@@ -264,6 +393,7 @@ export const createSessioniGruppo = (
   ) => void,
 ): GestoreSessioniGruppo => {
   const gruppi = new Map<GroupId, GroupSessionState>();
+  const siblingOfferTimestamps = createMonotonicTimestampGenerator();
 
   const isReady = (state: GroupSessionState): boolean => {
     const keyId = state.senderKey?.keyId();
@@ -285,8 +415,11 @@ export const createSessioniGruppo = (
     state.pairwise.get(targetKey)?.free();
     state.pairwise.delete(targetKey);
     state.pairwiseStartedAt.delete(targetKey);
+    state.pairwiseExpectedHandshake.delete(targetKey);
     const parsed = parseCompositePeerKey(targetKey);
-    state.siblingPairwise.delete(parsed.deviceId);
+    if (parsed.peerId === state.ownId) {
+      state.siblingPairwise.delete(parsed.deviceId);
+    }
     state.distributedKeyIds.delete(targetKey);
     state.receiverKeys.get(targetKey)?.forEach(key => key.free());
     state.receiverKeys.delete(targetKey);
@@ -299,6 +432,7 @@ export const createSessioniGruppo = (
         state.pairwise.get(key)?.free();
         state.pairwise.delete(key);
         state.pairwiseStartedAt.delete(key);
+        state.pairwiseExpectedHandshake.delete(key);
       }
     }
     for (const key of Array.from(state.distributedKeyIds.keys())) {
@@ -320,6 +454,7 @@ export const createSessioniGruppo = (
     state.pairwise.forEach(sessione => sessione.free());
     state.pairwise.clear();
     state.pairwiseStartedAt.clear();
+    state.pairwiseExpectedHandshake.clear();
     state.siblingPairwise.clear();
     state.siblingReplayGuard.clear();
     state.senderKey?.free();
@@ -354,10 +489,11 @@ export const createSessioniGruppo = (
     peerId: TacitusId,
     deviceId: string,
     sessione: PeerSession,
-  ) => {
+  ): string | undefined => {
     const body = sessione.takeOutbound();
     if (body)
       sendPairwiseToDevice(groupId, peerId, deviceId, 'handshake', body);
+    return body;
   };
 
   const distribuisciChiaveSibling = async (
@@ -372,7 +508,8 @@ export const createSessioniGruppo = (
     );
     const senderKey = state.senderKey;
     const sibling = state.siblingPairwise.get(siblingDeviceId);
-    if (!senderKey || !sibling?.ready || !sibling.aesKey) return;
+    const aesKey = sibling?.aesKey;
+    if (!senderKey || !sibling?.ready || !aesKey) return;
     const keyId = senderKey.keyId();
     if (state.distributedKeyIds.get(targetKey) === keyId) return;
     const localDeviceId = localDeviceIdOf(identita);
@@ -384,15 +521,12 @@ export const createSessioniGruppo = (
         localDeviceId,
         siblingDeviceId,
       );
-      const { iv, ciphertext } = await sealAesGcmBytes(
-        sibling.aesKey,
-        plaintext,
-        aad,
-      );
+      const { iv, ciphertext } = await sealAesGcmBytes(aesKey, plaintext, aad);
       if (
         gruppi.get(groupId) !== state ||
         state.senderKey?.keyId() !== keyId ||
-        state.siblingPairwise.get(siblingDeviceId) !== sibling
+        state.siblingPairwise.get(siblingDeviceId) !== sibling ||
+        sibling.aesKey !== aesKey
       ) {
         return;
       }
@@ -415,6 +549,64 @@ export const createSessioniGruppo = (
     }
   };
 
+  const sendFreshSiblingOffer = async (
+    identita: LocalIdentity,
+    groupId: GroupId,
+    state: GroupSessionState,
+    siblingDeviceId: string,
+    session: SiblingPairwiseSession,
+    allowReady = false,
+  ): Promise<boolean> => {
+    const localDeviceId = localDeviceIdOf(identita);
+    const kemPair = generateHybridKemPair();
+    const handshakeNonce = generateHandshakeNonce().b64;
+    const sessionTimestamp = siblingOfferTimestamps.next();
+    session.lastOfferSentAt = Date.now();
+    const signature = await sign(
+      identita,
+      siblingOfferPayload(
+        identita.tacitusId,
+        groupId,
+        localDeviceId,
+        siblingDeviceId,
+        kemPair.ekB64,
+        handshakeNonce,
+        sessionTimestamp,
+      ),
+    );
+    if (
+      gruppi.get(groupId) !== state ||
+      state.siblingPairwise.get(siblingDeviceId) !== session ||
+      (!allowReady && session.ready)
+    ) {
+      return false;
+    }
+    const offerEnvelope = JSON.stringify({
+      v: 5,
+      type: 'sibling.offer',
+      ephKemEk: kemPair.ekB64,
+      handshakeNonce,
+      sessionTimestamp,
+      signature: toBase64Url(signature),
+    });
+    const sentAt = Date.now();
+    recordPendingSiblingOffer(session, handshakeNonce, {
+      skB64: kemPair.skB64,
+      ekB64: kemPair.ekB64,
+      timestamp: sessionTimestamp,
+      createdAt: sentAt,
+    });
+    session.lastOfferSentAt = sentAt;
+    sendPairwiseToDevice(
+      groupId,
+      identita.tacitusId,
+      siblingDeviceId,
+      'handshake',
+      offerEnvelope,
+    );
+    return true;
+  };
+
   const ensureSiblingHandshake = (
     identita: LocalIdentity,
     groupId: GroupId,
@@ -422,7 +614,6 @@ export const createSessioniGruppo = (
     siblingDeviceId: string,
     force = false,
   ): void => {
-    const localDeviceId = localDeviceIdOf(identita);
     if (
       !force &&
       !shouldInitiatePairwise(identita, identita.tacitusId, siblingDeviceId)
@@ -434,51 +625,18 @@ export const createSessioniGruppo = (
       ready: false,
       initiating: true,
       startedAt: Date.now(),
+      pendingOffers: new Map(),
     };
     state.siblingPairwise.set(siblingDeviceId, session);
     void (async () => {
       try {
-        const kemPair = generateHybridKemPair();
-        const handshakeNonce = generateHandshakeNonce().b64;
-        const sessionTimestamp = siblingOfferTimestamps.next();
-        const signature = await sign(
+        await sendFreshSiblingOffer(
           identita,
-          siblingOfferPayload(
-            identita.tacitusId,
-            groupId,
-            localDeviceId,
-            siblingDeviceId,
-            kemPair.ekB64,
-            handshakeNonce,
-            sessionTimestamp,
-          ),
-        );
-        if (
-          gruppi.get(groupId) !== state ||
-          state.siblingPairwise.get(siblingDeviceId) !== session
-        ) {
-          return;
-        }
-        const offerEnvelope = JSON.stringify({
-          v: 5,
-          type: 'sibling.offer',
-          ephKemEk: kemPair.ekB64,
-          handshakeNonce,
-          sessionTimestamp,
-          signature: toBase64Url(signature),
-        });
-        session.ephKemSkB64 = kemPair.skB64;
-        session.ephKemEkB64 = kemPair.ekB64;
-        session.offerNonce = handshakeNonce;
-        session.offerTimestamp = sessionTimestamp;
-        session.offerEnvelope = offerEnvelope;
-        session.lastOfferSentAt = Date.now();
-        sendPairwiseToDevice(
           groupId,
-          identita.tacitusId,
+          state,
           siblingDeviceId,
-          'handshake',
-          offerEnvelope,
+          session,
+          false,
         );
       } catch {
         if (state.siblingPairwise.get(siblingDeviceId) === session) {
@@ -505,7 +663,10 @@ export const createSessioniGruppo = (
     if (kind === 'sender_key') {
       const sibling = state.siblingPairwise.get(fromDeviceId);
       if (!sibling?.ready || !sibling.aesKey) {
-        throw new Error('Connessione sicura del gruppo non pronta.');
+        throw new PairwiseChannelNotReadyError();
+      }
+      if (sibling.pendingOffers.size > 0) {
+        pruneExpiredPendingSiblingOffers(sibling);
       }
       const parsed: unknown = JSON.parse(body);
       if (
@@ -526,12 +687,32 @@ export const createSessioniGruppo = (
         fromDeviceId,
         localDeviceId,
       );
-      const plaintext = await openAesGcmBytes(
-        sibling.aesKey,
-        fromBase64Url(parsed.iv),
-        fromBase64Url(parsed.ct),
-        aad,
-      );
+      const iv = fromBase64Url(parsed.iv);
+      const ct = fromBase64Url(parsed.ct);
+      let plaintext: Uint8Array;
+      try {
+        plaintext = await openAesGcmBytes(sibling.aesKey, iv, ct, aad);
+        sibling.previousAesKey = undefined;
+        sibling.previousAesKeyExpiresAt = undefined;
+      } catch (primaryErr) {
+        const now = Date.now();
+        if (
+          sibling.previousAesKey &&
+          sibling.previousAesKeyExpiresAt !== undefined &&
+          now <= sibling.previousAesKeyExpiresAt
+        ) {
+          plaintext = await openAesGcmBytes(
+            sibling.previousAesKey,
+            iv,
+            ct,
+            aad,
+          );
+        } else {
+          sibling.previousAesKey = undefined;
+          sibling.previousAesKeyExpiresAt = undefined;
+          throw primaryErr;
+        }
+      }
       const distributionJson = new TextDecoder().decode(plaintext);
       const receiverKey = GroupReceiverKey.fromDistributionJson(
         groupId,
@@ -550,8 +731,7 @@ export const createSessioniGruppo = (
       parsed.v !== 5 ||
       !('type' in parsed) ||
       !('handshakeNonce' in parsed) ||
-      typeof parsed.handshakeNonce !== 'string' ||
-      !isValidNonceB64(parsed.handshakeNonce) ||
+      !isValidBase64UrlLength(parsed.handshakeNonce, 16, true) ||
       !('signature' in parsed) ||
       typeof parsed.signature !== 'string' ||
       !isValidHybridSignatureB64(parsed.signature)
@@ -561,6 +741,7 @@ export const createSessioniGruppo = (
 
     if (parsed.type === 'sibling.offer') {
       if (
+        Object.keys(parsed).length !== 6 ||
         !('ephKemEk' in parsed) ||
         typeof parsed.ephKemEk !== 'string' ||
         !isValidHybridKemEkB64(parsed.ephKemEk) ||
@@ -570,44 +751,6 @@ export const createSessioniGruppo = (
         parsed.sessionTimestamp < 1
       ) {
         throw new Error('Richiesta di verifica dispositivo non valida.');
-      }
-      const existing = state.siblingPairwise.get(fromDeviceId);
-      if (
-        existing &&
-        !existing.ready &&
-        existing.initiating &&
-        shouldInitiatePairwise(identita, identita.tacitusId, fromDeviceId)
-      ) {
-        const now = Date.now();
-        if (
-          existing.offerEnvelope &&
-          now - (existing.lastOfferSentAt ?? 0) >= 150
-        ) {
-          existing.lastOfferSentAt = now;
-          sendPairwiseToDevice(
-            groupId,
-            identita.tacitusId,
-            fromDeviceId,
-            'handshake',
-            existing.offerEnvelope,
-          );
-        }
-        return { prontaPairwise: false, pronto: isReady(state) };
-      }
-      const nonceKey = `${fromDeviceId}:${parsed.handshakeNonce}`;
-      if (state.siblingReplayGuard.hasNonce(nonceKey)) {
-        throw new Error('Offerta di handshake già utilizzata.');
-      }
-      if (
-        !state.siblingReplayGuard.isTimestampFresh(
-          fromDeviceId,
-          parsed.sessionTimestamp,
-        )
-      ) {
-        throw new Error('Offerta di handshake scaduta.');
-      }
-      if (existing?.ready && existing.peerEphKemEkB64 === parsed.ephKemEk) {
-        throw new Error('Offerta di handshake già attiva.');
       }
       const validSig = verifyOwnIdentitySignature(
         identita.publicKey,
@@ -625,11 +768,92 @@ export const createSessioniGruppo = (
       if (!validSig) {
         throw new Error('Verifica dispositivo gemello non riuscita.');
       }
+      const nonceKey = `${fromDeviceId}:${parsed.handshakeNonce}`;
+      if (state.siblingReplayGuard.hasNonce(nonceKey)) {
+        throw new StalePairwiseFrameError(
+          'Offerta di handshake già utilizzata.',
+        );
+      }
+      if (
+        !state.siblingReplayGuard.isTimestampFresh(
+          fromDeviceId,
+          parsed.sessionTimestamp,
+        )
+      ) {
+        throw new StalePairwiseFrameError('Offerta di handshake scaduta.');
+      }
+      const existing = state.siblingPairwise.get(fromDeviceId);
+      const isCanonicalInitiator = shouldInitiatePairwise(
+        identita,
+        identita.tacitusId,
+        fromDeviceId,
+      );
+      if (
+        !isCanonicalInitiator &&
+        existing?.ready &&
+        existing.peerEphKemEkB64 === parsed.ephKemEk
+      ) {
+        throw new StalePairwiseFrameError('Offerta di handshake già attiva.');
+      }
       state.siblingReplayGuard.recordNonce(nonceKey);
       state.siblingReplayGuard.recordTimestamp(
         fromDeviceId,
         parsed.sessionTimestamp,
       );
+      if (isCanonicalInitiator) {
+        if (existing) {
+          const now = Date.now();
+          pruneExpiredPendingSiblingOffers(existing, now);
+          if (
+            existing.lastOfferSentAt === undefined ||
+            now - existing.lastOfferSentAt >= 150
+          ) {
+            existing.lastOfferSentAt = now;
+            await sendFreshSiblingOffer(
+              identita,
+              groupId,
+              state,
+              fromDeviceId,
+              existing,
+              true,
+            );
+          }
+          return {
+            prontaPairwise:
+              gruppi.get(groupId) === state &&
+              state.siblingPairwise.get(fromDeviceId)?.ready === true,
+            pronto: gruppi.get(groupId) === state && isReady(state),
+          };
+        }
+        const session: SiblingPairwiseSession = {
+          ready: false,
+          initiating: true,
+          startedAt: Date.now(),
+          pendingOffers: new Map(),
+        };
+        state.siblingPairwise.set(fromDeviceId, session);
+        try {
+          await sendFreshSiblingOffer(
+            identita,
+            groupId,
+            state,
+            fromDeviceId,
+            session,
+            false,
+          );
+        } catch (reason) {
+          if (state.siblingPairwise.get(fromDeviceId) === session) {
+            state.siblingPairwise.delete(fromDeviceId);
+          }
+          throw reason;
+        }
+        return {
+          prontaPairwise:
+            gruppi.get(groupId) === state &&
+            state.siblingPairwise.get(fromDeviceId)?.ready === true,
+          pronto: gruppi.get(groupId) === state && isReady(state),
+        };
+      }
       const answerNonce = generateHandshakeNonce().b64;
       const info = siblingHkdfInfo({
         tacitusId: identita.tacitusId,
@@ -660,11 +884,32 @@ export const createSessioniGruppo = (
       if (gruppi.get(groupId) !== state) {
         return { prontaPairwise: false, pronto: false };
       }
+      const latestExisting = state.siblingPairwise.get(fromDeviceId);
+      if (
+        latestExisting?.peerOfferTimestamp !== undefined &&
+        parsed.sessionTimestamp < latestExisting.peerOfferTimestamp
+      ) {
+        return {
+          prontaPairwise: latestExisting.ready,
+          pronto: isReady(state),
+        };
+      }
+      const previousAesKey = latestExisting?.ready
+        ? latestExisting.aesKey
+        : undefined;
       state.siblingPairwise.set(fromDeviceId, {
         ready: true,
         initiating: false,
         aesKey,
+        ...(previousAesKey
+          ? {
+              previousAesKey,
+              previousAesKeyExpiresAt: Date.now() + PAIRWISE_STALL_TIMEOUT_MS,
+            }
+          : {}),
         peerEphKemEkB64: parsed.ephKemEk,
+        peerOfferTimestamp: parsed.sessionTimestamp,
+        pendingOffers: new Map(),
       });
       state.distributedKeyIds.delete(senderCompositeKey);
       sendPairwiseToDevice(
@@ -687,32 +932,33 @@ export const createSessioniGruppo = (
 
     if (parsed.type === 'sibling.answer') {
       if (
+        Object.keys(parsed).length !== 6 ||
         !('ephKemCt' in parsed) ||
         typeof parsed.ephKemCt !== 'string' ||
-        !isValidHybridKemCtB64(parsed.ephKemCt)
+        !isValidHybridKemCtB64(parsed.ephKemCt) ||
+        !('offerNonce' in parsed) ||
+        !isValidBase64UrlLength(parsed.offerNonce, 16, true)
       ) {
         throw new Error('Risposta di verifica dispositivo non valida.');
-      }
-      const session = state.siblingPairwise.get(fromDeviceId);
-      if (
-        !session ||
-        session.ready ||
-        !session.ephKemSkB64 ||
-        !session.ephKemEkB64 ||
-        !session.offerNonce
-      ) {
-        throw new Error('Risposta di verifica dispositivo inattesa.');
-      }
-      if (
-        !('offerNonce' in parsed) ||
-        typeof parsed.offerNonce !== 'string' ||
-        parsed.offerNonce !== session.offerNonce
-      ) {
-        throw new Error('Risposta di verifica dispositivo non corrispondente.');
       }
       const answerNonceKey = `${fromDeviceId}:ans:${parsed.handshakeNonce}`;
       if (state.siblingReplayGuard.hasNonce(answerNonceKey)) {
         throw new Error('Risposta di verifica dispositivo già utilizzata.');
+      }
+      const session = state.siblingPairwise.get(fromDeviceId);
+      if (!session) {
+        throw new StalePairwiseFrameError(
+          'Risposta di verifica dispositivo inattesa.',
+        );
+      }
+      if (session.ready) {
+        pruneExpiredPendingSiblingOffers(session);
+      }
+      const matched = session.pendingOffers.get(parsed.offerNonce);
+      if (!matched) {
+        throw new StalePairwiseFrameError(
+          'Risposta di verifica dispositivo non corrispondente.',
+        );
       }
       const validSig = verifyOwnIdentitySignature(
         identita.publicKey,
@@ -722,9 +968,9 @@ export const createSessioniGruppo = (
           fromDeviceId,
           localDeviceId,
           parsed.ephKemCt,
-          session.ephKemEkB64,
+          matched.ekB64,
           parsed.handshakeNonce,
-          session.offerNonce,
+          parsed.offerNonce,
         ),
         parsed.signature,
       );
@@ -737,28 +983,56 @@ export const createSessioniGruppo = (
         groupId,
         ownDeviceId: localDeviceId,
         peerDeviceId: fromDeviceId,
-        offerNonce: session.offerNonce,
+        offerNonce: parsed.offerNonce,
         answerNonce: parsed.handshakeNonce,
       });
       const aesKey = await decapsulateHybridAesGcmKey({
-        ownSkB64: session.ephKemSkB64,
+        ownSkB64: matched.skB64,
         peerCtB64: parsed.ephKemCt,
         salt: SIBLING_KEY_SALT,
         info,
       });
-      if (
-        gruppi.get(groupId) !== state ||
-        state.siblingPairwise.get(fromDeviceId) !== session
-      ) {
+      if (gruppi.get(groupId) !== state) {
         return { prontaPairwise: false, pronto: false };
       }
-      session.ready = true;
-      session.aesKey = aesKey;
-      session.ephKemSkB64 = undefined;
-      session.ephKemEkB64 = undefined;
-      session.offerEnvelope = undefined;
-      await distribuisciChiaveSibling(groupId, state, identita, fromDeviceId);
-      return { prontaPairwise: true, pronto: isReady(state) };
+      if (state.siblingPairwise.get(fromDeviceId) !== session) {
+        return {
+          prontaPairwise:
+            state.siblingPairwise.get(fromDeviceId)?.ready === true,
+          pronto: isReady(state),
+        };
+      }
+      session.pendingOffers.delete(parsed.offerNonce);
+      const completedAt = Date.now();
+      for (const [nonce, offer] of Array.from(
+        session.pendingOffers.entries(),
+      )) {
+        if (
+          offer.timestamp <= matched.timestamp ||
+          completedAt - offer.createdAt > PAIRWISE_STALL_TIMEOUT_MS
+        ) {
+          session.pendingOffers.delete(nonce);
+        }
+      }
+      if (
+        !session.ready ||
+        matched.timestamp >= (session.activeOfferTimestamp ?? 0)
+      ) {
+        if (session.ready && session.aesKey) {
+          session.previousAesKey = session.aesKey;
+          session.previousAesKeyExpiresAt =
+            Date.now() + PAIRWISE_STALL_TIMEOUT_MS;
+        }
+        session.ready = true;
+        session.aesKey = aesKey;
+        session.activeOfferTimestamp = matched.timestamp;
+        state.distributedKeyIds.delete(senderCompositeKey);
+        await distribuisciChiaveSibling(groupId, state, identita, fromDeviceId);
+      }
+      return {
+        prontaPairwise: gruppi.get(groupId) === state && session.ready,
+        pronto: gruppi.get(groupId) === state && isReady(state),
+      };
     }
 
     throw new Error('Richiesta di verifica dispositivo non valida.');
@@ -879,6 +1153,7 @@ export const createSessioniGruppo = (
         ownDeviceId: localDevice,
         pairwise: new Map(),
         pairwiseStartedAt: new Map(),
+        pairwiseExpectedHandshake: new Map(),
         siblingPairwise: new Map(),
         siblingReplayGuard: createReplayGuard(),
         distributedKeyIds: new Map(),
@@ -991,7 +1266,23 @@ export const createSessioniGruppo = (
           );
           state.pairwise.set(targetKey, sessione);
           state.pairwiseStartedAt.set(targetKey, Date.now());
-          inviaHandshakeInUscita(groupId, peerId, deviceId, sessione);
+          const outbound = inviaHandshakeInUscita(
+            groupId,
+            peerId,
+            deviceId,
+            sessione,
+          );
+          const sessionId = outbound
+            ? extractPeerHandshakeSessionId(outbound)
+            : undefined;
+          if (sessionId) {
+            state.pairwiseExpectedHandshake.set(targetKey, {
+              sessionId,
+              expectedType: 'response',
+            });
+          } else {
+            state.pairwiseExpectedHandshake.delete(targetKey);
+          }
         } catch {
           eliminaPeerDevice(state, targetKey);
           continue;
@@ -1038,7 +1329,7 @@ export const createSessioniGruppo = (
     if (kind === 'sender_key') {
       const sessione = state.pairwise.get(senderCompositeKey);
       if (!sessione?.ready) {
-        throw new Error('Connessione sicura del gruppo non pronta.');
+        throw new PairwiseChannelNotReadyError();
       }
       const decrypted = parseMessaggioDecifrato(sessione.decrypt(body));
       if (!decrypted.content) {
@@ -1064,6 +1355,7 @@ export const createSessioniGruppo = (
         parsed !== null &&
         'type' in parsed &&
         parsed.type === 'offer';
+      const isValidReply = isStructurallyValidPeerHandshakeReply(parsed);
       if (isOffer) {
         if (
           existing &&
@@ -1082,12 +1374,45 @@ export const createSessioniGruppo = (
         sessione = nextSessione;
         state.pairwise.set(senderCompositeKey, sessione);
         state.pairwiseStartedAt.set(senderCompositeKey, Date.now());
+        const offerSessionId = extractPeerHandshakeSessionId(body);
+        if (offerSessionId) {
+          state.pairwiseExpectedHandshake.set(senderCompositeKey, {
+            sessionId: offerSessionId,
+            expectedType: 'confirm',
+          });
+        } else {
+          state.pairwiseExpectedHandshake.delete(senderCompositeKey);
+        }
         shouldCleanupOnFailure = true;
       } else if (!sessione) {
+        if (isValidReply) {
+          throw new StalePairwiseFrameError('Offerta di handshake inattesa.');
+        }
         throw new Error('Offerta di handshake inattesa.');
       } else if (wasReady) {
+        if (isValidReply) {
+          throw new StalePairwiseFrameError(
+            'Frame di handshake inatteso su sessione pronta.',
+          );
+        }
         throw new Error('Frame di handshake inatteso su sessione pronta.');
       } else {
+        if (!isValidReply) {
+          throw new Error('Frame di handshake non valido.');
+        }
+        const expected =
+          state.pairwiseExpectedHandshake.get(senderCompositeKey);
+        if (!expected) {
+          throw new Error('Stato di handshake inatteso.');
+        }
+        if (parsed.session_id !== expected.sessionId) {
+          throw new StalePairwiseFrameError(
+            'Frame di handshake per sessione precedente.',
+          );
+        }
+        if (parsed.type !== expected.expectedType) {
+          throw new Error('Frame di handshake non atteso in questo stato.');
+        }
         shouldCleanupOnFailure = true;
         sessione.receiveHandshake(body);
       }
@@ -1103,6 +1428,17 @@ export const createSessioniGruppo = (
           state.pairwise.get(senderCompositeKey) !== sessione ||
           !stillAllowed
         ) {
+          if (
+            !stillAllowed &&
+            gruppi.get(groupId) === state &&
+            state.pairwise.get(senderCompositeKey) === sessione
+          ) {
+            sessione.free();
+            state.pairwise.delete(senderCompositeKey);
+            state.pairwiseStartedAt.delete(senderCompositeKey);
+            state.pairwiseExpectedHandshake.delete(senderCompositeKey);
+            state.distributedKeyIds.delete(senderCompositeKey);
+          }
           return { prontaPairwise: false, pronto: isReady(state) };
         }
         sessione.completeSignature(signature);
@@ -1111,6 +1447,7 @@ export const createSessioniGruppo = (
       inviaHandshakeInUscita(groupId, fromId, fromDeviceId, sessione);
       if (sessione.ready) {
         state.pairwiseStartedAt.delete(senderCompositeKey);
+        state.pairwiseExpectedHandshake.delete(senderCompositeKey);
         distribuisciChiave(groupId, state, fromId, fromDeviceId);
       }
       return { prontaPairwise: sessione.ready, pronto: isReady(state) };
@@ -1123,6 +1460,7 @@ export const createSessioniGruppo = (
         sessione?.free();
         state.pairwise.delete(senderCompositeKey);
         state.pairwiseStartedAt.delete(senderCompositeKey);
+        state.pairwiseExpectedHandshake.delete(senderCompositeKey);
         state.distributedKeyIds.delete(senderCompositeKey);
       }
       throw reason;
@@ -1141,19 +1479,22 @@ export const createSessioniGruppo = (
   ): boolean => {
     const state = gruppi.get(groupId);
     if (!state) return false;
+    const isOwnIdentity =
+      state.ownId !== undefined
+        ? peerId === state.ownId
+        : !state.lastSyncedPeers.has(peerId);
     if (deviceId !== undefined) {
       return (
         state.pairwise.get(formatCompositePeerKey(peerId, deviceId))?.ready ===
           true ||
-        (!state.lastSyncedPeers.has(peerId) &&
-          state.siblingPairwise.get(deviceId)?.ready === true)
+        (isOwnIdentity && state.siblingPairwise.get(deviceId)?.ready === true)
       );
     }
     const prefix = compositePeerPrefix(peerId);
     for (const [key, sessione] of state.pairwise.entries()) {
       if (key.startsWith(prefix) && sessione.ready) return true;
     }
-    if (!state.lastSyncedPeers.has(peerId)) {
+    if (isOwnIdentity) {
       for (const sibling of state.siblingPairwise.values()) {
         if (sibling.ready) return true;
       }
@@ -1211,18 +1552,36 @@ export const createSessioniGruppo = (
       existing.free();
       state.pairwise.delete(targetKey);
       state.pairwiseStartedAt.delete(targetKey);
+      state.pairwiseExpectedHandshake.delete(targetKey);
       state.distributedKeyIds.delete(targetKey);
     }
     try {
       const sessione = PeerSession.start(identityDocument(identita), peerId);
       state.pairwise.set(targetKey, sessione);
       state.pairwiseStartedAt.set(targetKey, Date.now());
-      inviaHandshakeInUscita(groupId, peerId, deviceId, sessione);
+      const outbound = inviaHandshakeInUscita(
+        groupId,
+        peerId,
+        deviceId,
+        sessione,
+      );
+      const sessionId = outbound
+        ? extractPeerHandshakeSessionId(outbound)
+        : undefined;
+      if (sessionId) {
+        state.pairwiseExpectedHandshake.set(targetKey, {
+          sessionId,
+          expectedType: 'response',
+        });
+      } else {
+        state.pairwiseExpectedHandshake.delete(targetKey);
+      }
       return true;
     } catch {
       state.pairwise.get(targetKey)?.free();
       state.pairwise.delete(targetKey);
       state.pairwiseStartedAt.delete(targetKey);
+      state.pairwiseExpectedHandshake.delete(targetKey);
       return false;
     }
   };
@@ -1298,6 +1657,7 @@ export const createSessioniGruppo = (
         ownDeviceId: localDeviceIdOf(identita),
         pairwise: new Map(),
         pairwiseStartedAt: new Map(),
+        pairwiseExpectedHandshake: new Map(),
         siblingPairwise: new Map(),
         siblingReplayGuard: createReplayGuard(),
         distributedKeyIds: new Map(),

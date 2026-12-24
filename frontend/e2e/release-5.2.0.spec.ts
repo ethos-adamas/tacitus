@@ -420,4 +420,140 @@ test.describe('Tacitus 5.2.0 — Onboarding, Frictionless Contact Exchange & Sta
       await alice.context.close();
     }
   });
+
+  test('Scenario 4 — SettingsPopover focuses dialog container, restores focus on Escape, blocks tap-through on Nickname, and matches authenticated AppHeader', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(60_000);
+    const consoleErrors = attachConsoleRecorder(page);
+
+    // Given: a visitor lands on the unauthenticated IdentitySetup screen with a resolved theme
+    await page.goto('/');
+    const nicknameInput = page.getByLabel('Nickname', { exact: true });
+    await expect(nicknameInput).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-theme',
+      /^(?:light|dark|retro|evangelion)$/,
+    );
+    const initialTheme = await page.locator('html').getAttribute('data-theme');
+    const settingsTrigger = page.getByRole('button', {
+      name: 'Impostazioni Tacitus',
+      exact: true,
+    });
+
+    // When: the visitor opens "Impostazioni Tacitus"
+    await settingsTrigger.click();
+
+    // Then: dialog "Impostazioni Tacitus" is visible and focused, NOT the Tema <select>
+    const panel = page.getByRole('dialog', { name: 'Impostazioni Tacitus' });
+    const temaSelect = panel.getByRole('combobox', {
+      name: 'Tema',
+      exact: true,
+    });
+    await expect(panel).toBeVisible();
+    await expect(temaSelect).toBeVisible();
+    await expect(panel).toBeFocused();
+    await expect(temaSelect).not.toBeFocused();
+    const activeFocusState = await page.evaluate(() => {
+      const active = document.activeElement;
+      return {
+        isPanel: Boolean(active?.classList.contains('settings-panel')),
+        isSelect: active?.tagName === 'SELECT',
+      };
+    });
+    expect(activeFocusState).toEqual({ isPanel: true, isSelect: false });
+
+    // When: the visitor presses Tab to move focus into the Tema <select> and selects a theme
+    await page.keyboard.press('Tab');
+    await expect(temaSelect).toBeFocused();
+    const targetTheme: Theme = initialTheme === 'dark' ? 'light' : 'dark';
+    await temaSelect.selectOption(targetTheme);
+
+    // Then: the selected theme is applied cleanly
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-theme',
+      targetTheme,
+    );
+    await expect(temaSelect).toHaveValue(targetTheme);
+
+    // When: the visitor presses Escape
+    await page.keyboard.press('Escape');
+
+    // Then: .settings-panel closes cleanly and restores focus to the trigger button
+    await expect(panel).toHaveCount(0);
+    await expect(settingsTrigger).toBeFocused();
+
+    // When: the visitor re-opens Impostazioni Tacitus and taps/clicks the coordinates of Nickname underneath (outside .settings-panel)
+    await settingsTrigger.click();
+    await expect(panel).toBeVisible();
+    await expect(panel).toBeFocused();
+    const nicknameBox = await nicknameInput.boundingBox();
+    const panelBox = await panel.boundingBox();
+    expect(nicknameBox).not.toBeNull();
+    expect(panelBox).not.toBeNull();
+    const tapX = nicknameBox!.x + nicknameBox!.width / 2;
+    const tapY = nicknameBox!.y + nicknameBox!.height / 2;
+    const overlapsPanel =
+      tapX >= panelBox!.x &&
+      tapX <= panelBox!.x + panelBox!.width &&
+      tapY >= panelBox!.y &&
+      tapY <= panelBox!.y + panelBox!.height;
+    expect(overlapsPanel).toBe(false);
+
+    if (testInfo.project.use.hasTouch) {
+      await page.touchscreen.tap(tapX, tapY);
+    } else {
+      await page.mouse.click(tapX, tapY);
+    }
+
+    // Then: .settings-panel closes AND Nickname is NOT focused (zero iOS tap-through)
+    await expect(panel).toHaveCount(0);
+    await expect(nicknameInput).not.toBeFocused();
+
+    // When: the visitor creates an identity and opens authenticated AppHeader's Impostazioni
+    await nicknameInput.fill('alice_pop521');
+    await page.getByRole('button', { name: 'Crea identità' }).click();
+    await expect(page.locator('footer.local-identity')).toHaveAttribute(
+      'data-connection',
+      'online',
+      { timeout: 20_000 },
+    );
+    const headerSettingsTrigger = page.getByLabel('Impostazioni', {
+      exact: true,
+    });
+    await headerSettingsTrigger.click();
+
+    // Then: authenticated AppHeader's SettingsPopover dialog receives focus, NOT any child select or button
+    const authPanel = page.getByRole('dialog', {
+      name: 'Impostazioni Tacitus',
+    });
+    await expect(authPanel).toBeVisible();
+    await expect(authPanel).toBeFocused();
+    const authFocusState = await page.evaluate(() => {
+      const active = document.activeElement;
+      return {
+        isPanel: Boolean(active?.classList.contains('settings-panel')),
+        isSelect: active?.tagName === 'SELECT',
+        isButton: active?.tagName === 'BUTTON',
+      };
+    });
+    expect(authFocusState).toEqual({
+      isPanel: true,
+      isSelect: false,
+      isButton: false,
+    });
+
+    await page.keyboard.press('Escape');
+    await expect(authPanel).toHaveCount(0);
+    await expect(headerSettingsTrigger).toBeFocused();
+
+    // And: re-opening and clicking the Impostazioni trigger again toggles it closed cleanly (trigger cutout active)
+    await headerSettingsTrigger.click();
+    await expect(authPanel).toBeVisible();
+    await headerSettingsTrigger.click();
+    await expect(authPanel).toHaveCount(0);
+    expect(consoleErrors).toEqual([]);
+  });
 });

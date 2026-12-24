@@ -70,7 +70,8 @@ export type GruppiListenerContext = {
   pendingGroupPins: Map<string, PendingGroupPin>;
   pairwiseQueue: SerialKeyedQueue;
   pendingPairwiseTasks: Map<string, number>;
-  lastMissingKeyRepairAt: Map<string, number>;
+  lastPairwiseRepairAt: Map<string, number>;
+  lastHandshakeGraceAt: Map<string, number>;
   isDrainingOfflineQueue: () => boolean;
   setDrainingOfflineQueue: (value: boolean) => void;
   captureToken: (groupId: GroupId) => SyncToken;
@@ -119,7 +120,8 @@ export const createGruppiListenerContext = (
   const pendingGroupPins = new Map<string, PendingGroupPin>();
   const pairwiseQueue = createSerialKeyedQueue();
   const pendingPairwiseTasks = new Map<string, number>();
-  const lastMissingKeyRepairAt = new Map<string, number>();
+  const lastPairwiseRepairAt = new Map<string, number>();
+  const lastHandshakeGraceAt = new Map<string, number>();
   const groupGenerations = new Map<GroupId, number>();
   let globalGeneration = 0;
   let drainingOfflineQueue = false;
@@ -192,8 +194,11 @@ export const createGruppiListenerContext = (
       if (item.groupId === groupId) pendingGroupPins.delete(key);
     });
     const repairPrefix = `${groupId}:`;
-    for (const key of Array.from(lastMissingKeyRepairAt.keys())) {
-      if (key.startsWith(repairPrefix)) lastMissingKeyRepairAt.delete(key);
+    for (const key of Array.from(lastPairwiseRepairAt.keys())) {
+      if (key.startsWith(repairPrefix)) lastPairwiseRepairAt.delete(key);
+    }
+    for (const key of Array.from(lastHandshakeGraceAt.keys())) {
+      if (key.startsWith(repairPrefix)) lastHandshakeGraceAt.delete(key);
     }
     groupGenerations.set(groupId, (groupGenerations.get(groupId) ?? 0) + 1);
   };
@@ -204,7 +209,8 @@ export const createGruppiListenerContext = (
     pendingGroupSent.clear();
     pendingGroupReactions.clear();
     pendingGroupPins.clear();
-    lastMissingKeyRepairAt.clear();
+    lastPairwiseRepairAt.clear();
+    lastHandshakeGraceAt.clear();
     globalGeneration += 1;
   };
 
@@ -214,7 +220,7 @@ export const createGruppiListenerContext = (
     fromDeviceId: string | undefined,
     task: () => Promise<void>,
   ) => {
-    const key = `${groupId}:${peerId}:${fromDeviceId ?? LEGACY_DEVICE_ID}`;
+    const key = `${groupId}:${peerId}:${fromDeviceId || LEGACY_DEVICE_ID}`;
     return pairwiseQueue.enqueue(key, task);
   };
 
@@ -248,7 +254,8 @@ export const createGruppiListenerContext = (
     pendingGroupPins,
     pairwiseQueue,
     pendingPairwiseTasks,
-    lastMissingKeyRepairAt,
+    lastPairwiseRepairAt,
+    lastHandshakeGraceAt,
     isDrainingOfflineQueue: () => drainingOfflineQueue,
     setDrainingOfflineQueue: value => {
       drainingOfflineQueue = value;

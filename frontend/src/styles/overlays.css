@@ -265,6 +265,14 @@
 }
 
 /* Settings popover & dialogs. Radix owns focus, portals, dismissal and semantics. */
+.settings-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+  background: transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+
 .settings-panel {
   width: min(360px, calc(100vw - 32px));
   max-height: min(
@@ -287,6 +295,15 @@
   border-radius: var(--radius-panel);
   background: var(--surface);
   box-shadow: var(--overlay-shadow);
+}
+
+.settings-panel:focus {
+  outline: none;
+}
+
+.settings-panel:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .settings-heading {
@@ -1545,8 +1562,13 @@
   .reaction-bar,
   .unread-reaction-jump,
   .new-messages-jump,
-  .reaction-details-popover {
+  .reaction-details-popover,
+  .settings-panel {
     border: 1px solid ButtonText;
+  }
+
+  .settings-panel:focus-visible {
+    outline: 2px solid Highlight;
   }
 
   .group-member-row,
