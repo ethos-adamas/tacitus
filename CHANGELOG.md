@@ -2,6 +2,13 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.2.1
+
+Tacitus 5.2.1 corregge due fastidi emersi nell'uso reale tra smartphone e computer: il menu del tema che si apriva da solo toccando le impostazioni su iPhone e l'avviso di errore sui gruppi all'apertura dell'app su un secondo dispositivo.
+
+- **Impostazioni su smartphone pulite e senza aperture involontarie**: toccare l'icona delle impostazioni su iPhone e smartphone non apre più automaticamente il menu a tendina del tema, e toccare fuori dal pannello lo chiude in modo pulito senza attivare per sbaglio i campi o i pulsanti sottostanti (come il campo *Nickname* o l'elenco delle chat).
+- **Passaggio fluido tra smartphone e browser nei gruppi**: risolto l'avviso *Impossibile completare la protezione del gruppo.* che poteva comparire aprendo Tacitus dal browser subito dopo averlo usato sullo smartphone, rendendo il riallineamento cifrato tra i tuoi dispositivi nei gruppi silenzioso e automatico.
+
 ## 5.2.0
 
 Tacitus 5.2.0 rende molto più semplice iniziare a scrivere a qualcuno fin dal primo accesso e consolida la stabilità e la sicurezza quotidiana dell'app tra contatti, gruppi, chiamate, blocco con passcode e sincronizzazione multi-dispositivo.
