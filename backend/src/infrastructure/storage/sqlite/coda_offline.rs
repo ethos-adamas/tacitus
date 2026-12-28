@@ -619,9 +619,7 @@ fn drena_filtrato(
             )?;
             stmt.execute(params![destinatario.as_str(), ora])?
         };
-        let mut voci = Vec::new();
-        let mut corrotti = Vec::new();
-        let raw_rows: Vec<(i64, String)> = match (solo_dispositivo, solo_gruppo) {
+        let (voci, corrotti) = match (solo_dispositivo, solo_gruppo) {
             (None, None) => {
                 let mut stmt = tx.prepare_cached(
                     "SELECT id, payload_json
@@ -629,10 +627,7 @@ fn drena_filtrato(
                      WHERE recipient_id = ?1
                      ORDER BY id ASC",
                 )?;
-                let rows = stmt.query_map(params![destinatario.as_str()], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })?;
-                rows.collect::<Result<Vec<_>, _>>()?
+                leggi_voci_coda(stmt.query(params![destinatario.as_str()])?)?
             }
             (Some(dev), None) => {
                 let mut stmt = tx.prepare_cached(
@@ -642,10 +637,7 @@ fn drena_filtrato(
                        AND (target_device_id IS NULL OR target_device_id = ?2)
                      ORDER BY id ASC",
                 )?;
-                let rows = stmt.query_map(params![destinatario.as_str(), dev.as_str()], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })?;
-                rows.collect::<Result<Vec<_>, _>>()?
+                leggi_voci_coda(stmt.query(params![destinatario.as_str(), dev.as_str()])?)?
             }
             (None, Some(gid)) => {
                 let mut stmt = tx.prepare_cached(
@@ -654,10 +646,7 @@ fn drena_filtrato(
                      WHERE recipient_id = ?1 AND group_id = ?2
                      ORDER BY id ASC",
                 )?;
-                let rows = stmt.query_map(params![destinatario.as_str(), gid], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })?;
-                rows.collect::<Result<Vec<_>, _>>()?
+                leggi_voci_coda(stmt.query(params![destinatario.as_str(), gid])?)?
             }
             (Some(dev), Some(gid)) => {
                 let mut stmt = tx.prepare_cached(
@@ -668,25 +657,9 @@ fn drena_filtrato(
                        AND (target_device_id IS NULL OR target_device_id = ?3)
                      ORDER BY id ASC",
                 )?;
-                let rows = stmt
-                    .query_map(params![destinatario.as_str(), gid, dev.as_str()], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                    })?;
-                rows.collect::<Result<Vec<_>, _>>()?
+                leggi_voci_coda(stmt.query(params![destinatario.as_str(), gid, dev.as_str()])?)?
             }
         };
-        for (id, payload_json) in raw_rows {
-            match serde_json::from_str::<FrameServer>(&payload_json) {
-                Ok(frame) => {
-                    if let Some(evento) = frame.into_evento_offline() {
-                        voci.push(VoceCodaOffline { id, evento });
-                    } else {
-                        corrotti.push(id);
-                    }
-                }
-                Err(_) => corrotti.push(id),
-            }
-        }
         let mut rimossi_corrotti = 0;
         if !corrotti.is_empty() {
             let mut del_stmt = tx.prepare_cached("DELETE FROM offline_queue WHERE id = ?1")?;
@@ -698,4 +671,23 @@ fn drena_filtrato(
         store.update_queue_depth(&conn, 0, scaduti + rimossi_corrotti);
         Ok((voci, scaduti))
     })
+}
+
+fn leggi_voci_coda(
+    mut rows: rusqlite::Rows<'_>,
+) -> rusqlite::Result<(Vec<VoceCodaOffline>, Vec<i64>)> {
+    let mut voci = Vec::new();
+    let mut corrotti = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        let payload_json: String = row.get(1)?;
+        let evento = serde_json::from_str::<FrameServer>(&payload_json)
+            .ok()
+            .and_then(FrameServer::into_evento_offline);
+        match evento {
+            Some(evento) => voci.push(VoceCodaOffline { id, evento }),
+            None => corrotti.push(id),
+        }
+    }
+    Ok((voci, corrotti))
 }
