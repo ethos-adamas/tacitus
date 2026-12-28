@@ -1,8 +1,10 @@
 import { Profiler } from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from '@testing-library/react';
@@ -22,6 +24,21 @@ vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
 
 const bobId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
 const carolId = parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB');
+
+const openLastOfFiveAlbums = async () => {
+  const messages = Array.from({ length: 5 }, (_, index) => ({
+    album: { id: `album-${index + 1}`, count: 1 },
+  }));
+  const visible = messages.slice(-1);
+  const { result } = renderHook(() =>
+    useAlbumLightbox(messages, visible, bobId),
+  );
+  await act(async () => {
+    result.current.rememberAlbum('album-5', ['data:image/webp;base64,LATEST']);
+    result.current.openPhoto('album-5', 0);
+  });
+  return result;
+};
 
 const Harness = ({
   allMessages,
@@ -118,6 +135,65 @@ describe('useAlbumLightbox full-chat photo browsing', () => {
     // When: chiude PhotoViewer -> rilascia dalla memoria gli album fuori finestra
     fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
     expect(screen.getByTestId('loaded-count').textContent).toBe('1');
+  });
+
+  it('sfogliando le foto conserva solo gli Album visibili e quelli vicini alla selezione', async () => {
+    // Given l'ultimo Album è visibile nella Conversazione e già caricato
+    loadAlbum.mockImplementation(
+      async (_identity: unknown, _scope: unknown, id: string) => [
+        `data:image/webp;base64,${id}`,
+      ],
+    );
+    const result = await openLastOfFiveAlbums();
+    expect(result.current.albums['album-4']).toBeDefined();
+
+    // When si risale fino alla prima foto senza chiudere il visualizzatore
+    for (let index = 3; index >= 0; index -= 1) {
+      await act(async () => result.current.showPhoto(index));
+    }
+
+    // Then restano la prima foto, le due vicine e quella in chat
+    expect(Object.keys(result.current.albums).sort()).toEqual([
+      'album-1',
+      'album-2',
+      'album-3',
+      'album-5',
+    ]);
+    expect(result.current.photos).toHaveLength(5);
+    expect(result.current.photos[3].src).toBe('');
+    expect(result.current.photos[4].src).toBe('data:image/webp;base64,LATEST');
+
+    // When si torna alla quarta foto
+    await act(async () => result.current.showPhoto(3));
+
+    // Then la foto liberata torna disponibile alla posizione originale
+    expect(result.current.selectedIndex).toBe(3);
+    expect(result.current.photos[3].src).toBe('data:image/webp;base64,album-4');
+  });
+
+  it('riprova a caricare un Album se la lettura termina senza foto fuori dalla finestra', async () => {
+    // Given il quarto Album è ancora in caricamento quando si apre il quinto
+    let finishLoad!: (images: string[]) => void;
+    const pending = new Promise<string[]>(resolve => {
+      finishLoad = resolve;
+    });
+    loadAlbum.mockImplementation(
+      async (_identity: unknown, _scope: unknown, id: string) =>
+        id === 'album-4' ? pending : [`data:image/webp;base64,${id}`],
+    );
+    const result = await openLastOfFiveAlbums();
+    expect(loadAlbum).toHaveBeenCalledWith(expect.anything(), bobId, 'album-4');
+
+    // When la lettura termina dopo il passaggio alla prima foto
+    await act(async () => result.current.showPhoto(0));
+    await act(async () => finishLoad([]));
+    loadAlbum.mockResolvedValue(['data:image/webp;base64,AVAILABLE']);
+    await act(async () => result.current.showPhoto(3));
+
+    // Then si può vedere la quarta foto senza riaprire il visualizzatore
+    expect(result.current.photos[3].src).toBe(
+      'data:image/webp;base64,AVAILABLE',
+    );
   });
 
   it('non provoca doppio render all arrivo di nuovi messaggi senza album in cache e non alloca nuovi array photos a lightbox chiuso', async () => {
@@ -343,7 +419,7 @@ describe('useAlbumLightbox full-chat photo browsing', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Then: album-old NON viene salvato in cache perché lightboxOpenRef è diventato false sincronicamente
+    // Then la chiusura impedisce di salvare in cache l'Album fuori finestra
     expect(screen.getByTestId('loaded-keys').textContent).toBe('');
     expect(screen.getByTestId('selected-index').textContent).toBe('-1');
 

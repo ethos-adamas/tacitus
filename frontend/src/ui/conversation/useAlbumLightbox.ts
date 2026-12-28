@@ -78,10 +78,11 @@ const sameImages = (
 const pruneOffWindowAlbums = (
   current: Readonly<Record<string, readonly string[]>>,
   messages: readonly AlbumAwareMessage[],
+  viewerAlbumIds: readonly string[] = EMPTY_ALBUM_IDS,
 ): Readonly<Record<string, readonly string[]>> => {
   const keys = Object.keys(current);
   if (keys.length === 0) return current;
-  const activeIds = new Set<string>();
+  const activeIds = new Set(viewerAlbumIds);
   for (const message of messages) {
     if (message.album) {
       activeIds.add(message.album.id);
@@ -128,7 +129,7 @@ export const useAlbumLightbox = (
   const mountedRef = useRef(true);
   const activeScopeIdRef = useRef<TacitusId | GroupId | undefined>(scopeId);
   const isLightboxOpen = selectedPhoto !== undefined;
-  const lightboxOpenRef = useRef(isLightboxOpen);
+  const viewerAlbumIdsRef = useRef(EMPTY_ALBUM_IDS);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -136,19 +137,6 @@ export const useAlbumLightbox = (
       mountedRef.current = false;
     };
   }, []);
-
-  useLayoutEffect(() => {
-    activeScopeIdRef.current = scopeId;
-    lightboxOpenRef.current = isLightboxOpen;
-  }, [isLightboxOpen, scopeId]);
-
-  // Release decoded album images only when cached entries actually leave the active window (zero double-render otherwise).
-  const activeAlbums = isLightboxOpen
-    ? albums
-    : pruneOffWindowAlbums(albums, visibleMessages);
-  if (activeAlbums !== albums) {
-    setAlbums(activeAlbums);
-  }
 
   const albumIds = useMemo(() => {
     if (!isLightboxOpen) return EMPTY_ALBUM_IDS;
@@ -160,6 +148,32 @@ export const useAlbumLightbox = (
     }
     return ids;
   }, [allMessages, isLightboxOpen]);
+
+  const selectedAlbumId = selectedPhoto?.albumId;
+  const viewerAlbumIds = useMemo(() => {
+    if (!selectedAlbumId) return EMPTY_ALBUM_IDS;
+    const position = albumIds.indexOf(selectedAlbumId);
+    if (position < 0) return EMPTY_ALBUM_IDS;
+    return albumIds.slice(
+      Math.max(0, position - PREFETCH_NEIGHBOR_ALBUMS),
+      position + PREFETCH_NEIGHBOR_ALBUMS + 1,
+    );
+  }, [albumIds, selectedAlbumId]);
+
+  // Keep the images used by the timeline and the current viewer window only.
+  const activeAlbums = pruneOffWindowAlbums(
+    albums,
+    visibleMessages,
+    viewerAlbumIds,
+  );
+  if (trackedScopeId === scopeId && activeAlbums !== albums) {
+    setAlbums(activeAlbums);
+  }
+
+  useLayoutEffect(() => {
+    activeScopeIdRef.current = scopeId;
+    viewerAlbumIdsRef.current = viewerAlbumIds;
+  }, [scopeId, viewerAlbumIds]);
 
   const photos = useMemo(() => {
     if (!isLightboxOpen) return EMPTY_PHOTOS;
@@ -185,19 +199,11 @@ export const useAlbumLightbox = (
 
   // Lazy-load the selected album and its immediate neighbors across the full chat while PhotoViewer is open.
   useEffect(() => {
-    if (!selectedPhoto || !scopeId) return;
-    const currentAlbumPos = albumIds.indexOf(selectedPhoto.albumId);
-    if (currentAlbumPos < 0) return;
+    if (!scopeId || viewerAlbumIds.length === 0) return;
 
     const loadScopeId = scopeId;
-    const start = Math.max(0, currentAlbumPos - PREFETCH_NEIGHBOR_ALBUMS);
-    const end = Math.min(
-      albumIds.length - 1,
-      currentAlbumPos + PREFETCH_NEIGHBOR_ALBUMS,
-    );
     const toLoad: string[] = [];
-    for (let i = start; i <= end; i += 1) {
-      const id = albumIds[i];
+    for (const id of viewerAlbumIds) {
       const flightKey = `${loadScopeId}:${id}`;
       if (
         albums[id] === undefined &&
@@ -220,17 +226,17 @@ export const useAlbumLightbox = (
 
     toLoad.forEach(id => inFlightRef.current.add(`${loadScopeId}:${id}`));
 
-    const canCommit = (): boolean =>
+    const canCommit = (id: string): boolean =>
       mountedRef.current &&
       activeScopeIdRef.current === loadScopeId &&
-      lightboxOpenRef.current;
+      viewerAlbumIdsRef.current.includes(id);
 
     void Promise.all(
       toLoad.map(async id => {
         const flightKey = `${loadScopeId}:${id}`;
         try {
           const images = await loadAlbum(identity, loadScopeId, id);
-          if (!canCommit()) return;
+          if (!canCommit(id)) return;
           if (images.length > 0) {
             setAlbums(current =>
               sameImages(current[id], images)
@@ -241,7 +247,7 @@ export const useAlbumLightbox = (
             setUnavailableAlbums(current => ({ ...current, [id]: true }));
           }
         } catch {
-          if (canCommit()) {
+          if (canCommit(id)) {
             setUnavailableAlbums(current => ({ ...current, [id]: true }));
           }
         } finally {
@@ -249,7 +255,7 @@ export const useAlbumLightbox = (
         }
       }),
     );
-  }, [albumIds, albums, scopeId, selectedPhoto, unavailableAlbums]);
+  }, [albums, scopeId, unavailableAlbums, viewerAlbumIds]);
 
   const rememberAlbum = useCallback(
     (id: string, images: readonly string[]) =>
@@ -277,7 +283,7 @@ export const useAlbumLightbox = (
   );
 
   const closePhoto = useCallback(() => {
-    lightboxOpenRef.current = false;
+    viewerAlbumIdsRef.current = EMPTY_ALBUM_IDS;
     setSelectedPhoto(undefined);
     setUnavailableAlbums({});
     setAlbums(current => pruneOffWindowAlbums(current, visibleMessages));
