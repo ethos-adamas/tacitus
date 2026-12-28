@@ -462,6 +462,79 @@ test.describe('Tacitus 3.x — Sidebar Geometry, Zero-Layout-Shift, Symmetric Mu
     await closePersonas(alice, bob);
   });
 
+  test('la scansione del QR generato da un altro dispositivo richiede conferma prima di collegarlo', async ({
+    browser,
+    page,
+  }) => {
+    // Given il QR mostrato dal nuovo dispositivo e la fotocamera puntata su di esso
+    const alice = await createPersona(browser, 'alice_qr');
+    try {
+      await page.goto('/');
+      await page.getByRole('tab', { name: 'Aggiungi dispositivo' }).click();
+      await page.getByLabel(/Tacitus ID \(o link\)/i).fill(alice.tacitusId);
+      await page.getByLabel(/Nome di questo dispositivo/i).fill('Tablet QR');
+      await page.getByRole('button', { name: 'Genera codice' }).click();
+      const qr = await page
+        .getByRole('img', { name: 'QR codice di collegamento dispositivo' })
+        .screenshot();
+      const codice = await page.getByTestId('login-pairing-code').innerText();
+      await alice.page.evaluate(async png => {
+        const immagine = new Image();
+        immagine.src = 'data:image/png;base64,' + png;
+        await immagine.decode();
+        const getUserMedia = async () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 640;
+          const video = canvas.captureStream(10);
+          const ctx = canvas.getContext('2d')!;
+          ctx.fillStyle = 'white';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          const fotogrammi = setInterval(() => {
+            if (!video.active) return clearInterval(fotogrammi);
+            ctx.drawImage(immagine, 64, 64, 512, 512);
+          }, 100);
+          return video;
+        };
+        Object.defineProperty(navigator, 'mediaDevices', {
+          value: { getUserMedia },
+        });
+      }, qr.toString('base64'));
+
+      // When Alice scansiona il QR in Dispositivi
+      await alice.page.getByLabel('Impostazioni', { exact: true }).click();
+      await alice.page
+        .getByRole('button', { name: 'Dispositivi', exact: true })
+        .click();
+      const scansione = alice.page.getByRole('button', {
+        name: 'Scansiona codice QR',
+      });
+      await expect(scansione).toBeVisible();
+      await scansione.click();
+
+      // Then la scansione compila il campo e Alice deve confermare il collegamento
+      await expect(
+        alice.page.getByLabel('Codice dispositivo', { exact: true }),
+      ).toHaveValue(codice);
+      await expect(alice.page.getByRole('status')).toContainText('Tablet QR');
+      const rimuovi = alice.page.getByRole('button', {
+        name: 'Rimuovi Tablet QR',
+      });
+      await expect(rimuovi).toBeHidden();
+      await alice.page
+        .getByRole('button', { name: 'Aggiungi dispositivo', exact: true })
+        .click();
+      await expect(rimuovi).toBeVisible();
+      await expect(page.locator('footer.local-identity')).toHaveAttribute(
+        'data-connection',
+        'online',
+        { timeout: 15_000 },
+      );
+      expect(await readTacitusId(page)).toBe(alice.tacitusId);
+    } finally {
+      await closePersonas(alice);
+    }
+  });
+
   test('multi-device paritario: Device B invia e riceve 1:1 e Gruppo con Device A chiuso, poi Device A converge alla riapertura', async ({
     browser,
   }) => {

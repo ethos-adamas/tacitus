@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import type { PayloadAccoppiamentoDispositivo } from '../../domain/sincronizzazioneDispositivi';
 import {
   deviceCertificatePayload,
   deviceRevocationPayload,
@@ -57,9 +58,10 @@ export const useDispositivi = () => {
   }, [dispatch]);
 
   const autorizzaDispositivoDaCodice = useCallback(
-    async (codice: string) => {
+    async (codice: string | PayloadAccoppiamentoDispositivo) => {
       const identita = leggiIdentitaLocale();
-      const parsed = parseCodiceAccoppiamento(codice);
+      const parsed =
+        typeof codice === 'string' ? parseCodiceAccoppiamento(codice) : codice;
       if (parsed.tacitusId !== identita.tacitusId) {
         throw new Error(
           'Il codice di collegamento appartiene a un’altra identità.',

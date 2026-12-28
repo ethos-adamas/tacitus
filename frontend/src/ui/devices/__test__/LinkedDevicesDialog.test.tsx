@@ -84,6 +84,47 @@ vi.mock('../../../application/hooks/useIdentitaLocale', () => ({
 }));
 
 const aliceId = parseTacitusId('2G2DX-6P175-0PJ6E-Q37T0-Q94YJC');
+const tablet = {
+  v: 3 as const,
+  tacitusId: aliceId,
+  deviceId: '12345-6789A-BCDEF-GHJKM-NPQRS1',
+  label: 'Tablet',
+  commitment:
+    '831d24a08fa6a9f5c8cc93f3225f74f3030c63a3bdcec03db31ecee85489541b',
+};
+
+const cameraWithQr = async (code: string) => {
+  const { encode } = await import('uqr');
+  const qr = encode(code, { ecc: 'L', border: 2 });
+  const size = qr.size * 5;
+  const data = new Uint8ClampedArray(size * size * 4).fill(255);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (qr.data[Math.floor(y / 5)][Math.floor(x / 5)]) {
+        const offset = (y * size + x) * 4;
+        data.fill(0, offset, offset + 3);
+      }
+    }
+  }
+  const stop = vi.fn();
+  const getUserMedia = vi.fn(async () => ({
+    active: true,
+    getTracks: () => [{ stop }],
+  }));
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+  vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(
+    size,
+  );
+  vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(
+    size,
+  );
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage: vi.fn(),
+    getImageData: () => ({ data }),
+  } as unknown as CanvasRenderingContext2D);
+  return { getUserMedia, stop };
+};
 
 const renderDialog = () => {
   const store = configureStore({
@@ -129,7 +170,7 @@ const renderDialog = () => {
       revoche: [],
     }),
   );
-  render(
+  return render(
     <Provider store={store}>
       <LinkedDevicesDialog open onClose={vi.fn()} />
     </Provider>,
@@ -140,6 +181,8 @@ describe('LinkedDevicesDialog — UI paritaria e pulizia microcopy', () => {
   afterEach(() => {
     cleanup();
     dispositiviState.canPairDevices = true;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -176,14 +219,7 @@ describe('LinkedDevicesDialog — UI paritaria e pulizia microcopy', () => {
   it('autorizza un codice tacitus-pair://v3 direttamente senza Passkey', async () => {
     // Given
     renderDialog();
-    const v3Code = creaCodiceAccoppiamento({
-      v: 3,
-      tacitusId: aliceId,
-      deviceId: '12345-6789A-BCDEF-GHJKM-NPQRS1',
-      label: 'Tablet',
-      commitment:
-        '831d24a08fa6a9f5c8cc93f3225f74f3030c63a3bdcec03db31ecee85489541b',
-    });
+    const v3Code = creaCodiceAccoppiamento(tablet);
 
     // When
     fireEvent.change(
@@ -202,6 +238,182 @@ describe('LinkedDevicesDialog — UI paritaria e pulizia microcopy', () => {
     });
   });
 
+  it('legge il QR del dispositivo, spegne la fotocamera e attende la conferma', async () => {
+    // Given
+    const code = creaCodiceAccoppiamento(tablet);
+    const { getUserMedia, stop } = await cameraWithQr(code);
+    renderDialog();
+    expect(getUserMedia).not.toHaveBeenCalled();
+
+    // When
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Scansiona codice QR' }),
+    );
+
+    // Then
+    await screen.findByDisplayValue(code);
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' } },
+    });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status').textContent).toContain('Tablet');
+    expect(autorizzaDispositivoDaCodiceMock).not.toHaveBeenCalled();
+
+    // When
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Aggiungi dispositivo' }),
+    );
+
+    // Then
+    await waitFor(() => {
+      expect(autorizzaDispositivoDaCodiceMock).toHaveBeenCalledWith(tablet);
+    });
+  });
+
+  it.each([
+    ['QR non valido', 'tacitus-pair://v3/eyJ2IjozfQ'],
+    [
+      'altro Tacitus ID',
+      creaCodiceAccoppiamento({
+        ...tablet,
+        tacitusId: parseTacitusId('3G3DX-6P175-0PJ6E-Q37T0-Q94YJC'),
+      }),
+    ],
+  ])(
+    'rifiuta un QR errato (%s) e non consente di confermare un codice precedente',
+    async (message, code) => {
+      // Given
+      const { stop } = await cameraWithQr(code);
+      renderDialog();
+      const input = screen.getByLabelText('Codice dispositivo');
+      fireEvent.change(input, {
+        target: { value: creaCodiceAccoppiamento(tablet) },
+      });
+
+      // When
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Scansiona codice QR' }),
+      );
+
+      // Then
+      expect((await screen.findByRole('alert')).textContent).toContain(message);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(input).toHaveProperty('value', '');
+      expect(
+        screen.getByRole('button', { name: 'Aggiungi dispositivo' }),
+      ).toHaveProperty('disabled', true);
+      expect(autorizzaDispositivoDaCodiceMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('usa solo il codice incollato dopo una scansione', async () => {
+    // Given
+    const scannedCode = creaCodiceAccoppiamento(tablet);
+    const pastedCode = creaCodiceAccoppiamento({ ...tablet, label: 'PC' });
+    await cameraWithQr(scannedCode);
+    renderDialog();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Scansiona codice QR' }),
+    );
+    const input = await screen.findByDisplayValue(scannedCode);
+
+    // When
+    fireEvent.change(input, { target: { value: pastedCode } });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Aggiungi dispositivo' }),
+    );
+
+    // Then
+    await waitFor(() => {
+      expect(autorizzaDispositivoDaCodiceMock).toHaveBeenCalledExactlyOnceWith(
+        pastedCode,
+      );
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('permette di incollare il codice se la fotocamera è bloccata', async () => {
+    // Given
+    const getUserMedia = vi
+      .fn()
+      .mockRejectedValue(new DOMException('Denied', 'NotAllowedError'));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    renderDialog();
+
+    // When
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Scansiona codice QR' }),
+    );
+
+    // Then
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'incolla il codice',
+    );
+    expect(screen.queryByLabelText('Anteprima fotocamera')).toBeNull();
+    const code = creaCodiceAccoppiamento(tablet);
+    fireEvent.change(screen.getByLabelText('Codice dispositivo'), {
+      target: { value: code },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Aggiungi dispositivo' }),
+    );
+    await waitFor(() => {
+      expect(autorizzaDispositivoDaCodiceMock).toHaveBeenCalledExactlyOnceWith(
+        code,
+      );
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('rilascia la fotocamera anche se il permesso arriva dopo l’annullamento', async () => {
+    // Given
+    const stop = vi.fn();
+    const stream = { getTracks: () => [{ stop }] };
+    let grantPermission!: (camera: typeof stream) => void;
+    const getUserMedia = vi.fn(
+      () =>
+        new Promise(resolve => {
+          grantPermission = resolve;
+        }),
+    );
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    renderDialog();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Scansiona codice QR' }),
+    );
+
+    // When
+    fireEvent.click(screen.getByRole('button', { name: 'Annulla scansione' }));
+    grantPermission(stream);
+
+    // Then
+    await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    expect(screen.queryByLabelText('Anteprima fotocamera')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('spegne la fotocamera quando la finestra si chiude mentre attende il primo fotogramma', async () => {
+    // Given
+    const stop = vi.fn();
+    const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop }] }));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockReturnValue(new Promise(() => {}));
+    const { unmount } = renderDialog();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Scansiona codice QR' }),
+    );
+    await waitFor(() => expect(play).toHaveBeenCalled());
+
+    // When
+    unmount();
+
+    // Then
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it('spiega senza gergo tecnico quando il dispositivo non può approvare altri dispositivi', () => {
     // Given
     dispositiviState.canPairDevices = false;
@@ -216,5 +428,8 @@ describe('LinkedDevicesDialog — UI paritaria e pulizia microcopy', () => {
       ),
     ).toBeDefined();
     expect(screen.queryByText(/chiave locale non esportabile/i)).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Scansiona codice QR' }),
+    ).toBeNull();
   });
 });

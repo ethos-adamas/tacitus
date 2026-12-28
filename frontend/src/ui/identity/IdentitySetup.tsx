@@ -320,8 +320,8 @@ const IdentitySetup = () => {
                   instruction={
                     <>
                       Sull’altro dispositivo apri <strong>Dispositivi</strong> →{' '}
-                      <strong>Aggiungi un dispositivo</strong> e inquadra o
-                      incolla questo codice:
+                      <strong>Aggiungi un dispositivo</strong>. Scansiona il QR
+                      o incolla il codice, poi conferma.
                     </>
                   }
                   instructionClassName="settings-help"

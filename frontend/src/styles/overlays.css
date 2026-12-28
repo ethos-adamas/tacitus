@@ -1140,6 +1140,16 @@
   justify-self: center;
 }
 
+.device-qr-preview {
+  justify-self: center;
+  width: min(100%, 280px, 40dvh);
+  min-width: 0;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: var(--radius-control);
+  background: #111;
+}
+
 /* The photo viewer is a full-screen lightbox: CSS centers and fits the photo, zoom only scales it. */
 .photo-viewer-backdrop {
   position: fixed;

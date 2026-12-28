@@ -20,6 +20,7 @@ import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { TextInput } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
 import { SegmentedTabs, type SegmentedTabOption } from '../kit/SegmentedTabs';
+import { DevicePairingForm } from './DevicePairingForm';
 import { PairingCodePanel } from './PairingCodePanel';
 
 type LinkedDevicesDialogProps = {
@@ -108,7 +109,6 @@ const LinkedDevicesDialogBody = ({
     ultimoSyncIl,
   } = useDispositivi();
 
-  const [pairingCodeInput, setPairingCodeInput] = useState('');
   const [mergeTab, setMergeTab] = useState<MergeChoiceTab>('keep');
   const [targetTacitusIdInput, setTargetTacitusIdInput] = useState('');
   const [mergeDeviceLabel, setMergeDeviceLabel] = useState('');
@@ -137,7 +137,7 @@ const LinkedDevicesDialogBody = ({
     sameIdError:
       'Questo è già il tuo Tacitus ID attuale. Inserisci il Tacitus ID dell’altro dispositivo.',
     generatedStatus:
-      'Incolla e approva questo codice sull’altro dispositivo, poi completa l’unione.',
+      'Approva il codice sull’altro dispositivo, poi completa l’unione.',
     generateFailureError: 'Preparazione dell’unione non riuscita.',
     probeFailureError: 'Unione non riuscita.',
     copySuccessMessage: 'Codice copiato.',
@@ -165,11 +165,6 @@ const LinkedDevicesDialogBody = ({
     }
   };
 
-  const handlePairingInputChange = (event: ChangeEvent<HTMLInputElement>) => {
-    setPairingCodeInput(event.target.value);
-    if (error) clearErrors();
-  };
-
   const handleMergeTabChange = (nextTab: MergeChoiceTab) => {
     setMergeTab(nextTab);
     clearErrors();
@@ -194,23 +189,11 @@ const LinkedDevicesDialogBody = ({
     }
   };
 
-  const handleAuthorizeSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!pairingCodeInput.trim()) {
-      setLocalError('Incolla il codice generato dall’altro dispositivo.');
-      return;
-    }
+  const handleAuthorize: typeof autorizzaDispositivoDaCodice = async code => {
     setLocalBusy(true);
     clearErrors();
     try {
-      await autorizzaDispositivoDaCodice(pairingCodeInput);
-      setPairingCodeInput('');
-    } catch (reason) {
-      setLocalError(
-        reason instanceof Error
-          ? reason.message
-          : 'Aggiunta dispositivo non riuscita.',
-      );
+      await autorizzaDispositivoDaCodice(code);
     } finally {
       setLocalBusy(false);
     }
@@ -298,24 +281,13 @@ const LinkedDevicesDialogBody = ({
             <p className="contact-settings-description">
               Su un altro dispositivo apri <strong>Aggiungi dispositivo</strong>{' '}
               (oppure usa <em>Unisci due dispositivi</em> qui sotto se ha già
-              delle chat), poi incolla qui il codice generato.
+              delle chat). Poi scansiona il QR o incolla qui il codice.
             </p>
-            <form className="device-pair-form" onSubmit={handleAuthorizeSubmit}>
-              <label htmlFor="pairing-code-input">Codice dispositivo</label>
-              <TextInput
-                id="pairing-code-input"
-                value={pairingCodeInput}
-                onChange={handlePairingInputChange}
-                placeholder="Incolla il codice generato dall’altro dispositivo"
-                disabled={busy}
-              />
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={busy || !pairingCodeInput.trim()}>
-                Aggiungi dispositivo
-              </Button>
-            </form>
+            <DevicePairingForm
+              busy={busy}
+              currentTacitusId={currentTacitusId}
+              onAuthorize={handleAuthorize}
+            />
           </>
         )}
       </section>
@@ -339,8 +311,8 @@ const LinkedDevicesDialogBody = ({
               1. Copia questo Tacitus ID e sull’altro dispositivo apri{' '}
               <strong>Dispositivi → Passa a un altro ID</strong>.
               <br />
-              2. Incolla il codice generato dall’altro dispositivo qui sopra per
-              unire le chat.
+              2. Qui sopra scansiona il QR o incolla il codice generato
+              dall’altro dispositivo e conferma per unire le chat.
             </p>
             {currentTacitusId && (
               <div className="device-generated-code">
@@ -404,8 +376,9 @@ const LinkedDevicesDialogBody = ({
           <PairingCodePanel
             instruction={
               <>
-                1. Sull’altro dispositivo incolla questo codice in{' '}
-                <strong>Aggiungi un dispositivo</strong>:
+                1. Sull’altro dispositivo apri{' '}
+                <strong>Aggiungi un dispositivo</strong> e scansiona il QR o
+                incolla questo codice.
               </>
             }
             instructionClassName="contact-settings-description"

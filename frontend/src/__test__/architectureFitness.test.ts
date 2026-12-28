@@ -412,7 +412,7 @@ describe('Automated Architectural Fitness Functions (Frontend)', () => {
     expect(violations).toEqual([]);
   });
 
-  it('Fitness 4 — impone la disciplina UI Adapter e dipendenze (ADR-0001/0002) su uqr, radix-ui, ui/kit/vendor e pacchetti banditi', async () => {
+  it('Fitness 4 — isola generazione e lettura QR, radix-ui e ui/kit/vendor ed esclude i pacchetti banditi', async () => {
     // Given: package.json e tutti i file sotto frontend/src/
     const { fs, path } = await loadNodeModules();
     const frontendRoot = resolveFrontendRoot(fs, path);
@@ -425,8 +425,9 @@ describe('Automated Architectural Fitness Functions (Frontend)', () => {
       relPath => isTsOrTsxFile(relPath) && !isGeneratedFile(relPath),
     );
 
-    // When: si verificano uqr, radix-ui, ui/kit/vendor/ e i riferimenti a dipendenze vietate
+    // When: si verificano gli import dei pacchetti e il caricamento su richiesta del lettore QR
     const uqrViolations: string[] = [];
+    const qrDecoderImports: string[] = [];
     const radixViolations: string[] = [];
     const vendorViolations: string[] = [];
     const bannedPackageViolations: string[] = [];
@@ -455,6 +456,13 @@ describe('Automated Architectural Fitness Functions (Frontend)', () => {
           ) {
             uqrViolations.push(`${relPath} -> '${specifier}'`);
           }
+        }
+
+        if (
+          !isTestFile(relPath) &&
+          (specifier === 'jsqr' || specifier.startsWith('jsqr/'))
+        ) {
+          qrDecoderImports.push(`${relPath} (${kind})`);
         }
 
         const isRadix =
@@ -495,6 +503,9 @@ describe('Automated Architectural Fitness Functions (Frontend)', () => {
 
     // Then: zero violazioni di isolamento adapter e zero riferimenti ai pacchetti banditi
     expect(qrAdapterImportsUqr).toBe(true);
+    expect(qrDecoderImports).toEqual([
+      'src/infrastructure/devices/pairingQrScanner.ts (dynamic)',
+    ]);
     expect(kitImportsRadix).toBe(true);
     expect(uqrViolations).toEqual([]);
     expect(radixViolations).toEqual([]);
