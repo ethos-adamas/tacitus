@@ -79,6 +79,11 @@ import {
 } from '../../../infrastructure/security/deviceSyncCrypto';
 import { sessioniGruppoAttive } from '../../../infrastructure/secure-session/sessioniGruppoAttive';
 import {
+  clearPendingSavedVoiceUploads,
+  getPendingSavedVoiceUploadIds,
+  prepareSavedVoiceMessage,
+} from '../../media/voiceMessaging';
+import {
   albumReducer,
   consensoFotoCambiato,
   ricezioneFotoCambiata,
@@ -109,6 +114,7 @@ import {
   statoSyncDispositiviCaricato,
 } from '../../store/dispositiviSlice';
 import {
+  codaDrenata,
   contattoAssociato,
   contattoBloccato,
   gruppoSelezionato,
@@ -370,6 +376,7 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
   });
 
   afterEach(() => {
+    clearPendingSavedVoiceUploads();
     registerSiblingCallReceiver(undefined);
     registerSiblingCallTransport(undefined);
     registerAssetSyncRequester(undefined);
@@ -3036,6 +3043,70 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     expect(store.getState().conversazioni.perContatto[bobId].nonLetti).toBe(0);
   });
 
+  it('ritenta il vocale offline quando la lista dei dispositivi arriva dopo il drenaggio', async () => {
+    // Given
+    const store = createTestStore();
+    memorizzaIdentitaLocale(aliceAlpha);
+    store.dispatch(
+      identitaLocaleDisponibile({
+        nickname: aliceAlpha.nickname,
+        tacitusId: aliceAlpha.tacitusId,
+        appLockAttivo: false,
+      }),
+    );
+    store.dispatch(dispositivoLocaleImpostato(ALPHA_DEVICE_ID));
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const voice = await prepareSavedVoiceMessage(
+      aliceAlpha,
+      {
+        bytes,
+        durationMs: 1200,
+        waveform: [16, 24],
+        mimeType: 'audio/webm',
+      },
+      { isOnline: () => false },
+    );
+    loadCachedVoiceBlobMock.mockResolvedValue(bytes);
+    const upload = vi.fn(async (_input: RequestInfo | URL, init: RequestInit) =>
+      Response.json(
+        {
+          blob_id: 'sync_voice_0123456789abcdef',
+          expires_at: 1_900_000_000,
+          size_bytes: (init.body as Uint8Array).byteLength,
+        },
+        { status: 201 },
+      ),
+    );
+    vi.stubGlobal('fetch', upload);
+    impostaMediaToken('media-tok-voice');
+
+    // When
+    store.dispatch(relayConnesso(undefined));
+    store.dispatch(codaDrenata());
+    await flushMicrotasks();
+
+    // Then
+    expect(getPendingSavedVoiceUploadIds()).toEqual([voice.blobId]);
+    expect(upload).not.toHaveBeenCalled();
+
+    // When
+    await setupOnlineTwoSymmetricDevices(store);
+
+    // Then
+    await vi.waitFor(() => expect(getPendingSavedVoiceUploadIds()).toEqual([]));
+    expect(upload).toHaveBeenCalledExactlyOnceWith(
+      SYNC_MEDIA_ENDPOINT,
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(loadCachedVoiceBlobMock).toHaveBeenCalledTimes(1);
+    expect(sentSyncFrames).toContainEqual(
+      expect.objectContaining({
+        syncKind: 'delta',
+        toDeviceId: BETA_DEVICE_ID,
+      }),
+    );
+  });
+
   it('sincronizza media ibridi: sync.asset_blob su /ws/media/sync (<= 5 MiB) e fallback chunked P2P (sync.asset_request -> meta/chunk/ack) con assetSincronizzato', async () => {
     // Given: WebP valido, mediaToken attivo e finto endpoint /ws/media/sync
     const makeValidWebP = (): Uint8Array => {
@@ -3093,10 +3164,16 @@ describe('dispositiviSyncListeners — eventual consistency P2P simmetrico', () 
     const store = createTestStore();
     const syncKey = await setupOnlineTwoSymmetricDevices(store);
     sentSyncFrames = [];
-    loadAlbumMock.mockResolvedValueOnce([webpDataUrl]);
+    loadAlbumMock.mockResolvedValue([webpDataUrl]);
+
+    // When il relay non supporta l'invio, un upload da solo non completa l'annuncio.
+    const send = mockRelay.inviaSyncDispositivo;
+    delete mockRelay.inviaSyncDispositivo;
+    expect(await announceLocalSyncedAsset('album', bobId, albumId)).toBe(false);
+    mockRelay.inviaSyncDispositivo = send;
 
     // When: Alpha annuncia un album locale (<= 5 MiB) -> carica su /ws/media/sync e invia sync.asset_blob
-    await announceLocalSyncedAsset('album', bobId, albumId);
+    expect(await announceLocalSyncedAsset('album', bobId, albumId)).toBe(true);
     await flushMicrotasks();
 
     const sentEnvelopes = await Promise.all(

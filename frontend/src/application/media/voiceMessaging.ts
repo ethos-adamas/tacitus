@@ -34,7 +34,6 @@ const VOICE_NOT_FOUND_MESSAGE =
 
 type PendingSavedVoiceEntry = {
   identity: LocalIdentity;
-  blobId: string;
   scopeId: string;
 };
 
@@ -102,7 +101,7 @@ const enqueuePendingSavedVoiceUpload = (
       pendingSavedVoiceUploads.delete(oldest);
     }
   }
-  pendingSavedVoiceUploads.set(blobId, { identity, blobId, scopeId });
+  pendingSavedVoiceUploads.set(blobId, { identity, scopeId });
   if (
     !onlineRetryListenerAttached &&
     typeof window !== 'undefined' &&
@@ -127,14 +126,12 @@ export const flushPendingSavedVoiceUploads = async (
     VoiceMessagingDeps,
     | 'leggiMediaToken'
     | 'isOnline'
-    | 'loadCachedVoiceBlob'
     | 'announceLocalSyncedAsset'
     | 'clientOptions'
   >,
 ): Promise<number> => {
   const isOnline = deps?.isOnline ?? defaultIsOnline;
   const readToken = deps?.leggiMediaToken ?? leggiMediaToken;
-  const loadCacheFn = deps?.loadCachedVoiceBlob ?? loadCachedVoiceBlob;
   const announceFn = deps?.announceLocalSyncedAsset ?? announceLocalSyncedAsset;
 
   const token = (deps?.clientOptions?.token ?? readToken())?.trim();
@@ -143,18 +140,12 @@ export const flushPendingSavedVoiceUploads = async (
   let flushed = 0;
   for (const [blobId, entry] of [...pendingSavedVoiceUploads.entries()]) {
     if (entry.identity.tacitusId !== identity.tacitusId) continue;
-    let cached: Uint8Array | undefined;
+    if (pendingSavedVoiceUploads.get(blobId) !== entry) continue;
     try {
-      cached = await loadCacheFn(identity, blobId);
-    } catch {
-      cached = undefined;
-    }
-    if (!cached || cached.byteLength === 0) {
-      pendingSavedVoiceUploads.delete(blobId);
-      continue;
-    }
-    try {
-      await announceFn('voice', entry.scopeId, blobId);
+      // The coordinator reads the cache once it has a peer. Connectivity alone
+      // does not imply the relay or the device directory is ready.
+      const sent = await announceFn('voice', entry.scopeId, blobId);
+      if (!sent || pendingSavedVoiceUploads.get(blobId) !== entry) continue;
       pendingSavedVoiceUploads.delete(blobId);
       flushed += 1;
     } catch {

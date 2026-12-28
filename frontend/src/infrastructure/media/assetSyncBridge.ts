@@ -6,11 +6,12 @@ export type AssetSyncRequester = {
     scopeId: string,
     assetId: string,
   ) => Promise<boolean>;
+  // True once submitted to at least one sibling, including an earlier announcement.
   announceLocalAsset: (
     assetKind: SyncedAssetKind,
     scopeId: string,
     assetId: string,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   isAssetSyncInFlight: (
     assetKind: SyncedAssetKind,
     scopeId: string,
@@ -39,8 +40,8 @@ export const announceLocalSyncedAsset = (
   assetKind: SyncedAssetKind,
   scopeId: string,
   assetId: string,
-): Promise<void> => {
-  if (!activeRequester) return Promise.resolve();
+): Promise<boolean> => {
+  if (!activeRequester) return Promise.resolve(false);
   return activeRequester.announceLocalAsset(assetKind, scopeId, assetId);
 };
 

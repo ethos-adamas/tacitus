@@ -83,7 +83,7 @@ describe('FileAttachmentCard', () => {
     });
     registerAssetSyncRequester({
       requestAsset,
-      announceLocalAsset: vi.fn(async () => undefined),
+      announceLocalAsset: vi.fn(async () => true),
       isAssetSyncInFlight: () => inFlight,
     });
 

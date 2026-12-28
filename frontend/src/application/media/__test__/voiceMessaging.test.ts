@@ -326,16 +326,8 @@ describe('voiceMessaging', () => {
     // Given
     const identity = await createTestIdentity();
     const clip = createSampleClip();
-    const cached = new Map<string, Uint8Array>();
-    const saveCachedVoiceBlob = vi.fn(
-      async (_id: LocalIdentity, blobId: string, bytes: Uint8Array) => {
-        cached.set(blobId, bytes);
-      },
-    );
-    const loadCachedVoiceBlob = vi.fn(
-      async (_id: LocalIdentity, blobId: string) => cached.get(blobId),
-    );
-    const announceLocalSyncedAsset = vi.fn(async () => undefined);
+    const saveCachedVoiceBlob = vi.fn();
+    const announceLocalSyncedAsset = vi.fn(async () => true);
 
     // When: salvato offline
     const vocale = await prepareSavedVoiceMessage(identity, clip, {
@@ -346,12 +338,24 @@ describe('voiceMessaging', () => {
 
     // Then: accodato nella lista retry pendente
     expect(getPendingSavedVoiceUploadIds()).toContain(vocale.blobId);
+    expect(saveCachedVoiceBlob).toHaveBeenCalledWith(
+      identity,
+      vocale.blobId,
+      clip.bytes,
+      { strict: true },
+    );
 
-    // When: torna online con mediaToken e esegue flushPendingSavedVoiceUploads
-    const flushed = await flushPendingSavedVoiceUploads(identity, {
+    // When la rete torna prima del coordinatore di sincronizzazione
+    const online = {
       isOnline: () => true,
       leggiMediaToken: () => 'fresh-media-token',
-      loadCachedVoiceBlob,
+    };
+    expect(await flushPendingSavedVoiceUploads(identity, online)).toBe(0);
+    expect(getPendingSavedVoiceUploadIds()).toEqual([vocale.blobId]);
+
+    // When la sincronizzazione è pronta
+    const flushed = await flushPendingSavedVoiceUploads(identity, {
+      ...online,
       announceLocalSyncedAsset,
     });
 
@@ -362,6 +366,31 @@ describe('voiceMessaging', () => {
       identity.tacitusId,
       vocale.blobId,
     );
+    expect(getPendingSavedVoiceUploadIds()).toEqual([]);
+  });
+
+  it('interrompe il tentativo sui vocali rimasti se la sessione viene bloccata', async () => {
+    // Given
+    const identity = await createTestIdentity();
+    const offline = { isOnline: () => false, saveCachedVoiceBlob: vi.fn() };
+    const clip = createSampleClip();
+    await prepareSavedVoiceMessage(identity, clip, offline);
+    await prepareSavedVoiceMessage(identity, clip, offline);
+    const announce = vi.fn(async () => {
+      clearPendingSavedVoiceUploads();
+      return true;
+    });
+
+    // When
+    const flushed = await flushPendingSavedVoiceUploads(identity, {
+      isOnline: () => true,
+      leggiMediaToken: () => 'token',
+      announceLocalSyncedAsset: announce,
+    });
+
+    // Then
+    expect(announce).toHaveBeenCalledTimes(1);
+    expect(flushed).toBe(0);
     expect(getPendingSavedVoiceUploadIds()).toEqual([]);
   });
 

@@ -442,7 +442,7 @@ describe('VoiceMessagePlayer', () => {
     let inFlight = true;
     registerAssetSyncRequester({
       requestAsset,
-      announceLocalAsset: vi.fn(async () => undefined),
+      announceLocalAsset: vi.fn(async () => true),
       isAssetSyncInFlight: () => inFlight,
     });
 

@@ -474,21 +474,22 @@ export const createMediaSyncCoordinator = (
     assetKind: SyncedAssetKind,
     scopeId: string,
     assetId: string,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const state = ctx.getLatestState();
-    if (!state) return;
-    if (state.identitaLocale.stato !== 'pronta') return;
-    if (state.connessioneRelay !== 'online') return;
-    if (state.dispositivi.dispositivi.length <= 1) return;
+    if (!state) return false;
+    if (state.identitaLocale.stato !== 'pronta') return false;
+    if (state.connessioneRelay !== 'online') return false;
+    if (state.dispositivi.dispositivi.length <= 1) return false;
 
     const allSiblings = getAllSiblingDevices(state);
-    if (allSiblings.length === 0) return;
+    if (allSiblings.length === 0) return false;
 
     const key = makeAssetKey(assetKind, scopeId, assetId);
-    if (announcedAssets.has(key) || inFlightAnnounces.has(key)) return;
+    if (announcedAssets.has(key)) return true;
+    if (inFlightAnnounces.has(key)) return false;
 
     const identity = ctx.ports.getIdentity();
-    if (!identity) return;
+    if (!identity) return false;
 
     inFlightAnnounces.add(key);
     try {
@@ -498,7 +499,7 @@ export const createMediaSyncCoordinator = (
         scopeId,
         assetId,
       );
-      if (!payload) return;
+      if (!payload) return false;
 
       const uploaded = await tryUploadOrReuseSyncBlob(key, payload.bytes);
       if (uploaded) {
@@ -527,7 +528,7 @@ export const createMediaSyncCoordinator = (
         if (deliveredToAny) {
           rememberBounded(announcedAssets, key, MAX_ANNOUNCED_ASSETS);
         }
-        return;
+        return deliveredToAny;
       }
 
       const onlineSiblings = getOnlineSiblingDevices(state).filter(peer =>
@@ -547,6 +548,7 @@ export const createMediaSyncCoordinator = (
       if (streamedAny) {
         rememberBounded(announcedAssets, key, MAX_ANNOUNCED_ASSETS);
       }
+      return streamedAny;
     } finally {
       inFlightAnnounces.delete(key);
     }

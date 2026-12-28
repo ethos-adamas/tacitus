@@ -155,7 +155,7 @@ it('richiede l album mancante ai dispositivi collegati, mostra Sincronizzazione 
   let inFlight = true;
   registerAssetSyncRequester({
     requestAsset,
-    announceLocalAsset: vi.fn(async () => undefined),
+    announceLocalAsset: vi.fn(async () => true),
     isAssetSyncInFlight: () => inFlight,
   });
   loadAlbum

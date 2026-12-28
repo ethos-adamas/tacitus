@@ -197,7 +197,7 @@ describe('useMessaggiSalvati', () => {
 
   it('annuncia album, file e vocali salvati al ponte assetSyncBridge per la sincronizzazione multi-dispositivo', async () => {
     // Given
-    const announceLocalAsset = vi.fn(async () => undefined);
+    const announceLocalAsset = vi.fn(async () => true);
     registerAssetSyncRequester({
       requestAsset: vi.fn(async () => false),
       announceLocalAsset,

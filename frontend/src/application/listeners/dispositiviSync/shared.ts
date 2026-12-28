@@ -257,6 +257,18 @@ export const sanitizeRecoveredMembers = (
   return merged;
 };
 
+const submitSyncDelta = (
+  ctx: DispositiviSyncContext,
+  encrypted: string,
+  targetDeviceId: string,
+): boolean => {
+  if (utf8ByteLength(encrypted) > MAX_ENCRYPTED_BYTES) return false;
+  const relay = ctx.ports.getRelay();
+  if (!relay.inviaSyncDispositivo) return false;
+  relay.inviaSyncDispositivo('delta', encrypted, targetDeviceId);
+  return true;
+};
+
 export const sendEncryptedEnvelope = async (
   ctx: DispositiviSyncContext,
   targetDeviceId: string,
@@ -266,11 +278,7 @@ export const sendEncryptedEnvelope = async (
   if (!key) return false;
   try {
     const encrypted = await encryptSyncPayload(key, envelope);
-    if (utf8ByteLength(encrypted) > MAX_ENCRYPTED_BYTES) return false;
-    ctx.ports
-      .getRelay()
-      .inviaSyncDispositivo?.('delta', encrypted, targetDeviceId);
-    return true;
+    return submitSyncDelta(ctx, encrypted, targetDeviceId);
   } catch {
     return false;
   }
@@ -299,11 +307,7 @@ export const sendEncryptedOrAccountEnvelope = async (
       fromDeviceId: localDeviceId,
       toDeviceId: targetDeviceId,
     });
-    if (utf8ByteLength(encrypted) > MAX_ENCRYPTED_BYTES) return false;
-    ctx.ports
-      .getRelay()
-      .inviaSyncDispositivo?.('delta', encrypted, targetDeviceId);
-    return true;
+    return submitSyncDelta(ctx, encrypted, targetDeviceId);
   } catch {
     return false;
   }
