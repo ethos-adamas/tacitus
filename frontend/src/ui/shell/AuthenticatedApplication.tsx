@@ -40,12 +40,16 @@ import GroupConversation from '../groups/GroupConversation';
 import { usePhotoDropProtection } from '../kit/photoDropPolicy';
 import AppHeader from './AppHeader';
 import { useAutoLockTimer } from './useAutoLockTimer';
+import { useMobileChatHistory } from './useMobileChatHistory';
 import {
   useMobileSwipeNavigation,
   type MobileChatScope,
 } from './useMobileSwipeNavigation';
 import { useSidebarResizer } from './useSidebarResizer';
-import { useVisualViewportLayout } from './useVisualViewportLayout';
+import {
+  MOBILE_MAX_WIDTH_PX,
+  useVisualViewportLayout,
+} from './useVisualViewportLayout';
 
 type ActiveSiblingCallSummary = {
   ownerDeviceId: string;
@@ -157,6 +161,13 @@ const AuthenticatedApplication = () => {
     },
     [dispatch, store],
   );
+
+  useMobileChatHistory({
+    mobile: viewportWidth <= MOBILE_MAX_WIDTH_PX,
+    activeScope,
+    onClose: handleCloseActiveChat,
+    onReopen: handleReopenChat,
+  });
 
   const {
     handleTouchCancel,

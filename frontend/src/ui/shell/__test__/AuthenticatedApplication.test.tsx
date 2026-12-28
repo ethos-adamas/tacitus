@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Provider } from 'react-redux';
@@ -263,8 +264,9 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
     store.dispatch(pannelloContattiAlternato());
   });
 
-  it('mostra GroupConversation e imposta conversation-open quando è selezionato un Gruppo attivo', () => {
+  it('apre un Gruppo e torna alla lista sia dal browser sia dalla freccia interna', async () => {
     // Given
+    window.history.pushState({ elenco: true }, '');
     const groupId = '6M6H1-AT5B9-4TP0J-V7BX4-V382PG' as GroupId;
     const { container, store } = renderShell(390);
     const shell = container.querySelector('.app-shell') as HTMLElement;
@@ -305,12 +307,24 @@ describe('shell autenticata e sidebar ridimensionabile', () => {
       screen.getByRole('button', { name: 'Impostazioni del gruppo' }),
     ).toBeDefined();
 
-    // When: Indietro su mobile chiude la vista del Gruppo
+    // When
+    window.history.back();
+
+    // Then
+    await waitFor(() => expect(window.history.state).toEqual({ elenco: true }));
+    expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
+    expect(shell.classList.contains('conversation-open')).toBe(false);
+
+    // When
+    act(() => {
+      store.dispatch(gruppoSelezionato(groupId));
+    });
     fireEvent.click(
       screen.getByRole('button', { name: 'Torna alle conversazioni' }),
     );
 
     // Then
+    await waitFor(() => expect(window.history.state).toEqual({ elenco: true }));
     expect(store.getState().gruppi.idGruppoAttivo).toBeUndefined();
     expect(shell.classList.contains('conversation-open')).toBe(false);
   });

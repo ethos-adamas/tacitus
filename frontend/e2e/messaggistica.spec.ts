@@ -33,8 +33,10 @@ declare global {
 const createPersonaInContext = async (
   context: BrowserContext,
   nickname: string,
+  previousUrl?: string,
 ): Promise<Persona> => {
   const page = await context.newPage();
+  if (previousUrl) await page.goto(previousUrl);
   await page.goto('/');
   await page.getByLabel('Nickname', { exact: true }).fill(nickname);
   await page.getByRole('button', { name: 'Crea identità' }).click();
@@ -181,6 +183,50 @@ const dropPngs = async (page: Page, pngs: string[]) => {
 };
 
 test.describe('use case della Messaggistica privata', () => {
+  test('Indietro chiude la Conversazione e solo dalla lista lascia Tacitus', async ({
+    browser,
+    context,
+    isMobile,
+  }) => {
+    test.skip(
+      !isMobile,
+      'Su mobile la lista e la Conversazione occupano viste distinte',
+    );
+
+    // Given una pagina precedente e una Conversazione aperta sul telefono
+    const precedente = 'data:text/plain,Prima';
+    const alice = await createPersonaInContext(
+      context,
+      'alice_indietro',
+      precedente,
+    );
+    const bob = await createPersona(browser, 'bob_indietro');
+    try {
+      await matchContacts(alice, bob);
+      const { page } = alice;
+      const contatto = page.getByRole('button', { name: /^bob_indietro,/ });
+      const indietro = page.getByRole('button', {
+        name: 'Torna alle conversazioni',
+      });
+      await contatto.click();
+      await expect(indietro).toBeVisible();
+
+      // When Alice usa Indietro del browser
+      await page.goBack();
+
+      // Then la lista torna utilizzabile e il pulsante interno non lascia voci in cronologia
+      await expect(contatto).toBeVisible();
+      await expect(indietro).toBeHidden();
+      await page.getByRole('button', { name: /^Messaggi salvati/ }).click();
+      await indietro.click();
+      await expect(contatto).toBeVisible();
+      await page.goBack();
+      await expect(page).toHaveURL(precedente);
+    } finally {
+      await closePersonas(bob);
+    }
+  });
+
   test('un Intento non ricambiato rimane in attesa e può essere annullato', async ({
     browser,
   }) => {

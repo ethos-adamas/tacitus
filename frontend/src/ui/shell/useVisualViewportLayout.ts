@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-const MOBILE_MAX_WIDTH_PX = 720;
+export const MOBILE_MAX_WIDTH_PX = 720;
 const KEYBOARD_HEIGHT_THRESHOLD_PX = 100;
 const KEYBOARD_TRANSITION_MS = 450;
 

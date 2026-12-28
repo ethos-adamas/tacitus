@@ -7,13 +7,13 @@ import {
 } from 'react';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
+import { MOBILE_MAX_WIDTH_PX } from './useVisualViewportLayout';
 
 export type MobileChatScope =
   | { kind: 'contatto'; id: TacitusId }
   | { kind: 'gruppo'; id: GroupId }
   | { kind: 'salvati' };
 
-const MOBILE_MAX_WIDTH_PX = 720;
 const LOCK_DISTANCE_PX = 16;
 const HORIZONTAL_RATIO = 1.4;
 const COMMIT_DISTANCE_PX = 70;
