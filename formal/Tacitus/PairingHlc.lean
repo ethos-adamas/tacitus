@@ -6,11 +6,12 @@ import Tacitus.Constants
 Models:
 1. Hybrid Logical Clock `(wallMs, logical, deviceId)` with strict total order and
    bounded remote clock drift (`MAX_HLC_DRIFT_MS`).
-2. Eviction-floor gated, drift-clamped, idempotent delta log application
-   (`frontend/src/domain/sincronizzazioneDispositivi.ts`), guaranteeing already-applied or
-   evicted deltas (`entry.seq ≤ evictedFloor[origin]` or present in `log`) are never re-applied,
-   out-of-order entries above the eviction floor are accepted, and inbound `wallMs` timestamps are
-   clamped to `min entry.hlc.wallMs (nowMs + MAX_HLC_DRIFT_MS)`.
+2. Single-delta application with a local clock sample. As in
+   `frontend/src/domain/sincronizzazioneDispositivi.ts`, clamp the remote clock, reset its
+   counter only if the wall time changes, then sort by HLC before trimming the log.
+   The idempotency proof assumes an explicit per-origin maximum evicted sequence.
+   The client infers its cutoff from the full log and vector clock. Equivalence of that
+   inference and batched application to the single-delta model is outside this proof.
 3. Pairing v3 SHA-256 commitment binding (`frontend/src/infrastructure/devices/pairingUri.ts`).
 4. Monotonic device authorization & revocation (`backend/src/application/relay/stato/dispositivi.rs`),
    preventing lower-epoch device certificate rollback and lower-epoch revocations from evicting
@@ -20,8 +21,9 @@ Proves:
 1. `hlc_irrefl`, `hlc_asymm`, `hlc_trans`, `hlc_trichotomy` (strict total order!)
 2. `hlc_local_advance_strictly_monotone`
 3. `hlc_merge_bounded_drift` (and `hlc_merge_strictly_advances_local`)
-4. `delta_apply_idempotent`, `delta_apply_inbound_wall_ms_clamped`,
-   `delta_apply_accepts_out_of_order_above_eviction_floor`, `delta_apply_log_bounded`
+4. `delta_apply_idempotent`, `delta_apply_inbound_wall_ms_clamped`, `delta_clamp_counter_at_drift_limit`,
+   `delta_apply_preserves_hlc_order`, `delta_apply_accepts_out_of_order_above_eviction_floor`,
+   `delta_apply_log_bounded`
 5. `pairing_v3_commitment_binding`
 6. `device_authorization_no_epoch_rollback`, `device_revocation_monotone`
 -/
@@ -50,6 +52,10 @@ structure Hlc where
 def hlcLt (a b : Hlc) : Prop :=
   a.wallMs < b.wallMs ∨
   (a.wallMs = b.wallMs ∧ (a.logical < b.logical ∨ (a.logical = b.logical ∧ a.deviceId < b.deviceId)))
+
+instance (a b : Hlc) : Decidable (hlcLt a b) := by
+  unfold hlcLt
+  infer_instance
 
 theorem hlc_irrefl (a : Hlc) : ¬ hlcLt a a := by
   unfold hlcLt
@@ -107,11 +113,17 @@ theorem hlc_local_advance_strictly_monotone (cur : Hlc) (nowMs dev : Nat) :
 def clampRemoteWall (remoteWall nowMs : Nat) : Nat :=
   min remoteWall (nowMs + MAX_HLC_DRIFT_MS)
 
+/-- Incoming HLC shared by clock merge and delta application when a local time is supplied. -/
+def clampRemoteHlc (remote : Hlc) (nowMs : Nat) : Hlc :=
+  let wall := clampRemoteWall remote.wallMs nowMs
+  { remote with wallMs := wall, logical := if wall = remote.wallMs then remote.logical else 0 }
+
 /-- Merges a remote HLC with bounded drift clamping (`fondiHlc` in `sincronizzazioneDispositivi.ts`). -/
 def hlcMerge (cur remote : Hlc) (nowMs dev : Nat) : Hlc :=
-  let rWall := clampRemoteWall remote.wallMs nowMs
+  let clamped := clampRemoteHlc remote nowMs
+  let rWall := clamped.wallMs
   let maxWall := max (max nowMs cur.wallMs) rWall
-  let remoteCounter := if rWall = remote.wallMs then remote.logical else 0
+  let remoteCounter := clamped.logical
   if maxWall = cur.wallMs ∧ maxWall = rWall then
     { wallMs := maxWall, logical := max cur.logical remoteCounter + 1, deviceId := dev }
   else if maxWall = cur.wallMs then
@@ -127,7 +139,7 @@ theorem hlc_merge_bounded_drift (cur remote : Hlc) (nowMs dev : Nat) :
     (hlcMerge cur remote nowMs dev).wallMs ≤ max cur.wallMs (nowMs + MAX_HLC_DRIFT_MS) ∧
     (cur.wallMs ≤ nowMs + MAX_HLC_DRIFT_MS →
       (hlcMerge cur remote nowMs dev).wallMs ≤ nowMs + MAX_HLC_DRIFT_MS) := by
-  unfold hlcMerge clampRemoteWall
+  unfold hlcMerge clampRemoteHlc clampRemoteWall
   dsimp only
   split
   · dsimp only; omega
@@ -140,7 +152,7 @@ theorem hlc_merge_bounded_drift (cur remote : Hlc) (nowMs dev : Nat) :
 /-- Merging any remote HLC also strictly advances the local HLC under `hlcLt`. -/
 theorem hlc_merge_strictly_advances_local (cur remote : Hlc) (nowMs dev : Nat) :
     hlcLt cur (hlcMerge cur remote nowMs dev) := by
-  unfold hlcMerge clampRemoteWall hlcLt
+  unfold hlcMerge clampRemoteHlc clampRemoteWall hlcLt
   dsimp only
   split
   · dsimp only; omega
@@ -159,6 +171,10 @@ structure DeltaEntry where
   hlc : Hlc
   deriving DecidableEq, Repr
 
+/-- Stable ordering by the adjusted HLC, matching `confrontaHlc` on a device ID order embedding. -/
+def deltaHlcLe (a b : DeltaEntry) : Bool :=
+  decide (¬ hlcLt b.hlc a.hlc)
+
 /-- Local sync state tracking:
     - `vectorClock`: highest seen `seq` per origin device (for peer gap detection),
     - `evictedFloor`: highest evicted `seq` per origin device (monotonic floor; entries with
@@ -171,9 +187,23 @@ structure SyncLogState where
   log : List DeltaEntry
   appliedCount : Nat
 
-/-- Clamps an incoming remote delta entry's HLC wall clock to `nowMs + MAX_HLC_DRIFT_MS`. -/
+/-- Models `clampEntryHlc` for inbound deltas with a local clock sample. -/
 def clampDeltaEntry (entry : DeltaEntry) (nowMs : Nat) : DeltaEntry :=
-  { entry with hlc := { entry.hlc with wallMs := min entry.hlc.wallMs (nowMs + MAX_HLC_DRIFT_MS) } }
+  { entry with hlc := clampRemoteHlc entry.hlc nowMs }
+
+/-- At the drift limit the entire HLC survives. Beyond it, the logical counter starts at zero
+    on the adjusted wall clock, preserving the origin, sequence and device. -/
+theorem delta_clamp_counter_at_drift_limit (entry : DeltaEntry) (nowMs : Nat) :
+    (entry.hlc.wallMs ≤ nowMs + MAX_HLC_DRIFT_MS → clampDeltaEntry entry nowMs = entry) ∧
+    (nowMs + MAX_HLC_DRIFT_MS < entry.hlc.wallMs →
+      clampDeltaEntry entry nowMs =
+        { entry with hlc := { entry.hlc with wallMs := nowMs + MAX_HLC_DRIFT_MS, logical := 0 } }) := by
+  constructor
+  · intro h
+    simp [clampDeltaEntry, clampRemoteHlc, clampRemoteWall, Nat.min_eq_left h]
+  · intro h
+    simp [clampDeltaEntry, clampRemoteHlc, clampRemoteWall, Nat.min_eq_right (Nat.le_of_lt h),
+      Nat.ne_of_lt h]
 
 /-- Computes the maximum `seq` for `origin` across a list of evicted delta entries, starting at `base`. -/
 def maxSeqForOriginAux (origin : Nat) : Nat → List DeltaEntry → Nat
@@ -228,14 +258,10 @@ def applyDelta (st : SyncLogState) (entry : DeltaEntry) (nowMs : Nat) : SyncLogS
     st
   else
     let clamped := clampDeltaEntry entry nowMs
-    let appended := st.log ++ [clamped]
-    let dropCount :=
-      if appended.length > MAX_SYNC_LOG_ENTRIES then
-        appended.length - MAX_SYNC_LOG_ENTRIES
-      else
-        0
-    let evicted := appended.take dropCount
-    let trimmed := appended.drop dropCount
+    let ordered := (st.log ++ [clamped]).mergeSort deltaHlcLe
+    let dropCount := ordered.length - MAX_SYNC_LOG_ENTRIES
+    let evicted := ordered.take dropCount
+    let trimmed := ordered.drop dropCount
     { vectorClock := fun dev =>
         if dev = entry.origin then max (st.vectorClock dev) entry.seq else st.vectorClock dev
       evictedFloor := fun dev => maxSeqForOriginAux dev (st.evictedFloor dev) evicted
@@ -268,36 +294,33 @@ theorem delta_apply_idempotent (st : SyncLogState) (entry : DeltaEntry) (nowMs n
       · simp [hLe, hAny]
       · simp only [hLe, hAny, ↓reduceIte, Bool.false_eq_true]
         let clamped := clampDeltaEntry entry nowMs
-        let appended := st.log ++ [clamped]
-        let dropCount :=
-          if appended.length > MAX_SYNC_LOG_ENTRIES then
-            appended.length - MAX_SYNC_LOG_ENTRIES
-          else
-            0
-        have hInApp : clamped ∈ appended := List.mem_append_right st.log (List.Mem.head [])
-        have hSplit : appended.take dropCount ++ appended.drop dropCount = appended :=
-          List.take_append_drop dropCount appended
+        let ordered := (st.log ++ [clamped]).mergeSort deltaHlcLe
+        let dropCount := ordered.length - MAX_SYNC_LOG_ENTRIES
+        have hInApp : clamped ∈ ordered :=
+          List.mem_mergeSort.mpr (List.mem_append_right st.log (List.Mem.head []))
+        have hSplit : ordered.take dropCount ++ ordered.drop dropCount = ordered :=
+          List.take_append_drop dropCount ordered
         rw [← hSplit, List.mem_append] at hInApp
         cases hInApp with
         | inl hInEvicted =>
             have hFloor : entry.seq ≤ maxSeqForOriginAux entry.origin (st.evictedFloor entry.origin)
-                (appended.take dropCount) :=
+                (ordered.take dropCount) :=
               maxSeqForOriginAux_ge_mem entry.origin (st.evictedFloor entry.origin)
-                (appended.take dropCount) clamped hInEvicted rfl
+                (ordered.take dropCount) clamped hInEvicted rfl
             change (if entry.seq ≤ maxSeqForOriginAux entry.origin (st.evictedFloor entry.origin)
-                (appended.take dropCount) then _ else _) = _
+                (ordered.take dropCount) then _ else _) = _
             simp only [hFloor, ↓reduceIte]
         | inr hInTrimmed =>
-            have hAnyNew : (appended.drop dropCount).any
+            have hAnyNew : (ordered.drop dropCount).any
                 (fun e => e.origin == entry.origin && e.seq == entry.seq) = true :=
               List.any_eq_true.mpr ⟨clamped, hInTrimmed, by simp [clamped, clampDeltaEntry]⟩
             change (if entry.seq ≤ maxSeqForOriginAux entry.origin (st.evictedFloor entry.origin)
-                (appended.take dropCount) then _ else
-              if (appended.drop dropCount).any
+                (ordered.take dropCount) then _ else
+              if (ordered.drop dropCount).any
                 (fun e => e.origin == entry.origin && e.seq == entry.seq) then _ else _) = _
             by_cases hFloor :
                 entry.seq ≤ maxSeqForOriginAux entry.origin (st.evictedFloor entry.origin)
-                  (appended.take dropCount)
+                  (ordered.take dropCount)
             · simp only [hFloor, ↓reduceIte]
             · simp only [hFloor, hAnyNew, ↓reduceIte]
   · intro d
@@ -319,7 +342,7 @@ theorem delta_apply_inbound_wall_ms_clamped (st : SyncLogState) (entry : DeltaEn
     (clampDeltaEntry entry nowMs).hlc.wallMs ≤ nowMs + MAX_HLC_DRIFT_MS ∧
     ∀ e ∈ (applyDelta st entry nowMs).log, e.hlc.wallMs ≤ bound := by
   constructor
-  · simp only [clampDeltaEntry]
+  · simp only [clampDeltaEntry, clampRemoteHlc, clampRemoteWall]
     omega
   · intro e he
     unfold applyDelta at he
@@ -330,15 +353,36 @@ theorem delta_apply_inbound_wall_ms_clamped (st : SyncLogState) (entry : DeltaEn
       · simp only [hLe, hAny, ↓reduceIte] at he
         exact hLog e he
       · simp only [hLe, hAny, ↓reduceIte, Bool.false_eq_true] at he
-        have hMemApp : e ∈ st.log ++ [clampDeltaEntry entry nowMs] := List.mem_of_mem_drop he
+        have hMemApp : e ∈ st.log ++ [clampDeltaEntry entry nowMs] :=
+          List.mem_mergeSort.mp (List.mem_of_mem_drop he)
         rw [List.mem_append] at hMemApp
         cases hMemApp with
         | inl hOld => exact hLog e hOld
         | inr hSing =>
             simp only [List.mem_singleton] at hSing
             subst hSing
-            simp only [clampDeltaEntry]
+            simp only [clampDeltaEntry, clampRemoteHlc, clampRemoteWall]
             omega
+
+/-- Sorting the adjusted entries before eviction retains the newest HLC suffix. -/
+theorem delta_apply_preserves_hlc_order (st : SyncLogState) (entry : DeltaEntry) (nowMs : Nat)
+    (hSorted : st.log.Pairwise (fun a b => deltaHlcLe a b)) :
+    (applyDelta st entry nowMs).log.Pairwise (fun a b => deltaHlcLe a b) := by
+  unfold applyDelta
+  split
+  · exact hSorted
+  split
+  · exact hSorted
+  apply List.Pairwise.drop
+  apply List.pairwise_mergeSort
+  · intro a b c
+    simp only [deltaHlcLe, decide_eq_true_eq]
+    unfold hlcLt
+    omega
+  · intro a b
+    simp only [deltaHlcLe, Bool.or_eq_true, decide_eq_true_eq]
+    unfold hlcLt
+    omega
 
 /-- Out-of-order acceptance above the eviction floor: an unseen delta with
     `st.evictedFloor entry.origin < entry.seq` is accepted even when `entry.seq < st.vectorClock entry.origin`. -/
@@ -361,11 +405,8 @@ theorem delta_apply_log_bounded (st : SyncLogState) (entry : DeltaEntry) (nowMs 
   · by_cases hAny : st.log.any (fun e => e.origin == entry.origin && e.seq == entry.seq) = true
     · simp [hLe, hAny, hLen]
     · simp only [hLe, hAny, ↓reduceIte, Bool.false_eq_true]
-      split
-      · rw [List.length_drop]
-        omega
-      · simp only [List.drop_zero]
-        omega
+      rw [List.length_drop]
+      omega
 
 /-! ## 3. Pairing v3 SHA-256 Commitment Binding -/
 

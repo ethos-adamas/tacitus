@@ -467,6 +467,40 @@ describe('Eventual Consistency & Multi-Device Sync (CRDT / HLC)', () => {
     expect(afterEvictedOrigin.vettore.dev_a).toBe(6);
   });
 
+  it('azzera il contatore HLC solo oltre il limite di deriva e ordina il delta corretto prima di quello al limite', () => {
+    // Given
+    const nowMs = 1_700_000_000_000;
+    const limit = nowMs + MAX_HLC_DRIFT_MS;
+    const atLimit: EventoLogSync = {
+      originDeviceId: 'dev_a',
+      seq: 1,
+      hlc: { wallMs: limit, counter: 7, deviceId: 'dev_a' },
+      op: { kind: 'chat.fissate', ordine: [], aggiornatoIl: nowMs },
+    };
+    const beyondLimit: EventoLogSync = {
+      ...atLimit,
+      originDeviceId: 'dev_b',
+      hlc: { wallMs: limit + 1, counter: 8, deviceId: 'dev_b' },
+    };
+
+    // When
+    const result = applicaDeltaIdempotente(
+      [],
+      {},
+      [atLimit, beyondLimit],
+      {},
+      nowMs,
+    );
+
+    // Then
+    const expected = [
+      { ...beyondLimit, hlc: { wallMs: limit, counter: 0, deviceId: 'dev_b' } },
+      atLimit,
+    ];
+    expect(result.log).toEqual(expected);
+    expect(result.nuoviEventi).toEqual(expected);
+  });
+
   it('limita wallMs degli eventi remoti in applicaDeltaIdempotente a nowMs + MAX_HLC_DRIFT_MS evitando pinning in coda o evizione di op locali (B2)', () => {
     // Given: un evento remoto con timestamp nell anno 2099
     const nowMs = 1_700_000_000_000;

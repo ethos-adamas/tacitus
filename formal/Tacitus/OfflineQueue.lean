@@ -4,19 +4,20 @@ import Tacitus.Constants
 # Tacitus Offline Queue Capacity, FIFO Ordering, TTL Expiry & Causal Drain Safety
 
 Models the SQLite offline delivery queue (`backend/src/infrastructure/storage/sqlite/coda_offline.rs`)
-with per-kind ceilings (`message`: 200, `control`: 64, `sync`: 200), monotonic row IDs,
+for valid decoded frames with per-target, per-kind ceilings (`message`: 200, `control`: 64, `sync`: 200), monotonic row IDs,
 TTL expiration (`expires_at <= now`), and the serialized per-peer client drain scheduler
 (`frontend/src/application/listeners/sessioniSicureListeners.ts`).
 
 Proves:
-1. `queue_capacity_invariant`: Every `QueueKind` count stays `≤ kind.cap` across all enqueue,
+1. `queue_capacity_invariant`: Each target and kind count stays `≤ kind.cap` across all enqueue,
    drain, and batch-ack transitions.
 2. `fifo_order_preserved`: Strictly ascending row IDs are preserved across enqueue, TTL purge,
    drain, and ack.
 3. `expired_never_delivered`: No entry with `expiresAt ≤ now` is ever returned by `drain`.
-4. `causal_handshake_before_message_safety`: When `Confirm(sid)` is enqueued before
-   `Ciphertext(sid, msgId)` and neither is expired, FIFO drain + serialized execution guarantees
-   `Confirm(sid)` executes before `Ciphertext(sid, msgId)` so the message decrypts cleanly.
+4. `device_drain_exact`: A device sees exactly the unexpired shared or matching rows.
+5. `causal_handshake_before_message_safety`: When `Confirm(sid)` is enqueued before
+   `Ciphertext(sid, msgId)`, both are selected and there is no conflicting confirmation,
+   the serialized scheduler processes the confirmation before the message.
 -/
 
 namespace Tacitus.OfflineQueue
@@ -49,17 +50,24 @@ inductive QueuedFrame where
   | otherControl
   deriving DecidableEq, Repr
 
+/-- SQLite counts each kind separately for a given recipient and optional target device.
+    The shared rows (`target_device_id IS NULL`) have their own capacity. -/
+structure QueueLane where
+  kind : QueueKind
+  targetDeviceId : Option Nat
+  deriving DecidableEq, Repr
+
 /-- Single row in `offline_queue` ordered by autoincrement `id`. -/
 structure QueueEntry where
   id : Nat
-  kind : QueueKind
+  lane : QueueLane
   payloadBytes : Nat
   createdAt : Nat
   expiresAt : Nat
   frame : QueuedFrame
   deriving DecidableEq, Repr
 
-/-- Per-recipient/device offline queue state. -/
+/-- One recipient, including all devices and shared rows in a single FIFO order. -/
 structure OfflineQueueState where
   nextId : Nat
   entries : List QueueEntry
@@ -72,33 +80,40 @@ def OfflineQueueState.empty : OfflineQueueState :=
 def purgeExpired (entries : List QueueEntry) (now : Nat) : List QueueEntry :=
   entries.filter (fun e => decide (now < e.expiresAt))
 
-/-- Counts active entries of a specific `QueueKind`. -/
-def countKind (entries : List QueueEntry) (k : QueueKind) : Nat :=
-  (entries.filter (fun e => decide (e.kind = k))).length
+/-- Counts active entries of the same kind for the same optional target. -/
+def countLane (entries : List QueueEntry) (k : QueueLane) : Nat :=
+  (entries.filter (fun e => decide (e.lane = k))).length
 
-/-- Enqueues a payload respecting payload size ceiling, TTL purge, per-kind capacity, and FIFO ID order. -/
-def enqueue (st : OfflineQueueState) (k : QueueKind) (payloadBytes : Nat) (now : Nat)
+/-- Enqueues a payload respecting payload size ceiling, TTL purge, per-lane capacity, and FIFO ID order. -/
+def enqueue (st : OfflineQueueState) (k : QueueLane) (payloadBytes : Nat) (now : Nat)
     (frame : QueuedFrame) : Option OfflineQueueState :=
   if payloadBytes > MAX_OFFLINE_PAYLOAD_BYTES then
     none
   else
     let alive := purgeExpired st.entries now
-    if countKind alive k ≥ k.cap then
+    if countLane alive k ≥ k.kind.cap then
       none
     else
       let entry : QueueEntry :=
         { id := st.nextId
-          kind := k
+          lane := k
           payloadBytes := payloadBytes
           createdAt := now
           expiresAt := now + OFFLINE_QUEUE_TTL_SECS
           frame := frame }
       some { nextId := st.nextId + 1, entries := alive ++ [entry] }
 
-/-- Purges expired items and returns remaining items in ascending FIFO ID order. -/
-def drain (st : OfflineQueueState) (now : Nat) : List QueueEntry × OfflineQueueState :=
+/-- With no device filter, SQLite selects all rows of the recipient. -/
+def visibleTo (device : Option Nat) (entry : QueueEntry) : Bool :=
+  match device with
+  | none => true
+  | some d => decide (entry.lane.targetDeviceId = none ∨ entry.lane.targetDeviceId = some d)
+
+/-- Purge expired rows for the entire recipient. Select visible rows without removing unacked ones. -/
+def drain (st : OfflineQueueState) (now : Nat) (device : Option Nat) :
+    List QueueEntry × OfflineQueueState :=
   let alive := purgeExpired st.entries now
-  (alive, { st with entries := alive })
+  (alive.filter (visibleTo device), { st with entries := alive })
 
 /-- Deletes acknowledged IDs from the queue while preserving FIFO order of unacked entries. -/
 def ackBatch (st : OfflineQueueState) (ackIds : List Nat) : OfflineQueueState :=
@@ -110,10 +125,10 @@ def StrictlySortedIds (entries : List QueueEntry) : Prop :=
 
 /-- Reachable queue transition relation. -/
 inductive QueueStep : OfflineQueueState → OfflineQueueState → Prop where
-  | enqueue {st st' : OfflineQueueState} (k : QueueKind) (sz now : Nat) (f : QueuedFrame) :
+  | enqueue {st st' : OfflineQueueState} (k : QueueLane) (sz now : Nat) (f : QueuedFrame) :
       enqueue st k sz now f = some st' → QueueStep st st'
-  | drain (st : OfflineQueueState) (now : Nat) :
-      QueueStep st (drain st now).2
+  | drain (st : OfflineQueueState) (now : Nat) (device : Option Nat) :
+      QueueStep st (drain st now device).2
   | ack (st : OfflineQueueState) (ids : List Nat) :
       QueueStep st (ackBatch st ids)
 
@@ -123,73 +138,29 @@ inductive QueueReach : OfflineQueueState → Prop where
 
 /-! ## Helper Lemmas -/
 
-private theorem filter_preserves_pairwise {α : Type} {R : α → α → Prop} (p : α → Bool) :
-    ∀ {xs : List α}, xs.Pairwise R → (xs.filter p).Pairwise R := by
-  intro xs hpw
-  induction hpw with
-  | nil => simp
-  | cons hhead htail ih =>
-      rename_i a l
-      simp only [List.filter_cons]
-      split
-      · apply List.Pairwise.cons
-        · intro b hb
-          exact hhead b (List.mem_filter.mp hb).1
-        · exact ih
-      · exact ih
+private theorem countLane_filter_le (xs : List QueueEntry) (p : QueueEntry → Bool) (k : QueueLane) :
+    countLane (xs.filter p) k ≤ countLane xs k := by
+  exact (List.Sublist.filter (fun e : QueueEntry => decide (e.lane = k)) List.filter_sublist).length_le
 
-private theorem append_singleton_pairwise {α : Type} {R : α → α → Prop}
-    {xs : List α} {x : α} (hpw : xs.Pairwise R) (hAll : ∀ a ∈ xs, R a x) :
-    (xs ++ [x]).Pairwise R := by
-  induction hpw with
-  | nil => simp
-  | cons hhead htail ih =>
-      rename_i a l
-      simp only [List.cons_append]
-      apply List.Pairwise.cons
-      · intro b hb
-        rw [List.mem_append] at hb
-        cases hb with
-        | inl hl => exact hhead b hl
-        | inr hr =>
-            simp only [List.mem_singleton] at hr
-            subst hr
-            exact hAll a (List.Mem.head _)
-      · exact ih (fun y hy => hAll y (List.Mem.tail _ hy))
-
-private theorem countKind_filter_le (xs : List QueueEntry) (p : QueueEntry → Bool) (k : QueueKind) :
-    countKind (xs.filter p) k ≤ countKind xs k := by
-  unfold countKind
-  induction xs with
-  | nil => simp
-  | cons x rest ih =>
-      simp only [List.filter_cons]
-      by_cases hpx : p x = true
-      · simp only [hpx, ↓reduceIte, List.filter_cons]
-        cases decide (x.kind = k) <;> simp only [↓reduceIte, Bool.false_eq_true, List.length_cons] <;> omega
-      · have hpxF : p x = false := Bool.eq_false_iff.mpr hpx
-        simp only [hpxF, Bool.false_eq_true, ↓reduceIte]
-        cases decide (x.kind = k) <;> simp only [↓reduceIte, Bool.false_eq_true, List.length_cons] <;> omega
-
-private theorem countKind_append_singleton (xs : List QueueEntry) (e : QueueEntry) (k : QueueKind) :
-    countKind (xs ++ [e]) k = countKind xs k + (if e.kind = k then 1 else 0) := by
-  unfold countKind
+private theorem countLane_append_singleton (xs : List QueueEntry) (e : QueueEntry) (k : QueueLane) :
+    countLane (xs ++ [e]) k = countLane xs k + (if e.lane = k then 1 else 0) := by
+  unfold countLane
   rw [List.filter_append, List.length_append]
-  by_cases h : e.kind = k
+  by_cases h : e.lane = k
   · simp [h]
   · simp [h]
 
 /-! ## Inductive Queue Invariant -/
 
 structure QueueInv (st : OfflineQueueState) : Prop where
-  capsRespected : ∀ k : QueueKind, countKind st.entries k ≤ k.cap
+  capsRespected : ∀ k : QueueLane, countLane st.entries k ≤ k.kind.cap
   sortedIds : StrictlySortedIds st.entries
   idsLtNext : ∀ e ∈ st.entries, e.id < st.nextId
   payloadBounded : ∀ e ∈ st.entries, e.payloadBytes ≤ MAX_OFFLINE_PAYLOAD_BYTES
 
 private theorem empty_queue_inv : QueueInv OfflineQueueState.empty := by
   refine ⟨?_, by simp [StrictlySortedIds, OfflineQueueState.empty], ?_, ?_⟩
-  · intro k; simp [countKind, OfflineQueueState.empty]
+  · intro k; simp [countLane, OfflineQueueState.empty]
   · intro e he; simp [OfflineQueueState.empty] at he
   · intro e he; simp [OfflineQueueState.empty] at he
 
@@ -201,26 +172,27 @@ private theorem queueStep_preserves_inv {s₁ s₂ : OfflineQueueState}
       by_cases hBig : sz > MAX_OFFLINE_PAYLOAD_BYTES
       · simp [hBig] at hEnq
       · simp only [hBig, ↓reduceIte] at hEnq
-        by_cases hFull : countKind (purgeExpired s₁.entries now) k ≥ k.cap
+        by_cases hFull : countLane (purgeExpired s₁.entries now) k ≥ k.kind.cap
         · simp [hFull] at hEnq
         · simp only [hFull, ↓reduceIte] at hEnq
           injection hEnq with hEq
           subst hEq
           have hAliveSorted : StrictlySortedIds (purgeExpired s₁.entries now) :=
-            filter_preserves_pairwise _ hInv.sortedIds
+            List.Pairwise.filter _ hInv.sortedIds
           have hAliveLt : ∀ e ∈ purgeExpired s₁.entries now, e.id < s₁.nextId :=
             fun e he => hInv.idsLtNext e (List.mem_filter.mp he).1
           refine ⟨?_, ?_, ?_, ?_⟩
           · intro k'
             dsimp only
-            rw [countKind_append_singleton]
+            rw [countLane_append_singleton]
             by_cases hk : k = k'
             · subst hk
               simp only [↓reduceIte]
               omega
             · simp only [hk, ↓reduceIte, Nat.add_zero]
-              exact Nat.le_trans (countKind_filter_le _ _ _) (hInv.capsRespected k')
-          · exact append_singleton_pairwise hAliveSorted (fun a ha => hAliveLt a ha)
+              exact Nat.le_trans (countLane_filter_le _ _ _) (hInv.capsRespected k')
+          · apply List.pairwise_append.mpr
+            exact ⟨hAliveSorted, by simp, by simpa using hAliveLt⟩
           · intro e he
             dsimp only at he ⊢
             rw [List.mem_append] at he
@@ -243,18 +215,18 @@ private theorem queueStep_preserves_inv {s₁ s₂ : OfflineQueueState}
                 subst hr
                 dsimp only
                 omega
-  | drain now =>
-      refine ⟨?_, filter_preserves_pairwise _ hInv.sortedIds, ?_, ?_⟩
+  | drain now device =>
+      refine ⟨?_, List.Pairwise.filter _ hInv.sortedIds, ?_, ?_⟩
       · intro k
-        exact Nat.le_trans (countKind_filter_le _ _ _) (hInv.capsRespected k)
+        exact Nat.le_trans (countLane_filter_le _ _ _) (hInv.capsRespected k)
       · intro e he
         exact hInv.idsLtNext e (List.mem_filter.mp he).1
       · intro e he
         exact hInv.payloadBounded e (List.mem_filter.mp he).1
   | ack ids =>
-      refine ⟨?_, filter_preserves_pairwise _ hInv.sortedIds, ?_, ?_⟩
+      refine ⟨?_, List.Pairwise.filter _ hInv.sortedIds, ?_, ?_⟩
       · intro k
-        exact Nat.le_trans (countKind_filter_le _ _ _) (hInv.capsRespected k)
+        exact Nat.le_trans (countLane_filter_le _ _ _) (hInv.capsRespected k)
       · intro e he
         exact hInv.idsLtNext e (List.mem_filter.mp he).1
       · intro e he
@@ -267,29 +239,39 @@ theorem queueReach_inv {st : OfflineQueueState} (hReach : QueueReach st) : Queue
 
 /-! ## Core Offline Queue Theorems -/
 
-/-- 1. Every reachable offline queue respects the per-kind capacity ceilings (`message ≤ 200`,
+/-- 1. Every reachable offline queue respects the per-lane capacity ceilings (`message ≤ 200`,
     `control ≤ 64`, `sync ≤ 200`). -/
 theorem queue_capacity_invariant {st : OfflineQueueState} (hReach : QueueReach st)
-    (k : QueueKind) :
-    countKind st.entries k ≤ k.cap :=
+    (k : QueueLane) :
+    countLane st.entries k ≤ k.kind.cap :=
   (queueReach_inv hReach).capsRespected k
 
 /-- 2. Draining any reachable queue preserves strictly ascending FIFO row IDs (`ORDER BY id ASC`). -/
-theorem fifo_order_preserved {st : OfflineQueueState} (hReach : QueueReach st) (now : Nat) :
-    StrictlySortedIds (drain st now).1 ∧ StrictlySortedIds (drain st now).2.entries := by
-  have hSorted := filter_preserves_pairwise (fun e => decide (now < e.expiresAt))
+theorem fifo_order_preserved {st : OfflineQueueState} (hReach : QueueReach st) (now : Nat)
+    (device : Option Nat) :
+    StrictlySortedIds (drain st now device).1 ∧ StrictlySortedIds (drain st now device).2.entries := by
+  have hSorted := List.Pairwise.filter (fun e => decide (now < e.expiresAt))
     (queueReach_inv hReach).sortedIds
-  exact ⟨hSorted, hSorted⟩
+  exact ⟨List.Pairwise.filter (visibleTo device) hSorted, hSorted⟩
 
 /-- 3. Expired entries (`e.expiresAt ≤ now`) are NEVER delivered by `drain`. -/
-theorem expired_never_delivered (st : OfflineQueueState) (now : Nat) (e : QueueEntry)
-    (hDeliv : e ∈ (drain st now).1) :
+theorem expired_never_delivered (st : OfflineQueueState) (now : Nat) (device : Option Nat)
+    (e : QueueEntry)
+    (hDeliv : e ∈ (drain st now device).1) :
     now < e.expiresAt ∧ ¬ (e.expiresAt ≤ now) := by
-  have hFilt := (List.mem_filter.mp hDeliv).2
+  have hFilt := (List.mem_filter.mp (List.mem_filter.mp hDeliv).1).2
   have hLt : now < e.expiresAt := of_decide_eq_true hFilt
   exact ⟨hLt, by omega⟩
 
-/-! ## 4. Serialized Per-Peer Client Drain Scheduler & Causal Safety -/
+/-- 4. A device receives exactly its own and shared live rows. All live rows remain until ack. -/
+theorem device_drain_exact (st : OfflineQueueState) (now device : Nat) (e : QueueEntry) :
+    (e ∈ (drain st now (some device)).1 ↔
+      e ∈ st.entries ∧ now < e.expiresAt ∧
+        (e.lane.targetDeviceId = none ∨ e.lane.targetDeviceId = some device)) ∧
+    (e ∈ (drain st now (some device)).2.entries ↔ e ∈ st.entries ∧ now < e.expiresAt) := by
+  simp [drain, visibleTo, purgeExpired, and_comm]
+
+/-! ## 5. Serialized Per-Peer Client Drain Scheduler & Causal Safety -/
 
 /-- Client-side per-peer state updated sequentially during offline queue drain. -/
 structure ClientDrainState where
@@ -390,27 +372,27 @@ private theorem sorted_lt_implies_precedes :
                   obtain ⟨pre, mid, post, hSplit⟩ := ih hTail h1Rest h2Rest hlt
                   exact ⟨x :: pre, mid, post, by simp [hSplit]⟩
 
-/-- 4. Causal handshake-before-message safety:
+/-- 5. Causal handshake-before-message safety:
     If a reachable offline queue holds `Confirm(sid)` with `eConfirm.id < eCipher.id` before
-    `Ciphertext(sid, msgId)` and neither is expired at `now` (and no conflicting session confirm
+    `Ciphertext(sid, msgId)` and both are selected at `now` (and no conflicting session confirm
     intervenes), then FIFO drain + serialized execution guarantees `Confirm(sid)` establishes
     `readySession = some sid` BEFORE `Ciphertext(sid, msgId)` executes, delivering `(sid, msgId)`
     with zero decryption failure at that step. -/
 theorem causal_handshake_before_message_safety
     {st : OfflineQueueState} (hReach : QueueReach st)
-    (now sid msgId : Nat) (eConfirm eCipher : QueueEntry) (cs0 : ClientDrainState)
-    (hConfMem : eConfirm ∈ (drain st now).1)
-    (hCiphMem : eCipher ∈ (drain st now).1)
+    (device : Option Nat) (now sid msgId : Nat) (eConfirm eCipher : QueueEntry) (cs0 : ClientDrainState)
+    (hConfMem : eConfirm ∈ (drain st now device).1)
+    (hCiphMem : eCipher ∈ (drain st now device).1)
     (hConfFrame : eConfirm.frame = .handshakeConfirm sid)
     (hCiphFrame : eCipher.frame = .ciphertext sid msgId)
     (hOrder : eConfirm.id < eCipher.id)
-    (hNoConf : NoConflictingConfirm sid ((drain st now).1.map QueueEntry.frame)) :
-    let final := drainSerialized cs0 ((drain st now).1.map QueueEntry.frame)
+    (hNoConf : NoConflictingConfirm sid ((drain st now device).1.map QueueEntry.frame)) :
+    let final := drainSerialized cs0 ((drain st now device).1.map QueueEntry.frame)
     (sid, msgId) ∈ final.delivered ∧ final.readySession = some sid := by
   intro final
-  have hSorted := (fifo_order_preserved hReach now).1
+  have hSorted := (fifo_order_preserved hReach now device).1
   obtain ⟨pre, mid, post, hEqList⟩ := sorted_lt_implies_precedes hSorted hConfMem hCiphMem hOrder
-  have hMapEq : (drain st now).1.map QueueEntry.frame =
+  have hMapEq : (drain st now device).1.map QueueEntry.frame =
       pre.map QueueEntry.frame ++
       [.handshakeConfirm sid] ++
       mid.map QueueEntry.frame ++
