@@ -108,5 +108,5 @@ kubectl -n tacitus get ingress -o yaml
 
 Output atteso:
 - In `tacitus-monitoring`: zero risorse `Ingress`, tutti i `Service` sono `ClusterIP` (o headless `None` per `node-exporter`).
-- In `tacitus`: `Ingress/tacitus` instrada solo `/ws` e `/` verso la porta `http` (mai la porta `9090` `metrics` del backend).
+- In `tacitus`, `Ingress/tacitus` instrada `/ws` e `/api` al backend e `/` al frontend. Entrambi i servizi usano la porta `http`. La porta `9090` del backend per le metriche rimane interna.
 - **Firewall host per `node-exporter`**: `node-exporter` usa `hostNetwork: true` sulla porta TCP `9100` per leggere le interfacce di rete dell'host. Assicurati che il firewall del nodo K3s (es. `ufw` / `nftables` / firewall cloud) blocchi il traffico esterno in ingresso su TCP `9100`, lasciandola raggiungibile solo dalla rete interna del cluster.

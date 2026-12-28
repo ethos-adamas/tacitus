@@ -9,7 +9,7 @@ spec:
   storageClassName: local-path
   resources:
     requests:
-      # Holds SQLite WAL state + offline queue + 7-day encrypted voice blobs (hard-capped at 256 MiB).
+      # SQLite, WAL, offline queue and two encrypted blob stores (voice and sync, 256 MiB each).
       storage: 1Gi
 ---
 apiVersion: apps/v1
