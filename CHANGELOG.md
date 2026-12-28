@@ -2,6 +2,14 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.2.3
+
+Questa versione migliora il recupero dei messaggi al ritorno della connessione e la navigazione tra le foto.
+
+- Se salvi un vocale senza rete, Tacitus riprova a sincronizzarlo appena ritrova gli altri dispositivi collegati.
+- Se un messaggio in attesa è illeggibile, gli altri arrivano comunque nell’ordine previsto.
+- Sfogliare molti album richiede meno memoria. Se torni a una foto che stava ancora caricando, puoi riaprirla senza chiudere la galleria.
+
 ## 5.2.2
 
 Su smartphone è più semplice tornare alle chat e collegare un altro dispositivo.
