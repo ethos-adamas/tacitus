@@ -850,6 +850,69 @@ fn filtered_drain_by_device_and_group_and_null_sender_fallback_behave_accurately
 }
 
 #[test]
+fn drenaggio_isola_il_testo_non_utf8_e_preserva_messaggi_e_delta_fino_alla_conferma() {
+    use crate::domain::dispositivi::TipoSyncDispositivo;
+
+    // Given a message about to expire, then a malformed SQLite TEXT value between two valid frames.
+    let store = SqliteStore::in_memory().unwrap();
+    let alice = TacitusId::from_bytes([0xA1; 16]);
+    let dev_a = DeviceId::parse(&tacitus_protocol::format_device_id(&[1; 16])).unwrap();
+    let dev_b = DeviceId::parse(&tacitus_protocol::format_device_id(&[2; 16])).unwrap();
+    let now = 7_000_000;
+    let messaggio = EventoSessione::PayloadRicevuto {
+        mittente: TacitusId::from_bytes([0xB2; 16]),
+        mittente_device_id: None,
+        tipo: TipoPayload::Messaggio,
+        corpo: CorpoCifrato::new("msg").unwrap(),
+    };
+    let delta = EventoSessione::SyncDispositivoRicevuto {
+        mittente_device_id: dev_a,
+        tipo: TipoSyncDispositivo::Delta,
+        corpo: CorpoCifrato::new("delta").unwrap(),
+    };
+    store
+        .accoda_offline_dispositivo(&alice, None, &messaggio, now - OFFLINE_QUEUE_TTL_SECS + 1)
+        .unwrap();
+    store
+        .accoda_offline_dispositivo(&alice, None, &messaggio, now)
+        .unwrap();
+    let (corrotto, _) = store
+        .enqueue_offline_for_device_raw(&alice, Some(&dev_b), QueueKind::Sync, "bad", now)
+        .unwrap();
+    store
+        .lock_writer()
+        .unwrap()
+        .execute(
+            "UPDATE offline_queue SET payload_json = CAST(X'FF' AS TEXT) WHERE id = ?1",
+            [corrotto],
+        )
+        .unwrap();
+    store
+        .accoda_offline_dispositivo(&alice, Some(&dev_b), &delta, now)
+        .unwrap();
+
+    // When the linked device reconnects at the expiry boundary.
+    let (voci, scaduti) = store
+        .drena_coda_offline_dispositivo(&alice, Some(&dev_b), now + 1)
+        .unwrap();
+
+    // Then both valid frames survive in order and only the expired row counts towards the TTL metric.
+    assert_eq!(scaduti, 1);
+    assert_eq!(voci.len(), 2);
+    assert_eq!(voci[0].evento, messaggio);
+    assert_eq!(voci[1].evento, delta);
+    assert_eq!(store.count_offline_queue().unwrap(), 2);
+    assert_eq!(store.cached_offline_queue_depth(), 2);
+    assert_eq!(
+        store
+            .conferma_consegne_coda(&[voci[0].id, voci[1].id])
+            .unwrap(),
+        2
+    );
+    assert_eq!(store.cached_offline_queue_depth(), 0);
+}
+
+#[test]
 fn errore_archivio_preserva_operazione_e_dettaglio_diagnostico_sqlite() {
     // Given: a SqliteStore whose `blocks` table has been dropped and another with a poisoned mutex
     let store = SqliteStore::in_memory().unwrap();

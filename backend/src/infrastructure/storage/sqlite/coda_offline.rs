@@ -680,9 +680,11 @@ fn leggi_voci_coda(
     let mut corrotti = Vec::new();
     while let Some(row) = rows.next()? {
         let id = row.get(0)?;
-        let payload_json: String = row.get(1)?;
-        let evento = serde_json::from_str::<FrameServer>(&payload_json)
+        let evento = row
+            .get_ref(1)?
+            .as_str()
             .ok()
+            .and_then(|json| serde_json::from_str::<FrameServer>(json).ok())
             .and_then(FrameServer::into_evento_offline);
         match evento {
             Some(evento) => voci.push(VoceCodaOffline { id, evento }),
