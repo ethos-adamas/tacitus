@@ -2,6 +2,13 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.2.2
+
+Su smartphone è più semplice tornare alle chat e collegare un altro dispositivo.
+
+- Su Android e iPhone, se premi Indietro nel browser mentre leggi una chat, torni all’elenco delle conversazioni e resti in Tacitus.
+- Per aggiungere un dispositivo puoi inquadrare con la fotocamera il codice QR che appare sull’altro schermo e confermare il collegamento. Se preferisci, puoi sempre incollare il codice.
+
 ## 5.2.1
 
 Tacitus 5.2.1 corregge due fastidi emersi nell'uso reale tra smartphone e computer: il menu del tema che si apriva da solo toccando le impostazioni su iPhone e l'avviso di errore sui gruppi all'apertura dell'app su un secondo dispositivo.
