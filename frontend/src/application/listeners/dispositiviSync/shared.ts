@@ -24,7 +24,7 @@ import {
 } from '../../../infrastructure/security/deviceSyncCrypto';
 import type { Messaggio } from '../../../domain/messaggi';
 import type { MessaggioGruppo } from '../../../domain/gruppi';
-import type { SyncedAssetKind } from '../../../infrastructure/media/assetSyncBridge';
+import type { AssetSyncRequester } from '../../../infrastructure/media/assetSyncBridge';
 import { applyLocalNicknameUpdate } from '../../identity/applyLocalNicknameUpdate';
 import type { ApplicationPorts } from '../../runtime/applicationPorts';
 import type { RootState } from '../../store/rootReducer';
@@ -51,22 +51,7 @@ export type AssetSyncEnvelope = Extract<
   }
 >;
 
-export type MediaSyncCoordinatorHandle = {
-  announceLocalAsset: (
-    assetKind: SyncedAssetKind,
-    scopeId: string,
-    assetId: string,
-  ) => Promise<void>;
-  requestAsset: (
-    assetKind: SyncedAssetKind,
-    scopeId: string,
-    assetId: string,
-  ) => Promise<boolean>;
-  isAssetSyncInFlight: (
-    assetKind: SyncedAssetKind,
-    scopeId: string,
-    assetId: string,
-  ) => boolean;
+export type MediaSyncCoordinatorHandle = AssetSyncRequester & {
   scheduleMissingMediaCheck: (
     scopeId: string,
     messages: ReadonlyArray<

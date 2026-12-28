@@ -38,15 +38,6 @@ export type BundleMigrazione = {
   messaggiSalvati: Messaggio[];
 };
 
-export type RiepilogoMerge = {
-  contattiUniti: number;
-  messaggiContattiAggiunti: number;
-  gruppiUniti: number;
-  messaggiGruppiAggiunti: number;
-  messaggiSalvatiAggiunti: number;
-  contattiDaRichiedere: TacitusId[];
-};
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 

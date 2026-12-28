@@ -19,7 +19,6 @@ import {
 } from '../../infrastructure/media/assetSyncBridge';
 import {
   notifyVoicePlayerStarted,
-  notifyVoicePlayerStopped,
   registerActiveVoicePlayer,
   unregisterActiveVoicePlayer,
 } from '../../infrastructure/media/voicePlaybackCoordinator';
@@ -384,8 +383,7 @@ export const VoiceMessagePlayer = ({
     }
     loadedSourceRef.current = undefined;
     revokeOwnedObjectUrl();
-    notifyVoicePlayerStopped(playerId);
-  }, [playerId, revokeOwnedObjectUrl, vocale.blobId]);
+  }, [revokeOwnedObjectUrl, vocale.blobId]);
 
   const effectiveDurationMs = Math.max(1, durationMs || vocale.durationMs);
 
@@ -526,7 +524,6 @@ export const VoiceMessagePlayer = ({
         ) {
           return;
         }
-        notifyVoicePlayerStopped(playerId);
         if (!mountedRef.current || loadTokenRef.current !== token) return;
 
         const isNotAllowedError =
@@ -624,7 +621,6 @@ export const VoiceMessagePlayer = ({
 
     if (status === 'playing') {
       audio.pause();
-      notifyVoicePlayerStopped(playerId);
       setStatus('paused');
       return;
     }
@@ -682,13 +678,11 @@ export const VoiceMessagePlayer = ({
   };
 
   const handleAudioPause = () => {
-    notifyVoicePlayerStopped(playerId);
     setStatus(current => (current === 'playing' ? 'paused' : current));
   };
 
   const handleAudioEnded = () => {
     endedNeedsResetRef.current = true;
-    notifyVoicePlayerStopped(playerId);
     setCurrentTimeMs(0);
     setStatus('idle');
   };
@@ -697,7 +691,6 @@ export const VoiceMessagePlayer = ({
     if (!loadedSourceRef.current) return;
     const audio = audioRef.current;
     const token = ++loadTokenRef.current;
-    notifyVoicePlayerStopped(playerId);
     loadedSourceRef.current = undefined;
     endedNeedsResetRef.current = false;
     revokeOwnedObjectUrl();
@@ -740,7 +733,6 @@ export const VoiceMessagePlayer = ({
             setStatus('playing');
           }
         } catch (error) {
-          notifyVoicePlayerStopped(playerId);
           if (!mountedRef.current || loadTokenRef.current !== token) return;
           loadedSourceRef.current = undefined;
           endedNeedsResetRef.current = false;

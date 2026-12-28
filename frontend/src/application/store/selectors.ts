@@ -444,9 +444,6 @@ export type VoceElencoGruppo = {
   creatoIl?: number;
 };
 
-export const selectGruppo = (state: RootState, groupId: GroupId) =>
-  state.gruppi.perGruppo[groupId];
-
 export const selectInvitiGruppoRicevuti = createSelector(
   [(state: RootState) => state.gruppi.invitiRicevuti],
   inviti => Object.values(inviti),

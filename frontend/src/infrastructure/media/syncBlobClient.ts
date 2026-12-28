@@ -4,7 +4,6 @@ import { leggiMediaToken } from './mediaSessionToken';
 
 export const SYNC_MEDIA_ENDPOINT = '/ws/media/sync';
 export const MAX_SYNC_BLOB_BYTES = 5 * 1024 * 1024;
-export const SYNC_BLOB_TTL_SECS = 7 * 24 * 60 * 60;
 
 const AES_GCM_TAG_BYTES = 16;
 export const MAX_SYNC_BLOB_PLAINTEXT_BYTES =

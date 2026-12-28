@@ -116,9 +116,6 @@ const enqueuePendingSavedVoiceUpload = (
 export const getPendingSavedVoiceUploadIds = (): string[] =>
   Array.from(pendingSavedVoiceUploads.keys());
 
-export const isPendingSavedVoiceUpload = (blobId: string): boolean =>
-  pendingSavedVoiceUploads.has(blobId);
-
 export const clearPendingSavedVoiceUploads = (): void => {
   pendingSavedVoiceUploads.clear();
   detachOnlineRetryListener();

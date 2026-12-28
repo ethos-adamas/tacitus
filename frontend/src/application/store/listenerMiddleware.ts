@@ -1,6 +1,5 @@
 import {
   createListenerMiddleware,
-  type ListenerEffectAPI,
   type ThunkDispatch,
   type TypedStartListening,
   type UnknownAction,
@@ -12,18 +11,11 @@ export type AppListenerDispatch = ThunkDispatch<
   unknown,
   UnknownAction
 >;
-export type AppStartListening = TypedStartListening<
+export type StartListening = TypedStartListening<
   RootState,
   AppListenerDispatch
 >;
-export type AppListenerEffectAPI = ListenerEffectAPI<
-  RootState,
-  AppListenerDispatch
->;
-
 export const listenerMiddleware = createListenerMiddleware<
   RootState,
   AppListenerDispatch
 >();
-
-export type StartListening = AppStartListening;

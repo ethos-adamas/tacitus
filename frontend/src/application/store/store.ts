@@ -1,6 +1,4 @@
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
-import { sessioniGruppoAttive } from '../../infrastructure/secure-session/sessioniGruppoAttive';
-import { sessioniSicureAttive } from '../../infrastructure/secure-session/sessioniSicureAttive';
 import { registerAnteprimeAlbum } from '../album/anteprimeAlbum';
 import { registerAlbumListeners } from '../album/trasferimentiAlbum';
 import { registerAlbumGruppoListeners } from '../album/trasferimentiAlbumGruppo';
@@ -40,34 +38,29 @@ const mergePreloadedState = (
 
 const registerCoreListeners = (
   startListening: StartListening,
-  ports?: Partial<ApplicationPorts>,
+  ports?: ApplicationPorts,
 ): void => {
-  const resolved = resolveApplicationPorts(ports);
-  registerSessioniSicureListeners(
-    startListening,
-    resolved.secureSessions,
-    resolved,
-  );
+  registerSessioniSicureListeners(startListening, ports?.secureSessions, ports);
   registerMessaggiListeners(
     startListening,
-    resolved.secureSessions,
-    resolved.getRelay,
-    resolved,
+    ports?.secureSessions,
+    ports?.getRelay,
+    ports,
   );
   registerGruppiListeners(
     startListening,
-    resolved.groupSessions,
-    resolved.getRelay,
-    resolved,
+    ports?.groupSessions,
+    ports?.getRelay,
+    ports,
   );
   registerChatArchiviateListeners(startListening);
   registerNotificheListeners(startListening);
-  registerDispositiviSyncListeners(startListening, resolved);
+  registerDispositiviSyncListeners(startListening, ports);
   registerPersistenzaListeners(
     startListening,
-    resolved.secureSessions,
-    resolved.groupSessions,
-    resolved,
+    ports?.secureSessions,
+    ports?.groupSessions,
+    ports,
   );
 };
 
@@ -79,7 +72,10 @@ export const createAppStore = (
     RootState,
     AppListenerDispatch
   >();
-  registerCoreListeners(isolatedListenerMiddleware.startListening, ports);
+  registerCoreListeners(
+    isolatedListenerMiddleware.startListening,
+    resolveApplicationPorts(ports),
+  );
   const merged = mergePreloadedState(preloadedState);
   return configureStore({
     reducer: rootReducer,
@@ -103,22 +99,7 @@ export const createTestStore = (
   });
 };
 
-registerSessioniSicureListeners(
-  listenerMiddleware.startListening,
-  sessioniSicureAttive,
-);
-registerMessaggiListeners(
-  listenerMiddleware.startListening,
-  sessioniSicureAttive,
-);
-registerGruppiListeners(
-  listenerMiddleware.startListening,
-  sessioniGruppoAttive,
-);
-registerChatArchiviateListeners(listenerMiddleware.startListening);
-registerNotificheListeners(listenerMiddleware.startListening);
-registerDispositiviSyncListeners(listenerMiddleware.startListening);
-registerPersistenzaListeners(listenerMiddleware.startListening);
+registerCoreListeners(listenerMiddleware.startListening);
 
 export const store = configureStore({
   reducer: rootReducer,

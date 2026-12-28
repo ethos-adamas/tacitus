@@ -62,23 +62,6 @@ export type PartitionedMetaRecord = {
   nicknameUpdatedAt?: number;
 };
 
-export type ConversationPartitionRecord = {
-  version: typeof PARTITION_SCHEMA_VERSION;
-  tacitusId: TacitusId;
-  messaggi: Messaggio[];
-};
-
-export type GroupPartitionRecord = {
-  version: typeof PARTITION_SCHEMA_VERSION;
-  groupId: GroupId;
-  messaggi: MessaggioGruppo[];
-};
-
-export type SavedPartitionRecord = {
-  version: typeof PARTITION_SCHEMA_VERSION;
-  messaggi: Messaggio[];
-};
-
 export type PartitionedStateView = {
   meta: PartitionedMetaRecord;
   convMessages: Map<TacitusId, Messaggio[]>;
