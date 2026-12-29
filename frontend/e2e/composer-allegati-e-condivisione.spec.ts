@@ -654,7 +654,15 @@ test('5.3 modifica con Freccia Su, salva con provenienza e riapre una checklist 
       .getByRole('button', { name: 'Salva nei messaggi salvati' })
       .click();
     await openSavedMessages(bob.page);
-    await bob.page.getByRole('button', { name: 'Organizza nota' }).click();
+    const saved = bob.page.getByRole('article').filter({ hasText: 'corretta' });
+    await expect(
+      saved.getByRole('button', { name: /alice_edit/ }),
+    ).toBeVisible();
+    await saved.click({ button: 'right' });
+    await bob.page
+      .getByRole('dialog', { name: 'Azioni messaggio' })
+      .getByRole('button', { name: 'Organizza nota' })
+      .click();
     await bob.page.getByLabel('Etichette', { exact: true }).fill('Spesa');
     await bob.page.getByLabel('Lista di controllo').fill('Pane\nLatte');
     await bob.page.getByRole('button', { name: 'Salva modifiche' }).click();
@@ -669,7 +677,7 @@ test('5.3 modifica con Freccia Su, salva con provenienza e riapre una checklist 
     await expect(
       bob.page.getByRole('checkbox', { name: 'Latte' }),
     ).not.toBeChecked();
-    await bob.page.getByTitle('Vai al messaggio originale').click();
+    await saved.getByRole('button', { name: /alice_edit/ }).click();
     await expect(bob.page.locator('.message-highlighted')).toContainText(
       'corretta',
     );

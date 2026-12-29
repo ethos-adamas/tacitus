@@ -45,6 +45,7 @@ export type MessageBubbleRowProps = {
   showTimestamp: boolean;
   dayLabel?: string;
   firstUnread?: boolean;
+  savedSource?: ReactNode;
   note?: ReactNode;
   selected?: boolean;
   onSelect?: (messageId: string) => void;
@@ -63,6 +64,7 @@ export const MessageBubbleRow = memo(
   ({
     dayLabel,
     firstUnread,
+    savedSource,
     note,
     selected,
     onSelect,
@@ -85,6 +87,11 @@ export const MessageBubbleRow = memo(
     showTimestamp,
   }: MessageBubbleRowProps) => {
     const handleSelect = () => onSelect?.(message.id);
+    const side = savedSource
+      ? 'incoming saved-origin'
+      : message.direzione === 'ricevuto'
+        ? 'incoming'
+        : 'outgoing';
     return (
       <>
         {dayLabel && <div className="conversation-day">{dayLabel}</div>}
@@ -99,7 +106,7 @@ export const MessageBubbleRow = memo(
         <article
           data-private={scopeId}
           data-message-id={message.id}
-          className={`message ${selected ? 'message-selected ' : ''}${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}${highlighted ? ' message-highlighted' : ''}`}
+          className={`message ${selected ? 'message-selected ' : ''}${side}${highlighted ? ' message-highlighted' : ''}`}
           onContextMenu={handlers.onContextMenu}
           onDoubleClick={handlers.onDoubleClick}
           onPointerDown={handlers.onPointerDown}
@@ -117,6 +124,7 @@ export const MessageBubbleRow = memo(
             </button>
           )}
           <div className="message-content">
+            {savedSource}
             {senderName !== undefined && (
               <span
                 className="group-message-sender"

@@ -277,9 +277,76 @@
 .media-line .file-attachment {
   max-width: 100%;
 }
+.message:has(.saved-note) {
+  position: relative;
+}
+.message.saved-origin {
+  position: relative;
+  margin-left: 46px;
+  max-width: min(70%, 560px, calc(100% - 78px));
+  background: var(--incoming);
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble)
+    min(4px, var(--radius-bubble));
+  padding-block: 4px 6px;
+}
+@media (max-width: 720px) {
+  .message.saved-origin {
+    max-width: min(82%, calc(100% - 78px));
+  }
+}
+.saved-origin .saved-source-avatar {
+  position: absolute;
+  left: -46px;
+  bottom: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  overflow: hidden;
+  line-height: 20px;
+}
+.saved-source-name {
+  display: block;
+  height: 24px;
+  max-width: 100%;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--focus);
+  font: 600 calc(14px * var(--ui))/24px var(--font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.saved-source-name:hover {
+  text-decoration: underline;
+}
+.saved-origin p,
+.saved-origin .file-attachment,
+.saved-origin .voice-player {
+  padding-block: 2px;
+  background: transparent;
+}
+.saved-origin .album-gallery,
+.saved-origin .file-preview {
+  max-width: 100%;
+  padding-inline: 6px;
+}
+.saved-origin .message-meta,
+.message-context-preview .saved-origin time {
+  align-self: flex-end;
+  margin: 2px 12px 0;
+  font: 11px/15px var(--font-mono);
+}
+.message-context-preview .saved-origin {
+  max-width: calc(100% - 46px);
+}
+.saved-origin .saved-note {
+  padding-inline: 12px;
+}
 .saved-note {
   display: grid;
   gap: 4px;
+  max-width: 100%;
   overflow-wrap: anywhere;
 }
 .note-tools {
@@ -291,13 +358,31 @@
   line-height: 18px;
   color: var(--muted);
 }
-.note-tools button {
-  padding: 3px 6px;
-  min-height: 30px;
-  font-size: inherit;
-  line-height: 18px;
-  gap: 4px;
-  max-width: 100%;
+.organize-note {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  padding: 0;
+  min-height: 32px;
+  width: 32px;
+  height: 32px;
+  color: var(--muted);
+  opacity: 0;
+  pointer-events: none;
+}
+.saved-origin .organize-note {
+  left: 100%;
+  right: auto;
+}
+.organize-note:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .message:hover:not(:has(.message-selection)) .organize-note {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .saved-organizer {
   min-width: 0;

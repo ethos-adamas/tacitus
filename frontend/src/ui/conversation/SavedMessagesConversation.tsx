@@ -1,5 +1,5 @@
 import type { SavePersonalAlbum } from '../../application/album/anteprimeAlbum';
-import { SavedOrganizer, SavedNote } from './SavedNote';
+import { NoteForm, SavedOrganizer, SavedNote, SavedSource } from './SavedNote';
 import { disposizioneMessaggio } from '../../domain/cronologia';
 import { memo, useCallback, useMemo } from 'react';
 import { Bookmark, Ellipsis } from 'lucide-react';
@@ -176,6 +176,9 @@ const SavedMessagesContent = ({
   );
 
   const resolvePinnedAuthorName = useCallback(() => 'Tu', []);
+  const { organizing, organize } = timeline.actions;
+  const note = organizing && timeline.messagesById.get(organizing);
+  const closeNote = () => organize(undefined);
 
   const focusedReplyQuote = timeline.focusedMessage?.rispostaA
     ? {
@@ -237,6 +240,9 @@ const SavedMessagesContent = ({
         </Modal>
       }
       emptyText="Scrivi qui appunti, link, foto o file."
+      settingsDialog={
+        note && <NoteForm key={note.id} message={note} close={closeNote} />
+      }
       isEmpty={messages.length === 0}
       pinnedBanner={
         pinnedMessages.length > 0 ? (
@@ -261,14 +267,19 @@ const SavedMessagesContent = ({
         const layout = disposizioneMessaggio(
           prev,
           message,
-          next,
+          next?.origine?.scopeId === message.origine?.scopeId
+            ? next
+            : undefined,
           timeline.firstUnreadId,
         );
         return (
           <MessageBubbleRow
             key={message.id}
             message={message}
-            note={<SavedNote message={message} />}
+            savedSource={
+              message.origine && <SavedSource origin={message.origine} />
+            }
+            note={<SavedNote message={message} onOrganize={organize} />}
             scopeId={ownId}
             ownId={ownId}
             defaultReplyAuthor="Tu"

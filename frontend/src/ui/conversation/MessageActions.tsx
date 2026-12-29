@@ -6,6 +6,7 @@ import {
   Download,
   Forward,
   Pencil,
+  Tags,
   X,
 } from 'lucide-react';
 import type { ChatTarget } from '../../application/messaging/inoltro';
@@ -37,6 +38,7 @@ export const ExtraMessageActions = ({
   const copy = action(actions.copy);
   const save = actions.save && action(actions.save);
   const edit = actions.edit && canEdit && action(actions.edit);
+  const organize = actions.organize && action(actions.organize);
   const forward = action(actions.forward);
   const select = action(actions.select);
   return (
@@ -68,6 +70,15 @@ export const ExtraMessageActions = ({
           onClick={save}>
           <Bookmark size={18} />
           Salva nei messaggi salvati
+        </Button>
+      )}
+      {organize && (
+        <Button
+          variant="ghost"
+          className="message-context-action"
+          onClick={organize}>
+          <Tags size={18} />
+          Organizza nota
         </Button>
       )}
       <Button

@@ -47,12 +47,14 @@ export const useMessageActions = ({
     () => new Set(),
   );
   const [forward, setForward] = useState<readonly Messaggio[]>();
+  const [organizing, setOrganizing] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [scope, setScope] = useState(scopeId);
   if (scope !== scopeId) {
     setScope(scopeId);
     setSelected(new Set());
     setForward(undefined);
+    setOrganizing(undefined);
   }
   const toggle = useCallback((id: string) => {
     setSelected(old => {
@@ -133,10 +135,14 @@ export const useMessageActions = ({
     toggle,
     busy,
     forward,
+    organizing,
+    organize: setOrganizing,
     cancel,
     menu: (message: Messaggio) => ({
       ...forItems([message]),
       select: () => toggle(message.id),
+      organize:
+        kind === 'salvati' ? () => setOrganizing(message.id) : undefined,
       edit: disabled ? undefined : () => edit(message),
     }),
     batch: selected.size

@@ -3,7 +3,10 @@ import { Provider } from 'react-redux';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createTestStore } from '../../../application/store/store';
 import { messaggioSalvatoAggiunto } from '../../../application/store/messaggiSalvatiSlice';
-import { SavedNote, SavedOrganizer } from '../SavedNote';
+import { identitaLocaleDisponibile } from '../../../application/store/identitaLocaleSlice';
+import { parseTacitusId } from '../../../domain/tacitusId';
+import AuthenticatedApplication from '../../shell/AuthenticatedApplication';
+import { SavedOrganizer } from '../SavedNote';
 
 afterEach(cleanup);
 it('organizza la nota esistente con etichetta, promemoria e attività spuntabili', () => {
@@ -16,11 +19,18 @@ it('organizza la nota esistente con etichetta, promemoria e attività spuntabili
     creatoIl: 1000,
   };
   store.dispatch(messaggioSalvatoAggiunto(message));
-  const { rerender } = render(
+  store.dispatch(
+    identitaLocaleDisponibile({
+      nickname: 'alice',
+      tacitusId: parseTacitusId('1A1CW-5N064-ZNH5D-P26S0-P83XHB'),
+    }),
+  );
+  render(
     <Provider store={store}>
-      <SavedNote message={message} />
+      <AuthenticatedApplication />
     </Provider>,
   );
+  fireEvent.click(screen.getByRole('button', { name: /^Messaggi salvati/ }));
   // When
   fireEvent.click(screen.getByRole('button', { name: 'Organizza nota' }));
   for (const name of ['Etichette', 'Promemoria', 'Lista di controllo'])
@@ -37,12 +47,7 @@ it('organizza la nota esistente con etichetta, promemoria e attività spuntabili
     target: { value: 'Olio\nSale' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Salva modifiche' }));
-  const [updated] = store.getState().messaggiSalvati.dati.messaggi;
-  rerender(
-    <Provider store={store}>
-      <SavedNote message={updated} />
-    </Provider>,
-  );
+  expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Olio' }));
   // Then
   expect(store.getState().messaggiSalvati.dati.messaggi[0]).toMatchObject({

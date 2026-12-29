@@ -30,6 +30,7 @@ import EmojiPicker from '../kit/EmojiPicker';
 import { ExtraMessageActions } from './MessageActions';
 import type { MessageActions } from './useMessageActions';
 import ReplyQuote from './ReplyQuote';
+import { SavedSource } from './SavedNote';
 import type { MessageContextTarget } from './useMessageContextTrigger';
 
 const VIEWPORT_MARGIN_PX = 12;
@@ -436,6 +437,11 @@ const MessageContextMenu = ({
 
   const formattedTime = formatMessageTime(message.creatoIl);
   const senderId = 'mittenteId' in message ? message.mittenteId : undefined;
+  const side = message.origine
+    ? 'incoming saved-origin'
+    : message.direzione === 'ricevuto'
+      ? 'incoming'
+      : 'outgoing';
 
   return createPortal(
     <div
@@ -463,8 +469,11 @@ const MessageContextMenu = ({
         <div className="message-context-preview">
           <article
             data-private
-            className={`message ${message.direzione === 'ricevuto' ? 'incoming' : 'outgoing'}`}
+            className={`message ${side}`}
             data-selectable="true">
+            {message.origine && (
+              <SavedSource origin={message.origine} preview />
+            )}
             {senderLabel && senderId && (
               <strong
                 className="group-message-sender"

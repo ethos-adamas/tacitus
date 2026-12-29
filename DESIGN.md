@@ -347,6 +347,10 @@ Local-only contact nicknames are edited inline inside Contact Settings (`.contac
 
 A pill holding photo, emoji and the auto-growing textarea (44–144px), with the 52px circular send beside it (44px on phones). Focus anywhere outlines the whole group. The placeholder never wraps. The smile button opens a single picker with Emoji, Sticker and GIF tabs. Keep search, recent items and pack management within that panel.
 
+### Saved messages
+
+Align messages saved from a chat on the left. Place the source avatar beside the bubble and the source name above the content. Use the name to jump to the original message when available. Personal notes stay on the right.
+
 ### Ultra Privacy
 
 Cover the content of each message in the open history with particles. Keep timestamps, delivery indicators, chat rows, headers and the composer visible. Reveal one message for up to 12 seconds on a click, tap or keyboard activation. The first gesture only reveals the content. Re-cover it on Escape or loss of focus. Keep particles static when the device requests reduced motion.

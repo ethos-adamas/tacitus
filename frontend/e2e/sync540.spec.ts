@@ -52,6 +52,26 @@ test('11 · foto profilo locale, invio, recupero dopo assenza e rimozione', asyn
   await expectNoOwnPhoto(page);
 });
 
+test('10 · nome e avatar della fonte a sinistra, nota personale a destra e ritorno al messaggio originale', async ({
+  browser,
+  page,
+}) => {
+  // Given
+  await register(page, alice);
+  const sender = await addRecipient(browser, page);
+  await sendMessage(sender, message);
+
+  // When
+  await saveChatMessage(page);
+  await openSaved(page);
+  await sendMessage(page, personalNote);
+
+  // Then
+  await expectSource(page);
+  await expectReceivedLayout(page);
+  await jumpToOriginal(page);
+});
+
 const register = async (page: Page, nickname: string) => {
   await page.goto('/');
   await page.getByRole('textbox', { name: 'Nickname' }).fill(nickname);
@@ -285,12 +305,26 @@ const openChat = async (page: Page, name: string) => {
 
 const note = (page: Page, text = message) =>
   page.getByRole('article').filter({ hasText: text });
+const source = (page: Page) =>
+  note(page).getByRole('button', { name: new RegExp(bea) });
+
 const sendMessage = async (page: Page, text: string) => {
   await page
     .getByRole('textbox', { name: 'Messaggio', exact: true })
     .fill(text);
   await page.getByRole('button', { name: 'Invia', exact: true }).click();
   await expectNote(page, text);
+};
+
+const saveChatMessage = async (page: Page) => {
+  await openChat(page, bea);
+  await note(page).click({ button: 'right' });
+  await page
+    .getByRole('button', { name: 'Salva nei messaggi salvati' })
+    .click();
+  await expect(
+    page.getByRole('dialog', { name: 'Azioni messaggio' }),
+  ).toBeHidden();
 };
 
 const openSaved = async (page: Page) => {
@@ -303,6 +337,56 @@ const openSaved = async (page: Page) => {
 
 const expectNote = async (page: Page, text: string) => {
   await expect(note(page, text)).toBeVisible();
+};
+
+const expectSource = async (page: Page) => {
+  await expectNote(page, message);
+  await expect(source(page)).toBeVisible();
+};
+
+const jumpToOriginal = async (page: Page) => {
+  await source(page).click();
+  await expect(
+    page.getByRole('heading', { name: bea, exact: true }),
+  ).toBeVisible();
+  await expect(note(page)).toBeInViewport();
+  await expect(
+    page.getByRole('button', { name: 'Torna alla posizione precedente' }),
+  ).toBeVisible();
+};
+
+const expectReceivedLayout = async (page: Page) => {
+  const from = await source(page).boundingBox();
+  const received = await note(page).getByRole('paragraph').boundingBox();
+  const own = await note(page, personalNote)
+    .getByRole('paragraph')
+    .boundingBox();
+  if (!received || !from || !own)
+    throw new Error('Messaggi salvati non visibili');
+  expect(received.x + received.width).toBeLessThan(own.x);
+  expect(from.y).toBeLessThan(received.y);
+  // L'avatar è decorativo. Verifica visivamente che un disco sia presente a sinistra della bolla.
+  const bubble = await note(page).boundingBox();
+  if (!bubble) throw new Error('Messaggio non visibile');
+  const clip = {
+    x: Math.max(0, bubble.x - 52),
+    y: bubble.y + bubble.height - 44,
+    width: 48,
+    height: 44,
+  };
+  const { pixels } = await readPixels(
+    page,
+    await page.screenshot({ clip, scale: 'css' }),
+  );
+  let ink = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const delta =
+      Math.abs(pixels[i] - pixels[0]) +
+      Math.abs(pixels[i + 1] - pixels[1]) +
+      Math.abs(pixels[i + 2] - pixels[2]);
+    if (delta > 90) ink++;
+  }
+  expect(ink).toBeGreaterThan(240);
 };
 
 const goOffline = async (page: Page) => {

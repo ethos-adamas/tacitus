@@ -1,5 +1,5 @@
 import { memo, useMemo, useState, type ChangeEvent } from 'react';
-import { Bell, CornerUpLeft, Tags } from 'lucide-react';
+import { Bell, Tags, UserRound, Users } from 'lucide-react';
 import { organizzaNota } from '../../application/messaging/organizzaNota';
 import {
   useDispatch,
@@ -16,6 +16,8 @@ import { parseOrganizzazione } from '../../domain/organizzazione';
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { nomeVisualizzatoContatto } from '../../domain/relazioni';
+import { contactField } from '../contacts/contactField';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
 import { Button } from '../kit/Button';
 import { CheckboxField, SelectField, TextInput, TextArea } from '../kit/Fields';
 import { Modal } from '../kit/Modal';
@@ -25,7 +27,7 @@ const localTime = (time?: number) => {
   const local = time - new Date(time).getTimezoneOffset() * 60000;
   return new Date(local).toISOString().slice(0, 16);
 };
-const NoteForm = ({
+export const NoteForm = ({
   message,
   close,
 }: {
@@ -117,35 +119,39 @@ const NoteForm = ({
   );
 };
 
-const sourceTitle = (state: RootState, origin: Messaggio['origine']) => {
-  if (!origin) return 'Note personali';
+type Origin = NonNullable<Messaggio['origine']>;
+
+const sourceTitle = (state: RootState, origin: Origin) => {
   if (origin.tipo === 'gruppo')
-    return (
-      state.gruppi.perGruppo[origin.scopeId as GroupId]?.nome ??
-      'Gruppo non disponibile'
-    );
+    return state.gruppi.perGruppo[origin.scopeId as GroupId]?.nome;
   const contact = state.relazioni.contatti[origin.scopeId as TacitusId];
-  return contact
-    ? nomeVisualizzatoContatto(contact)
-    : 'Contatto non disponibile';
+  return contact && nomeVisualizzatoContatto(contact);
 };
 
-export const SavedNote = memo(({ message }: { message: Messaggio }) => {
-  const [open, setOpen] = useState(false);
-  const show = () => setOpen(true);
-  const close = () => setOpen(false);
-  const { origine, organizzazione: data } = message;
-  const title = useSelector(state => sourceTitle(state, origine));
+const missingSource = (origin: Origin) =>
+  origin.tipo === 'gruppo'
+    ? 'Gruppo non disponibile'
+    : 'Contatto non disponibile';
+
+const sourceChat = (state: RootState, origin: Origin) =>
+  origin.tipo === 'gruppo'
+    ? state.gruppi.perGruppo[origin.scopeId as GroupId]
+    : state.conversazioni.perContatto[origin.scopeId as TacitusId];
+
+type SavedSourceProps = { origin: Origin; preview?: boolean };
+
+export const SavedSource = memo(({ origin, preview }: SavedSourceProps) => {
+  const title = useSelector(state => sourceTitle(state, origin));
+  const available = useSelector(state => !!sourceChat(state, origin));
   const store = useStore();
   const dispatch = useDispatch();
   const visit = () => {
-    if (!origine) return;
     const state = store.getState();
-    const chat =
-      origine.tipo === 'gruppo'
-        ? state.gruppi.perGruppo[origine.scopeId as GroupId]
-        : state.conversazioni.perContatto[origine.scopeId as TacitusId];
-    if (!chat?.messaggi.some(m => m.id === origine.messageId)) {
+    const chat = sourceChat(state, origin);
+    if (
+      !sourceTitle(state, origin) ||
+      !chat?.messaggi.some(m => m.id === origin.messageId)
+    ) {
       dispatch(
         avvisoMostrato(
           'Messaggio originale non disponibile su questo dispositivo.',
@@ -154,67 +160,110 @@ export const SavedNote = memo(({ message }: { message: Messaggio }) => {
       return;
     }
     dispatch(
-      origine.tipo === 'gruppo'
-        ? gruppoSelezionato(origine.scopeId as GroupId)
-        : conversazioneSelezionata(origine.scopeId as TacitusId),
+      origin.tipo === 'gruppo'
+        ? gruppoSelezionato(origin.scopeId as GroupId)
+        : conversazioneSelezionata(origin.scopeId as TacitusId),
     );
-    dispatch(navigazioneMessaggioRichiesta(origine));
+    dispatch(navigazioneMessaggioRichiesta(origin));
   };
   return (
-    <div className="saved-note">
-      {data?.lista.map((item, index) => {
-        const toggle = (fatto: boolean) =>
-          dispatch(
-            organizzaNota(message.id, {
-              ...data,
-              lista: data.lista.map((t, i) =>
-                i === index ? { ...t, fatto } : t,
-              ),
-            }),
-          );
-        return (
-          <CheckboxField
-            key={index}
-            label={item.testo}
-            checked={item.fatto}
-            onCheckedChange={toggle}
-          />
-        );
-      })}
-      <div className="note-tools">
-        {origine && (
-          <Button
-            variant="ghost"
-            title="Vai al messaggio originale"
-            onClick={visit}>
-            <CornerUpLeft size={14} />
-            {title}
-          </Button>
+    <>
+      <span
+        className="avatar saved-source-avatar"
+        data-field={title ? contactField(origin.scopeId) : undefined}
+        aria-hidden="true">
+        {origin.tipo === 'gruppo' ? (
+          <Users size={20} />
+        ) : title ? (
+          <ProfilePhoto tacitusId={origin.scopeId} name={title} />
+        ) : (
+          <UserRound size={20} />
         )}
-        {data?.etichette.map(tag => (
-          <span key={tag}>#{tag}</span>
-        ))}
-        {data?.promemoria && (
-          <span>
-            <Bell size={13} />{' '}
-            {new Date(data.promemoria).toLocaleString('it-IT', {
-              dateStyle: 'short',
-              timeStyle: 'short',
-            })}
-          </span>
-        )}
-        <Button
-          variant="ghost"
-          title="Etichette, lista e promemoria"
-          aria-label="Organizza nota"
-          onClick={show}>
-          <Tags size={16} />
-        </Button>
-      </div>
-      {open && <NoteForm message={message} close={close} />}
-    </div>
+      </span>
+      {title && available && !preview ? (
+        <button
+          type="button"
+          className="saved-source-name"
+          title="Vai al messaggio originale"
+          onClick={visit}>
+          <bdi>{title}</bdi>
+        </button>
+      ) : (
+        <span className="saved-source-name">
+          <bdi>{title ?? missingSource(origin)}</bdi>
+        </span>
+      )}
+    </>
   );
 });
+
+export const SavedNote = memo(
+  ({
+    message,
+    onOrganize,
+  }: {
+    message: Messaggio;
+    onOrganize: (id: string) => void;
+  }) => {
+    const dispatch = useDispatch();
+    const data = message.organizzazione;
+    const show = () => onOrganize(message.id);
+    return (
+      <div className="saved-note">
+        {data?.lista.map((item, index) => {
+          const toggle = (fatto: boolean) =>
+            dispatch(
+              organizzaNota(message.id, {
+                ...data,
+                lista: data.lista.map((t, i) =>
+                  i === index ? { ...t, fatto } : t,
+                ),
+              }),
+            );
+          return (
+            <CheckboxField
+              key={index}
+              label={item.testo}
+              checked={item.fatto}
+              onCheckedChange={toggle}
+            />
+          );
+        })}
+        <div className="note-tools">
+          {data?.etichette.map(tag => (
+            <span key={tag}>#{tag}</span>
+          ))}
+          {data?.promemoria && (
+            <span>
+              <Bell size={13} />{' '}
+              {new Date(data.promemoria).toLocaleString('it-IT', {
+                dateStyle: 'short',
+                timeStyle: 'short',
+              })}
+            </span>
+          )}
+          <Button
+            variant="ghost"
+            className="organize-note"
+            title="Etichette, lista e promemoria"
+            aria-label="Organizza nota"
+            onClick={show}>
+            <Tags size={16} />
+          </Button>
+        </div>
+      </div>
+    );
+  },
+);
+
+const SourceOption = ({ origin }: { origin?: Origin }) => {
+  const title = useSelector(state =>
+    origin
+      ? (sourceTitle(state, origin) ?? missingSource(origin))
+      : 'Note personali',
+  );
+  return <option value={origin?.scopeId ?? 'mine'}>{title}</option>;
+};
 
 const pageSize = 30;
 export const SavedOrganizer = ({
@@ -227,18 +276,16 @@ export const SavedOrganizer = ({
   const [source, setSource] = useState('');
   const [tag, setTag] = useState('');
   const [page, setPage] = useState(0);
-  const store = useStore();
   const { labels, sources } = useMemo(() => {
     const labels = new Set<string>();
-    const sources = new Map<string, string>();
-    const state = store.getState();
+    const sources = new Map<string, Origin | undefined>();
     for (const m of messages) {
       for (const label of m.organizzazione?.etichette ?? []) labels.add(label);
       const id = m.origine?.scopeId ?? 'mine';
-      if (!sources.has(id)) sources.set(id, sourceTitle(state, m.origine));
+      if (!sources.has(id)) sources.set(id, m.origine);
     }
     return { labels: Array.from(labels).sort(), sources: Array.from(sources) };
-  }, [messages, store]);
+  }, [messages]);
   const results = useMemo(
     () =>
       messages
@@ -274,10 +321,8 @@ export const SavedOrganizer = ({
         onChange={changeSource}>
         <option value="">Tutte le conversazioni</option>
         <option value="reminders">Con promemoria</option>
-        {sources.map(([id, label]) => (
-          <option key={id} value={id}>
-            {label}
-          </option>
+        {sources.map(([id, origin]) => (
+          <SourceOption key={id} origin={origin} />
         ))}
       </SelectField>
       <SelectField
