@@ -838,7 +838,18 @@ test('Regressione UI #23: font e preferenze coerenti', async ({ browser }) => {
     const returnToConversation = await openSettings(alice.page);
     await alice.page.getByLabel('Tema').selectOption(theme);
     await settleLayout(alice.page);
-    const fonts = await alice.page.evaluate(() => {
+    const fonts = await alice.page.evaluate(async () => {
+      const field = document.querySelector(
+        '.settings-content .checkbox-field',
+      )!;
+      // Measure the border box before Chromium subtracts fractional viewport coordinates.
+      const checkboxHeight = await new Promise<number>(resolve => {
+        const observer = new ResizeObserver(([entry]) => {
+          observer.disconnect();
+          resolve(entry.borderBoxSize[0].blockSize);
+        });
+        observer.observe(field, { box: 'border-box' });
+      });
       const select = document.querySelector('.settings-content select')!;
       const checkboxLabels = [
         ...document.querySelectorAll(
@@ -853,9 +864,8 @@ test('Regressione UI #23: font e preferenze coerenti', async ({ browser }) => {
         labels: checkboxLabels.map(label => getComputedStyle(label).fontFamily),
         heading: getComputedStyle(heading).fontFamily,
         overflow: document.documentElement.scrollWidth <= innerWidth,
-        checkboxHeight: document
-          .querySelector('.settings-content .checkbox-field')!
-          .getBoundingClientRect().height,
+        checkboxHeight,
+        displayedHeight: field.getBoundingClientRect().height,
         // #17: every checkbox shares the vertical center of its label.
         checkboxMisalignment: Math.max(
           ...[
@@ -884,6 +894,7 @@ test('Regressione UI #23: font e preferenze coerenti', async ({ browser }) => {
     }
     expect(fonts.overflow).toBe(true);
     expect(fonts.checkboxHeight).toBeGreaterThanOrEqual(44);
+    expect(fonts.displayedHeight).toBeCloseTo(fonts.checkboxHeight, 3);
     expect(fonts.checkboxMisalignment).toBeLessThanOrEqual(1.5);
     await alice.page.keyboard.press('Escape');
     await returnToConversation();

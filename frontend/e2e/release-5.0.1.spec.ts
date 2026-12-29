@@ -772,9 +772,16 @@ test.describe('Tacitus 5.0.1 — Live User Bug Regression E2E Suite', () => {
         timeout: 15_000,
       });
       await expect(bobShareBtnOn).toHaveClass(/is-active/);
-      const bobActiveBg = await bobShareBtnOn.evaluate(
-        el => getComputedStyle(el).backgroundColor,
-      );
+      const bobActiveBg = await bobShareBtnOn.evaluate(async el => {
+        // The first frame of the transition still uses the inactive color.
+        const transitions = el
+          .getAnimations()
+          .filter(
+            animation => animation.effect?.getTiming().iterations !== Infinity,
+          );
+        await Promise.all(transitions.map(animation => animation.finished));
+        return getComputedStyle(el).backgroundColor;
+      });
       expect(
         bobActiveBg,
         'Active screen-share button must visually change background in Evangelion theme',
