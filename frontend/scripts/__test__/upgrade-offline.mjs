@@ -1,5 +1,5 @@
 // Run after a production build. Set TACITUS_PREVIOUS_DIST to exercise a previous release.
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -13,6 +13,28 @@ const open = async context => {
   const page = await context.newPage();
   await page.goto(origin);
   return page;
+};
+const entry = page => page.locator('script[type="module"][src]');
+const waitForInstalledBuild = async (page, buildId) => {
+  // The old worker can already be ready while the new shell is still downloading.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async () => {
+          const worker = (await navigator.serviceWorker.getRegistration())
+            ?.active;
+          if (
+            worker?.state !== 'activated' ||
+            navigator.serviceWorker.controller !== worker
+          )
+            return [];
+          return (await caches.keys()).filter(key =>
+            key.startsWith('tacitus-shell-'),
+          );
+        }),
+      { timeout: 20_000 },
+    )
+    .toEqual([`tacitus-shell-${buildId}`]);
 };
 const create = async (context, name) => {
   const page = await open(context);
@@ -129,19 +151,20 @@ test(
     const saved = page =>
       page.getByRole('button', { name: /^Messaggi salvati/ }).click();
     await saved(alice.page);
-    await alice.page
-      .getByLabel('Scegli file', { exact: true })
-      .setInputFiles({
-        name: 'archivio.txt',
-        mimeType: 'text/plain',
-        buffer: original,
-      });
+    await alice.page.getByLabel('Scegli file', { exact: true }).setInputFiles({
+      name: 'archivio.txt',
+      mimeType: 'text/plain',
+      buffer: original,
+    });
     await expect(alice.page.locator('.messages')).toContainText('archivio.txt');
     await alice.page.waitForTimeout(500);
     await alice.page.close();
 
     // When the new version is installed and the last open window is closed
     await cp(dist, dir, { recursive: true });
+    const { buildId } = JSON.parse(
+      await readFile(join(dist, 'version.json'), 'utf8'),
+    );
     const online = await open(alice.context);
     await expect(online.locator('footer.local-identity')).toHaveAttribute(
       'data-connection',
@@ -149,14 +172,16 @@ test(
       { timeout: 15000 },
     );
     expect(await readId(online)).toBe(alice.id);
-    await online.evaluate(async () => {
-      await navigator.serviceWorker.ready;
-    });
+    await waitForInstalledBuild(online, buildId);
+    const installedEntry = await entry(online).getAttribute('src');
+    expect(installedEntry).toMatch(/^\/assets\/.+\.js$/);
     // Restart the entire browser process. Only this profile survives.
     await context.close();
     context = await launch(true);
     const offline = await open(context);
     expect(await offline.evaluate(() => navigator.onLine)).toBe(false);
+    await expect(entry(offline)).toHaveAttribute('src', installedEntry);
+    await waitForInstalledBuild(offline, buildId);
 
     // Then existing contacts and encrypted history can still be read and searched
     await saved(offline);
@@ -195,6 +220,9 @@ test(
     await context.close();
     context = await launch(true);
     const restored = await open(context);
+    expect(await restored.evaluate(() => navigator.onLine)).toBe(false);
+    await expect(entry(restored)).toHaveAttribute('src', installedEntry);
+    await waitForInstalledBuild(restored, buildId);
     await enter(restored, 'bob');
     await sent(restored, 'scritto senza rete');
     await context.setOffline(false);
