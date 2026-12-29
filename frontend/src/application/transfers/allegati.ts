@@ -96,8 +96,8 @@ type Transfer = {
   attempts?: number;
 };
 
-const MAX_TRANSFERS = 32;
-const MAX_PENDING_BYTES = 128 * 1024 * 1024;
+export const MAX_TRANSFERS = 32;
+export const MAX_PENDING_BYTES = 128 * 1024 * 1024;
 
 const acceptedForDownload = (
   state: RootState,
@@ -681,7 +681,15 @@ export const createAttachmentTransfers = (
       const task: Transfer = { data: job, notify: false, resolve };
       add(task);
       schedule();
-      if (!task.running) resolve(true);
+      // The video draft can stage the next clip once the encrypted checkpoint
+      // is durable. The scheduler still delivers one attachment per chat.
+      if (
+        !task.running ||
+        kind === 'video' ||
+        (kind === 'document' &&
+          job.manifest.file?.mimeType.startsWith('video/'))
+      )
+        resolve(true);
     });
   };
 

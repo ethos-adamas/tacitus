@@ -138,6 +138,29 @@ const menu = async (page: Page, name: RegExp) => {
   return selecting;
 };
 
+const sampleClips = async (blank: Page) =>
+  Promise.all(
+    ['primo', 'secondo', 'terzo'].map(async (name, index) => {
+      const video = await sampleVideo(blank, 120 * index);
+      return { ...video, name: name + '.webm' };
+    }),
+  );
+
+const sendThree = async (page: Page, clips: Upload[]) => {
+  const chooser = await menu(page, /^video$/i);
+  expect(chooser.isMultiple()).toBe(true);
+  await chooser.setFiles(clips.slice(0, 2));
+  const preview = page.getByRole('dialog');
+  await expect(
+    preview.getByRole('checkbox', { name: /documento/i }),
+  ).toBeVisible();
+  const next = page.waitForEvent('filechooser');
+  await preview.getByRole('button', { name: /^Aggiungi/i }).click();
+  await (await next).setFiles(clips.slice(2));
+  await expect(preview).toHaveAccessibleName(/3 video/i);
+  await preview.getByRole('button', { name: /^(Invia|Salva)$/i }).click();
+};
+
 const checkClips = async (page: Page, count: number) => {
   const messages = page.getByRole('article');
   await expect(messages).toHaveCount(count);
@@ -432,6 +455,38 @@ for (const kind of ['foto', 'video'] as const) {
   });
 }
 
+for (const kind of ['foto', 'video'] as const) {
+  test(`02 · anche ${kind} come documento richiede il consenso`, async ({
+    page,
+    receiver,
+  }) => {
+    // Given
+    const media =
+      kind === 'foto' ? await samplePhoto(page) : await sampleVideo(page);
+    await pair(page, receiver);
+    // When
+    const chooser = await menu(
+      page,
+      kind === 'video' ? /^video$/i : /allega file/i,
+    );
+    await chooser.setFiles(media);
+    if (kind === 'video') {
+      await page.getByRole('checkbox', { name: /documento/i }).check();
+      await button(page, /^Invia$/i).click();
+    }
+    // Then
+    const accept = button(receiver, /^accetta/i);
+    await expect(accept).toBeVisible({ timeout: 6000 });
+    await expect(receiver.getByRole('article').getByRole('img')).toHaveCount(0);
+    await expect(button(receiver, /scarica|riproduci video/i)).toHaveCount(0);
+    await accept.click();
+    await expect(receiver.getByRole('article')).toBeVisible({ timeout: 6000 });
+    await expect(button(receiver, /scarica .*colore/i)).toBeVisible({
+      timeout: 5000,
+    });
+  });
+}
+
 for (const [label, group] of [
   ['adesivo', sticker],
   ['GIF', gif],
@@ -464,4 +519,113 @@ test('04 · riproduzione del video direttamente nel messaggio', async ({
     .click();
   // Then
   await checkClips(page, 1);
+});
+
+test('07 · più video da un solo invio, anche aggiunti in anteprima', async ({
+  page,
+}) => {
+  // Given
+  const clips = await sampleClips(page);
+  await saved(page);
+  // When
+  await sendThree(page, clips);
+  // Then
+  await checkClips(page, 3);
+});
+
+test('07 · si può inviare il video come documento', async ({ page }) => {
+  // Given
+  const video = await sampleVideo(page);
+  await saved(page);
+  const chooser = await menu(page, /^video$/i);
+  await chooser.setFiles(video);
+  // When
+  const option = page.getByRole('checkbox', { name: /documento/i });
+  await option.check({ timeout: 3000 });
+  await expect(option).toBeChecked();
+  await button(page, /^(Invia|Salva)/i)
+    .first()
+    .click();
+  // Then
+  await expect(page.getByRole('article')).toContainText(video.name);
+});
+
+test('07 · un contatto riceve tre video dopo il consenso e li può riprodurre tutti', async ({
+  page,
+  receiver,
+}) => {
+  // Given
+  const clips = await sampleClips(page);
+  await pair(page, receiver);
+  // When
+  await sendThree(page, clips);
+  // Then
+  const accept = button(receiver, /^accetta/i);
+  await expect(accept).toBeVisible({ timeout: 6000 });
+  await expect(button(receiver, /^riproduci video$/i)).toHaveCount(0);
+  await accept.click();
+  await checkClips(receiver, 3);
+});
+
+test('07 · il comando per rimuovere una clip resta visibile scrivendo la didascalia a 360 × 488', async ({
+  page,
+}) => {
+  // Given
+  await page.setViewportSize({ width: 360, height: 760 });
+  const clips = await sampleClips(page);
+  await saved(page);
+  const chooser = await menu(page, /^video$/i);
+  await chooser.setFiles(clips.slice(0, 2));
+  const preview = page.getByRole('dialog');
+  const remove = preview
+    .getByRole('button', { name: /rimuovi video/i })
+    .first();
+  await expect(remove).toBeVisible();
+  // When
+  const caption = preview.getByRole('textbox', { name: /didascalia/i });
+  await caption.click({ timeout: 3500 });
+  await page.setViewportSize({ width: 360, height: 488 });
+  await page.keyboard.type('I due filmati');
+  // Then
+  await expect(caption).toBeFocused();
+  await expect(remove).toBeInViewport({ ratio: 1, timeout: 2000 });
+  await remove.click();
+  await expect(preview).toHaveAccessibleName(/^Salva video$/i);
+});
+
+test('07 · il trascinamento di due video richiede conferma per entrambi', async ({
+  page,
+}) => {
+  // Given
+  const clips = (await sampleClips(page)).slice(0, 2);
+  await saved(page);
+  // When
+  await page.getByRole('textbox', { name: 'Messaggio' }).drop({ files: clips });
+  // Then
+  const preview = page.getByRole('dialog', { name: /2 video/i });
+  await expect(preview).toBeVisible({ timeout: 3000 });
+  await expect(page.getByRole('article')).toHaveCount(0);
+  await preview.getByRole('button', { name: /^Salva$/i }).click();
+  await checkClips(page, 2);
+});
+
+test('07 · il trascinamento fra contatti attende conferma dei due video prima del consenso', async ({
+  page,
+  receiver,
+}) => {
+  // Given
+  const clips = (await sampleClips(page)).slice(0, 2);
+  await pair(page, receiver);
+  // When
+  await page.getByRole('textbox', { name: 'Messaggio' }).drop({ files: clips });
+  // Then
+  const preview = page.getByRole('dialog', { name: /2 video/i });
+  await expect(preview).toBeVisible({ timeout: 3000 });
+  const accept = button(receiver, /^accetta/i);
+  await expect(accept).toHaveCount(0);
+  await expect(receiver.getByRole('article')).toHaveCount(0);
+  await preview.getByRole('button', { name: /^Invia$/i }).click();
+  await expect(accept).toBeVisible({ timeout: 6000 });
+  await accept.click();
+  await checkClips(receiver, 2);
 });

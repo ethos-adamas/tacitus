@@ -45,7 +45,8 @@
 .video-player video[hidden] {
   display: none;
 }
-.video-player .ui-button {
+.video-player .ui-button,
+.video-draft-frame .video-remove {
   position: absolute;
   background: rgb(0 0 0 / 58%);
   color: #fff;
@@ -54,7 +55,8 @@
   gap: 5px;
   min-height: 0;
 }
-.video-player .ui-button:hover {
+.video-player .ui-button:hover,
+.video-draft-frame .video-remove:hover {
   background: rgb(0 0 0 / 82%);
 }
 .video-player .video-play {
@@ -84,4 +86,82 @@
 }
 .video-player a {
   color: inherit;
+}
+.app-modal-dialog:has(.video-draft) {
+  width: min(420px, calc(100vw - 24px));
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  overflow: hidden;
+  touch-action: auto;
+}
+.modal-body:has(.video-draft) {
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+.video-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+}
+.video-draft > :not(.video-draft-frame) {
+  flex: none;
+}
+.video-draft-frame {
+  position: relative;
+  border-radius: 8px;
+  background: #121212;
+  height: clamp(140px, 38dvh, 282px);
+  min-height: 120px;
+}
+.video-draft-frame .video-remove {
+  top: 6px;
+  right: 6px;
+  width: 38px;
+  height: 38px;
+}
+.video-draft .ui-field,
+.video-draft .checkbox-field {
+  height: 44px;
+  line-height: 20px;
+}
+.video-selection {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 4px;
+}
+.video-selection button {
+  flex: none;
+  gap: 4px;
+  max-width: 60%;
+  height: 44px;
+}
+.video-selection button[aria-pressed='true'] {
+  border-color: var(--focus);
+  background: var(--incoming);
+}
+.video-selection bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.video-draft-actions {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+.video-draft-actions button {
+  height: 44px;
+  padding-inline: 10px;
+}
+.video-draft-actions button:first-child {
+  margin-right: auto;
+}
+@media (max-width: 380px) {
+  .video-draft-actions button {
+    padding-inline: 6px;
+  }
 }

@@ -31,6 +31,7 @@ import EmojiComposer from '../emoji/EmojiComposer';
 import PhotoDropzone from '../kit/PhotoDropzone';
 import { AlbumPreview, AlbumTransferStatus } from './Album';
 import AttachmentMenu, {
+  type PreviewVideoDrop,
   type SendAttachment,
   type ShareContactAttachmentConfig,
 } from './AttachmentMenu';
@@ -244,6 +245,7 @@ const PhotoMessageComposer = ({
     state => state.album.progresso[target.tacitusId],
   );
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const videoDropRef = useRef<PreviewVideoDrop>(null);
   const [caption, setCaption] = useState('');
   const [albumScope, setAlbumScope] = useState(target.tacitusId);
   if (albumScope !== target.tacitusId || (!foto.length && caption)) {
@@ -343,6 +345,12 @@ const PhotoMessageComposer = ({
       return inviaFileGruppo(target.tacitusId, ...args);
     return inviaFileContatto(target.tacitusId, ...args);
   };
+  const handleVideoDrop: PreviewVideoDrop = (files, asDocument) =>
+    videoDropRef.current?.(files, asDocument) ?? false;
+  const handleDroppedFile = (file: File) =>
+    file.type.startsWith('video/')
+      ? handleSendFile(file, undefined, 'document')
+      : handleSendFile(file);
   const handleSendSticker = (file: File) =>
     handleSendFile(
       file,
@@ -365,6 +373,7 @@ const PhotoMessageComposer = ({
           target.scope === 'salvati' ? 'Salva foto' : photosDisabledTitle
         }
         photoInputRef={photoInputRef}
+        videoDropRef={videoDropRef}
         onFiles={onFiles}
         filesDisabled={photosDisabled}
         fileTitle={
@@ -434,7 +443,8 @@ const PhotoMessageComposer = ({
       <PhotoDropzone
         disabled={dropDisabled}
         onFiles={onFiles}
-        onFile={handleSendFile}
+        onPreviewVideos={handleVideoDrop}
+        onFile={handleDroppedFile}
         onFilesError={onFilesError}>
         <EmojiComposer
           canSendWithoutText={hasReadyAlbum}

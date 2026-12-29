@@ -8,7 +8,8 @@ type PhotoDropzoneProps = {
   children: ReactNode;
   disabled: boolean;
   onFiles: (files: File[]) => void;
-  onFile?: (file: File) => void;
+  onFile?: (file: File) => void | Promise<boolean>;
+  onPreviewVideos?: (files: File[], asDocument: boolean) => boolean;
   onFilesError: (reason: unknown) => void;
 };
 
@@ -34,6 +35,7 @@ export const PhotoDropzone = ({
   disabled,
   onFile,
   onFiles,
+  onPreviewVideos,
   onFilesError,
 }: PhotoDropzoneProps) => {
   const [isDragActive, setIsDragActive] = useState(false);
@@ -110,15 +112,16 @@ export const PhotoDropzone = ({
       type: event.type,
       dataTransfer: event.dataTransfer,
     })
-      .then(entries => {
+      .then(async entries => {
         const files = entries.filter(isFile);
         if (!files.length) return;
+        if (onPreviewVideos?.(files, explicitZone === 'file')) return;
         if (onFile) {
           const sendAsFile =
             explicitZone === 'file' ||
             (explicitZone === undefined && !areAllImages(files));
           if (sendAsFile) {
-            files.forEach(file => onFile(file));
+            for (const file of files) await onFile(file);
             return;
           }
         }
@@ -157,7 +160,11 @@ export const PhotoDropzone = ({
               data-drop-mode="photo"
               onDragEnter={handlePhotoZoneEnter}>
               <ImageIcon size={20} aria-hidden="true" />
-              <span>Invia come foto</span>
+              <span>
+                {onPreviewVideos
+                  ? 'Invia come foto o video'
+                  : 'Invia come foto'}
+              </span>
             </div>
             <div
               className={`drop-zone-option${hoverZone === 'file' ? ' active' : ''}`}

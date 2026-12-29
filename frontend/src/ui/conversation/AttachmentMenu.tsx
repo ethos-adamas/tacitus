@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useRef,
   useState,
   type ChangeEvent,
@@ -43,6 +44,25 @@ export type SendAttachment = (
   kind?: FileKind,
 ) => void | Promise<boolean>;
 
+export type PreviewVideoDrop = (files: File[], asDocument: boolean) => boolean;
+
+type VideoSelection = { files: File[]; asDocument: boolean };
+
+const videoFile = (file: File) => {
+  // iOS exports and some desktop file pickers omit the MIME for QuickTime files.
+  if (
+    /\.mov$/i.test(file.name) &&
+    ['', 'application/octet-stream', 'video/mov', 'video/x-quicktime'].includes(
+      file.type,
+    )
+  )
+    return new File([file], file.name, {
+      type: 'video/quicktime',
+      lastModified: file.lastModified,
+    });
+  return file;
+};
+
 export type ShareContactAttachmentConfig = (
   | { scope: 'contatto'; targetId: TacitusId }
   | { scope: 'gruppo'; targetId: GroupId }
@@ -55,6 +75,7 @@ type AttachmentMenuProps = {
   photosDisabled: boolean;
   photoTitle?: string;
   photoInputRef?: RefObject<HTMLInputElement | null>;
+  videoDropRef?: RefObject<PreviewVideoDrop | null>;
   onFiles: (files: File[]) => void;
   filesDisabled: boolean;
   fileTitle?: string;
@@ -82,12 +103,15 @@ const AttachmentMenu = ({
   photoTitle,
   photosDisabled,
   shareContact,
+  videoDropRef,
 }: AttachmentMenuProps) => {
   const menuId = useId();
   const [open, setOpen] = useState(false);
   const videoInputRef = useRef<HTMLInputElement>(null);
-  const [media, setMedia] = useState<File | 'camera' | 'stickers'>();
+  const [media, setMedia] = useState<VideoSelection | 'camera' | 'stickers'>();
   const showStickers = useOpenStickers();
+  const maxBytes =
+    shareContact?.scope === 'gruppo' ? MAX_GROUP_FILE_BYTES : MAX_FILE_BYTES;
   const [pollOpen, setPollOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -402,11 +426,41 @@ const AttachmentMenu = ({
     closeMedia();
     onFile(file, undefined, file.type === 'image/gif' ? 'gif' : 'sticker');
   };
+  const addVideos = useCallback((files: File[], asDocument = false) => {
+    setMedia(previous =>
+      typeof previous === 'object'
+        ? { ...previous, files: [...previous.files, ...files] }
+        : { files, asDocument },
+    );
+  }, []);
+  useImperativeHandle(
+    videoDropRef,
+    () => (files, asDocument) => {
+      const videos = files.map(videoFile);
+      if (!videos.every(file => file.type.startsWith('video/'))) return false;
+      closeMenu();
+      addVideos(videos, asDocument);
+      return true;
+    },
+    [addVideos, closeMenu],
+  );
+  const captureVideo = (file: File) => addVideos([file]);
+  const changeVideos = (files: File[]) => {
+    if (typeof media === 'object') setMedia({ ...media, files });
+  };
+  const handleVideoInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? [], videoFile);
+    event.currentTarget.value = '';
+    if (!files.length || filesDisabled) return;
+    addVideos(files);
+  };
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (file?.type.startsWith('video/')) setMedia(file);
-    else if (file) onFile(file);
+    if (!file || filesDisabled) return;
+    const picked = videoFile(file);
+    if (picked.type.startsWith('video/')) captureVideo(picked);
+    else onFile(picked);
   };
 
   return (
@@ -530,28 +584,30 @@ const AttachmentMenu = ({
         className="photo-picker-input"
         aria-label="Scegli video"
         type="file"
-        accept="video/mp4,video/webm,video/quicktime,video/ogg"
-        onChange={handleFileInputChange}
+        accept="video/mp4,video/webm,video/quicktime,video/ogg,.mov"
+        multiple
+        onChange={handleVideoInputChange}
         disabled={filesDisabled}
       />
       {media === 'camera' && !filesDisabled && !photosDisabled && (
         <CameraCapture
           onClose={closeMedia}
-          maxBytes={
-            shareContact?.scope === 'gruppo'
-              ? MAX_GROUP_FILE_BYTES
-              : MAX_FILE_BYTES
-          }
+          maxBytes={maxBytes}
           onPhoto={capturePhoto}
-          onVideo={setMedia}
+          onVideo={captureVideo}
         />
       )}
       {media === 'stickers' && !filesDisabled && (
         <StickerPicker onClose={closeMedia} onChoose={chooseSticker} />
       )}
-      {media instanceof File && (
+      {typeof media === 'object' && (
         <VideoDraft
-          file={media}
+          files={media.files}
+          initiallyAsDocument={media.asDocument}
+          onFilesChange={changeVideos}
+          onAdd={chooseVideo}
+          maxBytes={maxBytes}
+          onCloseAutoFocus={handleShareCloseAutoFocus}
           onClose={closeMedia}
           onSend={onFile}
           disabled={filesDisabled}

@@ -143,24 +143,31 @@ describe('AttachmentMenu', () => {
     expect(screen.getByRole('button', { name: 'Inoltra alice' })).toBeDefined();
   });
 
-  it('permette di controllare il video e aggiungere la didascalia prima di inviarlo', () => {
+  it('controlla i video selezionati e invia in ordine con didascalia sul primo', async () => {
     // Given
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:clip');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const onFile = vi.fn();
     renderAttachmentMenu({ onFile });
     const file = new File(['clip'], 'prova.mp4', { type: 'video/mp4' });
+    const second = new File(['altra clip'], 'secondo.mp4', {
+      type: 'video/mp4',
+    });
+    const picker = screen.getByLabelText('Scegli video') as HTMLInputElement;
+    expect(picker.multiple).toBe(true);
     // When
-    fireEvent.change(screen.getByLabelText('Scegli video'), {
-      target: { files: [file] },
+    fireEvent.change(picker, {
+      target: { files: [file, second] },
     });
     expect(onFile).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('Didascalia'), {
       target: { value: 'Da vedere' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Invia video' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Invia' }));
     // Then
-    expect(onFile).toHaveBeenCalledWith(file, 'Da vedere');
+    await waitFor(() => expect(onFile).toHaveBeenCalledTimes(2));
+    expect(onFile).toHaveBeenNthCalledWith(1, file, 'Da vedere', 'video');
+    expect(onFile).toHaveBeenNthCalledWith(2, second, undefined, 'video');
   });
 
   it('omette Contatto quando shareContact non è passato e rispetta photoTitle/fileTitle (Messaggi salvati)', () => {

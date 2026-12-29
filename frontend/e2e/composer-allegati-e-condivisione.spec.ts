@@ -779,7 +779,10 @@ test('5.3 fotocamera e catalogo locale producono foto modificate, GIF e video ri
     await alice.page
       .getByLabel('Didascalia', { exact: true })
       .fill('Video di prova');
-    await alice.page.getByRole('button', { name: 'Invia video' }).click();
+    await alice.page
+      .getByRole('dialog', { name: 'Invia video' })
+      .getByRole('button', { name: 'Invia', exact: true })
+      .click();
     // Then
     await expect(bob.page.locator('.messages')).toContainText('Video di prova');
     await bob.page.getByRole('button', { name: 'Riproduci video' }).click();
