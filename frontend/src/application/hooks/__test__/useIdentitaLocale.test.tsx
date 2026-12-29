@@ -49,6 +49,7 @@ const {
   loadStateMock,
   resetLegacyDataMock,
   saveIdentityMock,
+  saveMergedIdentityMock,
   savePendingMigrationMock,
   unsubscribeWebPushMock,
   webPushSupportedMock,
@@ -63,6 +64,10 @@ const {
   loadStateMock: vi.fn(),
   resetLegacyDataMock: vi.fn(async () => undefined),
   saveIdentityMock: vi.fn(async (_identity: LocalIdentity) => undefined),
+  saveMergedIdentityMock:
+    vi.fn<
+      typeof import('../../../infrastructure/persistence/localPersistence').saveMergedIdentity
+    >(),
   savePendingMigrationMock: vi.fn(async () => undefined),
   unsubscribeWebPushMock: vi.fn(),
   webPushSupportedMock: vi.fn(() => true),
@@ -97,6 +102,7 @@ vi.mock('../../../infrastructure/persistence/localPersistence', () => ({
   resetLegacyData: resetLegacyDataMock,
   rewrapEncryptedState: vi.fn(async () => undefined),
   saveIdentity: saveIdentityMock,
+  saveMergedIdentity: saveMergedIdentityMock,
   savePendingMigration: savePendingMigrationMock,
   updateStoredIdentityNickname: vi.fn(async (newNickname: string) => {
     const stored = await loadIdentityMock();
@@ -501,8 +507,14 @@ describe('useGestioneIdentitaLocale', () => {
     expect(store.getState().gruppi.perGruppo[sourceOnlyGroupId].stato).toBe(
       'rimosso',
     );
-    expect(savePendingMigrationMock).toHaveBeenCalledTimes(1);
-    expect(enqueueStateSaveMock).toHaveBeenCalledTimes(1);
+    expect(saveMergedIdentityMock).toHaveBeenCalledTimes(1);
+    const [target, snapshot, migration] = saveMergedIdentityMock.mock.calls[0];
+    expect(target.tacitusId).toBe(targetId);
+    expect(migration.sorgenteTacitusId).toBe(aliceId);
+    expect(snapshot.gruppi?.perGruppo[sharedGroupId].stato).toBe('attivo');
+    expect(snapshot.gruppi?.perGruppo[sourceOnlyGroupId].stato).toBe('rimosso');
+    expect(savePendingMigrationMock).not.toHaveBeenCalled();
+    expect(enqueueStateSaveMock).not.toHaveBeenCalled();
   });
 
   it('cambiaNickname valida, richiede rete, firma con updatedAt monotono, aggiorna storage/Redux/gruppi e mostra toast', async () => {
@@ -741,9 +753,12 @@ describe('useGestioneIdentitaLocale', () => {
     await result.current.migraSuDispositivoCollegato(targetIdentity);
 
     // Then: chatFissate della vecchia identità è resettato sia nello snapshot salvato sia in Redux
-    const savedState = enqueueStateSaveMock.mock.calls.at(-1)?.[1] as
-      { chatFissate?: { ordine: string[]; aggiornatoIl?: number } } | undefined;
-    expect(savedState?.chatFissate).toBeUndefined();
+    expect(saveMergedIdentityMock).toHaveBeenCalledTimes(1);
+    const [target, savedState, migration] =
+      saveMergedIdentityMock.mock.calls[0];
+    expect(target.tacitusId).toBe(targetIdentity.tacitusId);
+    expect(migration.sorgenteTacitusId).toBe(localIdentity.tacitusId);
+    expect(savedState.chatFissate).toBeUndefined();
     expect(store.getState().chatFissate).toEqual({ ordine: [] });
 
     // When: il dispositivo target invia il proprio sync.snapshot_pinned con timestamp inferiore (5_000 < 8_000)
