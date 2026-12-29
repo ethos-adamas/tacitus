@@ -107,7 +107,11 @@ export const FilePreview = ({ file, scopeId }: Props) => {
             aria-label={file.name}
           />
         ) : (
-          <img src={data} alt={file.name} onError={fail} />
+          <img
+            src={data}
+            alt={file.mimeType === 'image/gif' ? 'GIF' : 'Sticker'}
+            onError={fail}
+          />
         )
       ) : (
         <Suspense fallback={<small>Apertura PDF…</small>}>

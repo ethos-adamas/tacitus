@@ -41,7 +41,7 @@ type SavedConversationComposerProps = {
   onFocusInput: () => void;
   onSendText: () => void;
   onSendPhotos: SavePersonalAlbum;
-  onSendFile: (file: File, caption?: string) => void;
+  onSendFile: ReturnType<typeof useMessaggiSalvati>['salvaFile'];
   onSendVoice: (clip: RecordedVoiceClip) => Promise<void>;
 };
 
@@ -95,7 +95,7 @@ type SavedMessagesContentProps = {
   onDraftChange: (bozza: string) => void;
   onSendText: () => void;
   onSendPhotos: SavePersonalAlbum;
-  onSendFile: (file: File, caption?: string) => void;
+  onSendFile: ReturnType<typeof useMessaggiSalvati>['salvaFile'];
   onSendVoice: (clip: RecordedVoiceClip) => Promise<void>;
 
   onSetReply: (rispostaA?: RiferimentoRisposta) => void;

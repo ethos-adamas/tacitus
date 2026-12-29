@@ -1,100 +1,150 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { createSticker } from '../../infrastructure/media/sticker';
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
+import type { Tema } from '../../domain/preferenze';
+import { EMOJI_DATA_SOURCE } from '../emoji/emoji';
+import { StickerBrowser } from '../emoji/StickerBrowser';
+import type { MediaTab } from '../emoji/stickerCatalog';
 import { Button } from '../kit/Button';
+import EmojiPicker from '../kit/EmojiPicker';
 import { Modal } from '../kit/Modal';
 
-const designs = [
-  ['👋', 'Ciao'],
-  ['😍', 'Adoro'],
-  ['🤝', 'Affare fatto'],
-  ['🤔', 'Mmm…'],
-  ['🥳', 'Evviva!'],
-  ['💪', 'Forza!'],
-  ['🫶', 'Grazie'],
-  ['😴', 'Buonanotte'],
-  ['☕', 'Pausa?'],
-];
-type Props = { onClose: () => void; onChoose: (file: File) => void };
-export const StickerPicker = ({ onClose, onChoose }: Props) => {
-  const [gif, setGif] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
+type Tab = 'Emoji' | MediaTab;
+const tabs: Tab[] = ['Emoji', 'Sticker', 'GIF'];
+type Props = {
+  onClose: () => void;
+  onChoose?: (file: File) => void;
+} & (
+  | { initialTab: Tab; theme: Tema; onEmoji: (emoji: string) => void }
+  | { initialTab?: never; theme?: never; onEmoji?: never }
+);
+
+export const StickerPicker = ({
+  onClose,
+  onChoose,
+  initialTab = 'Sticker',
+  onEmoji,
+  theme,
+}: Props) => {
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const panelId = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const embedded = Boolean(onEmoji);
+  const options = embedded ? tabs : tabs.slice(1);
+  useLayoutEffect(() => {
+    const node = panel.current;
+    if (!node || !embedded) return;
+    const resize = () => {
+      const viewport = window.visualViewport;
+      const available =
+        node.parentElement!.getBoundingClientRect().top -
+        (viewport?.offsetTop ?? 0) -
+        20;
+      if (available > 0) node.style.maxHeight = available + 'px';
     };
-  }, []);
-  const input = useRef<HTMLInputElement>(null);
-  const importFile = () => input.current?.click();
-  const stickers = () => setGif(false);
-  const animations = () => setGif(true);
-  const chooseFile = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (
-      gif
-        ? file.type !== 'image/gif'
-        : !['image/webp', 'image/png'].includes(file.type)
-    ) {
-      setError('Seleziona un file compatibile.');
-      return;
-    }
-    onChoose(
-      new File([file], 'adesivo-personale.' + file.type.split('/')[1], {
-        type: file.type,
-      }),
-    );
+    resize();
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(resize);
+    observer?.observe(node.parentElement!);
+    window.addEventListener('resize', resize);
+    window.visualViewport?.addEventListener('resize', resize);
+    window.visualViewport?.addEventListener('scroll', resize);
+    node
+      .querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.focus({ preventScroll: true });
+    return () => {
+      window.removeEventListener('resize', resize);
+      window.visualViewport?.removeEventListener('resize', resize);
+      window.visualViewport?.removeEventListener('scroll', resize);
+      observer?.disconnect();
+    };
+  }, [embedded]);
+
+  const handleEscape = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
   };
-  return (
-    <Modal title="Adesivi e GIF" open onOpenChange={onClose} footer={null}>
-      <div className="media-actions">
-        <Button variant="ghost" aria-pressed={!gif} onClick={stickers}>
-          Adesivi
-        </Button>
-        <Button variant="ghost" aria-pressed={gif} onClick={animations}>
-          GIF
-        </Button>
-      </div>
-      <div className="sticker-list" data-animated={gif}>
-        {designs.map(([symbol, title]) => {
-          const choose = async () => {
-            if (busy) return;
-            setBusy(true);
-            try {
-              const file = await createSticker(symbol, title, gif);
-              if (mounted.current) onChoose(file);
-            } catch {
-              setError('Impossibile creare l’adesivo.');
-            } finally {
-              setBusy(false);
-            }
-          };
+  const changeTab = (event: KeyboardEvent) => {
+    const index = options.indexOf(tab);
+    const next =
+      event.key === 'ArrowRight'
+        ? (index + 1) % options.length
+        : event.key === 'ArrowLeft'
+          ? (index + options.length - 1) % options.length
+          : event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? options.length - 1
+              : undefined;
+    if (next === undefined) return;
+    event.preventDefault();
+    setTab(options[next]);
+    panel.current
+      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+      [next]?.focus();
+  };
+  const picker = (
+    <div
+      ref={panel}
+      className={
+        onEmoji ? 'emoji-picker-panel sticker-picker' : 'sticker-picker'
+      }
+      role={onEmoji ? 'dialog' : undefined}
+      aria-label={onEmoji ? 'Emoji, sticker e GIF' : undefined}
+      onKeyDown={handleEscape}>
+      <div role="tablist" aria-label="Tipo di contenuto" onKeyDown={changeTab}>
+        {options.map(name => {
+          const choose = () => setTab(name);
           return (
             <Button
-              key={title}
+              key={name}
+              id={panelId + name}
               variant="ghost"
-              onClick={choose}
-              disabled={busy}
-              aria-label={'Invia ' + title}>
-              <span aria-hidden="true">{symbol}</span>
-              {title}
+              role="tab"
+              aria-selected={tab === name}
+              aria-controls={panelId}
+              tabIndex={tab === name ? 0 : -1}
+              onClick={choose}>
+              {name}
             </Button>
           );
         })}
       </div>
-      <input
-        hidden
-        ref={input}
-        type="file"
-        accept={gif ? 'image/gif' : 'image/webp,image/png'}
-        onChange={chooseFile}
-      />
-      <Button variant="secondary" disabled={busy} onClick={importFile}>
-        {gif ? 'Invia una GIF locale' : 'Invia un adesivo PNG o WebP'}
-      </Button>
-      {error && <p role="alert">{error}</p>}
+      <div role="tabpanel" id={panelId} aria-labelledby={panelId + tab}>
+        {tab === 'Emoji' ? (
+          onEmoji && (
+            <EmojiPicker
+              embedded
+              theme={theme}
+              dataSource={EMOJI_DATA_SOURCE}
+              onChoose={onEmoji}
+            />
+          )
+        ) : (
+          <StickerBrowser
+            key={tab}
+            tab={tab}
+            onTab={setTab}
+            onChoose={onChoose}
+          />
+        )}
+      </div>
+    </div>
+  );
+
+  return onEmoji ? (
+    picker
+  ) : (
+    <Modal title="Adesivi e GIF" open onOpenChange={onClose} footer={null}>
+      {picker}
     </Modal>
   );
 };

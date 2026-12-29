@@ -31,6 +31,7 @@ import EmojiComposer from '../emoji/EmojiComposer';
 import PhotoDropzone from '../kit/PhotoDropzone';
 import { AlbumPreview, AlbumTransferStatus } from './Album';
 import AttachmentMenu, {
+  type SendAttachment,
   type ShareContactAttachmentConfig,
 } from './AttachmentMenu';
 import { EditComposer } from './EditComposer';
@@ -139,7 +140,7 @@ type PersonalTarget = {
   scope: 'salvati';
   tacitusId: TacitusId;
   onDirectPhotos: SavePersonalAlbum;
-  onDirectFile: (file: File, caption?: string) => void;
+  onDirectFile: SendAttachment;
 };
 type TransferTarget =
   | PersonalTarget
@@ -336,22 +337,18 @@ const PhotoMessageComposer = ({
     inputRef.current?.focus({ preventScroll: true });
   };
 
-  const handleSendFile = (file: File, caption?: string) => {
-    if (target.scope === 'salvati') return target.onDirectFile(file, caption);
-    if (target.scope === 'gruppo') {
-      void inviaFileGruppo(
-        target.tacitusId,
-        file,
-        ...(caption ? [caption] : []),
-      );
-    } else {
-      void inviaFileContatto(
-        target.tacitusId,
-        file,
-        ...(caption ? [caption] : []),
-      );
-    }
+  const handleSendFile: SendAttachment = (...args) => {
+    if (target.scope === 'salvati') return target.onDirectFile(...args);
+    if (target.scope === 'gruppo')
+      return inviaFileGruppo(target.tacitusId, ...args);
+    return inviaFileContatto(target.tacitusId, ...args);
   };
+  const handleSendSticker = (file: File) =>
+    handleSendFile(
+      file,
+      undefined,
+      file.type === 'image/gif' ? 'gif' : 'sticker',
+    );
   const shareContact: ShareContactAttachmentConfig | undefined =
     target.scope === 'salvati'
       ? undefined
@@ -362,6 +359,7 @@ const PhotoMessageComposer = ({
   const attachment: ReactNode = (
     <>
       <AttachmentMenu
+        key={target.tacitusId}
         photosDisabled={photosDisabled}
         photoTitle={
           target.scope === 'salvati' ? 'Salva foto' : photosDisabledTitle
@@ -446,6 +444,8 @@ const PhotoMessageComposer = ({
           disabled={disabled}
           theme={theme}
           attachment={attachment}
+          onSticker={photosDisabled ? undefined : handleSendSticker}
+          pickerScope={target.tacitusId}
           isRecording={isVoiceActive}
           recordingBar={voiceRecordingBar}
           rightAction={rightAction}

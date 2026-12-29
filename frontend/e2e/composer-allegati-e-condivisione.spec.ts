@@ -758,7 +758,7 @@ test('5.3 fotocamera e catalogo locale producono foto modificate, GIF e video ri
     await bob.page.getByRole('button', { name: 'Accetta foto' }).click();
     await expect(bob.page.locator('.messages')).toContainText('Paesaggio');
     await attach('Adesivi e GIF');
-    await alice.page.getByRole('button', { name: 'GIF', exact: true }).click();
+    await alice.page.getByRole('tab', { name: 'GIF', exact: true }).click();
     await alice.page.getByRole('button', { name: 'Invia Ciao' }).click();
     await expect(bob.page.locator('.file-preview img')).toBeVisible({
       timeout: 12_000,

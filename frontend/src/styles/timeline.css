@@ -185,38 +185,6 @@
   color: var(--focus);
   background: var(--incoming);
 }
-.sticker-list {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding-block: 6px;
-}
-.sticker-list button {
-  height: 86px;
-  padding: 4px;
-  display: flex;
-  gap: 8px;
-  flex-direction: column;
-  font-size: calc(12px * var(--ui));
-  line-height: 16px;
-}
-.sticker-list button span {
-  font-size: 34px;
-  line-height: 42px;
-}
-@keyframes sticker-bounce {
-  from {
-    transform: translateY(-3px);
-  }
-  to {
-    transform: translateY(3px);
-  }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .sticker-list[data-animated='true'] span {
-    animation: sticker-bounce 0.54s ease-in-out infinite alternate;
-  }
-}
 .album-caption {
   position: relative;
   z-index: 1;

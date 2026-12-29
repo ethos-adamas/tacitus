@@ -343,7 +343,7 @@ Local-only contact nicknames are edited inline inside Contact Settings (`.contac
 
 ### Composer
 
-A pill holding photo, emoji and the auto-growing textarea (44–144px), with the 52px circular send beside it (44px on phones). Focus anywhere outlines the whole group. The placeholder never wraps.
+A pill holding photo, emoji and the auto-growing textarea (44–144px), with the 52px circular send beside it (44px on phones). Focus anywhere outlines the whole group. The placeholder never wraps. The smile button opens a single picker with Emoji, Sticker and GIF tabs. Keep search, recent items and pack management within that panel.
 
 ### Ultra Privacy
 

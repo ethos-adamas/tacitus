@@ -23,7 +23,12 @@ import {
 import type { GroupId } from '../../domain/gruppi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { Button } from '../kit/Button';
-import { MAX_GROUP_FILE_BYTES, MAX_FILE_BYTES } from '../../domain/messaggi';
+import {
+  MAX_GROUP_FILE_BYTES,
+  MAX_FILE_BYTES,
+  type FileKind,
+} from '../../domain/messaggi';
+import { useOpenStickers } from '../emoji/openStickers';
 import { CameraCapture } from './CameraCapture';
 import { VideoDraft } from './VideoDraft';
 import { StickerPicker } from './StickerPicker';
@@ -31,6 +36,12 @@ import { PollDialog } from './PollDialog';
 import { ShareContactPicker } from './SharedContactCard';
 
 const HOVER_CLOSE_DELAY_MS = 140;
+
+export type SendAttachment = (
+  file: File,
+  caption?: string,
+  kind?: FileKind,
+) => void | Promise<boolean>;
 
 export type ShareContactAttachmentConfig = (
   | { scope: 'contatto'; targetId: TacitusId }
@@ -47,7 +58,7 @@ type AttachmentMenuProps = {
   onFiles: (files: File[]) => void;
   filesDisabled: boolean;
   fileTitle?: string;
-  onFile: (file: File, caption?: string) => void;
+  onFile: SendAttachment;
   shareContact?: ShareContactAttachmentConfig;
 };
 
@@ -76,6 +87,7 @@ const AttachmentMenu = ({
   const [open, setOpen] = useState(false);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const [media, setMedia] = useState<File | 'camera' | 'stickers'>();
+  const showStickers = useOpenStickers();
   const [pollOpen, setPollOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -379,7 +391,8 @@ const AttachmentMenu = ({
   };
   const openStickers = () => {
     closeMenu();
-    setMedia('stickers');
+    if (showStickers) showStickers();
+    else setMedia('stickers');
   };
   const capturePhoto = (photos: File[]) => {
     closeMedia();
@@ -387,7 +400,7 @@ const AttachmentMenu = ({
   };
   const chooseSticker = (file: File) => {
     closeMedia();
-    onFile(file);
+    onFile(file, undefined, file.type === 'image/gif' ? 'gif' : 'sticker');
   };
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];

@@ -31,6 +31,8 @@ import { TextArea } from '../kit/Fields';
 import { keyboardFormat } from './textFormats';
 import { FormatSelection } from './FormatSelection';
 import EmojiPicker from '../kit/EmojiPicker';
+import { StickerPicker } from '../conversation/StickerPicker';
+import { OpenStickers } from './openStickers';
 
 type Props = {
   canSendWithoutText?: boolean;
@@ -40,6 +42,8 @@ type Props = {
   theme: Tema;
   value: string;
   attachment?: ReactNode;
+  onSticker?: (file: File) => void;
+  pickerScope?: string;
   isRecording?: boolean;
   isRecordingLocked?: boolean;
   recordingBar?: ReactNode;
@@ -106,6 +110,8 @@ const EmojiComposer = ({
   theme,
   value,
   attachment,
+  onSticker,
+  pickerScope,
   onBeforeKeyDown,
   onCursorChange,
   onEscapeWhenIdle,
@@ -117,6 +123,12 @@ const EmojiComposer = ({
 }: Props) => {
   const emojiListboxId = useId();
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [initialTab, setInitialTab] = useState<'Emoji' | 'Sticker'>('Emoji');
+  const [lastPickerScope, setLastPickerScope] = useState(pickerScope);
+  if (lastPickerScope !== pickerScope) {
+    setLastPickerScope(pickerScope);
+    setPickerOpen(false);
+  }
   const [suggestions, setSuggestions] = useState<EmojiSuggestion[]>([]);
   const [token, setToken] = useState<ShortcodeToken>();
   const [selected, setSelected] = useState(0);
@@ -129,6 +141,9 @@ const EmojiComposer = ({
     { identifier: number; keepFocus: boolean } | undefined
   >(undefined);
   const pickerVisible = pickerOpen && !disabled && !isRecording;
+  // A transfer can temporarily remove onSticker. Keep the same picker mounted
+  // until the user actually switches conversations or closes the panel.
+  const mediaPicker = pickerScope !== undefined;
   const visibleSuggestions = disabled || isRecording ? [] : suggestions;
   const safeSelected =
     visibleSuggestions.length > 0
@@ -314,11 +329,25 @@ const EmojiComposer = ({
     }
   };
 
-  const togglePicker = () => {
+  const showPicker = (tab: 'Emoji' | 'Sticker') => {
     rememberSelection();
+    ++searchRef.current;
     setSuggestions([]);
     setToken(undefined);
-    setPickerOpen(open => !open);
+    setInitialTab(tab);
+    setPickerOpen(true);
+  };
+
+  const togglePicker = () =>
+    pickerOpen ? setPickerOpen(false) : showPicker('Emoji');
+  const openStickers = () => showPicker('Sticker');
+  const closePicker = () => {
+    setPickerOpen(false);
+    textareaRef.current?.focus({ preventScroll: true });
+  };
+  const chooseSticker = (file: File) => {
+    closePicker();
+    onSticker?.(file);
   };
 
   const changeMessage = (event: ChangeEvent<HTMLTextAreaElement>) => {
@@ -538,13 +567,22 @@ const EmojiComposer = ({
           ))}
         </div>
       )}
-      {pickerVisible && (
-        <EmojiPicker
-          theme={theme}
-          dataSource={EMOJI_DATA_SOURCE}
-          onChoose={insertFromPicker}
-        />
-      )}
+      {pickerVisible &&
+        (mediaPicker ? (
+          <StickerPicker
+            initialTab={initialTab}
+            theme={theme}
+            onEmoji={insertFromPicker}
+            onChoose={onSticker && chooseSticker}
+            onClose={closePicker}
+          />
+        ) : (
+          <EmojiPicker
+            theme={theme}
+            dataSource={EMOJI_DATA_SOURCE}
+            onChoose={insertFromPicker}
+          />
+        ))}
       {isRecording ? (
         recordingBar
       ) : (
@@ -554,9 +592,11 @@ const EmojiComposer = ({
               className="composer-attachment"
               onPointerDown={handleAttachmentPointerDown}
               onPointerEnter={handleAttachmentPointerEnter}
-              onClick={handleAttachmentClick}
+              onClickCapture={handleAttachmentClick}
               onKeyDown={handleAttachmentKeyDown}>
-              {attachment}
+              <OpenStickers value={mediaPicker ? openStickers : undefined}>
+                {attachment}
+              </OpenStickers>
             </div>
           )}
           <Button
@@ -565,6 +605,8 @@ const EmojiComposer = ({
             className="emoji-toggle icon-button"
             disabled={disabled}
             aria-label="Scegli un’emoji"
+            title={mediaPicker ? 'Emoji, sticker e GIF' : 'Scegli un’emoji'}
+            aria-haspopup={mediaPicker ? 'dialog' : undefined}
             aria-expanded={pickerVisible}
             onClick={togglePicker}>
             <Smile size={22} aria-hidden="true" />

@@ -74,9 +74,7 @@ describe('FileAttachmentCard', () => {
     render(<FileAttachmentCard file={gif} scopeId={tacitusId} />);
     // Then
     expect(
-      (await screen.findByRole('img', { name: 'ciao.gif' })).getAttribute(
-        'src',
-      ),
+      (await screen.findByRole('img', { name: 'GIF' })).getAttribute('src'),
     ).toBe('blob:gif');
   });
 

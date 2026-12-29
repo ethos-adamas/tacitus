@@ -15,6 +15,7 @@ const CORE_STYLESHEETS = [
   'src/styles/base.css',
   'src/styles/shell.css',
   'src/styles/conversation.css',
+  'src/styles/sticker-picker.css',
   'src/styles/polls.css',
   'src/styles/overlays.css',
   'src/styles/voice.css',

@@ -3,6 +3,7 @@
 @import './styles/base.css';
 @import './styles/shell.css';
 @import './styles/conversation.css';
+@import './styles/sticker-picker.css';
 @import './styles/polls.css';
 @import './styles/overlays.css';
 @import './styles/voice.css';

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import { expect, test as base, type Page } from '@playwright/test';
 
 const test = base.extend<{ receiver: Page }>({
@@ -22,6 +23,25 @@ const identity = async (page: Page) => {
   return name;
 };
 
+const saved = async (page: Page) => {
+  await identity(page);
+  await button(page, /Messaggi salvati/i).click();
+  await expect(page.getByRole('textbox', { name: 'Messaggio' })).toBeVisible();
+};
+
+const picker = (page: Page) => button(page, /emoji/i).first();
+const category = (page: Page, name: RegExp) =>
+  page
+    .getByRole('dialog', { name: /emoji.*sticker.*gif/i })
+    .getByRole('tab', { name });
+
+const expressive = async (page: Page, name: RegExp) => {
+  await picker(page).click();
+  await category(page, name).click();
+};
+
+const sticker = /^(stickers?|adesivi)$/i;
+const gif = /^gifs?$/i;
 const access = async (page: Page) => {
   const name = await identity(page);
   await button(page, /^Impostazioni$/i).click();
@@ -107,6 +127,208 @@ const menu = async (page: Page, name: RegExp) => {
   await page.getByRole('menuitem', { name }).click();
   return selecting;
 };
+
+const pack = (entries: Upload[]): Upload => {
+  const members: Buffer[] = [];
+  const directory: Buffer[] = [];
+  let offset = 0;
+  for (const { name, buffer } of entries) {
+    const file = Buffer.from(name);
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(0x21, 12);
+    header.writeUInt32LE(crc32(buffer), 14);
+    header.writeUInt32LE(buffer.length, 18);
+    header.writeUInt32LE(buffer.length, 22);
+    header.writeUInt16LE(file.length, 26);
+    members.push(header, file, buffer);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50);
+    entry.writeUInt16LE(20, 4);
+    header.copy(entry, 6, 4);
+    entry.writeUInt32LE(offset, 42);
+    directory.push(entry, file);
+    offset += header.length + file.length + buffer.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(Buffer.concat(directory).length, 12);
+  end.writeUInt32LE(offset, 16);
+  return {
+    name: 'Colori.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.concat([...members, ...directory, end]),
+  };
+};
+
+// Two single-pixel frames alternating cyan and red every 200 ms.
+const animated = (): Upload => ({
+  name: 'Arcobaleno.gif',
+  mimeType: 'image/gif',
+  buffer: Buffer.from([
+    ...Buffer.from('GIF89a'),
+    1,
+    0,
+    1,
+    0,
+    128,
+    0,
+    0,
+    0,
+    255,
+    255,
+    255,
+    0,
+    0,
+    33,
+    255,
+    11,
+    ...Buffer.from('NETSCAPE2.0'),
+    3,
+    1,
+    0,
+    0,
+    0,
+    ...[68, 76].flatMap(color => [
+      33,
+      249,
+      4,
+      0,
+      20,
+      0,
+      0,
+      0,
+      44,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      2,
+      2,
+      color,
+      1,
+      0,
+    ]),
+    59,
+  ]),
+});
+
+test('01 · Emoji, sticker e GIF si scelgono nello stesso pannello', async ({
+  page,
+}) => {
+  // Given
+  await saved(page);
+  // When
+  await picker(page).click();
+  // Then
+  await expect(category(page, sticker)).toBeVisible({ timeout: 3000 });
+  await expect(category(page, /^gifs?$/i)).toBeVisible();
+  await expect(category(page, /^emoji$/i)).toBeVisible();
+});
+
+test('01 · la ricerca filtra gli adesivi e offre l’importazione di pacchetti', async ({
+  page,
+}) => {
+  // Given
+  await saved(page);
+  await expressive(page, sticker);
+  // When
+  const search = page.getByRole('searchbox', { name: /cerca sticker/i });
+  await search.fill('Ciao', { timeout: 3000 });
+  // Then
+  await expect(button(page, /^Invia Ciao/i)).toBeVisible();
+  await expect(button(page, /^Invia Grazie/i)).toHaveCount(0);
+  await button(page, /^Gestisci pacchetti$/i).click();
+  await expect(button(page, /^Importa da file$/i)).toBeVisible();
+});
+
+test('01 · la ricerca GIF rimane aperta mentre si riceve uno sticker', async ({
+  page,
+  receiver,
+}) => {
+  // Given
+  await pair(page, receiver);
+  await expressive(receiver, gif);
+  const search = receiver.getByRole('searchbox', { name: /cerca GIF/i });
+  await search.fill('Ciao');
+  await expect(button(receiver, /^Invia Ciao/i)).toBeVisible();
+  // When
+  await expressive(page, sticker);
+  await button(page, /^Invia Ciao/i).click();
+  await expect(receiver.getByRole('article').getByRole('img')).toBeVisible({
+    timeout: 5000,
+  });
+  // Then
+  await expect(
+    receiver.getByRole('tab', { name: /^GIF$/i, selected: true }),
+  ).toBeVisible({ timeout: 2000 });
+  await expect(search).toHaveValue('Ciao');
+  await expect(button(receiver, /^Invia Ciao/i)).toBeVisible();
+});
+
+test('01 · importa un pacchetto ZIP e invia sticker e GIF al contatto', async ({
+  page,
+  receiver,
+}) => {
+  // Given
+  const photo = await samplePhoto(page);
+  const zip = pack([{ ...photo, name: 'Oceano.png' }, animated()]);
+  await pair(page, receiver);
+  await expressive(page, sticker);
+  await button(page, /^Gestisci pacchetti$/i).click();
+  // When
+  const importing = page.waitForEvent('filechooser');
+  await button(page, /^Importa da file$/i).click();
+  await (await importing).setFiles(zip);
+  await expect(
+    page.getByRole('textbox', { name: /nome pacchetto/i }),
+  ).toHaveValue('Colori');
+  await button(page, /^Aggiungi$/i).click();
+  // Then
+  await expect(button(page, /^Colori$/i)).toBeVisible();
+  await button(page, /^Invia Oceano$/i).click();
+  const messages = receiver.getByRole('article');
+  await expect(messages.getByRole('img', { name: sticker })).toBeVisible({
+    timeout: 6000,
+  });
+  await expressive(page, gif);
+  await page.getByRole('searchbox', { name: /cerca GIF/i }).fill('Arcobaleno');
+  await button(page, /^Invia Arcobaleno$/i).click();
+  await expect(messages.getByRole('img', { name: gif })).toBeVisible({
+    timeout: 6000,
+  });
+  await expect(messages).toHaveCount(2);
+  await expect(button(receiver, /accetta|autorizza/i)).toHaveCount(0);
+});
+
+for (const [label, group] of [
+  ['adesivo', sticker],
+  ['GIF', gif],
+] as const) {
+  test(`02 · ${label} visibile al contatto senza approvazione`, async ({
+    page,
+    receiver,
+  }) => {
+    // Given
+    await pair(page, receiver);
+    // When
+    await expressive(page, group);
+    await button(page, /^Invia Ciao/i).click();
+    // Then
+    await expect(
+      receiver.getByRole('article').getByRole('img', { name: group }),
+    ).toBeVisible({ timeout: 5000 });
+    await expect(button(receiver, /accetta|autorizza/i)).toHaveCount(0);
+  });
+}
 
 test('02 · un documento di testo arriva senza conferma', async ({
   page,

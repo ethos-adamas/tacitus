@@ -25,6 +25,7 @@ import { preferenzeChatReducer } from './preferenzeChatSlice';
 import { presenzeContattiReducer } from './presenzeContattiSlice';
 import { relazioniReducer } from './relazioniSlice';
 import { sessioniSicureReducer } from './sessioniSicureSlice';
+import { stickerReducer } from './stickerSlice';
 import { temaReducer } from './temaSlice';
 
 const reducers = {
@@ -48,6 +49,7 @@ const reducers = {
   presenzeContatti: presenzeContattiReducer,
   relazioni: relazioniReducer,
   sessioniSicure: sessioniSicureReducer,
+  sticker: stickerReducer,
   tema: temaReducer,
 };
 
