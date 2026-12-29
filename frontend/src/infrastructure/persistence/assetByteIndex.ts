@@ -9,7 +9,7 @@ import {
   type SealValueOptions,
 } from './snapshotCodec';
 
-const indexKey = 'asset-byte-index';
+export const ASSET_BYTE_INDEX_KEY = 'asset-byte-index';
 
 export const sealedBytes = (raw: unknown): number => {
   if (raw instanceof Uint8Array) return raw.byteLength;
@@ -29,7 +29,7 @@ export const readAssetSizes = async (
   identity: LocalIdentity,
   lockKey?: CryptoKey,
 ) => {
-  const raw = await idbRead(database, SNAPSHOT_STORE, indexKey);
+  const raw = await idbRead(database, SNAPSHOT_STORE, ASSET_BYTE_INDEX_KEY);
   const sizes = new Map<string, number>();
   if (raw === undefined) return sizes;
   const entries = await openValue(identity, raw, { lockKey });
@@ -58,5 +58,5 @@ export const sealAssetSizes = async (
       if (size) kept[key] = size - (context.lockKey ? LOCK_WRAPPER_BYTES : 0);
     }
   }
-  return [indexKey, await sealValue(identity, kept, context)];
+  return [ASSET_BYTE_INDEX_KEY, await sealValue(identity, kept, context)];
 };

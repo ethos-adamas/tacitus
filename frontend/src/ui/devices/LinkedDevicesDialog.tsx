@@ -97,7 +97,8 @@ const LinkedDevicesDialogBody = ({
   const savedMessagesCount = useSelector(
     state => state.messaggiSalvati.dati.messaggi.length,
   );
-  const { migraSuDispositivoCollegato } = useGestioneIdentitaLocale();
+  const { migraSuDispositivoCollegato, verificaUnione } =
+    useGestioneIdentitaLocale();
   const {
     aggiornaDispositivi,
     autorizzaDispositivoDaCodice,
@@ -141,6 +142,7 @@ const LinkedDevicesDialogBody = ({
     generateFailureError: 'Preparazione dell’unione non riuscita.',
     probeFailureError: 'Unione non riuscita.',
     copySuccessMessage: 'Codice copiato.',
+    beforeGenerate: verificaUnione,
     onAuthorized: handleMergeAuthorized,
   });
 
@@ -166,6 +168,7 @@ const LinkedDevicesDialogBody = ({
   };
 
   const handleMergeTabChange = (nextTab: MergeChoiceTab) => {
+    if (mergePairing.busy) return;
     setMergeTab(nextTab);
     clearErrors();
   };
@@ -231,6 +234,7 @@ const LinkedDevicesDialogBody = ({
   return (
     <Modal
       open={open}
+      closeDisabled={mergePairing.busy}
       onOpenChange={handleOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       title="Dispositivi"

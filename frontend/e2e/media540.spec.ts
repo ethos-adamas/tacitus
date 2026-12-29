@@ -593,6 +593,133 @@ test('07 · il comando per rimuovere una clip resta visibile scrivendo la didasc
   await expect(preview).toHaveAccessibleName(/^Salva video$/i);
 });
 
+const mergeIdentity = async (target: Page, device: Page) => {
+  const { id } = await access(target);
+  const back = button(device, /torna alle conversazioni/i);
+  if (await back.isVisible()) await back.click();
+  for (const client of [target, device]) {
+    await button(client, /^Impostazioni$/i).click();
+    await button(client, /^Dispositivi$/i).click();
+  }
+  await device.getByRole('tab', { name: /Passa a un altro ID/i }).click();
+  await device.getByRole('textbox', { name: /ID da mantenere/i }).fill(id);
+  await device
+    .getByRole('textbox', { name: /Nome di questo dispositivo/i })
+    .fill('Tavoletta');
+  await button(device, /^Genera codice$/i).click();
+  const code = await device.getByRole('dialog').getByRole('code').innerText();
+  await target.getByRole('textbox', { name: /Codice dispositivo/i }).fill(code);
+  await button(target, /^Aggiungi dispositivo$/i).click();
+  await expect(button(target, /Rimuovi Tavoletta/i)).toBeVisible();
+  await button(device, /^Completa unione$/i).click();
+  await expect(
+    device.getByRole('status').filter({ hasText: /unione completata/i }),
+  ).toBeVisible();
+};
+
+const expectRecent = async (page: Page, name: string) => {
+  await expressive(page, sticker);
+  await button(page, /^Recenti$/i).click();
+  const panel = page.getByRole('tabpanel', { name: sticker });
+  await expect(panel.getByRole('strong').first()).toHaveText('Recenti', {
+    timeout: 3000,
+  });
+  await expect(
+    panel.getByRole('button', { name: /^Invia /i }).first(),
+  ).toHaveAccessibleName('Invia ' + name);
+};
+
+const importPack = async (page: Page, png: Upload, name: string) => {
+  await expressive(page, sticker);
+  await button(page, /^Gestisci pacchetti$/i).click();
+  const importing = page.waitForEvent('filechooser');
+  await button(page, /^Importa da file$/i).click();
+  await (await importing).setFiles(pack([{ ...png, name: name + '.png' }]));
+  await button(page, /^Aggiungi$/i).click();
+  await expect(button(page, /^Colori$/i)).toBeVisible({ timeout: 3000 });
+};
+
+const openNotes = async (page: Page) => {
+  if (!(await page.getByRole('textbox', { name: 'Messaggio' }).isVisible())) {
+    await button(page, /Messaggi salvati/i)
+      .first()
+      .click();
+  }
+  await expect(page.getByRole('textbox', { name: 'Messaggio' })).toBeVisible();
+};
+
+for (const restart of [false, true]) {
+  const stage = restart ? 'dopo la riapertura' : 'subito dopo l’unione';
+  test(`01 · con una nuova identità, nuovi pacchetti e recenti ${stage}`, async ({
+    page,
+    receiver,
+  }) => {
+    // Given
+    const png = await samplePhoto(page);
+    await saved(page);
+    await expressive(page, sticker);
+    await button(page, /^Invia Ciao$/i).click();
+    const messages = page.getByRole('article');
+    await expect(messages.getByRole('img', { name: sticker })).toBeVisible();
+    // When
+    await mergeIdentity(receiver, page);
+    if (restart) await page.reload();
+    await openNotes(page);
+    await expect(messages).toHaveCount(1);
+    await importPack(page, png, 'Oceano');
+    // Then
+    await button(page, /^Invia Oceano$/i).click();
+    await expect(messages).toHaveCount(2);
+    await expectRecent(page, 'Oceano');
+  });
+}
+
+test('01 · i recenti restano aggiornabili dopo un cambio di identità con un pacchetto già importato', async ({
+  page,
+  receiver,
+}) => {
+  // Given
+  const png = await samplePhoto(page);
+  await saved(page);
+  await importPack(page, png, 'Mare');
+  await page.keyboard.press('Escape');
+  // When
+  await mergeIdentity(receiver, page);
+  await openNotes(page);
+  await expressive(page, sticker);
+  await button(page, /^Invia Forza!/i).click();
+  await expect(
+    page.getByRole('article').getByRole('img', { name: sticker }),
+  ).toBeVisible();
+  // Then
+  await expectRecent(page, 'Forza!');
+  await page.reload();
+  await openNotes(page);
+  await expectRecent(page, 'Forza!');
+});
+
+test('01 · lo sticker salvato prima del cambio di identità resta visibile dopo l’unione', async ({
+  page,
+  receiver,
+}) => {
+  // Given
+  await saved(page);
+  await expressive(page, sticker);
+  await button(page, /^Invia Ciao$/i).click();
+  const original = page
+    .getByRole('article')
+    .getByRole('img', { name: sticker });
+  await expect(original).toBeVisible();
+  // When
+  await mergeIdentity(receiver, page);
+  await openNotes(page);
+  // Then
+  await expect(original).toBeVisible({ timeout: 9000 });
+  await page.reload();
+  await openNotes(page);
+  await expect(original).toBeVisible({ timeout: 9000 });
+});
+
 test('07 · il trascinamento di due video richiede conferma per entrambi', async ({
   page,
 }) => {

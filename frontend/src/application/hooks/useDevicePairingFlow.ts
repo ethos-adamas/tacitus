@@ -28,10 +28,12 @@ export type UseDevicePairingFlowOptions = {
   generateFailureError: string;
   probeFailureError: string;
   copySuccessMessage: string;
+  beforeGenerate?: () => Promise<void>;
   onAuthorized: (identity: BrowserIdentity) => Promise<void>;
 };
 
 export const useDevicePairingFlow = ({
+  beforeGenerate,
   copySuccessMessage,
   currentTacitusId,
   enabled = true,
@@ -50,6 +52,9 @@ export const useDevicePairingFlow = ({
   const [busy, setBusy] = useState(false);
 
   const inFlightRef = useRef(false);
+  // Authorisation is delivered once. A failed local merge can be retried
+  // without requesting another bundle or persisting identity keys in Redux.
+  const authorized = useRef<BrowserIdentity | undefined>(undefined);
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -57,6 +62,7 @@ export const useDevicePairingFlow = ({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      authorized.current = undefined;
     };
   }, []);
 
@@ -66,6 +72,7 @@ export const useDevicePairingFlow = ({
 
   const reset = useCallback(() => {
     generationRef.current += 1;
+    authorized.current = undefined;
     inFlightRef.current = false;
     setPendingDevice(undefined);
     setPairingCode(undefined);
@@ -90,8 +97,14 @@ export const useDevicePairingFlow = ({
         return false;
       }
       const generation = ++generationRef.current;
+      authorized.current = undefined;
       setBusy(true);
       try {
+        if (beforeGenerate) {
+          await beforeGenerate();
+          if (!mountedRef.current || generationRef.current !== generation)
+            return false;
+        }
         const pairing = await createPendingDevicePairing(
           parsedTargetId,
           deviceLabel.trim() || undefined,
@@ -135,6 +148,7 @@ export const useDevicePairingFlow = ({
       }
     },
     [
+      beforeGenerate,
       currentTacitusId,
       generateFailureError,
       generatedStatus,
@@ -145,7 +159,12 @@ export const useDevicePairingFlow = ({
 
   const attemptConnection = useCallback(
     async (silent: boolean): Promise<void> => {
-      if (!pendingDevice || inFlightRef.current) return;
+      if (
+        !pendingDevice ||
+        inFlightRef.current ||
+        (silent && authorized.current)
+      )
+        return;
       const generation = generationRef.current;
       inFlightRef.current = true;
       if (!silent) {
@@ -153,28 +172,35 @@ export const useDevicePairingFlow = ({
         setError(undefined);
       }
       try {
-        const result = await probeLinkedDeviceAuthorization(pendingDevice);
-        if (!mountedRef.current || generationRef.current !== generation) {
-          return;
-        }
-        if (result.authorized) {
-          await onAuthorized(result.identity);
-          if (mountedRef.current && generationRef.current === generation) {
-            setPendingDevice(undefined);
-            setPairingCode(undefined);
-            setStatus(undefined);
+        if (!authorized.current) {
+          const result = await probeLinkedDeviceAuthorization(pendingDevice);
+          if (!mountedRef.current || generationRef.current !== generation)
+            return;
+          if (!result.authorized) {
+            if (!silent) setStatus(result.reason);
+            return;
           }
-          return;
+          authorized.current = result.identity;
         }
-        if (!silent) {
-          setStatus(result.reason);
+        setBusy(true);
+        if (currentTacitusId) setStatus('Unione delle chat in corso…');
+        await onAuthorized(authorized.current);
+        if (mountedRef.current && generationRef.current === generation) {
+          authorized.current = undefined;
+          setPendingDevice(undefined);
+          setPairingCode(undefined);
+          setStatus(undefined);
         }
       } catch (reason) {
         if (
-          !silent &&
+          (!silent || authorized.current) &&
           mountedRef.current &&
           generationRef.current === generation
         ) {
+          if (currentTacitusId && authorized.current)
+            setStatus(
+              'Autorizzazione ricevuta. Premi «Completa unione» per riprovare.',
+            );
           setError(
             reason instanceof Error && reason.message
               ? reason.message
@@ -184,13 +210,13 @@ export const useDevicePairingFlow = ({
       } finally {
         if (generationRef.current === generation) {
           inFlightRef.current = false;
-          if (!silent && mountedRef.current) {
+          if (mountedRef.current) {
             setBusy(false);
           }
         }
       }
     },
-    [onAuthorized, pendingDevice, probeFailureError],
+    [currentTacitusId, onAuthorized, pendingDevice, probeFailureError],
   );
 
   useEffect(() => {

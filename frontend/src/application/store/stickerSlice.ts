@@ -1,5 +1,6 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type { StickerLibrary } from '../../domain/sticker';
+import { statoDispositiviResettato } from './dispositiviSlice';
 import {
   identitaLocaleAssente,
   identitaLocaleBloccata,
@@ -16,6 +17,7 @@ const stickerSlice = createSlice({
   },
   extraReducers: builder => {
     builder
+      .addCase(statoDispositiviResettato, () => empty)
       .addCase(identitaLocaleAssente, () => empty)
       .addCase(identitaLocaleBloccata, () => empty)
       .addCase(identitaLocaleSostituitaDaAltraScheda, () => empty);

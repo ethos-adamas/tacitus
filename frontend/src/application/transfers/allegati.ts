@@ -58,6 +58,7 @@ import {
   statoGruppoApplicato,
 } from '../store/eventi';
 import { erroreMostrato } from '../store/feedbackSlice';
+import { statoDispositiviResettato } from '../store/dispositiviSlice';
 import {
   gruppoEliminatoLocalmente,
   gruppoStatoCambiato,
@@ -853,6 +854,7 @@ export const createAttachmentTransfers = (
     });
     startListening({
       matcher: isAnyOf(
+        statoDispositiviResettato,
         identitaLocaleAssente,
         identitaLocaleBloccata,
         statoApplicazioneBloccato,

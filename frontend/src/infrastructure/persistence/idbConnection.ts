@@ -164,6 +164,18 @@ export type StoreBatchWrite = {
   deletes?: ReadonlyArray<IDBValidKey>;
 };
 
+export const queueStoreBatches = (
+  transaction: IDBTransaction,
+  batches: readonly StoreBatchWrite[],
+) => {
+  for (const batch of batches) {
+    const objectStore = transaction.objectStore(batch.store);
+    for (const [key, value] of batch.adds ?? []) objectStore.add(value, key);
+    for (const [key, value] of batch.puts ?? []) objectStore.put(value, key);
+    for (const key of batch.deletes ?? []) objectStore.delete(key);
+  }
+};
+
 export const idbCommitBatch = (
   database: IDBDatabase,
   batches: readonly StoreBatchWrite[],
@@ -181,22 +193,7 @@ export const idbCommitBatch = (
     transaction.oncomplete = () => resolve();
     transaction.onabort = () =>
       reject(transaction.error ?? new DOMException(abortMessage, 'AbortError'));
-    for (const batch of nonEmpty) {
-      const objectStore = transaction.objectStore(batch.store);
-      for (const [key, value] of batch.adds ?? []) {
-        objectStore.add(value, key);
-      }
-      if (batch.puts) {
-        for (const [key, value] of batch.puts) {
-          objectStore.put(value, key);
-        }
-      }
-      if (batch.deletes) {
-        for (const key of batch.deletes) {
-          objectStore.delete(key);
-        }
-      }
-    }
+    queueStoreBatches(transaction, nonEmpty);
   });
 };
 
@@ -225,7 +222,7 @@ export const idbWrite = (
 export const idbDelete = (
   database: IDBDatabase,
   store: string,
-  key: IDBValidKey,
+  key: IDBValidKey | IDBKeyRange,
   abortMessage: string,
 ): Promise<void> =>
   new Promise<void>((resolve, reject) => {

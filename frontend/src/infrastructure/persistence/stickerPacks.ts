@@ -36,6 +36,7 @@ import {
   record,
   sealValue,
   string,
+  type SealValueOptions,
 } from './snapshotCodec';
 
 const indexKey = 'sticker-library';
@@ -91,10 +92,11 @@ const parsePack = (value: unknown): StickerPack => {
 const readIndex = async (
   identity: LocalIdentity,
   db: IDBDatabase,
+  context?: SealValueOptions,
 ): Promise<StickerLibrary> => {
   const sealed = await idbRead(db, SNAPSHOT_STORE, indexKey);
   if (sealed === undefined) return { packs: [], recent: [] };
-  const { packs, recent } = record(await openValue(identity, sealed));
+  const { packs, recent } = record(await openValue(identity, sealed, context));
   if (
     !Array.isArray(packs) ||
     packs.length > MAX_PACKS ||
@@ -115,19 +117,41 @@ export const loadStickerLibrary = async (identity: LocalIdentity) => {
   return readIndex(identity, await openDatabase());
 };
 
-export const loadSticker = async (identity: LocalIdentity, item: Sticker) => {
-  const sealed = await idbRead(
-    await openDatabase(),
-    SNAPSHOT_STORE,
-    assetKey(item.id),
-  );
-  const { id, data } = record(await openValue(identity, sealed));
+const readSticker = async (
+  db: IDBDatabase,
+  identity: LocalIdentity,
+  item: Sticker,
+  context?: SealValueOptions,
+) => {
+  const sealed = await idbRead(db, SNAPSHOT_STORE, assetKey(item.id));
+  const { id, data } = record(await openValue(identity, sealed, context));
   if (id !== item.id || base64UrlDecodedByteLength(string(data)) !== item.size)
     return invalidData();
-  return stickerFile(
-    new Uint8Array(fromBase64Url(string(data))),
-    item.mimeType,
-  );
+  return { id, data: string(data) };
+};
+
+export const loadSticker = async (identity: LocalIdentity, item: Sticker) => {
+  const { data } = await readSticker(await openDatabase(), identity, item);
+  return stickerFile(new Uint8Array(fromBase64Url(data)), item.mimeType);
+};
+
+// Only the local device keeps this catalogue. It never enters the sync bundle.
+export const migrateStickerLibrary = async (
+  db: IDBDatabase,
+  source: LocalIdentity,
+  context: SealValueOptions,
+  stage: (key: string, value: unknown) => Promise<void>,
+) => {
+  const library = await readIndex(source, db, context);
+  for (const pack of library.packs) {
+    for (const item of pack.items) {
+      await stage(
+        assetKey(item.id),
+        await readSticker(db, source, item, context),
+      );
+    }
+  }
+  await stage(indexKey, library);
 };
 
 type Change =
@@ -142,7 +166,7 @@ export const changeStickerLibrary = async (
 ): Promise<StickerLibrary> => {
   let result: StickerLibrary;
   await enqueueAttachmentWrite(async (db, context) => {
-    const library = await readIndex(identity, db);
+    const library = await readIndex(identity, db, context);
     const adds: [string, unknown][] = [];
     const deletes: string[] = [];
     switch (change.type) {

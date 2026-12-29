@@ -31,6 +31,10 @@ import {
 } from './appLockBarrier';
 import { clearAllBrowserPreferences } from './browserPreferences';
 import {
+  clearInterruptedMerge,
+  mergeLinkedIdentity,
+} from './linkedIdentityMerge';
+import {
   awaitPendingAssetOps,
   deleteContactAlbums,
   getPendingAssetOps,
@@ -166,6 +170,7 @@ export const loadIdentity = async (): Promise<LocalIdentity | undefined> => {
   const database = await openDatabase();
   const value = await idbRead(database, IDENTITY_STORE, 'current');
   if (!value) return undefined;
+  await clearInterruptedMerge(database).catch(() => undefined);
   if (isLegacyPreV5IdentityRecord(value)) {
     await clearLocalData();
     releaseWipedLatch();
@@ -319,10 +324,8 @@ const rewrapStoredRecord = async (
   return inner;
 };
 
-export const rewrapEncryptedState = async (
-  identity: LocalIdentity,
-  previousLockKey: CryptoKey | undefined,
-  nextLockKey: CryptoKey | undefined,
+const withStorageRewrite = async (
+  rewrite: (database: IDBDatabase) => Promise<void>,
 ): Promise<void> => {
   if (isClearingLocalData()) {
     throw new Error('Cancellazione dati in corso.');
@@ -331,17 +334,40 @@ export const rewrapEncryptedState = async (
   const prevSave = activeSavePromise;
   const prevAssets = getPendingAssetOps();
   const prevVoice = getPendingVoiceCacheOps();
+  const prevIdentity = pendingIdentityOps;
 
   const run = async (): Promise<void> => {
     await prevSave?.catch(() => undefined);
     await prevAssets.catch(() => undefined);
     await prevVoice.catch(() => undefined);
+    await prevIdentity.catch(() => undefined);
     if (isClearingLocalData()) {
       throw new Error('Cancellazione dati in corso.');
     }
     lastSavedPartitionRefs = undefined;
-    const database = await openDatabase();
+    await rewrite(await openDatabase());
+    incrementRewrapGeneration();
+    lastSavedPartitionRefs = undefined;
+  };
 
+  const op = (prevRewrap ?? Promise.resolve()).catch(() => undefined).then(run);
+  setActiveRewrapPromise(op);
+  pendingIdentityOps = op;
+  try {
+    await op;
+  } finally {
+    if (getActiveRewrapPromise() === op) {
+      setActiveRewrapPromise(undefined);
+    }
+  }
+};
+
+export const rewrapEncryptedState = (
+  identity: LocalIdentity,
+  previousLockKey: CryptoKey | undefined,
+  nextLockKey: CryptoKey | undefined,
+): Promise<void> =>
+  withStorageRewrite(async database => {
     const stores = [PARTITION_STORE, SNAPSHOT_STORE, ASSET_STORE] as const;
     const storeKeyLists = await Promise.all(
       stores.map(store => idbReadAllKeys(database, store)),
@@ -382,20 +408,7 @@ export const rewrapEncryptedState = async (
     );
     await rewrapCachedVoiceBlobs(previousLockKey, nextLockKey);
     setAppLockKnownEnabled(nextLockKey !== undefined);
-    incrementRewrapGeneration();
-    lastSavedPartitionRefs = undefined;
-  };
-
-  const op = (prevRewrap ?? Promise.resolve()).catch(() => undefined).then(run);
-  setActiveRewrapPromise(op);
-  try {
-    await op;
-  } finally {
-    if (getActiveRewrapPromise() === op) {
-      setActiveRewrapPromise(undefined);
-    }
-  }
-};
+  });
 
 export const loadState = async (
   identity: LocalIdentity,
@@ -473,10 +486,14 @@ export const loadState = async (
   return parsePersistedState(await openValue(identity, encrypted));
 };
 
-export const saveState = async (
+const savePartitionedState = async (
   identity: LocalIdentity,
   state: PersistedState,
-  options?: SaveStateOptions,
+  options: SaveStateOptions | undefined,
+  commit: (
+    db: IDBDatabase,
+    batches: readonly StoreBatchWrite[],
+  ) => Promise<void>,
 ): Promise<void> => {
   if (isClearingLocalData()) {
     throw new Error('Cancellazione dati in corso.');
@@ -608,7 +625,7 @@ export const saveState = async (
     });
   }
 
-  await idbCommitBatch(database, batches);
+  await commit(database, batches);
 
   if (!isClearingLocalData() && getActiveLockKey() === activeLockKey) {
     lastSavedPartitionRefs = createSavedPartitionSnapshot(
@@ -621,6 +638,32 @@ export const saveState = async (
     lastSavedPartitionRefs = undefined;
   }
 };
+
+export const saveState = (
+  identity: LocalIdentity,
+  state: PersistedState,
+  options?: SaveStateOptions,
+) => savePartitionedState(identity, state, options, idbCommitBatch);
+
+export const saveMergedIdentity = (
+  identity: LocalIdentity,
+  state: PersistedState,
+  bundle: BundleMigrazione,
+  options: SaveStateOptions,
+  assertCurrent: () => void,
+): Promise<void> =>
+  withStorageRewrite(() =>
+    savePartitionedState(identity, state, options, (db, partitions) =>
+      mergeLinkedIdentity(
+        db,
+        identity,
+        bundle,
+        options,
+        partitions,
+        assertCurrent,
+      ),
+    ),
+  );
 
 export const savePendingMigration = async (
   identity: LocalIdentity,

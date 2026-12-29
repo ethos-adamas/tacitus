@@ -1,4 +1,4 @@
-import { sealAssetSizes } from './assetByteIndex';
+import { ASSET_BYTE_INDEX_KEY, sealAssetSizes } from './assetByteIndex';
 import type { GroupId } from '../../domain/gruppi';
 import {
   isValidFileMimeType,
@@ -6,7 +6,7 @@ import {
   MAX_FILE_BYTES,
   type AllegatoFile,
 } from '../../domain/messaggi';
-import type { TacitusId } from '../../domain/tacitusId';
+import { parseTacitusId, type TacitusId } from '../../domain/tacitusId';
 import { validAlbumId, validateWebP } from '../album/album';
 import { fromBase64Url, toBase64Url } from '../encoding/base64Url';
 import type { LocalIdentity } from '../identity/localIdentityTypes';
@@ -42,6 +42,7 @@ import {
   record,
   sealValue,
   string,
+  type SealValueOptions,
 } from './snapshotCodec';
 
 const ASSET_SCOPE_INDEX_KEY = 'asset-scope-index';
@@ -617,6 +618,33 @@ export const readStoredAssetOwnership = async (
 ) =>
   (await readAssetScopeIndex(database, identity, lockKey)) ??
   (await rebuildAssetScopeIndexFromStore(database, identity, lockKey));
+
+// A Saved Message is scoped to the local Tacitus ID, including every chunk of
+// a large file. Rebuild ownership and sizes from the records we actually move.
+export const migrateStoredAssets = async (
+  db: IDBDatabase,
+  source: LocalIdentity,
+  target: LocalIdentity,
+  context: SealValueOptions,
+  stageAsset: (key: string, value: unknown) => Promise<number>,
+  stageIndex: (key: string, value: unknown) => Promise<void>,
+) => {
+  const index: AssetScopeIndex = {};
+  const sizes: Record<string, number> = {};
+  for (const key of await idbReadAllKeys(db, ASSET_STORE)) {
+    if (typeof key !== 'string') return invalidData();
+    const sealed = await idbRead(db, ASSET_STORE, key);
+    const item = record(await openValue(source, sealed, context));
+    const scope = parseTacitusId(string(item.scopeId ?? item.tacitusId));
+    const next = scope === source.tacitusId ? target.tacitusId : scope;
+    if (item.scopeId !== undefined) item.scopeId = next;
+    else item.tacitusId = next;
+    (index[next] ??= []).push(key);
+    sizes[key] = await stageAsset(key, item);
+  }
+  await stageIndex(ASSET_SCOPE_INDEX_KEY, index);
+  await stageIndex(ASSET_BYTE_INDEX_KEY, sizes);
+};
 
 // Keep index changes and part deletions atomic. Re-read checkpoints on the
 // asset queue since another transfer can start while confirmation is open.

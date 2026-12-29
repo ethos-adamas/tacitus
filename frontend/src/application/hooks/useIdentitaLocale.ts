@@ -71,8 +71,12 @@ import {
   rewrapEncryptedState,
   saveAppLockRecord,
   saveIdentity,
-  savePendingMigration,
+  saveMergedIdentity,
 } from '../../infrastructure/persistence/localPersistence';
+import {
+  assertNoPendingTransfers,
+  transferInProgress,
+} from '../../infrastructure/persistence/linkedIdentityMerge';
 import { leggiRelay } from '../../infrastructure/relay/relayAttivo';
 import {
   changeAppLockPasscode,
@@ -280,6 +284,24 @@ export const useGestioneIdentitaLocale = () => {
     );
   };
 
+  const checkTransfers = () => {
+    const album = store.getState().album;
+    if (
+      Object.keys(album.offerte).length ||
+      Object.keys(album.offerteFile).length ||
+      Object.keys(album.progresso).length ||
+      Object.values(album.anteprime).some(
+        entry => entry.preparazione || entry.invio || entry.fotoIds.length,
+      )
+    )
+      throw transferInProgress();
+  };
+
+  const verificaUnione = async () => {
+    checkTransfers();
+    await assertNoPendingTransfers();
+  };
+
   const migraSuDispositivoCollegato = async (rawIdentity: BrowserIdentity) => {
     const { identity } = ensureIdentityDeviceMetadata(rawIdentity);
     const currentState = store.getState();
@@ -333,8 +355,17 @@ export const useGestioneIdentitaLocale = () => {
         ],
       ),
     );
+    const album = {
+      abilitate: currentState.album.preferenze.abilitate,
+      contatti: Object.fromEntries(
+        Object.entries(currentState.album.preferenze.contatti).filter(
+          ([, consent]) => consent === 'block',
+        ),
+      ),
+    };
     const preservedState = {
       ...currentPersisted,
+      album,
       fotoProfilo: undefined,
       relazioni: {
         ...currentPersisted.relazioni,
@@ -357,6 +388,31 @@ export const useGestioneIdentitaLocale = () => {
       sessioniGruppo: undefined,
       syncDispositivi: undefined,
     };
+    const assertCurrent = () => {
+      checkTransfers();
+      const latest = store.getState();
+      if (
+        latest.identitaLocale !== currentState.identitaLocale ||
+        latest.conversazioni.perContatto !==
+          currentState.conversazioni.perContatto ||
+        latest.gruppi.perGruppo !== currentState.gruppi.perGruppo ||
+        latest.messaggiSalvati.dati !== currentState.messaggiSalvati.dati ||
+        latest.relazioni.contatti !== currentState.relazioni.contatti ||
+        latest.relazioni.blocchi !== currentState.relazioni.blocchi ||
+        latest.album.preferenze !== currentState.album.preferenze
+      )
+        throw new Error('Le chat sono cambiate durante l’unione. Riprova.');
+    };
+    await saveMergedIdentity(
+      identity,
+      preservedState,
+      bundle,
+      {
+        lockKey: getActiveLockKey(),
+        expectedLockEnabled: currentState.identitaLocale.appLockAttivo,
+      },
+      assertCurrent,
+    );
     annullaAlbum();
     annullaAlbumGruppo();
     annullaFile();
@@ -364,13 +420,8 @@ export const useGestioneIdentitaLocale = () => {
     sessioniSicureAttive.eliminaTutte();
     sessioniGruppoAttive.eliminaTutti();
     memorizzaIdentitaLocale(identity);
-    await saveIdentity(identity);
-    await enqueueStateSave(identity, preservedState, {
-      lockKey: getActiveLockKey(),
-      expectedLockEnabled: currentState.identitaLocale.appLockAttivo,
-    });
-    await savePendingMigration(identity, bundle);
     dispatch(statoDispositiviResettato(identity.deviceId!));
+    dispatch(preferenzeAlbumCaricate(album));
     dispatch(relazioniCaricate(preservedState.relazioni));
     dispatch(gruppiCaricati({ perGruppo: nextPerGruppo }));
     dispatch(
@@ -606,6 +657,7 @@ export const useGestioneIdentitaLocale = () => {
     disattivaPasscode,
     impostaAutoLock,
     migraSuDispositivoCollegato,
+    verificaUnione,
     sblocca,
   };
 };
