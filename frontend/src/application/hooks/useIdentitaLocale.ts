@@ -17,6 +17,7 @@ import {
   flushPendingPersistence,
 } from '../listeners/persistenzaListeners';
 import { preferenzeAlbumCaricate } from '../store/albumSlice';
+import { fotoProfiloCaricate } from '../store/fotoProfiloSlice';
 import { chatArchiviateCaricate } from '../store/chatArchiviateSlice';
 import { chatFissateCaricate } from '../store/chatFissateSlice';
 import { conversazioniCaricate } from '../store/conversazioniSlice';
@@ -116,6 +117,8 @@ const hydratePersistedState = async (
       dispatch(chatFissateCaricate(persisted.chatFissate));
     }
     dispatch(relazioniCaricate(persisted.relazioni));
+    if (persisted.fotoProfilo)
+      dispatch(fotoProfiloCaricate(persisted.fotoProfilo));
     dispatch(conversazioniCaricate(persisted.conversazioni));
     if (persisted.gruppi) dispatch(gruppiCaricati(persisted.gruppi));
     if (persisted.messaggiSalvati) {
@@ -332,6 +335,7 @@ export const useGestioneIdentitaLocale = () => {
     );
     const preservedState = {
       ...currentPersisted,
+      fotoProfilo: undefined,
       relazioni: {
         ...currentPersisted.relazioni,
         contatti: sanitizedContatti,
@@ -366,6 +370,7 @@ export const useGestioneIdentitaLocale = () => {
       expectedLockEnabled: currentState.identitaLocale.appLockAttivo,
     });
     await savePendingMigration(identity, bundle);
+    dispatch(statoDispositiviResettato(identity.deviceId!));
     dispatch(relazioniCaricate(preservedState.relazioni));
     dispatch(gruppiCaricati({ perGruppo: nextPerGruppo }));
     dispatch(
@@ -375,7 +380,6 @@ export const useGestioneIdentitaLocale = () => {
     dispatch(outboxSvuotata());
     dispatch(sessioniSicureRipristinate([]));
     dispatch(sessioniGruppoRipristinate([]));
-    dispatch(statoDispositiviResettato(identity.deviceId!));
     dispatch(
       identitaLocaleDisponibile({
         nickname: identity.nickname,

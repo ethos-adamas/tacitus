@@ -17,6 +17,7 @@ import {
   type SearchHit,
 } from '../../infrastructure/search/messageSearchIndex';
 import { contactField } from '../contacts/contactField';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
 import { Button } from '../kit/Button';
 import { formatMessageTime, formatShortDate } from './formatMessageTime';
 import HighlightedText from './HighlightedText';
@@ -73,7 +74,7 @@ const ChatResultRow = ({ active, chat, onSelect }: ChatResultRowProps) => {
         ) : chat.kind === 'salvati' ? (
           <Bookmark size={18} />
         ) : (
-          (Array.from(chat.title)[0]?.toUpperCase() ?? '?')
+          <ProfilePhoto tacitusId={chat.scopeId} name={chat.title} />
         )}
       </span>
       <span className="global-search-chat-meta">
@@ -136,7 +137,7 @@ const MessageResultRow = ({ active, hit, onSelect }: MessageResultRowProps) => {
         ) : hit.kind === 'salvati' ? (
           <Bookmark size={18} />
         ) : (
-          (Array.from(hit.chatTitle)[0]?.toUpperCase() ?? '?')
+          <ProfilePhoto tacitusId={hit.scopeId} name={hit.chatTitle} />
         )}
       </span>
       <span className="global-search-hit-body">

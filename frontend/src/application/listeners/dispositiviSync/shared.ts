@@ -26,6 +26,7 @@ import type { Messaggio } from '../../../domain/messaggi';
 import type { MessaggioGruppo } from '../../../domain/gruppi';
 import type { AssetSyncRequester } from '../../../infrastructure/media/assetSyncBridge';
 import { applyLocalNicknameUpdate } from '../../identity/applyLocalNicknameUpdate';
+import { profiloVisibile } from '../../identity/fotoProfilo';
 import type { ApplicationPorts } from '../../runtime/applicationPorts';
 import type { RootState } from '../../store/rootReducer';
 import { createSerialKeyedQueue } from '../serialKeyedQueue';
@@ -263,8 +264,36 @@ const submitSyncDelta = (
   ctx: DispositiviSyncContext,
   encrypted: string,
   targetDeviceId: string,
+  envelope: DeviceSyncEnvelope,
 ): boolean => {
   if (utf8ByteLength(encrypted) > MAX_ENCRYPTED_BYTES) return false;
+  if (
+    envelope.kind === 'sync.snapshot_profile' ||
+    envelope.kind === 'sync.profile_request'
+  ) {
+    // The device or contact may have been removed while encryption ran.
+    const state = ctx.getLatestState();
+    if (
+      !state ||
+      state.identitaLocale.stato !== 'pronta' ||
+      state.connessioneRelay !== 'online' ||
+      isPeerDeviceRevoked(state, targetDeviceId)
+    )
+      return false;
+    if (
+      envelope.kind === 'sync.snapshot_profile' &&
+      (!profiloVisibile(state, envelope.ownerId) ||
+        state.fotoProfilo.inAttesa[envelope.ownerId] ||
+        state.fotoProfilo.archivio.perIdentita[envelope.ownerId]?.id !==
+          envelope.foto.id)
+    )
+      return false;
+    if (
+      envelope.kind === 'sync.profile_request' &&
+      envelope.known.some(({ ownerId }) => !profiloVisibile(state, ownerId))
+    )
+      return false;
+  }
   const relay = ctx.ports.getRelay();
   if (!relay.inviaSyncDispositivo) return false;
   relay.inviaSyncDispositivo('delta', encrypted, targetDeviceId);
@@ -280,7 +309,7 @@ export const sendEncryptedEnvelope = async (
   if (!key) return false;
   try {
     const encrypted = await encryptSyncPayload(key, envelope);
-    return submitSyncDelta(ctx, encrypted, targetDeviceId);
+    return submitSyncDelta(ctx, encrypted, targetDeviceId, envelope);
   } catch {
     return false;
   }
@@ -293,7 +322,12 @@ export const sendEncryptedOrAccountEnvelope = async (
   envelope: DeviceSyncEnvelope,
 ): Promise<boolean> => {
   if (state.connessioneRelay !== 'online') return false;
-  if (getPeerSyncKey(targetDeviceId)) {
+  const offlineProfile =
+    envelope.kind === 'sync.snapshot_profile' &&
+    state.dispositivi.dispositivi.some(
+      d => d.deviceId === targetDeviceId && !d.online,
+    );
+  if (!offlineProfile && getPeerSyncKey(targetDeviceId)) {
     return sendEncryptedEnvelope(ctx, targetDeviceId, envelope);
   }
   if (state.identitaLocale.stato !== 'pronta') return false;
@@ -309,7 +343,7 @@ export const sendEncryptedOrAccountEnvelope = async (
       fromDeviceId: localDeviceId,
       toDeviceId: targetDeviceId,
     });
-    return submitSyncDelta(ctx, encrypted, targetDeviceId);
+    return submitSyncDelta(ctx, encrypted, targetDeviceId, envelope);
   } catch {
     return false;
   }

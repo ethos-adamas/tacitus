@@ -89,8 +89,9 @@ export const parseAlbumFrame = (content: string): AlbumFrame => {
 // Only bounded, static WebP bitstreams; metadata and animation chunks are rejected.
 export const validateWebP = (
   bytes: Uint8Array,
-  options?: { allowIccp?: boolean },
+  options?: { allowIccp?: boolean; maxSide?: number; square?: boolean },
 ): void => {
+  const maxSide = options?.maxSide ?? 2048;
   const allowIccp = options?.allowIccp ?? true;
   const allowedVp8xFlags = allowIccp ? 0x30 : 0x10;
   const text = (offset: number, length: number) =>
@@ -149,7 +150,11 @@ export const validateWebP = (
     if (
       kind !== 'ALPH' &&
       kind !== 'ICCP' &&
-      (width < 1 || height < 1 || width > 2048 || height > 2048)
+      (width < 1 ||
+        height < 1 ||
+        width > maxSide ||
+        height > maxSide ||
+        (options?.square && width !== height))
     )
       return invalid();
     if (kind === 'VP8 ' || kind === 'VP8L') {
@@ -173,24 +178,33 @@ const decodeImageBitmap = async (file: File): Promise<ImageBitmap> => {
   }
 };
 
+export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+
+export const decodePhotoFile = async (file: File): Promise<ImageBitmap> => {
+  if (!PHOTO_TYPES.some(type => type === file.type))
+    throw new Error('Formato non supportato. Scegli JPEG, PNG o WebP.');
+  if (file.size > 20 * 1024 * 1024)
+    throw new Error('Foto troppo grande: massimo 20 MiB per file originale.');
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await decodeImageBitmap(file);
+  } catch {
+    throw new Error('Impossibile leggere la foto.');
+  }
+  if (bitmap.width * bitmap.height > 24_000_000) {
+    bitmap.close();
+    throw new Error('Foto troppo grande: massimo 24 megapixel.');
+  }
+  return bitmap;
+};
+
 export const prepareImages = async (files: File[]): Promise<Uint8Array[]> => {
   if (!files.length || files.length > MAX_IMAGES)
     throw new Error('Scegli da 1 a 10 foto.');
   const images: Uint8Array[] = [];
   for (const file of files) {
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type))
-      throw new Error('Formato non supportato. Scegli JPEG, PNG o WebP.');
-    if (file.size > 20 * 1024 * 1024)
-      throw new Error('Foto troppo grande: massimo 20 MiB per file originale.');
-    let bitmap: ImageBitmap;
+    const bitmap = await decodePhotoFile(file);
     try {
-      bitmap = await decodeImageBitmap(file);
-    } catch {
-      throw new Error('Impossibile leggere la foto.');
-    }
-    try {
-      if (bitmap.width * bitmap.height > 24_000_000)
-        throw new Error('Foto troppo grande: massimo 24 megapixel.');
       const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));

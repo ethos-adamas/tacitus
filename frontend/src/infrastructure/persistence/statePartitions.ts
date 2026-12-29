@@ -1,4 +1,5 @@
 import type { Conversazione } from '../../domain/conversazioni';
+import type { ArchivioFotoProfilo } from '../../domain/fotoProfilo';
 import {
   parseGroupId,
   type GroupId,
@@ -28,6 +29,7 @@ import {
 export const PARTITION_SCHEMA_VERSION = 4 as const;
 export const META_PARTITION_KEY = 'meta';
 export const SAVED_PARTITION_KEY = 'saved';
+export const PROFILE_PARTITION_KEY = 'profiles';
 
 export const conversationPartitionKey = (tacitusId: TacitusId): string =>
   `conv:${tacitusId}`;
@@ -44,6 +46,8 @@ export type PersistedGroupMeta = Omit<Gruppo, 'messaggi' | 'rispostaInCorso'>;
 
 export type PartitionedMetaRecord = {
   version: typeof PARTITION_SCHEMA_VERSION;
+  hasProfiles?: boolean;
+  profileDeliveries?: ArchivioFotoProfilo['consegne'];
   album?: PreferenzeAlbum;
   preferenzeChat?: PersistedState['preferenzeChat'];
   chatArchiviate?: PersistedChatArchiviate;
@@ -65,6 +69,7 @@ export type PartitionedMetaRecord = {
 
 export type PartitionedStateView = {
   meta: PartitionedMetaRecord;
+  profiles?: PersistedState['fotoProfilo'];
   convMessages: Map<TacitusId, Messaggio[]>;
   groupMessages: Map<GroupId, MessaggioGruppo[]>;
   savedMessages: Messaggio[] | undefined;
@@ -77,6 +82,7 @@ type TrackedMessageArray<T> = {
 };
 
 export type SavedPartitionSnapshot = {
+  profiles?: PersistedState['fotoProfilo'];
   database: IDBDatabase;
   tacitusId: TacitusId;
   storageKey: CryptoKey;
@@ -90,6 +96,7 @@ export type SavedPartitionSnapshot = {
 
 export type DirtyPartitionDiff = {
   dirtyMeta: boolean;
+  dirtyProfiles: boolean;
   dirtyConvIds: TacitusId[];
   dirtyGroupIds: GroupId[];
   dirtySaved: boolean;
@@ -163,6 +170,7 @@ export const extractPartitionedView = (
   const conversationIds: TacitusId[] = [];
   const convMessages = new Map<TacitusId, Messaggio[]>();
   const partitionKeys = new Set<string>([META_PARTITION_KEY]);
+  if (state.fotoProfilo) partitionKeys.add(PROFILE_PARTITION_KEY);
 
   for (const [rawId, conv] of Object.entries(
     state.conversazioni.perContatto,
@@ -196,6 +204,9 @@ export const extractPartitionedView = (
 
   const meta: PartitionedMetaRecord = {
     version: PARTITION_SCHEMA_VERSION,
+    ...(state.fotoProfilo
+      ? { hasProfiles: true, profileDeliveries: state.fotoProfilo.consegne }
+      : {}),
     ...(state.album !== undefined ? { album: state.album } : {}),
     ...(state.preferenzeChat !== undefined
       ? { preferenzeChat: state.preferenzeChat }
@@ -237,6 +248,7 @@ export const extractPartitionedView = (
 
   return {
     meta,
+    profiles: state.fotoProfilo,
     convMessages,
     groupMessages,
     savedMessages,
@@ -272,6 +284,7 @@ export const createSavedPartitionSnapshot = (
     storageKey: identity.storageKey,
     lockKey,
     meta: view.meta,
+    profiles: view.profiles,
     convMessages,
     groupMessages,
     savedMessages,
@@ -495,6 +508,8 @@ const isMetaUnchanged = (
   next: PartitionedMetaRecord,
 ): boolean =>
   prev.album === next.album &&
+  prev.hasProfiles === next.hasProfiles &&
+  prev.profileDeliveries === next.profileDeliveries &&
   prev.preferenzeChat === next.preferenzeChat &&
   areChatArchiviateEqual(prev.chatArchiviate, next.chatArchiviate) &&
   areChatFissateEqual(prev.chatFissate, next.chatFissate) &&
@@ -516,6 +531,21 @@ const isMetaUnchanged = (
   areConversationMetasEqual(prev.conversazioniMeta, next.conversazioniMeta) &&
   areGroupMetasEqual(prev.gruppiMeta, next.gruppiMeta);
 
+const profilesChanged = (
+  prev?: ArchivioFotoProfilo,
+  next?: ArchivioFotoProfilo,
+): boolean => {
+  if (!next || prev === next) return false;
+  if (!prev || prev.dispositiviAbilitati !== next.dispositiviAbilitati)
+    return true;
+  if (prev.perIdentita === next.perIdentita) return false;
+  const ids = Object.keys(next.perIdentita) as TacitusId[];
+  return (
+    ids.length !== Object.keys(prev.perIdentita).length ||
+    ids.some(id => next.perIdentita[id] !== prev.perIdentita[id])
+  );
+};
+
 export const diffDirtyPartitions = (
   previous: SavedPartitionSnapshot | undefined,
   nextView: PartitionedStateView,
@@ -532,6 +562,7 @@ export const diffDirtyPartitions = (
     }
     return {
       dirtyMeta: true,
+      dirtyProfiles: nextView.profiles !== undefined,
       dirtyConvIds: [...nextView.convMessages.keys()],
       dirtyGroupIds: [...nextView.groupMessages.keys()],
       dirtySaved: nextView.savedMessages !== undefined,
@@ -579,6 +610,7 @@ export const diffDirtyPartitions = (
 
   return {
     dirtyMeta,
+    dirtyProfiles: profilesChanged(previous.profiles, nextView.profiles),
     dirtyConvIds,
     dirtyGroupIds,
     dirtySaved,
@@ -736,7 +768,16 @@ export const reassemblePartitionedState = (
     };
   }
 
+  const profiles = partitions.get(PROFILE_PARTITION_KEY);
   const rawSnapshot: Record<string, unknown> = {
+    ...(profiles && typeof profiles === 'object'
+      ? {
+          fotoProfilo: {
+            ...profiles,
+            consegne: parsedMeta.rawMeta.profileDeliveries,
+          },
+        }
+      : {}),
     ...(parsedMeta.rawMeta.album !== undefined
       ? { album: parsedMeta.rawMeta.album }
       : {}),

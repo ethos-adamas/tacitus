@@ -1,3 +1,4 @@
+import { fotoProfiloReducer } from '../../store/fotoProfiloSlice';
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
 import {
   afterEach,
@@ -283,6 +284,7 @@ const createTestStore = (withPersistenza = false) => {
   }
   return configureStore({
     reducer: {
+      fotoProfilo: fotoProfiloReducer,
       identitaLocale: identitaLocaleReducer,
       connessioneRelay: connessioneRelayReducer,
       relazioni: relazioniReducer,

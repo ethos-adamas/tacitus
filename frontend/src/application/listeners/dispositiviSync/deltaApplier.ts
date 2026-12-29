@@ -1,4 +1,7 @@
 import { messaggioAggiornato } from '../../store/modifiche';
+import { fotoProfiloRicevuta } from '../../store/fotoProfiloSlice';
+import { profiloVisibile } from '../../identity/fotoProfilo';
+import { inviaFotoAlDispositivo } from './fotoProfiloSync';
 import { isAnyOf, type UnknownAction } from '@reduxjs/toolkit';
 import {
   parseGroupId,
@@ -118,6 +121,7 @@ import {
   sendChunkedItems,
   sendEncryptedEnvelope,
   sendEncryptedOrAccountEnvelope,
+  isPeerDeviceRevoked,
   verifyRecoveredGroupPayload,
   type DispositiviSyncContext,
 } from './shared';
@@ -850,6 +854,38 @@ export const handleDecryptedEnvelope = async (
     }
     case 'sync.snapshot_request': {
       await sendFullSnapshotToPeer(ctx, getState, fromDeviceId);
+      return;
+    }
+    case 'sync.profile_request': {
+      const mancanti: Array<{ ownerId: TacitusId }> = [];
+      for (const { ownerId, id } of envelope.known) {
+        if (
+          id &&
+          profiloVisibile(state, ownerId) &&
+          id !== state.fotoProfilo.archivio.perIdentita[ownerId]?.id
+        )
+          mancanti.push({ ownerId });
+        await inviaFotoAlDispositivo(ctx, fromDeviceId, ownerId, id);
+      }
+      // An explicit sync can be initiated by just one sibling. A reciprocal
+      // request carries no version, so it cannot produce another request.
+      if (mancanti.length > 0)
+        await sendEncryptedEnvelope(ctx, fromDeviceId, {
+          kind: 'sync.profile_request',
+          known: mancanti,
+        });
+      return;
+    }
+    case 'sync.snapshot_profile': {
+      const { ownerId, foto } = envelope;
+      if (
+        profiloVisibile(state, ownerId) &&
+        fromDeviceId !== state.dispositivi.deviceIdLocale &&
+        !isPeerDeviceRevoked(state, fromDeviceId)
+      )
+        dispatch(
+          fotoProfiloRicevuta({ ownerId, foto, daDispositivo: fromDeviceId }),
+        );
       return;
     }
     case 'sync.snapshot_identity': {

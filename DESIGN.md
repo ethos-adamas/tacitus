@@ -236,7 +236,7 @@ components:
 
 Tacitus is a quiet Olivetti office object, rounded and precise. The Olivetti graphic programme (Giovanni Pintori's flat colour fields, the Lettera 22, the M24 personal computer) lends four things only: type, palette, density and one signature move. The two-pane layout is the user's fixed constraint; the world never reorganises it.
 
-The signature move: every Contatto owns a flat colour field. It fills their avatar in the list and floods the band of their open Conversazione, so you always know who you are writing to. Red is Olivetti's voice for action and is spent only on sending and on unread counts.
+The signature move: every Contatto owns a flat colour field. It colours their initial avatar and the band of their open Conversazione, so you always know who you are writing to. Red is Olivetti's voice for action and is spent only on sending and on unread counts.
 
 Light ("Lettera 22") is warm grey paper with an azure-green rail. Dark ("Notte") keeps the same roles at night. Both `light` and `dark` layer floating controls, conversation chrome and overlays in **Option 1 ("Vetro Satinato")** frosted Liquid Glass so messages, albums and contacts visibly glide behind translucent frosted surfaces while preserving identical box dimensions. Rétro ("M24") is a flat green phosphor screen with a CGA field palette and an amber action colour; it keeps the same shapes and spacing with no glass effects. Evangelion ("MAGI/NERV", inspired by 1995 EVA-UI Original) is an obsidian and phosphor-amber command console with rectilinear `0px` geometry, subtle CRT halation, a Status Plate MAGI conversation header, emergency hazard stripes on destructive alerts and error toasts, and a faint AT-Field hex backdrop on empty/onboarding surfaces—while preserving identical layout metrics across all four themes (`light` / `dark` / `retro` / `evangelion`).
 
@@ -328,6 +328,8 @@ Fields use the input surface, a 1px line border, 12px corners and the reading fo
 ### Navigation
 
 Contact rows are 60px desktop and 64px phone, with 40/44px field-coloured avatars, a single-line name and status, and an unread pill on the right. Contacts with a local-only nickname show a quiet monochrome Lucide `PenLine` icon (`.contact-renamed-icon`) beside the truncated single-line name while keeping the original nickname discoverable via tooltip and global search, without changing row height across any theme. Selection fills the row with the selection tone. Offline and reactivation-required rows dim their avatar to 45%. Intents and blocked identities use a dashed empty avatar.
+
+A profile photo fills the existing avatar box. Preserve the box dimensions and theme shape when falling back to an initial. Group and saved-message rows retain their own icons.
 
 A long press on a chat row starts multiple selection and selects that chat. Scrolling, dragging or cancelling the pointer cancels the gesture. Keep the ordinary click for opening a chat and the right click for its menu. Keyboard users can start selection with `Ctrl+Space` and leave with `Esc`.
 

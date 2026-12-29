@@ -24,6 +24,7 @@ const CORE_STYLESHEETS = [
   'src/styles/timeline.css',
   'src/styles/video.css',
   'src/styles/chat-list.css',
+  'src/styles/profile-photo.css',
   'src/styles/ultra-privacy.css',
 ] as const;
 

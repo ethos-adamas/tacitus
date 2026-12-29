@@ -1,9 +1,11 @@
 import { Phone, PhoneOff, Video } from 'lucide-react';
 import type { ChiamataInArrivo } from '../../domain/chiamate';
 import { contactField } from '../contacts/contactField';
+import { AvatarInitial, type AvatarComponent } from '../identity/AvatarInitial';
 import { Button } from '../kit/Button';
 
 export type IncomingCallBannerProps = {
+  Avatar?: AvatarComponent;
   chiamataInArrivo: ChiamataInArrivo;
   nomeChiamante: string;
   onAcceptAudio: () => void;
@@ -11,12 +13,8 @@ export type IncomingCallBannerProps = {
   onDecline: () => void;
 };
 
-const initialOf = (name: string): string => {
-  const trimmed = name.trim();
-  return (trimmed[0] ?? '?').toUpperCase();
-};
-
 const IncomingCallBanner = ({
+  Avatar = AvatarInitial,
   chiamataInArrivo,
   nomeChiamante,
   onAcceptAudio,
@@ -39,7 +37,7 @@ const IncomingCallBanner = ({
           className="avatar incoming-call-avatar"
           data-field={contactField(chiamataInArrivo.fromId)}
           aria-hidden="true">
-          {initialOf(nomeChiamante)}
+          <Avatar tacitusId={chiamataInArrivo.fromId} name={nomeChiamante} />
         </span>
         <div className="incoming-call-meta">
           <strong className="incoming-call-name">{nomeChiamante}</strong>

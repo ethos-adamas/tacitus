@@ -25,6 +25,7 @@ import {
   validaNicknameLocale,
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { CheckboxField, TextInput } from '../kit/Fields';
@@ -33,6 +34,7 @@ import { SegmentedTabs, type SegmentedTabOption } from '../kit/SegmentedTabs';
 import { AlbumConsent } from '../conversation/Album';
 import ChatMediaSection from '../conversation/ChatMediaSection';
 import { ContactMute } from './ChatMute';
+import { contactField } from './contactField';
 
 type ContactSettingsTab = 'general' | 'media' | 'management';
 
@@ -234,6 +236,12 @@ const ContactSettingsDialogBody = ({
     <>
       <div data-private className="contact-identity">
         <div className="contact-identity-header">
+          <span
+            className="avatar"
+            data-field={contactField(tacitusId)}
+            aria-hidden="true">
+            <ProfilePhoto tacitusId={tacitusId} name={displayName} />
+          </span>
           <strong className="contact-identity-name">{displayName}</strong>
           {isRenamed && (
             <PenLine

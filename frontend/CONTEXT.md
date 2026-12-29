@@ -16,6 +16,10 @@ _Avoid_: Dispositivo primario, dispositivo secondario, master/slave
 La capacità della piattaforma di creare la chiave privata WebCrypto `ECDSA P-256` non esportabile e il seme `32 B` `ML-DSA-65` sigillato con `storageKey` `AES-256-GCM` (`tacitus/sealed-identity-key/v5`) dell'Identità locale, producendo firme composite Suite `0x05` (`3.374 B`, `ECDSA P-256 + ML-DSA-65`) senza esporre il materiale segreto al protocollo condiviso né a Redux.
 _Avoid_: Keystore, wallet
 
+**Foto del profilo**
+
+Miniatura WebP facoltativa dell'Identità locale, condivisa dopo conferma con i Dispositivi collegati e i Contatti compatibili tramite canali cifrati. Ogni dispositivo conserva localmente anche la foto dei propri Contatti. Le rimozioni restano registrate per impedire che una vecchia copia ripristini la foto. Vedi [ADR-0005](docs/adr/0005-profile-photos.md).
+
 **Tacitus ID**:
 L'identificatore pubblico corto derivato dall'Identità locale, usato per stabilire un contatto iniziale mentre entrambe le Identità sono online. Non è una credenziale di autorizzazione.
 _Avoid_: Fingerprint, username, account ID

@@ -28,6 +28,7 @@ import {
   type RuoliGruppo,
 } from '../../domain/ruoliGruppo';
 import { parseNickname } from '../../domain/identitaLocale';
+import { parseArchivioFotoProfilo } from '../identity/fotoProfiloCodec';
 import { conDatiPersonali } from '../../domain/messaggiSalvati';
 import { parseSondaggioSalvato } from '../../domain/sondaggi';
 import {
@@ -1542,7 +1543,9 @@ export const parsePersistedState = (value: unknown): PersistedState => {
       };
     }
   }
+  const fotoProfilo = parseArchivioFotoProfilo(snapshot.fotoProfilo);
   return {
+    ...(fotoProfilo ? { fotoProfilo } : {}),
     ...(snapshot.album !== undefined
       ? { album: parseAlbumPreferences(snapshot.album) }
       : {}),

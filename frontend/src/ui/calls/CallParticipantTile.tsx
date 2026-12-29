@@ -26,6 +26,7 @@ import {
 } from '../../domain/chiamate';
 import type { TacitusId } from '../../domain/tacitusId';
 import { contactField } from '../contacts/contactField';
+import { AvatarInitial, type AvatarComponent } from '../identity/AvatarInitial';
 import { Button } from '../kit/Button';
 import {
   Popover,
@@ -55,6 +56,7 @@ export type CallParticipantTileData = {
 };
 
 export type CallParticipantTileProps = {
+  Avatar?: AvatarComponent;
   participant: CallParticipantTileData;
   isSpotlight: boolean;
   videoFit: AdattamentoVideoChiamata;
@@ -120,11 +122,6 @@ const checkHasLiveFrame = (
   return !track.muted && element.videoWidth > 0 && element.videoHeight > 0;
 };
 
-const initialOf = (name: string): string => {
-  const trimmed = name.trim();
-  return (trimmed[0] ?? '?').toUpperCase();
-};
-
 const playMediaElement = (
   element: HTMLMediaElement,
   onPlayed?: () => void,
@@ -153,6 +150,7 @@ const playMediaElement = (
 };
 
 export const CallParticipantTile = ({
+  Avatar = AvatarInitial,
   contextMenuOpen,
   isSpotlight,
   onChangeVolume,
@@ -450,7 +448,7 @@ export const CallParticipantTile = ({
         className="avatar call-tile-avatar call-tile-avatar-fallback"
         data-field={contactField(participant.tacitusId)}
         aria-hidden="true">
-        {initialOf(participant.nome)}
+        <Avatar tacitusId={participant.tacitusId} name={participant.nome} />
       </span>
 
       {showVideo && (

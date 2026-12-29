@@ -81,6 +81,7 @@ import {
 } from '../../infrastructure/layout/archiveRowPreference';
 import type { SearchChatKind } from '../../infrastructure/search/messageSearchIndex';
 import GlobalSearchPanel from '../conversation/GlobalSearchPanel';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { CheckboxField } from '../kit/Fields';
@@ -258,7 +259,7 @@ const ConversationRow = memo(
           {checked ? (
             <Check size={20} />
           ) : (
-            (Array.from(nickname)[0]?.toUpperCase() ?? '?')
+            <ProfilePhoto tacitusId={tacitusId} name={nickname} />
           )}
         </span>
         <span>

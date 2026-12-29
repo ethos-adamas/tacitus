@@ -1,4 +1,9 @@
 import { unisciMessaggiFissati } from '../../../domain/conversazioni';
+import type { FotoProfilo } from '../../../domain/fotoProfilo';
+import {
+  isFotoProfiloId,
+  parseFotoProfilo,
+} from '../../../infrastructure/identity/fotoProfiloCodec';
 import {
   chiaveChatContatto,
   chiaveChatGruppo,
@@ -96,6 +101,11 @@ export type DeviceSyncEnvelope =
   | { kind: 'sync.vector'; vector: VettoreStatoSync }
   | { kind: 'sync.delta'; entries: EventoLogSync[] }
   | { kind: 'sync.snapshot_request' }
+  | { kind: 'sync.snapshot_profile'; ownerId: TacitusId; foto: FotoProfilo }
+  | {
+      kind: 'sync.profile_request';
+      known: Array<{ ownerId: TacitusId; id?: string }>;
+    }
   | {
       kind: 'sync.snapshot_identity';
       nickname: string;
@@ -1146,6 +1156,26 @@ export const parseDecryptedEnvelope = (
     }
     case 'sync.snapshot_request':
       return { kind: 'sync.snapshot_request' };
+    case 'sync.snapshot_profile': {
+      const ownerId = tryParseTacitusId(value.ownerId);
+      const foto = parseFotoProfilo(value.foto);
+      return ownerId && foto ? { kind: value.kind, ownerId, foto } : undefined;
+    }
+    case 'sync.profile_request': {
+      if (!Array.isArray(value.known) || value.known.length > MAX_CHUNK_ITEMS)
+        return;
+      const known: Array<{ ownerId: TacitusId; id?: string }> = [];
+      for (const entry of value.known) {
+        if (!isRecord(entry)) return;
+        const ownerId = tryParseTacitusId(entry.ownerId);
+        if (!ownerId) return;
+        if (entry.id === undefined) known.push({ ownerId });
+        else if (isFotoProfiloId(entry.id))
+          known.push({ ownerId, id: entry.id });
+        else return;
+      }
+      return { kind: value.kind, known };
+    }
     case 'sync.snapshot_identity': {
       if (
         typeof value.nickname !== 'string' ||

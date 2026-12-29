@@ -14,6 +14,8 @@ import {
 import { useDispatch, useSelector } from '../../application/store/hooks';
 import { copyTacitusId } from '../../infrastructure/clipboard/clipboard';
 import { isIosBrowserNotInstalled } from '../../infrastructure/notifications/webPush';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
+import { ProfilePhotoSettings } from '../identity/ProfilePhotoSettings';
 import { Button } from '../kit/Button';
 import { CheckboxField } from '../kit/Fields';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
@@ -243,6 +245,10 @@ const AppHeader = () => {
                 <div className="identity">
                   <strong data-private>{identity.nickname}</strong>
                   <code data-private>{identity.tacitusId}</code>
+                  <ProfilePhotoSettings
+                    key={identity.tacitusId}
+                    name={identity.nickname}
+                  />
                   <div className="identity-actions">
                     <Button variant="primary" onClick={openShare}>
                       <QrCode size={18} aria-hidden="true" />
@@ -336,7 +342,7 @@ const AppHeader = () => {
           aria-pressed={savedMessagesOpen}
           title="Apri messaggi salvati">
           <span className="avatar" aria-hidden="true">
-            {identity.nickname[0].toUpperCase()}
+            <ProfilePhoto name={identity.nickname} />
           </span>
           <span className="identity-summary">
             <strong>{identity.nickname}</strong>

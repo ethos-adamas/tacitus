@@ -1,3 +1,4 @@
+import { fotoProfiloReducer } from '../../../application/store/fotoProfiloSlice';
 import { createMemoryIndexedDb } from './memoryIndexedDb';
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
 import {
@@ -2895,6 +2896,7 @@ describe('snapshot locale cifrato', () => {
         album: albumReducer,
         conversazioni: conversazioniReducer,
         feedback: feedbackReducer,
+        fotoProfilo: fotoProfiloReducer,
         identitaLocale: identitaLocaleReducer,
         relazioni: relazioniReducer,
       },

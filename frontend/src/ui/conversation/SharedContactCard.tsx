@@ -21,6 +21,7 @@ import {
 } from '../../domain/relazioni';
 import type { TacitusId } from '../../domain/tacitusId';
 import { contactField } from '../contacts/contactField';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
 import { Button } from '../kit/Button';
 import { Modal } from '../kit/Modal';
 
@@ -133,7 +134,7 @@ export const SharedContactCard = ({ contatto }: SharedContactCardProps) => {
           className="avatar"
           data-field={contactField(contatto.tacitusId)}
           aria-hidden="true">
-          {Array.from(displayName)[0]?.toUpperCase() ?? '?'}
+          <ProfilePhoto tacitusId={contatto.tacitusId} name={displayName} />
         </span>
         <div className="shared-contact-meta">
           {isRenamed ? (

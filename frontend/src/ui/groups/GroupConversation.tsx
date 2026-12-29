@@ -57,6 +57,7 @@ import MessageComposer, {
 } from '../conversation/MessageComposer';
 import PinnedMessageBanner from '../conversation/PinnedMessageBanner';
 import { useConversationTimeline } from '../conversation/useConversationTimeline';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
 import { Button } from '../kit/Button';
 
 const EMPTY_PINNED_MESSAGES: readonly MessaggioFissato[] = [];
@@ -683,6 +684,7 @@ const GroupConversationContent = ({
       callStage={
         isInThisGroupCall && chiamataAttiva ? (
           <CallStage
+            Avatar={ProfilePhoto}
             chiamata={chiamataAttiva}
             titolo={group.nome}
             localTacitusId={effectiveOwnId ?? group.creatoreId}

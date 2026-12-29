@@ -17,6 +17,12 @@ import {
   erroreConsegnaTemporaneo,
 } from './ritentiMessaggi';
 import { creaConsegneAggiornamenti } from './consegneAggiornamenti';
+import { contattoAbilitato, registraFotoContatti } from './fotoProfiloContatti';
+import {
+  fotoProfiloRicevuta,
+  supportoFotoProfiloRicevuto,
+} from '../store/fotoProfiloSlice';
+import { LEGACY_DEVICE_ID } from '../../infrastructure/secure-session/compositePeerKey';
 import {
   codaDrenata,
   contattoAssociato,
@@ -70,6 +76,7 @@ import {
   toBase64Url,
 } from '../../infrastructure/encoding/base64Url';
 import { sign } from '../../infrastructure/identity/identityProvider';
+import { isFotoProfiloId } from '../../infrastructure/identity/fotoProfiloCodec';
 import {
   parseContenutoMessaggio,
   serializeContenutoMessaggio,
@@ -99,7 +106,7 @@ const MAX_HYBRID_SIGNATURE_B64_LENGTH = Math.ceil(
 
 const parseReconnectReceipt = (
   content: string,
-): { signature: string } | undefined => {
+): { signature: string; profilePhoto?: string | null } | undefined => {
   if (content.length > MAX_RECONNECT_RECEIPT_JSON_LENGTH) return undefined;
   let parsed: unknown;
   try {
@@ -125,7 +132,13 @@ const parseReconnectReceipt = (
   ) {
     throw new Error('Ricevuta di riconnessione non valida.');
   }
-  return { signature: parsed.signature };
+  const known = 'profilePhoto' in parsed ? parsed.profilePhoto : undefined;
+  return {
+    signature: parsed.signature,
+    ...(known === null || isFotoProfiloId(known)
+      ? { profilePhoto: known }
+      : {}),
+  };
 };
 
 const verificaRicevutaRiconnessione = (
@@ -204,6 +217,7 @@ const inviaRicevutaRiconnessione = async (
     action: ReturnType<typeof statoCrittograficoAggiornato>,
   ) => unknown,
   ports: Pick<ApplicationPorts, 'getIdentity' | 'clock'>,
+  soloOnline = false,
 ): Promise<void> => {
   const initialState = getState() as RootState;
   if (
@@ -219,7 +233,9 @@ const inviaRicevutaRiconnessione = async (
     const currentState = getState() as RootState;
     if (
       !sessioni.pronta(tacitusId) ||
-      !currentState.relazioni?.contatti?.[tacitusId] ||
+      !contattoAbilitato(currentState, tacitusId) ||
+      currentState.identitaLocale.stato !== 'pronta' ||
+      currentState.identitaLocale.identita.tacitusId !== identita.tacitusId ||
       !peerSupportaRicevuta(currentState, tacitusId)
     ) {
       return;
@@ -227,8 +243,28 @@ const inviaRicevutaRiconnessione = async (
     const content = JSON.stringify({
       type: RECONNECT_RECEIPT_TYPE,
       signature: toBase64Url(signature),
+      profilePhoto:
+        currentState.fotoProfilo.archivio.perIdentita[tacitusId]?.id ?? null,
     });
     const nowMs = ports.clock();
+    if (soloOnline) {
+      const online =
+        currentState.relazioni.dispositiviOnlinePerContatto[tacitusId] ?? [];
+      for (const id of sessioni.dispositiviPronti(tacitusId)) {
+        if (!online.includes(id)) continue;
+        const target = id === LEGACY_DEVICE_ID ? undefined : id;
+        const body = sessioni.cifraContenuto(
+          tacitusId,
+          content,
+          nowMs,
+          undefined,
+          target,
+        );
+        relayAttivo().inviaMessaggio(tacitusId, body, target);
+        dispatch(statoCrittograficoAggiornato());
+      }
+      return;
+    }
     inviaFrameSuDispositivi(
       currentState,
       tacitusId,
@@ -355,6 +391,21 @@ export const registerMessaggiListeners = (
   const modifiche = creaConsegneAggiornamenti();
   const ritenti = creaRitentiMessaggi<TacitusId>();
   let drainingOfflineQueue = false;
+  registraFotoContatti(
+    startListening,
+    { ...resolvedPorts, secureSessions: activeSessions, getRelay: activeRelay },
+    (peer, getState, dispatch) =>
+      inviaRicevutaRiconnessione(
+        peer,
+        activeSessions,
+        activeRelay,
+        getState,
+        dispatch,
+        resolvedPorts,
+        true,
+      ),
+    () => drainingOfflineQueue,
+  );
 
   const rollbackContactPin = (
     dispatch: (action: { type: string; payload?: unknown }) => unknown,
@@ -1516,6 +1567,16 @@ export const registerMessaggiListeners = (
               getState() as RootState,
               resolvedPorts,
             );
+            // A valid duplicate receipt still describes this device's capabilities.
+            if (contattoAbilitato(getState(), payload.tacitusId)) {
+              dispatch(
+                supportoFotoProfiloRicevuto({
+                  peer: payload.tacitusId,
+                  deviceId: payload.fromDeviceId ?? LEGACY_DEVICE_ID,
+                  nota: receipt.profilePhoto,
+                }),
+              );
+            }
             if (ricevuta) {
               dispatch(
                 ricevutaRiconnessioneSalvata({
@@ -1528,11 +1589,23 @@ export const registerMessaggiListeners = (
             }
             return;
           }
+          const contenuto = parseContenutoMessaggio(message.content);
+          if (contenuto?.type === 'profile.photo') {
+            if (contattoAbilitato(getState(), payload.tacitusId)) {
+              dispatch(
+                fotoProfiloRicevuta({
+                  ownerId: payload.tacitusId,
+                  foto: contenuto.foto,
+                }),
+              );
+            }
+            dispatch(statoCrittograficoAggiornato());
+            return;
+          }
           const alreadyExists =
             (getState() as RootState).conversazioni?.perContatto?.[
               payload.tacitusId
             ]?.messaggi.some(item => item.id === message.message_id) ?? false;
-          const contenuto = parseContenutoMessaggio(message.content);
           if (contenuto?.type === 'chat.edit') {
             const contattoId = payload.tacitusId;
             const chat = getState().conversazioni.perContatto[contattoId];

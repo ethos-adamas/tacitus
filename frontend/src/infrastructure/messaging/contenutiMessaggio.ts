@@ -1,4 +1,6 @@
 import { MAX_GROUP_MENTIONS } from '../../domain/gruppi';
+import type { FotoProfilo } from '../../domain/fotoProfilo';
+import { parseFotoProfilo } from '../identity/fotoProfiloCodec';
 import { MAX_POLL_OPTIONS, parseSondaggio } from '../../domain/sondaggi';
 import {
   isValidPinTargetMessageId,
@@ -31,6 +33,7 @@ const MAX_CONTENT_JSON_LENGTH = 32_000;
 
 export type ContenutoMessaggio =
   | AttachmentManifest
+  | { type: 'profile.photo'; foto: FotoProfilo }
   | { type: 'chat.edit'; targetMessageId: string; text: string }
   | { type: 'group.poll'; question: string; options: string[] }
   | { type: 'group.vote'; targetMessageId: string; option: number }
@@ -134,6 +137,10 @@ const parseKnownContenuto = (
   item: Record<string, unknown>,
 ): ContenutoMessaggio | undefined => {
   switch (item.type) {
+    case 'profile.photo': {
+      const foto = parseFotoProfilo(item.foto);
+      return foto ? { type: item.type, foto } : invalidContent();
+    }
     case 'chat.attachment':
       return parseAttachmentManifest(item);
     case 'chat.edit': {

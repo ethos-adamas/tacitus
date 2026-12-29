@@ -1,3 +1,4 @@
+import { fotoProfiloReducer } from '../../store/fotoProfiloSlice';
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
 import {
   afterEach,
@@ -269,6 +270,7 @@ describe('ricevuta di riconnessione crittografica', () => {
       reducer: {
         conversazioni: conversazioniReducer,
         feedback: feedbackReducer,
+        fotoProfilo: fotoProfiloReducer,
         identitaLocale: identitaLocaleReducer,
         presenzeContatti: presenzeContattiReducer,
         relazioni: relazioniReducer,
@@ -1180,6 +1182,7 @@ describe('risposte e reazioni E2EE 1-a-1', () => {
         connessioneRelay: connessioneRelayReducer,
         conversazioni: conversazioniReducer,
         feedback: feedbackReducer,
+        fotoProfilo: fotoProfiloReducer,
         identitaLocale: identitaLocaleReducer,
         presenzeContatti: presenzeContattiReducer,
         relazioni: relazioniReducer,

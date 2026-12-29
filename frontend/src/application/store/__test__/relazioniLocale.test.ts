@@ -1,3 +1,4 @@
+import { fotoProfiloReducer } from '../fotoProfiloSlice';
 import { configureStore, createListenerMiddleware } from '@reduxjs/toolkit';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
@@ -472,6 +473,7 @@ describe('nickname locale dei contatti — store, selettori, hook, ricerca e per
         conversazioni: conversazioniReducer,
         feedback: feedbackReducer,
         gruppi: gruppiReducer,
+        fotoProfilo: fotoProfiloReducer,
         identitaLocale: identitaLocaleReducer,
         relazioni: relazioniReducer,
       },

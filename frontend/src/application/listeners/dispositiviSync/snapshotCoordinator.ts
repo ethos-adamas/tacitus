@@ -15,6 +15,10 @@ import {
 } from '../../../infrastructure/security/deviceSyncCrypto';
 import type { RootState } from '../../store/rootReducer';
 import {
+  inviaFotoAlDispositivo,
+  richiediFotoAlDispositivo,
+} from './fotoProfiloSync';
+import {
   MAX_PLAINTEXT_BYTES,
   utf8ByteLength,
   type SnapshotContactEntry,
@@ -130,6 +134,11 @@ export const sendFullSnapshotToPeer = async (
       kind: 'sync.snapshot_contacts',
       contatti: chunk,
     }));
+  }
+  for (const ownerId of Object.keys(
+    initial.fotoProfilo.archivio.perIdentita,
+  ) as TacitusId[]) {
+    await inviaFotoAlDispositivo(ctx, targetDeviceId, ownerId);
   }
   const convIds = Object.keys(
     (getState() as RootState).conversazioni.perContatto,
@@ -413,6 +422,8 @@ export const runPostHandshakeSync = async (
     await sendEncryptedEnvelope(ctx, peerDeviceId, {
       kind: 'sync.snapshot_request',
     });
+  } else {
+    await richiediFotoAlDispositivo(ctx, peerDeviceId, latest);
   }
 
   try {

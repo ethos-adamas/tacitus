@@ -8,6 +8,14 @@ import {
   ultraPrivacyImpostata,
 } from '../store/preferenzeChatSlice';
 import { messaggioAggiornato } from '../store/modifiche';
+import {
+  fotoDaSalvare,
+  fotoProfiloAccodata,
+  fotoProfiloNonSalvata,
+  fotoProfiloRicevuta,
+  fotoProfiloSalvata,
+  supportoFotoProfiloRicevuto,
+} from '../store/fotoProfiloSlice';
 import type { GroupId } from '../../domain/gruppi';
 import {
   consensoFotoCambiato,
@@ -252,7 +260,9 @@ export const buildPersistedState = (
     (state.chatArchiviate.chiavi.length > 0 ||
       state.chatArchiviate.rimuoviAllArrivoMessaggio !== true ||
       state.chatArchiviate.aggiornatoIl !== undefined);
+  const fotoProfilo = fotoDaSalvare(state.fotoProfilo);
   return {
+    ...(fotoProfilo ? { fotoProfilo } : {}),
     album: state.album.preferenze,
     ...(state.preferenzeChat &&
     (state.preferenzeChat.ultraPrivacy ||
@@ -348,6 +358,7 @@ const isDraftAction = isAnyOf(
 );
 
 const isFrequentSaveAction = isAnyOf(
+  fotoProfiloAccodata,
   messaggioAggiornato,
   chatRimossaDaArchivio,
   conversazioneSelezionata,
@@ -460,6 +471,21 @@ export const registerPersistenzaListeners = (
   activeFlushPending = flushNow;
 
   startListening({
+    actionCreator: fotoProfiloRicevuta,
+    effect: async ({ payload }, { getOriginalState, getState, dispatch }) => {
+      const { ownerId, foto } = payload;
+      const state = getState();
+      if (state.fotoProfilo === getOriginalState().fotoProfilo) return;
+      clearScheduledSave();
+      const saved = await commitSave(getState, dispatch);
+      if (getState().fotoProfilo.inAttesa[ownerId]?.id !== foto.id) return;
+      dispatch(
+        saved ? fotoProfiloSalvata(payload) : fotoProfiloNonSalvata(ownerId),
+      );
+    },
+  });
+
+  startListening({
     actionCreator: cronologieLocaliEliminate,
     effect: async ({ payload }, { getOriginalState, getState, dispatch }) => {
       const identity = resolvedPorts.getIdentity();
@@ -498,6 +524,8 @@ export const registerPersistenzaListeners = (
   startListening({
     matcher: isAnyOf(
       consensoFotoCambiato,
+      fotoProfiloAccodata,
+      supportoFotoProfiloRicevuto,
       ricezioneFotoCambiata,
       archivioChatImpostato,
       chatArchiviataAlternata,

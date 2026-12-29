@@ -14,6 +14,7 @@ import { conversazioniReducer } from './conversazioniSlice';
 import { dispositiviReducer } from './dispositiviSlice';
 import { statoApplicazioneBloccato } from './eventi';
 import { feedbackReducer } from './feedbackSlice';
+import { fotoProfiloReducer } from './fotoProfiloSlice';
 import { gruppiReducer } from './gruppiSlice';
 import { identitaLocaleReducer } from './identitaLocaleSlice';
 import { messaggiSalvatiReducer } from './messaggiSalvatiSlice';
@@ -38,6 +39,7 @@ const reducers = {
   conversazioni: conversazioniReducer,
   dispositivi: dispositiviReducer,
   feedback: feedbackReducer,
+  fotoProfilo: fotoProfiloReducer,
   gruppi: gruppiReducer,
   identitaLocale: identitaLocaleReducer,
   messaggiSalvati: messaggiSalvatiReducer,

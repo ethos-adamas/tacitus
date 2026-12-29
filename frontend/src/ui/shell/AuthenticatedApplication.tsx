@@ -39,6 +39,7 @@ import SavedMessagesConversation from '../conversation/SavedMessagesConversation
 import ConversationList from '../contacts/ConversationList';
 import Feedback from '../feedback/Feedback';
 import GroupConversation from '../groups/GroupConversation';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
 import { usePhotoDropProtection } from '../kit/photoDropPolicy';
 import AppHeader from './AppHeader';
 import { UltraPrivacy } from './UltraPrivacy';
@@ -403,6 +404,7 @@ const AuthenticatedApplication = () => {
       <CallAudioHost />
       {chiamataInArrivo && (
         <IncomingCallBanner
+          Avatar={ProfilePhoto}
           chiamataInArrivo={chiamataInArrivo}
           nomeChiamante={incomingCallerName ?? chiamataInArrivo.fromId}
           onAcceptAudio={handleAcceptIncomingAudio}

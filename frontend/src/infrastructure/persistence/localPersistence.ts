@@ -78,6 +78,7 @@ import {
 import {
   META_PARTITION_KEY,
   PARTITION_SCHEMA_VERSION,
+  PROFILE_PARTITION_KEY,
   SAVED_PARTITION_KEY,
   conversationPartitionKey,
   createSavedPartitionSnapshot,
@@ -415,6 +416,9 @@ export const loadState = async (
       ...parsedMeta.conversationIds.map(conversationPartitionKey),
       ...parsedMeta.groupIds.map(groupPartitionKey),
       ...(parsedMeta.hasSavedMessages ? [SAVED_PARTITION_KEY] : []),
+      ...(parsedMeta.rawMeta.hasProfiles === true
+        ? [PROFILE_PARTITION_KEY]
+        : []),
     ];
     const encryptedPartitions = await idbReadMany(
       database,
@@ -424,6 +428,15 @@ export const loadState = async (
     const decryptedEntries = await Promise.all(
       keysToRead.map(async key => {
         const encrypted = encryptedPartitions.get(key);
+        if (key === PROFILE_PARTITION_KEY) {
+          // A lost or unreadable cache of profile photos is repairable by sync.
+          // Keep the rest of the encrypted history available.
+          const profiles =
+            encrypted === undefined
+              ? undefined
+              : await openValue(identity, encrypted).catch(() => undefined);
+          return [key, profiles] as const;
+        }
         if (encrypted === undefined) {
           return invalidData();
         }
@@ -506,6 +519,7 @@ export const saveState = async (
   const diff = diffDirtyPartitions(previous, nextView, existingStoreKeys);
   const hasPartitionChanges =
     diff.dirtyMeta ||
+    diff.dirtyProfiles ||
     diff.dirtyConvIds.length > 0 ||
     diff.dirtyGroupIds.length > 0 ||
     diff.dirtySaved ||
@@ -519,6 +533,16 @@ export const saveState = async (
     expectedLockEnabled,
   };
   const encryptTasks: Array<Promise<readonly [string, StoredSnapshot]>> = [];
+  if (diff.dirtyProfiles && nextView.profiles) {
+    const { perIdentita, dispositiviAbilitati } = nextView.profiles;
+    encryptTasks.push(
+      sealValue(
+        identity,
+        { perIdentita, dispositiviAbilitati },
+        sealOptions,
+      ).then(sealed => [PROFILE_PARTITION_KEY, sealed] as const),
+    );
+  }
   if (diff.dirtyMeta) {
     encryptTasks.push(
       sealValue(identity, nextView.meta, sealOptions).then(

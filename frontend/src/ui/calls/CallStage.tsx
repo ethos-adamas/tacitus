@@ -19,6 +19,7 @@ import {
 } from '../../domain/chiamate';
 import type { TacitusId } from '../../domain/tacitusId';
 import type { AvailableMediaDevices } from '../../infrastructure/calls/webrtcAdapter';
+import type { AvatarComponent } from '../identity/AvatarInitial';
 import { Button } from '../kit/Button';
 import { CallControlsBar } from './CallControlsBar';
 import {
@@ -38,6 +39,7 @@ const readIsMobileViewport = (): boolean =>
   typeof window !== 'undefined' && window.innerWidth <= MOBILE_MAX_WIDTH_PX;
 
 export type CallStageProps = {
+  Avatar?: AvatarComponent;
   chiamata: ChiamataAttiva;
   titolo: string;
   localTacitusId: TacitusId;
@@ -73,6 +75,7 @@ export type CallStageProps = {
 };
 
 const CallStage = ({
+  Avatar,
   adattamentoVideoPartecipanti,
   availableDevices,
   chiamata,
@@ -726,6 +729,7 @@ const CallStage = ({
     return (
       <CallParticipantTile
         key={participant.chiave}
+        Avatar={Avatar}
         participant={participant}
         isSpotlight={isSpotlight}
         videoFit={resolveTileVideoFit(participant, isSpotlight)}

@@ -36,6 +36,7 @@ import SiblingCallBanner from '../calls/SiblingCallBanner';
 import { useCallStageControls } from '../calls/useCallStageControls';
 import { contactField } from '../contacts/contactField';
 import { contactStatusLabel } from '../contacts/statusLabels';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
 import { Button } from '../kit/Button';
 import ConversationShell from './ConversationShell';
 import MessageBubbleRow from './MessageBubbleRow';
@@ -413,7 +414,7 @@ const ConversationContent = ({
     <ConversationShell
       headerField={headerField}
       onBack={onBack}
-      avatar={Array.from(displayName)[0]?.toUpperCase() ?? '?'}
+      avatar={<ProfilePhoto tacitusId={contact.tacitusId} name={displayName} />}
       titleTrigger={
         <button
           type="button"
@@ -505,6 +506,7 @@ const ConversationContent = ({
       callStage={
         isInThisContactCall && chiamataAttiva ? (
           <CallStage
+            Avatar={ProfilePhoto}
             chiamata={chiamataAttiva}
             titolo={displayName}
             localTacitusId={ownId ?? contact.tacitusId}

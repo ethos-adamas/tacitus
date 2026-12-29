@@ -37,6 +37,8 @@ import {
   type AzioneRuolo,
 } from '../../domain/ruoliGruppo';
 import type { TacitusId } from '../../domain/tacitusId';
+import { contactField } from '../contacts/contactField';
+import { ProfilePhoto } from '../identity/ProfilePhoto';
 import { Button } from '../kit/Button';
 import { ConfirmDialog } from '../kit/ConfirmDialog';
 import { CheckboxField } from '../kit/Fields';
@@ -153,28 +155,36 @@ const ParticipantRow = ({
 
   return (
     <div data-private className="group-member-row">
-      <div className="group-member-meta">
-        <div className="group-member-name">
-          <strong>{displayName}</strong>
+      <div className="group-member-profile">
+        <span
+          className="avatar"
+          data-field={contactField(tacitusId)}
+          aria-hidden="true">
+          <ProfilePhoto tacitusId={tacitusId} name={displayName} />
+        </span>
+        <div className="group-member-meta">
+          <div className="group-member-name">
+            <strong>{displayName}</strong>
+            {originalNickname && (
+              <PenLine
+                size={13}
+                className="contact-renamed-icon"
+                aria-hidden="true"
+              />
+            )}
+            {roleBadge && <span className="group-role-badge">{roleBadge}</span>}
+          </div>
           {originalNickname && (
-            <PenLine
-              size={13}
-              className="contact-renamed-icon"
-              aria-hidden="true"
-            />
+            <small className="group-member-original">
+              originale: {originalNickname}
+            </small>
           )}
-          {roleBadge && <span className="group-role-badge">{roleBadge}</span>}
+          {status && (
+            <small className={`contact-state ${status.stateClass}`}>
+              {status.label}
+            </small>
+          )}
         </div>
-        {originalNickname && (
-          <small className="group-member-original">
-            originale: {originalNickname}
-          </small>
-        )}
-        {status && (
-          <small className={`contact-state ${status.stateClass}`}>
-            {status.label}
-          </small>
-        )}
       </div>
       {hasActions && (
         <div className="group-member-row-actions">

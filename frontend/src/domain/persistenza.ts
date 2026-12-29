@@ -1,6 +1,7 @@
 import type { PreferenzeChat } from './preferenze';
 import type { ConsensoFoto, PreferenzeAlbum } from './album';
 import type { Conversazione } from './conversazioni';
+import type { ArchivioFotoProfilo } from './fotoProfilo';
 import type { ChiaveChat } from './elencoChat';
 import type { GroupId, Gruppo } from './gruppi';
 import type {
@@ -172,6 +173,7 @@ export type PersistedChatArchiviate = {
 };
 
 export type PersistedState = {
+  fotoProfilo?: ArchivioFotoProfilo;
   preferenzeChat?: PreferenzeChat;
   album?: PreferenzeAlbum;
   chatArchiviate?: PersistedChatArchiviate;

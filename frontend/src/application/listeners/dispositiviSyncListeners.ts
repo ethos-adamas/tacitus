@@ -53,6 +53,7 @@ import {
   utf8ByteLength,
 } from './dispositiviSync/envelopeCodec';
 import { createMediaSyncCoordinator } from './dispositiviSync/mediaSyncCoordinator';
+import { registraReplicaFoto } from './dispositiviSync/fotoProfiloSync';
 import {
   createDispositiviSyncContext,
   getOnlineSiblingDevices,
@@ -84,6 +85,7 @@ export const registerDispositiviSyncListeners = (
   const mediaCoordinator = createMediaSyncCoordinator(ctx);
   ctx.media = mediaCoordinator;
   registerAssetSyncRequester(mediaCoordinator);
+  registraReplicaFoto(ctx, startListening);
 
   const sendSiblingCallControl = async (
     envelope: SiblingCallControlEnvelope,
