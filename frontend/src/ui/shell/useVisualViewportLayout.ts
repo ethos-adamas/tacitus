@@ -105,7 +105,8 @@ export const useVisualViewportLayout = (): number => {
           '--viewport-top',
           `${Math.max(0, Math.round(viewport.offsetTop))}px`,
         );
-        document.documentElement.dataset.keyboardOpen = 'true';
+        if (keyboardToggled)
+          document.documentElement.dataset.keyboardOpen = 'true';
       } else if (isUnzoomed && viewport && viewport.offsetTop > 0) {
         // Keep the fixed shell pinned to the visual viewport if iOS Safari briefly pans offsetTop
         // before visualViewport.height crosses the keyboard threshold.
@@ -138,15 +139,17 @@ export const useVisualViewportLayout = (): number => {
       transitionFrame = requestAnimationFrame(step);
     };
 
-    const handleViewportResize = () => {
-      const toggled = updateViewport();
-      if (toggled) {
+    const handleViewportChange = () => {
+      const keyboardToggled = updateViewport();
+      // Safari's toolbar can settle after its last resize or scroll event,
+      // even when the keyboard has already finished opening.
+      if (
+        keyboardToggled ||
+        previousKeyboardOpen ||
+        transitionFrame !== undefined
+      ) {
         trackViewportTransition();
       }
-    };
-
-    const handleViewportScroll = () => {
-      updateViewport();
     };
 
     const handleFocusIn = (event: FocusEvent) => {
@@ -173,10 +176,10 @@ export const useVisualViewportLayout = (): number => {
       setViewportWidth(window.innerWidth);
     };
 
-    updateViewport();
-    viewport?.addEventListener('resize', handleViewportResize);
-    viewport?.addEventListener('scroll', handleViewportScroll);
-    window.addEventListener('resize', handleViewportResize);
+    handleViewportChange();
+    viewport?.addEventListener('resize', handleViewportChange);
+    viewport?.addEventListener('scroll', handleViewportChange);
+    window.addEventListener('resize', handleViewportChange);
     window.addEventListener('resize', updateWindowWidth);
     document.addEventListener('focusin', handleFocusIn);
     document.addEventListener('focusout', handleFocusOut);
@@ -191,9 +194,9 @@ export const useVisualViewportLayout = (): number => {
       },
     );
     return () => {
-      viewport?.removeEventListener('resize', handleViewportResize);
-      viewport?.removeEventListener('scroll', handleViewportScroll);
-      window.removeEventListener('resize', handleViewportResize);
+      viewport?.removeEventListener('resize', handleViewportChange);
+      viewport?.removeEventListener('scroll', handleViewportChange);
+      window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('resize', updateWindowWidth);
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('focusout', handleFocusOut);

@@ -297,7 +297,7 @@ The desktop shell sits 16px from the viewport edges: a 340px rail, a 12px gap an
 
 At 720px and below the shell is edge-to-edge on the rail colour. The list view shows the brand row (with the safe-area inset), contacts and the identity row. An open Conversazione replaces all of it, header included: its band starts under the status bar and holds back, avatar, name, state and options. Settings are reached from the list.
 
-The document never scrolls: `html` and `body` hide overflow and overscroll, and only the history and contact list scroll, with contained overscroll. The shell tracks `visualViewport` height and offset for the mobile keyboard. Bottom controls use safe-area insets.
+The document never scrolls: `html` and `body` hide overflow and overscroll, and only the history and contact list scroll, with contained overscroll. The shell tracks `visualViewport` height and offset during keyboard transitions. On iPhone, follow the viewport until the browser toolbar settles so the composer stays above the keyboard. Bottom controls use safe-area insets.
 
 ## Elevation & Depth
 
