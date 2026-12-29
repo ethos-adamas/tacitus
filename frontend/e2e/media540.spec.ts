@@ -42,6 +42,16 @@ const expressive = async (page: Page, name: RegExp) => {
 
 const sticker = /^(stickers?|adesivi)$/i;
 const gif = /^gifs?$/i;
+const noDownload = async (page: Page) => {
+  const messages = page.getByRole('article');
+  await expect(
+    messages.getByRole('button', { name: /scarica|download/i }),
+  ).toHaveCount(0, { timeout: 2000 });
+  await expect(
+    messages.getByRole('link', { name: /scarica|download/i }),
+  ).toHaveCount(0);
+};
+
 const access = async (page: Page) => {
   const name = await identity(page);
   await button(page, /^Impostazioni$/i).click();
@@ -307,6 +317,7 @@ test('01 · importa un pacchetto ZIP e invia sticker e GIF al contatto', async (
   });
   await expect(messages).toHaveCount(2);
   await expect(button(receiver, /accetta|autorizza/i)).toHaveCount(0);
+  await noDownload(receiver);
 });
 
 for (const [label, group] of [
@@ -327,6 +338,7 @@ for (const [label, group] of [
       receiver.getByRole('article').getByRole('img', { name: group }),
     ).toBeVisible({ timeout: 5000 });
     await expect(button(receiver, /accetta|autorizza/i)).toHaveCount(0);
+    await noDownload(receiver);
   });
 }
 
@@ -376,5 +388,23 @@ for (const kind of ['foto', 'video'] as const) {
     await expect(button(receiver, /^riproduci video$/i)).toHaveCount(0);
     await accept.click();
     await expect(receiver.getByRole('article')).toBeVisible({ timeout: 6000 });
+  });
+}
+
+for (const [label, group] of [
+  ['adesivo', sticker],
+  ['GIF', gif],
+] as const) {
+  test(`03 · ${label} in chat senza scheda di download`, async ({ page }) => {
+    // Given
+    await saved(page);
+    // When
+    await expressive(page, group);
+    await button(page, /^Invia Ciao/i).click();
+    // Then
+    await expect(
+      page.getByRole('article').getByRole('img', { name: group }),
+    ).toBeVisible();
+    await noDownload(page);
   });
 }

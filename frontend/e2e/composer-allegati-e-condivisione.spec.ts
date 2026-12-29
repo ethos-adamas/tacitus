@@ -760,9 +760,14 @@ test('5.3 fotocamera e catalogo locale producono foto modificate, GIF e video ri
     await attach('Adesivi e GIF');
     await alice.page.getByRole('tab', { name: 'GIF', exact: true }).click();
     await alice.page.getByRole('button', { name: 'Invia Ciao' }).click();
-    await expect(bob.page.locator('.file-preview img')).toBeVisible({
-      timeout: 12_000,
-    });
+    const gif = bob.page.getByRole('img', { name: 'GIF', exact: true });
+    await expect(gif).toBeVisible({ timeout: 12000 });
+    const gifMessage = bob.page
+      .locator('.messages article')
+      .filter({ has: gif });
+    await expect(
+      gifMessage.getByRole('button', { name: /Scarica/ }),
+    ).toHaveCount(0);
     await attach('Fotocamera');
     await alice.page.getByRole('button', { name: 'Registra video' }).click();
     const stop = alice.page.getByRole('button', {

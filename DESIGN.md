@@ -353,6 +353,10 @@ Cover the content of each message in the open history with particles. Keep times
 
 Album tiles are a two-column grid of 4:3 tiles with 14px corners; a single photo keeps its own aspect up to 320px. Inside Contact and Group settings, the Media gallery renders a three-column grid of distinct 1:1 square tiles inside a dedicated scroll container (`.chat-media-scroll`) so rows never compress or overlap, lazy-loading albums in batches and releasing them on close. The viewer is a full-screen lightbox showing only a counter, download and close. Ctrl+wheel or pinch zooms; the plain wheel, arrows and swipe browse every photo in the Conversazione.
 
+### Inline media
+
+Show each sticker or GIF once, preserving its aspect ratio. Omit the document card, filename, size and download button for these items.
+
 ## Do's and Don'ts
 
 ### Do:

@@ -1,6 +1,10 @@
 import { useSelector } from '../../application/store/hooks';
 import type { GroupId } from '../../domain/gruppi';
-import { estrattoRisposta, type Messaggio } from '../../domain/messaggi';
+import {
+  estrattoRisposta,
+  fileKind,
+  type Messaggio,
+} from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { formatMessageTime } from '../conversation/formatMessageTime';
 
@@ -11,8 +15,10 @@ type ChatPreviewProps = {
 };
 
 const previewText = (message: Messaggio): string => {
-  if (message.file?.mimeType.startsWith('video/')) return 'Video';
-  if (message.file?.mimeType === 'image/gif') return 'GIF';
+  const kind = message.file && fileKind(message.file);
+  if (kind === 'video') return 'Video';
+  if (kind === 'gif') return 'GIF';
+  if (kind === 'sticker') return 'Sticker';
   return estrattoRisposta(message);
 };
 

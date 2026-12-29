@@ -10,7 +10,11 @@ import { Download, FileText } from 'lucide-react';
 import { ReactReduxContext } from 'react-redux';
 import { chiaveRevisioneAssetSync } from '../../application/store/dispositiviSlice';
 import type { GroupId } from '../../domain/gruppi';
-import { formatFileSize, type AllegatoFile } from '../../domain/messaggi';
+import {
+  fileKind,
+  formatFileSize,
+  type AllegatoFile,
+} from '../../domain/messaggi';
 import type { TacitusId } from '../../domain/tacitusId';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
 import {
@@ -218,6 +222,16 @@ export const FileAttachmentCard = ({
     if (downloading || syncing) return;
     void performDownload(true);
   }, [downloading, performDownload, syncing]);
+
+  const kind = fileKind(file);
+  if (kind === 'sticker' || kind === 'gif')
+    return (
+      <FilePreview
+        file={file}
+        scopeId={scopeId}
+        key={fileKey + ':' + syncRevision}
+      />
+    );
 
   return (
     <>

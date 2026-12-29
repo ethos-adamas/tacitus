@@ -66,16 +66,30 @@ describe('FileAttachmentCard', () => {
   });
   it('riconosce adesivi e GIF senza caricare anteprime da URL esterni', async () => {
     // Given
-    const gif = { ...sampleFile, name: 'ciao.gif', mimeType: 'image/gif' };
+    // GIF animata di 2×2 pixel, due fotogrammi.
+    const bytes = Uint8Array.from(
+      atob(
+        'R0lGODlhAgACAPAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQACgAAACwAAAAAAgACAIAAAAD///8IBgADCAwQEAA7',
+      ),
+      c => c.charCodeAt(0),
+    );
+    const gif = {
+      ...sampleFile,
+      name: 'ciao.gif',
+      mimeType: 'image/gif',
+      size: bytes.length,
+    };
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:gif');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-    loadFile.mockResolvedValueOnce({ ...gif, bytes: new Uint8Array([1, 2]) });
+    loadFile.mockResolvedValueOnce({ ...gif, bytes });
     // When
     render(<FileAttachmentCard file={gif} scopeId={tacitusId} />);
     // Then
     expect(
       (await screen.findByRole('img', { name: 'GIF' })).getAttribute('src'),
     ).toBe('blob:gif');
+    expect(screen.queryByRole('button', { name: /Scarica/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /Scarica/ })).toBeNull();
   });
 
   it('mostra errore esplicito se il file non è disponibile su dispositivo singolo', async () => {
