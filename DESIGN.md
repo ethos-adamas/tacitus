@@ -355,7 +355,7 @@ Album tiles are a two-column grid of 4:3 tiles with 14px corners; a single photo
 
 ### Inline media
 
-Show each sticker or GIF once, preserving its aspect ratio. Omit the document card, filename, size and download button for these items.
+Show each sticker or GIF once, preserving its aspect ratio. Omit the document card, filename, size and download button for these items. A video shows its first frame and playback controls in the conversation. Pause playback and release decoded media when it leaves the viewport.
 
 ## Do's and Don'ts
 

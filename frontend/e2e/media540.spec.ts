@@ -138,6 +138,42 @@ const menu = async (page: Page, name: RegExp) => {
   return selecting;
 };
 
+const checkClips = async (page: Page, count: number) => {
+  const messages = page.getByRole('article');
+  await expect(messages).toHaveCount(count);
+  await expect(
+    messages.getByRole('button', { name: /apri video/i }),
+  ).toHaveCount(0, { timeout: 2000 });
+  for (let i = 0; i < count; i++) {
+    const message = messages.nth(i);
+    await message.scrollIntoViewIfNeeded();
+    const play = message.getByRole('button', { name: /^riproduci video$/i });
+    const player = message.getByLabel(/^video$/i);
+    await expect(play).toBeVisible({ timeout: 5000 });
+    await expect(player).toBeVisible();
+    await play.click();
+    const box = await player.boundingBox();
+    if (!box || box.width < 40 || box.height < 40)
+      throw new Error('Il lettore non è visibile');
+    // Compare moving pixels in the frame, away from timestamps and playback controls.
+    const clip = {
+      x: box.x + box.width / 3,
+      y: box.y + box.height / 3,
+      width: 10,
+      height: 10,
+    };
+    const visibleFrame = async () =>
+      (await page.screenshot({ clip })).toString('base64');
+    const firstFrame = await visibleFrame();
+    await expect.poll(visibleFrame, { timeout: 1800 }).not.toEqual(firstFrame);
+    const nextFrame = await visibleFrame();
+    await expect.poll(visibleFrame, { timeout: 1800 }).not.toEqual(nextFrame);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  }
+  await noDownload(page);
+};
+
+// A stored ZIP with local headers and a directory, built only from synthetic images.
 const pack = (entries: Upload[]): Upload => {
   const members: Buffer[] = [];
   const directory: Buffer[] = [];
@@ -388,6 +424,11 @@ for (const kind of ['foto', 'video'] as const) {
     await expect(button(receiver, /^riproduci video$/i)).toHaveCount(0);
     await accept.click();
     await expect(receiver.getByRole('article')).toBeVisible({ timeout: 6000 });
+    if (kind === 'video') await checkClips(receiver, 1);
+    else
+      await expect(
+        receiver.getByRole('article').getByRole('img').first(),
+      ).toBeVisible();
   });
 }
 
@@ -408,3 +449,19 @@ for (const [label, group] of [
     await noDownload(page);
   });
 }
+
+test('04 · riproduzione del video direttamente nel messaggio', async ({
+  page,
+}) => {
+  // Given
+  const video = await sampleVideo(page);
+  await saved(page);
+  // When
+  const chooser = await menu(page, /^video$/i);
+  await chooser.setFiles(video);
+  await button(page, /^(Invia|Salva)( video)?$/i)
+    .first()
+    .click();
+  // Then
+  await checkClips(page, 1);
+});

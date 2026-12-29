@@ -10,10 +10,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseTacitusId } from '../../../domain/tacitusId';
 import ChatMediaSection, { type MediaMessage } from '../ChatMediaSection';
 
-const { loadAlbum } = vi.hoisted(() => ({ loadAlbum: vi.fn() }));
+const { loadAlbum, loadFile } = vi.hoisted(() => ({
+  loadAlbum: vi.fn(),
+  loadFile: vi.fn(),
+}));
 
 vi.mock('../../../infrastructure/persistence/localPersistence', () => ({
   loadAlbum,
+  loadFile,
 }));
 vi.mock('../../../infrastructure/identity/identitaLocaleCorrente', () => ({
   leggiIdentitaLocale: vi.fn(() => ({ provider: 'browser' })),
@@ -25,11 +29,20 @@ describe('ChatMediaSection', () => {
   afterEach(() => {
     cleanup();
     loadAlbum.mockReset();
+    loadFile.mockReset();
+    vi.restoreAllMocks();
   });
 
-  it('separa foto, video, documenti, link e vocali e cerca per mese, mittente o nome', () => {
+  it('separa foto, video, documenti, link e vocali e cerca per mese, mittente o nome', async () => {
     // Given
     const jump = vi.fn();
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:clip');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    loadFile.mockResolvedValue({
+      name: 'clip.mp4',
+      mimeType: 'video/mp4',
+      bytes: new Uint8Array(45),
+    });
     const base = {
       creatoIl: new Date(2026, 1, 1).getTime(),
       direzione: 'ricevuto' as const,
@@ -61,12 +74,30 @@ describe('ChatMediaSection', () => {
         onJumpToMessage={jump}
       />,
     );
-    expect(screen.getByText('clip.mp4')).toBeDefined();
+    expect(
+      await screen.findByRole('button', { name: 'Riproduci video' }),
+    ).toBeDefined();
+    expect(loadFile).toHaveBeenCalledExactlyOnceWith(
+      { provider: 'browser' },
+      bobId,
+      'v',
+    );
+    fireEvent.change(screen.getByLabelText('Cerca nei media'), {
+      target: { value: 'clip.mp4' },
+    });
+    expect(
+      await screen.findByRole('button', { name: 'Riproduci video' }),
+    ).toBeDefined();
+    fireEvent.change(screen.getByLabelText('Cerca nei media'), {
+      target: { value: '' },
+    });
     expect(screen.getByText(/febbraio 2026/i)).toBeDefined();
     // When
     fireEvent.click(screen.getByRole('button', { name: 'File' }));
     expect(screen.getByText('rapporti.pdf')).toBeDefined();
-    expect(screen.queryByText('clip.mp4')).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Riproduci video' }),
+    ).toBeNull();
     fireEvent.change(screen.getByLabelText('Cerca nei media'), {
       target: { value: 'no-match' },
     });

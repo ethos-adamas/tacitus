@@ -40,7 +40,7 @@ describe('FileAttachmentCard', () => {
     vi.restoreAllMocks();
   });
 
-  it('decifra il video su richiesta e rilascia la sorgente uscendo dalla finestra', async () => {
+  it('mostra il video nella bolla e rilascia la sorgente uscendo dalla finestra', async () => {
     // Given
     const video = { ...sampleFile, name: 'clip.mp4', mimeType: 'video/mp4' };
     const create = vi
@@ -53,12 +53,15 @@ describe('FileAttachmentCard', () => {
     const { container, unmount } = render(
       <FileAttachmentCard file={video} scopeId={tacitusId} />,
     );
-    expect(loadFile).not.toHaveBeenCalled();
     // When
-    fireEvent.click(screen.getByRole('button', { name: 'Apri video' }));
+    expect(
+      await screen.findByRole('button', { name: 'Riproduci video' }),
+    ).toBeDefined();
     await waitFor(() =>
-      expect(container.querySelector('video')?.src).toBe('blob:clip'),
+      expect(container.querySelector('video')?.src).toBe('blob:clip#t=0.001'),
     );
+    expect(container.querySelector('video')?.playsInline).toBe(true);
+    expect(loadFile).toHaveBeenCalledTimes(1);
     unmount();
     // Then
     expect(create).toHaveBeenCalledTimes(1);

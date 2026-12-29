@@ -1,34 +1,160 @@
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type SyntheticEvent,
+} from 'react';
+import { FileSearch, X } from 'lucide-react';
 import type { TacitusId } from '../../domain/tacitusId';
 import type { GroupId } from '../../domain/gruppi';
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { FileSearch, Play, X } from 'lucide-react';
-import type { AllegatoFile } from '../../domain/messaggi';
+import type { AllegatoFile, FileKind } from '../../domain/messaggi';
+import { validStickerContent } from '../../infrastructure/files/stickerFormat';
 import { leggiIdentitaLocale } from '../../infrastructure/identity/identitaLocaleCorrente';
+import { requestMissingSyncedAsset } from '../../infrastructure/media/assetSyncBridge';
 import { loadFile } from '../../infrastructure/persistence/localPersistence';
 import { Button } from '../kit/Button';
+import { VideoPlayer } from './VideoPlayer';
 
 const PdfPage = lazy(() => import('./PdfPage'));
 
 type Props = { file: AllegatoFile; scopeId: TacitusId | GroupId };
-const previewType = ({ mimeType, name }: AllegatoFile) => {
-  if (
-    ['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg'].includes(
-      mimeType,
-    )
-  )
-    return 'video';
-  if (mimeType === 'application/pdf') return 'pdf';
-  if (
-    mimeType === 'image/gif' ||
-    (name.startsWith('adesivo-') &&
-      ['image/webp', 'image/png'].includes(mimeType))
-  )
-    return 'image';
+type MediaProps = Props & {
+  kind: Exclude<FileKind, 'document'>;
+  hasLinkedDevices: boolean;
+  syncRevision: number;
 };
-export const FilePreview = ({ file, scopeId }: Props) => {
-  const kind = previewType(file);
-  const [open, setOpen] = useState(kind === 'image');
-  const [data, setData] = useState<string | Uint8Array>();
+
+export const FilePreview = (props: MediaProps) => {
+  const box = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(
+    typeof IntersectionObserver === 'undefined',
+  );
+  const [ratio, setRatio] = useState<number>();
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) =>
+      setVisible(entry.isIntersecting),
+    );
+    observer.observe(box.current!);
+    return () => observer.disconnect();
+  }, []);
+  // Preserve the measured footprint, but release decrypted data and the decoder
+  // as soon as the preview leaves the viewport, including in the media panel.
+  return (
+    <div
+      className={'file-preview inline-' + props.kind}
+      ref={box}
+      style={{ '--media-ratio': ratio } as CSSProperties}>
+      {visible && (
+        <VisibleMedia
+          key={props.syncRevision}
+          {...props}
+          onAspectRatio={setRatio}
+        />
+      )}
+    </div>
+  );
+};
+
+type MediaPreview =
+  | 'opening'
+  | 'syncing'
+  | 'missing'
+  | 'invalid'
+  | { image: string }
+  | { video: Blob };
+
+const VisibleMedia = ({
+  file,
+  kind,
+  scopeId,
+  hasLinkedDevices,
+  onAspectRatio,
+}: MediaProps & { onAspectRatio: (ratio: number) => void }) => {
+  const [preview, setPreview] = useState<MediaPreview>('opening');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let disposed = false;
+    let url: string | undefined;
+    const local = () => loadFile(leggiIdentitaLocale(), scopeId, file.id);
+    const read = async () => {
+      const loaded = await local().catch(async reason => {
+        if (disposed || !hasLinkedDevices) throw reason;
+        setPreview('syncing');
+        // Join any background request. Only successful transfers emit a revision.
+        const available = await requestMissingSyncedAsset(
+          'file',
+          scopeId,
+          file.id,
+        );
+        if (disposed || !available) throw reason;
+        return local();
+      });
+      if (disposed) return;
+      if (!validStickerContent(file, loaded.bytes)) {
+        setPreview('invalid');
+        return;
+      }
+      const blob = new Blob([new Uint8Array(loaded.bytes)], {
+        type: file.mimeType,
+      });
+      if (kind === 'video') setPreview({ video: blob });
+      else {
+        url = URL.createObjectURL(blob);
+        setPreview({ image: url });
+      }
+    };
+    void read().catch(() => {
+      if (!disposed) setPreview('missing');
+    });
+    return () => {
+      disposed = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [attempt, file, hasLinkedDevices, kind, scopeId]);
+  const measure = ({ currentTarget }: SyntheticEvent<HTMLImageElement>) =>
+    onAspectRatio(currentTarget.naturalWidth / currentTarget.naturalHeight);
+  const fail = () => setPreview('invalid');
+  const retry = () => {
+    setPreview('opening');
+    setAttempt(current => current + 1);
+  };
+  if (preview === 'missing')
+    return (
+      <>
+        <small role="status">Contenuto non disponibile.</small>
+        <Button onClick={retry}>Riprova</Button>
+      </>
+    );
+  if (preview === 'invalid')
+    return <small role="status">Immagine non disponibile.</small>;
+  if (preview === 'opening') return <small role="status">Apertura…</small>;
+  if (preview === 'syncing')
+    return <small role="status">Sincronizzazione…</small>;
+  if ('video' in preview)
+    return (
+      <VideoPlayer
+        source={preview.video}
+        downloadName={file.name}
+        onAspectRatio={onAspectRatio}
+      />
+    );
+  return (
+    <img
+      src={preview.image}
+      alt={kind === 'gif' ? 'GIF' : 'Sticker'}
+      onLoad={measure}
+      onError={fail}
+    />
+  );
+};
+
+export const PdfPreview = ({ file, scopeId }: Props) => {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<Uint8Array>();
   const [error, setError] = useState(false);
   const show = () => setOpen(true);
   const close = () => {
@@ -38,20 +164,12 @@ export const FilePreview = ({ file, scopeId }: Props) => {
   };
   const fail = () => setError(true);
   useEffect(() => {
-    if (!kind || !open) return;
+    if (!open) return;
     let disposed = false;
-    let url: string | undefined;
     const read = async () => {
       try {
         const loaded = await loadFile(leggiIdentitaLocale(), scopeId, file.id);
-        if (disposed) return;
-        if (kind === 'pdf') setData(loaded.bytes);
-        else {
-          url = URL.createObjectURL(
-            new Blob([new Uint8Array(loaded.bytes)], { type: file.mimeType }),
-          );
-          setData(url);
-        }
+        if (!disposed) setData(loaded.bytes);
       } catch {
         if (!disposed) setError(true);
       }
@@ -59,60 +177,28 @@ export const FilePreview = ({ file, scopeId }: Props) => {
     void read();
     return () => {
       disposed = true;
-      if (url) URL.revokeObjectURL(url);
     };
-  }, [open, file.id, file.mimeType, kind, scopeId]);
-  if (!kind) return null;
+  }, [open, file.id, scopeId]);
   if (!open)
     return (
       <Button variant="ghost" onClick={show} className="file-open-preview">
-        {kind === 'video' ? (
-          <>
-            <Play size={16} />
-            Apri video
-          </>
-        ) : (
-          <>
-            <FileSearch size={16} />
-            Anteprima PDF
-          </>
-        )}
+        <FileSearch size={16} />
+        Anteprima PDF
       </Button>
     );
-  if (error && kind === 'image') return null;
   return (
     <div className="file-preview">
-      {kind !== 'image' && (
-        <Button
-          variant="ghost"
-          aria-label="Chiudi anteprima"
-          className="icon-button"
-          onClick={close}>
-          <X size={17} />
-        </Button>
-      )}
+      <Button
+        variant="ghost"
+        aria-label="Chiudi anteprima"
+        className="icon-button"
+        onClick={close}>
+        <X size={17} />
+      </Button>
       {error ? (
         <small role="status">Anteprima non disponibile.</small>
       ) : data === undefined ? (
         <small role="status">Apertura…</small>
-      ) : typeof data === 'string' ? (
-        kind === 'video' ? (
-          <video
-            src={data}
-            controls
-            playsInline
-            autoPlay
-            preload="metadata"
-            onError={fail}
-            aria-label={file.name}
-          />
-        ) : (
-          <img
-            src={data}
-            alt={file.mimeType === 'image/gif' ? 'GIF' : 'Sticker'}
-            onError={fail}
-          />
-        )
       ) : (
         <Suspense fallback={<small>Apertura PDF…</small>}>
           <PdfPage data={data} onFailure={fail} />

@@ -23,7 +23,7 @@ import {
 } from '../../infrastructure/media/assetSyncBridge';
 import { loadFile } from '../../infrastructure/persistence/localPersistence';
 import { Button } from '../kit/Button';
-import { FilePreview } from './FilePreview';
+import { FilePreview, PdfPreview } from './FilePreview';
 
 const EMPTY_SUBSCRIBE = () => () => {};
 const ZERO_SNAPSHOT = () => 0;
@@ -99,29 +99,42 @@ export const FileAttachmentCard = ({
   scopeId,
 }: FileAttachmentCardProps) => {
   const fileKey = `${scopeId}:${file.id}`;
-  const { hasLinkedDevices, syncRevision } = useOptionalFileSync(
-    scopeId,
-    file.id,
+  const sync = useOptionalFileSync(scopeId, file.id);
+  const kind = fileKind(file);
+  if (kind !== 'document')
+    return (
+      <FilePreview
+        key={fileKey}
+        file={file}
+        kind={kind}
+        scopeId={scopeId}
+        {...sync}
+      />
+    );
+  return (
+    <DocumentAttachment key={fileKey} file={file} scopeId={scopeId} {...sync} />
   );
+};
+
+const DocumentAttachment = ({
+  file,
+  scopeId,
+  hasLinkedDevices,
+  syncRevision,
+}: FileAttachmentCardProps & ReturnType<typeof useOptionalFileSync>) => {
   const [downloading, setDownloading] = useState(false);
   const [syncing, setSyncing] = useState(() =>
     isSyncedAssetInFlight('file', scopeId, file.id),
   );
   const [error, setError] = useState('');
-  const [prevFileKey, setPrevFileKey] = useState(fileKey);
   const [prevSyncRevision, setPrevSyncRevision] = useState(syncRevision);
-  if (prevFileKey !== fileKey) {
-    setPrevFileKey(fileKey);
-    setPrevSyncRevision(syncRevision);
-    setSyncing(isSyncedAssetInFlight('file', scopeId, file.id));
-    setError('');
-  } else if (prevSyncRevision !== syncRevision) {
+  if (prevSyncRevision !== syncRevision) {
     setPrevSyncRevision(syncRevision);
     setSyncing(false);
     setError('');
   }
   const mountedRef = useRef(true);
-  const requestedKeyRef = useRef<string | undefined>(undefined);
+  const requestedRef = useRef(false);
   const pendingDownloadRef = useRef(false);
   const syncRevisionRef = useRef(syncRevision);
   const lastHandledRevisionRef = useRef(syncRevision);
@@ -137,12 +150,6 @@ export const FileAttachmentCard = ({
     };
   }, []);
 
-  useEffect(() => {
-    requestedKeyRef.current = undefined;
-    pendingDownloadRef.current = false;
-    lastHandledRevisionRef.current = syncRevisionRef.current;
-  }, [fileKey]);
-
   const performDownload = useCallback(
     async (allowSyncRequest: boolean) => {
       setDownloading(true);
@@ -154,12 +161,8 @@ export const FileAttachmentCard = ({
         triggerBrowserFileDownload(loaded);
       } catch {
         if (!mountedRef.current) return;
-        if (
-          allowSyncRequest &&
-          hasLinkedDevices &&
-          requestedKeyRef.current !== fileKey
-        ) {
-          requestedKeyRef.current = fileKey;
+        if (allowSyncRequest && hasLinkedDevices && !requestedRef.current) {
+          requestedRef.current = true;
           pendingDownloadRef.current = true;
           const revBefore = syncRevisionRef.current;
           setSyncing(true);
@@ -206,7 +209,7 @@ export const FileAttachmentCard = ({
         }
       }
     },
-    [file.id, fileKey, hasLinkedDevices, scopeId],
+    [file.id, hasLinkedDevices, scopeId],
   );
 
   useEffect(() => {
@@ -223,24 +226,11 @@ export const FileAttachmentCard = ({
     void performDownload(true);
   }, [downloading, performDownload, syncing]);
 
-  const kind = fileKind(file);
-  if (kind === 'sticker' || kind === 'gif')
-    return (
-      <FilePreview
-        file={file}
-        scopeId={scopeId}
-        key={fileKey + ':' + syncRevision}
-      />
-    );
-
   return (
     <>
-      {' '}
-      <FilePreview
-        file={file}
-        scopeId={scopeId}
-        key={fileKey + ':' + syncRevision}
-      />
+      {file.mimeType === 'application/pdf' && (
+        <PdfPreview file={file} scopeId={scopeId} key={syncRevision} />
+      )}
       <div className="file-attachment">
         <span className="file-attachment-icon" aria-hidden="true">
           <FileText size={20} />

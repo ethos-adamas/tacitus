@@ -782,9 +782,13 @@ test('5.3 fotocamera e catalogo locale producono foto modificate, GIF e video ri
     await alice.page.getByRole('button', { name: 'Invia video' }).click();
     // Then
     await expect(bob.page.locator('.messages')).toContainText('Video di prova');
-    await bob.page.getByRole('button', { name: 'Apri video' }).click();
+    await bob.page.getByRole('button', { name: 'Riproduci video' }).click();
     const video = bob.page.locator('.messages video');
     await expect(video).toBeVisible();
+    await expect(video).toHaveJSProperty('playsInline', true);
+    await expect
+      .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
+      .toBeGreaterThan(0.1);
     await expect
       .poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth))
       .toBeGreaterThan(0);

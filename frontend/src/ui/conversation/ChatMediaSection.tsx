@@ -9,7 +9,11 @@ import {
   type UIEvent,
 } from 'react';
 import { loadAndDecryptVoiceMessage } from '../../application/media/voiceMessaging';
-import type { Messaggio, MessaggioVocale } from '../../domain/messaggi';
+import {
+  fileKind,
+  type Messaggio,
+  type MessaggioVocale,
+} from '../../domain/messaggi';
 import { normalizeSearchString } from '../../infrastructure/search/messageSearchIndex';
 import { FileAttachmentCard } from './FileAttachment';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
@@ -117,11 +121,7 @@ type Section = (typeof sections)[number];
 
 const included = (message: MediaMessage, section: Section) => {
   const file = message.file;
-  const visual =
-    file &&
-    (file.mimeType.startsWith('video/') ||
-      file.mimeType === 'image/gif' ||
-      (file.mimeType.startsWith('image/') && file.name.startsWith('adesivo-')));
+  const visual = file && fileKind(file) !== 'document';
   switch (section) {
     case 'Foto e video':
       return Boolean(message.album || visual);

@@ -22,6 +22,7 @@ const CORE_STYLESHEETS = [
   'src/styles/calls.css',
   'src/styles/glass.css',
   'src/styles/timeline.css',
+  'src/styles/video.css',
   'src/styles/chat-list.css',
   'src/styles/ultra-privacy.css',
 ] as const;
