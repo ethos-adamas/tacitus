@@ -47,7 +47,7 @@ Il server smista messaggi cifrati e può metterli in coda fino a **7 giorni**. I
 
 Il relay vede gli identificativi necessari alla consegna, le connessioni, gli orari, gli inviti e i ruoli dei gruppi. Osserva anche dimensioni e identificativi dei blocchi cifrati e può correlare il traffico. I contenuti dei messaggi e dei media, le note personali, i nomi locali e le chiavi private restano riservati. Il silenziamento di una singola chat agisce sulle notifiche locali. Ad app chiusa può ancora arrivare un avviso Web Push generico, privo di mittente e contenuto.
 
-Tacitus 5.3.0 mantiene il protocollo V5 e la suite ibrida post-quantistica `0x05`. La [verifica in Lean 4](formal/README.md) descrive le proprietà dimostrate nei modelli. Per la consegna dei file consulta la [decisione sugli allegati asincroni](docs/adr/0005-asynchronous-attachments.md).
+Tacitus 5.4.0 mantiene il protocollo V5 e la suite ibrida post-quantistica `0x05`. La [verifica in Lean 4](formal/README.md) descrive le proprietà dimostrate nei modelli. Per la consegna dei file consulta la [decisione sugli allegati asincroni](docs/adr/0005-asynchronous-attachments.md).
 
 ---
 

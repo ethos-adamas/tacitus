@@ -2,6 +2,20 @@
 
 Tutte le novità principali di Tacitus, raccontate in modo semplice per chi usa l'app ogni giorno.
 
+## 5.4.0
+
+Quando passi dal telefono al computer, ritrovi la foto del profilo e i collegamenti ai messaggi originali. Aggiorna Tacitus su tutti i dispositivi collegati.
+
+- In Impostazioni scegli, cambia o rimuovi la foto del profilo. Le modifiche raggiungono anche i contatti e i dispositivi che tornano online più tardi.
+- In Messaggi salvati, a sinistra trovi i messaggi con il nome e l’immagine della chat di origine. Tocca il nome per tornare all’originale, se disponibile. Le note personali restano a destra.
+- Tocca la faccina per cercare emoji, sticker e GIF nello stesso pannello. Da «Gestisci pacchetti» importa immagini PNG, WebP o GIF, anche in un file ZIP. I pacchetti restano sul dispositivo.
+- In privato, solo foto e video richiedono il tuo consenso, anche se inviati come documenti. Sticker e GIF appaiono direttamente in chat, senza il pulsante di download. Restano validi i blocchi che hai scelto.
+- Scegli più video, controlla la selezione nell’anteprima e inviali insieme. Puoi guardarli nella chat o inviarli come documenti. Se un video si interrompe durante il passaggio fra dispositivi, puoi riprovare a riceverlo.
+- Per selezionare più chat, tieni premuta la prima e tocca le altre. Da tastiera usa Ctrl+Spazio.
+- Ultra Privacy copre solo il contenuto delle bolle. Tocca o fai clic per leggere un messaggio alla volta. I nomi e le anteprime attive nell’elenco restano visibili.
+- Su iPhone il campo di scrittura e il microfono restano interamente visibili quando si apre la tastiera.
+- Il collegamento a GitHub resta nella barra principale e non si ripete nelle Impostazioni.
+
 ## 5.3.0
 
 Dopo la prima apertura online puoi riaprire Tacitus anche in modalità aereo. Ritrovi le tue conversazioni, cerchi nei messaggi e negli allegati già disponibili e prepari testi e vocali che partono al ritorno della rete.

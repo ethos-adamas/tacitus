@@ -1,4 +1,4 @@
-# Relay Tacitus (v5.3.0)
+# Relay Tacitus (v5.4.0)
 
 Backend Rust Axum/Tokio zero-plaintext con persistenza minima su [`SqliteStore`](src/infrastructure/storage/sqlite/mod.rs). Verifica identità e firme composite post-quantistiche **Suite `0x05`** (`ECDSA P-256 + ML-DSA-65`), coordina richieste di contatto, relazioni, blocchi, gruppi, dispositivi collegati, sottoscrizioni Web Push e segnalazione chiamate WebRTC, instrada body opachi e custodisce temporaneamente payload cifrati offline con TTL di 7 giorni. Non cifra, non decifra, non conserva testo in chiaro né metadati applicativi nei log, ed esclude `ml-kem` / `client-crypto` a tempo di compilazione (`default-features = false`).
 
